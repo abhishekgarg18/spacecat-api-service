@@ -43,6 +43,7 @@ import {
   BrandNotProvisionedError, brandNotProvisionedResponse, resolveBrandWorkspace,
 } from '../support/serenity/workspace-resolver.js';
 import { isSerenityActiveForBrand } from '../support/serenity/serenity-active.js';
+import { buildBrandMarketsResponse } from '../support/serenity/brand-markets.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
 import { SerenityTransportError } from '../support/serenity/serenity-transport-error.js';
 import { logUpstreamError } from '../support/serenity/upstream-log.js';
@@ -3643,8 +3644,8 @@ export default function ElementsController(context, log, env) {
   };
 
   /**
-   * Returns one page of one owned market's combined Brand Claims execution corpus.
-   * The caller selects a market by geo/language; project and workspace identifiers are
+   * Returns one page of a brand's or one owned market's Brand Claims execution corpus.
+   * The caller optionally selects a market by geo/language; project and workspace identifiers are
    * resolved server-side, not caller-selected. Model is search-gpt; date is an exact Monday.
    */
   const responseFeed = async (ctx, { method = 'GET' } = {}) => {
@@ -3655,17 +3656,34 @@ export default function ElementsController(context, log, env) {
         return auth.error;
       }
       const { workspaceId, brandUuid } = auth;
-      const query = extractQuery(ctx);
+      let queryParams;
+      try {
+        queryParams = new URL(ctx.request?.url).searchParams;
+      } catch {
+        return badRequest('Request URL is invalid');
+      }
+      const seenKeys = new Set();
+      for (const key of queryParams.keys()) {
+        if (seenKeys.has(key)) {
+          return badRequest(safeError(`Repeated query parameter: ${key}`));
+        }
+        seenKeys.add(key);
+      }
+      const query = Object.fromEntries(queryParams);
       const unsupported = Object.keys(query).filter((key) => !BRAND_CLAIMS_QUERY_KEYS.has(key));
       if (unsupported.length > 0) {
-        return badRequest(`Unsupported query parameter: ${unsupported[0]}`);
+        return badRequest(safeError(`Unsupported query parameter: ${unsupported[0]}`));
       }
 
       const { geoTargetId, languageCode, date } = query;
-      if (!/^\d+$/.test(geoTargetId ?? '') || Number(geoTargetId) <= 0) {
+      const brandScope = geoTargetId === undefined && languageCode === undefined;
+      if ((geoTargetId === undefined) !== (languageCode === undefined)) {
+        return badRequest('geoTargetId and languageCode must be provided together');
+      }
+      if (!brandScope && (!/^\d+$/.test(geoTargetId ?? '') || Number(geoTargetId) <= 0)) {
         return badRequest('geoTargetId must be a positive integer');
       }
-      if (!hasText(languageCode) || languageCode.trim() !== languageCode) {
+      if (!brandScope && (!hasText(languageCode) || languageCode.trim() !== languageCode)) {
         return badRequest('languageCode is required');
       }
       if (!isYmdDate(date)) {
@@ -3693,16 +3711,26 @@ export default function ElementsController(context, log, env) {
 
       const { BrandSemrushProject } = ctx.dataAccess;
       const projects = await fetchBrandSemrushProjects(BrandSemrushProject, [{ id: brandUuid }]);
-      const normalizedLanguage = languageCode.toLowerCase();
-      const matches = projects.filter((project) => project.brandId === brandUuid
-        && project.deletedAt === null
-        && Number(project.geoTargetId) === Number(geoTargetId)
-        && String(project.languageCode ?? '').toLowerCase() === normalizedLanguage
-        && hasText(project.semrushProjectId));
-      if (matches.length === 0) {
+      const liveProjects = projects.filter((project) => project.brandId === brandUuid
+        && !project.deletedAt);
+      const { markets } = brandScope ? buildBrandMarketsResponse(
+        liveProjects.map((project) => ({
+          getGeoTargetId: () => project.geoTargetId,
+          getLanguageCode: () => project.languageCode,
+        })),
+        log,
+        { brandId: brandUuid },
+      ) : { markets: [] };
+      const normalizedLanguage = languageCode?.toLowerCase();
+      const matches = liveProjects.filter((project) => (
+        Number(project.geoTargetId) === Number(geoTargetId)
+          && String(project.languageCode ?? '').toLowerCase() === normalizedLanguage
+          && hasText(project.semrushProjectId)
+      ));
+      if (brandScope ? markets.length === 0 : matches.length === 0) {
         return notFound('No owned Semrush project matches the requested market');
       }
-      if (matches.length > 1) {
+      if (!brandScope && matches.length > 1) {
         return createResponse({
           error: 'ambiguousMarket',
           message: 'Multiple owned Semrush projects match the requested market',
@@ -3721,8 +3749,10 @@ export default function ElementsController(context, log, env) {
       );
       const service = await buildService(ctx);
       const project = matches[0];
+      // Omitting project_id is safe only in the brand-exclusive sub-workspace:
+      // the DB binding is unique and authorization rejects the organization parent.
       const result = await service.getResponseFeed(workspaceId, {
-        projectId: project.semrushProjectId,
+        ...(!brandScope && { projectId: project.semrushProjectId }),
         date,
         offset: isHead ? 0 : offset,
         pageSize: isHead ? 1 : pageSize,
@@ -3733,9 +3763,35 @@ export default function ElementsController(context, log, env) {
           'X-Response-Row-Count': String(result.page.rowCount),
         });
       }
+      const marketByProject = new Map();
+      if (brandScope) {
+        const marketByLocation = new Map(markets.map((market) => [
+          JSON.stringify([market.geoTargetId, market.languageCode]), market,
+        ]));
+        for (const ownedProject of liveProjects) {
+          marketByProject.set(
+            ownedProject.semrushProjectId,
+            marketByLocation.get(JSON.stringify([
+              ownedProject.geoTargetId,
+              hasText(ownedProject.languageCode) ? ownedProject.languageCode.trim() : '',
+            ])) ?? null,
+          );
+        }
+      }
       const envelope = ResponseFeedDto.toEnvelopeJSON({
         ...result,
-        slice: {
+        ...(brandScope && {
+          data: result.data.map((row) => ({
+            // Public attribution is authoritative, even if upstream metadata uses this key.
+            ...row, market: marketByProject.get(row.projectId) ?? null,
+          })),
+        }),
+        slice: brandScope ? {
+          scope: 'brand',
+          date,
+          model: 'search-gpt',
+          markets,
+        } : {
           geoTargetId: Number(project.geoTargetId),
           languageCode: project.languageCode,
           date,

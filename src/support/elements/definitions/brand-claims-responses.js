@@ -32,7 +32,7 @@ function invalidResponse(path) {
 }
 
 /**
- * Builds the verified one-project, one-Monday request for combined Brand Claims element
+ * Builds the verified brand-wide or one-project, one-Monday request for Brand Claims element
  * ba1264b1. The transport owns the single external `render_data` wrapper.
  */
 export function buildBrandClaimsResponsesPayload({
@@ -42,7 +42,7 @@ export function buildBrandClaimsResponsesPayload({
   offset = 0,
 } = {}) {
   return {
-    project_id: projectId,
+    ...(projectId !== undefined && { project_id: projectId }),
     statistics: { rowCount: { col: '*', func: 'count' } },
     filters: {
       simple: {

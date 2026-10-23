@@ -33,6 +33,18 @@ const raw = (rows = [row()], rowCount = rows.length) => ({
 });
 
 describe('brand-claims-responses definition', () => {
+  it('omits project_id entirely for brand scope while preserving all other filters and sorting', () => {
+    const marketPayload = buildBrandClaimsResponsesPayload({
+      projectId: 'project-1', date: '2026-09-07', pageSize: 125, offset: 250,
+    });
+    delete marketPayload.project_id;
+    const payload = buildBrandClaimsResponsesPayload({
+      date: '2026-09-07', pageSize: 125, offset: 250,
+    });
+    expect(payload).not.to.have.property('project_id');
+    expect(payload).to.deep.equal(marketPayload);
+  });
+
   it('builds the verified exact-Monday, search-gpt, rowCount payload', () => {
     expect(buildBrandClaimsResponsesPayload({
       projectId: 'project-1', date: '2026-09-07', pageSize: 500, offset: 1000,

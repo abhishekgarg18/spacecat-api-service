@@ -3731,6 +3731,244 @@ describe('ElementsController', () => {
       serviceStub.getResponseFeed = sandbox.stub().resolves(FEED_RESULT);
     });
 
+    it('returns brand totals without dropping unknown, deleted, or non-country project rows', async () => {
+      const ctx = validContext({
+        url: feedUrl('?date=2026-09-07&offset=5&pageSize=5'),
+        brandSemrushProjects: [
+          marketProject({ getGeoTargetId: () => 2756, getLanguageCode: () => ' de ' }),
+          marketProject({
+            getSemrushProjectId: () => PROJECT_ID_B,
+            getLanguageCode: () => 'EN',
+          }),
+          marketProject({
+            getSemrushProjectId: () => 'deleted',
+            getDeletedAt: () => '2026-09-01T00:00:00Z',
+          }),
+          marketProject({
+            getSemrushProjectId: () => 'non-country',
+            getGeoTargetId: () => 999999999,
+          }),
+          marketProject({
+            getSemrushProjectId: () => 'foreign',
+            getBrandId: () => PROJECT_ID_B,
+          }),
+        ],
+      });
+      const data = [PROJECT_ID_A, PROJECT_ID_B, 'deleted', 'non-country', 'unknown']
+        .map((projectId) => ({
+          ...FEED_RESULT.data[0], projectId, market: { upstream: 'untrusted attribution' },
+        }));
+      const page = {
+        offset: 5, pageSize: 5, returned: 5, rowCount: 21, nextOffset: 10,
+      };
+      serviceStub.getResponseFeed.resolves({ data, page });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      const markets = [
+        { geoTargetId: 2756, languageCode: 'de', region: 'CH' },
+        { geoTargetId: 2840, languageCode: 'EN', region: 'US' },
+      ];
+      expect(await readBody(res)).to.deep.equal({
+        data: data.map((row, index) => ({ ...row, market: markets[index] ?? null })),
+        page,
+        slice: {
+          scope: 'brand', date: '2026-09-07', model: 'search-gpt', markets,
+        },
+      });
+      expect(serviceStub.getResponseFeed).to.have.been.calledOnceWithExactly(SUB_WORKSPACE_ID, {
+        date: '2026-09-07', offset: 5, pageSize: 5, maxUpstreamBytes: 8 * 1024 * 1024,
+      });
+      expect(data[0].market).to.deep.equal({ upstream: 'untrusted attribution' });
+    });
+
+    it('preserves global project/prompt order across pages when market order is reversed', async () => {
+      const marketA = { geoTargetId: 2756, languageCode: 'de', region: 'CH' };
+      const marketB = { geoTargetId: 2840, languageCode: 'en', region: 'US' };
+      const data = [
+        { ...FEED_RESULT.data[0], projectId: PROJECT_ID_A, prompt: 'a' },
+        { ...FEED_RESULT.data[0], projectId: PROJECT_ID_A, prompt: 'b' },
+        { ...FEED_RESULT.data[0], projectId: PROJECT_ID_A, prompt: 'c' },
+        { ...FEED_RESULT.data[0], projectId: PROJECT_ID_B, prompt: 'a' },
+      ];
+      const assertPage = async (offset) => {
+        const page = {
+          offset, pageSize: 2, returned: 2, rowCount: 4, nextOffset: offset === 0 ? 2 : null,
+        };
+        serviceStub.getResponseFeed.onCall(offset / 2).resolves({
+          data: data.slice(offset, offset + 2), page,
+        });
+        const ctx = validContext({
+          url: feedUrl(`?date=2026-09-07&offset=${offset}&pageSize=2`),
+          brandSemrushProjects: [
+            marketProject({ getSemrushProjectId: () => PROJECT_ID_B }),
+            marketProject({ getGeoTargetId: () => 2756, getLanguageCode: () => 'de' }),
+          ],
+        });
+        const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(res.status).to.equal(200);
+        expect(await readBody(res)).to.deep.equal({
+          data: data.slice(offset, offset + 2).map((row) => ({
+            ...row, market: row.projectId === PROJECT_ID_A ? marketA : marketB,
+          })),
+          page,
+          slice: {
+            scope: 'brand', date: '2026-09-07', model: 'search-gpt', markets: [marketB, marketA],
+          },
+        });
+        expect(serviceStub.getResponseFeed.getCall(offset / 2).args).to.deep.equal([
+          SUB_WORKSPACE_ID,
+          {
+            date: '2026-09-07', offset, pageSize: 2, maxUpstreamBytes: 8 * 1024 * 1024,
+          },
+        ]);
+      };
+      await assertPage(0);
+      await assertPage(2);
+      expect(serviceStub.getResponseFeed).to.have.been.calledTwice;
+    });
+
+    it('HEAD counts the entire brand with one minimal page and no project restriction', async () => {
+      const ctx = validContext({
+        url: feedUrl('?date=2026-09-07&offset=20&pageSize=25'),
+      });
+      serviceStub.getResponseFeed.resolves({
+        data: FEED_RESULT.data, page: { ...FEED_RESULT.page, rowCount: 5432 },
+      });
+      const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      expect(await res.text()).to.equal('');
+      expect(res.headers.get('x-response-row-count')).to.equal('5432');
+      expect(res.headers.get('cache-control')).to.equal('no-store');
+      expect(serviceStub.getResponseFeed).to.have.been.calledOnceWithExactly(SUB_WORKSPACE_ID, {
+        date: '2026-09-07', offset: 0, pageSize: 1, maxUpstreamBytes: 8 * 1024 * 1024,
+      });
+    });
+
+    ['listResponseFeed', 'headResponseFeed'].forEach((method) => {
+      it(`${method} rejects a malformed request URL with 400`, async () => {
+        const ctx = validContext({ url: 'not an absolute URL' });
+        const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
+        expect(res.status).to.equal(400);
+        expect(res.headers.get('x-error')).to.equal('Request URL is invalid');
+        expect(serviceStub.getResponseFeed).not.to.have.been.called;
+      });
+
+      ['', '&geoTargetId=2840&languageCode=en'].forEach((marketQuery) => {
+        ['%0D%0Ainjected%3Avalue', 'x'.repeat(2000)].forEach((key) => {
+          [true, false].forEach((repeated) => {
+            it(`${method} safely reports ${repeated ? 'repeated' : 'unsupported'} caller keys in ${marketQuery ? 'market' : 'brand'} mode (${key.length})`, async () => {
+              const ctx = validContext({
+                url: feedUrl(`?date=2026-09-07${marketQuery}&${key}=1${repeated ? `&${key}=2` : ''}`),
+              });
+              const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
+              expect(res.status).to.equal(400);
+              expect(res.headers.get('x-error')).to.contain(
+                repeated ? 'Repeated query parameter' : 'Unsupported query parameter',
+              );
+              expect(res.headers.get('x-error')).not.to.match(/[\r\n]/);
+              expect(res.headers.get('x-error').length).to.be.at.most(500);
+              expect(serviceStub.getResponseFeed).not.to.have.been.called;
+            });
+          });
+        });
+      });
+
+      it(`${method} keeps canonical catalog markets whose project ID is missing`, async () => {
+        const ctx = validContext({
+          url: feedUrl('?date=2026-09-07'),
+          brandSemrushProjects: [marketProject({ getSemrushProjectId: () => '' })],
+        });
+        const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getResponseFeed).to.have.been.calledOnce;
+        if (method === 'listResponseFeed') {
+          const body = await readBody(res);
+          expect(body.slice.markets).to.deep.equal([
+            { geoTargetId: 2840, languageCode: 'en', region: 'US' },
+          ]);
+          expect(body.data[0].market).to.equal(null);
+        }
+      });
+
+      it(`${method} refuses the organization parent in brand mode`, async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'subworkspace', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+        });
+        const ctx = validContext({ url: feedUrl('?date=2026-09-07') });
+        const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
+        expect(res.status).to.equal(409);
+        expect(serviceStub.getResponseFeed).not.to.have.been.called;
+      });
+
+      it(`${method} preserves catalog duplicates if invalid data bypasses live uniqueness`, async () => {
+        const ctx = validContext({
+          url: feedUrl('?date=2026-09-07'),
+          brandSemrushProjects: [marketProject(), marketProject()],
+        });
+        const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getResponseFeed).to.have.been.calledOnce;
+        if (method === 'listResponseFeed') {
+          const body = await readBody(res);
+          const market = { geoTargetId: 2840, languageCode: 'en', region: 'US' };
+          expect(body.slice.markets).to.deep.equal([market, market]);
+        }
+      });
+
+      ['', '&geoTargetId=2840&languageCode=en'].forEach((marketQuery) => {
+        ['date', 'offset', 'pageSize', 'geoTargetId', 'languageCode', 'unknown', 'tagPath']
+          .forEach((key) => {
+            it(`${method} rejects repeated ${key} in ${marketQuery ? 'market' : 'brand'} mode`, async () => {
+              const ctx = validContext({
+                url: feedUrl(`?date=2026-09-07${marketQuery}&${key}=1&${key}=2`),
+              });
+              const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
+              expect(res.status).to.equal(400);
+              expect(serviceStub.getResponseFeed).not.to.have.been.called;
+              expect(res.headers.get('x-error')).to.contain('Repeated query parameter');
+              if (method === 'headResponseFeed') {
+                expect(await res.text()).to.equal('');
+              }
+            });
+          });
+      });
+
+      [
+        () => [],
+        () => [marketProject({ getDeletedAt: () => '2026-09-01T00:00:00Z' })],
+        () => [marketProject({ getGeoTargetId: () => 999999999 })],
+        () => [marketProject({ getLanguageCode: () => ' ' })],
+        () => [marketProject({ getBrandId: () => PROJECT_ID_B })],
+      ].forEach((makeProjects, index) => {
+        it(`${method} returns 404 without Elements for unusable brand markets (${index})`, async () => {
+          const ctx = validContext({
+            url: feedUrl('?date=2026-09-07'), brandSemrushProjects: makeProjects(),
+          });
+          const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
+          expect(res.status).to.equal(404);
+          expect(serviceStub.getResponseFeed).not.to.have.been.called;
+        });
+      });
+
+      it(`${method} preserves rate limits in brand mode`, async () => {
+        const ctx = validContext({ url: feedUrl('?date=2026-09-07') });
+        serviceStub.getResponseFeed.rejects(new AdminRateLimitError('61'));
+        const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
+        expect(res.status).to.equal(429);
+        expect(res.headers.get('retry-after')).to.equal('61');
+        expect(serviceStub.getResponseFeed).to.have.been.calledOnce;
+      });
+    });
+
+    it('enforces the outbound byte ceiling including brand markets and row annotations', async () => {
+      const ctx = validContext({ url: feedUrl('?date=2026-09-07') });
+      const res = await ElementsController(ctx, fakeLog(), {
+        ...ENV, BRAND_CLAIMS_MAX_OUTBOUND_BYTES: '1',
+      }).listResponseFeed(ctx);
+      expect(res.status).to.equal(502);
+      expect(serviceStub.getResponseFeed).to.have.been.calledOnce;
+    });
+
     it('returns one page with the resolved market slice', async () => {
       const ctx = validContext();
       const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
@@ -4008,6 +4246,11 @@ describe('ElementsController', () => {
           const res = await (method === 'HEAD'
             ? controller.headResponseFeed(ctx) : controller.listResponseFeed(ctx));
           expect(res.status).to.equal(400);
+          if (!query.includes('geoTargetId=') || !query.includes('languageCode=')) {
+            expect(res.headers.get('x-error')).to.equal(
+              'geoTargetId and languageCode must be provided together',
+            );
+          }
           if (method === 'HEAD') {
             expect(await res.text()).to.equal('');
           }

@@ -279,6 +279,7 @@ paths:
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/sentiment-overview:
     $ref: './serenity-api.yaml#/v2-serenity-brand-presence-sentiment-overview'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses:
+    # GET/HEAD share additive brand-wide mode; paired market selectors retain market mode.
     $ref: './serenity-api.yaml#/v2-serenity-brand-presence-responses'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/subreddits:
     $ref: './serenity-api.yaml#/v2-serenity-brand-presence-subreddits'

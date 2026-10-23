@@ -64,4 +64,20 @@ describe('ResponseFeedDto', () => {
     expect(execution.brand_mentions).to.have.lengthOf(2);
     expect(execution.sources).to.have.lengthOf(2);
   });
+
+  it('preserves brand market annotations and nulls without sharing mutable row values', () => {
+    const market = { geoTargetId: 2840, languageCode: 'en', region: 'US' };
+    const executions = [{ ...row, market }, { ...row, projectId: 'deleted', market: null }];
+    const page = {
+      offset: 3, pageSize: 2, returned: 2, rowCount: 8, nextOffset: 5,
+    };
+    const slice = {
+      scope: 'brand', date: row.date, model: row.model, markets: [market],
+    };
+    const result = ResponseFeedDto.toEnvelopeJSON({ data: executions, page, slice });
+    expect(result).to.deep.equal({ data: executions, page, slice });
+    result.data[0].market.region = 'changed';
+    expect(market.region).to.equal('US');
+    expect(result.data[1].market).to.equal(null);
+  });
 });

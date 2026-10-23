@@ -12,12 +12,15 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { ctx } from './harness.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 import adminCooldown, { createAdminCooldown } from '../../../src/support/elements/admin-cooldown.js';
 import { resetPostgres, seedBrandClaimsHeadFixture } from './seed.js';
+import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import {
-  BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, ORG_1_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID,
+  BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, NON_EXISTENT_BRAND_ID,
+  ORG_1_ID, ORG_2_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID,
 } from '../shared/seed-ids.js';
 
 const feedUrl = (brandId, query = 'geoTargetId=2356&languageCode=en&date=2026-09-07') => (
@@ -35,14 +38,17 @@ describe('Brand Claims response feed persistence boundaries', () => {
   let originalFetch;
   let sandbox;
 
-  beforeEach(async () => {
+  before(async () => {
+    await resetPostgres();
+    await seedBrandClaimsHeadFixture();
+  });
+
+  beforeEach(() => {
     originalFetch = globalThis.fetch;
     sandbox = sinon.createSandbox();
     const cooldown = createAdminCooldown();
     sandbox.stub(adminCooldown, 'remainingMs').callsFake(cooldown.remainingMs);
     sandbox.stub(adminCooldown, 'block').callsFake(cooldown.block);
-    await resetPostgres();
-    await seedBrandClaimsHeadFixture();
   });
 
   afterEach(() => {
@@ -189,5 +195,414 @@ describe('Brand Claims response feed persistence boundaries', () => {
 
     expect(response.status).to.equal(404);
     expect(response.body.message).to.equal('No owned Semrush project matches the requested market');
+  });
+});
+
+describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', () => {
+  let originalFetch;
+  let sandbox;
+  let calls;
+
+  const date = '2026-09-07';
+  const indiaProject = 'it-brand-markets-live-in';
+  const usaProject = 'zz-it-brand-claims-responses-live-us';
+  const deletedProject = 'it-brand-markets-deleted-de';
+  const unknownProject = 'it-brand-claims-responses-unmapped';
+  const india = { geoTargetId: 2356, languageCode: 'en', region: 'IN' };
+  const usa = { geoTargetId: 2840, languageCode: 'en', region: 'US' };
+  const execution = (projectId, prompt) => ({
+    project_id: projectId,
+    prompt,
+    response: `Synthetic answer for ${prompt}`,
+    date: `${date}T00:00:00Z`,
+    model: 'search-gpt',
+    responses: 1,
+    sources: ['https://example.com/source'],
+    tags: [],
+    brand_mentions: JSON.stringify([{ brand: 'Example', mentions: 1 }]),
+    future_metadata: { flags: [false, 0, null] },
+  });
+  const expectedRow = (row, market) => {
+    const { project_id: projectId, ...metadata } = row;
+    return {
+      ...metadata,
+      projectId,
+      date,
+      brand_mentions: JSON.parse(row.brand_mentions),
+      market,
+    };
+  };
+
+  function interceptElements(handler) {
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+      if (!url.includes('/elements/')) {
+        return originalFetch(input, init);
+      }
+      const body = init?.body ? JSON.parse(init.body) : await input.clone().json();
+      calls.push({ url, body });
+      return handler(body.render_data ?? body);
+    };
+  }
+
+  function serveRows(rows) {
+    interceptElements((payload) => {
+      const { offset, limit } = payload.pagination;
+      return new Response(JSON.stringify({
+        blocks: {
+          data: rows.slice(offset, offset + limit),
+          data_statistics: [{ rowCount: rows.length }],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+  }
+
+  before(async () => {
+    await resetPostgres();
+    await seedBrandClaimsHeadFixture();
+    const response = await fetch(
+      `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}/brand_to_semrush_projects`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          brand_id: BRAND_1_ID,
+          semrush_project_id: usaProject,
+          semrush_location_id: 2840,
+          language: 'en',
+          deleted_at: null,
+          updated_by: 'seed',
+        }),
+      },
+    );
+    expect(response.status, await response.text()).to.equal(201);
+  });
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    sandbox = sinon.createSandbox();
+    const cooldown = createAdminCooldown();
+    sandbox.stub(adminCooldown, 'remainingMs').callsFake(cooldown.remainingMs);
+    sandbox.stub(adminCooldown, 'block').callsFake(cooldown.block);
+    calls = [];
+    serveRows([]);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    sandbox.restore();
+  });
+
+  it('keeps global project order across pages even when live market order is reversed', async () => {
+    // The newest mapping (US) leads the catalog, but its project ID sorts after India's.
+    const rows = [
+      execution(unknownProject, 'A unmapped market'),
+      execution(deletedProject, 'A deleted market'),
+      execution(indiaProject, 'A India market'),
+      execution(indiaProject, 'B India market'),
+      execution(indiaProject, 'C India market crossing a page boundary'),
+      execution('it-brand-markets-noncountry', 'A subnational market'),
+      execution(usaProject, 'A US market'),
+    ];
+    serveRows(rows);
+    const markets = await ctx.httpClient.s2sSentimentRead.get(
+      `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/markets`,
+    );
+    expect(markets.status).to.equal(200);
+    expect(markets.body.markets).to.have.deep.members([india, usa]);
+    expect([india, usa]).to.deep.equal([...markets.body.markets].reverse());
+    expect(calls).to.have.length(0);
+
+    const pages = [];
+    const pageSize = 2;
+    for (const offset of [0, 2, 4, 6]) {
+      // Pagination is sequential, just as a consumer follows nextOffset.
+      // eslint-disable-next-line no-await-in-loop
+      const response = await ctx.httpClient.s2sSentimentRead.get(
+        feedUrl(BRAND_1_ID, `date=${date}&offset=${offset}&pageSize=${pageSize}`),
+      );
+      expect(response.status).to.equal(200);
+      expect(response.body).to.have.all.keys('data', 'page', 'slice');
+      expect(response.body.page).to.deep.equal({
+        offset,
+        pageSize,
+        returned: Math.min(pageSize, rows.length - offset),
+        rowCount: rows.length,
+        nextOffset: offset + pageSize >= rows.length ? null : offset + pageSize,
+      });
+      expect(response.body.slice).to.deep.equal({
+        scope: 'brand', date, model: 'search-gpt', markets: markets.body.markets,
+      });
+      expect(response.body.data.map((row) => row.projectId)).to.deep.equal(
+        rows.slice(offset, offset + pageSize).map((row) => row.project_id),
+      );
+      expect(calls).to.have.length(pages.length + 1);
+      pages.push(response.body.data);
+    }
+    const rowMarkets = [null, null, india, india, india, null, usa];
+    expect(pages.flat()).to.deep.equal(
+      rows.map((row, index) => expectedRow(row, rowMarkets[index])),
+    );
+    const upstreamUrl = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`
+          + `/apis/v4-raw/external-api/v1/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
+          + `/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}`;
+    calls.forEach(({ url, body }, index) => {
+      expect(url).to.equal(upstreamUrl);
+      expect(body).to.have.all.keys('render_data');
+      expect(body.render_data).not.to.have.property('project_id');
+      expect(body.render_data.statistics).to.deep.equal({
+        rowCount: { col: '*', func: 'count' },
+      });
+      expect(body.render_data.filters).to.deep.equal({
+        simple: { CBF_date__start: date, CBF_date__end: date },
+        advanced: {
+          op: 'and',
+          filters: [
+            { op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }] },
+            { op: 'gte', val: date, col: 'CBF_date__start' },
+            { op: 'lte', val: date, col: 'CBF_date__end' },
+          ],
+        },
+      });
+      expect(body.render_data.pagination).to.deep.equal({
+        limit: pageSize,
+        offset: index * pageSize,
+        sort_columns: ['project_id asc', 'prompt asc', 'model asc', 'date asc'],
+      });
+    });
+  });
+
+  it('HEAD reports the brand total from one probe including unknown and deleted projects', async () => {
+    serveRows([
+      execution(deletedProject, 'A'),
+      execution(indiaProject, 'B'),
+      execution(unknownProject, 'C'),
+      execution(usaProject, 'D'),
+    ]);
+    const response = await ctx.httpClient.s2sSentimentRead.head(
+      feedUrl(BRAND_1_ID, `date=${date}`),
+    );
+    expectBodyless(response, 200, '4');
+    expect(calls).to.have.length(1);
+    expect(calls[0].body.render_data).not.to.have.property('project_id');
+    expect(calls[0].body.render_data.pagination).to.include({ limit: 1, offset: 0 });
+  });
+
+  it('distinguishes an empty brand corpus from a brand without live markets', async () => {
+    const response = await ctx.httpClient.s2sSentimentRead.get(
+      feedUrl(BRAND_CLAIMS_EMPTY_BRAND_ID, `date=${date}`),
+    );
+    expect(response.status).to.equal(200);
+    expect(response.body).to.deep.equal({
+      data: [],
+      page: {
+        offset: 0, pageSize: 500, returned: 0, rowCount: 0, nextOffset: null,
+      },
+      slice: {
+        scope: 'brand', date, model: 'search-gpt', markets: [usa],
+      },
+    });
+    const head = await ctx.httpClient.s2sSentimentRead.head(
+      feedUrl(BRAND_CLAIMS_EMPTY_BRAND_ID, `date=${date}`),
+    );
+    expectBodyless(head, 200, '0');
+    expect(calls).to.have.length(2);
+  });
+
+  ['get', 'head'].forEach((method) => {
+    ['geoTargetId=2356', 'languageCode=en'].forEach((selector) => {
+      it(`${method} rejects only one market selector without contacting Elements: ${selector}`, async () => {
+        const response = await ctx.httpClient.s2sSentimentRead[method](
+          feedUrl(BRAND_1_ID, `date=${date}&${selector}`),
+        );
+        expect(response.status).to.equal(400);
+        expect(response.headers.get('x-error')).to.equal(
+          'geoTargetId and languageCode must be provided together',
+        );
+        expect(calls).to.have.length(0);
+        if (method === 'head') {
+          expectBodyless(response, 400);
+        }
+      });
+    });
+
+    ['brand', 'market'].forEach((scope) => {
+      [
+        `date=${date}`,
+        'offset=0',
+        'pageSize=2',
+        'geoTargetId=2356',
+        'languageCode=en',
+        'unknown=value',
+        '%0D%0Ainjected%3Avalue=1',
+      ].forEach((duplicate) => {
+        it(`${method} rejects repeated ${duplicate.split('=')[0]} in ${scope} mode`, async () => {
+          const selectors = scope === 'market' ? '&geoTargetId=2356&languageCode=en' : '';
+          const response = await ctx.httpClient.s2sSentimentRead[method](
+            feedUrl(BRAND_1_ID, `date=${date}&offset=0&pageSize=2${selectors}`
+                  + `&${duplicate}&${duplicate}`),
+          );
+          expect(response.status).to.equal(400);
+          expect(response.headers.get('x-error')).not.to.match(/[\r\n]/);
+          expect(response.headers.get('x-error').length).to.be.at.most(500);
+          expect(calls).to.have.length(0);
+          if (method === 'head') {
+            expectBodyless(response, 400);
+          }
+        });
+      });
+    });
+
+    [
+      ['missing authentication', 'user', BRAND_1_ID, ORG_1_ID, 401, { Authorization: undefined }],
+      ['missing capability', 's2sConsumerReadOnly', BRAND_1_ID, ORG_1_ID, 403],
+      ['denied tenant', 'user', BRAND_1_ID, ORG_2_ID, 403],
+      ['brand outside requested tenant', 'admin', BRAND_1_ID, ORG_2_ID, 404],
+      ['unknown brand', 'admin', NON_EXISTENT_BRAND_ID, ORG_1_ID, 404],
+    ].forEach(([label, persona, brandId, orgId, status, headers]) => {
+      it(`${method} enforces ${label} before a brand-wide upstream request`, async () => {
+        const response = await ctx.httpClient[persona][method](
+          feedUrl(brandId, `date=${date}`).replace(`/orgs/${ORG_1_ID}/`, `/orgs/${orgId}/`),
+          headers,
+        );
+        expect(response.status).to.equal(status);
+        expect(calls).to.have.length(0);
+        if (method === 'head') {
+          expectBodyless(response, status);
+        }
+      });
+    });
+
+    [
+      ['another date', { date: '2026-09-14' }, 1],
+      ['another model', { model: 'perplexity' }, 1],
+      ['impossible row count', {}, 0],
+    ].forEach(([label, changes, rowCount]) => {
+      it(`${method} rejects upstream ${label} rather than dropping rows or returning a false count`, async () => {
+        interceptElements(() => new Response(JSON.stringify({
+          blocks: {
+            data: [{ ...execution(unknownProject, 'A synthetic prompt'), ...changes }],
+            data_statistics: [{ rowCount }],
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        const response = await ctx.httpClient.s2sSentimentRead[method](
+          feedUrl(BRAND_1_ID, `date=${date}`),
+        );
+        expect(response.status).to.equal(502);
+        expect(calls).to.have.length(1);
+        if (method === 'head') {
+          expectBodyless(response, 502);
+        }
+      });
+    });
+
+    it(`${method} preserves a brand-wide upstream 429 and Retry-After`, async () => {
+      interceptElements(() => new Response(null, {
+        status: 429, headers: { 'Retry-After': '60' },
+      }));
+      const response = await ctx.httpClient.s2sSentimentRead[method](
+        feedUrl(BRAND_1_ID, `date=${date}`),
+      );
+      expect(response.status).to.equal(429);
+      expect(response.headers.get('retry-after')).to.equal('60');
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+      expect(calls).to.have.length(1);
+      if (method === 'head') {
+        expectBodyless(response, 429);
+      } else {
+        expect(response.body.error).to.equal('semrushAdminRateLimited');
+      }
+    });
+  });
+
+  it('admits interactive tenant reads and leaves market-mode output unchanged', async () => {
+    const promiseToken = 'it-brand-claims promise/token';
+    const promiseHeaders = { 'x-promise-token': encodeURIComponent(promiseToken) };
+    const exchangeToken = sandbox.stub().resolves({
+      access_token: 'it-brand-claims-ims-access-token',
+      promise_token: 'it-brand-claims-rotated-token',
+    });
+    const clientFactory = sandbox.stub(ImsPromiseClient, 'createFrom').returns({ exchangeToken });
+    const row = execution(indiaProject, 'A market execution');
+    serveRows([row]);
+    const withoutPromise = await ctx.httpClient.user.get(feedUrl(BRAND_1_ID));
+    expect(withoutPromise.status).to.equal(401);
+    expect(clientFactory.callCount).to.equal(0);
+    expect(calls).to.have.length(0);
+
+    const response = await ctx.httpClient.user.get(feedUrl(BRAND_1_ID), promiseHeaders);
+    expect(response.status).to.equal(200);
+    const { market: _, ...marketRow } = expectedRow(row, india);
+    expect(response.body).to.deep.equal({
+      data: [marketRow],
+      page: {
+        offset: 0, pageSize: 500, returned: 1, rowCount: 1, nextOffset: null,
+      },
+      slice: {
+        geoTargetId: 2356, languageCode: 'en', date, model: 'search-gpt',
+      },
+    });
+    expect(calls).to.have.length(1);
+    expect(calls[0].body.project_id).to.equal(indiaProject);
+    const brand = await ctx.httpClient.user.get(
+      feedUrl(BRAND_1_ID, `date=${date}`),
+      promiseHeaders,
+    );
+    expect(brand.status).to.equal(200);
+    expect(brand.body.data).to.deep.equal([expectedRow(row, india)]);
+    expect(calls).to.have.length(2);
+    expect(calls[1].body).not.to.have.property('project_id');
+    const upstreamUrl = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`
+      + `/enterprise/pages/api/v3/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
+      + `/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}/data`;
+    expect(calls.map((call) => call.url)).to.deep.equal([upstreamUrl, upstreamUrl]);
+    expect(clientFactory.callCount).to.equal(2);
+    expect(exchangeToken.callCount).to.equal(2);
+    sandbox.assert.alwaysCalledWith(exchangeToken, promiseToken);
+  });
+
+  it('rejects a persisted brand with only deleted markets before making a probe', async () => {
+    const setDeletedAt = async (deletedAt) => {
+      const response = await originalFetch(
+        `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`
+            + `/brand_to_semrush_projects?brand_id=eq.${BRAND_CLAIMS_EMPTY_BRAND_ID}`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ deleted_at: deletedAt }),
+        },
+      );
+      expect(response.status, await response.text()).to.equal(204);
+    };
+    try {
+      await setDeletedAt('2026-09-01T00:00:00.000Z');
+      const markets = await ctx.httpClient.admin.get(
+        `/v2/orgs/${ORG_1_ID}/brands/${BRAND_CLAIMS_EMPTY_BRAND_ID}/markets`,
+      );
+      expect(markets.status).to.equal(200);
+      expect(markets.body).to.deep.equal({ markets: [] });
+      const get = await ctx.httpClient.s2sSentimentRead.get(
+        feedUrl(BRAND_CLAIMS_EMPTY_BRAND_ID, `date=${date}`),
+      );
+      expect(get.status).to.equal(404);
+      const head = await ctx.httpClient.s2sSentimentRead.head(
+        feedUrl(BRAND_CLAIMS_EMPTY_BRAND_ID, `date=${date}`),
+      );
+      expectBodyless(head, 404);
+      expect(calls).to.have.length(0);
+    } finally {
+      await setDeletedAt(null);
+    }
+    const restored = await ctx.httpClient.admin.get(
+      `/v2/orgs/${ORG_1_ID}/brands/${BRAND_CLAIMS_EMPTY_BRAND_ID}/markets`,
+    );
+    expect(restored.status).to.equal(200);
+    expect(restored.body.markets).to.have.length(1);
   });
 });

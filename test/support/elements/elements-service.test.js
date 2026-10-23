@@ -17,6 +17,7 @@ import sinonChai from 'sinon-chai';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { createElementsService } from '../../../src/support/elements/elements-service.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
+import { ElementsTransportError } from '../../../src/support/elements/errors.js';
 import {
   RAW_SENTIMENT_WEEK,
   SENTIMENT_MENTIONS_TOTAL,
@@ -35,6 +36,146 @@ const INTENT_VALUES = Object.values(INTENT_VALUE);
 
 use(chaiAsPromised);
 use(sinonChai);
+
+describe('createElementsService brand-wide response feed', () => {
+  let sandbox;
+  let transport;
+  let service;
+  const execution = (overrides = {}) => ({
+    project_id: 'any-project',
+    prompt: 'Which shoes are best?',
+    response: 'A complete answer',
+    date: '2026-09-07',
+    model: 'search-gpt',
+    responses: 1,
+    sources: [],
+    tags: [],
+    ...overrides,
+  });
+  const raw = (rows, rowCount) => ({
+    blocks: { data: rows, data_statistics: [{ rowCount }] },
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    transport = { fetchElement: sandbox.stub() };
+    service = createElementsService(transport);
+  });
+
+  afterEach(() => sandbox.restore());
+
+  it('fetches one unrestricted Elements page, retaining every project and brand-total pagination', async () => {
+    transport.fetchElement.resolves(raw([
+      execution(),
+      execution({ project_id: 'deleted-project' }),
+      execution({ project_id: 'unknown-project', date: '2026-09-07T00:00:00Z' }),
+    ], 100));
+    const result = await service.getResponseFeed('workspace-1', {
+      date: '2026-09-07', offset: 10, pageSize: 3, maxUpstreamBytes: 1234,
+    });
+    expect(transport.fetchElement).to.have.been.calledOnceWithExactly(
+      'workspace-1',
+      ELEMENT_IDS.BRAND_CLAIMS_RESPONSES,
+      sinon.match({
+        statistics: { rowCount: { col: '*', func: 'count' } },
+        filters: {
+          simple: { CBF_date__start: '2026-09-07', CBF_date__end: '2026-09-07' },
+          advanced: {
+            op: 'and',
+            filters: [
+              { op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }] },
+              { op: 'gte', val: '2026-09-07', col: 'CBF_date__start' },
+              { op: 'lte', val: '2026-09-07', col: 'CBF_date__end' },
+            ],
+          },
+        },
+        pagination: {
+          offset: 10,
+          limit: 3,
+          sort_columns: ['project_id asc', 'prompt asc', 'model asc', 'date asc'],
+        },
+      }),
+      {
+        timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 1234, redactWorkspaceInErrors: true,
+      },
+    );
+    expect(transport.fetchElement.firstCall.args[2]).not.to.have.property('project_id');
+    expect(result.data.map((row) => row.projectId)).to.deep.equal([
+      'any-project', 'deleted-project', 'unknown-project',
+    ]);
+    expect(result.page).to.deep.equal({
+      offset: 10, pageSize: 3, returned: 3, rowCount: 100, nextOffset: 13,
+    });
+  });
+
+  [
+    ['another date', { date: '2026-09-08' }],
+    ['another model', { model: 'perplexity' }],
+  ].forEach(([name, overrides]) => {
+    it(`still rejects a brand-wide row from ${name}`, async () => {
+      transport.fetchElement.resolves(raw([execution(overrides)], 1));
+      await expect(service.getResponseFeed('workspace-1', {
+        date: '2026-09-07',
+      })).to.be.rejectedWith('outside the requested slice');
+      expect(transport.fetchElement).to.have.been.calledOnce;
+    });
+  });
+
+  [
+    ['overfull page', () => raw([execution(), execution()], 2), { pageSize: 1 }],
+    ['impossible count', () => raw([execution()], 0), {}],
+    ['empty nonterminal page', () => raw([], 1), {}],
+  ].forEach(([name, makeRaw, options]) => {
+    it(`rejects brand-wide ${name}`, async () => {
+      transport.fetchElement.resolves(makeRaw());
+      await expect(service.getResponseFeed('workspace-1', {
+        date: '2026-09-07', ...options,
+      })).to.be.rejectedWith(ElementsTransportError).and.eventually.have.property('status', 502);
+      expect(transport.fetchElement).to.have.been.calledOnce;
+    });
+  });
+
+  it('returns a terminal brand page without probing another page', async () => {
+    transport.fetchElement.resolves(raw([execution()], 11));
+    const result = await service.getResponseFeed('workspace-1', {
+      date: '2026-09-07', offset: 10, pageSize: 1,
+    });
+    expect(result.page.nextOffset).to.equal(null);
+    expect(transport.fetchElement).to.have.been.calledOnce;
+  });
+
+  it('retains upstream project/prompt order and page boundaries without client-side sorting', async () => {
+    const data = [
+      execution({ project_id: 'project-a', prompt: 'a' }),
+      execution({ project_id: 'project-a', prompt: 'b' }),
+      execution({ project_id: 'project-a', prompt: 'c' }),
+      execution({ project_id: 'project-b', prompt: 'a' }),
+    ];
+    const assertPage = async (offset) => {
+      transport.fetchElement.onCall(offset / 2).resolves(raw(data.slice(offset, offset + 2), 4));
+      const result = await service.getResponseFeed('workspace-1', {
+        date: '2026-09-07', offset, pageSize: 2,
+      });
+      expect(result.data).to.deep.equal(data.slice(offset, offset + 2).map((row) => {
+        const { project_id: projectId, ...metadata } = row;
+        return { ...metadata, projectId };
+      }));
+      expect(result.page).to.deep.equal({
+        offset, pageSize: 2, returned: 2, rowCount: 4, nextOffset: offset === 0 ? 2 : null,
+      });
+      const payload = transport.fetchElement.getCall(offset / 2).args[2];
+      expect(payload).not.to.have.property('project_id');
+      expect(payload.pagination).to.deep.equal({
+        offset,
+        limit: 2,
+        sort_columns: ['project_id asc', 'prompt asc', 'model asc', 'date asc'],
+      });
+    };
+    await assertPage(0);
+    await assertPage(2);
+    expect(transport.fetchElement).to.have.been.calledTwice;
+  });
+});
 
 const RAW_BRANDS = {
   blocks: {

@@ -2,6 +2,72 @@
 
 This document is the runtime reference for the `/v2/orgs/:spaceCatId/brands/:brandId/serenity/*` endpoints. The OpenAPI contract is in [`docs/openapi/serenity-api.yaml`](./openapi/serenity-api.yaml); this file covers what an operator needs to verify a deploy and onboard a customer.
 
+## Brand Claims response feed
+
+`GET|HEAD /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses`
+requires `date=<Monday>`. Omit both `geoTargetId` and `languageCode` for a brand-wide
+read; supply both for the existing market read. Exactly one selector or any repeated
+query key returns 400, including repeated unknown keys or identical values.
+
+Brand mode makes one combined Elements request per page, without `project_id`.
+The existing `search-gpt` model, exact Monday bounds, and stable
+`project_id asc,prompt asc,model asc,date asc` ordering apply. It does not fan out
+over markets or re-sort rows by market. `page.rowCount` is the brand-total upstream
+count; offsets and `nextOffset` remain in that global ordering.
+`slice` is `{scope: 'brand', date, model: 'search-gpt', markets}`, with the same
+live owned market values and order as `GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets`.
+Each row adds `market: {geoTargetId, languageCode, region}` or `market: null` when
+its project is unknown, deleted, or not a live owned mapping. Such rows remain in
+the feed and count. No live markets returns 404 for consumer S3 fallback.
+Market mode adds no row or envelope keys.
+
+Attribution is server-authoritative: brand mode replaces any upstream `market`
+metadata with the live mapping or null. The API does not drop deleted-project rows
+from this feed: doing so changes brand totals and offsets.
+The catalog projection deliberately uses the markets endpoint's whole-country and
+nonblank-language rules, without adding a project-ID gate. A catalog market whose
+project ID is missing remains in `slice.markets`; unmatched rows have null attribution.
+All-subnational mappings produce an empty catalog and therefore 404. Consumers
+must use the 404 status for fallback, not match the legacy market-scoped error text.
+
+The unscoped Elements read relies on the brand-exclusive sub-workspace binding
+(`brands_semrush_sub_workspace_id_key`) and the authorization refusal when that
+binding equals the organization parent. Live market uniqueness is enforced by
+`uq_brand_to_semrush_slice_live`; project ownership by `uq_brand_to_semrush_project`.
+The feed preserves catalog values/order even if invalid duplicate mappings bypass
+those database constraints; it does not silently deduplicate them. Market mode
+continues to reject ambiguous mappings with 409. The shared catalog builder emits
+one aggregated warning for invalid locations/languages per request, not per row;
+that diagnostic is intentionally retained rather than suppressing data-quality errors.
+Duplicate query rejection is intentional in both modes; consumers must send each
+key once, and a market fallback is not permission to retry duplicate keys.
+
+HEAD uses a single one-row Elements probe and returns the selected scope's total
+in `X-Response-Row-Count`, with an empty body and `Cache-Control: no-store`.
+Errors omit the count; existing `Retry-After`/`X-Error` behavior is unchanged.
+The page-size cap (500), upstream byte budget, and
+`BRAND_CLAIMS_MAX_OUTBOUND_BYTES` remain unchanged. This change introduces no new
+configuration or market-count limit.
+
+The human-controlled deployment order is:
+
+1. Land the [specification amendment](https://github.com/Adobe-AEM-Sites/mysticat-architecture/pull/102) (merged).
+2. Deploy this additive API brand mode to production.
+3. Deploy Mystique's brand walk with per-market fallback on 400, compatible with old and new APIs.
+4. Only after the API and every Mystique pod are live, deploy audit-worker's single brand HEAD and removal of `MAX_MARKETS`.
+5. Remove per-market fallbacks after soak.
+
+Mystique must preserve its legacy digest/row identities independently of the API's
+global project ordering. New audit-worker checkpoint-free 429 deferrals cannot be
+consumed by old workers requiring checkpoint arrays; drain or reconcile new
+deferrals before worker rollback or mixed old versions. This API change neither
+merges nor deploys those consumers.
+
+Unit and PostgreSQL integration tests cover the additive mode, query validation,
+attribution, counts, pagination, and authorization. No new deployed e2e scenario
+is needed: this change reuses the existing route/auth/infra wiring and adds no
+consumer workflow within this repository.
+
 ## Prompt deletion audit logs
 
 Flat-workspace and subworkspace bulk deletions emit one `Serenity prompt delete`

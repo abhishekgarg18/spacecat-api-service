@@ -727,13 +727,13 @@ export function createElementsService(transport, log) {
     },
 
     /**
-     * Fetches one page of one owned market's Brand Claims executions for one Monday.
+     * Fetches one page of brand-wide or one owned market's Brand Claims executions.
      * The controller resolves ownership; this layer makes exactly one combined-element call,
      * validates the returned slice, and derives pagination from explicit upstream rowCount.
      *
      * @param {string} workspaceId - Server-resolved Semrush sub-workspace UUID.
      * @param {object} params
-     * @param {string} params.projectId - Server-resolved Semrush project UUID.
+     * @param {string} [params.projectId] - Server-resolved project; omitted for brand scope.
      * @param {string} params.date - Exact selected Monday (YYYY-MM-DD).
      * @param {number} params.offset - Non-negative row offset.
      * @param {number} params.pageSize - Page size in 1..500.
@@ -769,7 +769,8 @@ export function createElementsService(transport, log) {
         throw new ElementsTransportError(502, 'Brand Claims returned an empty nonterminal page');
       }
       for (const row of data) {
-        if (row.projectId !== projectId || row.date !== date || row.model !== 'search-gpt') {
+        if ((projectId !== undefined && row.projectId !== projectId)
+          || row.date !== date || row.model !== 'search-gpt') {
           throw new ElementsTransportError(502, 'Brand Claims row is outside the requested slice');
         }
       }

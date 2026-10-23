@@ -15677,7 +15677,7 @@ SerenityBrandPresenceResponseFeedRecord:
   properties:
     projectId:
       type: string
-      description: Server-resolved Semrush project for the selected market.
+      description: Upstream Semrush project; checked against the selected project in market mode. Brand mode retains unknown or deleted projects with market null.
     brand_mentions:
       type: array
       description: |
@@ -15731,6 +15731,11 @@ SerenityBrandPresenceResponseFeedSlice:
       enum: [search-gpt]
 
 SerenityBrandPresenceResponseFeed:
+  oneOf:
+    - $ref: '#/SerenityBrandPresenceMarketResponseFeed'
+    - $ref: '#/SerenityBrandPresenceBrandResponseFeed'
+
+SerenityBrandPresenceMarketResponseFeed:
   type: object
   additionalProperties: false
   required: [data, page, slice]
@@ -15740,6 +15745,43 @@ SerenityBrandPresenceResponseFeed:
       items: { $ref: '#/SerenityBrandPresenceResponseFeedRecord' }
     page: { $ref: '#/SerenityBrandPresenceResponseFeedPage' }
     slice: { $ref: '#/SerenityBrandPresenceResponseFeedSlice' }
+
+SerenityBrandPresenceBrandResponseFeedRecord:
+  allOf:
+    - $ref: '#/SerenityBrandPresenceResponseFeedRecord'
+    - type: object
+      required: [market]
+      properties:
+        market:
+          description: Live owned market for projectId, or null for an unknown or deleted project. Attribution never filters execution rows.
+          oneOf:
+            - $ref: '#/BrandMarket'
+            - type: 'null'
+
+SerenityBrandPresenceBrandResponseFeedSlice:
+  type: object
+  additionalProperties: false
+  required: [scope, date, model, markets]
+  properties:
+    scope: { type: string, enum: [brand] }
+    date: { type: string, format: date }
+    model: { type: string, enum: [search-gpt] }
+    markets:
+      type: array
+      minItems: 1
+      description: Same live owned market values and order as GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets. No market-count cap.
+      items: { $ref: '#/BrandMarket' }
+
+SerenityBrandPresenceBrandResponseFeed:
+  type: object
+  additionalProperties: false
+  required: [data, page, slice]
+  properties:
+    data:
+      type: array
+      items: { $ref: '#/SerenityBrandPresenceBrandResponseFeedRecord' }
+    page: { $ref: '#/SerenityBrandPresenceResponseFeedPage' }
+    slice: { $ref: '#/SerenityBrandPresenceBrandResponseFeedSlice' }
 
 SerenityBrandPresenceSubreddits:
   type: object

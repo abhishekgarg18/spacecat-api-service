@@ -1684,7 +1684,8 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(common.map(({ name, in: location }) => `${location}:${name}`)).to.deep.equal([
       'path:spaceCatId', 'path:brandId', 'query:geoTargetId', 'query:languageCode', 'query:date',
     ]);
-    common.forEach((parameter) => expect(parameter.required, parameter.name).to.equal(true));
+    common.forEach((parameter) => expect(parameter.required, parameter.name)
+      .to.equal(!['geoTargetId', 'languageCode'].includes(parameter.name)));
     expect(common[0].schema.format).to.equal('uuid');
     expect(common[1].schema.format).to.equal('uuid');
     expect(common[2].schema).to.deep.equal({ type: 'integer', minimum: 1 });
@@ -1737,6 +1738,10 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     });
     expect(head.responses['200'].headers['X-Response-Row-Count'].required).to.equal(true);
     expect(head.responses['200'].headers['Cache-Control'].schema.enum).to.deep.equal(['no-store']);
+    expect(get.description).to.include('repeating any query key');
+    expect(get.description).to.include('exactly one Elements call per page');
+    expect(get.description).to.include('project_id asc, prompt asc, model asc, date asc');
+    expect(get.description).to.include('Rows are never dropped or reordered');
   });
 
   it('documents admin-key 429 on every standalone Elements operation', () => {
@@ -2053,6 +2058,65 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     const { brand_mentions: mentions, ...withoutMentions } = row;
     expect(mentions).to.be.an('array');
     expect(validate(withoutMentions)).to.equal(true);
+  });
+
+  it('validates both documented response-feed examples without changing the market envelope', () => {
+    const operation = opsByOperationId.get('listSerenityBrandPresenceResponses');
+    const schema = operation.responseSchema(200);
+    const validate = responseValidator('listSerenityBrandPresenceResponses', 200, schema);
+    const { examples } = operation.operation.responses['200'].content['application/json'];
+    expect(validate(examples.market.value), JSON.stringify(validate.errors)).to.equal(true);
+    expect(examples.market.value.slice).not.to.have.property('scope');
+    expect(examples.market.value.data[0]).not.to.have.property('market');
+    expect(validate(examples.brand.value), JSON.stringify(validate.errors)).to.equal(true);
+    expect(examples.brand.value.data[1].market).to.equal(null);
+    const brand = structuredClone(examples.brand.value);
+    delete brand.data[0].market;
+    expect(validate(brand)).to.equal(false);
+    brand.data[0].market = { geoTargetId: 2840, languageCode: 'en' };
+    expect(validate(brand)).to.equal(false);
+    brand.data[0].market.region = 'US';
+    brand.slice.markets = [];
+    expect(validate(brand)).to.equal(false);
+  });
+
+  it('brand-mode GET and HEAD conform to the response-feed contract', async () => {
+    const market = { geoTargetId: 2840, languageCode: 'en', region: 'US' };
+    const fixture = {
+      ...FIXTURES.listSerenityBrandPresenceResponses,
+      query: { date: '2026-08-24' },
+      handlerResult: {
+        ...FIXTURES.listSerenityBrandPresenceResponses.handlerResult,
+        data: FIXTURES.listSerenityBrandPresenceResponses.handlerResult.data
+          .map((row) => ({ ...row, market })),
+      },
+    };
+    const { elementsServiceStubs } = activateFixture(fixture);
+    const response = await elementsController.listResponseFeed(fakeContext({ query: fixture.query }));
+    expect(response.status).to.equal(200);
+    const body = await readJsonBody(response);
+    expect(body.slice).to.deep.equal({
+      scope: 'brand', date: '2026-08-24', model: 'search-gpt', markets: [market],
+    });
+    const validate = responseValidator(
+      'listSerenityBrandPresenceResponses',
+      200,
+      opsByOperationId.get('listSerenityBrandPresenceResponses').responseSchema(200),
+    );
+    expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);
+    expect(elementsServiceStubs.getResponseFeed).to.have.been.calledOnce;
+
+    const headFixture = {
+      ...FIXTURES.headSerenityBrandPresenceResponses,
+      handlerResult: { data: [], page: { rowCount: 4888 } },
+    };
+    const headState = activateFixture(headFixture);
+    const head = await elementsController.headResponseFeed(fakeContext({ query: fixture.query }));
+    expect(head.status).to.equal(200);
+    expect(head.headers.get('x-response-row-count')).to.equal('4888');
+    expect(head.headers.get('cache-control')).to.equal('no-store');
+    expect(await head.text()).to.equal('');
+    expect(headState.elementsServiceStubs.getResponseFeed).to.have.been.calledOnce;
   });
 
   for (const value of ['[]', null, {}]) {

@@ -2914,13 +2914,13 @@ v2-serenity-brand-presence-responses:
       schema: { type: string, format: uuid }
     - name: geoTargetId
       in: query
-      required: true
-      description: Geo target of one market owned by the brand.
+      required: false
+      description: Geo target of one market owned by the brand. Supply together with languageCode; omit both for brand-wide mode.
       schema: { type: integer, minimum: 1 }
     - name: languageCode
       in: query
-      required: true
-      description: Language code paired with geoTargetId in the brand market mapping.
+      required: false
+      description: Language code paired with geoTargetId in the brand market mapping. Supply both market selectors or neither.
       schema: { type: string, minLength: 1 }
     - name: date
       in: query
@@ -2929,13 +2929,29 @@ v2-serenity-brand-presence-responses:
       schema: { type: string, format: date }
   get:
     tags: [serenity]
-    summary: One paginated market slice of Brand Claims responses
+    summary: One paginated brand-wide or market slice of Brand Claims responses
     description: |
-      Returns one page from combined Semrush element `ba1264b1` for exactly one
-      brand-owned market, one selected Monday, and model `search-gpt`. The service
-      resolves the brand sub-workspace and Semrush project; callers cannot supply either.
+      Returns one page from combined Semrush element `ba1264b1` for one selected
+      Monday and model `search-gpt`. Omit both geoTargetId and languageCode for
+      brand-wide mode, or supply both for the existing one-market mode. Supplying
+      exactly one market selector, or repeating any query key (even an unknown key
+      or the same value), returns 400 on GET and HEAD.
+      The service resolves the brand sub-workspace; callers cannot supply it.
+      Market mode also resolves the owned Semrush project and keeps its existing
+      response shape, without scope, markets, or per-row market additions.
+      Brand mode makes exactly one Elements call per page, omitting project_id,
+      without per-market fanout. It preserves upstream order:
+      project_id asc, prompt asc, model asc, date asc.
+      Brand slice metadata is {scope: 'brand', date, model: 'search-gpt', markets};
+      markets contains the same live owned market values and order as
+      GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets.
+      Each brand-mode row adds market with geoTargetId, languageCode, and region,
+      or null if projectId is not a live owned market mapping (including a deleted
+      project). Rows are never dropped or reordered for market attribution.
+      A brand with no live markets returns 404 so consumers can use S3 fallback.
       `rowCount` is the upstream corpus count and `nextOffset` is null exactly when the
-      returned page reaches it. Source order is preserved exactly because current Claims
+      returned page reaches it; brand mode uses the brand-total count, not a sum
+      of market probes. Source order is preserved exactly because current Claims
       numeric citations resolve by source-array index.
       The SerenityBrandPresenceResponseFeedRecord schema defines complete-row retention,
       field normalization, optional metadata, and upstream validation rules. blocks.data
@@ -2974,11 +2990,16 @@ v2-serenity-brand-presence-responses:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityBrandPresenceResponseFeed' }
+            examples:
+              brand:
+                $ref: './examples.yaml#/SerenityBrandPresenceBrandResponseFeed'
+              market:
+                $ref: './examples.yaml#/SerenityBrandPresenceMarketResponseFeed'
       '400': { $ref: './responses.yaml#/400' }
       '403': &responseFeedForbidden
         description: Caller lacks access to the organization or brand.
       '404':
-        description: Organization, brand, sub-workspace, or owned market was not found. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        description: Organization, brand, sub-workspace, or owned market was not found, or brand mode has no live markets. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3003,10 +3024,11 @@ v2-serenity-brand-presence-responses:
 
   head:
     tags: [serenity]
-    summary: Check whether a Brand Claims market slice contains responses
+    summary: Check whether a Brand Claims brand or market slice contains responses
     description: |
-      Applies the GET operation's organization, brand, sub-workspace, and owned-market
-      checks. Queries the same production Semrush element using offset 0 and pageSize 1;
+      Applies the GET operation's organization, brand, sub-workspace, query, and
+      owned-market checks, with the same brand-versus-market selection.
+      Queries the same production Semrush element using offset 0 and pageSize 1;
       this is not a native upstream HEAD request. The probed row undergoes GET's strict
       upstream validation, including brand_mentions; malformed values return a bodyless
       502 rather than a successful count. Application-returned responses
@@ -3015,7 +3037,7 @@ v2-serenity-brand-presence-responses:
       callers must require a valid count header on a 200 response.
 
       HTTP 200 alone does not indicate data availability: read X-Response-Row-Count.
-      Zero means the selected market/Monday corpus is empty; a positive count means
+      Zero means the selected brand-or-market/Monday corpus is empty; a positive count means
       responses are available. Error responses omit this header and must not be
       interpreted as an empty successful feed.
       Optional offset/pageSize parameters are validated as for GET but do not change
@@ -3038,7 +3060,7 @@ v2-serenity-brand-presence-responses:
         description: Slice checked; inspect the count header to determine availability.
         headers:
           X-Response-Row-Count:
-            description: Total responses in the selected market/Monday slice.
+            description: Total responses in the selected brand-or-market/Monday slice; brand mode returns the brand total.
             required: true
             schema: { type: integer, minimum: 0 }
           Cache-Control:
@@ -3049,7 +3071,7 @@ v2-serenity-brand-presence-responses:
         description: Missing or invalid authentication.
       '403': *responseFeedForbidden
       '404':
-        description: Organization, brand, active Serenity, sub-workspace, or owned market not found. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        description: Organization, brand, active Serenity, sub-workspace, or owned market not found, or brand mode has no live markets. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
       '409':
         description: Ambiguous market mapping or misconfigured sub-workspace. Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
       '429':

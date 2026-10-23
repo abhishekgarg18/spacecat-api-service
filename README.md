@@ -65,6 +65,13 @@ concurrent revisions, replay, and atomic stale-batch rejection.
 
 ### Semrush proxy (`/serenity/*`)
 
+The Brand Claims response feed supports a brand-wide GET/HEAD by omitting both
+`geoTargetId` and `languageCode` and supplying the selected Monday as `date`.
+Paired market selectors retain the existing market response shape. Brand mode
+uses one Elements call per page, includes live market metadata, and preserves
+unknown/deleted-project rows with `market: null`. Existing page and byte limits
+remain unchanged. See the [feed and rollout contract](docs/serenity.md#brand-claims-response-feed).
+
 Admin-key Elements calls forward 429/Retry-After without in-process retries and
 keep a cooldown per warm Lambda environment. No database, infrastructure or flag
 is required; bearer-token retry behavior is unchanged. Requests and local
