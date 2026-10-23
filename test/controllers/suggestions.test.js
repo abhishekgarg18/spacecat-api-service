@@ -4566,6 +4566,131 @@ describe('Suggestions Controller', () => {
       expect(postSlackMessageStub.firstCall.args[1]).to.include('ASO Link');
     });
 
+    describe('offsite suggestion feedback', () => {
+      let recordStub;
+      let OffsiteController;
+      let offsiteController;
+
+      before(async () => {
+        OffsiteController = await esmock('../../src/controllers/suggestions.js', {
+          '../../src/support/offsite-suggestion-feedback.js': {
+            OFFSITE_FEEDBACK_STATUSES: ['SKIPPED', 'FIXED'],
+            recordOffsiteSuggestionFeedback: (...args) => recordStub(...args),
+          },
+        });
+      });
+
+      beforeEach(() => {
+        recordStub = sandbox.stub().resolves(true);
+        offsiteController = OffsiteController({
+          dataAccess: mockSuggestionDataAccess, pathInfo: { headers: {} }, ...authContext,
+        }, mockSqs, {
+          AUTOFIX_JOBS_QUEUE: 'https://autofix-jobs-queue',
+          LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'https://llmo-experimentation-engine-queue',
+        });
+      });
+
+      it('records feedback when a single suggestion is marked skipped, with the previous status', async () => {
+        const before = suggs[0].status;
+        const response = await offsiteController.patchSuggestion({
+          params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID, suggestionId: SUGGESTION_IDS[0] },
+          data: { status: 'SKIPPED', skipReason: 'TOO_RISKY', skipDetail: 'Too risky for us' },
+          ...context,
+        });
+        expect(response.status).to.equal(200);
+        expect(recordStub).to.have.been.calledOnce;
+        const [, params] = recordStub.firstCall.args;
+        expect(params.previousStatus).to.equal(before);
+        expect(params.suggestion.getStatus()).to.equal('SKIPPED');
+        expect(params.site).to.exist;
+        expect(params.opportunity).to.exist;
+      });
+
+      it('records feedback when a single suggestion is marked fixed', async () => {
+        const response = await offsiteController.patchSuggestion({
+          params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID, suggestionId: SUGGESTION_IDS[0] },
+          data: { status: 'FIXED' },
+          ...context,
+        });
+        expect(response.status).to.equal(200);
+        expect(recordStub).to.have.been.calledOnce;
+        expect(recordStub.firstCall.args[1].suggestion.getStatus()).to.equal('FIXED');
+      });
+
+      it('does not record anything when the status did not change', async () => {
+        const response = await offsiteController.patchSuggestion({
+          params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID, suggestionId: SUGGESTION_IDS[0] },
+          data: { rank: 42 },
+          ...context,
+        });
+        expect(response.status).to.equal(200);
+        expect(recordStub).to.not.have.been.called;
+      });
+
+      it('does not record a bulk entry that only edits the reason of an already skipped suggestion', async () => {
+        suggs[1].status = 'SKIPPED';
+        const response = await offsiteController.patchSuggestionsStatus({
+          params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+          data: [
+            { id: SUGGESTION_IDS[0], status: 'SKIPPED', skipReason: 'TOO_RISKY' },
+            { id: SUGGESTION_IDS[1], status: 'SKIPPED', skipReason: 'ALREADY_IMPLEMENTED' },
+          ],
+          ...context,
+        });
+        expect(response.status).to.equal(207);
+        expect(recordStub).to.have.been.calledOnce;
+        expect(recordStub.firstCall.args[1].suggestion.getId()).to.equal(SUGGESTION_IDS[0]);
+      });
+
+      it('still returns 200 for a bulk item whose status was saved when the opportunity lookup fails later', async () => {
+        const entity = mockSuggestionEntity(suggs[0]);
+        mockSuggestion.findById.callsFake(async (id) => (id === SUGGESTION_IDS[0] ? entity : null));
+        const original = entity.getOpportunity;
+        // The opportunity is loaded once for the access check; the writer must reuse it.
+        let lookups = 0;
+        entity.getOpportunity = async function getOpportunity() {
+          lookups += 1;
+          if (lookups > 1) {
+            throw new Error('opportunity lookup failed');
+          }
+          return original.call(this);
+        };
+        try {
+          const response = await offsiteController.patchSuggestionsStatus({
+            params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+            data: [{ id: SUGGESTION_IDS[0], status: 'FIXED' }],
+            ...context,
+          });
+          const body = await response.json();
+          expect(body.suggestions[0].statusCode).to.equal(200);
+          expect(body.metadata.failed).to.equal(0);
+          expect(recordStub).to.have.been.calledOnce;
+          expect(recordStub.firstCall.args[1].opportunity).to.exist;
+          expect(lookups).to.equal(1);
+        } finally {
+          entity.getOpportunity = original;
+        }
+      });
+
+      it('records one event per suggestion in a bulk status change, only for skipped and fixed', async () => {
+        const response = await offsiteController.patchSuggestionsStatus({
+          params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+          data: [
+            { id: SUGGESTION_IDS[0], status: 'SKIPPED', skipReason: 'TOO_RISKY' },
+            { id: SUGGESTION_IDS[1], status: 'FIXED' },
+            { id: SUGGESTION_IDS[2], status: 'APPROVED' },
+          ],
+          ...context,
+        });
+        expect(response.status).to.equal(207);
+        const statuses = recordStub.getCalls().map((call) => call.args[1].suggestion.getStatus());
+        expect(statuses.sort()).to.deep.equal(['FIXED', 'SKIPPED']);
+        recordStub.getCalls().forEach((call) => {
+          expect(call.args[1].previousStatus).to.be.a('string');
+        });
+      });
+    });
+
     it('sends PLG skip Slack alert for each newly-SKIPPED suggestion via patchSuggestionsStatus', async () => {
       const postSlackMessageStub = sandbox.stub().resolves();
       const ControllerWithSlack = await esmock.p('../../src/controllers/suggestions.js', {

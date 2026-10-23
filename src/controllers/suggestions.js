@@ -50,6 +50,7 @@ import {
 import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import TokowakaClient, { ROUTING_VALIDATOR_TYPE } from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
+import { OFFSITE_FEEDBACK_STATUSES, recordOffsiteSuggestionFeedback } from '../support/offsite-suggestion-feedback.js';
 import { SuggestionDto, SUGGESTION_VIEWS, SUGGESTION_SKIP_REASONS } from '../dto/suggestion.js';
 import { isValidLocale } from '../utils/validations.js';
 import { applyFieldProjection } from '../utils/field-projection.js';
@@ -1329,12 +1330,14 @@ function SuggestionsController(ctx, sqs, env) {
       }
 
       let isNewSkipTransition = false;
+      let previousStatus = null;
       if (hasText(status) && status !== suggestion.getStatus()) {
         const { valid, error } = validateSkipFields(status, skipReason, skipDetail);
         if (!valid) {
           return badRequest(error);
         }
         hasUpdates = true;
+        previousStatus = suggestion.getStatus();
         suggestion.setStatus(status);
         if (status === SuggestionModel.STATUSES.SKIPPED) {
           isNewSkipTransition = true;
@@ -1370,6 +1373,12 @@ function SuggestionsController(ctx, sqs, env) {
         if (isNewSkipTransition) {
           postPlgSuggestionSkipAlert(site, opportunity, updatedSuggestion, context)
             .catch((err) => context.log.error(`PLG skip alert failed: ${err.message}`));
+        }
+        if (previousStatus) {
+          // Best-effort: it logs and swallows its own failures, never fails the update.
+          await recordOffsiteSuggestionFeedback(context, {
+            site, opportunity, suggestion: updatedSuggestion, previousStatus,
+          });
         }
         return ok(SuggestionDto.toJSON(updatedSuggestion));
       }
@@ -1647,6 +1656,15 @@ function SuggestionsController(ctx, sqs, env) {
           const opp = await suggestion.getOpportunity();
           postPlgSuggestionSkipAlert(site, opp, updatedSuggestion, context, isPlgSite)
             .catch((err) => context.log.error(`PLG skip alert failed: ${err.message}`));
+        }
+        if (currentStatus !== status && OFFSITE_FEEDBACK_STATUSES.includes(status)) {
+          // Best-effort: it logs and swallows its own failures, never fails the update.
+          await recordOffsiteSuggestionFeedback(context, {
+            site,
+            opportunity,
+            suggestion: updatedSuggestion,
+            previousStatus: currentStatus,
+          });
         }
         return {
           index,

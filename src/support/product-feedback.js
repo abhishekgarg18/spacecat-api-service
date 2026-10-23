@@ -45,6 +45,8 @@ export function validateProductFeedbackStorage(context, logName, unavailableMess
  * @param {object} context Request context.
  * @param {object} site Access-checked Site model.
  * @param {object} options Surface-specific persistence options.
+ *   `internalUserIdSuffixes` (optional string[]) marks a writer as internal when their IMS user id
+ *   ends with one of these suffixes, in addition to the Adobe email-domain check.
  * @returns {Promise<Response>} 202 when stored (or already stored).
  */
 export async function storeProductFeedback(context, site, options) {
@@ -60,6 +62,7 @@ export async function storeProductFeedback(context, site, options) {
     redactRecordFields = false,
     siteScopedIdentity = true,
     markerMatches,
+    internalUserIdSuffixes = [],
     buildRecordKey,
     afterPersist,
     logName,
@@ -132,8 +135,12 @@ export async function storeProductFeedback(context, site, options) {
   const internalAddress = [profile.trial_email, profile.preferred_username, profile.email]
     .map(trimmed)
     .find((value) => value);
-  const internal = typeof internalAddress === 'string'
-    && internalAddress.toLowerCase().endsWith('@adobe.com');
+  // A surface can also name user-id suffixes that mark staff (offsite suggestions: the Adobe
+  // enterprise directory), for writers whose profile carries no readable address.
+  const loweredUserId = String(rawUserId).toLowerCase();
+  const internal = (typeof internalAddress === 'string'
+    && internalAddress.toLowerCase().endsWith('@adobe.com'))
+    || internalUserIdSuffixes.some((suffix) => loweredUserId.endsWith(suffix.toLowerCase()));
   // rawUserId is guaranteed present (the check above returned 500 otherwise),
   // so userId always lands; email only when it resolves.
   const submitter = {
