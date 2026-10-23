@@ -1,3 +1,10 @@
+# [1.884.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.883.0...v1.884.0) (2026-10-23)
+
+
+### Features
+
+* **market-discovery:** add domains and sources endpoints with cached, paginated loading ([#258](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/258)) ([013a484](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/013a484291b4e10138fc2fe4ba5b7fc2db0fa78a))
+
 # [1.883.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.882.2...v1.883.0) (2026-10-23)
 
 
