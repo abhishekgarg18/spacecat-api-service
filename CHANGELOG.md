@@ -1,3 +1,10 @@
+## [1.885.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.885.0...v1.885.1) (2026-10-23)
+
+
+### Bug Fixes
+
+* **serenity:** record NEEDS_REAUTH on the brand when provisioning fails before the handler (LLMO-8443) ([#265](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/265)) ([cddfeb2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/cddfeb2e65d1cfe80d869cd087931535fd798fbf))
+
 # [1.885.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.884.0...v1.885.0) (2026-10-23)
 
 
