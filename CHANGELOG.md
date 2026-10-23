@@ -1,3 +1,10 @@
+# [1.885.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.884.0...v1.885.0) (2026-10-23)
+
+
+### Features
+
+* **llmo:** record offsite suggestion skips and fixes as product feedback ([#266](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/266)) ([f79db74](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f79db743ee54c950e0398359624af2a1dcdfce80))
+
 # [1.884.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.883.0...v1.884.0) (2026-10-23)
 
 
