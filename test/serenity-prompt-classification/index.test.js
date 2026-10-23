@@ -23,6 +23,10 @@ import {
 import {
   ALIAS_RECONCILIATION_PLAN_SHUTDOWN_RESERVE_MS,
 } from '../../src/support/serenity/handlers/alias-reconciliation-plan-job.js';
+import {
+  PROVISION_WORKSPACE_JOB_TYPE,
+  REAUTH_REQUIRED_MESSAGE,
+} from '../../src/support/serenity/handlers/provision-workspace-job.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -82,6 +86,8 @@ describe('serenity-prompt-classification worker entry', () => {
   let deleteStoredCsvStub;
   let archiveFailedPromptImportCsvStub;
   let claimPromptImportAlertStub;
+  let promoteProvisioningFailedStub;
+  let recordTerminalFailureStub;
   let reportCsvImportStub;
 
   beforeEach(async () => {
@@ -102,6 +108,8 @@ describe('serenity-prompt-classification worker entry', () => {
       key: `serenity/failed-prompt-imports/${params.orgId}/${params.brandId}/${params.jobId}.csv`,
     }));
     claimPromptImportAlertStub = sandbox.stub().resolves(true);
+    promoteProvisioningFailedStub = sandbox.stub().resolves({ id: 'brand-1' });
+    recordTerminalFailureStub = sandbox.stub();
     reportCsvImportStub = sandbox.stub().resolves('posted');
 
     ({
@@ -154,6 +162,12 @@ describe('serenity-prompt-classification worker entry', () => {
       '../../src/support/serenity/handlers/activate-markets-job.js': {
         activateMarketsJobHandler: activateMarketsJobHandlerStub,
         ACTIVATE_MARKETS_JOB_TYPE: 'serenity-activate-markets',
+      },
+      '../../src/support/brands-storage.js': {
+        promoteProvisioningFailed: promoteProvisioningFailedStub,
+      },
+      '../../src/support/serenity/provisioning-metrics.js': {
+        recordProvisioningTerminalFailure: recordTerminalFailureStub,
       },
     }));
   });
@@ -310,6 +324,147 @@ describe('serenity-prompt-classification worker entry', () => {
     expect(job.getError().code).to.equal('NEEDS_REAUTH');
     expect(invalidateStub).to.not.have.been.called;
     expect(job.save).to.have.been.called;
+  });
+
+  // LLMO-8443: a promise token IMS rejects fails inside the RUNNER's own exchange, before the
+  // handler is dispatched, so `provisionWorkspaceHandler`'s own failure bookkeeping never runs.
+  // Without the recorder below the brand row stayed `pending` with a NULL error and nothing ever
+  // revisited it (there is no scheduled sweep), which is how a paying customer's brand was
+  // stranded for hours with no in-product recovery.
+  describe('NEEDS_REAUTH on a provisioning job', () => {
+    function makeProvisioningJob() {
+      const job = makeJob('IN_PROGRESS', PROVISION_WORKSPACE_JOB_TYPE);
+      job.setMetadata({
+        ...job.getMetadata(),
+        brandId: 'brand-1',
+        organizationId: 'org-1',
+        attemptId: 'attempt-1',
+      });
+      return job;
+    }
+
+    function makeProvisioningContext(job) {
+      const ctx = makeContext(job);
+      ctx.dataAccess.services = { postgrestClient: { from: () => {} } };
+      return ctx;
+    }
+
+    it('records the failure on the brand row with the retry-oriented message', async () => {
+      const job = makeProvisioningJob();
+      const ctx = makeProvisioningContext(job);
+      exchangeAndPersistStub.rejects(new NeedsReauthError('dead token'));
+
+      await run({ jobId: job.getId(), type: PROVISION_WORKSPACE_JOB_TYPE }, ctx);
+
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getError().code).to.equal('NEEDS_REAUTH');
+      expect(promoteProvisioningFailedStub).to.have.been.calledOnce;
+      // The attempt id is what scopes the underlying compare-and-set, so a newer attempt that
+      // already superseded this one cannot be clobbered (that CAS itself is covered in
+      // test/support/brands-storage-provisioning.test.js).
+      expect(promoteProvisioningFailedStub.firstCall.args[0]).to.include({
+        brandId: 'brand-1',
+        organizationId: 'org-1',
+        attemptId: 'attempt-1',
+        error: REAUTH_REQUIRED_MESSAGE,
+      });
+      // Pin where the client comes from: reading it from the wrong place would silently
+      // reintroduce the stranded-brand bug with every other assertion still green.
+      expect(promoteProvisioningFailedStub.firstCall.args[0].postgrestClient)
+        .to.equal(ctx.dataAccess.services.postgrestClient);
+      expect(recordTerminalFailureStub).to.have.been.calledWith('pre-dispatch-reauth');
+    });
+
+    // An earlier hop that detached the canonical pointer requeues with this flag. The handler's
+    // own failure paths demote in that case; skipping it here would leave an `active` brand with
+    // a NULL sub-workspace, which elmo's brand-presence view filters out entirely.
+    it('demotes an unbound brand when an earlier hop abandoned the pointer', async () => {
+      const job = makeProvisioningJob();
+      job.setMetadata({ ...job.getMetadata(), abandonedCanonicalPointer: true });
+      const ctx = makeProvisioningContext(job);
+      exchangeAndPersistStub.rejects(new NeedsReauthError('dead token'));
+
+      await run({ jobId: job.getId(), type: PROVISION_WORKSPACE_JOB_TYPE }, ctx);
+
+      expect(promoteProvisioningFailedStub.firstCall.args[0].demoteIfUnbound).to.equal(true);
+    });
+
+    it('does not demote when no hop abandoned a pointer', async () => {
+      const job = makeProvisioningJob();
+      const ctx = makeProvisioningContext(job);
+      exchangeAndPersistStub.rejects(new NeedsReauthError('dead token'));
+
+      await run({ jobId: job.getId(), type: PROVISION_WORKSPACE_JOB_TYPE }, ctx);
+
+      expect(promoteProvisioningFailedStub.firstCall.args[0].demoteIfUnbound).to.equal(false);
+    });
+
+    it('logs and emits nothing when the attempt was already superseded', async () => {
+      // The CAS matched no pending row: a newer attempt won, or the brand was deleted mid-flight.
+      // Correct behaviour, but it must be distinguishable from a successful record.
+      const job = makeProvisioningJob();
+      const ctx = makeProvisioningContext(job);
+      exchangeAndPersistStub.rejects(new NeedsReauthError('dead token'));
+      promoteProvisioningFailedStub.resolves(null);
+
+      await run({ jobId: job.getId(), type: PROVISION_WORKSPACE_JOB_TYPE }, ctx);
+
+      expect(job.getError().code).to.equal('NEEDS_REAUTH');
+      expect(ctx.log.info).to.have.been.called;
+      expect(recordTerminalFailureStub).to.not.have.been.called;
+    });
+
+    it('leaves the brand row alone for a non-provisioning job type', async () => {
+      // Full provisioning metadata ON PURPOSE: with ids missing, this test would pass via the
+      // identifier guard and would not fail if the job-type check were deleted.
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts');
+      job.setMetadata({
+        ...job.getMetadata(), brandId: 'brand-1', organizationId: 'org-1', attemptId: 'attempt-1',
+      });
+      const ctx = makeProvisioningContext(job);
+      exchangeAndPersistStub.rejects(new NeedsReauthError('dead token'));
+
+      await run({ jobId: job.getId(), type: 'serenity-classify-prompts' }, ctx);
+
+      expect(job.getError().code).to.equal('NEEDS_REAUTH');
+      expect(promoteProvisioningFailedStub).to.not.have.been.called;
+    });
+
+    // Metadata predating the attempt columns: there is nothing to scope the CAS to, and guessing
+    // would risk clobbering an unrelated attempt. Each id is dropped on its own so the test fails
+    // if any one of them stops being required.
+    ['brandId', 'organizationId', 'attemptId'].forEach((missing) => {
+      it(`skips the write when ${missing} is absent`, async () => {
+        const job = makeProvisioningJob();
+        const metadata = { ...job.getMetadata() };
+        delete metadata[missing];
+        job.setMetadata(metadata);
+        const ctx = makeProvisioningContext(job);
+        exchangeAndPersistStub.rejects(new NeedsReauthError('dead token'));
+
+        await run({ jobId: job.getId(), type: PROVISION_WORKSPACE_JOB_TYPE }, ctx);
+
+        expect(job.getError().code).to.equal('NEEDS_REAUTH');
+        expect(promoteProvisioningFailedStub).to.not.have.been.called;
+        expect(ctx.log.warn).to.have.been.called;
+      });
+    });
+
+    it('still reaches terminal state when the brand-row write throws', async () => {
+      // Best-effort: a secondary failure here must never mask the terminal job state the caller
+      // is about to persist, nor turn a handled reauth into an unhandled rejection.
+      const job = makeProvisioningJob();
+      const ctx = makeProvisioningContext(job);
+      exchangeAndPersistStub.rejects(new NeedsReauthError('dead token'));
+      promoteProvisioningFailedStub.rejects(new Error('postgrest down'));
+
+      await run({ jobId: job.getId(), type: PROVISION_WORKSPACE_JOB_TYPE }, ctx);
+
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getError().code).to.equal('NEEDS_REAUTH');
+      expect(job.save).to.have.been.called;
+      expect(ctx.log.error).to.have.been.called;
+    });
   });
 
   it('rethrows non-reauth exchange errors', async () => {

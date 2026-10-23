@@ -68,7 +68,10 @@ import {
 import {
   provisionWorkspaceHandler,
   PROVISION_WORKSPACE_JOB_TYPE,
+  REAUTH_REQUIRED_MESSAGE,
 } from '../support/serenity/handlers/provision-workspace-job.js';
+import { promoteProvisioningFailed } from '../support/brands-storage.js';
+import { recordProvisioningTerminalFailure } from '../support/serenity/provisioning-metrics.js';
 import {
   activateBrandWorkspaceJobHandler,
   ACTIVATE_BRAND_WORKSPACE_JOB_TYPE,
@@ -191,6 +194,68 @@ const LEASE_REQUIRED_JOB_TYPES = new Set([
 
 function requiresJobLease(jobType, metadata) {
   return LEASE_REQUIRED_JOB_TYPES.has(jobType) || isPromptImportJob(jobType, metadata);
+}
+
+/**
+ * Records a terminal provisioning failure on the BRAND row for a job this runner fails *outside*
+ * the handler.
+ *
+ * `provisionWorkspaceHandler` records its own failures, but a promise token rejected by IMS fails
+ * during the runner's own exchange, before the handler is dispatched — so nothing wrote to the
+ * brand and it stayed `pending` with no error. Nothing reconciles that: every staleness check on
+ * the server is request-driven (LLMO-8443).
+ *
+ * Scoped to the provisioning job type: the chained activate-markets job runs after the brand is
+ * already `ready`, so its failure leaves no pending row to strand.
+ *
+ * Best-effort, mirroring the handler's own `failBestEffort` — it must never mask the terminal job
+ * state the caller is about to persist. The write is a CAS on attempt id AND `status = 'pending'`,
+ * so it cannot clobber a newer attempt and a redelivery is a no-op.
+ * @param {object} context
+ * @param {object} log
+ * @param {string} jobId
+ * @param {object} metadata - `brandId`, `organizationId`, `attemptId`, `abandonedCanonicalPointer`.
+ * @param {string} failureReason - A sanitized, id-free, customer-visible message.
+ */
+async function recordProvisioningFailure(context, log, jobId, metadata, failureReason) {
+  const { brandId, organizationId, attemptId } = metadata ?? {};
+  if (!brandId || !organizationId || !attemptId) {
+    // Pre-attempt-column metadata: there is nothing to scope the CAS to, and guessing risks
+    // clobbering an unrelated attempt. Logged because on-call cannot otherwise tell this apart
+    // from a successful record.
+    log?.warn?.('[serenity-job-runner] cannot record provisioning failure: attempt identifiers missing', {
+      jobId, brandId, organizationId, attemptId,
+    });
+    return;
+  }
+  try {
+    const recorded = await promoteProvisioningFailed({
+      brandId,
+      organizationId,
+      attemptId,
+      error: failureReason,
+      postgrestClient: context.dataAccess?.services?.postgrestClient,
+      // An earlier hop may have detached the canonical pointer and requeued with this flag. The
+      // handler's own failure paths demote in exactly that case; not doing so here would leave an
+      // `active` brand with a NULL sub-workspace, which elmo's brand-presence view filters out
+      // entirely. `abandonedPointerThisHop` has no analogue here — the handler never ran.
+      demoteIfUnbound: metadata.abandonedCanonicalPointer === true,
+      log,
+    });
+    if (!recorded) {
+      // The CAS found no pending row for this attempt: a newer attempt superseded it, or the
+      // brand was deleted/deactivated mid-flight. Correct, but not the same as having recorded.
+      log?.info?.('[serenity-job-runner] provisioning failure not recorded; attempt superseded', {
+        jobId, brandId, attemptId,
+      });
+      return;
+    }
+    recordProvisioningTerminalFailure('pre-dispatch-reauth');
+  } catch (failError) {
+    log?.error?.('[serenity-job-runner] failed to record provisioning failure on the brand row', {
+      jobId, brandId, attemptId, error: failError?.message,
+    });
+  }
 }
 
 function isTerminalPromptImportFailure(job) {
@@ -747,6 +812,11 @@ export async function run(message, context) {
           await invalidateJobPromiseToken(context, job, tokenSource);
         } else {
           await job.save();
+        }
+        // The handler never ran, so it could not record this on the brand itself. Without this
+        // the row stays `pending` with a NULL error and nothing ever revisits it.
+        if (storedJobType === PROVISION_WORKSPACE_JOB_TYPE) {
+          await recordProvisioningFailure(context, log, jobId, metadata, REAUTH_REQUIRED_MESSAGE);
         }
         await cleanupStoredPromptImportCsv(context, job, jobId);
         return ok();

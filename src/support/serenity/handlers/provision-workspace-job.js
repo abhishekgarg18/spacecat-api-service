@@ -158,6 +158,16 @@ export const ATTEMPT_STALLED_MESSAGE = 'Semrush sub-workspace provisioning could
 export const UNEXPECTED_ERROR_MESSAGE = 'Semrush sub-workspace provisioning failed due to an '
   + 'unexpected error; it must be re-created';
 
+// The delegated promise token was rejected by IMS before this handler ever ran, so the runner
+// fails the job outside the handler and nothing here records it. Unlike every other message
+// above, the action is RETRY rather than re-create: the credential failed, not the provisioning,
+// and a retry mints a fresh one. (A requeued hop may already have created a candidate workspace;
+// a user Retry drains it via `staleCandidateWorkspaceId`, so "retry" stays the correct advice.)
+// Lives with its siblings so a brand's `semrush_provisioning_error` reads consistently whichever
+// path failed it.
+export const REAUTH_REQUIRED_MESSAGE = 'Semrush sub-workspace provisioning was not authorized '
+  + 'because the sign-in that started it is no longer valid; retry to continue';
+
 /**
  * Best-effort cleanup of a candidate this invocation itself FRESHLY created, once it turns
  * out we no longer own the attempt (a compare-and-set write lost the race). Never tears down
