@@ -1,3 +1,11 @@
+# [1.890.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.889.1...v1.890.0) (2026-10-26)
+
+
+### Features
+
+* **llmo:** serve weekly impact-highlights artifacts | LLMO-7967 ([#174](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/174)) ([1364e87](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1364e87f6392c56923371f62fb11327ee4c8aace)), closes [spacecat-infrastructure#7](https://github.com/spacecat-infrastructure/issues/7) [adobe-rnd/llmo-data-retrieval-service#3485](https://github.com/adobe-rnd/llmo-data-retrieval-service/issues/3485) [#196](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/196) [#3499](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3499)
+* **preflight:** remove the retired V1 /preflight/jobs API (SITES-54547) ([#269](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/269)) ([dcb0299](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/dcb0299887538806e1a3190d17766588501a2ad2)), closes [mysticat-data-service#85](https://github.com/mysticat-data-service/issues/85) [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.889.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.889.0...v1.889.1) (2026-10-26)
 
 
