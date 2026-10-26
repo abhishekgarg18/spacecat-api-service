@@ -147,6 +147,25 @@ returns `409` unchanged; POST can refill an empty active row (`200`). Refills an
 but only when the saved capability set changed. Reordering, duplicates, or
 omitting the automatically added View capability do not trigger another email
 when the saved set is unchanged.
+Both endpoints accept an optional `role` (`admin`, `deployer`, `editor`, or `viewer`).
+The notification helper maps recognized values to `Brand Admin`, `Brand Deployer`,
+`Brand Editor`, or `Brand Viewer` and passes the HTML-escaped display label as Post
+Office `templateData.role_name` alongside the persisted capability flags. The template
+renders this label without mapping role identifiers. The label is included only if the
+saved capability set exactly matches the supplied role's preset, ignoring order and
+duplicates:
+
+| Role | Required saved capabilities (all prefixed with `llmo/`) |
+| --- | --- |
+| `admin` | `can_view`, `can_onboard`, `can_configure`, `can_deploy`, `can_manage_users` |
+| `deployer` | `can_view`, `can_onboard`, `can_configure`, `can_deploy` |
+| `editor` | `can_view`, `can_onboard`, `can_configure` |
+| `viewer` | `can_view` |
+
+Invalid, missing, or mismatched roles omit the template variable without blocking
+capability writes or otherwise-triggered emails.
+The role is email-only metadata: it is not stored, does not determine permissions,
+is not inferred from capabilities, and does not trigger email when only the role changes.
 Admin provisioning does not send this notification.
 This grants brand access, not IMS organization membership.
 

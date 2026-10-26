@@ -219,7 +219,50 @@ describe('StateAccessMappingsController', () => {
 
     afterEach(() => sandbox.restore());
 
+    ['createMapping', 'patchMapping'].forEach((method) => {
+      it(`omits a role inconsistent with the saved grant without blocking ${method}`, async () => {
+        ctx.data.role = 'admin';
+        row.granted_capabilities = ['llmo/can_view', 'llmo/can_configure'];
+        ctx.params = { id: VALID_UUID_MAPPING };
+        supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(makeRow());
+        supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+        const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
+        const response = await Controller(ctx)[method](ctx);
+
+        expect(response.status).to.equal(method === 'createMapping' ? 201 : 200);
+        expect((await response.json()).grantedCapabilities)
+          .to.deep.equal(['llmo/can_view', 'llmo/can_configure']);
+        const write = method === 'createMapping'
+          ? stubs.createFacsAccessMappings : stubs.updateFacsAccessMappingCapabilities;
+        expect(write.calledOnce).to.equal(true);
+        expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+        expect(notificationStubs.sendEmail.firstCall.args[1].templateData)
+          .to.include({ can_view: true, can_configure: true, can_manage_users: false })
+          .and.not.to.have.property('role_name');
+      });
+
+      it(`omits an invalid role from email without blocking ${method}`, async () => {
+        ctx.data.role = 'owner';
+        ctx.params = { id: VALID_UUID_MAPPING };
+        supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(makeRow());
+        supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+        const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
+        const response = await Controller(ctx)[method](ctx);
+
+        expect(response.status).to.equal(method === 'createMapping' ? 201 : 200);
+        expect((await response.json()).grantedCapabilities)
+          .to.deep.equal(row.granted_capabilities);
+        const write = method === 'createMapping'
+          ? stubs.createFacsAccessMappings : stubs.updateFacsAccessMappingCapabilities;
+        expect(write.calledOnce).to.equal(true);
+        expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+        expect(notificationStubs.sendEmail.firstCall.args[1].templateData)
+          .not.to.have.property('role_name');
+      });
+    });
+
     it('emails the complete persisted capability set after a fresh user-brand insert', async () => {
+      ctx.data.role = 'admin';
       const { Controller } = await loadController(supportStubs, notificationStubs);
       const res = await Controller(ctx).createMapping(ctx);
 
@@ -237,6 +280,7 @@ describe('StateAccessMappingsController', () => {
         recipients: ['member@example.com'],
         templateName: 'llmo_modify_brand_user_capabilites',
         templateData: {
+          role_name: 'Brand Admin',
           recipient_name: 'New Member',
           actor_name: 'Granting Manager',
           brand_name: 'Example Brand',
@@ -831,8 +875,13 @@ describe('StateAccessMappingsController', () => {
     });
 
     it('emails after refilling a duplicate whose capability set is empty', async () => {
-      const updated = makeRow({ granted_capabilities: ['llmo/can_view', 'llmo/can_deploy'] });
-      ctx.data.grantedCapabilities = ['llmo/can_deploy'];
+      ctx.data.role = 'deployer';
+      const updated = makeRow({
+        granted_capabilities: [
+          'llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure', 'llmo/can_deploy',
+        ],
+      });
+      ctx.data.grantedCapabilities = updated.granted_capabilities;
       supportStubs.createFacsAccessMappings.resolves({
         created: [], skipped: [{ reason: 'duplicate' }],
       });
@@ -850,10 +899,11 @@ describe('StateAccessMappingsController', () => {
       )).to.equal(true);
       expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
       expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+        role_name: 'Brand Deployer',
         can_view: true,
         can_deploy: true,
-        can_configure: false,
-        can_onboard: false,
+        can_configure: true,
+        can_onboard: true,
         can_manage_users: false,
       });
     });
@@ -929,9 +979,12 @@ describe('StateAccessMappingsController', () => {
     });
 
     it('emails persisted PATCH capabilities after verifying membership before the write', async () => {
+      ctx.data.role = 'deployer';
       ctx.params = { id: VALID_UUID_MAPPING };
-      ctx.data.grantedCapabilities = ['llmo/can_deploy'];
-      row.granted_capabilities = ['llmo/can_deploy', 'llmo/can_view'];
+      row.granted_capabilities = [
+        'llmo/can_deploy', 'llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure',
+      ];
+      ctx.data.grantedCapabilities = row.granted_capabilities;
       supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(makeRow());
       supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
       const { Controller } = await loadController(supportStubs, notificationStubs);
@@ -953,10 +1006,11 @@ describe('StateAccessMappingsController', () => {
       expect(notificationStubs.sendEmail.firstCall.args[1].recipients)
         .to.deep.equal(['member@example.com']);
       expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+        role_name: 'Brand Deployer',
         actor_name: 'Granting Manager',
         can_view: true,
-        can_onboard: false,
-        can_configure: false,
+        can_onboard: true,
+        can_configure: true,
         can_deploy: true,
         can_manage_users: false,
       });
@@ -991,6 +1045,7 @@ describe('StateAccessMappingsController', () => {
       { title: 'an omitted baseline View', requested: ['llmo/can_configure'] },
     ].forEach(({ title, requested }) => {
       it(`does not notify on POST with ${title}; active duplicates return 409 without a write`, async () => {
+        ctx.data.role = 'editor';
         ctx.data.grantedCapabilities = requested;
         const existing = makeRow({
           granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
@@ -1018,6 +1073,7 @@ describe('StateAccessMappingsController', () => {
       });
 
       it(`does not notify on PATCH with ${title} when the saved set is unchanged`, async () => {
+        ctx.data.role = 'editor';
         ctx.params = { id: VALID_UUID_MAPPING };
         ctx.data.grantedCapabilities = requested;
         const existing = makeRow({

@@ -17595,6 +17595,24 @@ StateAccessMapping:
     revokeReason:
       type: [string, 'null']
 
+StateAccessMappingRole:
+  description: |
+    Optional request-only role metadata. Only the exact string values `admin`,
+    `deployer`, `editor`, and `viewer` are mapped by the notification helper to
+    `Brand Admin`, `Brand Deployer`, `Brand Editor`, and `Brand Viewer`, respectively.
+    The HTML-escaped display label is supplied as Post Office `templateData.role_name`
+    when an LLMO user-to-brand notification is triggered and the persisted capability
+    set exactly matches that role's preset, ignoring order and duplicates.
+    All presets require `llmo/can_view`; `editor` also requires `llmo/can_onboard`
+    and `llmo/can_configure`; `deployer` additionally requires `llmo/can_deploy`;
+    `admin` additionally requires `llmo/can_manage_users`. Extra or missing
+    capabilities omit the label rather than inferring a different role.
+    Not persisted or used for authorization. Changing only role does not trigger an email.
+    Unrecognized values (including non-string values), missing values, and roles
+    inconsistent with the saved capability set omit
+    the email template variable without blocking capability writes or an
+    otherwise-triggered email.
+
 StateAccessMappingCreateRequest:
   type: object
   required:
@@ -17605,6 +17623,7 @@ StateAccessMappingCreateRequest:
     - grantedCapabilities
   properties:
     subjectType: { $ref: '#/StateAccessMappingSubjectType' }
+    role: { $ref: '#/StateAccessMappingRole' }
     subjectId:
       type: string
       description: |
@@ -17643,6 +17662,7 @@ StateAccessMappingPatchRequest:
   required:
     - grantedCapabilities
   properties:
+    role: { $ref: '#/StateAccessMappingRole' }
     grantedCapabilities:
       type: array
       minItems: 1

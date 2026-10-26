@@ -101,6 +101,62 @@ describe('Brand-user notification', () => {
     })).to.equal(true);
   });
 
+  [
+    ['admin', 'Brand Admin', [
+      'llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure',
+      'llmo/can_deploy', 'llmo/can_manage_users',
+    ]],
+    ['deployer', 'Brand Deployer', [
+      'llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure', 'llmo/can_deploy',
+    ]],
+    ['editor', 'Brand Editor', [
+      'llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure',
+    ]],
+    ['viewer', 'Brand Viewer', ['llmo/can_view']],
+  ].forEach(([role, roleName, capabilities]) => {
+    it(`includes ${role}'s display label when the saved grant matches its preset`, async () => {
+      row.granted_capabilities = capabilities;
+      const notify = await loadNotification();
+      await notify(ctx, row, role);
+
+      expect(sendEmail.calledOnce).to.equal(true);
+      expect(sendEmail.firstCall.args[1].templateData)
+        .to.include({ role_name: roleName, can_view: true })
+        .and.not.to.have.property('role');
+    });
+  });
+
+  [
+    ['admin', ['llmo/can_view']],
+    ['viewer', ['llmo/can_view', 'llmo/can_configure']],
+    ['editor', ['llmo/can_view', 'llmo/can_onboard', 'llmo/can_deploy']],
+    ['viewer', ['llmo/can_view', 'llmo/can_export']],
+  ].forEach(([role, capabilities]) => {
+    it(`omits ${role}'s label but still emails a mismatched grant: ${capabilities}`, async () => {
+      row.granted_capabilities = capabilities;
+      const notify = await loadNotification();
+      await notify(ctx, row, role);
+
+      expect(sendEmail.calledOnce).to.equal(true);
+      expect(sendEmail.firstCall.args[1].templateData)
+        .to.include({ can_view: true })
+        .and.not.to.have.property('role_name');
+    });
+  });
+
+  it('matches role capabilities regardless of saved order or duplicates', async () => {
+    row.granted_capabilities = [
+      'llmo/can_deploy', 'llmo/can_configure', 'llmo/can_view',
+      'llmo/can_onboard', 'llmo/can_view',
+    ];
+    const notify = await loadNotification();
+    await notify(ctx, row, 'deployer');
+
+    expect(sendEmail.calledOnce).to.equal(true);
+    expect(sendEmail.firstCall.args[1].templateData)
+      .to.include({ role_name: 'Brand Deployer' });
+  });
+
   [true, false].forEach((granted) => {
     it(`includes a newly catalogued capability in the email with granted=${granted}`, async () => {
       const capabilityCatalog = {

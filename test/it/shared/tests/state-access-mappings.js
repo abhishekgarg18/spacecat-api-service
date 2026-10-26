@@ -127,6 +127,42 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
     describe('best-effort brand-user notification', () => {
       before(() => resetData());
 
+      it('accepts optional role metadata without storing it or blocking writes for invalid roles', async () => {
+        const http = getHttpClient();
+        const payload = {
+          subjectType: 'user',
+          subjectId: 'rolemetadata123@AdobeID',
+          resourceType: 'brand',
+          resourceId: MANAGED_BRAND_ID,
+          grantedCapabilities: ['llmo/can_view'],
+        };
+        const created = await http.facsManager.post(BASE, { ...payload, role: 'owner' });
+        expect(created.status).to.equal(201);
+        expect(created.body).not.to.have.property('role');
+        expect(created.body.grantedCapabilities).to.deep.equal(['llmo/can_view']);
+
+        const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: LLMO_CAPS_UPDATED,
+          role: 'owner',
+        });
+        expect(patched.status).to.equal(200);
+        const listed = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${MANAGED_BRAND_ID}&subjectType=user&subjectId=${encodeURIComponent(payload.subjectId)}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items).to.have.lengthOf(1);
+        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+        expect(listed.body.items[0]).not.to.have.property('role');
+
+        const updated = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: LLMO_CAPS_UPDATED,
+          role: 'deployer',
+        });
+        expect(updated.status).to.equal(200);
+        expect(updated.body.grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+        expect(updated.body).not.to.have.property('role');
+      });
+
       it('persists fresh grants, rejects duplicate POSTs, and applies PATCH changes without email configuration', async () => {
         const http = getHttpClient();
         const payload = {

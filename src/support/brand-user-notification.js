@@ -18,6 +18,29 @@ import { sanitizeEmailDisplayName } from '../utils/email-name.js';
 
 const BRAND_USER_NOTIFICATION_TIMEOUT_MS = 5000;
 const ACTOR_NAME_FALLBACK = 'A brand manager';
+const BRAND_ROLES = new Map([
+  ['admin', {
+    name: 'Brand Admin',
+    capabilities: [
+      'llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure',
+      'llmo/can_deploy', 'llmo/can_manage_users',
+    ],
+  }],
+  ['deployer', {
+    name: 'Brand Deployer',
+    capabilities: [
+      'llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure', 'llmo/can_deploy',
+    ],
+  }],
+  ['editor', {
+    name: 'Brand Editor',
+    capabilities: ['llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure'],
+  }],
+  ['viewer', {
+    name: 'Brand Viewer',
+    capabilities: ['llmo/can_view'],
+  }],
+]);
 
 function escapeTemplateText(value) {
   const entities = {
@@ -67,9 +90,10 @@ async function sendBrandUserEmail(ctx, row, options) {
  *
  * @param {object} ctx Request context with env, log, dataAccess, imsClient, and authInfo.
  * @param {object} row Persisted access-mapping row.
+ * @param {unknown} [role] Request-only role; unrecognized values are omitted.
  * @returns {Promise<void>}
  */
-export async function notifyBrandUser(ctx, row) {
+export async function notifyBrandUser(ctx, row, role) {
   if (!isLlmoBrandUser(row)) {
     return;
   }
@@ -168,11 +192,17 @@ export async function notifyBrandUser(ctx, row) {
       );
       brandUrl.pathname = `/org/${encodeURIComponent(organizationId)}/overview`;
       brandUrl.searchParams.set('brandId', row.resource_id);
+      const brandRole = typeof role === 'string' ? BRAND_ROLES.get(role) : undefined;
+      const roleMatchesGrant = brandRole
+        && capabilities.size === brandRole.capabilities.length
+        && brandRole.capabilities.every((capability) => capabilities.has(capability));
+      const roleName = roleMatchesGrant ? brandRole.name : undefined;
       await sendBrandUserEmail(ctx, row, {
         recipients: [recipientEmail],
         templateName,
         templateData: {
           ...capabilityFlags,
+          ...(roleName ? { role_name: escapeTemplateText(roleName) } : {}),
           recipient_name: escapeTemplateText(recipientName),
           actor_name: escapeTemplateText(safeActorName ?? ACTOR_NAME_FALLBACK),
           brand_name: escapeTemplateText(brand.name),

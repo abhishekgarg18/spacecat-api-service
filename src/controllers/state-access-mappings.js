@@ -943,7 +943,7 @@ function StateAccessMappingsController(context) {
     return null;
   }
 
-  async function notifyBrandUserOnCapabilityChange(ctx, existing, updated) {
+  async function notifyBrandUserOnCapabilityChange(ctx, existing, updated, role) {
     if (!isLlmoBrandUser(updated)) {
       return;
     }
@@ -952,7 +952,7 @@ function StateAccessMappingsController(context) {
     const capabilitiesChanged = previousCapabilities.size !== persistedCapabilities.size
       || [...persistedCapabilities].some((cap) => !previousCapabilities.has(cap));
     if (capabilitiesChanged) {
-      await notifyBrandUser(ctx, updated);
+      await notifyBrandUser(ctx, updated, role);
     }
   }
 
@@ -978,6 +978,7 @@ function StateAccessMappingsController(context) {
    * @param {string[]} args.capabilitiesToStore  Validated, deduped, can_view-baselined.
    * @param {string|null} args.createdBy         Actor recorded as created_by / updated_by.
    * @param {boolean} [args.notifyOnWrite=false] Notify a new or changed LLMO brand-user grant.
+   * @param {unknown} [args.role] Request-only role label for the notification template.
    * @param {boolean} [args.allowExistingCapabilitiesUpdate=false] Allow admin
    * upsert of non-empty duplicates.
    * @returns {Promise<Response>}
@@ -994,6 +995,7 @@ function StateAccessMappingsController(context) {
     compositeKeyType1,
     compositeKeyValue1,
     notifyOnWrite = false,
+    role,
     allowExistingCapabilitiesUpdate = false,
   }) {
     // Site-level capabilities enforce site-wide regardless of the qualifier, so
@@ -1095,7 +1097,7 @@ function StateAccessMappingsController(context) {
           grantedCapabilities: capabilitiesToStore,
         });
         if (notifyOnWrite) {
-          await notifyBrandUserOnCapabilityChange(ctx, existing[0], updated);
+          await notifyBrandUserOnCapabilityChange(ctx, existing[0], updated, role);
         }
         return ok(toMappingDto(updated));
       }
@@ -1116,7 +1118,7 @@ function StateAccessMappingsController(context) {
         grantedCapabilities: capabilitiesToStore,
       });
       if (notifyOnWrite) {
-        await notifyBrandUser(ctx, createdRow);
+        await notifyBrandUser(ctx, createdRow, role);
       }
       return createResponse(toMappingDto(createdRow), 201);
     } catch (error) {
@@ -1284,7 +1286,7 @@ function StateAccessMappingsController(context) {
     }
     const {
       subjectType, subjectId, resourceType, resourceId, grantedCapabilities,
-      compositeKeyType1, compositeKeyValue1,
+      compositeKeyType1, compositeKeyValue1, role,
     } = data;
 
     if (!ALLOWED_SUBJECT_TYPES.has(subjectType)) {
@@ -1374,6 +1376,7 @@ function StateAccessMappingsController(context) {
       compositeKeyType1: composite.compositeKeyType1,
       compositeKeyValue1: composite.compositeKeyValue1,
       notifyOnWrite: true,
+      role,
     });
   }
 
@@ -1555,7 +1558,7 @@ function StateAccessMappingsController(context) {
     if (hasUpdatedAt && (typeof data.updatedAt !== 'string' || !hasText(data.updatedAt))) {
       return badRequest('updatedAt must be a non-empty timestamp string');
     }
-    const { grantedCapabilities } = data;
+    const { grantedCapabilities, role } = data;
     // PATCH requires a non-empty capability set: removing access is done via
     // DELETE (which empties the set), not by PATCHing an empty array.
     const capErr = validateGrantedCapabilities(grantedCapabilities, product);
@@ -1665,7 +1668,7 @@ function StateAccessMappingsController(context) {
         // can_view baseline), not the raw request input.
         grantedCapabilities: capabilitiesToStore,
       });
-      await notifyBrandUserOnCapabilityChange(ctx, existing, updated);
+      await notifyBrandUserOnCapabilityChange(ctx, existing, updated, role);
       return ok(toMappingDto(updated));
     } catch (error) {
       log.error(
