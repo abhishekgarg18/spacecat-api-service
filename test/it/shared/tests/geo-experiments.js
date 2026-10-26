@@ -15,7 +15,13 @@ import {
   DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client,
 } from '@aws-sdk/client-s3';
 import {
-  GEO_EXP_1_ID, GEO_EXP_3_ID, SITE_1_ID, SITE_2_ID, SITE_3_ID,
+  GEO_EXP_1_ID,
+  GEO_EXP_3_ID,
+  GEO_EXP_AUTO_EXTEND_IDLE_ID,
+  GEO_EXP_AUTO_EXTEND_RUNNING_ID,
+  SITE_1_ID,
+  SITE_2_ID,
+  SITE_3_ID,
 } from '../seed-ids.js';
 
 const BUCKET = 'spacecat-it-test';
@@ -318,6 +324,124 @@ export default function geoExperimentTests(getHttpClient, resetData) {
 
       it(`${route}: rejects an experiment belonging to another site`, async () => {
         const response = await getHttpClient().user.get(requestPath(SITE_2_ID));
+        expect(response.status).to.equal(404);
+      });
+    }
+  });
+
+  describe('Geo experiment auto-extend enable/disable', () => {
+    const IDLE = GEO_EXP_AUTO_EXTEND_IDLE_ID;
+    const RUNNING = GEO_EXP_AUTO_EXTEND_RUNNING_ID;
+    // The harness sends Content-Type: application/json, and an empty body is not valid JSON, so
+    // body-less calls send `{}`.
+    const autoExtend = (action, id = IDLE, body = {}, siteId = SITE_1_ID) => (
+      getHttpClient().user.post(`${PATH(siteId, id)}/auto-extend/${action}`, body)
+    );
+    const listedMetadata = async (id) => {
+      const response = await getHttpClient().user.get(`/sites/${SITE_1_ID}/geo-experiments`);
+      expect(response.status).to.equal(200);
+      return response.body.find((experiment) => experiment.id === id).metadata;
+    };
+    const BASE_METADATA = {
+      urls: ['https://site1.example.com/a'],
+      scheduleConfig: {
+        pre: { expiryMs: 604800000, platforms: ['chatgpt_free', 'perplexity'] },
+        post: { expiryMs: 604800000, platforms: ['chatgpt_free', 'perplexity'] },
+      },
+    };
+
+    before(resetData);
+
+    // The enable/disable tests below carry the idle experiment's state from one to the next.
+    it('enable sets metadata.extension with the defaults and keeps the other metadata', async () => {
+      const response = await autoExtend('enable');
+
+      expect(response.status).to.equal(200);
+      expect(response.body.metadata).to.deep.equal({
+        ...BASE_METADATA,
+        extension: { enabled: true, maxWindows: 4, windowSize: 14 },
+      });
+      expect(await listedMetadata(IDLE)).to.deep.equal(response.body.metadata);
+    });
+
+    it('enable honours maxWindows and keeps the experiment\'s windowSize', async () => {
+      const response = await autoExtend('enable', IDLE, { maxWindows: 3 });
+
+      expect(response.status).to.equal(200);
+      expect(response.body.metadata.extension).to.deep.equal({
+        enabled: true, maxWindows: 3, windowSize: 14,
+      });
+      expect((await listedMetadata(IDLE)).extension.maxWindows).to.equal(3);
+    });
+
+    it('enable rejects windowSize, unknown fields and an out-of-range maxWindows', async () => {
+      const badBodies = [
+        { windowSize: 7 }, { max_windows: 2 }, { maxWindows: 9 }, { maxWindows: 1 },
+      ];
+      for (const body of badBodies) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await autoExtend('enable', IDLE, body);
+        expect(response.status, JSON.stringify(body)).to.equal(400);
+      }
+      expect((await listedMetadata(IDLE)).extension.maxWindows).to.equal(3);
+    });
+
+    it('disable before the extension has started turns it off without stopping it', async () => {
+      const response = await autoExtend('disable');
+
+      expect(response.status).to.equal(200);
+      expect(response.body.metadata.extension).to.deep.equal({
+        enabled: false, maxWindows: 3, windowSize: 14,
+      });
+      expect(response.body.metadata.urls).to.deep.equal(BASE_METADATA.urls);
+      expect(await listedMetadata(IDLE)).to.deep.equal(response.body.metadata);
+    });
+
+    it('disable inside an extension window stops it and keeps the engine\'s fields', async () => {
+      const response = await autoExtend('disable', RUNNING);
+
+      expect(response.status).to.equal(200);
+      expect(response.body.metadata).to.deep.equal({
+        ...BASE_METADATA,
+        extension: {
+          enabled: false, stopped: true, maxWindows: 4, windowSize: 14, currentWindow: 3,
+        },
+      });
+      expect(await listedMetadata(RUNNING)).to.deep.equal(response.body.metadata);
+    });
+
+    it('enable rejects a maxWindows below the window already running', async () => {
+      const response = await autoExtend('enable', RUNNING, { maxWindows: 2 });
+
+      expect(response.status).to.equal(400);
+    });
+
+    it('enable after a stop resumes it and clears stopped', async () => {
+      const response = await autoExtend('enable', RUNNING);
+
+      expect(response.status).to.equal(200);
+      expect(response.body.metadata.extension).to.deep.equal({
+        enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 3,
+      });
+    });
+
+    for (const action of ['enable', 'disable']) {
+      it(`${action} is rejected for a completed experiment`, async () => {
+        const response = await autoExtend(action, GEO_EXP_1_ID);
+
+        expect(response.status).to.equal(400);
+        expect(response.body.message).to.match(/GENERATING_BASELINE or IN_PROGRESS/);
+      });
+
+      it(`${action} denies access to another tenant`, async () => {
+        const response = await autoExtend(action, GEO_EXP_3_ID, undefined, SITE_3_ID);
+
+        expect(response.status).to.equal(403);
+      });
+
+      it(`${action} rejects an experiment belonging to another site`, async () => {
+        const response = await autoExtend(action, GEO_EXP_1_ID, undefined, SITE_2_ID);
+
         expect(response.status).to.equal(404);
       });
     }

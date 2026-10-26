@@ -66,6 +66,7 @@ import getPathSuggestionsStatus from './commands/get-path-suggestions-status.js'
 import brandClaims from './commands/toggle-brand-claims.js';
 import triggerImpactMeasurement from './commands/trigger-impact-measurement.js';
 import checkImpactMeasurement from './commands/check-impact-measurement.js';
+import autoExtend from './commands/auto-extend.js';
 import getExperiment from './commands/get-experiment.js';
 import enrichBrandClaims from './commands/enrich-brand-claims.js';
 import linkBrand24Project from './commands/link-brand24-project.js';
@@ -133,6 +134,7 @@ export default (context) => [
   brandClaims(context),
   triggerImpactMeasurement(context),
   checkImpactMeasurement(context),
+  autoExtend(context),
   getExperiment(context),
   enrichBrandClaims(context),
   linkBrand24Project(context),

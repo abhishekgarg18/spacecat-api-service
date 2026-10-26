@@ -10,6 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { GeoExperiment } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { hasText, isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
@@ -18,14 +19,15 @@ const { STATUSES, PHASES } = GeoExperiment;
 // DRS provider that executes ChatGPT Paid prompts; it serves no other experiment platform.
 export const CHATGPT_PAID_PROVIDER_ID = 'openai_web_search';
 
-// Measurement windows: 0 = baseline (pre-deployment), 1 = the first post-analysis, ≥ 2 =
-// extension runs of the post-analysis. Mirrors GeoExperiment.INSIGHTS_TYPES in spacecat-shared;
-// duplicated here so this service handles both storage shapes before that release is picked up.
+// Measurement windows: 0 = baseline (pre-deployment), 1 = the first post-analysis, N ≥ 2 =
+// auto-extend window `post_extension_{N-1}`. Mirrors GeoExperiment.INSIGHTS_TYPES in
+// spacecat-shared; duplicated here so this service works before that release is picked up.
 export const INSIGHTS_TYPES = {
   BASELINE: 'baseline',
   POST_ANALYSIS: 'post_analysis',
-  EXTENSION: 'extension',
 };
+export const POST_EXTENSION_TYPE_PREFIX = 'post_extension_';
+const POST_EXTENSION_TYPE_PATTERN = /^post_extension_[1-9]\d*$/;
 const POST_ANALYSIS_WINDOW = 1;
 const INSIGHTS_TYPE_VALUES = Object.values(INSIGHTS_TYPES);
 export const INSIGHTS_SOURCES = [
@@ -76,32 +78,57 @@ export function selectInsightsSources(insights, sources) {
 }
 
 /**
- * An insights entry's type: the stored `type` when it is one of INSIGHTS_TYPES, otherwise
- * classified by window (0 = baseline, 1 = post-analysis, 2+ = extension).
+ * The insights type of a measurement window: 0 = baseline, 1 = post_analysis,
+ * N ≥ 2 = post_extension_{N-1}.
  *
- * @param {Object} entry - an insights entry.
- * @returns {string} one of INSIGHTS_TYPES.
+ * @param {number} window
+ * @returns {string}
  */
-export function getInsightsEntryType(entry) {
-  if (INSIGHTS_TYPE_VALUES.includes(entry.type)) {
-    return entry.type;
-  }
-  if (entry.window === 0) {
+export function insightsTypeForWindow(window) {
+  if (window === 0) {
     return INSIGHTS_TYPES.BASELINE;
   }
-  return entry.window === POST_ANALYSIS_WINDOW
+  return window === POST_ANALYSIS_WINDOW
     ? INSIGHTS_TYPES.POST_ANALYSIS
-    : INSIGHTS_TYPES.EXTENSION;
+    : `${POST_EXTENSION_TYPE_PREFIX}${window - 1}`;
+}
+
+/**
+ * Whether a value is a valid insights type (`baseline`, `post_analysis`, `post_extension_{n}`).
+ *
+ * @param {*} type
+ * @returns {boolean}
+ */
+export function isInsightsType(type) {
+  return INSIGHTS_TYPE_VALUES.includes(type)
+    || (typeof type === 'string' && POST_EXTENSION_TYPE_PATTERN.test(type));
+}
+
+/**
+ * An insights entry's type: the stored `type` when it is a valid insights type, otherwise
+ * classified by window (see insightsTypeForWindow).
+ *
+ * @param {Object} entry - an insights entry.
+ * @returns {string}
+ */
+export function getInsightsEntryType(entry) {
+  return isInsightsType(entry.type) ? entry.type : insightsTypeForWindow(entry.window);
 }
 
 const toEntry = ({
-  window, label, runRange, location, completedAt, ...rest
+  window, label, runsByPlatform, location, completedAt, ...rest
 }) => Object.fromEntries(Object.entries({
-  window, type: getInsightsEntryType({ window, ...rest }), label, runRange, location, completedAt,
+  window,
+  type: getInsightsEntryType({ window, ...rest }),
+  label,
+  runsByPlatform,
+  location,
+  completedAt,
 }).filter(([, value]) => value !== undefined));
 
 /**
- * A GeoExperiment's insights entries (`{ window, type, label, runRange, location, completedAt }`),
+ * A GeoExperiment's insights entries
+ * (`{ window, type, label, runsByPlatform, location, completedAt }`),
  * sorted by window. Read from `insightsList`; when it has no window 1 entry, the legacy
  * `insightsLocation` key (experiments written before the list, or by an older writer) is added
  * as the post-analysis (window 1) entry. Entries without an integer `window ≥ 0` or a `location`
@@ -144,11 +171,11 @@ export function getLatestResultsEntry(entries) {
 }
 
 /**
- * The latest entry of an insights type (`baseline`, `post_analysis`, `extension`), e.g. the
- * most recent extension run. Returns undefined when there is none.
+ * The latest entry of an insights type (`baseline`, `post_analysis`, `post_extension_{n}`).
+ * Returns undefined when there is none.
  *
  * @param {Array<Object>} entries - output of getInsightsEntries.
- * @param {string} type - one of INSIGHTS_TYPES.
+ * @param {string} type - a valid insights type (see isInsightsType).
  * @returns {Object|undefined}
  */
 export function getLatestEntryOfType(entries, type) {
@@ -414,6 +441,272 @@ export function getScheduleParams(context, strategyType, opportunityType, phase)
   return { ...defaultOverrides, ...oppTypeOverrides };
 }
 
+// Mirror the auto-extend constants of spacecat-shared#1972 until that release is picked up.
+export const EXTENSION_CONFIG_ENV_VAR = 'EXPERIMENT_EXTENSION_CONFIG';
+export const EXTENSION_METADATA_KEY = 'extension';
+export const EXTENSION_MAX_WINDOWS = 4;
+export const EXTENSION_DEFAULT_WINDOW_SIZE = 14;
+const EXTENSION_MAX_WINDOW_SIZE = 100;
+
+const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * Parses the EXPERIMENT_EXTENSION_CONFIG env var (same shape as EXPERIMENT_SCHEDULE_CONFIG:
+ * `{ "<strategyType>": { "default": {...}, "<opportunityType>": {...} } }`).
+ * Returns null when unset, or when malformed (logged) so experiment creation never breaks.
+ *
+ * @param {object} env
+ * @param {object} [log]
+ * @returns {object|null}
+ */
+export function parseExtensionConfig(env, log) {
+  const raw = env?.[EXTENSION_CONFIG_ENV_VAR];
+  if (!raw) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    log?.warn(`[geo-experiment-helper] ${EXTENSION_CONFIG_ENV_VAR} contains invalid JSON (${err.name}, ${raw.length} chars), auto-extend disabled`);
+    return null;
+  }
+  if (!isPlainObject(parsed)) {
+    log?.warn(`[geo-experiment-helper] ${EXTENSION_CONFIG_ENV_VAR} must be a JSON object, auto-extend disabled`);
+    return null;
+  }
+  return parsed;
+}
+
+/**
+ * Resolves the auto-extend config for a strategy and opportunity type: the opportunity-type
+ * entry (lowercased key) overrides the strategy's "default" entry field by field.
+ * Returns null when nothing is configured or the resolved values are invalid (logged).
+ *
+ * @param {object} context - Request context ({ env, log })
+ * @param {string} strategyType
+ * @param {string} opportunityType
+ * @returns {{enabled: true, maxWindows: number, windowSize: number}|null} null when disabled.
+ */
+export function getExtensionParams(context, strategyType, opportunityType) {
+  const { log } = context;
+  const config = parseExtensionConfig(context.env, log);
+  const strategyConfig = isPlainObject(config?.[strategyType]) ? config[strategyType] : {};
+  const pick = (key) => (isPlainObject(strategyConfig[key]) ? strategyConfig[key] : {});
+  const merged = { ...pick('default'), ...pick(opportunityType?.toLowerCase()) };
+  if (Object.keys(merged).length === 0) {
+    return null;
+  }
+
+  const { enabled, maxWindows, windowSize = EXTENSION_DEFAULT_WINDOW_SIZE } = merged;
+  const invalid = (reason) => {
+    log?.warn(`[geo-experiment-helper] ${EXTENSION_CONFIG_ENV_VAR} for ${strategyType}/${opportunityType}: ${reason}, auto-extend disabled`);
+    return null;
+  };
+  if (typeof enabled !== 'boolean') {
+    return invalid('enabled must be a boolean');
+  }
+  if (!enabled) {
+    return null;
+  }
+  if (!Number.isInteger(maxWindows) || maxWindows < 1 || maxWindows > EXTENSION_MAX_WINDOWS) {
+    return invalid(`maxWindows must be an integer between 1 and ${EXTENSION_MAX_WINDOWS}`);
+  }
+  if (!Number.isInteger(windowSize) || windowSize < 1 || windowSize > EXTENSION_MAX_WINDOW_SIZE) {
+    return invalid(`windowSize must be an integer between 1 and ${EXTENSION_MAX_WINDOW_SIZE}`);
+  }
+  return { enabled, maxWindows, windowSize };
+}
+
+// An enabled extension needs at least one further window beyond window 1.
+export const AUTO_EXTEND_MIN_MAX_WINDOWS = 2;
+
+// Auto-extend can only change before the experiment reaches a terminal status.
+export const AUTO_EXTEND_CHANGEABLE_STATUSES = [STATUSES.GENERATING_BASELINE, STATUSES.IN_PROGRESS];
+
+// Experiment phases of the auto-extend loop, e.g. `post_extension_analysis_started`.
+const POST_EXTENSION_PHASE_PREFIX = 'post_extension_';
+
+// Cap on how many unknown request fields an error message repeats back.
+const MAX_REPORTED_UNKNOWN_KEYS = 3;
+
+/**
+ * Whether auto-extend can still be switched on or off for an experiment with this status:
+ * only before it reaches a terminal status (completed, failed, cancelled).
+ *
+ * @param {string} status
+ * @returns {boolean}
+ */
+export function isAutoExtendChangeable(status) {
+  return AUTO_EXTEND_CHANGEABLE_STATUSES.includes(status);
+}
+
+/**
+ * Whether an experiment phase belongs to the auto-extend loop (`post_extension_*`).
+ *
+ * @param {*} phase
+ * @returns {boolean}
+ */
+export function isPostExtensionPhase(phase) {
+  return typeof phase === 'string' && phase.startsWith(POST_EXTENSION_PHASE_PREFIX);
+}
+
+/**
+ * Validates the optional body of the enable-auto-extend request. Only `maxWindows` is accepted:
+ * unknown keys are rejected so a typo cannot silently enable the defaults, and `windowSize` is
+ * rejected because the measurement pins the baseline to window 1's execution count, so a
+ * different size would make every extension window fail.
+ *
+ * @param {*} body
+ * @returns {{maxWindows?: number}|{error: string}}
+ */
+export function parseAutoExtendOptions(body) {
+  if (body === undefined || body === null) {
+    return {};
+  }
+  if (!isPlainObject(body)) {
+    return { error: 'Request body must be a JSON object' };
+  }
+  if (body.windowSize !== undefined) {
+    return { error: 'windowSize cannot be changed per experiment' };
+  }
+  const unknownKeys = Object.keys(body).filter((key) => key !== 'maxWindows');
+  if (unknownKeys.length > 0) {
+    const shown = unknownKeys.slice(0, MAX_REPORTED_UNKNOWN_KEYS)
+      .map((key) => key.slice(0, 40)).join(', ');
+    const more = unknownKeys.length > MAX_REPORTED_UNKNOWN_KEYS
+      ? ` and ${unknownKeys.length - MAX_REPORTED_UNKNOWN_KEYS} more`
+      : '';
+    return { error: `Unknown field(s): ${shown}${more}. Only maxWindows is accepted` };
+  }
+  const { maxWindows } = body;
+  if (maxWindows === undefined) {
+    return {};
+  }
+  if (
+    !Number.isInteger(maxWindows)
+    || maxWindows < AUTO_EXTEND_MIN_MAX_WINDOWS
+    || maxWindows > EXTENSION_MAX_WINDOWS
+  ) {
+    return { error: `maxWindows must be an integer between ${AUTO_EXTEND_MIN_MAX_WINDOWS} and ${EXTENSION_MAX_WINDOWS}` };
+  }
+  return { maxWindows };
+}
+
+/**
+ * Returns an experiment's metadata with `metadata.extension` switched on or off, leaving every
+ * other metadata key and every other `extension` field (e.g. the engine's `currentWindow`) as is.
+ *
+ * - Enable: `enabled: true`, `maxWindows` from the request, else the experiment's own, else the
+ *   default; `windowSize` keeps the experiment's own, else the default; clears `stopped`. A stored
+ *   `maxWindows` below 2 (valid in the env config, where it means "no extension") is replaced by
+ *   the default, because an enabled extension needs at least one further window. A requested
+ *   `maxWindows` below the window the engine is already collecting is rejected.
+ * - Disable: `enabled: false`. While the experiment is inside an extension window it also sets
+ *   `stopped: true`, which makes the engine finish with the windows already measured. An
+ *   experiment that never had an extension config is left untouched.
+ *
+ * @param {object|null|undefined} metadata - the experiment's current metadata.
+ * @param {boolean} enable
+ * @param {{maxWindows?: number, phase?: string}} [options]
+ * @returns {{metadata: object, changed: boolean, error?: string}}
+ */
+export function applyAutoExtend(metadata, enable, { maxWindows, phase } = {}) {
+  const base = isPlainObject(metadata) ? metadata : {};
+  const current = isPlainObject(base[EXTENSION_METADATA_KEY]) ? base[EXTENSION_METADATA_KEY] : {};
+
+  let next;
+  if (enable) {
+    if (current.completionReason !== undefined) {
+      return {
+        metadata: base,
+        changed: false,
+        error: `auto-extend already finished (${current.completionReason}) and cannot be enabled again`,
+      };
+    }
+    if (
+      maxWindows !== undefined
+      && Number.isInteger(current.currentWindow)
+      && maxWindows < current.currentWindow
+    ) {
+      return {
+        metadata: base,
+        changed: false,
+        error: `maxWindows ${maxWindows} is below the window already running (${current.currentWindow})`,
+      };
+    }
+    const ownMaxWindows = current.maxWindows;
+    const keptMaxWindows = Number.isInteger(ownMaxWindows)
+      && ownMaxWindows >= AUTO_EXTEND_MIN_MAX_WINDOWS
+      && ownMaxWindows <= EXTENSION_MAX_WINDOWS
+      ? ownMaxWindows
+      : EXTENSION_MAX_WINDOWS;
+    const ownWindowSize = current.windowSize;
+    const keptWindowSize = Number.isInteger(ownWindowSize)
+      && ownWindowSize >= 1
+      && ownWindowSize <= EXTENSION_MAX_WINDOW_SIZE
+      ? ownWindowSize
+      : EXTENSION_DEFAULT_WINDOW_SIZE;
+    next = {
+      ...current,
+      enabled: true,
+      maxWindows: maxWindows ?? keptMaxWindows,
+      windowSize: keptWindowSize,
+    };
+    delete next.stopped;
+  } else {
+    if (Object.keys(current).length === 0) {
+      return { metadata: base, changed: false };
+    }
+    next = { ...current, enabled: false };
+    if (isPostExtensionPhase(phase)) {
+      next.stopped = true;
+    }
+  }
+
+  return {
+    metadata: { ...base, [EXTENSION_METADATA_KEY]: next },
+    changed: !isDeepStrictEqual(current, next),
+  };
+}
+
+/**
+ * The write path shared by the enable/disable endpoints and the Slack command: checks the
+ * experiment can still change, applies the change and saves only when something changed.
+ * Callers turn the outcome into their own response and log line.
+ *
+ * @param {object} geoExperiment - a GeoExperiment model object.
+ * @param {boolean} enable
+ * @param {{maxWindows?: number, updatedBy: string}} options
+ * @returns {Promise<
+ *   {outcome: 'not_changeable', status: string}
+ *   | {outcome: 'error', error: string}
+ *   | {outcome: 'unchanged'}
+ *   | {outcome: 'updated', geoExperiment: object, metadata: object}>}
+ */
+export async function updateAutoExtend(geoExperiment, enable, { maxWindows, updatedBy } = {}) {
+  const status = geoExperiment.getStatus();
+  if (!isAutoExtendChangeable(status)) {
+    return { outcome: 'not_changeable', status };
+  }
+
+  const { metadata, changed, error } = applyAutoExtend(
+    geoExperiment.getMetadata(),
+    enable,
+    { maxWindows, phase: geoExperiment.getPhase() },
+  );
+  if (error) {
+    return { outcome: 'error', error };
+  }
+  if (!changed) {
+    return { outcome: 'unchanged' };
+  }
+
+  geoExperiment.setMetadata(metadata);
+  geoExperiment.setUpdatedBy(updatedBy);
+  return { outcome: 'updated', geoExperiment: await geoExperiment.save(), metadata };
+}
+
 function withoutChatgptPaid(phaseParams) {
   const { PROVIDER_IDS } = GeoExperiment.SCHEDULE_CONFIG_KEYS;
   const result = { ...phaseParams };
@@ -448,12 +741,14 @@ export function buildExperimentMetadata(
     const params = getScheduleParams(context, strategyType, opportunityType, phase);
     return includeChatgptPaid ? params : withoutChatgptPaid(params);
   };
+  const extension = getExtensionParams(context, strategyType, opportunityType);
   return {
     ...base,
     [GeoExperiment.METADATA_KEYS.SCHEDULE_CONFIG]: {
       pre: resolvePhase('pre'),
       post: resolvePhase('post'),
     },
+    ...(extension && { [EXTENSION_METADATA_KEY]: extension }),
   };
 }
 

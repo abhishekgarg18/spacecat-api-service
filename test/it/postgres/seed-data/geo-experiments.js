@@ -11,10 +11,17 @@
  */
 
 import {
-  GEO_EXP_1_ID, GEO_EXP_3_ID, SITE_1_ID, SITE_3_ID, OPPTY_1_ID, OPPTY_3_ID,
+  GEO_EXP_1_ID,
+  GEO_EXP_3_ID,
+  GEO_EXP_AUTO_EXTEND_IDLE_ID,
+  GEO_EXP_AUTO_EXTEND_RUNNING_ID,
+  SITE_1_ID,
+  SITE_3_ID,
+  OPPTY_1_ID,
+  OPPTY_3_ID,
 } from '../../shared/seed-ids.js';
 
-export const geoExperiments = [
+const completedGeoExperiments = [
   { id: GEO_EXP_1_ID, site_id: SITE_1_ID, opportunity_id: OPPTY_1_ID },
   { id: GEO_EXP_3_ID, site_id: SITE_3_ID, opportunity_id: OPPTY_3_ID },
 ].map((experiment) => ({
@@ -40,3 +47,40 @@ export const geoExperiments = [
   ],
   metadata: { sourceAttribution: true },
 }));
+
+const scheduleLeg = { expiryMs: 604800000, platforms: ['chatgpt_free', 'perplexity'] };
+const autoExtendMetadata = {
+  urls: ['https://site1.example.com/a'],
+  scheduleConfig: { pre: scheduleLeg, post: scheduleLeg },
+};
+
+// IN_PROGRESS experiments the auto-extend enable/disable tests change; each keeps metadata keys
+// besides `extension` so the tests can prove a real save does not drop them.
+const autoExtendGeoExperiments = [
+  {
+    id: GEO_EXP_AUTO_EXTEND_IDLE_ID,
+    phase: 'post_analysis_started',
+    metadata: autoExtendMetadata,
+  },
+  {
+    id: GEO_EXP_AUTO_EXTEND_RUNNING_ID,
+    phase: 'post_extension_analysis_started',
+    metadata: {
+      ...autoExtendMetadata,
+      extension: {
+        enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 3,
+      },
+    },
+  },
+].map((experiment) => ({
+  ...experiment,
+  site_id: SITE_1_ID,
+  opportunity_id: OPPTY_1_ID,
+  name: 'Auto-extend integration fixture',
+  type: 'onsite_opportunity_deployment',
+  status: 'IN_PROGRESS',
+  prompts_count: 0,
+  insights_list: [],
+}));
+
+export const geoExperiments = [...completedGeoExperiments, ...autoExtendGeoExperiments];

@@ -40,6 +40,10 @@ export const UNBOUND_PROFILE_SITE_ID = 'ab840600-0000-4000-8000-000000000001';
 
 export const GEO_EXP_1_ID = 'ea111111-1111-4111-b111-111111111111';
 export const GEO_EXP_3_ID = 'ea333333-3333-4333-b333-333333333333';
+// IN_PROGRESS fixtures (SITE_1) for the auto-extend enable/disable endpoints: one before the
+// extension starts, one inside an extension window.
+export const GEO_EXP_AUTO_EXTEND_IDLE_ID = 'ea444444-4444-4444-b444-444444444444';
+export const GEO_EXP_AUTO_EXTEND_RUNNING_ID = 'ea555555-5555-4555-b555-555555555555';
 
 // Serenity market-mirror Site (ORG_1): a Site that mirrors a Semrush market,
 // linked to BRAND_1 via a `brand_sites` row tagged type='serenity'. It is a

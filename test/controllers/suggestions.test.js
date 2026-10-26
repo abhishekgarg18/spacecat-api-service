@@ -179,6 +179,8 @@ describe('Suggestions Controller', () => {
     'getGeoExperiment',
     'getGeoExperimentResults',
     'patchGeoExperiment',
+    'enableGeoExperimentAutoExtend',
+    'disableGeoExperimentAutoExtend',
     'deleteGeoExperiment',
     'cancelGeoExperiment',
     'triggerImpactMeasurement',
@@ -12549,6 +12551,29 @@ describe('Suggestions Controller', () => {
       ]);
     });
 
+    it('passes post_extension entries, runsByPlatform and metadata.extension through unchanged', async () => {
+      const extension = { enabled: true, maxWindows: 3, windowSize: 14 };
+      const insightsList = [
+        {
+          window: 1, type: 'post_analysis', location: 'k/p.json', runsByPlatform: { chatgpt_free: [1, 2, 14] },
+        },
+        {
+          window: 2, type: 'post_extension_1', location: 'k/e1.json', runsByPlatform: { chatgpt_free: [15, 17, 30], perplexity: [20, 22] },
+        },
+      ];
+      mockGeoExperiment.getInsightsLocation = () => undefined;
+      mockGeoExperiment.getInsightsList = () => insightsList;
+      mockGeoExperiment.getMetadata = () => ({ extension });
+      const response = await suggestionsController.getGeoExperiment({
+        ...context,
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.insightsList).to.deep.equal(insightsList);
+      expect(body.metadata.extension).to.deep.equal(extension);
+    });
+
     it('returns insights from S3 when includeInsights=true', async () => {
       const insightsKey = `geo-experiments/${SITE_ID}/${GEO_EXP_ID}-insights.json`;
       const insightsPayload = { analyses: [{ kind: 'citation_rate' }] };
@@ -12922,7 +12947,7 @@ describe('Suggestions Controller', () => {
       const windowTwoKey = `geo-experiments/${GEO_EXP_ID}/window-2/insights.json`;
       mockGeoExperiment.getInsightsList = () => [
         { window: 0, type: 'baseline', location: `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json` },
-        { window: 2, type: 'extension', location: windowTwoKey },
+        { window: 2, type: 'post_extension_1', location: windowTwoKey },
         { window: 1, type: 'post_analysis', location: INSIGHTS_KEY },
       ];
       context.s3.s3Client.send.resolves({
@@ -12977,18 +13002,20 @@ describe('Suggestions Controller', () => {
         { window: 0, location: `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json` },
         { window: 1, location: INSIGHTS_KEY },
         { window: 2, location: `geo-experiments/${GEO_EXP_ID}/insights/window-2/insights.json` },
-        { window: 3, type: 'extension', location: latestExtensionKey },
+        { window: 3, location: latestExtensionKey },
       ];
       context.s3.s3Client.send.resolves({
         Body: { transformToString: sandbox.stub().resolves('{}') },
       });
       const response = await suggestionsController.getGeoExperimentResults({
         ...context,
-        data: { type: 'extension' },
+        data: { type: 'post_extension_2' },
         params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
       });
       expect(response.status).to.equal(200);
-      expect((await response.json()).window).to.equal(3);
+      const body = await response.json();
+      expect(body.window).to.equal(3);
+      expect(body.type).to.equal('post_extension_2');
       expect(context.s3.s3Client.send.firstCall.args[0].Key).to.equal(latestExtensionKey);
     });
 
@@ -13002,7 +13029,7 @@ describe('Suggestions Controller', () => {
       expect(context.s3.s3Client.send.called).to.equal(false);
     });
 
-    ['0', 'BASELINE', 'window', '', ['baseline']].forEach((type) => {
+    ['0', 'BASELINE', 'window', '', ['baseline'], 'extension', 'post_extension_0'].forEach((type) => {
       it(`returns 400 for an invalid type ${JSON.stringify(type)}`, async () => {
         const response = await suggestionsController.getGeoExperimentResults({
           ...context,
@@ -13010,7 +13037,7 @@ describe('Suggestions Controller', () => {
           params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
         });
         expect(response.status).to.equal(400);
-        expect(response.headers.get('x-error')).to.include('type must be one of: baseline, post_analysis, extension');
+        expect(response.headers.get('x-error')).to.include('type must be one of: baseline, post_analysis, post_extension_<n>');
       });
     });
   });
@@ -13334,6 +13361,282 @@ describe('Suggestions Controller', () => {
       });
       expect(response.status).to.equal(204);
       expect(mockGeoExperiment.remove).to.have.been.calledOnce;
+    });
+  });
+
+  describe('geo experiment auto-extend enable/disable', () => {
+    const GEO_EXP_ID = 'b1b2c3d4-e5f6-7890-abcd-ef1234567890';
+    const { STATUSES, PHASES } = GeoExperimentModel;
+    let mockGeoExperiment;
+
+    function createMockGeoExperiment({
+      status = STATUSES.IN_PROGRESS,
+      phase = PHASES.POST_ANALYSIS_STARTED,
+      metadata = { urls: ['https://a'] },
+    } = {}) {
+      const state = { metadata };
+      return {
+        getId: () => GEO_EXP_ID,
+        getSiteId: () => SITE_ID,
+        getOpportunityId: () => OPPORTUNITY_ID,
+        getType: () => 'onsite_opportunity_deployment',
+        getName: () => 'Test Experiment',
+        getStatus: () => status,
+        getPhase: () => phase,
+        getPreScheduleId: () => null,
+        getPostScheduleId: () => null,
+        getSuggestionIds: () => [],
+        getPromptsCount: () => 0,
+        getPromptsLocation: () => null,
+        getMetadata: () => state.metadata,
+        getError: () => null,
+        getStartTime: () => null,
+        getEndTime: () => null,
+        getUpdatedBy: () => 'test',
+        getCreatedAt: () => '2026-01-01T00:00:00.000Z',
+        getUpdatedAt: () => '2026-01-01T00:00:00.000Z',
+        setMetadata: sandbox.spy((value) => { state.metadata = value; }),
+        setUpdatedBy: sandbox.stub(),
+        save: sandbox.stub().resolvesThis(),
+      };
+    }
+
+    const call = (handler, overrides = {}) => suggestionsController[handler]({
+      ...context,
+      params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      data: undefined,
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(true);
+      mockGeoExperiment = createMockGeoExperiment();
+      mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+    });
+
+    ['enableGeoExperimentAutoExtend', 'disableGeoExperimentAutoExtend'].forEach((handler) => {
+      describe(handler, () => {
+        it('returns 400 for an invalid siteId', async () => {
+          const response = await call(handler, { params: { siteId: 'bad', geoExperimentId: GEO_EXP_ID } });
+          expect(response.status).to.equal(400);
+        });
+
+        it('returns 400 for an invalid geoExperimentId', async () => {
+          const response = await call(handler, { params: { siteId: SITE_ID, geoExperimentId: 'bad' } });
+          expect(response.status).to.equal(400);
+        });
+
+        it('returns 404 when the site is not found', async () => {
+          const response = await call(handler, { params: { siteId: SITE_ID_NOT_FOUND, geoExperimentId: GEO_EXP_ID } });
+          expect(response.status).to.equal(404);
+        });
+
+        it('returns 403 without site access', async () => {
+          AccessControlUtil.prototype.hasAccess.restore();
+          sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(false);
+          const response = await call(handler);
+          expect(response.status).to.equal(403);
+        });
+
+        it('returns 404 when the experiment does not exist', async () => {
+          mockSuggestionDataAccess.GeoExperiment.findById.resolves(null);
+          const response = await call(handler);
+          expect(response.status).to.equal(404);
+        });
+
+        it('returns 404 when the experiment belongs to another site', async () => {
+          mockGeoExperiment.getSiteId = () => SITE_ID_NOT_FOUND;
+          const response = await call(handler);
+          expect(response.status).to.equal(404);
+        });
+
+        [STATUSES.COMPLETED, STATUSES.FAILED, STATUSES.CANCELLED].forEach((status) => {
+          it(`returns 400 and does not write for a ${status} experiment`, async () => {
+            mockGeoExperiment = createMockGeoExperiment({ status });
+            mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+            const response = await call(handler);
+
+            expect(response.status).to.equal(400);
+            expect(mockGeoExperiment.setMetadata).to.not.have.been.called;
+            expect(mockGeoExperiment.save).to.not.have.been.called;
+          });
+        });
+      });
+    });
+
+    describe('enableGeoExperimentAutoExtend', () => {
+      it('enables with the defaults and keeps the other metadata', async () => {
+        const response = await call('enableGeoExperimentAutoExtend');
+
+        expect(response.status).to.equal(200);
+        expect(mockGeoExperiment.setMetadata).to.have.been.calledOnceWith({
+          urls: ['https://a'],
+          extension: { enabled: true, maxWindows: 4, windowSize: 14 },
+        });
+        expect(mockGeoExperiment.save).to.have.been.calledOnce;
+        const body = await response.json();
+        expect(body.metadata.extension).to.deep.equal({ enabled: true, maxWindows: 4, windowSize: 14 });
+      });
+
+      it('enables for a GENERATING_BASELINE experiment', async () => {
+        mockGeoExperiment = createMockGeoExperiment({ status: STATUSES.GENERATING_BASELINE, phase: PHASES.INITIATED });
+        mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+        const response = await call('enableGeoExperimentAutoExtend', { data: {} });
+
+        expect(response.status).to.equal(200);
+        expect(mockGeoExperiment.setMetadata).to.have.been.calledOnceWith({
+          urls: ['https://a'],
+          extension: { enabled: true, maxWindows: 4, windowSize: 14 },
+        });
+      });
+
+      it('names the changeable statuses in the 400 for a terminal experiment', async () => {
+        mockGeoExperiment = createMockGeoExperiment({ status: STATUSES.COMPLETED });
+        mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+        const response = await call('enableGeoExperimentAutoExtend');
+
+        expect((await response.json()).message).to.match(/GENERATING_BASELINE or IN_PROGRESS/);
+      });
+
+      it('returns 400 for an unknown body field', async () => {
+        const response = await call('enableGeoExperimentAutoExtend', { data: { max_windows: 2 } });
+
+        expect(response.status).to.equal(400);
+        expect(mockGeoExperiment.save).to.not.have.been.called;
+      });
+
+      it('returns 400 when maxWindows is below the window already running', async () => {
+        mockGeoExperiment = createMockGeoExperiment({
+          phase: 'post_extension_analysis_started',
+          metadata: { extension: { enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 3 } },
+        });
+        mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+        const response = await call('enableGeoExperimentAutoExtend', { data: { maxWindows: 2 } });
+
+        expect(response.status).to.equal(400);
+        expect(mockGeoExperiment.save).to.not.have.been.called;
+      });
+
+      it('replaces a stored maxWindows of 1, which is not an effective extension', async () => {
+        mockGeoExperiment = createMockGeoExperiment({
+          metadata: { extension: { enabled: true, maxWindows: 1, windowSize: 14 } },
+        });
+        mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+        const response = await call('enableGeoExperimentAutoExtend');
+
+        expect(response.status).to.equal(200);
+        expect(mockGeoExperiment.setMetadata.firstCall.args[0].extension.maxWindows).to.equal(4);
+      });
+
+      it('uses the requested maxWindows', async () => {
+        await call('enableGeoExperimentAutoExtend', { data: { maxWindows: 3 } });
+
+        expect(mockGeoExperiment.setMetadata.firstCall.args[0].extension.maxWindows).to.equal(3);
+      });
+
+      it('returns 400 for an invalid maxWindows', async () => {
+        const response = await call('enableGeoExperimentAutoExtend', { data: { maxWindows: 9 } });
+
+        expect(response.status).to.equal(400);
+        expect(mockSuggestionDataAccess.GeoExperiment.findById).to.not.have.been.called;
+      });
+
+      it('returns 400 when windowSize is supplied', async () => {
+        const response = await call('enableGeoExperimentAutoExtend', { data: { windowSize: 7 } });
+
+        expect(response.status).to.equal(400);
+      });
+
+      it('returns 200 without a write when it is already enabled', async () => {
+        mockGeoExperiment = createMockGeoExperiment({
+          metadata: { extension: { enabled: true, maxWindows: 4, windowSize: 14 } },
+        });
+        mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+        const response = await call('enableGeoExperimentAutoExtend');
+
+        expect(response.status).to.equal(200);
+        expect(mockGeoExperiment.save).to.not.have.been.called;
+      });
+
+      it('re-enables a stopped extension', async () => {
+        mockGeoExperiment = createMockGeoExperiment({
+          phase: 'post_extension_started',
+          metadata: { extension: { enabled: false, stopped: true, maxWindows: 4, windowSize: 14, currentWindow: 2 } },
+        });
+        mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+        await call('enableGeoExperimentAutoExtend');
+
+        expect(mockGeoExperiment.setMetadata.firstCall.args[0].extension).to.deep.equal({
+          enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 2,
+        });
+      });
+
+      it('records the caller\'s email as updatedBy', async () => {
+        await call('enableGeoExperimentAutoExtend', {
+          attributes: {
+            authInfo: new AuthInfo()
+              .withType('jwt')
+              .withProfile({ email: 'ops@example.com' })
+              .withAuthenticated(true),
+          },
+        });
+
+        expect(mockGeoExperiment.setUpdatedBy).to.have.been.calledOnceWith('ops@example.com');
+      });
+
+      it('falls back to a fixed updatedBy when the profile has no email', async () => {
+        await call('enableGeoExperimentAutoExtend', {
+          attributes: {
+            authInfo: new AuthInfo().withType('jwt').withProfile({}).withAuthenticated(true),
+          },
+        });
+
+        expect(mockGeoExperiment.setUpdatedBy).to.have.been.calledOnceWith('geo-experiment-auto-extend');
+      });
+    });
+
+    describe('disableGeoExperimentAutoExtend', () => {
+      it('disables before the extension has started', async () => {
+        mockGeoExperiment = createMockGeoExperiment({
+          metadata: { extension: { enabled: true, maxWindows: 4, windowSize: 14 } },
+        });
+        mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+        const response = await call('disableGeoExperimentAutoExtend');
+
+        expect(response.status).to.equal(200);
+        expect(mockGeoExperiment.setMetadata.firstCall.args[0].extension).to.deep.equal({
+          enabled: false, maxWindows: 4, windowSize: 14,
+        });
+      });
+
+      it('stops an extension that is running', async () => {
+        mockGeoExperiment = createMockGeoExperiment({
+          phase: 'post_extension_analysis_started',
+          metadata: { extension: { enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 2 } },
+        });
+        mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+        await call('disableGeoExperimentAutoExtend');
+
+        expect(mockGeoExperiment.setMetadata.firstCall.args[0].extension).to.deep.equal({
+          enabled: false, stopped: true, maxWindows: 4, windowSize: 14, currentWindow: 2,
+        });
+      });
+
+      it('returns 200 without a write when auto-extend was never configured', async () => {
+        const response = await call('disableGeoExperimentAutoExtend');
+
+        expect(response.status).to.equal(200);
+        expect(mockGeoExperiment.save).to.not.have.been.called;
+      });
     });
   });
 

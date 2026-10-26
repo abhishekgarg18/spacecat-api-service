@@ -1304,6 +1304,8 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/geo-experiments/:geoExperimentId',
       'GET /sites/:siteId/geo-experiments/:geoExperimentId/results',
       'PATCH /sites/:siteId/geo-experiments/:geoExperimentId',
+      'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/enable',
+      'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/disable',
       'DELETE /sites/:siteId/geo-experiments/:geoExperimentId',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/trigger-impact-measurement',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/validate',

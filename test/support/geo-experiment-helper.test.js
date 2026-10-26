@@ -32,6 +32,16 @@ import {
   presignInsightsRawData,
   parseInsightsSources,
   selectInsightsSources,
+  insightsTypeForWindow,
+  isInsightsType,
+  parseExtensionConfig,
+  getExtensionParams,
+  parseAutoExtendOptions,
+  applyAutoExtend,
+  updateAutoExtend,
+  isPostExtensionPhase,
+  isAutoExtendChangeable,
+  EXTENSION_CONFIG_ENV_VAR,
 } from '../../src/support/geo-experiment-helper.js';
 
 const {
@@ -431,6 +441,112 @@ describe('geo-experiment-helper', () => {
 
   // ─── buildExperimentMetadata ─────────────────────────────────────────────────
 
+  describe('parseExtensionConfig', () => {
+    it('returns null when the env var is unset', () => {
+      expect(parseExtensionConfig({}, mockLog)).to.equal(null);
+      expect(parseExtensionConfig(undefined, mockLog)).to.equal(null);
+      expect(mockLog.warn.called).to.equal(false);
+    });
+
+    it('returns null and warns on invalid JSON', () => {
+      expect(parseExtensionConfig({ [EXTENSION_CONFIG_ENV_VAR]: '{bad' }, mockLog)).to.equal(null);
+      expect(mockLog.warn.calledWithMatch('invalid JSON')).to.equal(true);
+    });
+
+    it('returns null and warns when the JSON is not an object', () => {
+      ['[]', '42', 'null'].forEach((raw) => {
+        expect(parseExtensionConfig({ [EXTENSION_CONFIG_ENV_VAR]: raw }, mockLog)).to.equal(null);
+      });
+      expect(mockLog.warn.callCount).to.equal(3);
+    });
+
+    it('returns the parsed object', () => {
+      const config = { [ONSITE]: { default: { enabled: true, maxWindows: 2 } } };
+      expect(parseExtensionConfig({ [EXTENSION_CONFIG_ENV_VAR]: JSON.stringify(config) }))
+        .to.deep.equal(config);
+    });
+  });
+
+  describe('getExtensionParams', () => {
+    const resolve = (config, oppType = OPP_TYPE) => getExtensionParams(
+      scheduleContext({ [EXTENSION_CONFIG_ENV_VAR]: JSON.stringify(config) }),
+      ONSITE,
+      oppType,
+    );
+
+    it('returns null when the env var is unset', () => {
+      expect(getExtensionParams(scheduleContext({}), ONSITE, OPP_TYPE)).to.equal(null);
+    });
+
+    it('returns null on invalid JSON', () => {
+      expect(getExtensionParams(scheduleContext({ [EXTENSION_CONFIG_ENV_VAR]: 'nope' }), ONSITE, OPP_TYPE))
+        .to.equal(null);
+    });
+
+    it('returns null when nothing is configured for the strategy or opportunity type', () => {
+      expect(resolve({ other_strategy: { default: { enabled: true, maxWindows: 2 } } }))
+        .to.equal(null);
+      expect(resolve({ [ONSITE]: 'oops' })).to.equal(null);
+      expect(resolve({ [ONSITE]: { default: [], [OPP_TYPE]: null } })).to.equal(null);
+    });
+
+    it('resolves the default entry, defaulting windowSize to 14', () => {
+      expect(resolve({ [ONSITE]: { default: { enabled: true, maxWindows: 4 } } }))
+        .to.deep.equal({ enabled: true, maxWindows: 4, windowSize: 14 });
+    });
+
+    it('lets the opportunity-type entry override the default field by field', () => {
+      const config = {
+        [ONSITE]: {
+          default: { enabled: true, maxWindows: 2, windowSize: 7 },
+          [OPP_TYPE]: { maxWindows: 3 },
+        },
+      };
+      expect(resolve(config, OPP_TYPE.toUpperCase()))
+        .to.deep.equal({ enabled: true, maxWindows: 3, windowSize: 7 });
+      expect(resolve(config, 'other-opp')).to.deep.equal({ enabled: true, maxWindows: 2, windowSize: 7 });
+      expect(getExtensionParams(
+        scheduleContext({ [EXTENSION_CONFIG_ENV_VAR]: JSON.stringify(config) }),
+        ONSITE,
+        undefined,
+      )).to.deep.equal({ enabled: true, maxWindows: 2, windowSize: 7 });
+    });
+
+    it('returns null when disabled, without validating other fields', () => {
+      expect(resolve({ [ONSITE]: { default: { enabled: false, maxWindows: 99 } } })).to.equal(null);
+      expect(resolve({
+        [ONSITE]: { default: { enabled: true, maxWindows: 2 }, [OPP_TYPE]: { enabled: false } },
+      })).to.equal(null);
+      expect(mockLog.warn.called).to.equal(false);
+    });
+
+    it('rejects a non-boolean enabled', () => {
+      expect(resolve({ [ONSITE]: { default: { enabled: 'true', maxWindows: 2 } } })).to.equal(null);
+      expect(resolve({ [ONSITE]: { default: { maxWindows: 2 } } })).to.equal(null);
+      expect(mockLog.warn.calledWithMatch('enabled must be a boolean')).to.equal(true);
+    });
+
+    [0, 5, 1.5, '2', undefined].forEach((maxWindows) => {
+      it(`rejects maxWindows ${maxWindows}`, () => {
+        expect(resolve({ [ONSITE]: { default: { enabled: true, maxWindows } } })).to.equal(null);
+        expect(mockLog.warn.calledWithMatch('maxWindows must be an integer between 1 and 4')).to.equal(true);
+      });
+    });
+
+    [0, -14, 2.5, '14', 'x', null, 101].forEach((windowSize) => {
+      it(`rejects windowSize ${windowSize}`, () => {
+        expect(resolve({ [ONSITE]: { default: { enabled: true, maxWindows: 2, windowSize } } }))
+          .to.equal(null);
+        expect(mockLog.warn.calledWithMatch('windowSize must be an integer between 1 and 100')).to.equal(true);
+      });
+    });
+
+    it('accepts windowSize 100 and maxWindows 1', () => {
+      expect(resolve({ [ONSITE]: { default: { enabled: true, maxWindows: 1, windowSize: 100 } } }))
+        .to.deep.equal({ enabled: true, maxWindows: 1, windowSize: 100 });
+    });
+  });
+
   describe('buildExperimentMetadata', () => {
     it('merges base fields with scheduleConfig', () => {
       const env = {
@@ -474,6 +590,46 @@ describe('geo-experiment-helper', () => {
       const base = { urls: ['https://example.com'] };
       buildExperimentMetadata(scheduleContext({}), base, ONSITE, OPP_TYPE);
       expect(base).to.not.have.key(METADATA_KEYS.SCHEDULE_CONFIG);
+    });
+
+    describe('extension', () => {
+      const extensionEnv = (config) => ({ [EXTENSION_CONFIG_ENV_VAR]: JSON.stringify(config) });
+
+      it('writes metadata.extension when the resolved config is enabled', () => {
+        const env = extensionEnv({ [ONSITE]: { default: { enabled: true, maxWindows: 3 } } });
+        const result = buildExperimentMetadata(
+          scheduleContext(env),
+          { urls: [] },
+          ONSITE,
+          OPP_TYPE,
+        );
+        expect(result.extension).to.deep.equal({ enabled: true, maxWindows: 3, windowSize: 14 });
+        expect(result.urls).to.deep.equal([]);
+      });
+
+      it('omits metadata.extension when the env var is unset', () => {
+        const result = buildExperimentMetadata(scheduleContext({}), {}, ONSITE, OPP_TYPE);
+        expect(result).to.not.have.property('extension');
+      });
+
+      it('omits metadata.extension when disabled', () => {
+        const env = extensionEnv({ [ONSITE]: { default: { enabled: false, maxWindows: 3 } } });
+        const result = buildExperimentMetadata(scheduleContext(env), {}, ONSITE, OPP_TYPE);
+        expect(result).to.not.have.property('extension');
+      });
+
+      it('omits metadata.extension when the config is invalid', () => {
+        const env = extensionEnv({ [ONSITE]: { default: { enabled: true, maxWindows: 9 } } });
+        const result = buildExperimentMetadata(scheduleContext(env), {}, ONSITE, OPP_TYPE);
+        expect(result).to.not.have.property('extension');
+        expect(mockLog.warn.calledWithMatch('maxWindows')).to.equal(true);
+      });
+
+      it('omits metadata.extension and does not throw on malformed JSON', () => {
+        const env = { [EXTENSION_CONFIG_ENV_VAR]: '{not json' };
+        const result = buildExperimentMetadata(scheduleContext(env), {}, ONSITE, OPP_TYPE);
+        expect(result).to.not.have.property('extension');
+      });
     });
 
     describe('ChatGPT Paid', () => {
@@ -766,23 +922,31 @@ describe('geo-experiment-helper', () => {
     it('keeps only documented fields and trusts only a known type', () => {
       const entries = getInsightsEntries(makeGeo(undefined, [
         {
-          window: 0, type: 'baseline', label: 'Baseline', location: 'k/b.json', runRange: { from: 1, to: 14 }, completedAt: 't', extra: 'x',
+          window: 0, type: 'baseline', label: 'Baseline', location: 'k/b.json', runsByPlatform: { chatgpt_free: [1, 2, 14], perplexity: [3, 5] }, completedAt: 't', extra: 'x',
         },
         { window: 1, type: 'post-analysis', location: 'k/p.json' },
         { window: 2, type: 'typo', location: 'k/e.json' },
+        { window: 3, type: 'extension', location: 'k/e2.json' },
+        {
+          window: 4, type: 'post_extension_3', location: 'k/e3.json', runsByPlatform: { chatgpt_free: [43, 45, 56] },
+        },
       ]));
       expect(entries).to.deep.equal([
         {
-          window: 0, type: 'baseline', label: 'Baseline', runRange: { from: 1, to: 14 }, location: 'k/b.json', completedAt: 't',
+          window: 0, type: 'baseline', label: 'Baseline', runsByPlatform: { chatgpt_free: [1, 2, 14], perplexity: [3, 5] }, location: 'k/b.json', completedAt: 't',
         },
         { window: 1, type: 'post_analysis', location: 'k/p.json' },
-        { window: 2, type: 'extension', location: 'k/e.json' },
+        { window: 2, type: 'post_extension_1', location: 'k/e.json' },
+        { window: 3, type: 'post_extension_2', location: 'k/e2.json' },
+        {
+          window: 4, type: 'post_extension_3', runsByPlatform: { chatgpt_free: [43, 45, 56] }, location: 'k/e3.json',
+        },
       ]);
     });
 
     it('drops malformed array entries and sorts the rest by window', () => {
       const post = { window: 1, type: 'post_analysis', location: 'k/insights.json' };
-      const extension = { window: 2, type: 'extension', location: 'k/w2/insights.json' };
+      const extension = { window: 2, type: 'post_extension_1', location: 'k/w2/insights.json' };
       const baseline = { window: 0, type: 'baseline', location: 'k/baseline/insights.json' };
       const entries = getInsightsEntries(makeGeo(undefined, [
         extension,
@@ -821,7 +985,36 @@ describe('geo-experiment-helper', () => {
     it('classifies an untyped entry by its window', () => {
       expect(getInsightsEntryType({ window: 0 })).to.equal('baseline');
       expect(getInsightsEntryType({ window: 1 })).to.equal('post_analysis');
-      expect(getInsightsEntryType({ window: 2 })).to.equal('extension');
+      expect(getInsightsEntryType({ window: 2 })).to.equal('post_extension_1');
+      expect(getInsightsEntryType({ window: 4 })).to.equal('post_extension_3');
+    });
+
+    it('reclassifies the legacy extension type by window', () => {
+      expect(getInsightsEntryType({ window: 3, type: 'extension' })).to.equal('post_extension_2');
+    });
+  });
+
+  describe('insightsTypeForWindow', () => {
+    it('maps windows to insights types', () => {
+      expect(insightsTypeForWindow(0)).to.equal('baseline');
+      expect(insightsTypeForWindow(1)).to.equal('post_analysis');
+      expect(insightsTypeForWindow(2)).to.equal('post_extension_1');
+      expect(insightsTypeForWindow(4)).to.equal('post_extension_3');
+    });
+  });
+
+  describe('isInsightsType', () => {
+    it('accepts baseline, post_analysis and post_extension_<n>', () => {
+      ['baseline', 'post_analysis', 'post_extension_1', 'post_extension_12'].forEach((type) => {
+        expect(isInsightsType(type), type).to.equal(true);
+      });
+    });
+
+    it('rejects anything else', () => {
+      ['extension', 'post_extension_0', 'post_extension_', 'post_extension_01', 'post_extension_1x', undefined, null, 3]
+        .forEach((type) => {
+          expect(isInsightsType(type), String(type)).to.equal(false);
+        });
     });
   });
 
@@ -829,19 +1022,20 @@ describe('geo-experiment-helper', () => {
     const entries = [
       { window: 0, type: 'baseline', location: 'a' },
       { window: 1, location: 'b' },
-      { window: 2, type: 'extension', location: 'c' },
+      { window: 2, type: 'post_extension_1', location: 'c' },
       { window: 3, location: 'd' },
     ];
 
     it('returns the latest entry of the type', () => {
       expect(getLatestEntryOfType(entries, 'baseline').location).to.equal('a');
       expect(getLatestEntryOfType(entries, 'post_analysis').location).to.equal('b');
-      expect(getLatestEntryOfType(entries, 'extension').location).to.equal('d');
+      expect(getLatestEntryOfType(entries, 'post_extension_1').location).to.equal('c');
+      expect(getLatestEntryOfType(entries, 'post_extension_2').location).to.equal('d');
     });
 
     it('returns undefined when there is no entry of the type', () => {
       expect(getLatestEntryOfType(entries.slice(1), 'baseline')).to.equal(undefined);
-      expect(getLatestEntryOfType([], 'extension')).to.equal(undefined);
+      expect(getLatestEntryOfType([], 'post_extension_1')).to.equal(undefined);
     });
   });
 
@@ -916,6 +1110,328 @@ describe('geo-experiment-helper', () => {
         error = e;
       }
       expect(error).to.be.instanceOf(SyntaxError);
+    });
+  });
+
+  describe('updateAutoExtend', () => {
+    const experiment = ({ status = STATUSES.IN_PROGRESS, phase = PHASES.POST_ANALYSIS_STARTED, metadata = { urls: ['u'] } } = {}) => {
+      const geoExperiment = {
+        getStatus: () => status,
+        getPhase: () => phase,
+        getMetadata: () => metadata,
+        setMetadata: sandbox.stub(),
+        setUpdatedBy: sandbox.stub(),
+      };
+      geoExperiment.save = sandbox.stub().resolves(geoExperiment);
+      return geoExperiment;
+    };
+
+    it('does nothing for a terminal experiment', async () => {
+      const geoExperiment = experiment({ status: STATUSES.COMPLETED });
+
+      const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+
+      expect(result).to.deep.equal({ outcome: 'not_changeable', status: STATUSES.COMPLETED });
+      expect(geoExperiment.save).to.not.have.been.called;
+    });
+
+    it('returns the helper error without writing', async () => {
+      const geoExperiment = experiment({
+        phase: 'post_extension_started',
+        metadata: {
+          extension: {
+            enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 3,
+          },
+        },
+      });
+
+      const result = await updateAutoExtend(geoExperiment, true, { maxWindows: 2, updatedBy: 'me' });
+
+      expect(result.outcome).to.equal('error');
+      expect(geoExperiment.save).to.not.have.been.called;
+    });
+
+    it('does not write when nothing would change', async () => {
+      const geoExperiment = experiment();
+
+      const result = await updateAutoExtend(geoExperiment, false, { updatedBy: 'me' });
+
+      expect(result).to.deep.equal({ outcome: 'unchanged' });
+      expect(geoExperiment.save).to.not.have.been.called;
+    });
+
+    it('writes the metadata and the actor, and returns the saved experiment', async () => {
+      const geoExperiment = experiment();
+
+      const result = await updateAutoExtend(geoExperiment, true, { maxWindows: 3, updatedBy: 'me' });
+
+      expect(result.outcome).to.equal('updated');
+      expect(result.geoExperiment).to.equal(geoExperiment);
+      expect(result.metadata.extension).to.deep.equal({
+        enabled: true, maxWindows: 3, windowSize: 14,
+      });
+      expect(geoExperiment.setMetadata).to.have.been.calledOnceWith(result.metadata);
+      expect(geoExperiment.setUpdatedBy).to.have.been.calledOnceWith('me');
+      expect(geoExperiment.save).to.have.been.calledOnce;
+    });
+  });
+
+  describe('extension config parse errors', () => {
+    it('does not put any of the env text in the log', () => {
+      const secretish = '{"onsite_opportunity_deployment": "very-private-value" oops';
+
+      parseExtensionConfig({ [EXTENSION_CONFIG_ENV_VAR]: secretish }, mockLog);
+
+      const logged = mockLog.warn.firstCall.args[0];
+      expect(logged).to.include('invalid JSON');
+      expect(logged).to.include(`${secretish.length} chars`);
+      expect(logged).to.not.include('very-private-value');
+    });
+  });
+
+  describe('isPostExtensionPhase', () => {
+    it('matches only post_extension_* phases', () => {
+      expect(isPostExtensionPhase('post_extension_started')).to.equal(true);
+      expect(isPostExtensionPhase('post_extension_impact_measurement_started')).to.equal(true);
+      expect(isPostExtensionPhase('post_analysis_started')).to.equal(false);
+      expect(isPostExtensionPhase(undefined)).to.equal(false);
+      expect(isPostExtensionPhase(null)).to.equal(false);
+    });
+  });
+
+  describe('isAutoExtendChangeable', () => {
+    it('allows only non-terminal statuses', () => {
+      expect(isAutoExtendChangeable(STATUSES.GENERATING_BASELINE)).to.equal(true);
+      expect(isAutoExtendChangeable(STATUSES.IN_PROGRESS)).to.equal(true);
+      expect(isAutoExtendChangeable(STATUSES.COMPLETED)).to.equal(false);
+      expect(isAutoExtendChangeable(STATUSES.FAILED)).to.equal(false);
+      expect(isAutoExtendChangeable(STATUSES.CANCELLED)).to.equal(false);
+    });
+  });
+
+  describe('parseAutoExtendOptions', () => {
+    it('accepts a missing or empty body', () => {
+      expect(parseAutoExtendOptions(undefined)).to.deep.equal({});
+      expect(parseAutoExtendOptions(null)).to.deep.equal({});
+      expect(parseAutoExtendOptions({})).to.deep.equal({});
+    });
+
+    it('accepts maxWindows between 2 and 4', () => {
+      expect(parseAutoExtendOptions({ maxWindows: 2 })).to.deep.equal({ maxWindows: 2 });
+      expect(parseAutoExtendOptions({ maxWindows: 4 })).to.deep.equal({ maxWindows: 4 });
+    });
+
+    it('rejects a body that is not an object', () => {
+      expect(parseAutoExtendOptions([1])).to.have.property('error');
+      expect(parseAutoExtendOptions('x')).to.have.property('error');
+    });
+
+    it('rejects maxWindows outside 2..4 or not an integer', () => {
+      [1, 5, 0, -1, 2.5, '3', true].forEach((maxWindows) => {
+        expect(parseAutoExtendOptions({ maxWindows }), String(maxWindows)).to.have.property('error');
+      });
+    });
+
+    it('rejects windowSize, which is fixed per experiment', () => {
+      expect(parseAutoExtendOptions({ windowSize: 7 }).error).to.match(/windowSize/);
+    });
+
+    it('rejects unknown keys so a typo cannot silently enable the defaults', () => {
+      expect(parseAutoExtendOptions({ max_windows: 2 }).error).to.match(/Unknown field\(s\): max_windows/);
+      expect(parseAutoExtendOptions({ maxWindows: 2, extra: true })).to.have.property('error');
+    });
+
+    it('caps how many unknown keys the error repeats back', () => {
+      const body = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((key) => [key.repeat(60), 1]));
+
+      const { error } = parseAutoExtendOptions(body);
+
+      expect(error).to.match(/and 2 more/);
+      expect(error).to.not.include('a'.repeat(41));
+      expect(error.length).to.be.below(200);
+    });
+  });
+
+  describe('applyAutoExtend', () => {
+    it('enables with defaults on an experiment without an extension config', () => {
+      const result = applyAutoExtend({ urls: ['https://a'] }, true);
+
+      expect(result.changed).to.equal(true);
+      expect(result.metadata).to.deep.equal({
+        urls: ['https://a'],
+        extension: { enabled: true, maxWindows: 4, windowSize: 14 },
+      });
+    });
+
+    it('enables on null metadata', () => {
+      expect(applyAutoExtend(null, true).metadata).to.deep.equal({
+        extension: { enabled: true, maxWindows: 4, windowSize: 14 },
+      });
+    });
+
+    it('uses the requested maxWindows and keeps the experiment\'s own windowSize', () => {
+      const { metadata } = applyAutoExtend(
+        { extension: { enabled: false, maxWindows: 4, windowSize: 20 } },
+        true,
+        { maxWindows: 3 },
+      );
+
+      expect(metadata.extension).to.deep.equal({ enabled: true, maxWindows: 3, windowSize: 20 });
+    });
+
+    it('keeps the experiment\'s own valid maxWindows when none is requested', () => {
+      const { metadata } = applyAutoExtend(
+        { extension: { enabled: false, maxWindows: 3, windowSize: 14 } },
+        true,
+      );
+
+      expect(metadata.extension.maxWindows).to.equal(3);
+    });
+
+    it('falls back to the defaults for invalid stored values', () => {
+      const { metadata } = applyAutoExtend({ extension: { maxWindows: 1, windowSize: 0 } }, true);
+
+      expect(metadata.extension).to.deep.equal({ enabled: true, maxWindows: 4, windowSize: 14 });
+    });
+
+    it('clears stopped and keeps the engine\'s own fields when enabling', () => {
+      const { metadata } = applyAutoExtend({
+        extension: {
+          enabled: false, stopped: true, maxWindows: 4, windowSize: 14, currentWindow: 2, taskId: 't-1',
+        },
+      }, true);
+
+      expect(metadata.extension).to.deep.equal({
+        enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 2, taskId: 't-1',
+      });
+    });
+
+    it('rejects a maxWindows below the window the engine is already collecting', () => {
+      const metadata = {
+        extension: {
+          enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 3,
+        },
+      };
+
+      const result = applyAutoExtend(metadata, true, { maxWindows: 2 });
+
+      expect(result.error).to.match(/maxWindows 2 is below the window already running \(3\)/);
+      expect(result.changed).to.equal(false);
+      expect(result.metadata).to.equal(metadata);
+    });
+
+    it('accepts a maxWindows equal to the window being collected', () => {
+      const result = applyAutoExtend(
+        {
+          extension: {
+            enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 3,
+          },
+        },
+        true,
+        { maxWindows: 3 },
+      );
+
+      expect(result.error).to.equal(undefined);
+      expect(result.metadata.extension.maxWindows).to.equal(3);
+    });
+
+    it('replaces a stored maxWindows of 1, which is no extension, and reports a change', () => {
+      const result = applyAutoExtend(
+        { extension: { enabled: true, maxWindows: 1, windowSize: 14 } },
+        true,
+      );
+
+      expect(result.changed).to.equal(true);
+      expect(result.metadata.extension.maxWindows).to.equal(4);
+    });
+
+    it('rejects enabling once the engine has recorded why the extension finished', () => {
+      const metadata = {
+        extension: {
+          enabled: false, stopped: true, maxWindows: 4, windowSize: 14, completionReason: 'stopped',
+        },
+      };
+
+      const result = applyAutoExtend(metadata, true);
+
+      expect(result.error).to.match(/already finished \(stopped\)/);
+      expect(result.changed).to.equal(false);
+      expect(result.metadata).to.equal(metadata);
+    });
+
+    it('still lets a finished extension be disabled', () => {
+      const result = applyAutoExtend(
+        {
+          extension: {
+            enabled: true, maxWindows: 4, windowSize: 14, completionReason: 'max_windows_reached',
+          },
+        },
+        false,
+      );
+
+      expect(result.error).to.equal(undefined);
+      expect(result.metadata.extension.enabled).to.equal(false);
+    });
+
+    it('reports no change when it is already enabled with the same values', () => {
+      const result = applyAutoExtend(
+        { extension: { windowSize: 14, maxWindows: 4, enabled: true } },
+        true,
+      );
+
+      expect(result.changed).to.equal(false);
+    });
+
+    it('disables before the extension has started without stopping it', () => {
+      const result = applyAutoExtend(
+        { extension: { enabled: true, maxWindows: 4, windowSize: 14 } },
+        false,
+        { phase: PHASES.POST_ANALYSIS_STARTED },
+      );
+
+      expect(result.changed).to.equal(true);
+      expect(result.metadata.extension).to.deep.equal({
+        enabled: false, maxWindows: 4, windowSize: 14,
+      });
+    });
+
+    it('stops an extension that is already running', () => {
+      const result = applyAutoExtend(
+        {
+          extension: {
+            enabled: true, maxWindows: 4, windowSize: 14, currentWindow: 2,
+          },
+        },
+        false,
+        { phase: 'post_extension_analysis_started' },
+      );
+
+      expect(result.changed).to.equal(true);
+      expect(result.metadata.extension).to.deep.equal({
+        enabled: false, stopped: true, maxWindows: 4, windowSize: 14, currentWindow: 2,
+      });
+    });
+
+    it('leaves an experiment that never had an extension config untouched', () => {
+      const metadata = { urls: ['https://a'] };
+      const result = applyAutoExtend(metadata, false);
+
+      expect(result.changed).to.equal(false);
+      expect(result.metadata).to.equal(metadata);
+    });
+
+    it('does not mutate the metadata it was given', () => {
+      const metadata = {
+        extension: {
+          enabled: true, stopped: true, maxWindows: 4, windowSize: 14,
+        },
+      };
+      const snapshot = JSON.parse(JSON.stringify(metadata));
+
+      applyAutoExtend(metadata, true);
+      applyAutoExtend(metadata, false, { phase: 'post_extension_started' });
+
+      expect(metadata).to.deep.equal(snapshot);
     });
   });
 });

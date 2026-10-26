@@ -77,6 +77,11 @@ import {
   getLatestEntryOfType,
   getInsightsEntryType,
   INSIGHTS_TYPES,
+  isInsightsType,
+  POST_EXTENSION_TYPE_PREFIX,
+  AUTO_EXTEND_CHANGEABLE_STATUSES,
+  parseAutoExtendOptions,
+  updateAutoExtend,
   loadInsightsDocument,
   isImpactMeasurementEligible,
 } from '../support/geo-experiment-helper.js';
@@ -3240,8 +3245,8 @@ function SuggestionsController(ctx, sqs, env) {
     }
     const typeParam = context.data?.type;
     const hasTypeParam = typeParam !== undefined && typeParam !== null;
-    if (hasTypeParam && !Object.values(INSIGHTS_TYPES).includes(typeParam)) {
-      return badRequest(`type must be one of: ${Object.values(INSIGHTS_TYPES).join(', ')}`);
+    if (hasTypeParam && !isInsightsType(typeParam)) {
+      return badRequest(`type must be one of: ${Object.values(INSIGHTS_TYPES).join(', ')}, ${POST_EXTENSION_TYPE_PREFIX}<n>`);
     }
     const { sources, error: sourcesError } = parseInsightsSources(context.data?.sources);
     if (sourcesError) {
@@ -3368,6 +3373,78 @@ function SuggestionsController(ctx, sqs, env) {
     const updated = await geoExperiment.save();
     return ok(GeoExperimentDto.toJSON(updated));
   };
+
+  /**
+   * Switches auto-extend on or off for one GeoExperiment by updating only `metadata.extension`
+   * (the experimentation engine reads it at the end of window 1 and between extension windows).
+   * Only experiments that have not reached a terminal status can change: a COMPLETED, FAILED or
+   * CANCELLED experiment has nothing left to extend or stop. A no-op change is returned as is,
+   * without a write.
+   *
+   * Read-modify-write on `metadata`: the engine also writes `metadata.extension` (e.g.
+   * `currentWindow`) while a window runs, so the two writers can overwrite each other when they
+   * save at the same instant. A change made here can be lost, and the engine's newer fields can
+   * be reverted by this whole-metadata write; the engine re-reads `enabled`/`stopped` on its next
+   * step, which bounds the effect.
+   *
+   * `context.data` merges the JSON body with the query string, so an unknown query parameter is
+   * rejected the same way as an unknown body field.
+   */
+  const setGeoExperimentAutoExtend = async (context, enable) => {
+    const { siteId, geoExperimentId } = context.params;
+    const { authInfo: { profile } } = context.attributes;
+    const action = enable ? 'enable' : 'disable';
+
+    if (!isValidUUID(siteId)) {
+      return badRequest('Site ID required');
+    }
+    if (!isValidUUID(geoExperimentId)) {
+      return badRequest('GeoExperiment ID required');
+    }
+
+    let options = {};
+    if (enable) {
+      const parsed = parseAutoExtendOptions(context.data);
+      if (parsed.error) {
+        return badRequest(parsed.error);
+      }
+      options = parsed;
+    }
+
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+
+    if (!await accessControlUtil.hasAccess(site)) {
+      return forbidden('User does not have access to this site');
+    }
+
+    const geoExperiment = await GeoExperiment.findById(geoExperimentId);
+    if (!geoExperiment || geoExperiment.getSiteId() !== siteId) {
+      return notFound('GeoExperiment not found');
+    }
+
+    const result = await updateAutoExtend(geoExperiment, enable, {
+      ...options,
+      updatedBy: profile?.email || 'geo-experiment-auto-extend',
+    });
+    if (result.outcome === 'not_changeable') {
+      return badRequest(`GeoExperiment ${geoExperimentId} is ${result.status}; auto-extend can only be changed while it is ${AUTO_EXTEND_CHANGEABLE_STATUSES.join(' or ')}.`);
+    }
+    if (result.outcome === 'error') {
+      return badRequest(result.error);
+    }
+    if (result.outcome === 'unchanged') {
+      return ok(GeoExperimentDto.toJSON(geoExperiment));
+    }
+
+    context.log.info(`[geo-experiment-auto-extend] ${action}d for GeoExperiment ${geoExperimentId} (siteId: ${siteId}, phase: ${geoExperiment.getPhase()}, by: ${profile?.email || 'unknown'})`);
+    return ok(GeoExperimentDto.toJSON(result.geoExperiment));
+  };
+
+  const enableGeoExperimentAutoExtend = (context) => setGeoExperimentAutoExtend(context, true);
+  const disableGeoExperimentAutoExtend = (context) => setGeoExperimentAutoExtend(context, false);
 
   /**
    * Deletes a geo experiment.
@@ -4509,6 +4586,8 @@ function SuggestionsController(ctx, sqs, env) {
     getGeoExperiment,
     getGeoExperimentResults,
     patchGeoExperiment,
+    enableGeoExperimentAutoExtend,
+    disableGeoExperimentAutoExtend,
     deleteGeoExperiment,
     cancelGeoExperiment,
     triggerImpactMeasurement,

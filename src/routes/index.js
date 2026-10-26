@@ -535,6 +535,8 @@ export default function getRouteHandlers(
     'GET /sites/:siteId/geo-experiments/:geoExperimentId': suggestionsController.getGeoExperiment,
     'GET /sites/:siteId/geo-experiments/:geoExperimentId/results': suggestionsController.getGeoExperimentResults,
     'PATCH /sites/:siteId/geo-experiments/:geoExperimentId': suggestionsController.patchGeoExperiment,
+    'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/enable': suggestionsController.enableGeoExperimentAutoExtend,
+    'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/disable': suggestionsController.disableGeoExperimentAutoExtend,
     'DELETE /sites/:siteId/geo-experiments/:geoExperimentId': suggestionsController.deleteGeoExperiment,
     'POST /sites/:siteId/geo-experiments/:geoExperimentId/trigger-impact-measurement': suggestionsController.triggerImpactMeasurement,
     'POST /sites/:siteId/geo-experiments/:geoExperimentId/validate': suggestionsController.triggerGeoExperimentValidation,
