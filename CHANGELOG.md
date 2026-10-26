@@ -1,3 +1,10 @@
+## [1.888.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.888.0...v1.888.1) (2026-10-26)
+
+
+### Bug Fixes
+
+* **deps:** switch to @adobe-aem-sites/spacecat-helix-content-sdk 1.4.34 ([#263](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/263)) ([97d08f9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/97d08f905aea8638185e09bcf0af277e5cfb318a))
+
 # [1.888.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.887.0...v1.888.0) (2026-10-26)
 
 
