@@ -116,7 +116,7 @@ describe('site-selected Brand Claims through route + FACS + controller (LLMO-834
     sandbox.spy(handlers, 'getBrandClaimsWeeks');
     const unused = new Proxy({}, { get: () => () => {} });
     const controllers = Array.from({ length: getRouteHandlers.length }, (_, index) => (
-      index === 26 ? handlers : unused
+      index === 25 ? handlers : unused
     ));
     const routes = getRouteHandlers(...controllers);
     invoke = bodyData(facsWrapper(async (request, ctx) => {

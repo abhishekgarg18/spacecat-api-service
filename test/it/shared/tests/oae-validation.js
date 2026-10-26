@@ -24,7 +24,7 @@ const SUGG_4_ID = 'bb444444-4444-4444-a444-444444444444'; // OPPTY_3 (SITE_3) --
  * Shared OAE validation endpoint tests.
  *
  * POST /sites/:siteId/llmo/oae-validation/jobs — validation tests only (happy path needs
- * real SQS delivery to spacecat-import-worker, same scoping as the Preflight IT).
+ * real SQS delivery to spacecat-import-worker).
  * GET /sites/:siteId/llmo/oae-validation/jobs/:jobId — validation + lookup + resource-level
  * access-control scoping (suggestion -> opportunity -> site, compared against the URL's
  * siteId, then hasAccess).

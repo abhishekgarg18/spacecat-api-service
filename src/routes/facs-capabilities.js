@@ -672,7 +672,6 @@ const routeFacsCapabilities = {
       'POST /consent-banner': 'llmo/can_configure',
       'POST /organizations/:organizationId/sites/:siteId/contact-sales-lead': 'llmo/can_configure',
       'POST /organizations/:organizationId/trial-user-invite': 'llmo/can_configure',
-      'POST /preflight/jobs': 'llmo/can_configure',
       'POST /sites/:siteId/graph': 'llmo/can_configure',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/trigger-impact-measurement': 'llmo/can_configure',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/validate': 'llmo/can_configure',
@@ -767,7 +766,6 @@ const routeFacsCapabilities = {
       'GET /organizations/:organizationId/userDetails/:externalUserId': 'llmo/can_view',
       'GET /organizations/by-ims-org-id/:imsOrgId': 'llmo/can_view',
       'GET /plg/onboard/status/:imsOrgId': 'llmo/can_view',
-      'GET /preflight/jobs/:jobId': 'llmo/can_view',
       'GET /projects/:projectId': 'llmo/can_view',
       'GET /projects/:projectId/sites': 'llmo/can_view',
       'GET /projects/:projectId/sites/primary-locale': 'llmo/can_view',
@@ -1059,7 +1057,7 @@ const routeFacsCapabilities = {
     // `mysticat-architecture/platform/decisions/rebac-ui-coverage-analysis.md`,
     // extended with the rest of the cross-product surface that ASO
     // customers reach (site config, reports, sentiment, tokens, scrape /
-    // import tools, api-keys, preflight, page-relationships, autofix,
+    // import tools, api-keys, page-relationships, autofix,
     // url-store, organization-scoped lookups). Classification heuristics:
     //   - all GETs and body-based query POSTs → can_view
     //   - opportunity / suggestion / fix / report / sentiment / url-store
@@ -1116,7 +1114,6 @@ const routeFacsCapabilities = {
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/trigger-impact-measurement': 'aso/can_edit',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/validate': 'aso/can_edit',
       'POST /sites/:siteId/sandbox/audit': 'aso/can_edit',
-      'POST /preflight/jobs': 'aso/can_edit',
       'POST /sites/:siteId/brand-profile': 'aso/can_edit',
       'DELETE /sites/:siteId/suggestions/grants/:grantId': 'aso/can_edit',
 
@@ -1237,7 +1234,6 @@ const routeFacsCapabilities = {
       'GET /sites/:siteId/ims-org-access': 'aso/can_view',
       'GET /sites/:siteId/ims-org-access/:accessId': 'aso/can_view',
       'POST /sites/:siteId/graph': 'aso/can_view',
-      'GET /preflight/jobs/:jobId': 'aso/can_view',
       'GET /sites/detect/jobs/:jobId': 'aso/can_view',
 
       // Site-wide (unfiltered) Adobe Analytics page metrics. The handler

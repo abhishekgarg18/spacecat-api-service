@@ -187,11 +187,6 @@ describe('getRouteHandlers', () => {
     checkPromptsByBrand: sinon.stub(),
   };
 
-  const mockPreflightController = {
-    createPreflightJob: sinon.stub(),
-    getPreflightJobStatusAndResult: sinon.stub(),
-  };
-
   const mockDemoController = {
     getScreenshots: sinon.stub(),
   };
@@ -754,7 +749,6 @@ describe('getRouteHandlers', () => {
       mockOpportunityViewController,
       mockSuggestionsController,
       mockBrandsController,
-      mockPreflightController,
       mockDemoController,
       mockConsentBannerController,
       mockScrapeController,
@@ -829,7 +823,6 @@ describe('getRouteHandlers', () => {
       'POST /plg/records',
       'GET /projects',
       'POST /projects',
-      'POST /preflight/jobs',
       'POST /sites/detect/jobs',
       'GET /sites',
       'POST /sites',
@@ -1236,7 +1229,6 @@ describe('getRouteHandlers', () => {
       'GET /projects/:projectId/sites/primary-locale',
       'GET /projects/:projectId/sites',
       'GET /projects/by-project-name/:projectName/sites',
-      'GET /preflight/jobs/:jobId',
       'GET /sites/detect/jobs/:jobId',
       'GET /sites/:siteId',
       'GET /sites/:siteId/identity',

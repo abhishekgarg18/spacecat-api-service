@@ -1,5 +1,10 @@
 # ADR-002: Preflight API Redesigned as Site-Scoped REST Resource
 
+> **Superseded: V1 job API removed in SITES-54547** (Preflight runs only on Mystique,
+> V2). `POST /preflight/jobs`, `GET /preflight/jobs/:jobId` and
+> `src/controllers/preflight.js` no longer exist in spacecat-api-service;
+> references to them below are historical.
+
 ## Status
 Superseded (2026-08-13)
 

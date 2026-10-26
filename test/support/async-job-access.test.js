@@ -48,7 +48,7 @@ describe('loadJobScopedToCaller', () => {
       info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
     },
     attributes: { authInfo: ownerAuthInfo },
-    pathInfo: { method: 'GET', suffix: `/preflight/jobs/${jobId}`, headers: {} },
+    pathInfo: { method: 'GET', suffix: `/example/jobs/${jobId}`, headers: {} },
     dataAccess: {
       AsyncJob: { findById: sandbox.stub() },
       Site: { findById: sandbox.stub() },
@@ -60,13 +60,13 @@ describe('loadJobScopedToCaller', () => {
 
   it('returns the job when jobType matches and caller owns the site', async () => {
     const context = makeContext();
-    const job = makeJob({ jobType: 'preflight', payload: { siteId } });
+    const job = makeJob({ jobType: 'example-owned-job', payload: { siteId } });
     context.dataAccess.AsyncJob.findById.resolves(job);
     context.dataAccess.Site.findById.resolves(makeSite());
 
     const result = await loadJobScopedToCaller(context, {
       jobId,
-      allowedJobTypes: ['preflight'],
+      allowedJobTypes: ['example-owned-job'],
       resolveOwnerSiteId: (j) => j.getMetadata().payload.siteId,
     });
 
@@ -80,7 +80,7 @@ describe('loadJobScopedToCaller', () => {
 
     const result = await loadJobScopedToCaller(context, {
       jobId,
-      allowedJobTypes: ['preflight'],
+      allowedJobTypes: ['example-owned-job'],
       resolveOwnerSiteId: () => siteId,
     });
 
@@ -97,7 +97,7 @@ describe('loadJobScopedToCaller', () => {
 
     const result = await loadJobScopedToCaller(context, {
       jobId,
-      allowedJobTypes: ['preflight'],
+      allowedJobTypes: ['example-owned-job'],
       resolveOwnerSiteId: (j) => j.getMetadata().payload.siteId,
     });
 
@@ -110,12 +110,12 @@ describe('loadJobScopedToCaller', () => {
   it('returns 404 when the caller does not own the job\'s site', async () => {
     const nonOwner = { ...ownerAuthInfo, hasOrganization: () => false };
     const context = makeContext({ attributes: { authInfo: nonOwner } });
-    context.dataAccess.AsyncJob.findById.resolves(makeJob({ jobType: 'preflight', payload: { siteId } }));
+    context.dataAccess.AsyncJob.findById.resolves(makeJob({ jobType: 'example-owned-job', payload: { siteId } }));
     context.dataAccess.Site.findById.resolves(makeSite());
 
     const result = await loadJobScopedToCaller(context, {
       jobId,
-      allowedJobTypes: ['preflight'],
+      allowedJobTypes: ['example-owned-job'],
       resolveOwnerSiteId: (j) => j.getMetadata().payload.siteId,
     });
 
@@ -125,12 +125,12 @@ describe('loadJobScopedToCaller', () => {
 
   it('returns 404 when the resolved site no longer exists', async () => {
     const context = makeContext();
-    context.dataAccess.AsyncJob.findById.resolves(makeJob({ jobType: 'preflight', payload: { siteId } }));
+    context.dataAccess.AsyncJob.findById.resolves(makeJob({ jobType: 'example-owned-job', payload: { siteId } }));
     context.dataAccess.Site.findById.resolves(null);
 
     const result = await loadJobScopedToCaller(context, {
       jobId,
-      allowedJobTypes: ['preflight'],
+      allowedJobTypes: ['example-owned-job'],
       resolveOwnerSiteId: (j) => j.getMetadata().payload.siteId,
     });
 
@@ -157,12 +157,12 @@ describe('loadJobScopedToCaller', () => {
     // siteId (a malformed/partially-written record) must DENY, not fall open and
     // return the job. This is distinct from the ownerless "no resolver" path below.
     const context = makeContext();
-    const job = makeJob({ jobType: 'preflight', payload: {} });
+    const job = makeJob({ jobType: 'example-owned-job', payload: {} });
     context.dataAccess.AsyncJob.findById.resolves(job);
 
     const result = await loadJobScopedToCaller(context, {
       jobId,
-      allowedJobTypes: ['preflight'],
+      allowedJobTypes: ['example-owned-job'],
       resolveOwnerSiteId: (j) => j.getMetadata().payload.siteId, // undefined
     });
 

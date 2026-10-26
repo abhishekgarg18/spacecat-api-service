@@ -31,17 +31,8 @@
  * See `mysticat-architecture/platform/decisions/facs-wrapper-route-exception-list.md`
  * (pending: Adobe-AEM-Sites/mysticat-architecture#77).
  */
-// Preflight (owner: Preflight team, SITES-54086) — not under ReBAC yet.
-// Remove once Preflight is onboarded to ReBAC. Per-caller checks:
-// POST -> hasAccess(site) in createPreflightJob; GET -> loadJobScopedToCaller.
-const PREFLIGHT_ROUTES = Object.freeze([
-  'POST /preflight/jobs',
-  'GET /preflight/jobs/:jobId',
-]);
-
-const FACS_EXEMPT_ROUTES = Object.freeze({
-  ASO: PREFLIGHT_ROUTES,
-  LLMO: PREFLIGHT_ROUTES,
-});
+// Currently empty: the only entries were the retired Preflight V1 job routes
+// (SITES-54086), removed in SITES-54547.
+const FACS_EXEMPT_ROUTES = Object.freeze({});
 
 export default FACS_EXEMPT_ROUTES;

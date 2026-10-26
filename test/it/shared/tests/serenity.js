@@ -461,8 +461,8 @@ export default function serenityTests(
     });
 
     it('GET /serenity/prompts/jobs/:jobId 404s (does not leak) for a job owned by another brand', async () => {
-      // The seeded COMPLETED preflight job carries no matching brandId.
-      const res = await getHttpClient().admin.get(`${base}/prompts/jobs/eeee1111-1111-4111-b111-111111111111`);
+      // The seeded IN_PROGRESS site-detection job (ASYNC_JOB_2) carries no matching brandId.
+      const res = await getHttpClient().admin.get(`${base}/prompts/jobs/eeee2222-2222-4222-a222-222222222222`);
       expect(res.status).to.equal(404);
     });
 

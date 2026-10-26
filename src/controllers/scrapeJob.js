@@ -55,7 +55,8 @@ function ScrapeJobController(context) {
 
   const MAX_JOBS_BY_BASEURL = 100;
 
-  // Duplicated from preflight controller. Extraction tracked in SITES-45204
+  // Originally duplicated from the retired Preflight V1 controller (removed in
+  // SITES-54547). Extraction tracked in SITES-45204
   // (move checkEnableAuthentication / resolvePromiseToken to src/support/auth.js,
   // alongside getIMSPromiseToken). PROMISE_BASED_AUTHORING_TYPES lives in utils/constants.js.
   //

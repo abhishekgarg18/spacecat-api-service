@@ -75,8 +75,7 @@ describe('FACS exempt routes', () => {
 
   // Exact snapshot: any change to this authorization bypass list must update this
   // test and go through review.
-  it('exempts exactly the Preflight job routes for ASO and LLMO (SITES-54086)', () => {
-    const preflight = ['POST /preflight/jobs', 'GET /preflight/jobs/:jobId'];
-    expect(facsExemptRoutes).to.deep.equal({ ASO: preflight, LLMO: preflight });
+  it('exempts no routes (the Preflight V1 job routes were removed in SITES-54547)', () => {
+    expect(facsExemptRoutes).to.deep.equal({});
   });
 });

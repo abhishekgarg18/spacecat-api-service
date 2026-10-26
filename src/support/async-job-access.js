@@ -26,7 +26,7 @@ import AccessControlUtil from './access-control-util.js';
  *
  *  1. **jobType allowlist** — a job whose `metadata.jobType` is not in
  *     `allowedJobTypes` is reported as *not found* (404), never revealing that a job
- *     of a different type exists. An endpoint scoped to `['preflight']` therefore can
+ *     of a different type exists. An endpoint scoped to `['site-detection']` therefore can
  *     never be used to read a `serenity-classify-prompts` (token-bearing) job.
  *  2. **owner scoping** — when a `resolveOwnerSiteId` resolver is supplied, the caller
  *     must hold access to the site it yields (the same org-membership check `site:read`

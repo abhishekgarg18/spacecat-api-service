@@ -18,7 +18,7 @@
  *
  * OAE_JOB_SITE_3: one COMPLETE row for SUGG_4 (OPPTY_3, SITE_3 — denied to the
  * `user` persona). Used to assert cross-tenant job reads 404 (no existence
- * disclosure), the same IDOR-scoping shape as the Preflight/AsyncJob IT.
+ * disclosure).
  *
  * Format: snake_case (v3 / PostgreSQL / PostgREST)
  */

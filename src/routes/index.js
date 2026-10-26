@@ -54,7 +54,6 @@ function isStaticRoute(routePattern) {
  * @param {Object} opportunityViewController - The opportunity view controller.
  * @param {Object} suggestionsController - The suggestions controller.
  * @param {Object} brandsController - The brands controller.
- * @param {Object} preflightController - The preflight controller.
  * @param {Object} demoController - The demo controller.
  * @param {Object} consentBannerController - The consent banner controller.
  * @param {Object} scrapeController - The scrape controller.
@@ -133,7 +132,6 @@ export default function getRouteHandlers(
   opportunityViewController,
   suggestionsController,
   brandsController,
-  preflightController,
   demoController,
   consentBannerController,
   scrapeController,
@@ -443,8 +441,6 @@ export default function getRouteHandlers(
     'GET /projects/:projectId/sites/primary-locale': projectsController.getPrimaryLocaleSites,
     'GET /projects/:projectId/sites': projectsController.getSitesByProjectId,
     'GET /projects/by-project-name/:projectName/sites': projectsController.getSitesByProjectName,
-    'POST /preflight/jobs': preflightController.createPreflightJob,
-    'GET /preflight/jobs/:jobId': preflightController.getPreflightJobStatusAndResult,
     'POST /sites/detect/jobs': siteDetectionController.createSiteDetectionJob,
     'GET /sites/detect/jobs/:jobId': siteDetectionController.getSiteDetectionJobStatus,
     'GET /sites': sitesController.getAll,

@@ -395,10 +395,6 @@ paths:
     $ref: './project-api.yaml#/project-primary-locale-sites'
   /projects/by-project-name/{projectName}/sites:
     $ref: './project-api.yaml#/project-sites-by-name'
-  /preflight/jobs:
-    $ref: './preflight-api.yaml#/preflight-jobs'
-  /preflight/jobs/{jobId}:
-    $ref: './preflight-api.yaml#/preflight-job-status'
   /oae-validation/jobs:
     $ref: './oae-validation-api.yaml#/oae-validation-jobs'
   /oae-validation/jobs/{jobId}:

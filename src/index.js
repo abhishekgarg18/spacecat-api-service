@@ -74,7 +74,6 @@ import TopPaidOpportunitiesController from './controllers/paid/top-paid-opportun
 import TrafficController from './controllers/paid/traffic.js';
 import SuggestionsController from './controllers/suggestions.js';
 import BrandsController from './controllers/brands.js';
-import PreflightController from './controllers/preflight.js';
 import OaeValidationController from './controllers/oae-validation.js';
 import SiteDetectionController from './controllers/site-detection.js';
 import DemoController from './controllers/demo.js';
@@ -275,7 +274,6 @@ async function run(request, context) {
     const paidController = PaidController(context);
     const topPaidOpportunitiesController = TopPaidOpportunitiesController(context, context.env);
     const trafficController = TrafficController(context, log, context.env);
-    const preflightController = PreflightController(context, log, context.env);
     const oaeValidationController = OaeValidationController(context, log, context.env);
     const siteDetectionController = SiteDetectionController(context, log, context.env);
     const demoController = DemoController(context);
@@ -349,7 +347,6 @@ async function run(request, context) {
       opportunityViewController,
       suggestionsController,
       brandsController,
-      preflightController,
       demoController,
       consentBannerController,
       scrapeController,

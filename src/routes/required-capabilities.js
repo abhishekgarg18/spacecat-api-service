@@ -543,9 +543,6 @@ const routeRequiredCapabilities = {
   'GET /projects/:projectId/sites': 'site:read',
   'GET /projects/by-project-name/:projectName/sites': 'site:read',
 
-  // preflight jobs (legacy)
-  'POST /preflight/jobs': 'site:write',
-  'GET /preflight/jobs/:jobId': 'site:read',
   // OAE validation jobs
   'POST /sites/:siteId/llmo/oae-validation/jobs': 'site:write',
   'GET /sites/:siteId/llmo/oae-validation/jobs/:jobId': 'site:read',
