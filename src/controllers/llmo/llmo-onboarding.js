@@ -11,7 +11,7 @@
  */
 
 import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
-import { createFrom } from '@adobe/spacecat-helix-content-sdk';
+import { createFrom } from '@adobe-aem-sites/spacecat-helix-content-sdk';
 import { Octokit } from '@octokit/rest';
 import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
 import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';

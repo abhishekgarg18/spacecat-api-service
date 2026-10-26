@@ -100,7 +100,7 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
       createFrom: () => ({ getDocument: () => ({ exists: async () => folderExists }) }),
     };
     const realLlmo = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {}, {
-      '@adobe/spacecat-helix-content-sdk': sharePoint,
+      '@adobe-aem-sites/spacecat-helix-content-sdk': sharePoint,
     });
     return esmock('../../../src/support/abv-onboarding/executor.js', {
       '@adobe-aem-sites/spacecat-shared-tier-client': { default: TierClient },

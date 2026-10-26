@@ -77,7 +77,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -126,7 +126,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -160,7 +160,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -185,7 +185,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -211,7 +211,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -239,7 +239,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -297,7 +297,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -328,7 +328,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -367,7 +367,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -413,7 +413,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -475,7 +475,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -536,7 +536,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -598,7 +598,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -650,7 +650,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -693,7 +693,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -752,7 +752,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -807,7 +807,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -866,7 +866,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -921,7 +921,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -954,7 +954,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),
@@ -1016,7 +1016,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves({
             getDocument: sinon.stub().returns({
               exists: sinon.stub().resolves(false),

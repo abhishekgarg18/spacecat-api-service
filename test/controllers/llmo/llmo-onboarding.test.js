@@ -288,7 +288,7 @@ describe('LLMO Onboarding Functions', () => {
     };
 
     if (sharePointClient) {
-      deps['@adobe/spacecat-helix-content-sdk'] = { createFrom: sinon.stub().resolves(sharePointClient) };
+      deps['@adobe-aem-sites/spacecat-helix-content-sdk'] = { createFrom: sinon.stub().resolves(sharePointClient) };
     }
 
     if (mockOctokit) {
@@ -388,7 +388,7 @@ describe('LLMO Onboarding Functions', () => {
       '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: mockTierClient,
       },
-      '@adobe/spacecat-helix-content-sdk': {
+      '@adobe-aem-sites/spacecat-helix-content-sdk': {
         createFrom: sharePointClient,
       },
       '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
@@ -606,7 +606,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -650,7 +650,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -709,7 +709,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded, ASO_CRITICAL_SITES } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -780,7 +780,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -835,7 +835,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -885,7 +885,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -926,7 +926,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -977,7 +977,7 @@ describe('LLMO Onboarding Functions', () => {
       };
 
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -1001,7 +1001,7 @@ describe('LLMO Onboarding Functions', () => {
       };
 
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -1038,7 +1038,7 @@ describe('LLMO Onboarding Functions', () => {
       };
 
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -1075,7 +1075,7 @@ describe('LLMO Onboarding Functions', () => {
       };
 
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
       });
@@ -1110,7 +1110,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
         '../../../src/utils/slack/base.js': {
@@ -1181,7 +1181,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
         '../../../src/utils/slack/base.js': {
@@ -1235,7 +1235,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
         '../../../src/utils/slack/base.js': {
@@ -1284,7 +1284,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
         '../../../src/utils/slack/base.js': {
@@ -1334,7 +1334,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Import the function with mocked dependencies
       const { validateSiteNotOnboarded } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharePointClient),
         },
         '../../../src/utils/slack/base.js': {
@@ -5433,7 +5433,7 @@ describe('LLMO Onboarding Functions', () => {
       const {
         deleteSharePointFolder: deleteSharePointFolderWithMocks,
       } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(spClient),
         },
         '@adobe-aem-sites/spacecat-shared-utils': {

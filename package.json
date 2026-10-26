@@ -87,6 +87,7 @@
   },
   "dependencies": {
     "@adobe-aem-sites/mysticat-shared-seo-client": "1.8.2",
+    "@adobe-aem-sites/spacecat-helix-content-sdk": "1.4.34",
     "@adobe-aem-sites/spacecat-shared-akamai-client": "1.2.2",
     "@adobe-aem-sites/spacecat-shared-athena-client": "1.11.1",
     "@adobe-aem-sites/spacecat-shared-brand-client": "1.4.1",
@@ -115,7 +116,6 @@
     "@adobe/helix-shared-wrap": "2.0.2",
     "@adobe/helix-status": "10.1.5",
     "@adobe/helix-universal-logger": "3.0.29",
-    "@adobe/spacecat-helix-content-sdk": "1.4.33",
     "@aws-sdk/client-cloudfront": "3.1139.0",
     "@aws-sdk/client-cloudwatch-logs": "3.1139.0",
     "@aws-sdk/client-iam": "3.1139.0",

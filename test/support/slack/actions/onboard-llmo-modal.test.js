@@ -275,7 +275,7 @@ describe('onboard-llmo-modal', () => {
 
     mockedLLMOOnboarding = await esmock('../../../../src/controllers/llmo/llmo-onboarding.js', {
       '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
-      '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
+      '@adobe-aem-sites/spacecat-helix-content-sdk': sharedSharepointMock,
       '@octokit/rest': {
         Octokit: octokitMock,
       },
@@ -297,7 +297,7 @@ describe('onboard-llmo-modal', () => {
 
     mockedModule = await esmock('../../../../src/support/slack/actions/onboard-llmo-modal.js', {
       '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
-      '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
+      '@adobe-aem-sites/spacecat-helix-content-sdk': sharedSharepointMock,
       '@octokit/rest': {
         Octokit: octokitMock,
       },
@@ -691,7 +691,7 @@ describe('onboard-llmo-modal', () => {
       // Re-mock the llmo-onboarding module with the new octokit mock
       const updatedMockedLLMOOnboarding = await esmock('../../../../src/controllers/llmo/llmo-onboarding.js', {
         '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
-        '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
+        '@adobe-aem-sites/spacecat-helix-content-sdk': sharedSharepointMock,
         '@octokit/rest': {
           Octokit: testOctokitMock,
         },
@@ -707,7 +707,7 @@ describe('onboard-llmo-modal', () => {
       // Re-mock the module with the new octokit mock
       mockedModule = await esmock('../../../../src/support/slack/actions/onboard-llmo-modal.js', {
         '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
-        '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
+        '@adobe-aem-sites/spacecat-helix-content-sdk': sharedSharepointMock,
         '@octokit/rest': {
           Octokit: testOctokitMock,
         },
@@ -1207,7 +1207,7 @@ describe('onboard-llmo-modal', () => {
 
       const updatedMockedLLMOOnboarding = await esmock('../../../../src/controllers/llmo/llmo-onboarding.js', {
         '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharepointClient),
         },
         '@octokit/rest': { Octokit: octokitMock },
@@ -1220,7 +1220,7 @@ describe('onboard-llmo-modal', () => {
 
       mockedModule = await esmock('../../../../src/support/slack/actions/onboard-llmo-modal.js', {
         '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
-        '@adobe/spacecat-helix-content-sdk': {
+        '@adobe-aem-sites/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharepointClient),
         },
         '@octokit/rest': { Octokit: octokitMock },
@@ -1288,7 +1288,7 @@ example-com:
       // Re-mock the llmo-onboarding module with the new octokit mock
       const updatedMockedLLMOOnboarding = await esmock('../../../../src/controllers/llmo/llmo-onboarding.js', {
         '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
-        '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
+        '@adobe-aem-sites/spacecat-helix-content-sdk': sharedSharepointMock,
         '@octokit/rest': {
           Octokit: testOctokitMock,
         },
@@ -1304,7 +1304,7 @@ example-com:
       // Re-mock the module with the new octokit mock
       mockedModule = await esmock('../../../../src/support/slack/actions/onboard-llmo-modal.js', {
         '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
-        '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
+        '@adobe-aem-sites/spacecat-helix-content-sdk': sharedSharepointMock,
         '@octokit/rest': {
           Octokit: testOctokitMock,
         },
