@@ -1,3 +1,10 @@
+## [1.889.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.889.0...v1.889.1) (2026-10-26)
+
+
+### Bug Fixes
+
+* **llmo:** adopt explicit-brand prompt schedules (LLMO-8405) ([#214](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/214)) ([638bc12](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/638bc126c6c63dcaf46f78aeaffa01f1d2361f3d)), closes [Adobe-AEM-Sites/spacecat-api-service#218](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/218) [Adobe-AEM-Sites/spacecat-audit-worker#59](https://github.com/Adobe-AEM-Sites/spacecat-audit-worker/issues/59) [Hi#level](https://github.com/Hi/issues/level) [#3-high-level-overview-of-the-changes](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3-high-level-overview-of-the-changes) [#8-test-plan](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/8-test-plan) [#9-deployment--merge-order](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/9-deployment--merge-order)
+
 # [1.889.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.888.1...v1.889.0) (2026-10-26)
 
 
