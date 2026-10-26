@@ -13,6 +13,7 @@
 import { expect } from 'chai';
 import {
   addDaysToDate,
+  isValidIsoWeek,
   splitDateRangeIntoWeeksBackward,
 } from '../../../src/support/elements/week-utils.js';
 
@@ -28,6 +29,23 @@ describe('week-utils (trends backward-split helpers)', () => {
 
     it('handles month/year boundaries', () => {
       expect(addDaysToDate('2026-01-01', -1)).to.equal('2025-12-31');
+    });
+  });
+
+  describe('isValidIsoWeek', () => {
+    it('accepts real ISO weeks, including W53 of a 53-week year', () => {
+      ['2026-W01', '2026-W42', '2026-W53', '2020-W53'].forEach((week) => {
+        expect(isValidIsoWeek(week), week).to.equal(true);
+      });
+    });
+
+    it('rejects shapes and weeks that name no ISO week', () => {
+      [
+        '2026-W00', '2026-W54', '2026-W99', '2025-W53', '2026-W9', '2026W42', ' 2026-W42',
+        undefined, null, 202642, ['2026-W42'],
+      ].forEach((week) => {
+        expect(isValidIsoWeek(week), String(week)).to.equal(false);
+      });
     });
   });
 

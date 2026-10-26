@@ -2372,6 +2372,196 @@ llmo-brand-claims-weeks:
     security:
       - api_key: [ ]
 
+llmo-impact-highlights:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+    - name: brandId
+      in: query
+      required: true
+      description: >
+        Brand whose impact highlights to read (UUID). Must be linked to the site
+        and, under FACS, viewable by the caller. Canonicalized to lowercase.
+      schema:
+        type: string
+        format: uuid
+    - name: locale
+      in: query
+      required: false
+      description: >
+        Viewer locale (`xx_yy`, default `en_us`). `fr_ca`, `es_mx`, `es_419` and
+        `pt_pt` are redirected to `fr_fr`, `es_es`, `es_es` and `pt_br`, as in the
+        UI. When the resolved run did not write a localized artifact, English is
+        served and `served_locale` differs from `requested_locale`.
+      schema:
+        type: string
+        pattern: '^([a-z]{2}_[a-z]{2}|es_419)$'
+        example: 'ja_jp'
+    - name: week
+      in: query
+      required: false
+      description: >
+        ISO week (`YYYY-Www`; W53 only in years that have one) of the DRS run to read. If omitted,
+        only the newest 4 run folders are probed and the newest of them with a
+        completed run (a readable `manifest.json` of a supported `schema_version`
+        and `status`, whose artifact has the manifest's `generated_at`) is served;
+        if none has one, 404. A run being rewritten by a re-run is skipped the same
+        way.
+      schema:
+        type: string
+        pattern: '^\d{4}-W\d{2}$'
+        example: '2026-W42'
+  get:
+    tags:
+      - llmo
+    summary: Get the weekly impact-highlights artifact
+    description: |
+      Returns the Overview "Impact Highlights" cards produced weekly by the DRS
+      impact-highlights pipeline (LLMO-7967), inline.
+
+      Artifacts are read from the DRS results bucket (`DRS_RESULTS_BUCKET`) at
+      `impact-highlights/v1/{imsOrgId}/{brandId}/{siteId}/{YYYY-Www}/`. The IMS
+      org is resolved from the site and is never taken from the request.
+
+      - A run with no claimable dates returns 200 with `status: "empty"`.
+      - A brand or site without a completed run returns 404.
+      - `weeks_behind > 2` means the artifact is stale; the UI then prefers live generation.
+      - An artifact whose stored brand, site, week or locale disagrees with the key returns 500 and is never served.
+      - A run whose English artifact is unreadable or malformed (no `cards` array) returns 500.
+      - 503 when the results bucket is not configured.
+    operationId: getImpactHighlights
+    responses:
+      '200':
+        description: The impact-highlights artifact for the resolved week
+        content:
+          application/json:
+            example:
+              schema_version: 1
+              status: ok
+              run_week: '2026-W42'
+              generated_at: '2026-10-13T09:12:00Z'
+              weeks_behind: 0
+              brand_id: '0f8c2b1e-3c4d-4e5f-8a9b-1c2d3e4f5a6b'
+              requested_locale: ja_jp
+              served_locale: ja_jp
+              evaluated_dates:
+                - deployment_date: '2026-10-01'
+                  outcome: claimed
+                - deployment_date: '2026-10-03'
+                  outcome: declined_weak_evidence
+              cards:
+                - basis: observed
+                  title: 'FAQ の追加後、AI 引用が増加'
+                  summary: '10月1日のデプロイ後、対象ページの AI 引用数が増加しました。'
+                  deployment_date: '2026-10-01'
+                  opportunity_ids: ['a1b2c3d4-0000-4000-8000-000000000001']
+                  measured_opportunity_ids: ['a1b2c3d4-0000-4000-8000-000000000001']
+                  measured_paths: ['/products/widget']
+                  page_reads:
+                    - route: page-traffic
+                      params:
+                        urlPathSearch: '/products/widget'
+            schema:
+              type: object
+              required:
+                - schema_version
+                - status
+                - run_week
+                - weeks_behind
+                - brand_id
+                - requested_locale
+                - served_locale
+                - evaluated_dates
+                - cards
+              properties:
+                schema_version:
+                  type: integer
+                  enum: [1, 2]
+                  description: Manifest schema version of the served run. Runs of other versions are skipped.
+                status:
+                  type: string
+                  enum: [ok, partial, empty]
+                  description: From the run manifest. `partial` means some locales failed.
+                run_week:
+                  type: string
+                  example: '2026-W42'
+                generated_at:
+                  type: string
+                  format: date-time
+                weeks_behind:
+                  type: integer
+                  minimum: 0
+                  description: ISO weeks between the run and now. Greater than 2 means stale.
+                brand_id:
+                  type: string
+                  format: uuid
+                requested_locale:
+                  type: string
+                  description: The requested locale after redirects.
+                  example: 'ja_jp'
+                served_locale:
+                  type: string
+                  description: The locale actually served. Differs from `requested_locale` on fallback to English.
+                  example: 'ja_jp'
+                evaluated_dates:
+                  type: array
+                  description: Every shortlisted deployment date and its outcome, passed through from the artifact.
+                  items:
+                    type: object
+                    properties:
+                      deployment_date:
+                        type: string
+                        format: date
+                      outcome:
+                        type: string
+                        enum: [claimed, declined_weak_evidence, declined_no_data]
+                cards:
+                  type: array
+                  description: Up to three cards (the producer's cap), passed through from the artifact. Empty when `status` is `empty`.
+                  items:
+                    type: object
+                    additionalProperties: true
+                    properties:
+                      basis:
+                        type: string
+                        enum: [observed]
+                      title:
+                        type: string
+                      summary:
+                        type: string
+                      deployment_date:
+                        type: string
+                        format: date
+                      opportunity_ids:
+                        type: array
+                        items:
+                          type: string
+                      measured_opportunity_ids:
+                        type: array
+                        items:
+                          type: string
+                      measured_paths:
+                        type: array
+                        items:
+                          type: string
+                      page_reads:
+                        type: array
+                        items:
+                          type: object
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        $ref: './responses.yaml#/503'
+    security:
+      - api_key: [ ]
+
 llmo-brand-claims-request:
   parameters:
     - $ref: './parameters.yaml#/siteId'

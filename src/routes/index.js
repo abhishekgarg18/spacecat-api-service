@@ -720,6 +720,7 @@ export default function getRouteHandlers(
     'GET /sites/:siteId/llmo/rationale': llmoController.getLlmoRationale,
     'GET /sites/:siteId/llmo/brand-claims': llmoController.getBrandClaims,
     'GET /sites/:siteId/llmo/brand-claims/weeks': llmoController.getBrandClaimsWeeks,
+    'GET /sites/:siteId/llmo/impact-highlights': llmoController.getImpactHighlights,
     'POST /sites/:siteId/llmo/brand-claims/request': llmoController.requestBrandClaims,
     'POST /sites/:siteId/llmo/brand-claims/feedback': llmoController.submitBrandClaimsFeedback,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback': llmoController.submitProductFeedback,

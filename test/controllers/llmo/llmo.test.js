@@ -5113,6 +5113,55 @@ describe('LlmoController', () => {
     });
   });
 
+  describe('getImpactHighlights', () => {
+    let impactContext;
+
+    beforeEach(() => {
+      impactContext = {
+        ...mockContext,
+        params: { siteId: TEST_SITE_ID },
+        env: { ...mockEnv, DRS_RESULTS_BUCKET: 'drs-results' },
+        s3: { s3Client: { send: sinon.stub() } },
+        data: {},
+      };
+    });
+
+    it('delegates to the handler once the site is validated', async () => {
+      const result = await controller.getImpactHighlights(impactContext);
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.include('brandId is required');
+    });
+
+    it('passes a valid request through to the brand authorizer', async () => {
+      // Capability admission is the route's FACS wrapper's job (see facs-capabilities.js);
+      // this unit call bypasses that middleware, so a well-formed request with a
+      // resolvable brand clears `authorizeExplicitBrand` and reaches storage.
+      impactContext.data = { brandId: '0f8c2b1e-3c4d-4e5f-8a9b-1c2d3e4f5a6b' };
+      impactContext.dataAccess = {
+        ...mockDataAccess,
+        Organization: { findById: sinon.stub().resolves({ getImsOrgId: () => 'test-ims-org@AdobeOrg' }) },
+      };
+      impactContext.s3.s3Client.send.resolves({});
+      const result = await controller.getImpactHighlights(impactContext);
+      expect(impactContext.s3.s3Client.send).to.have.been.called;
+      expect(result.status).to.equal(404);
+      expect((await result.json()).message).to.equal('No impact highlights for this site and brand');
+    });
+
+    it('should return 403 when LLMO access validation fails', async () => {
+      const controllerDenied = controllerWithAccessDenied(mockContext);
+      const result = await controllerDenied.getImpactHighlights(impactContext);
+      expect(result.status).to.equal(403);
+    });
+
+    it('returns a generic 500, not the error message, when site lookup throws', async () => {
+      mockDataAccess.Site.findById.rejects(new Error('db down'));
+      const result = await controller.getImpactHighlights(impactContext);
+      expect(result.status).to.equal(500);
+      expect((await result.json()).message).to.equal('Failed to load impact highlights');
+    });
+  });
+
   describe('requestBrandClaims', () => {
     let reqCtx;
 

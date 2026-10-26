@@ -561,6 +561,7 @@ const routeFacsCapabilities = {
       // Site LLMO surfaces — read side
       'GET /sites/:siteId/llmo/brand-claims': 'llmo/can_view',
       'GET /sites/:siteId/llmo/brand-claims/weeks': 'llmo/can_view',
+      'GET /sites/:siteId/llmo/impact-highlights': 'llmo/can_view',
       'GET /sites/:siteId/llmo/config': 'llmo/can_view',
       'GET /sites/:siteId/llmo/customer-intent': 'llmo/can_view',
       'GET /sites/:siteId/llmo/data': 'llmo/can_view',
@@ -1573,10 +1574,15 @@ export function isFacsRebacResource(product, resourceType) {
 }
 
 // Only site routes whose parsed selectors can change the response to brand-owned data.
-// Model precedence belongs to retrieval; weeks always selects the explicit brand.
+// Model precedence belongs to retrieval; weeks and impact-highlights always select the
+// explicit brand (LLMO-7967: the site-scoped route admits any linked brand's grant, so an
+// explicit `brandId` other than the one the FACS wrapper already proved must be re-checked
+// here, the same seam brand-claims/weeks uses — see facs-list-reads.js's
+// "explicit brand is authorized beyond the site" coverage).
 export const SITE_BRAND_DATA_ROUTES = {
   'GET /sites/:siteId/llmo/brand-claims': { modelPrecedence: true },
   'GET /sites/:siteId/llmo/brand-claims/weeks': { modelPrecedence: false },
+  'GET /sites/:siteId/llmo/impact-highlights': { modelPrecedence: false },
   'GET /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
   'POST /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
 };

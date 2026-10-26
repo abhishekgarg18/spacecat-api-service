@@ -115,6 +115,23 @@ export function generateIsoWeekRange(minDate, maxDate) {
 }
 /* c8 ignore stop */
 
+/** The `YYYY-Www` shape. It admits W00 and W54-W99, which name no ISO week. */
+export const ISO_WEEK_RE = /^\d{4}-W\d{2}$/;
+
+/**
+ * Whether `week` names a real ISO week. Beyond the shape, the week must round-trip:
+ * getWeekDateRange accepts W53 of a 52-week year (2025-W53 is 2026-W01).
+ * @param {unknown} week - e.g. "2026-W42"
+ * @returns {boolean}
+ */
+export function isValidIsoWeek(week) {
+  if (typeof week !== 'string' || !ISO_WEEK_RE.test(week)) {
+    return false;
+  }
+  const range = getWeekDateRange(week);
+  return range !== null && dateToIsoWeek(range.startDate) === week;
+}
+
 const TRENDS_MAX_WEEKS = 8;
 const TRENDS_WEEK_SIZE = 7;
 

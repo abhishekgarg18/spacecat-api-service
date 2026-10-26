@@ -128,6 +128,7 @@ function existingKeys(keys) {
 
 describe('handleBrandClaims', () => {
   let handleBrandClaims;
+  let authorizeExplicitBrand;
   let mockLog;
   let mockS3Client;
   let mockS3Send;
@@ -159,6 +160,7 @@ describe('handleBrandClaims', () => {
       ...authModuleMocks(),
     });
     handleBrandClaims = (ctx, site = mockSite) => mod.handleBrandClaims(ctx, site);
+    authorizeExplicitBrand = mod.authorizeExplicitBrand;
   });
 
   beforeEach(() => {
@@ -947,6 +949,15 @@ describe('handleBrandClaims', () => {
       expect(result.status).to.equal(404);
       expect(mockLog.info).to.have.been.calledWithMatch(/not found, deleted or not linked to the site/);
       expect(mockS3Send).not.to.have.been.called;
+    });
+
+    it('labels its log lines with the calling feature', async () => {
+      authStubs.getBrandById.resolves(null);
+
+      const { denied } = await authorizeExplicitBrand(withAuth(facsAuthInfo()), mockSite, TEST_BRAND_ID, 'Impact highlights');
+
+      expect(denied.status).to.equal(404);
+      expect(mockLog.info).to.have.been.calledWithMatch(/^Impact highlights denied for site /);
     });
 
     it('accepts a brand linked to the site through siteIds', async () => {

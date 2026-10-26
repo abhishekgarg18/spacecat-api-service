@@ -890,6 +890,8 @@ paths:
     $ref: './llmo-api.yaml#/llmo-brand-claims'
   /sites/{siteId}/llmo/brand-claims/weeks:
     $ref: './llmo-api.yaml#/llmo-brand-claims-weeks'
+  /sites/{siteId}/llmo/impact-highlights:
+    $ref: './llmo-api.yaml#/llmo-impact-highlights'
   /sites/{siteId}/llmo/brand-claims/request:
     $ref: './llmo-api.yaml#/llmo-brand-claims-request'
   /sites/{siteId}/llmo/brand-claims/feedback:

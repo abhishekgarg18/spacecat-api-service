@@ -25,6 +25,7 @@ import {
   BRAND_CLAIMS_EMPTY_WORKSPACE_ID,
   BRAND_CLAIMS_SECOND_BRAND_ID,
   BRAND_1_ID,
+  FACS_OTHER_BRAND_ID,
   FLAT_MODE_BRAND_ID,
   ORG_1_ID,
   SITE_1_ID,
@@ -522,6 +523,22 @@ export async function seedBrandClaimsSecondBrandFixture() {
   await insertRows('brand_sites', [{
     organization_id: ORG_1_ID,
     brand_id: BRAND_CLAIMS_SECOND_BRAND_ID,
+    site_id: SITE_1_ID,
+    paths: ['/'],
+    updated_by: 'seed',
+  }]);
+}
+
+/**
+ * Optional per-test fixture for the FACS suite: links FACS_OTHER_BRAND (ORG_1, based at
+ * SITE_2) to SITE_1 through a brand_sites row, so SITE_1 has a second brand the suite's
+ * BRAND_1 viewers hold no grant on. Seeded after seedFacsListReadsFixture; cleared by the
+ * next resetPostgres (organizations CASCADE).
+ */
+export async function seedFacsOtherBrandOnSite1Fixture() {
+  await insertRows('brand_sites', [{
+    organization_id: ORG_1_ID,
+    brand_id: FACS_OTHER_BRAND_ID,
     site_id: SITE_1_ID,
     paths: ['/'],
     updated_by: 'seed',

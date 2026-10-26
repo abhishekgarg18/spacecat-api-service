@@ -11,7 +11,17 @@
  */
 
 import { ctx } from './harness.js';
-import { resetPostgres, seedFacsListReadsFixture } from './seed.js';
+import {
+  resetPostgres,
+  seedFacsListReadsFixture,
+  seedFacsOtherBrandOnSite1Fixture,
+} from './seed.js';
 import facsListReadsTests from '../shared/tests/facs-list-reads.js';
 
-facsListReadsTests(() => ctx.httpClient, resetPostgres, seedFacsListReadsFixture, () => ctx);
+facsListReadsTests(
+  () => ctx.httpClient,
+  resetPostgres,
+  seedFacsListReadsFixture,
+  () => ctx,
+  seedFacsOtherBrandOnSite1Fixture,
+);

@@ -109,6 +109,7 @@ import {
   handleBrandClaimsWeeks,
   handleRequestBrandClaims,
 } from './brand-claims.js';
+import { handleImpactHighlights } from './impact-highlights.js';
 import { handleProductFeedback } from './product-feedback.js';
 import { handlePromptStrategyFeedback } from './prompt-strategy-feedback.js';
 import { handleAddCustomPersona } from './custom-personas.js';
@@ -1603,6 +1604,24 @@ function LlmoController(ctx) {
     }
   };
 
+  // Serves the weekly DRS impact-highlights artifact (LLMO-7967)
+  const getImpactHighlights = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    try {
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        return siteValidation;
+      }
+      return await handleImpactHighlights(context, siteValidation.site);
+    } catch (error) {
+      // Nothing thrown here is a caller error (the handler answers its own 400s), so the
+      // message is logged, never returned.
+      log.error(`Error getting impact highlights for site ${siteId}: ${error.message}`);
+      return internalServerError('Failed to load impact highlights');
+    }
+  };
+
   // Handles on-demand Brand Claims trigger requests (LLMO-7263, trial customers)
   const requestBrandClaims = async (context) => {
     const { log } = context;
@@ -2628,6 +2647,7 @@ function LlmoController(ctx) {
     getLlmoRationale,
     getBrandClaims,
     getBrandClaimsWeeks,
+    getImpactHighlights,
     requestBrandClaims,
     submitBrandClaimsFeedback,
     submitProductFeedback,

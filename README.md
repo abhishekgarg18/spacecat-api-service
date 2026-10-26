@@ -473,6 +473,14 @@ RUM_DOMAIN_KEY=global domain key for the rum api
 SLACK_BOT_TOKEN=slack bot's token,
 ```
 
+Impact highlights (`GET /sites/:siteId/llmo/impact-highlights`) requires:
+
+```plaintext
+DRS_RESULTS_BUCKET=DRS results bucket holding impact-highlights/v1/ artifacts (e.g. drs-v2-prod-results)
+```
+
+The Lambda role needs read access to that bucket's `impact-highlights/v1/` prefix only.
+
 Product feedback (Brand Claims, Overview, and general "Send feedback") requires:
 
 ```plaintext

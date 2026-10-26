@@ -847,6 +847,7 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/llmo/probes/edge-optimize': 'site:read',
   'GET /sites/:siteId/llmo/brand-claims': 'site:read',
   'GET /sites/:siteId/llmo/brand-claims/weeks': 'site:read',
+  'GET /sites/:siteId/llmo/impact-highlights': 'site:read',
   'POST /sites/:siteId/llmo/brand-claims/request': 'site:write',
   'POST /sites/:siteId/llmo/brand-claims/feedback': 'site:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback': 'brand:read',

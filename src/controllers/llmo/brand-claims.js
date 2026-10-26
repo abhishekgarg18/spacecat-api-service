@@ -16,7 +16,7 @@ import {
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { cachedOk } from '../../support/cached-response.js';
-import { dateToIsoWeek } from '../../support/elements/week-utils.js';
+import { dateToIsoWeek, ISO_WEEK_RE } from '../../support/elements/week-utils.js';
 import { isValidLocale } from '../../utils/validations.js';
 import { postSlackMessage } from '../../utils/slack/base.js';
 import { selectedBrandId, SiteBrandDataError } from '../../support/site-brand-data.js';
@@ -34,7 +34,6 @@ import {
 } from '../../support/product-feedback.js';
 
 const CLAIMS_PREFIX = 'brand_claims/llmo';
-const WEEK_RE = /^\d{4}-W\d{2}$/;
 
 // Default and hard cap for the `weeks` listing endpoint. The UI shows the most
 // recent runs, so the default is small; the cap bounds an unbounded caller-
@@ -102,7 +101,7 @@ async function listChildFolders(s3, bucketName, prefix, log) {
  */
 async function listWeekFolders(s3, bucketName, prefix, log) {
   const weeks = (await listChildFolders(s3, bucketName, prefix, log))
-    .filter((seg) => WEEK_RE.test(seg));
+    .filter((seg) => ISO_WEEK_RE.test(seg));
   weeks.sort((a, b) => (a < b ? 1 : -1)); // newest first
   return weeks;
 }
@@ -188,7 +187,7 @@ function layoutOf(site, brandId, key) {
   if (brandId && brandRunPrefixes(site, brandId).some((prefix) => key.startsWith(prefix))) {
     return 'brand';
   }
-  return WEEK_RE.test(key.slice(sitePrefix(site.getId()).length).split('/')[0]) ? 'site' : 'flat';
+  return ISO_WEEK_RE.test(key.slice(sitePrefix(site.getId()).length).split('/')[0]) ? 'site' : 'flat';
 }
 
 /**
@@ -196,10 +195,13 @@ function layoutOf(site, brandId, key) {
  * before selecting storage. The route's FACS wrapper owns grant admission,
  * including intentional bypasses; this validation remains unconditional.
  *
+ * Shared with the impact-highlights route, which keys its artifacts by brand
+ * the same way; `feature` only labels the log lines.
+ *
  * @returns {Promise<{denied: Response|null, brand: object|null}>} an error response,
  *   or the authorized brand.
  */
-async function authorizeExplicitBrand(context, site, brandId) {
+export async function authorizeExplicitBrand(context, site, brandId, feature = 'Brand claims') {
   const { log, dataAccess } = context;
   const siteId = site.getId();
   const deny = (denied) => ({ denied, brand: null });
@@ -207,19 +209,19 @@ async function authorizeExplicitBrand(context, site, brandId) {
     errorMessage: 'Brand authorization temporarily unavailable',
   });
   if (postgrestGuard) {
-    log.error(`Brand claims brand authorization unavailable for site ${siteId}: PostgREST client missing`);
+    log.error(`${feature} brand authorization unavailable for site ${siteId}: PostgREST client missing`);
     return deny(postgrestGuard);
   }
   const { postgrestClient } = dataAccess.services;
   try {
     const brand = await findLinkedBrand(postgrestClient, site, brandId);
     if (!brand) {
-      log.info(`Brand claims denied for site ${siteId}: brand ${brandId} not found, deleted or not linked to the site`);
+      log.info(`${feature} denied for site ${siteId}: brand ${brandId} not found, deleted or not linked to the site`);
       return deny(notFound('Brand not found'));
     }
     return { denied: null, brand };
   } catch (err) {
-    log.error(`Brand claims brand authorization failed for site ${siteId}, brand ${brandId}: ${err.name}: ${err.message}`);
+    log.error(`${feature} brand authorization failed for site ${siteId}, brand ${brandId}: ${err.name}: ${err.message}`);
     return deny(brandAuthUnavailable());
   }
 }
@@ -352,7 +354,7 @@ export async function handleBrandClaims(context, site) {
   // that uses it; both are ignored when `model` is set.
   let selectedWeek = null;
   if (!model && week) {
-    if (!WEEK_RE.test(week)) {
+    if (!ISO_WEEK_RE.test(week)) {
       return badRequest('Invalid week parameter: expected YYYY-Www format');
     }
     selectedWeek = week;

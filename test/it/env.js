@@ -62,6 +62,8 @@ export function buildEnv(publicKeyB64) {
     DRS_API_URL: '',
     DRS_API_KEY: '',
     ABV_LEARNING_DATA_BUCKET: 'spacecat-it-test',
+    // Impact highlights (LLMO-7967) reads impact-highlights/v1/ artifacts from here.
+    DRS_RESULTS_BUCKET: 'spacecat-it-test',
     ABV_ID_HASH_SALT: 'it-shared-abv-hash-salt',
 
     // ASO redirect overlay endpoint (GET /config/:service/redirects.txt). The

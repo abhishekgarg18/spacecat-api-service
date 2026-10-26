@@ -18,6 +18,7 @@ import { FT_MAC_FACS_PERMISSIONS } from '@adobe-aem-sites/spacecat-shared-http-u
 import { createFacsSubjectToken } from '../auth.js';
 import { createHttpClient } from '../http-client.js';
 import {
+  BRAND_1_ID,
   FACS_ASO_CODE_SUBJECT,
   FACS_ASO_FAQ_SUBJECT,
   FACS_ASO_SITE_WIDE_SUBJECT,
@@ -25,6 +26,7 @@ import {
   FACS_LLMO_NO_GRANT_SUBJECT,
   FACS_LLMO_OTHER_BRAND_SUBJECT,
   FACS_LLMO_VIEWER_SUBJECT,
+  FACS_OTHER_BRAND_ID,
   FACS_PAID_OPPTY_ID,
   FACS_VIEW_PAGE_EDGE_SUGG_ID,
   FACS_VIEW_PAGE_PLAIN_SUGG_ID,
@@ -54,6 +56,8 @@ import {
 // the repository's own copy.
 const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
 const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client'));
+// The brand authorizer of the LLMO controllers imports the repository's own copy.
+const { LaunchDarklyClient: RepoLaunchDarklyClient } = await import('@adobe-aem-sites/spacecat-shared-launchdarkly-client');
 
 // Canonical URL index rows and cached query vectors of the baseline seed
 // (seed-data/opportunity-urls.js, suggestion-urls.js, semantic-query-embedding.js).
@@ -221,8 +225,16 @@ const FAQ_ONLY = {
  * @param {() => Promise<void>} resetData - Truncates all data and re-seeds baseline
  * @param {() => Promise<void>} seedFixture - Seeds this suite's bindings, brand and opportunities
  * @param {() => {baseUrl: string, tokens: object}} getContext - Getter for the dev server context
+ * @param {() => Promise<void>} seedSecondBrandFixture - Links a second brand, which the BRAND_1
+ *   viewers hold no grant on, to SITE_1
  */
-export default function facsListReadsTests(getHttpClient, resetData, seedFixture, getContext) {
+export default function facsListReadsTests(
+  getHttpClient,
+  resetData,
+  seedFixture,
+  getContext,
+  seedSecondBrandFixture,
+) {
   describe('FACS-enforced opportunity, suggestion and fix reads', () => {
     const personas = {};
     let sandbox;
@@ -295,10 +307,11 @@ export default function facsListReadsTests(getHttpClient, resetData, seedFixture
       Object.assign(process.env, overrides);
       flag = sandbox.stub().resolves(true);
       // `init` is part of the client contract the wrapper may call before it evaluates the flag.
-      sandbox.stub(LaunchDarklyClient, 'createFrom').returns({
-        init: sandbox.stub().resolves(),
-        isFlagEnabledForIMSOrg: flag,
-      });
+      const client = { init: sandbox.stub().resolves(), isFlagEnabledForIMSOrg: flag };
+      sandbox.stub(LaunchDarklyClient, 'createFrom').returns(client);
+      if (RepoLaunchDarklyClient !== LaunchDarklyClient) {
+        sandbox.stub(RepoLaunchDarklyClient, 'createFrom').returns(client);
+      }
     });
 
     afterEach(() => {
@@ -435,6 +448,33 @@ export default function facsListReadsTests(getHttpClient, resetData, seedFixture
       it('answers 403 for an LLMO caller with no grant on the site\'s brand', async () => {
         const res = await personas.llmoNoGrant.get(VIEW);
         expect(res.status).to.equal(403);
+        expectFlagEvaluated(LLMO);
+      });
+    });
+
+    describe('impact highlights: the explicit brand is authorized beyond the site', () => {
+      // The route is registered in SITE_BRAND_DATA_ROUTES (same seam as brand-claims/weeks),
+      // so the wrapper itself re-proves the explicit `brandId` query selector rather than
+      // just the site's default/primary brand; a second brand linked to the same site
+      // (FACS_OTHER_BRAND) is refused there, before the controller runs.
+      before(async () => {
+        await seedSecondBrandFixture();
+      });
+
+      const highlights = (brandId) => `/sites/${SITE_1_ID}/llmo/impact-highlights?brandId=${brandId}`;
+
+      it('answers 403 for a brand of the site the caller holds no llmo/can_view on', async () => {
+        const res = await personas.llmoViewerWithTrialProfile
+          .get(highlights(FACS_OTHER_BRAND_ID));
+        // The wrapper's own generic denial message, same as brand-claims/weeks' equivalent
+        // per-brand 403s (see brand-claims-facs.test.js), not the removed controller check's text.
+        expect(res.status, JSON.stringify(res.body)).to.equal(403);
+        expectFlagEvaluated(LLMO);
+      });
+
+      it('lets the same caller past the brand check for the brand it holds the grant on', async () => {
+        const res = await personas.llmoViewerWithTrialProfile.get(highlights(BRAND_1_ID));
+        expect(res.status, JSON.stringify(res.body)).to.not.equal(403);
         expectFlagEvaluated(LLMO);
       });
     });

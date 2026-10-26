@@ -349,6 +349,7 @@ describe('getRouteHandlers', () => {
     getLlmoRationale: () => null,
     getBrandClaims: () => null,
     getBrandClaimsWeeks: () => null,
+    getImpactHighlights: () => null,
     requestBrandClaims: () => null,
     submitBrandClaimsFeedback: () => null,
     submitProductFeedback: () => null,
@@ -1453,6 +1454,7 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/llmo/rationale',
       'GET /sites/:siteId/llmo/brand-claims',
       'GET /sites/:siteId/llmo/brand-claims/weeks',
+      'GET /sites/:siteId/llmo/impact-highlights',
       'POST /sites/:siteId/llmo/brand-claims/request',
       'POST /sites/:siteId/llmo/brand-claims/feedback',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback',
@@ -1993,6 +1995,8 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /sites/:siteId/llmo/brand-claims'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['GET /sites/:siteId/llmo/brand-claims/weeks'].handler).to.equal(mockLlmoController.getBrandClaimsWeeks);
     expect(dynamicRoutes['GET /sites/:siteId/llmo/brand-claims/weeks'].paramNames).to.deep.equal(['siteId']);
+    expect(dynamicRoutes['GET /sites/:siteId/llmo/impact-highlights'].handler).to.equal(mockLlmoController.getImpactHighlights);
+    expect(dynamicRoutes['GET /sites/:siteId/llmo/impact-highlights'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/brand-claims/feedback'].handler).to.equal(mockLlmoController.submitBrandClaimsFeedback);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/brand-claims/feedback'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback'].handler).to.equal(mockLlmoController.submitProductFeedback);
