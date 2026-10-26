@@ -1,3 +1,10 @@
+# [1.891.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.890.0...v1.891.0) (2026-10-26)
+
+
+### Features
+
+* **llmo:** serve Card B external_event in impact highlights (LLMO-8438) ([#196](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/196)) ([dcdd2a0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/dcdd2a07fcf4dceb0a1bc338979881c25841824c)), closes [#174](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/174) [#174](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/174) [#174](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/174) [#174](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/174)
+
 # [1.890.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.889.1...v1.890.0) (2026-10-26)
 
 
