@@ -1,3 +1,10 @@
+# [1.886.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.885.1...v1.886.0) (2026-10-26)
+
+
+### Features
+
+* introduce serenity owned and third party citations api ([#272](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/272)) ([ef8f1a8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ef8f1a8426a17fbf9c0c524af569233e0885ba4a))
+
 ## [1.885.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.885.0...v1.885.1) (2026-10-23)
 
 
