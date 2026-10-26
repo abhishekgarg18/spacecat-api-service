@@ -1,3 +1,10 @@
+# [1.889.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.888.1...v1.889.0) (2026-10-26)
+
+
+### Features
+
+* **ReBAC:** update endpoint to parse role from api and provide it as input to API ([#274](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/274)) ([4c8c578](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4c8c5787706de9b7f0a0d835913d89dc457a9538))
+
 ## [1.888.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.888.0...v1.888.1) (2026-10-26)
 
 
