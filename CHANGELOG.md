@@ -1,3 +1,10 @@
+# [1.887.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.886.0...v1.887.0) (2026-10-26)
+
+
+### Features
+
+* geo-experiment auto-extend config (EXPERIMENT_EXTENSION_CONFIG → metadata.extension) ([#146](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/146)) ([831a10f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/831a10f05d9031ad0fd5e75d25f730ea530e35e7)), closes [Adobe-AEM-Sites/spacecat-shared#26](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/26) [adobe/spacecat-shared#1972](https://github.com/adobe/spacecat-shared/issues/1972) [Adobe-AEM-Sites/mystique#865](https://github.com/Adobe-AEM-Sites/mystique/issues/865) [Adobe-AEM-Sites/project-elmo-ui#216](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/216)
+
 # [1.886.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.885.1...v1.886.0) (2026-10-26)
 
 
