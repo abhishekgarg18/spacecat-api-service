@@ -3666,14 +3666,13 @@ opportunity-index-cards-brand:
       gatingSkipped: false
 
 opportunity-index-cards-degraded:
-  summary: Card mode filtered to one site, with LaunchDarkly and the card fields unavailable
+  summary: Card mode for one site (only that site is read), with LaunchDarkly and the card fields unavailable
   value:
     scope:
       orgId: 019e0a31-6c20-7f10-9b2d-3a41d6c0e001
       brandId: null
       siteId: 019ee4aa-0000-7000-8000-000000000a02
       siteIds:
-        - 019ee4aa-0000-7000-8000-000000000a01
         - 019ee4aa-0000-7000-8000-000000000a02
       brandSiteMatch: all-brands
     rows:

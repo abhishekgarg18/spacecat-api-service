@@ -2540,6 +2540,683 @@
           "thumbnail": null
         }
       ]
+    },
+    {
+      "name": "one site: the mixed records of one site, every flag on",
+      "flags": {
+        "metaTags": true,
+        "contentFreshness": true,
+        "contentCoverage": true
+      },
+      "feed": [
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000081",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "generic-opportunity",
+          "status": "NEW",
+          "title": "generic-opportunity 81",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {
+            "projectedTrafficLost": 1200,
+            "projectedTrafficValue": 0,
+            "thumbnail": "http://a.example.com/img/plain-http.png"
+          },
+          "guidance": {
+            "recommendations": [
+              {},
+              {}
+            ]
+          }
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000082",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "faq",
+          "status": "IN_PROGRESS",
+          "title": "faq 82",
+          "tags": [
+            "isElmo",
+            "content",
+            "faq"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000083",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "summarization",
+          "status": "NEW",
+          "title": "summarization 83",
+          "tags": [
+            "isElmo",
+            "tech-geo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000084",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "commerce-product-page-enrichment",
+          "status": "NEW",
+          "title": "commerce-product-page-enrichment 84",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000085",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "llm-error-pages-404",
+          "status": "NEW",
+          "title": "llm-error-pages-404 85",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-03T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000088",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "headings",
+          "status": "NEW",
+          "title": "headings 88",
+          "tags": [
+            "isElmo",
+            "Content",
+            "headings"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {
+            "projectedTrafficLost": 10,
+            "projectedTrafficValue": 20,
+            "thumbnail": "https://a.example.com/img/headings.png"
+          },
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000089",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "toc",
+          "status": "NEW",
+          "title": "toc 89",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000090",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "meta-tags",
+          "status": "NEW",
+          "title": "meta-tags 90",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000091",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "reddit-analysis",
+          "status": "NEW",
+          "title": "reddit-analysis 91",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000093",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "wikipedia-analysis",
+          "status": "NEW",
+          "title": "wikipedia-analysis 93",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {
+            "thumbnail": "data:image/png;base64,AAAA"
+          },
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000095",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "content-freshness",
+          "status": "NEW",
+          "title": "content-freshness 95",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000096",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "offsite-competitor-analysis",
+          "status": "NEW",
+          "title": "offsite-competitor-analysis 96",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000097",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "llm-content-gaps",
+          "status": "NEW",
+          "title": "llm-content-gaps 97",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000098",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "prerender",
+          "status": "NEW",
+          "title": "prerender 98",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {
+            "thumbnail": "https://a.example.com/img/prerender.png"
+          },
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000100",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "llm-blocked",
+          "status": "NEW",
+          "title": "llm-blocked 100",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {
+            "thumbnail": "https://a.example.com/img/robots.png"
+          },
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000102",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "readability",
+          "status": "NEW",
+          "title": "readability 102",
+          "tags": [
+            "notElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        }
+      ],
+      "activeCounts": {
+        "019ee4bb-0000-7000-8000-000000000085": 2
+      },
+      "prerenderSuggestions": {
+        "019ee4bb-0000-7000-8000-000000000098": [
+          {
+            "id": "s-0",
+            "status": "NEW",
+            "data": {
+              "url": "https://a.example.com/p0"
+            }
+          }
+        ]
+      },
+      "siteId": "019ee4bb-0000-7000-8000-000000009001",
+      "expected": [
+        {
+          "section": "onsite",
+          "key": "019ee4bb-0000-7000-8000-000000000081",
+          "type": "generic-opportunity",
+          "tags": [
+            "isElmo",
+            "content"
+          ],
+          "category": "content",
+          "synthetic": null,
+          "issues": 2,
+          "metrics": [
+            {
+              "label": "projectedTrafficLostLabel",
+              "value": "1200"
+            }
+          ],
+          "thumbnail": "http://a.example.com/img/plain-http.png"
+        },
+        {
+          "section": "onsite",
+          "key": "019ee4bb-0000-7000-8000-000000000082",
+          "type": "faq",
+          "tags": [
+            "isElmo",
+            "content"
+          ],
+          "category": "content",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "onsite",
+          "key": "019ee4bb-0000-7000-8000-000000000083",
+          "type": "summarization",
+          "tags": [
+            "isElmo",
+            "tech-geo"
+          ],
+          "category": "tech-geo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "onsite",
+          "key": "019ee4bb-0000-7000-8000-000000000084",
+          "type": "commerce-product-page-enrichment",
+          "tags": [
+            "isElmo",
+            "commerce"
+          ],
+          "category": "commerce",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "onsite",
+          "key": "019ee4bb-0000-7000-8000-000000000095",
+          "type": "content-freshness",
+          "tags": [
+            "isElmo",
+            "content"
+          ],
+          "category": "content",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "onsite",
+          "key": "019ee4bb-0000-7000-8000-000000000097",
+          "type": "llm-content-gaps",
+          "tags": [
+            "isElmo",
+            "content"
+          ],
+          "category": "content",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000085",
+          "type": "llm-error-pages-404",
+          "tags": [
+            "isElmo",
+            "tech-geo"
+          ],
+          "category": "tech-geo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000100",
+          "type": "llm-blocked",
+          "tags": [
+            "isElmo",
+            "tech-geo"
+          ],
+          "category": "tech-geo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": "https://a.example.com/img/robots.png"
+        },
+        {
+          "section": "technical",
+          "key": "techgeo-llm-blocked",
+          "type": "llm-blocked",
+          "tags": [
+            "isElmo",
+            "tech-geo"
+          ],
+          "category": "tech-geo",
+          "synthetic": "llm-blocked",
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000098",
+          "type": "prerender",
+          "tags": [
+            "isElmo",
+            "tech-geo"
+          ],
+          "category": "tech-geo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [
+            {
+              "label": "urlsAffectedLabel",
+              "value": "1"
+            },
+            {
+              "label": "estimatedContentGainMetric",
+              "value": "+1x"
+            }
+          ],
+          "thumbnail": null
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000088",
+          "type": "headings",
+          "tags": [
+            "isElmo",
+            "tech-seo"
+          ],
+          "category": "tech-seo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": "https://a.example.com/img/headings.png"
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000089",
+          "type": "toc",
+          "tags": [
+            "isElmo",
+            "tech-seo"
+          ],
+          "category": "tech-seo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000090",
+          "type": "meta-tags",
+          "tags": [
+            "isElmo",
+            "tech-seo"
+          ],
+          "category": "tech-seo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "offsite",
+          "key": "019ee4bb-0000-7000-8000-000000000091",
+          "type": "reddit-analysis",
+          "tags": [
+            "isElmo",
+            "social"
+          ],
+          "category": "social",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "offsite",
+          "key": "019ee4bb-0000-7000-8000-000000000093",
+          "type": "wikipedia-analysis",
+          "tags": [
+            "isElmo",
+            "earned"
+          ],
+          "category": "earned",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": "data:image/png;base64,AAAA"
+        }
+      ]
+    },
+    {
+      "name": "one site: the site's own error page is the candidate; a counted zero hides it",
+      "flags": {
+        "metaTags": false,
+        "contentFreshness": false,
+        "contentCoverage": false
+      },
+      "feed": [
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000103",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "llm-error-pages-404",
+          "status": "NEW",
+          "title": "llm-error-pages-404 103",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-01T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000104",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "llm-error-pages-5xx",
+          "status": "NEW",
+          "title": "llm-error-pages-5xx 104",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-01T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000105",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "faq",
+          "status": "NEW",
+          "title": "faq 105",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        }
+      ],
+      "activeCounts": {
+        "019ee4bb-0000-7000-8000-000000000103": 4,
+        "019ee4bb-0000-7000-8000-000000000104": 0
+      },
+      "prerenderSuggestions": {},
+      "siteId": "019ee4bb-0000-7000-8000-000000009001",
+      "expected": [
+        {
+          "section": "onsite",
+          "key": "019ee4bb-0000-7000-8000-000000000105",
+          "type": "faq",
+          "tags": [
+            "isElmo",
+            "content"
+          ],
+          "category": "content",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000103",
+          "type": "llm-error-pages-404",
+          "tags": [
+            "isElmo",
+            "tech-geo"
+          ],
+          "category": "tech-geo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        }
+      ]
+    },
+    {
+      "name": "one site: the Robots card comes from the site's own untagged llm-blocked record",
+      "flags": {
+        "metaTags": false,
+        "contentFreshness": false,
+        "contentCoverage": false
+      },
+      "feed": [
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000106",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "llm-blocked",
+          "status": "NEW",
+          "title": "llm-blocked 106",
+          "tags": [],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000107",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "headings",
+          "status": "NEW",
+          "title": "headings 107",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        }
+      ],
+      "activeCounts": {},
+      "prerenderSuggestions": {},
+      "siteId": "019ee4bb-0000-7000-8000-000000009001",
+      "expected": [
+        {
+          "section": "technical",
+          "key": "techgeo-llm-blocked",
+          "type": "llm-blocked",
+          "tags": [
+            "isElmo",
+            "tech-geo"
+          ],
+          "category": "tech-geo",
+          "synthetic": "llm-blocked",
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000107",
+          "type": "headings",
+          "tags": [
+            "isElmo",
+            "tech-seo"
+          ],
+          "category": "tech-seo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        }
+      ]
     }
   ]
 }

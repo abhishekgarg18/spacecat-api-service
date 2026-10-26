@@ -206,13 +206,13 @@ async function loadVisibleSites({
  * @param {object} args.organization The routed organization.
  * @param {object[]} args.orgSites The organization's Site entities, in read order.
  * @param {string} args.brandId A brand UUID, or `all`.
- * @param {string|undefined} args.siteId The `siteId` query filter.
+ * @param {string|undefined} args.siteId The one site to read (both modes read only it), or
+ *   undefined for the whole scope.
  * @param {object} args.accessControlUtil The request's access control helper.
  * @param {object|undefined} args.postgrestClient The data service client (brand lookup).
- * @returns {Promise<{ sites: Array<{ id: string, baseURL: string }>,
- *   routeSites: Array<{ id: string, baseURL: string }>, brandSiteMatch: string,
- *   brand: object|null }>} `sites` is the scope after `siteId`; `routeSites` the scope before it
- *   (card mode composes over it, then filters); `brand` the routed brand (null for `all`).
+ * @returns {Promise<{ sites: Array<{ id: string, baseURL: string }>, brandSiteMatch: string,
+ *   brand: object|null }>} `sites` is the scope after `siteId` (both modes read only it);
+ *   `brand` the routed brand (null for `all`).
  * @throws {IndexRejection} 404 for an unknown brand, 403 for a site outside the scope.
  * @throws {Error} With `viewFailure` `scope-unavailable` when a source that decides the scope is
  *   down.
@@ -256,7 +256,6 @@ export async function resolveEffectiveScope({
     }
   }
 
-  const routeSites = scoped;
   if (siteId !== undefined) {
     const site = scoped.find((candidate) => candidate.id === siteId);
     if (!site) {
@@ -265,7 +264,7 @@ export async function resolveEffectiveScope({
     scoped = [site];
   }
   return {
-    sites: scoped, routeSites, brandSiteMatch, brand: brand ?? null,
+    sites: scoped, brandSiteMatch, brand: brand ?? null,
   };
 }
 
@@ -598,9 +597,11 @@ export async function loadCardFields(postgrestClient, ids, { log } = {}) {
 /**
  * The card flags, evaluated once per request as the page evaluates them (R16): one multi-context
  * with the environment, the routed organization (its IMS org as `identityProviderId`, not the
- * caller's: Decision 1 of RFC project-elmo-ui#109) and, on a brand route, the brand's primary
- * site (`baseSiteId` with `baseUrl`, `useFeatureFlagContext.ts:64-115`). `brands/all` sends no
- * site, as the page does on "All brands".
+ * caller's: Decision 1 of RFC project-elmo-ui#109) and a site. With a `siteId` the cards are the
+ * page's cards for a brand whose only site is that site (LLMO-8677), so that site is the `site`
+ * context, as the page sends a brand's primary site. Without one, a brand route sends the
+ * brand's primary site (`baseSiteId` with `baseUrl`, `useFeatureFlagContext.ts:64-115`) and
+ * `brands/all` sends no site, as the page does on "All brands".
  *
  * A flag LaunchDarkly cannot answer reads as off, as in the UI (`!!flags[key]`), and sets `failed`.
  * `LaunchDarklyClient.variation` returns the default on any SDK failure, so the default `null` is
@@ -610,13 +611,24 @@ export async function loadCardFields(postgrestClient, ids, { log } = {}) {
  * @param {object} input
  * @param {object} input.organization The routed organization.
  * @param {object|null} input.brand The routed brand, or null for `all`.
+ * @param {{ id: string, baseURL: string }|null} [input.site] The `siteId` site, or null.
  * @returns {Promise<{ flags: { metaTags: boolean, contentFreshness: boolean,
  *   contentCoverage: boolean }, gatingSkipped: boolean, failed: boolean }>}
  */
-export async function evaluateCardFlags(context, { organization, brand }) {
+export async function evaluateCardFlags(context, { organization, brand, site = null }) {
   const environment = context.env?.AWS_ENV;
   const orgId = organization.getId();
   const imsOrgId = organization.getImsOrgId?.();
+  let siteContext;
+  if (site) {
+    // A one-site read is the page of a brand whose only site is this one: no fallback to another
+    // site's context (the routed brand's primary site may be a different site).
+    siteContext = hasText(site.baseURL)
+      ? { key: site.id, name: site.baseURL, baseUrl: site.baseURL }
+      : undefined;
+  } else if (hasText(brand?.baseSiteId) && hasText(brand?.baseUrl)) {
+    siteContext = { key: brand.baseSiteId, name: brand.baseUrl, baseUrl: brand.baseUrl };
+  }
   const ldContext = {
     kind: 'multi',
     environment: { key: environment, name: environment },
@@ -626,9 +638,7 @@ export async function evaluateCardFlags(context, { organization, brand }) {
       // Normalized as `summarizationGA` does: the targeting values are `<id>@AdobeOrg`.
       ...(hasText(imsOrgId) && { identityProviderId: normalizeImsOrgId(imsOrgId) }),
     },
-    ...(hasText(brand?.baseSiteId) && hasText(brand?.baseUrl) && {
-      site: { key: brand.baseSiteId, name: brand.baseUrl, baseUrl: brand.baseUrl },
-    }),
+    ...(siteContext && { site: siteContext }),
   };
   const keys = Object.keys(CARD_FLAGS);
   let values;

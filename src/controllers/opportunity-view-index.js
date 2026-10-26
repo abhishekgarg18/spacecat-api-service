@@ -70,7 +70,7 @@ async function respondWithCards(ctx, {
       sites: sites.map((site) => ({ ...site, updatedAt: updatedAt.get(site.id) })),
       recordsBySite,
     });
-    const { ids, prerenderIds } = cardCandidates(feed, siteId);
+    const { ids, prerenderIds } = cardCandidates(feed);
     const enrichStart = Date.now();
     const [count, prerenderCount, fields, flagState, trialTier] = await Promise.all([
       loadActiveSuggestionCounts(postgrestClient, ids, { log }),
@@ -78,7 +78,9 @@ async function respondWithCards(ctx, {
         log, statuses: PRERENDER_CARD_SUGGESTION_STATUSES,
       }),
       loadCardFields(postgrestClient, ids, { log }),
-      evaluateCardFlags(ctx, { organization, brand }),
+      evaluateCardFlags(ctx, {
+        organization, brand, site: sites.find((site) => site.id === siteId) ?? null,
+      }),
       loadTrialTier(dataAccess.Entitlement, organization.getId(), { log }),
     ]);
     const enrichMs = Date.now() - enrichStart;
@@ -104,6 +106,7 @@ async function respondWithCards(ctx, {
     const buildMs = Date.now() - buildStart;
     if (log?.info) {
       log.info(`[opportunity-view-index] mode=cards orgId=${organization.getId()}`
+        + ` siteId=${siteId ?? 'none'}`
         + ` cards=${body.rows.length} records=${feed.length} sites=${sites.length}`
         + ` unavailable=${unavailableSiteIds.length} warnings=${(body.warnings ?? []).join(',')}`
         + ` responseBytes=${Buffer.byteLength(JSON.stringify(body))}`
@@ -197,7 +200,7 @@ export function createIndexHandler(ctx, { accessControlUtil, hasView }) {
       const readStart = Date.now();
       const orgSites = await loadOrgSites(Site, organization.getId());
       const {
-        sites: querySites, routeSites, brandSiteMatch, brand,
+        sites, brandSiteMatch, brand,
       } = await resolveEffectiveScope({
         context: ctx,
         organization,
@@ -208,9 +211,9 @@ export function createIndexHandler(ctx, { accessControlUtil, hasView }) {
         postgrestClient: dataAccess.services?.postgrestClient,
       });
       const cards = query.mode === 'cards';
-      // Card mode composes over the route's scope and filters by `siteId` afterwards, as the
-      // page's site filter does (R18): the newest error page per type stays brand-wide.
-      const sites = cards ? routeSites : querySites;
+      // Both modes read only the `siteId` site when one is given. Card mode then composes the
+      // page's cards for a brand whose only site it is (LLMO-8677, spec "Changes after the
+      // decision").
       const { recordsBySite, unavailableSiteIds } = await readSiteRecords({
         Opportunity, sites, log,
       });

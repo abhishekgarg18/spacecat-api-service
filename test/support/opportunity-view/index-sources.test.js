@@ -340,6 +340,21 @@ describe('opportunity index sources: card mode reads', () => {
       expect(log.warn).to.not.have.been.called;
     });
 
+    it('uses the siteId site as the site context, over the brand primary site', async () => {
+      const brand = { baseSiteId: SITE_1, baseUrl: 'https://brand.com' };
+      const site = { id: SITE_2, baseURL: 'https://site.com' };
+      await evaluateCardFlags(context, { organization, brand, site });
+      expect(variation.firstCall.args[1].site).to.deep.equal({
+        key: SITE_2, name: 'https://site.com', baseUrl: 'https://site.com',
+      });
+    });
+
+    it('sends no site context for a siteId site without a base URL, not the brand primary', async () => {
+      const brand = { baseSiteId: SITE_1, baseUrl: 'https://brand.com' };
+      await evaluateCardFlags(context, { organization, brand, site: { id: SITE_2, baseURL: '' } });
+      expect(variation.firstCall.args[1]).to.not.have.property('site');
+    });
+
     [
       ['all brands', null],
       ['no primary site', { baseUrl: 'https://brand.com' }],
@@ -793,20 +808,19 @@ describe('opportunity index sources: resolveEffectiveScope', () => {
 
   const resolve = (overrides = {}) => resolveEffectiveScope({ ...base, orgSites, ...overrides });
 
-  it('retains the full route scope before site narrowing and returns no brand for all', async () => {
+  it('narrows to the siteId site and returns no brand for all', async () => {
     resolveViewableSiteIds.resolves(new Set([SITE_1, SITE_2]));
     const result = await resolve({ siteId: SITE_1 });
     expect(result.sites.map((site) => site.id)).to.deep.equal([SITE_1]);
-    expect(result.routeSites.map((site) => site.id)).to.deep.equal([SITE_1, SITE_2]);
+    expect(result).to.not.have.property('routeSites');
     expect(result.brand).to.equal(null);
   });
 
-  it('retains the looked-up brand and its full matched scope before narrowing', async () => {
+  it('returns the looked-up brand and narrows its matched scope to the siteId site', async () => {
     const brand = { baseUrl: 'https://a.example.com', urls: [{ value: 'https://b.example.com' }] };
     getBrandById.resolves(brand);
     const result = await resolve({ brandId: BRAND, siteId: SITE_2 });
     expect(result.sites.map((site) => site.id)).to.deep.equal([SITE_2]);
-    expect(result.routeSites.map((site) => site.id)).to.deep.equal([SITE_1, SITE_2]);
     expect(result.brand).to.equal(brand);
   });
 

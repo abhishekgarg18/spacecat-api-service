@@ -50,7 +50,7 @@ function build(vector) {
   return buildCardIndex({
     orgId: 'org',
     brandId: null,
-    siteId: null,
+    siteId: vector.siteId ?? null,
     brandSiteMatch: 'all-brands',
     sites: [],
     feed: vector.feed,
@@ -116,9 +116,14 @@ describe('opportunity index card mode: UI vectors', () => {
     expect(vectors.cases.length).to.be.greaterThan(5);
   });
 
+  // A one-site case (`siteId`) is parity on a feed that already holds one site's records, as the
+  // controller reads it (LLMO-8677): the builder applies no site filter, so the cards match the
+  // page's cards for a brand whose only site it is, and the scope names that site.
   vectors.cases.filter((vector) => !vector.knownEdge).forEach((vector) => {
     it(vector.name, () => {
-      expect(project(build(vector).rows)).to.deep.equal(approved(vector.expected));
+      const body = build(vector);
+      expect(project(body.rows)).to.deep.equal(approved(vector.expected));
+      expect(body.scope.siteId).to.equal(vector.siteId ?? null);
     });
   });
 

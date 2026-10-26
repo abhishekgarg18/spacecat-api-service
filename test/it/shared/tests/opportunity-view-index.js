@@ -458,21 +458,21 @@ export default function opportunityViewIndexTests(getHttpClient, resetData) {
       expect(res.body.rows.map((row) => row.card.key)).to.not.include(INDEX_OPPTY.metaTags);
     });
 
-    it('enterpriseUser: filters to one site after composing over the whole scope', async () => {
+    it('enterpriseUser: with a siteId, reads and composes that one site only (LLMO-8677)', async () => {
       const res = await getHttpClient().enterpriseUser.get(`${CARDS}&siteId=${INDEX_SITE_B_ID}`);
       expect(res.status).to.equal(200);
       expect(res.body.scope.siteId).to.equal(INDEX_SITE_B_ID);
-      // Every site was read: the newest error page is chosen over the whole scope.
-      expect(res.body.scope.siteIds).to.include.members([INDEX_SITE_A_ID, INDEX_SITE_C_ID]);
-      expect(res.body.rows.length).to.be.greaterThan(0);
-      res.body.rows.forEach((row) => {
-        expect(row.siteId).to.equal(INDEX_SITE_B_ID);
-        expect(row.card.synthetic).to.equal(null);
-      });
+      expect(res.body.scope.siteIds).to.deep.equal([INDEX_SITE_B_ID]);
+      res.body.rows.forEach((row) => expect(row.siteId).to.equal(INDEX_SITE_B_ID));
+      // The page's cards for a brand whose only site is B: B's own llm-blocked record gives the
+      // Robots card.
       expect(fixtureKeys(res.body)).to.deep.equal([
-        INDEX_OPPTY.largeData, INDEX_OPPTY.legacy4xx, INDEX_OPPTY.llmBlockedTagged,
+        INDEX_OPPTY.largeData, INDEX_OPPTY.legacy4xx, INDEX_OPPTY.llmBlockedTagged, 'robots',
         INDEX_OPPTY.unknownType,
       ]);
+      expect(variation.firstCall.args[1].site).to.deep.equal({
+        key: INDEX_SITE_B_ID, name: 'https://index-b.example.test', baseUrl: 'https://index-b.example.test',
+      });
     });
 
     it('enterpriseUser: composes a brand over its matched sites, with the brand\'s primary site as the flag site', async () => {

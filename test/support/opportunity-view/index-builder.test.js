@@ -159,73 +159,6 @@ describe('card mode', () => {
       expect(cardCandidates([robots])).to.deep.equal({ ids: [robots.id], prerenderIds: [] });
       expect(cardCandidates([])).to.deep.equal({ ids: [], prerenderIds: [] });
     });
-
-    it('with a siteId, takes only that site\'s records and no Robots source', () => {
-      const robots = record({ type: 'llm-blocked', tags: [] });
-      const mine = record({ siteId: SITE_B });
-      const minePrerender = record({ type: 'prerender', siteId: SITE_B });
-      const other = record({ type: 'prerender' });
-      expect(cardCandidates([robots, other, mine, minePrerender], SITE_B)).to.deep.equal({
-        ids: [mine.id, minePrerender.id],
-        prerenderIds: [minePrerender.id],
-      });
-    });
-
-    const narrowedCases = () => {
-      const newest404 = record({ type: 'llm-error-pages-404', siteId: SITE_A, updatedAt: '2026-10-09' });
-      const stale404 = record({ type: 'llm-error-pages-404', siteId: SITE_B, updatedAt: '2026-10-01' });
-      const metaV1 = record({ type: 'meta-tags', siteId: SITE_B, updatedAt: '2026-10-09' });
-      const metaV2 = record({ type: 'meta-tags', siteId: SITE_B, updatedAt: '2026-10-01' });
-      const prerenderA = record({ type: 'prerender', siteId: SITE_A });
-      const prerenderB = record({ type: 'prerender', siteId: SITE_B });
-      const content = record({ siteId: SITE_B });
-      // The filtered site holds the Robots source (tagged) and the newest error page; another
-      // site holds an untagged llm-blocked record that would come first in feed order.
-      const robotsA = record({ type: 'llm-blocked', tags: [], siteId: SITE_A });
-      const robotsB = record({ type: 'llm-blocked', siteId: SITE_B });
-      const newest5xxB = record({ type: 'llm-error-pages-5xx', siteId: SITE_B, updatedAt: '2026-10-09' });
-      const stale5xxA = record({ type: 'llm-error-pages-5xx', siteId: SITE_A, updatedAt: '2026-10-01' });
-      return [
-        {
-          name: 'the newest error page on another site',
-          feed: [newest404, prerenderA, stale404, metaV1, metaV2, prerenderB, content],
-          v2: metaV2.id,
-          keys: [content.id, prerenderB.id, metaV2.id],
-        },
-        {
-          name: 'the Robots source and the newest error page on the filtered site',
-          feed: [robotsA, stale5xxA, robotsB, newest5xxB, content],
-          v2: null,
-          keys: [content.id, robotsB.id, newest5xxB.id],
-        },
-      ];
-    };
-
-    narrowedCases().forEach(({ name }, index) => {
-      it(`with a siteId, the narrowed reads give the same cards as reading every candidate: ${name}`, () => {
-        const { feed, v2, keys } = narrowedCases()[index];
-        const all = cardCandidates(feed);
-        const narrowed = cardCandidates(feed, SITE_B);
-        const readFor = (ids, value) => new Map(ids.map((id) => [id, value]));
-        const fieldsFor = (ids) => new Map(ids.map((id) => [id, {
-          recommendations: 1,
-          projectedTrafficLost: 1,
-          projectedTrafficValue: 2,
-          scrapeForbidden: false,
-          metaTagsV2: id === v2,
-        }]));
-        const body = (candidates) => cards(feed, {
-          siteId: SITE_B,
-          counts: readFor(candidates.ids, 1),
-          prerenderCounts: readFor(candidates.prerenderIds, 2),
-          fields: fieldsFor(candidates.ids),
-        });
-        expect(narrowed.ids.length).to.be.lessThan(all.ids.length);
-        expect(body(narrowed)).to.deep.equal(body(all));
-        expect(body(narrowed).rows.map((row) => row.card.key)).to.deep.equal(keys);
-        expect(body(narrowed).rows.every((row) => row.card.synthetic === null)).to.equal(true);
-      });
-    });
   });
 
   describe('category and card tags', () => {
@@ -371,7 +304,6 @@ describe('card mode', () => {
     expect(cards([older, newest], { counts: new Map([[older.id, 10], [newest.id, 0]]) }).rows)
       .to.deep.equal([]);
     expect(cards([older, newest]).rows.map((r) => r.id)).to.deep.equal([newest.id]);
-    expect(cards([older, newest], { siteId: SITE_A }).rows).to.deep.equal([]);
   });
 
   [
@@ -419,16 +351,17 @@ describe('card mode', () => {
     ]);
   });
 
-  it('filters site cards after composition and excludes the synthetic card even for its source site', () => {
+  it('with a siteId, composes the one-site feed as the page does: the Robots card stays', () => {
     const robots = record({ type: 'llm-blocked' });
-    const other = record({ siteId: SITE_B });
-    const body = cards([robots, other], { siteId: SITE_A });
-    expect(body.rows.map((r) => r.card.key)).to.deep.equal([robots.id]);
+    const content = record();
+    const body = cards([robots, content], { siteId: SITE_A, sites: [SITES[0]] });
+    expect(body.rows.map((r) => r.card.key))
+      .to.deep.equal([content.id, robots.id, 'techgeo-llm-blocked']);
     expect(body.scope).to.deep.equal({
       orgId: ORG,
       brandId: BRAND,
       siteId: SITE_A,
-      siteIds: [SITE_A, SITE_B],
+      siteIds: [SITE_A],
       brandSiteMatch: 'matched',
     });
   });

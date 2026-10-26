@@ -416,26 +416,21 @@ function prerenderSources(feed) {
  * The ids card mode reads counts and card fields for: every valid record, plus the record of the
  * synthetic Robots card. `prerenderIds` are the prerender card candidates (R7).
  *
- * With a `siteId` filter only that site's records can become a shown card (R18), so only their
- * ids are read. The output does not change: the newest error page per type is decided from the
- * whole feed's `updatedAt`, which needs no read, and a newest record on another site is filtered
- * out with the other cards of its site. The Robots card never survives the filter.
+ * With a `siteId`, the feed holds only that site's records (the one-site read of LLMO-8677,
+ * spec "Changes after the decision"), so no filter applies here.
  *
  * @param {object[]} feed From {@link orderCardFeed}.
- * @param {string|null} [siteId] The `siteId` query filter.
  * @returns {{ ids: string[], prerenderIds: string[] }}
  */
-export function cardCandidates(feed, siteId = null) {
-  const shown = (record) => siteId === null || record.siteId === siteId;
-  const ids = feed.filter((record) => validRecord(record) && shown(record))
-    .map((record) => record.id);
-  const robots = siteId === null ? llmBlockedSource(feed) : undefined;
+export function cardCandidates(feed) {
+  const ids = feed.filter(validRecord).map((record) => record.id);
+  const robots = llmBlockedSource(feed);
   if (robots && !ids.includes(robots.id)) {
     ids.push(robots.id);
   }
   return {
     ids,
-    prerenderIds: prerenderSources(feed).filter(shown).map((record) => record.id),
+    prerenderIds: prerenderSources(feed).map((record) => record.id),
   };
 }
 
@@ -455,7 +450,9 @@ const finiteOrNull = (value) => (typeof value === 'number' && Number.isFinite(va
  * @param {object} input
  * @param {string} input.orgId The routed organization.
  * @param {string|null} input.brandId The routed brand; null for `all`.
- * @param {string|null} input.siteId The `siteId` query filter, applied after composition (R18).
+ * @param {string|null} input.siteId The one site read, or null. With it, `feed` holds only that
+ *   site's records, so the cards are the page's cards for a brand whose only site it is
+ *   (LLMO-8677, spec "Changes after the decision").
  * @param {string} input.brandSiteMatch How the scope was resolved.
  * @param {Array<{ id: string }>} input.sites Every site a read was attempted for.
  * @param {object[]} input.feed From {@link orderCardFeed}.
@@ -611,9 +608,7 @@ export function buildCardIndex({
   earned.forEach((record) => add(recordCard(record, 'earned', sectionOf(record))));
 
   const rows = CARD_SECTIONS
-    .flatMap((section) => cards.filter((card) => card.card.section === section))
-    // R18: the page's site filter runs after composition; the Robots card has no site.
-    .filter((card) => siteId === null || (card.siteId === siteId && card.card.synthetic === null));
+    .flatMap((section) => cards.filter((card) => card.card.section === section));
 
   const scope = {
     orgId,

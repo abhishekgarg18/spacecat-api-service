@@ -319,8 +319,10 @@ org-opportunity-index:
       required: false
       description: |
         Narrows the index to one site, which must be in the scope of the organization or brand
-        (else 403). In card mode the cards are composed over the route's scope first and then
-        filtered to this site, as the page's site filter does. `siteId` and `mode` are the only
+        (else 403). Only that site is read, in both modes. In card mode the cards are the page's
+        cards for a brand whose only site is this one (its own newest error page, its own Robots
+        card, this site as the flag site); for the page's site filter over a brand, read without
+        `siteId` and filter the cards by `siteId`. `siteId` and `mode` are the only
         query parameters: any other key (`locale` and the raw routes' `site_id` alias included),
         a repeated value or a blank value returns 400.
       schema:
@@ -385,7 +387,7 @@ org-opportunity-index:
         - `meta-tags` (`FT_LLMO-2717`), `content-freshness` (`FT_LLMO-4911`) and
           `llm-content-gaps` (`FT_LLMO-2275`) only when their flag is on; never
           `offsite-competitor-analysis`. The flags are evaluated once per request for the routed
-          organization (its IMS org) and, on a brand route, the brand's primary site; when
+          organization (its IMS org) and a site: with `siteId`, that site on every route; else, on a brand route, the brand's primary site; when
           LaunchDarkly cannot answer they read as off, with warning `flags-unavailable`;
         - with more than one `meta-tags` record, one per site (the newest V2 record, else the
           newest), placed last in tech-seo;

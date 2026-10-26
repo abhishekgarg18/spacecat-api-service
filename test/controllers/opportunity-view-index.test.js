@@ -1004,35 +1004,54 @@ describe('Opportunity View Controller: opportunity index', function () {
         .to.deep.equal([uuid(5), uuid(1), 'techgeo-llm-blocked', uuid(4)]);
     });
 
-    it('reads the whole brand route before filtering a site and never revives an older error page', async () => {
+    it('with a siteId, reads and composes that site only: its own error page, its Robots card, its flag context', async () => {
       asBrand();
+      // The brand's primary site is another site: the `siteId` site wins the flag context.
       getBrandById.resolves({
-        baseSiteId: SITE_1,
-        baseUrl: 'https://a.example.com',
-        urls: [{ value: 'https://b.example.com' }],
+        baseSiteId: SITE_2,
+        baseUrl: 'https://b.example.com',
+        urls: [{ value: 'https://a.example.com' }],
       });
       context.data.siteId = SITE_1;
+      // A newer error page of the same type on another site does not hide this site's own.
       opportunitiesBySite.set(SITE_2, [opportunityEntity({
         id: uuid(8), siteId: SITE_2, type: 'llm-error-pages-404', updatedAt: '2026-10-02',
       })]);
       const body = await (await getIndex()).json();
       expect(context.dataAccess.Opportunity.allByIndexKeys.getCalls().map((call) => call.args[0]))
-        .to.deep.equal([{ siteId: SITE_1 }, { siteId: SITE_2 }]);
-      expect(body.scope.siteIds).to.deep.equal([SITE_1, SITE_2]);
+        .to.deep.equal([{ siteId: SITE_1 }]);
+      expect(body.scope.siteIds).to.deep.equal([SITE_1]);
       expect(body.scope.siteId).to.equal(SITE_1);
       expect(body.scope.brandId).to.equal(BRAND);
-      expect(body.rows.map((row) => row.card.key)).to.deep.equal([uuid(4), uuid(3), uuid(2)]);
-      expect(body.rows.every((row) => row.siteId === SITE_1 && row.card.synthetic === null))
-        .to.equal(true);
-      // Only the filtered site's valid records are enriched (the untagged llm-blocked record of the
-      // Robots card is not: that card never survives the filter). SITE_2 is read, never counted.
+      expect(body.rows.map((row) => row.card.key))
+        .to.deep.equal([uuid(1), 'techgeo-llm-blocked', uuid(4), uuid(3), uuid(2)]);
+      expect(body.rows.every((row) => row.siteId === SITE_1)).to.equal(true);
       expect(rpc.firstCall.args[1].p_opportunity_ids)
-        .to.have.members([uuid(1), uuid(2), uuid(3), uuid(4)]);
+        .to.have.members([uuid(1), uuid(2), uuid(3), uuid(4), uuid(7)]);
       expect(rpc.secondCall.args[1].p_opportunity_ids).to.deep.equal([uuid(4)]);
-      expect(fieldIds.firstCall.args[1]).to.have.members([uuid(1), uuid(2), uuid(3), uuid(4)]);
+      expect(fieldIds.firstCall.args[1]).to.have.members(rpc.firstCall.args[1].p_opportunity_ids);
       expect(variation.firstCall.args[1].site).to.deep.equal({
         key: SITE_1, name: 'https://a.example.com', baseUrl: 'https://a.example.com',
       });
+    });
+
+    it('with a siteId on brands/all, sends that site as the flag site, where all brands send none', async () => {
+      context.data.siteId = SITE_2;
+      const body = await (await getIndex()).json();
+      expect(body.scope.siteIds).to.deep.equal([SITE_2]);
+      expect(variation.firstCall.args[1].site).to.deep.equal({
+        key: SITE_2, name: 'https://b.example.com', baseUrl: 'https://b.example.com',
+      });
+    });
+
+    it('with a siteId whose one read fails, answers the bodyless input-unavailable 503 (no partial 200)', async () => {
+      context.data.siteId = SITE_1;
+      context.dataAccess.Opportunity.allByIndexKeys.rejects(new Error('boom'));
+      const response = await getIndex();
+      expect(response.status).to.equal(503);
+      expect(response.headers.get('x-opportunity-view-failure')).to.equal('input-unavailable');
+      expect(await response.text()).to.equal('');
+      expect(rpc).to.not.have.been.called;
     });
 
     [0, 1].forEach((failedCall) => {

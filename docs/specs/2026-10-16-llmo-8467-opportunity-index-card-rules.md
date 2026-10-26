@@ -5,7 +5,7 @@
 | **Status** | Decided |
 | **Author** | Char |
 | **Created** | 2026-10-16 |
-| **Updated** | 2026-10-16 |
+| **Updated** | 2026-10-23 (LLMO-8677: `siteId` in card mode) |
 | **Decided** | 2026-10-16 |
 | **Approvers** | Char (RFC project-elmo-ui#109 decision owner); Ekrem Dogan (ABV MCP owner, for the contract) |
 | **Jira** | LLMO-8467 (sub-task of LLMO-8458, epic LLMO-7385). Consumer: LLMO-8468 |
@@ -130,7 +130,8 @@ resolves the same scope (`brand-sites.js`).
   - `environment`: `AWS_ENV`;
   - `organization`: key = SpaceCat org id, `identityProviderId` = the **routed organization's**
     IMS org (Decision 1), not the caller's;
-  - `site`: on a brand route, the brand's `baseSiteId` with `baseUrl`; none on `brands/all`.
+  - `site`: with `siteId`, the `siteId` site on every route (LLMO-8677, see section 9); else, on a
+    brand route, the brand's `baseSiteId` with `baseUrl`; none on `brands/all`.
 - `FT_LLMO-COMPETITOR-ANALYSIS` is a constant `false`.
 - When LaunchDarkly cannot answer: each flag reads as off (the UI does the same), the response is
   200, and it carries warning `flags-unavailable`.
@@ -193,9 +194,13 @@ resolves the same scope (`brand-sites.js`).
 - Scope, FACS, authorization and failures are unchanged. Every card comes from a record of the
   route's scope. The flags and the entitlement are read for the routed organization only. The
   JSON-path read and the count RPC receive only ids of rows already in scope.
-- `?siteId=` in card mode: the cards are composed over the route scope, then filtered to that
-  site (R18). So the newest error page stays brand-wide, and the R6 card drops out, as on the
-  page. The 403 for a site outside the scope is unchanged.
+- `?siteId=` in card mode: only that site is read, and the cards are the page's cards for a
+  brand whose only site is that site. The newest error page is chosen within that site, the R6
+  card comes from that site's first `llm-blocked` record, and the R16 `site` context is that
+  site. The 403 for a site outside the scope is unchanged. The page's own site filter (R18) runs
+  after composition over the brand; card mode leaves it to the client, which filters the cards
+  of the route by `siteId` and drops the R6 card (the UI does this in the browser). Changed by
+  LLMO-8677, see "Changes after the decision".
 
 ### 10. Re-pin
 
@@ -240,6 +245,22 @@ affects every brand with one.
 - Changed: with `siteId`, only the filtered site's records are counted and read for card fields.
   Why: review finding F02 on PR 212; the output is the same, the reads are smaller.
   Intentional: yes
+  Superseded by LLMO-8677 (below): with `siteId`, only that site is read at all.
+
+## Changes after the decision
+
+- LLMO-8677 (2026-10-23): with `siteId`, card mode reads only that site and composes the cards
+  of a brand whose only site it is, instead of composing over the route scope and filtering
+  (section 9). The flags get that site as the `site` context on every route, in place of a brand's
+  primary site (R16 extended as well as R18, section 3). So a per-site read can resolve a
+  site-targeted flag differently from the page that shows the same site under its brand.
+  Why: no client sent `siteId` in card mode (the UI filters by site in the browser), and the
+  ABV MCP's per-site operations (LLMO-8632) need one site's cards: the old meaning read the
+  whole organization for one site, and a newer error page on another site hid the site's own.
+  Parity: `card-rules-vectors.json` has one-site cases, produced by the UI code at
+  @`b68134b55` over one site's records.
+  Approval: Char (decision owner); Ekrem Dogan (ABV MCP owner, for the contract): pending, requested
+  on spacecat-api-service PR 270.
 
 ## Out of scope
 

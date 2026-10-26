@@ -428,6 +428,31 @@ const cases = [
       prerenderSuggestions: { [urlless.id]: suggestions(['NEW', 'APPROVED'], '') },
     };
   }, ALL_OFF, { knownEdge: 'prerender-without-url' }),
+  // One site (`?siteId=`, LLMO-8677): card mode reads only that site, so the expected cards are
+  // the page's cards for a brand whose only site it is: the UI code run over that site's records.
+  caseOf('one site: the mixed records of one site, every flag on', () => {
+    const { feed } = mixed();
+    const own = feed.filter((r) => r.siteId === SITE_A.id);
+    const prerender = own.filter((r) => r.type === 'prerender');
+    const errorPage = own.find((r) => r.type === 'llm-error-pages-404');
+    return {
+      feed: own,
+      prerender,
+      activeCounts: { [errorPage.id]: 2 },
+      prerenderSuggestions: { [prerender[0].id]: suggestions(['NEW']) },
+    };
+  }, ALL_ON, { siteId: SITE_A.id }),
+  caseOf('one site: the site\'s own error page is the candidate; a counted zero hides it', () => {
+    const own404 = record(SITE_A, 'llm-error-pages-404', { updatedAt: '2026-10-01T00:00:00.000Z' });
+    const own5xx = record(SITE_A, 'llm-error-pages-5xx', { updatedAt: '2026-10-01T00:00:00.000Z' });
+    const faq = record(SITE_A, 'faq');
+    return { feed: [own404, own5xx, faq], activeCounts: { [own404.id]: 4, [own5xx.id]: 0 } };
+  }, ALL_OFF, { siteId: SITE_A.id }),
+  caseOf('one site: the Robots card comes from the site\'s own untagged llm-blocked record', () => {
+    const robots = record(SITE_A, 'llm-blocked', { tags: [] });
+    const headings = record(SITE_A, 'headings');
+    return { feed: [robots, headings] };
+  }, ALL_OFF, { siteId: SITE_A.id }),
 ];
 
 const vectors = cases.map((c) => ({

@@ -25488,9 +25488,8 @@ LeanOpportunityIndexScope:
       type: array
       description: |
         The sites in scope (every site a read was attempted for), in the organization's site read
-        order. `unavailableSiteIds` is the subset whose read failed. In card mode with `siteId`,
-        every site of the route is read (the cards are filtered afterwards), so this lists them all;
-        in records mode it is `[siteId]`.
+        order. `unavailableSiteIds` is the subset whose read failed. With `siteId`, only that site
+        is read, in both modes, so this is `[siteId]`.
       items:
         type: string
         format: uuid
