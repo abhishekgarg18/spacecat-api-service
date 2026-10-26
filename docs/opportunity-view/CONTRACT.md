@@ -271,7 +271,7 @@ The persisted suggestion id is the last criterion of every comparator, because i
 |---|---|
 | Generic Narrative | status tier, then id |
 | Competitor | relevance descending (nulls last), productLine-or-id by `localeCompare`, then id |
-| Agentic Errors | total descending, then URL |
+| Agentic Errors | total descending, then URL; `facets.userAgent` by hits descending, then URLs descending, then agent |
 | Cited Platforms | priority, then stored rank (v2 variant only), then id |
 | Robots Blocking | `robots.txt` line (nulls last), then id; `impactByAgent` by reach, then agent |
 | Wikipedia | priority, then id |
@@ -384,10 +384,10 @@ does not read these as gaps.
   markdown body it falls back to is empty there. A client that mirrors the app ignores
   `suggestionValue` on a row whose `suggestionId` is null.
 
-### Two pinned quirks that look like bugs
+### Three pinned quirks that look like bugs
 
-Both were verified against the `project-elmo-ui` sources this endpoint replaces, and both are kept
-deliberately. Changing either would change customer-visible numbers, so they belong here rather
+Each was verified against the `project-elmo-ui` sources this endpoint replaces, and each is kept
+deliberately. Changing one would change customer-visible numbers, so they belong here rather
 than in a comment someone can delete.
 
 - **Prerender treats a measured live traffic of `0` as missing** and substitutes the stored
@@ -403,6 +403,23 @@ than in a comment someone can delete.
   `SummarizationOpportunitySection.tsx` looks up by `suggestion.data.url`). It is pinned parity,
   not an endorsement: unlike the prerender overlays there is no adapter-side join here, and adding
   one is the obvious fix once someone owns the behaviour change upstream.
+- **Agentic per-agent hits credit every agent of a week with the whole week**
+  (`agentic-errors.js`, `facets.userAgent[].hits`, LLMO-8466). The producer stores one hit count
+  per URL and week and the list of agents seen that week, not a split. The app's "Hits by LLM
+  agents" card (`AgenticTrafficOpportunity.tsx`, `AgentDistribution.tsx`) credits each listed agent
+  with the whole count and shows each agent's share of the sum, so two agents of one week read
+  equal and the agents' hits can add up to more than the page's total. The view emits the same
+  value, over the same rows: the category, country and period selection with both agent filters
+  ignored, read over the visible weeks. `urls` beside it is exact. On 2026-10-23, 1,752 of 2,165
+  active error-page opportunities in production had a week with more than one agent, and no entry
+  stored a per-agent split. The decision owner chose parity over a corrected value: when the
+  producer stores a split, the fix goes here once, and the app and the ABV MCP change together.
+  The app's free-text search also narrows its card; search stays client-side, so the view's card
+  ignores it. Duplicate URLs of one path are merged before the tally, as the app's
+  `mergeDuplicateUrlRows` does: a week's hits are summed and its agents unioned, so each agent of a
+  merged week is credited the merged count. If the producer ever stores a per-agent split, `hits`
+  changes meaning in place (to the exact split), with no new field: a visible value change for every
+  consumer, announced as a contract change.
 
 ## Decisions the review asked about
 

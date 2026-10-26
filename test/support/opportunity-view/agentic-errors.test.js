@@ -280,7 +280,7 @@ describe('lean Agentic Errors view', () => {
     expect(byAgent.rows[0].agentTypes).to.deep.equal(['Chatbots']);
   });
 
-  it('computes each facet excluding its own filter and counts exact distinct URLs per agent', () => {
+  it('computes the other facets excluding their own filter; the card keeps every agent and counts exact URLs', () => {
     const suggestions = [
       suggestion('a', {
         url: '/a',
@@ -295,15 +295,75 @@ describe('lean Agentic Errors view', () => {
     ];
     const result = build(input({ suggestions, query: { userAgent: ['ChatGPT-User'] } }));
     // userAgent facet ignores the active userAgent filter, so ClaudeBot is still visible.
+    // Whole-week hits: both agents of /a's week are credited all 100 hits; URLs stay exact.
     expect(result.facets.userAgent).to.deep.equal([
-      { value: 'ChatGPT-User', urls: 2 },
-      { value: 'ClaudeBot', urls: 1 },
+      { value: 'ChatGPT-User', hits: 101, urls: 2 },
+      { value: 'ClaudeBot', hits: 100, urls: 1 },
     ]);
-    // Exact URLs affected, not the whole-week hit upper bound (would be 100 vs 1).
     expect(result.facets.category).to.deep.equal([
       { value: 'homepage' },
       { value: 'product' },
     ]);
+  });
+
+  it('builds the per-agent card over the scope selection, ignoring both agent filters', () => {
+    const suggestions = [
+      suggestion('a', {
+        url: '/a',
+        category: 'homepage',
+        history: [
+          entry('w39-2026', { hitCount: 7, agentTypes: ['Training bots'], userAgents: ['GPTBot'] }),
+          entry('w40-2026', { hitCount: 3, agentTypes: ['Chatbots'], userAgents: ['ChatGPT-User'] }),
+        ],
+      }),
+      suggestion('b', {
+        url: '/b',
+        category: 'product',
+        history: [entry('w40-2026', { hitCount: 50, agentTypes: ['Chatbots'], userAgents: ['ChatGPT-User'] })],
+      }),
+    ];
+    // An agent-type filter narrows the rows, not the card (the app's card ignores it too).
+    expect(build(input({ suggestions, query: { agentType: ['Chatbots'] } })).facets.userAgent)
+      .to.deep.equal([
+        { value: 'ChatGPT-User', hits: 53, urls: 2 },
+        { value: 'GPTBot', hits: 7, urls: 1 },
+      ]);
+    // A period filter reads the visible weeks only: GPTBot's hidden week does not count.
+    expect(build(input({ suggestions, query: { period: ['2026-W40'] } })).facets.userAgent)
+      .to.deep.equal([{ value: 'ChatGPT-User', hits: 53, urls: 2 }]);
+    // Category narrows the card's rows.
+    expect(build(input({ suggestions, query: { category: ['homepage'] } })).facets.userAgent)
+      .to.deep.equal([
+        { value: 'GPTBot', hits: 7, urls: 1 },
+        { value: 'ChatGPT-User', hits: 3, urls: 1 },
+      ]);
+  });
+
+  it('tallies the card over merged paths, as the app does', () => {
+    // The app merges duplicate URLs of one path before its card reads them
+    // (`mergeDuplicateUrlRows`): a week's hits are summed and its agents unioned, so each agent of
+    // the merged week is credited the merged count.
+    const suggestions = [
+      suggestion('a', { url: '/dup', history: [entry('w40-2026', { hitCount: 100, userAgents: ['GPTBot'] })] }),
+      suggestion('b', { url: '/dup?a=1', history: [entry('w40-2026', { hitCount: 5, userAgents: ['ClaudeBot'] })] }),
+    ];
+    expect(build(input({ suggestions })).facets.userAgent).to.deep.equal([
+      { value: 'ClaudeBot', hits: 105, urls: 1 },
+      { value: 'GPTBot', hits: 105, urls: 1 },
+    ]);
+  });
+
+  it('orders the per-agent card by hits, then URLs, then agent', () => {
+    const suggestions = [
+      suggestion('a', {
+        url: '/a',
+        history: [entry('w40-2026', { hitCount: 4, userAgents: ['PerplexityBot', 'ClaudeBot'] })],
+      }),
+      suggestion('b', { url: '/b', history: [entry('w40-2026', { hitCount: 2, userAgents: ['GPTBot'] })] }),
+      suggestion('c', { url: '/c', history: [entry('w40-2026', { hitCount: 2, userAgents: ['GPTBot'] })] }),
+    ];
+    expect(build(input({ suggestions })).facets.userAgent.map(({ value }) => value))
+      .to.deep.equal(['GPTBot', 'ClaudeBot', 'PerplexityBot']);
   });
 
   it('narrows rows by category and country without recomputing hits', () => {

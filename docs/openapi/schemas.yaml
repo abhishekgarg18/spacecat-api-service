@@ -22329,9 +22329,10 @@ LeanOpportunityAgenticView:
     attribution is an upper bound); category and country narrow which rows are
     kept without re-computing hits. Column sort and URL search are client-side on
     the returned set. The 404 type additionally carries suggestedUrls and
-    aiRationale per row; 403 and 5xx do not. The per-agent chart is URLs affected
-    per agent (facets.userAgent[].urls), which is exact; hits per agent is not
-    emitted because it is not computable from per-week agent lists.
+    aiRationale per row; 403 and 5xx do not. The per-agent card is
+    facets.userAgent: each agent's exact URLs affected and its whole-week hits,
+    over the category/country/period selection with both agent filters ignored,
+    as the app's card computes them.
   oneOf:
     - type: object
       additionalProperties: false
@@ -22404,10 +22405,12 @@ LeanOpportunityAgenticFacets:
   additionalProperties: false
   required: [period, userAgent, agentType, category, country]
   description: |
-    Server-filter dimensions, each computed excluding its own active filter.
-    period is the column axis of retained weeks. userAgent carries the exact
-    distinct URLs affected per value; agentType/category/country carry the value
-    only (per-agent hits are intentionally not exposed).
+    Server-filter dimensions. period is the column axis of retained weeks.
+    agentType, category and country carry the value only, each computed excluding
+    its own active filter. userAgent is also the page's per-agent card: it is
+    computed over the category, country and period selection with BOTH agent
+    filters ignored, and carries each agent's exact distinct URLs and its
+    whole-week hits.
   properties:
     period:
       type: array
@@ -22455,16 +22458,28 @@ LeanOpportunityAgenticPeriodFacet:
 LeanOpportunityAgenticCountFacet:
   type: object
   additionalProperties: false
-  required: [value, urls]
+  required: [value, hits, urls]
+  description: |
+    One agent of the per-agent card, in order of hits descending, then urls
+    descending, then value.
   properties:
     value:
       type: string
       minLength: 1
       description: The user agent as stored.
+    hits:
+      type: integer
+      minimum: 0
+      description: |
+        Whole-week hits: the sum, over the visible weeks of the selected rows, of
+        each week's hit count in which this agent appears. The producer stores one
+        count per URL and week, so every agent of a shared week is credited all of
+        it, and the hits of all agents can exceed summary.hits. This is the app's
+        card value, kept for parity (LLMO-8466).
     urls:
       type: integer
       minimum: 0
-      description: Exact distinct canonical URLs affected for this agent (not hits).
+      description: Exact distinct canonical URLs with this agent in a visible week.
 
 LeanOpportunityAgenticValueFacet:
   type: object

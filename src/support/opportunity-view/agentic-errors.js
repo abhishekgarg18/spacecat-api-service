@@ -430,18 +430,37 @@ function valuesFacet(values) {
   return uniqueSorted(values).map((value) => ({ value }));
 }
 
-/** Distinct-URL count facet for a multi-valued dimension (userAgents). */
-function listFacet(rows, pick) {
-  const urls = new Map();
-  rows.forEach((row) => {
-    new Set(pick(row).filter((value) => value !== '')).forEach((value) => {
-      const set = urls.get(value) ?? new Set();
-      set.add(row.url);
-      urls.set(value, set);
+/**
+ * The user-agent facet, which is also the page's per-agent card. It reproduces the app's card
+ * (LLMO-8466): the rows of the category, country and period selection, with BOTH agent filters
+ * ignored, read over the visible weeks only. An agent is credited a week's whole hit count when it
+ * is in that week's agent list (whole-week attribution: the producer stores one count per URL and
+ * week, so the agents of a shared week each get all of it, and the hits of all agents can exceed
+ * `summary.hits`). `urls` is exact: the distinct rows with the agent in a visible week.
+ */
+function userAgentFacet(rows, retained, sel) {
+  const { rows: scope, visiblePeriods } = applyFilters(
+    rows,
+    retained,
+    { ...sel, agentTypes: [], userAgents: [] },
+  );
+  const byAgent = new Map();
+  scope.forEach((row) => {
+    visiblePeriods.forEach((iso) => {
+      const breakdown = row.weeklyBreakdown[iso];
+      if (!breakdown) {
+        return;
+      }
+      new Set(breakdown.userAgents).forEach((agent) => {
+        const tally = byAgent.get(agent) ?? { hits: 0, urls: new Set() };
+        tally.hits += breakdown.hitCount;
+        tally.urls.add(row.url);
+        byAgent.set(agent, tally);
+      });
     });
   });
-  return Array.from(urls, ([value, set]) => ({ value, urls: set.size }))
-    .sort((a, b) => (b.urls - a.urls) || compareText(a.value, b.value));
+  return Array.from(byAgent, ([value, { hits, urls }]) => ({ value, hits, urls: urls.size }))
+    .sort((a, b) => (b.hits - a.hits) || (b.urls - a.urls) || compareText(a.value, b.value));
 }
 
 /** Period facet: the retained week axis with calendar dates (no per-week counts). */
@@ -546,7 +565,7 @@ export function buildAgenticErrorsView({ opportunity, suggestions = [], query = 
     },
     facets: {
       period: periodFacet(retained),
-      userAgent: listFacet(faceted('userAgents'), (row) => row.userAgents),
+      userAgent: userAgentFacet(canonical, retained, sel),
       agentType: valuesFacet(faceted('agentTypes').flatMap((row) => row.agentTypes)),
       category: valuesFacet(faceted('categories').map((row) => row.category).filter(Boolean)),
       country: valuesFacet(faceted('countries').map((row) => row.country).filter(Boolean)),

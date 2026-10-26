@@ -2347,8 +2347,10 @@ lean-opportunity-agentic-5xx:
           end: '2026-09-20'
       userAgent:
         - value: ChatGPT-User
+          hits: 2410
           urls: 116
         - value: ClaudeBot
+          hits: 1307
           urls: 64
       agentType:
         - value: Chatbots
@@ -2392,6 +2394,7 @@ lean-opportunity-agentic-404:
           end: '2026-10-04'
       userAgent:
         - value: GPTBot
+          hits: 58
           urls: 2
       agentType:
         - value: Training bots

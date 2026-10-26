@@ -125,6 +125,13 @@ export default function opportunityViewAgenticTests(getHttpClient, resetData) {
         'Chatbots', 'Coding agents', 'Media fetchers', 'Training bots', 'Web search crawlers',
       ]);
       expect(res.body.facets.userAgent).to.have.lengthOf(7);
+      // The per-agent card: whole-week hits beside exact URLs, ordered by hits.
+      const hits = res.body.facets.userAgent.map((f) => f.hits);
+      hits.forEach((value) => expect(Number.isInteger(value)).to.equal(true));
+      expect(hits).to.deep.equal([...hits].sort((a, b) => b - a));
+      // GPTBot is on one seeded URL; its whole-week hits equal that row's GPTBot-filtered hits.
+      expect(res.body.facets.userAgent.find((f) => f.value === 'GPTBot'))
+        .to.deep.equal({ value: 'GPTBot', hits: 39, urls: 1 });
     });
 
     [
