@@ -78,6 +78,13 @@ Additionally:
 * Ensure `x-product` is not misused to bypass entitlement.
 * Ensure responses sanitize error messages (use utilities such as `cleanupHeaderValue`).
 * Ensure secrets are not returned, logged, or sent to clients.
+* **Binding fields:** if a request body can set a field that authorization later reads
+  (tenant, owner, parent organization or project, workspace binding such as `imsOrgId`,
+  `organizationId`, `projectId`, `semrushWorkspaceId`), flag as **Critical (Security)** unless the
+  diff shows (a) a privileged check for that specific field, (b) that check running before any
+  setter or `save()`, and (c) a test proving an unprivileged caller is rejected with nothing
+  persisted. Also flag the reverse: a new authorization check that reads a field ordinary members
+  can already write.
 
 ---
 

@@ -727,6 +727,14 @@ For this repo:
 8. **Never log secrets** or sensitive user data
 9. **Use scoped API keys** for fine-grained access control
 10. **Validate product entitlements** for paid features
+11. **Authorize binding-field changes separately, before any setter.** A field that an
+    authorization check later reads (`imsOrgId`, `organizationId`, `projectId`,
+    `semrushWorkspaceId`, and any future owner or parent binding) must have its own privileged
+    check (usually `hasAdminAccess()`), evaluated before any setter runs or anything is saved.
+    Access to a resource under its current binding never authorizes changing that binding, and
+    listing a field in an update allowlist is not a permission check. Add a test proving an
+    unprivileged caller is rejected and nothing is persisted. See the `imsOrgId` guard in
+    `updateOrganization` (`src/controllers/organizations.js`) for the pattern.
 
 ## Troubleshooting
 
