@@ -1,3 +1,11 @@
+# [1.888.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.887.0...v1.888.0) (2026-10-26)
+
+
+### Features
+
+* **opportunity-view:** card mode composes one site's cards when siteId is set (LLMO-8677) ([#270](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/270)) ([9f3b8b1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9f3b8b14aefd9d456ecd2991f17ecf6b0ae5ac9f)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **opportunity-view:** per-agent hits in the agentic user-agent facet ([#268](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/268)) ([84752e0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/84752e0bb0582c8ab3cc073a8c39940d43a7122c)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.887.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.886.0...v1.887.0) (2026-10-26)
 
 
