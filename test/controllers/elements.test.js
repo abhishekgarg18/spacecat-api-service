@@ -321,6 +321,8 @@ describe('ElementsController', () => {
       }),
       getSourceVisibilityHeadline: sandbox.stub().resolves({ value: 0, comparisonValue: null }),
       getPromptExecutions: sandbox.stub().resolves({ prompt: 'Example prompt', executions: [] }),
+      getPromptOwnedCitations: sandbox.stub().resolves({ prompt: 'Example prompt', 'owned-citations': [] }),
+      getPromptThirdPartyCitations: sandbox.stub().resolves({ prompt: 'Example prompt', 'third-party-citations': [] }),
       getTotalResponses: sandbox.stub().resolves({
         granularity: 'day',
         trends: [{ period: '2026-09-04', date: '2026-09-04', value: 9639 }],
@@ -390,7 +392,11 @@ describe('ElementsController', () => {
     });
   });
 
-  describe('listPromptExecutions', () => {
+  [
+    ['listPromptExecutions', 'getPromptExecutions', 'executions'],
+    ['listPromptOwnedCitations', 'getPromptOwnedCitations', 'owned-citations'],
+    ['listPromptThirdPartyCitations', 'getPromptThirdPartyCitations', 'third-party-citations'],
+  ].forEach(([method, serviceMethod, responseKey]) => describe(method, () => {
     const projectId = 'cb4f6443-e01f-4075-a586-85511f136e31';
     const query = {
       startDate: '2026-10-20',
@@ -402,7 +408,7 @@ describe('ElementsController', () => {
     function executionContext(params = {}, overrides = {}) {
       const search = new URLSearchParams({ ...query, ...params });
       return fakeContext({
-        url: `https://api.example.com/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/serenity/prompts/executions?${search}`,
+        url: `https://api.example.com/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/serenity/prompts/${responseKey}?${search}`,
         withBrandSemrushProject: true,
         brandSemrushProjects: brandSemrushProjectsFor([projectId]),
         ...overrides,
@@ -410,15 +416,17 @@ describe('ElementsController', () => {
     }
 
     async function invoke(ctx) {
-      return ElementsController(ctx, ctx.log, ENV).listPromptExecutions(ctx);
+      return ElementsController(ctx, ctx.log, ENV)[method](ctx);
     }
 
     it('returns the response in the authorized brand sub-workspace without defaulting a model', async () => {
       const ctx = executionContext();
       const response = await invoke(ctx);
       expect(response.status).to.equal(200);
-      expect(await readBody(response)).to.deep.equal({ prompt: query.promptText, executions: [] });
-      expect(serviceStub.getPromptExecutions).to.have.been.calledOnceWithExactly(
+      expect(await readBody(response)).to.deep.equal({
+        prompt: query.promptText, [responseKey]: [],
+      });
+      expect(serviceStub[serviceMethod]).to.have.been.calledOnceWithExactly(
         SUB_WORKSPACE_ID,
         { ...query, model: undefined },
       );
@@ -435,7 +443,7 @@ describe('ElementsController', () => {
       getBrandIdentityStub.resolves({ id: BRAND_ID });
       const response = await invoke(executionContext({ model: 'gemini-2.5-flash' }));
       expect(response.status).to.equal(200);
-      expect(serviceStub.getPromptExecutions).to.have.been.calledOnceWithExactly(
+      expect(serviceStub[serviceMethod]).to.have.been.calledOnceWithExactly(
         SUB_WORKSPACE_ID,
         { ...query, model: 'gemini-2.5-flash' },
       );
@@ -456,6 +464,39 @@ describe('ElementsController', () => {
       ].map((invalid) => invoke(executionContext(invalid))));
       responses.forEach((response) => expect(response.status).to.equal(400));
       expect(createElementsServiceStub).to.not.have.been.called;
+    });
+
+    ['startDate', 'endDate', 'promptText', 'projectId'].forEach((key) => {
+      it(`requires ${key} before upstream work`, async () => {
+        const ctx = executionContext();
+        const url = new URL(ctx.request.url);
+        url.searchParams.delete(key);
+        ctx.request.url = url.toString();
+        expect((await invoke(ctx)).status).to.equal(400);
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+    });
+
+    [
+      { startDate: '2026-02-30' },
+      { startDate: '2026-10-22' },
+      { projectId: 'invalid' },
+      { projectId: `${projectId},${projectId}` },
+      { model: 'all' },
+      { model: '' },
+      { model: 'search-gpt,gemini-2.5-flash' },
+    ].forEach((invalid) => {
+      it(`rejects invalid query ${JSON.stringify(invalid)} before upstream work`, async () => {
+        expect((await invoke(executionContext(invalid))).status).to.equal(400);
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+    });
+
+    it('accepts the 56-day boundary and equal dates, but rejects 57 days', async () => {
+      expect((await invoke(executionContext({ endDate: '2026-12-15' }))).status).to.equal(200);
+      expect((await invoke(executionContext({ endDate: query.startDate }))).status).to.equal(200);
+      expect((await invoke(executionContext({ endDate: '2026-12-16' }))).status).to.equal(400);
+      expect(serviceStub[serviceMethod]).to.have.been.calledTwice;
     });
 
     it('rejects another brand project before constructing the upstream service', async () => {
@@ -525,7 +566,7 @@ describe('ElementsController', () => {
       }));
       const unauthenticated = executionContext({}, { bearer: null });
       expect((await invoke(unauthenticated)).status).to.equal(401);
-      expect(serviceStub.getPromptExecutions).to.have.been.calledOnce;
+      expect(serviceStub[serviceMethod]).to.have.been.calledOnce;
     });
 
     it('lets authorized S2S callers use server-side credentials without IMS token exchange', async () => {
@@ -538,7 +579,7 @@ describe('ElementsController', () => {
     });
 
     it('maps upstream failures to a sanitized 502 and logs the error', async () => {
-      serviceStub.getPromptExecutions.rejects(new MockElementsTransportError(502, 'invalid execution row', { response: 'private answer' }));
+      serviceStub[serviceMethod].rejects(new MockElementsTransportError(502, 'invalid upstream row', { response: 'private answer' }));
       const ctx = executionContext();
       const response = await invoke(ctx);
       expect(response.status).to.equal(502);
@@ -547,7 +588,7 @@ describe('ElementsController', () => {
       });
       expect(ctx.log.error).to.have.been.called;
     });
-  });
+  }));
 
   // ─── constructor ──────────────────────────────────────────────────────────
 

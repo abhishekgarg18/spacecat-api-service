@@ -379,6 +379,8 @@ const routeRequiredCapabilities = {
   'POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'organization:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/executions': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/owned-citations': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/third-party-citations': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/jobs/:jobId': 'organization:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/jobs/:jobId': 'organization:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'organization:write',

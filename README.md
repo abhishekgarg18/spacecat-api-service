@@ -6,6 +6,25 @@
 
 https://opensource.adobe.com/spacecat-api-service/
 
+### Prompt Citations
+
+`GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/owned-citations`
+returns `{ prompt, "owned-citations": [{ category, domain, stability, times_cited, url }] }`.
+`GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/third-party-citations`
+returns the same citation fields under `"third-party-citations"` instead.
+Each route uses its dedicated upstream element; classification is not inferred locally.
+Required query parameters are `startDate`, `endDate` (YYYY-MM-DD), exact
+`promptText`, and a brand-owned Semrush `projectId` (UUIDv4). Optional `model`
+selects one canonical code (for example `search-gpt`); omit it for all models.
+As with prompt executions, `endDate - startDate` must be 0 through 56 days.
+Interactive callers require an exchangeable `x-promise-token` and brand
+`llmo/can_view`; S2S consumers require `brand:read`. The brand's own Serenity
+sub-workspace is resolved server-side. No new environment configuration is needed.
+See [the OpenAPI contract](docs/openapi/serenity-api.yaml) and
+the upstream element references for
+[owned citations](docs/semrush-element-id-reference/d9bf0ac6-24f9-4d98-a809-c0156d6636c0.md) and
+[third-party citations](docs/semrush-element-id-reference/d20ff7a8-a83a-483f-9adb-c86d26126987.md).
+
 ### Custom Views
 
 `/v2/orgs/:spaceCatId/custom-views` stores opaque JSON definitions

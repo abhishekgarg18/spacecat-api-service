@@ -3447,7 +3447,7 @@ export default function ElementsController(context, log, env) {
     };
   }
 
-  const listPromptExecutions = async (ctx) => {
+  const listPromptData = async (ctx, serviceMethod) => {
     try {
       const auth = await authorizeBrandSubWorkspace(ctx, log);
       if (auth.error) {
@@ -3464,12 +3464,16 @@ export default function ElementsController(context, log, env) {
         return projects.error;
       }
       const service = await buildService(ctx);
-      const result = await service.getPromptExecutions(auth.workspaceId, query);
+      const result = await service[serviceMethod](auth.workspaceId, query);
       return ok(result);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx));
     }
   };
+
+  const listPromptExecutions = (ctx) => listPromptData(ctx, 'getPromptExecutions');
+  const listPromptOwnedCitations = (ctx) => listPromptData(ctx, 'getPromptOwnedCitations');
+  const listPromptThirdPartyCitations = (ctx) => listPromptData(ctx, 'getPromptThirdPartyCitations');
 
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses
@@ -4666,6 +4670,8 @@ export default function ElementsController(context, log, env) {
 
   return {
     listPromptExecutions,
+    listPromptOwnedCitations,
+    listPromptThirdPartyCitations,
     listUrlInspectorFilterDimensions,
     listWeeks,
     checkAccess,

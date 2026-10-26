@@ -613,6 +613,52 @@ const FIXTURES = {
   // it wraps the Semrush Brands/Markets/Topics elements directly rather than
   // going through the serenity handlers/*.js stack. `usesElementsController`
   // routes it through a dedicated esmock load below instead of the shared one.
+  listSerenityPromptThirdPartyCitations: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listPromptThirdPartyCitations',
+    serviceMethod: 'getPromptThirdPartyCitations',
+    projectId: 'cb4f6443-e01f-4075-a586-85511f136e31',
+    query: {
+      startDate: '2026-10-21',
+      endDate: '2026-10-21',
+      promptText: 'Example prompt',
+      projectId: 'cb4f6443-e01f-4075-a586-85511f136e31',
+    },
+    handlerResult: {
+      prompt: 'Example prompt',
+      'third-party-citations': [{
+        category: null,
+        domain: 'forbes.com',
+        stability: 'New',
+        times_cited: 1,
+        url: 'https://www.forbes.com/source',
+      }],
+    },
+  },
+  listSerenityPromptOwnedCitations: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listPromptOwnedCitations',
+    serviceMethod: 'getPromptOwnedCitations',
+    projectId: 'cb4f6443-e01f-4075-a586-85511f136e31',
+    query: {
+      startDate: '2026-10-21',
+      endDate: '2026-10-21',
+      promptText: 'Example prompt',
+      projectId: 'cb4f6443-e01f-4075-a586-85511f136e31',
+    },
+    handlerResult: {
+      prompt: 'Example prompt',
+      'owned-citations': [{
+        category: null,
+        domain: 'example.com',
+        stability: 'New',
+        times_cited: 1,
+        url: 'https://example.com/source',
+      }],
+    },
+  },
   listSerenityPromptExecutions: {
     expectedStatus: 200,
     usesElementsController: true,

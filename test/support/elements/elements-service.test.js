@@ -1595,6 +1595,82 @@ describe('createElementsService', () => {
     });
   });
 
+  [
+    ['getPromptOwnedCitations', 'd9bf0ac6-24f9-4d98-a809-c0156d6636c0', 'owned-citations'],
+    ['getPromptThirdPartyCitations', 'd20ff7a8-a83a-483f-9adb-c86d26126987', 'third-party-citations'],
+  ].forEach(([method, elementId, citationType]) => describe(method, () => {
+    let sandbox;
+    let fetchElement;
+    let citationsService;
+    let params;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      fetchElement = sandbox.stub();
+      citationsService = createElementsService({ fetchElement }, {});
+      params = {
+        startDate: '2026-09-27',
+        endDate: '2026-10-24',
+        promptText: 'What is Frosted Mini-Wheats and what is it known for?',
+        projectId: 'cb4f6443-e01f-4075-a586-85511f136e31',
+      };
+    });
+
+    afterEach(() => sandbox.restore());
+
+    [undefined, 'search-gpt', 'gemini-2.5-flash'].forEach((model) => {
+      it(`fetches ${citationType} with exact payload for ${model ?? 'all models'}`, async () => {
+        const citation = {
+          category: null,
+          domain: 'example.com',
+          stability: 'New',
+          times_cited: 1,
+          url: 'https://example.com/source',
+        };
+        fetchElement.resolves({ blocks: { data: [{ ...citation, internal: 'omitted' }] } });
+        const result = await citationsService[method]('ws-1', { ...params, model });
+        expect(result).to.deep.equal({ prompt: params.promptText, [citationType]: [citation] });
+        expect(fetchElement).to.have.been.calledOnceWithExactly(
+          'ws-1',
+          elementId,
+          {
+            filters: {
+              typed_simple: {
+                start_date: { type: 'date', val: params.startDate },
+                end_date: { type: 'date', val: params.endDate },
+                keyword: { type: 'string', val: params.promptText },
+              },
+              advanced: {
+                op: 'and',
+                filters: [
+                  ...(model ? [{ op: 'eq', val: model, col: 'CBF_model' }] : []),
+                  { op: 'eq', val: params.projectId, col: 'CBF_project' },
+                ],
+              },
+            },
+          },
+          { timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 5 * 1024 * 1024 },
+        );
+      });
+    });
+
+    it('returns a valid empty list', async () => {
+      fetchElement.resolves({ blocks: { data: [] } });
+      expect(await citationsService[method]('ws-1', params))
+        .to.deep.equal({ prompt: params.promptText, [citationType]: [] });
+    });
+
+    it('propagates transport errors and rejects malformed successful bodies', async () => {
+      const failure = new Error('upstream unavailable');
+      fetchElement.rejects(failure);
+      await expect(citationsService[method]('ws-1', params))
+        .to.be.rejectedWith(failure);
+      fetchElement.resolves({});
+      await expect(citationsService[method]('ws-1', params))
+        .to.be.rejectedWith('blocks.data must be an array');
+    });
+  }));
+
   describe('getTotalResponses', () => {
     it('fetches the Total Responses element scoped by projects and returns raw daily counts', async () => {
       transport.fetchElement.resolves({ blocks: { lines: [{ x: '2026-09-04T00:00:00Z', y: 9639 }] } });

@@ -117,6 +117,116 @@ v2-serenity-prompt-executions:
       '503': { description: Required project catalog or upstream credentials unavailable. }
       '500': { $ref: './responses.yaml#/500' }
 
+v2-serenity-prompt-owned-citations:
+  parameters: &promptCitationsPathParameters
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat organization UUID.
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand UUID owned by the organization.
+      schema: { type: string, format: uuid }
+  get: &promptCitationsOperation
+    tags: [serenity]
+    operationId: listSerenityPromptOwnedCitations
+    summary: List owned citations for one prompt
+    description: |
+      Fetches element d9bf0ac6-24f9-4d98-a809-c0156d6636c0 in the brand's
+      server-resolved Semrush sub-workspace, scoped to one owned, non-deleted
+      market project. Requires llmo/can_view (brand:read for S2S).
+      Interactive callers send an IMS-exchangeable x-promise-token.
+      Dates are inclusive UTC calendar dates. Like prompt executions, equal dates
+      are allowed and endDate minus startDate must be between zero and 56 days,
+      inclusive (up to 57 calendar dates).
+      Omitted model means all models. A supplied model is one canonical code,
+      not a display name, comma-separated list, or the all sentinel.
+      Unknown or repeated query parameters are rejected.
+      Owned classification and citation counts come from the upstream element;
+      no local domain classification, deduplication or pagination is added.
+      Malformed upstream data fails the request instead of returning partial results.
+      An empty upstream data array returns the selected prompt and owned-citations: [].
+    security:
+      - session_token: []
+    parameters:
+      - name: startDate
+        in: query
+        required: true
+        description: Inclusive start date in YYYY-MM-DD format.
+        schema: { type: string, format: date }
+      - name: endDate
+        in: query
+        required: true
+        description: Inclusive end date, not before startDate and at most 56 days later.
+        schema: { type: string, format: date }
+      - name: promptText
+        in: query
+        required: true
+        description: Exact, non-blank prompt text; URL-encode without changing its content.
+        schema: { type: string, minLength: 1 }
+      - name: projectId
+        in: query
+        required: true
+        description: Semrush project UUIDv4 owned by this brand, not a SpaceCat project ID.
+        schema: { type: string, format: uuid }
+      - name: model
+        in: query
+        description: One canonical model code, such as search-gpt. Omit for all models.
+        schema:
+          type: string
+          pattern: '^[a-z0-9]+([.-][a-z0-9]+)*$'
+          not: { const: all }
+    responses: &promptCitationsResponses
+      '200':
+        description: Owned source URLs and citation counts for the selected prompt.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityPromptOwnedCitations' }
+            examples:
+              citations: { $ref: './examples.yaml#/SerenityPromptOwnedCitations' }
+      '400': { description: 'Missing, duplicate, unknown or invalid query parameter, or date difference exceeds 56 days.' }
+      '401': { description: Missing or invalid authentication or promise token. }
+      '403': { description: 'Access denied, including a project not owned by the brand.' }
+      '404': { description: 'Organization, brand, active Serenity sub-workspace or upstream element not found.' }
+      '409': { description: Brand sub-workspace is misconfigured as the organization parent. }
+      '429': { $ref: './responses.yaml#/semrush-admin-rate-limited' }
+      '502': { description: 'Upstream request failed, exceeded the response size limit, or returned malformed data.' }
+      '503': { description: Required project catalog or upstream credentials unavailable. }
+      '500': { $ref: './responses.yaml#/500' }
+
+v2-serenity-prompt-third-party-citations:
+  parameters: *promptCitationsPathParameters
+  get:
+    <<: *promptCitationsOperation
+    operationId: listSerenityPromptThirdPartyCitations
+    summary: List third-party citations for one prompt
+    description: |
+      Fetches element d20ff7a8-a83a-483f-9adb-c86d26126987 in the brand's
+      server-resolved Semrush sub-workspace, scoped to one owned, non-deleted
+      market project. Requires llmo/can_view (brand:read for S2S).
+      Interactive callers send an IMS-exchangeable x-promise-token.
+      Dates are inclusive UTC calendar dates. Like prompt executions, equal dates
+      are allowed and endDate minus startDate must be between zero and 56 days,
+      inclusive (up to 57 calendar dates).
+      Omitted model means all models. A supplied model is one canonical code,
+      not a display name, comma-separated list, or the all sentinel.
+      Unknown or repeated query parameters are rejected.
+      Third-party classification and citation counts come from the upstream element;
+      no local domain classification, deduplication or pagination is added.
+      Malformed upstream data fails the request instead of returning partial results.
+      An empty upstream data array returns the selected prompt and third-party-citations: [].
+    responses:
+      <<: *promptCitationsResponses
+      '200':
+        description: Third-party source URLs and citation counts for the selected prompt.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityPromptThirdPartyCitations' }
+            examples:
+              citations: { $ref: './examples.yaml#/SerenityPromptThirdPartyCitations' }
+
 v2-serenity-prompts-import-reports:
   parameters:
     - name: spaceCatId

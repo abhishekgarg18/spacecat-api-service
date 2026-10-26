@@ -533,6 +533,8 @@ Source: `src/support/elements/element-ids.js`
 | `SOURCES_DATES` | `404fb017-7e44-41ec-896f-7138f731da60` | Topic Prompts + Execution Sources | 25, 31, 35 |
 | `PROMPT_AI_ANSWERS` | `45d6251f-15cd-4b33-a7f6-de97925e900e` | Prompt Details | 32 |
 | `PROMPT_SOURCES` | `7db0df5c-6679-4495-8ea8-ef2dfd7e5251` | Prompt Details | 33 |
+| `PROMPT_OWNED_CITATIONS` | `d9bf0ac6-24f9-4d98-a809-c0156d6636c0` | Prompt Details (owned citations) | — |
+| `PROMPT_THIRD_PARTY_CITATIONS` | `d20ff7a8-a83a-483f-9adb-c86d26126987` | Prompt Details (third-party citations) | — |
 | `PROMPT_VISIBILITY` | `f5230e00-b14f-4a52-bf89-2952ef7fe39b` | Prompt Details | 34 |
 | `TOTAL_RESPONSES` | `15788215-fe6e-4017-b863-df4ae2b960b2` | Total Responses | — |
 

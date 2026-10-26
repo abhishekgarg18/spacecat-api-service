@@ -611,6 +611,33 @@ or deduplicates executions. See the
 [element reference](./semrush-element-id-reference/0977f004-479d-4c0d-acea-23394e2ff5c3.md)
 for payload/response mappings, a cURL example, limits and pending live verification.
 
+### Prompt owned citations
+
+`GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/owned-citations`
+uses the same required query parameters, 56-day date-difference cap, optional
+model selection, brand sub-workspace authorization and project-ownership checks
+as prompt executions. It fetches the dedicated owned-citations element rather
+than classifying generic prompt sources locally.
+
+The response is `{ prompt, "owned-citations": [{ category, domain, stability,
+times_cited, url }] }`. Omit `model` for all models. Empty results return an empty
+list; malformed upstream data fails with a sanitized 502.
+See the [element reference](./semrush-element-id-reference/d9bf0ac6-24f9-4d98-a809-c0156d6636c0.md).
+
+### Prompt third-party citations
+
+`GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/third-party-citations`
+accepts the same required `startDate`, `endDate`, `promptText`, `projectId` and
+optional `model` as owned citations. It enforces the same 56-day date-difference
+cap, active brand sub-workspace, non-deleted project ownership, and interactive/S2S
+authorization. Omit `model` for all models.
+
+The dedicated third-party element determines classification. The response is
+`{ prompt, "third-party-citations": [{ category, domain, stability, times_cited, url }] }`.
+Empty arrays are valid; malformed upstream data returns a sanitized 502 rather than
+partial results.
+See the [element reference](./semrush-element-id-reference/d20ff7a8-a83a-483f-9adb-c86d26126987.md).
+
 ## Migration-window flag (`LLMO/serenity_ui`)
 
 A second org-wide flag, `feature_flags` row keyed `(organization_id,

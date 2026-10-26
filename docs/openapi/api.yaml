@@ -212,6 +212,10 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-prompts'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/executions:
     $ref: './serenity-api.yaml#/v2-serenity-prompt-executions'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/owned-citations:
+    $ref: './serenity-api.yaml#/v2-serenity-prompt-owned-citations'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/third-party-citations:
+    $ref: './serenity-api.yaml#/v2-serenity-prompt-third-party-citations'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/import-reports:
     $ref: './serenity-api.yaml#/v2-serenity-prompts-import-reports'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/finalize:

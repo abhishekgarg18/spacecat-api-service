@@ -14,6 +14,7 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
 import { PromptExecutionsDto } from '../../dto/prompt-executions.js';
+import { PromptCitationsDto } from '../../dto/prompt-citations.js';
 import AdminRateLimitError from './admin-rate-limit-error.js';
 import { ElementsResponseTooLargeError } from './response-too-large-error.js';
 import { ElementsTimeoutError } from './timeout-error.js';
@@ -1853,6 +1854,26 @@ export function createElementsService(transport, log) {
         { timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 5 * 1024 * 1024 },
       );
       return PromptExecutionsDto.toJSON(raw, params);
+    },
+
+    async getPromptOwnedCitations(workspaceId, params) {
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.PROMPT_OWNED_CITATIONS,
+        buildPromptExecutionsPayload(params),
+        { timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 5 * 1024 * 1024 },
+      );
+      return PromptCitationsDto.toJSON(raw, params, 'owned-citations');
+    },
+
+    async getPromptThirdPartyCitations(workspaceId, params) {
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.PROMPT_THIRD_PARTY_CITATIONS,
+        buildPromptExecutionsPayload(params),
+        { timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 5 * 1024 * 1024 },
+      );
+      return PromptCitationsDto.toJSON(raw, params, 'third-party-citations');
     },
 
     /**

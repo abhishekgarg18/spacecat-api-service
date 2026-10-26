@@ -1,3 +1,34 @@
+SerenityPromptOwnedCitations:
+  type: object
+  additionalProperties: false
+  required: [prompt, owned-citations]
+  properties:
+    prompt: { type: string }
+    owned-citations:
+      type: array
+      items: { $ref: '#/SerenityPromptCitation' }
+
+SerenityPromptThirdPartyCitations:
+  type: object
+  additionalProperties: false
+  required: [prompt, third-party-citations]
+  properties:
+    prompt: { type: string }
+    third-party-citations:
+      type: array
+      items: { $ref: '#/SerenityPromptCitation' }
+
+SerenityPromptCitation:
+  type: object
+  additionalProperties: false
+  required: [category, domain, stability, times_cited, url]
+  properties:
+    category: { type: [string, 'null'] }
+    domain: { type: string, minLength: 1 }
+    stability: { type: string, minLength: 1 }
+    times_cited: { type: integer, minimum: 0 }
+    url: { type: string, format: uri }
+
 SerenityPromptExecutions:
   type: object
   additionalProperties: false

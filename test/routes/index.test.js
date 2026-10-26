@@ -1100,6 +1100,8 @@ describe('getRouteHandlers', () => {
       'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/check',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/executions',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/owned-citations',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/third-party-citations',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/bulk-tags',

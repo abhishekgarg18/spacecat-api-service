@@ -48,8 +48,8 @@ const execution = {
 const geminiExecution = {
   ...execution, date: '2026-10-21T23:59:59.999Z', model: 'gemini-2.5-flash',
 };
-const path = (overrides = {}, orgId = ORG_1_ID) => (
-  `/v2/orgs/${orgId}/brands/${BRAND_1_ID}/serenity/prompts/executions`
+const path = (endpoint, overrides = {}, orgId = ORG_1_ID) => (
+  `/v2/orgs/${orgId}/brands/${BRAND_1_ID}/serenity/prompts/${endpoint}`
     + `?${new URLSearchParams({ ...query, ...overrides })}`
 );
 const expectedPayload = (model) => ({
@@ -75,11 +75,32 @@ function clearCaches() {
   clearSerenityFlagCache();
 }
 
-export default function promptExecutionsTests(getContext, resetData, seedProject) {
-  describe('Serenity prompt executions HTTP and PostgreSQL boundaries', () => {
+export default function promptExecutionsTests(
+  getContext,
+  resetData,
+  seedProject,
+  { endpoint = 'executions' } = {},
+) {
+  const elementId = {
+    executions: ELEMENT_IDS.PROMPT_EXECUTIONS,
+    'owned-citations': ELEMENT_IDS.PROMPT_OWNED_CITATIONS,
+    'third-party-citations': ELEMENT_IDS.PROMPT_THIRD_PARTY_CITATIONS,
+  }[endpoint];
+  const requestPath = (overrides = {}, orgId = ORG_1_ID) => path(endpoint, overrides, orgId);
+  const citation = {
+    category: null,
+    domain: 'example.com',
+    stability: 'New',
+    times_cited: 1,
+    url: 'https://example.com/source',
+  };
+  const expectedRows = endpoint !== 'executions'
+    ? [citation, { ...citation, stability: 'Increasing', times_cited: 9 }]
+    : [{ ...execution, model: 'search-gpt' }, geminiExecution];
+  describe(`Serenity prompt ${endpoint} HTTP and PostgreSQL boundaries`, () => {
     const origin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
     const elementPath = `/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
-      + `/products/ai/elements/${ELEMENT_IDS.PROMPT_EXECUTIONS}`;
+      + `/products/ai/elements/${elementId}`;
     const interactiveUrl = `${origin}/enterprise/pages/api/v3${elementPath}/data`;
     const s2sUrl = `${origin}/apis/v4-raw/external-api/v1${elementPath}`;
     const promiseHeaders = { 'x-promise-token': encodeURIComponent('it promise/token') };
@@ -122,7 +143,7 @@ export default function promptExecutionsTests(getContext, resetData, seedProject
         promise_token: 'it-rotated-token',
       });
       calls = [];
-      rows = [
+      rows = endpoint !== 'executions' ? expectedRows.map((row) => ({ ...row })) : [
         {
           ...execution,
           prompt: query.promptText,
@@ -168,12 +189,12 @@ export default function promptExecutionsTests(getContext, resetData, seedProject
       clearCaches();
     });
 
-    it('admits brand:read S2S access and returns every model through the owned workspace', async () => {
-      const response = await clients.s2sSentimentRead.get(path());
+    it('admits brand:read S2S access and omits the model filter in the owned workspace', async () => {
+      const response = await clients.s2sSentimentRead.get(requestPath());
       expect(response.status).to.equal(200);
       expect(response.body).to.deep.equal({
         prompt: query.promptText,
-        executions: [{ ...execution, model: 'search-gpt' }, geminiExecution],
+        [endpoint]: expectedRows,
       });
       expect(calls).to.deep.equal([{
         url: s2sUrl, payload: { render_data: expectedPayload() },
@@ -183,10 +204,10 @@ export default function promptExecutionsTests(getContext, resetData, seedProject
 
     it('admits interactive can_view access and forwards a dotted model without a wrapper', async () => {
       rows = [rows[1]];
-      const response = await clients.user.get(path({ model: 'gemini-2.5-flash' }), promiseHeaders);
+      const response = await clients.user.get(requestPath({ model: 'gemini-2.5-flash' }), promiseHeaders);
       expect(response.status).to.equal(200);
       expect(response.body).to.deep.equal({
-        prompt: query.promptText, executions: [geminiExecution],
+        prompt: query.promptText, [endpoint]: [expectedRows[1]],
       });
       expect(calls).to.deep.equal([{
         url: interactiveUrl, payload: expectedPayload('gemini-2.5-flash'),
@@ -195,28 +216,52 @@ export default function promptExecutionsTests(getContext, resetData, seedProject
     });
 
     it('denies an interactive user without can_view before requesting Elements', async () => {
-      const response = await getContext().httpClient.user.get(path(), promiseHeaders);
+      const response = await getContext().httpClient.user.get(requestPath(), promiseHeaders);
       expect(response.status).to.equal(403);
       expect(calls).to.deep.equal([]);
       expect(exchangeToken).not.to.have.been.called;
     });
 
     it('denies an S2S consumer without brand:read before requesting Elements', async () => {
-      const response = await clients.s2sConsumerReadOnly.get(path());
+      const response = await clients.s2sConsumerReadOnly.get(requestPath());
       expect(response.status).to.equal(403);
       expect(calls).to.deep.equal([]);
     });
 
     it('rejects a project outside the seeded brand catalog before requesting Elements', async () => {
-      const response = await clients.s2sSentimentRead.get(path({ projectId: ORG_2_ID }));
+      const response = await clients.s2sSentimentRead.get(requestPath({ projectId: ORG_2_ID }));
       expect(response.status).to.equal(403);
       expect(calls).to.deep.equal([]);
     });
 
     it('denies access to another organization before requesting Elements', async () => {
-      const response = await clients.user.get(path({}, ORG_2_ID), promiseHeaders);
+      const response = await clients.user.get(requestPath({}, ORG_2_ID), promiseHeaders);
       expect(response.status).to.equal(403);
       expect(calls).to.deep.equal([]);
+    });
+
+    it('returns an empty list for a successful empty upstream result', async () => {
+      rows = [];
+      const response = await clients.s2sSentimentRead.get(requestPath());
+      expect(response.status).to.equal(200);
+      expect(response.body).to.deep.equal({ prompt: query.promptText, [endpoint]: [] });
+      expect(calls).to.have.lengthOf(1);
+    });
+
+    it('rejects a date range longer than 56 days without requesting Elements', async () => {
+      const response = await clients.s2sSentimentRead.get(requestPath({ endDate: '2026-12-16' }));
+      expect(response.status).to.equal(400);
+      expect(calls).to.deep.equal([]);
+    });
+
+    it('sanitizes malformed upstream rows rather than exposing partial data', async () => {
+      rows.push({ privateField: 'private upstream data' });
+      const response = await clients.s2sSentimentRead.get(requestPath());
+      expect(response.status).to.equal(502);
+      expect(response.body).to.deep.equal({
+        error: 'elementsUpstreamError', message: 'Upstream request failed',
+      });
+      expect(calls).to.have.lengthOf(1);
     });
   });
 }
