@@ -2391,7 +2391,9 @@ llmo-impact-highlights:
         Viewer locale (`xx_yy`, default `en_us`). `fr_ca`, `es_mx`, `es_419` and
         `pt_pt` are redirected to `fr_fr`, `es_es`, `es_es` and `pt_br`, as in the
         UI. When the resolved run did not write a localized artifact, English is
-        served and `served_locale` differs from `requested_locale`.
+        served and `served_locale` differs from `requested_locale` — unless the
+        run has no cards, in which case the requested locale is served without
+        `external_event` (the UI then generates Card B live).
       schema:
         type: string
         pattern: '^([a-z]{2}_[a-z]{2}|es_419)$'
@@ -2423,6 +2425,7 @@ llmo-impact-highlights:
       org is resolved from the site and is never taken from the request.
 
       - A run with no claimable dates returns 200 with `status: "empty"`.
+      - From `schema_version` 2 the artifact may carry `external_event` (Card B, LLMO-8438), served as the fields the UI reads; absent means the UI generates Card B live.
       - A brand or site without a completed run returns 404.
       - `weeks_behind > 2` means the artifact is stale; the UI then prefers live generation.
       - An artifact whose stored brand, site, week or locale disagrees with the key returns 500 and is never served.
@@ -2435,7 +2438,7 @@ llmo-impact-highlights:
         content:
           application/json:
             example:
-              schema_version: 1
+              schema_version: 2
               status: ok
               run_week: '2026-W42'
               generated_at: '2026-10-13T09:12:00Z'
@@ -2460,6 +2463,24 @@ llmo-impact-highlights:
                     - route: page-traffic
                       params:
                         urlPathSearch: '/products/widget'
+              external_event:
+                identity: 'idv1:3f2a9c0d1e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f'
+                identity_version: 1
+                event_key: 'point-release-event|2026-10-09|GPT 6 default in ChatGPT'
+                event:
+                  source: release-event
+                  site_id: all
+                  org_id: all
+                  section: referral-traffic-chart
+                  start: '2026-10-09'
+                  end: none
+                  message: 'GPT 6 default in ChatGPT'
+                result:
+                  eventKey: 'point-release-event|2026-10-09|GPT 6 default in ChatGPT'
+                  assessment: uncertain
+                  summary: 'ChatGPT の既定モデルが GPT 6 になりましたが、影響はまだ判断できません。'
+                  confoundsChecked: true
+                  evidence: []
             schema:
               type: object
               required:
@@ -2476,7 +2497,9 @@ llmo-impact-highlights:
                 schema_version:
                   type: integer
                   enum: [1, 2]
-                  description: Manifest schema version of the served run. Runs of other versions are skipped.
+                  description: >
+                    Manifest schema version of the served run. Version 2 only adds the
+                    optional `external_event`. Runs of other versions are skipped.
                 status:
                   type: string
                   enum: [ok, partial, empty]
@@ -2545,8 +2568,73 @@ llmo-impact-highlights:
                           type: string
                       page_reads:
                         type: array
+                        description: >
+                          The page-traffic reads that back the card. DRS lists a read only when
+                          it returned data (the page's own row, or, for the control read, its
+                          siblings), so clients may treat every entry as a read that had a result.
                         items:
                           type: object
+                external_event:
+                  type: object
+                  description: >
+                    Card B (LLMO-8438): the assessment of the newest visible external
+                    chart event, from the served artifact. Only the fields below are
+                    served; the producer's diagnostics stay in storage. Absent when the
+                    run produced none, `schema_version` is 1, or the run has no cards and
+                    the requested locale's artifact is missing. In a localized artifact
+                    only `result.summary` is translated; a localized artifact whose
+                    summary failed to translate is served without it (the UI then
+                    generates Card B live) rather than falling back to English.
+                  required: [identity, identity_version, event_key, event, result]
+                  properties:
+                    identity:
+                      type: string
+                      description: Locale-independent lookup key (`idv1:` + SHA-256 of the event's identity tuple).
+                    identity_version:
+                      type: integer
+                    event_key:
+                      type: string
+                      description: The English chart key the model was asked to echo.
+                    event:
+                      type: object
+                      description: The event's identity fields, as in the chart's event sheet.
+                      required: [source, site_id, org_id, section, start, end, message]
+                      properties:
+                        source:
+                          type: string
+                        site_id:
+                          type: string
+                        org_id:
+                          type: string
+                        section:
+                          type: string
+                        start:
+                          type: string
+                        end:
+                          type: string
+                        message:
+                          type: string
+                        tooltip:
+                          type: [string, 'null']
+                    result:
+                      type: object
+                      additionalProperties: true
+                      description: The assessment in the UI's `validateResult` shape.
+                      properties:
+                        eventKey:
+                          type: string
+                        assessment:
+                          type: string
+                          example: uncertain
+                        summary:
+                          type: string
+                        confoundsChecked:
+                          type: boolean
+                        evidence:
+                          type: array
+                          items:
+                            type: object
+                            additionalProperties: true
       '400':
         $ref: './responses.yaml#/400'
       '401':

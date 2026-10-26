@@ -66,6 +66,41 @@ const artifact = (overrides = {}) => ({
   ...overrides,
 });
 
+// Card B (LLMO-8438), as DRS writes it from schema version 2; siblings differ only in
+// `result.summary`.
+const externalEvent = (summary = 'GPT 6 became the default model in ChatGPT.') => ({
+  identity: `idv1:${'a'.repeat(64)}`,
+  identity_version: 1,
+  event_key: 'point-release-event|2026-10-09|GPT 6 default in ChatGPT',
+  event: {
+    source: 'release-event',
+    site_id: 'all',
+    org_id: 'all',
+    section: 'referral-traffic-chart',
+    start: '2026-10-09',
+    end: 'none',
+    message: 'GPT 6 default in ChatGPT',
+  },
+  weeks: { before_week: '2026-09-28' },
+  result: {
+    eventKey: 'point-release-event|2026-10-09|GPT 6 default in ChatGPT',
+    assessment: 'uncertain',
+    summary,
+    confoundsChecked: true,
+    evidence: [],
+  },
+  prompt_sha256: 'b'.repeat(64),
+  prompt_upstream_sha: '384f6190',
+  model: 'gpt-5.4',
+});
+
+// What the route serves of it: the fields the UI reads, without the producer's diagnostics.
+const servedExternalEvent = (summary) => {
+  const served = externalEvent(summary);
+  ['weeks', 'prompt_sha256', 'prompt_upstream_sha', 'model'].forEach((key) => delete served[key]);
+  return served;
+};
+
 const body = (bytes) => ({
   ContentLength: bytes.length, Body: { transformToByteArray: async () => bytes },
 });
@@ -441,16 +476,245 @@ describe('handleImpactHighlights', () => {
     expect(context.log.warn).to.have.been.calledWithMatch(/unsupported schema_version 3/);
   });
 
-  it('serves the cards of a schema_version 2 run without its external_event', async () => {
-    putWeek('2026-W42', {
-      man: manifest({ schema_version: 2 }),
-      en: artifact({ schema_version: 2, external_event: { event_key: 'k' } }),
+  describe('schema version 2 (Card B)', () => {
+    const v2 = (overrides = {}) => manifest({ schema_version: 2, ...overrides });
+    const artifactV2 = (overrides = {}) => artifact({ schema_version: 2, ...overrides });
+
+    it('serves a schema_version 2 run without external_event like a version 1 one', async () => {
+      putWeek('2026-W41');
+      putWeek('2026-W42', { man: v2(), en: artifactV2() });
+      const { json } = await call();
+      expect(json.run_week).to.equal('2026-W42');
+      expect(json.schema_version).to.equal(2);
+      expect(json.cards).to.deep.equal([CARD]);
+      expect(json).not.to.have.property('external_event');
+      expect(context.log.info).to.have.been.calledWithMatch(/, card B no$/);
     });
-    const { json } = await call();
-    expect(json.run_week).to.equal('2026-W42');
-    expect(json.schema_version).to.equal(2);
-    expect(json.cards).to.have.length(1);
-    expect(json).to.not.have.property('external_event');
+
+    it('serves Card A when Card B was declined (deployment in the manifest, no external_event)', async () => {
+      putWeek('2026-W42', {
+        man: v2({ external_event_deployment: 'gpt-5.4-2026-08-01', notes: ['external_event: declined'] }),
+        en: artifactV2(),
+      });
+      const { res, json } = await call();
+      expect(res.status).to.equal(200);
+      expect(json.status).to.equal('ok');
+      expect(json.cards).to.deep.equal([CARD]);
+      expect(json).not.to.have.property('external_event');
+      expect(json).not.to.have.property('notes');
+    });
+
+    it('serves external_event without the producer diagnostics', async () => {
+      putWeek('2026-W42', { man: v2(), en: artifactV2({ external_event: externalEvent() }) });
+      const { json } = await call();
+      expect(json.external_event).to.deep.equal(servedExternalEvent());
+      expect(json.external_event).to.have.all.keys('identity', 'identity_version', 'event_key', 'event', 'result');
+      expect(json.cards).to.deep.equal([CARD]);
+      expect(context.log.info).to.have.been.calledWithMatch(/, card B yes$/);
+    });
+
+    it('serves only the external_event fields the UI reads, and result whole', async () => {
+      const stored = externalEvent();
+      stored.unknown = 'x';
+      stored.event = { ...stored.event, tooltip: 'Rolled out to all users', unknown: 'x' };
+      stored.result = { ...stored.result, unknown: 'kept' };
+      putWeek('2026-W42', { man: v2(), en: artifactV2({ external_event: stored }) });
+      const { json } = await call();
+      const expected = servedExternalEvent();
+      expect(json.external_event).to.deep.equal({
+        ...expected,
+        event: { ...expected.event, tooltip: 'Rolled out to all users' },
+        result: { ...expected.result, unknown: 'kept' },
+      });
+    });
+
+    it('ignores external_event in a schema_version 1 run', async () => {
+      putWeek('2026-W42', { en: artifact({ external_event: externalEvent() }) });
+      const { json } = await call();
+      expect(json.schema_version).to.equal(1);
+      expect(json).not.to.have.property('external_event');
+    });
+
+    it("serves the sibling's localized external_event", async () => {
+      putWeek('2026-W42', {
+        man: v2(),
+        en: artifactV2({ external_event: externalEvent() }),
+        siblings: { ja_jp: artifactV2({ locale: 'ja_jp', external_event: externalEvent('要約') }) },
+      });
+      context.data = { brandId: BRAND_ID, locale: 'ja_jp' };
+      const { json } = await call();
+      expect(json.served_locale).to.equal('ja_jp');
+      expect(json.external_event).to.deep.equal(servedExternalEvent('要約'));
+    });
+
+    it("applies the locale redirects to a sibling's external_event", async () => {
+      putWeek('2026-W42', {
+        man: v2({ locales_written: ['en_us', 'fr_fr'] }),
+        en: artifactV2({ external_event: externalEvent() }),
+        siblings: { fr_fr: artifactV2({ locale: 'fr_fr', external_event: externalEvent('Résumé') }) },
+      });
+      context.data = { brandId: BRAND_ID, locale: 'fr_ca' };
+      const { json } = await call();
+      expect([json.requested_locale, json.served_locale]).to.deep.equal(['fr_fr', 'fr_fr']);
+      expect(json.external_event.result.summary).to.equal('Résumé');
+    });
+
+    it('serves English Card B as a fallback for a leftover sibling not in locales_written', async () => {
+      putWeek('2026-W42', {
+        man: v2({ locales_written: ['en_us'] }),
+        en: artifactV2({ external_event: externalEvent() }),
+        siblings: { ja_jp: artifactV2({ locale: 'ja_jp', external_event: externalEvent('古い要約') }) },
+      });
+      context.data = { brandId: BRAND_ID, locale: 'ja_jp' };
+      const { json } = await call();
+      expect(json.served_locale).to.equal('en_us');
+      expect(json.external_event).to.deep.equal(servedExternalEvent());
+      expect(outcome()).to.equal('locale_fallback');
+    });
+
+    it('serves Card B of a stale run, flagged stale', async () => {
+      putWeek('2026-W39', {
+        man: v2({ run_week: '2026-W39' }),
+        en: artifactV2({ external_event: externalEvent() }),
+      });
+      const { json } = await call();
+      expect(json.weeks_behind).to.equal(3);
+      expect(json.external_event).to.deep.equal(servedExternalEvent());
+      expect(outcome()).to.equal('stale');
+    });
+
+    it('returns 500 for a mis-filed artifact even when it carries Card B', async () => {
+      putWeek('2026-W42', {
+        man: v2(),
+        en: artifactV2({ site_id: '11111111-1111-4111-8111-111111111111', external_event: externalEvent() }),
+      });
+      const { res, json } = await call();
+      expect(res.status).to.equal(500);
+      expect(json).not.to.have.property('external_event');
+    });
+
+    [
+      ['external_event_locales_failed', { external_event_locales_failed: ['ja_jp'] }],
+      ['an empty external_event_locales_failed', { external_event_locales_failed: [] }],
+      ['external_event_deployment', { external_event_deployment: 'gpt-5.4-2026-08-01' }],
+    ].forEach(([name, extra]) => {
+      it(`tolerates a manifest with ${name}`, async () => {
+        putWeek('2026-W41');
+        putWeek('2026-W42', {
+          man: v2(extra),
+          en: artifactV2({ external_event: externalEvent() }),
+          siblings: { ja_jp: artifactV2({ locale: 'ja_jp' }) },
+        });
+        context.data = { brandId: BRAND_ID, locale: 'ja_jp' };
+        const { res, json } = await call();
+        expect(res.status).to.equal(200);
+        expect(json.run_week).to.equal('2026-W42');
+        expect(json.served_locale).to.equal('ja_jp');
+        Object.keys(extra).forEach((key) => expect(json).not.to.have.property(key));
+        expect(json).not.to.have.property('external_event');
+      });
+    });
+
+    it('serves a written sibling as-is when only its Card B summary failed to translate', async () => {
+      // English carries Card B; ja_jp shipped Card A without it (external_event_locales_failed).
+      putWeek('2026-W42', {
+        man: v2({ external_event_locales_failed: ['ja_jp'] }),
+        en: artifactV2({ external_event: externalEvent() }),
+        siblings: { ja_jp: artifactV2({ locale: 'ja_jp', cards: [{ ...CARD, title: 'タイトル' }] }) },
+      });
+      context.data = { brandId: BRAND_ID, locale: 'ja_jp' };
+      const { json } = await call();
+      expect(json.served_locale).to.equal('ja_jp');
+      expect(json.cards[0].title).to.equal('タイトル');
+      expect(json).not.to.have.property('external_event');
+      expect(outcome()).to.equal('served');
+    });
+
+    it('serves a zero-card sibling without Card B when only its summary failed to translate', async () => {
+      putWeek('2026-W42', {
+        man: v2({ status: 'empty', card_count: 0, external_event_locales_failed: ['ja_jp'] }),
+        en: artifactV2({ cards: [], external_event: externalEvent() }),
+        siblings: { ja_jp: artifactV2({ locale: 'ja_jp', cards: [] }) },
+      });
+      context.data = { brandId: BRAND_ID, locale: 'ja_jp' };
+      const { json } = await call();
+      expect(json.served_locale).to.equal('ja_jp');
+      expect(json.cards).to.deep.equal([]);
+      expect(json).not.to.have.property('external_event');
+    });
+
+    [
+      ['a string', 'x'],
+      ['null', null],
+      ['an array', []],
+      ['an empty object', {}],
+      ['an empty identity', { ...externalEvent(), identity: '' }],
+      ['an event that is not an object', { ...externalEvent(), event: 'x' }],
+      ['a missing result', { ...externalEvent(), result: undefined }],
+      ['a result that is an array', { ...externalEvent(), result: [] }],
+    ].forEach(([name, value]) => {
+      it(`ignores an external_event that is ${name}`, async () => {
+        putWeek('2026-W42', { man: v2(), en: artifactV2({ external_event: value }) });
+        const { res, json } = await call();
+        expect(res.status).to.equal(200);
+        expect(json).not.to.have.property('external_event');
+      });
+    });
+
+    // DRS writes every sibling of a zero-card run, so English is served for another
+    // locale only when a listed sibling cannot be read.
+    it('serves the requested locale without Card B when a zero-card run has no readable sibling', async () => {
+      putWeek('2026-W42', {
+        man: v2({ status: 'empty', card_count: 0 }),
+        en: artifactV2({ cards: [], external_event: externalEvent() }),
+      });
+      objects[`${PREFIX}2026-W42/highlights.ja_jp.json.gz`] = Buffer.from('not gzip');
+      context.data = { brandId: BRAND_ID, locale: 'ja_jp' };
+      const { json } = await call();
+      expect(json.cards).to.deep.equal([]);
+      expect([json.requested_locale, json.served_locale]).to.deep.equal(['ja_jp', 'ja_jp']);
+      expect(json).not.to.have.property('external_event');
+      expect(outcome()).to.equal('served');
+    });
+
+    it('serves English with Card B as a fallback when a run with cards has no readable sibling', async () => {
+      putWeek('2026-W42', {
+        man: v2(),
+        en: artifactV2({ external_event: externalEvent() }),
+      });
+      objects[`${PREFIX}2026-W42/highlights.ja_jp.json.gz`] = Buffer.from('not gzip');
+      context.data = { brandId: BRAND_ID, locale: 'ja_jp' };
+      const { json } = await call();
+      expect(json.served_locale).to.equal('en_us');
+      expect(json.external_event).to.deep.equal(servedExternalEvent());
+      expect(outcome()).to.equal('locale_fallback');
+    });
+
+    it('serves Card B of a zero-card run to an English request', async () => {
+      putWeek('2026-W42', {
+        man: v2({ status: 'empty', card_count: 0 }),
+        en: artifactV2({ cards: [], external_event: externalEvent() }),
+      });
+      const { json } = await call();
+      expect(json.served_locale).to.equal('en_us');
+      expect(json.external_event).to.deep.equal(servedExternalEvent());
+      expect(outcome()).to.equal('served');
+    });
+
+    it('serves the sibling of a run with no cards but an external_event', async () => {
+      putWeek('2026-W42', {
+        man: v2({ status: 'empty', card_count: 0 }),
+        en: artifactV2({ cards: [], external_event: externalEvent() }),
+        siblings: {
+          ja_jp: artifactV2({ locale: 'ja_jp', cards: [], external_event: externalEvent('要約') }),
+        },
+      });
+      context.data = { brandId: BRAND_ID, locale: 'ja_jp' };
+      const { json } = await call();
+      expect(json.served_locale).to.equal('ja_jp');
+      expect(json.external_event.result.summary).to.equal('要約');
+      expect(outcome()).to.equal('served');
+    });
   });
 
   it('follows pagination of a week folder listing', async () => {

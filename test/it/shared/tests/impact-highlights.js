@@ -37,6 +37,11 @@ const PATH = (siteId) => `/sites/${siteId}/llmo/impact-highlights`;
 const COMPLETED_WEEK = '2026-W40';
 // Newer than COMPLETED_WEEK but without a manifest: an interrupted run.
 const INTERRUPTED_WEEK = '2026-W41';
+// Older schema-version-2 runs carrying Card B (LLMO-8438), read by explicit week: one
+// with a card and a ja_jp sibling, one with no cards and no sibling (as if the sibling
+// had been lost; DRS writes every sibling of a zero-card run).
+const CARD_B_WEEK = '2026-W39';
+const CARD_B_ONLY_WEEK = '2026-W38';
 
 const CARD = {
   basis: 'observed',
@@ -61,34 +66,86 @@ function s3() {
 
 const key = (week, file) => `impact-highlights/v1/${ORG_1_IMS_ORG_ID}/${BRAND_1_ID}/${SITE_1_ID}/${week}/${file}`;
 
+const EXTERNAL_EVENT = {
+  identity: `idv1:${'a'.repeat(64)}`,
+  identity_version: 1,
+  event_key: 'point-release-event|2026-09-23|GPT 6 default in ChatGPT',
+  event: {
+    source: 'release-event',
+    site_id: 'all',
+    org_id: 'all',
+    section: 'referral-traffic-chart',
+    start: '2026-09-23',
+    end: 'none',
+    message: 'GPT 6 default in ChatGPT',
+  },
+  result: {
+    eventKey: 'point-release-event|2026-09-23|GPT 6 default in ChatGPT',
+    assessment: 'uncertain',
+    summary: 'English summary',
+    confoundsChecked: true,
+    evidence: [],
+  },
+};
+const localizedEvent = (summary) => ({
+  ...EXTERNAL_EVENT, result: { ...EXTERNAL_EVENT.result, summary },
+});
+// As DRS stores it: the served fields plus diagnostics the route does not serve.
+const storedEvent = (event) => ({
+  ...event,
+  weeks: { before_week: '2026-09-15' },
+  prompt_sha256: 'b'.repeat(64),
+  prompt_upstream_sha: '384f6190',
+  model: 'gpt-5.4',
+});
+
 const GENERATED_AT = '2026-09-28T09:12:00Z';
 
-const artifact = (locale, title) => gzipSync(JSON.stringify({
-  schema_version: 1,
+const artifact = (locale, {
+  title, cards = [{ ...CARD, title }], schemaVersion = 1, ...extra
+}) => gzipSync(JSON.stringify({
+  schema_version: schemaVersion,
   generated_at: GENERATED_AT,
   site_id: SITE_1_ID,
   brand_id: BRAND_1_ID,
   locale,
   evaluated_dates: EVALUATED,
-  cards: [{ ...CARD, title }],
+  cards,
+  ...extra,
 }));
+
+const manifest = (week, overrides = {}) => JSON.stringify({
+  schema_version: 1,
+  run_week: week,
+  generated_at: GENERATED_AT,
+  brand_id: BRAND_1_ID,
+  status: 'ok',
+  card_count: 1,
+  locales_written: ['en_us', 'ja_jp'],
+  locales_failed: [],
+  notes: [],
+  ...overrides,
+});
 
 function seededObjects() {
   return {
-    [key(COMPLETED_WEEK, 'manifest.json')]: JSON.stringify({
-      schema_version: 1,
-      run_week: COMPLETED_WEEK,
-      generated_at: GENERATED_AT,
-      brand_id: BRAND_1_ID,
-      status: 'ok',
-      card_count: 1,
-      locales_written: ['en_us', 'ja_jp'],
-      locales_failed: [],
-      notes: [],
+    [key(COMPLETED_WEEK, 'manifest.json')]: manifest(COMPLETED_WEEK),
+    [key(COMPLETED_WEEK, 'highlights.json.gz')]: artifact('en_us', { title: 'English title' }),
+    [key(COMPLETED_WEEK, 'highlights.ja_jp.json.gz')]: artifact('ja_jp', { title: 'タイトル' }),
+    [key(INTERRUPTED_WEEK, 'highlights.json.gz')]: artifact('en_us', { title: 'Interrupted run' }),
+    [key(CARD_B_WEEK, 'manifest.json')]: manifest(CARD_B_WEEK, { schema_version: 2 }),
+    [key(CARD_B_WEEK, 'highlights.json.gz')]: artifact('en_us', {
+      title: 'English title', schemaVersion: 2, external_event: storedEvent(EXTERNAL_EVENT),
     }),
-    [key(COMPLETED_WEEK, 'highlights.json.gz')]: artifact('en_us', 'English title'),
-    [key(COMPLETED_WEEK, 'highlights.ja_jp.json.gz')]: artifact('ja_jp', 'タイトル'),
-    [key(INTERRUPTED_WEEK, 'highlights.json.gz')]: artifact('en_us', 'Interrupted run'),
+    [key(CARD_B_WEEK, 'highlights.ja_jp.json.gz')]: artifact('ja_jp', {
+      title: 'タイトル', schemaVersion: 2, external_event: storedEvent(localizedEvent('日本語の要約')),
+    }),
+    [key(CARD_B_ONLY_WEEK, 'manifest.json')]: manifest(CARD_B_ONLY_WEEK, {
+      schema_version: 2, status: 'empty', card_count: 0, locales_written: ['en_us'],
+    }),
+    [key(CARD_B_ONLY_WEEK, 'highlights.json.gz')]: artifact('en_us', {
+      cards: [], schemaVersion: 2, external_event: storedEvent(EXTERNAL_EVENT),
+    }),
   };
 }
 
@@ -116,7 +173,8 @@ async function cleanupObjects() {
  * Exercises brand authorization against real PostgreSQL and the S3 listing and reads
  * against the MinIO-backed bucket that `seedObjects` populates under BRAND_1/SITE_1:
  * one completed run (manifest + English + ja_jp sibling) and a newer interrupted run
- * without a manifest, which must be skipped.
+ * without a manifest, which must be skipped; plus two older schema-version-2 runs
+ * carrying Card B's `external_event` (LLMO-8438).
  *
  * @param {() => object} getHttpClient - Getter returning the initialized HTTP client
  * @param {() => Promise<void>} resetData - Truncates all data and re-seeds baseline
@@ -143,6 +201,7 @@ export default function impactHighlightsTests(getHttpClient, resetData, seedSeco
       expect(res.body.weeks_behind).to.be.a('number').and.at.least(0);
       expect(res.body.evaluated_dates).to.deep.equal(EVALUATED);
       expect(res.body.cards).to.deep.equal([{ ...CARD, title: 'English title' }]);
+      expect(res.body).not.to.have.property('external_event');
     });
 
     it('serves an ordinary org user with site read access and a linked brand', async () => {
@@ -177,6 +236,37 @@ export default function impactHighlightsTests(getHttpClient, resetData, seedSeco
       const res = await http.admin.get(`${PATH(SITE_1_ID)}?brandId=${BRAND_1_ID}&week=${COMPLETED_WEEK}`);
       expect(res.status).to.equal(200);
       expect(res.body.run_week).to.equal(COMPLETED_WEEK);
+    });
+
+    it('serves a schema_version 2 external_event without diagnostics, localized with the sibling', async () => {
+      const http = getHttpClient();
+      const en = await http.admin.get(`${PATH(SITE_1_ID)}?brandId=${BRAND_1_ID}&week=${CARD_B_WEEK}`);
+      expect(en.status).to.equal(200);
+      expect(en.body.schema_version).to.equal(2);
+      expect(en.body.external_event).to.deep.equal(EXTERNAL_EVENT);
+      const ja = await http.admin.get(`${PATH(SITE_1_ID)}?brandId=${BRAND_1_ID}&week=${CARD_B_WEEK}&locale=ja_jp`);
+      expect(ja.status).to.equal(200);
+      expect(ja.body.served_locale).to.equal('ja_jp');
+      expect(ja.body.cards[0].title).to.equal('タイトル');
+      expect(ja.body.external_event).to.deep.equal(localizedEvent('日本語の要約'));
+    });
+
+    it('serves Card B of a run with no cards to an English request', async () => {
+      const http = getHttpClient();
+      const res = await http.admin.get(`${PATH(SITE_1_ID)}?brandId=${BRAND_1_ID}&week=${CARD_B_ONLY_WEEK}`);
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({ status: 'empty', requested_locale: 'en_us', served_locale: 'en_us' });
+      expect(res.body.cards).to.deep.equal([]);
+      expect(res.body.external_event).to.deep.equal(EXTERNAL_EVENT);
+    });
+
+    it('serves the requested locale without Card B for a run with no cards and no sibling', async () => {
+      const http = getHttpClient();
+      const res = await http.admin.get(`${PATH(SITE_1_ID)}?brandId=${BRAND_1_ID}&week=${CARD_B_ONLY_WEEK}&locale=ja_jp`);
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({ status: 'empty', requested_locale: 'ja_jp', served_locale: 'ja_jp' });
+      expect(res.body.cards).to.deep.equal([]);
+      expect(res.body).not.to.have.property('external_event');
     });
 
     it('returns 404 for a requested week without a completed run', async () => {

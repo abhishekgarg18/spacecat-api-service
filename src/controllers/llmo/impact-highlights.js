@@ -39,8 +39,7 @@ const LOCALE_REDIRECTS = {
 };
 // Manifest schema versions this route can read. Any other version is skipped like a
 // folder without a manifest, so a producer upgrade can never be misread. Version 2 only
-// adds the artifact's optional `external_event` (Card B, LLMO-8438), which this route
-// does not serve yet; its cards are read exactly as in version 1.
+// adds the artifact's optional `external_event` (Card B, LLMO-8438).
 const SUPPORTED_SCHEMA_VERSIONS = new Set([1, 2]);
 // The manifest statuses DRS writes (ManifestStatus).
 const SERVABLE_STATUSES = new Set(['ok', 'partial', 'empty']);
@@ -70,6 +69,34 @@ const siblingFilename = (locale) => `highlights.${locale}.json.gz`;
 const forLog = (value) => String(JSON.stringify(value)).slice(0, MAX_LOGGED_VALUE_LENGTH);
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// The `external_event` fields the UI reads (OverviewDataService's
+// toImpactHighlightsExternalEvent). The producer's diagnostics (`weeks`, `prompt_sha256`,
+// `prompt_upstream_sha`, `model`) stay in S3 and are not part of the API.
+const EXTERNAL_EVENT_FIELDS = ['identity', 'identity_version', 'event_key', 'event', 'result'];
+const EXTERNAL_EVENT_SOURCE_FIELDS = [
+  'source', 'site_id', 'org_id', 'section', 'start', 'end', 'message', 'tooltip',
+];
+
+const pickDefined = (object, fields) => Object.fromEntries(
+  fields.filter((field) => object[field] !== undefined).map((field) => [field, object[field]]),
+);
+
+/**
+ * Card B (schema version 2) projected to the fields the UI reads, or null when the artifact
+ * has none. `result` is passed whole: the UI revalidates it like a live result.
+ */
+function toExternalEvent(manifest, artifact) {
+  const stored = artifact.external_event;
+  if (manifest.schema_version < 2 || !isPlainObject(stored) || !hasText(stored.identity)
+    || !isPlainObject(stored.event) || !isPlainObject(stored.result)) {
+    return null;
+  }
+  return {
+    ...pickDefined(stored, EXTERNAL_EVENT_FIELDS),
+    event: pickDefined(stored.event, EXTERNAL_EVENT_SOURCE_FIELDS),
+  };
+}
 
 const isNotFoundError = (err) => ['NoSuchKey', 'NotFound'].includes(err?.name)
   || err?.$metadata?.httpStatusCode === 404;
@@ -313,7 +340,7 @@ async function resolveRun(reader, prefix, week, requestedLocale) {
 
 /** The response body. Only fields the UI reads or that describe the run are passed. */
 function toBody(run, {
-  brandId, requestedLocale, servedLocale, behind, cards,
+  brandId, requestedLocale, servedLocale, behind, cards, externalEvent,
 }) {
   const { runWeek, manifest, artifact } = run;
   return {
@@ -327,6 +354,7 @@ function toBody(run, {
     served_locale: servedLocale,
     evaluated_dates: artifact.evaluated_dates || [],
     cards,
+    ...(externalEvent && { external_event: externalEvent }),
   };
 }
 
@@ -337,7 +365,8 @@ function toBody(run, {
  * results bucket (`DRS_RESULTS_BUCKET`). The IMS org is resolved from the site and
  * never accepted from the request; the brand must be linked to the site and, under
  * FACS, viewable by the caller. A missing localized sibling is served as English with
- * `served_locale !== requested_locale`, which the UI treats as a miss.
+ * `served_locale !== requested_locale`, which the UI treats as a miss. The artifact's
+ * optional `external_event` (Card B, schema version 2) is projected to the fields the UI reads.
  *
  * @param {object} context - Request context (log, env, s3, dataAccess, data, params).
  * @param {object} site - The site the route addresses; the caller's access to it was
@@ -424,8 +453,16 @@ export async function handleImpactHighlights(context, site, now = new Date()) {
     }
 
     const { cards } = artifact;
-    // With no cards there is no prose to localize, so English is not a fallback.
-    const servedLocale = cards.length === 0 ? requestedLocale : run.servedLocale;
+    let externalEvent = toExternalEvent(manifest, artifact);
+    let { servedLocale } = run;
+    // With no cards, English served for another locale would cost the UI a Card A hit for
+    // Card B's prose alone, so the requested locale is served without Card B (the UI then
+    // generates Card B live). DRS writes every sibling of a zero-card run, so this only
+    // happens when a listed sibling is unreadable.
+    if (cards.length === 0 && servedLocale !== requestedLocale) {
+      servedLocale = requestedLocale;
+      externalEvent = null;
+    }
     const behind = weeksBehind(runWeek, now);
     const stale = behind > MAX_FRESH_WEEKS_BEHIND;
 
@@ -442,10 +479,10 @@ export async function handleImpactHighlights(context, site, now = new Date()) {
       metricOptions,
     );
     record(outcome);
-    log.info(`Impact highlights for site ${siteId}, brand ${brandId}: week ${runWeek}, ${cards.length} card(s), locale ${servedLocale}/${requestedLocale}, ${behind} week(s) behind`);
+    log.info(`Impact highlights for site ${siteId}, brand ${brandId}: week ${runWeek}, ${cards.length} card(s), locale ${servedLocale}/${requestedLocale}, ${behind} week(s) behind, card B ${externalEvent ? 'yes' : 'no'}`);
 
     return cachedOk(toBody(run, {
-      brandId, requestedLocale, servedLocale, behind, cards,
+      brandId, requestedLocale, servedLocale, behind, cards, externalEvent,
     }));
   } catch (err) {
     log.error(`Impact highlights failed for site ${siteId}, brand ${brandId}: ${err.name}: ${err.message}`);
