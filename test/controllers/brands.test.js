@@ -16145,9 +16145,11 @@ describe('Brands Controller', () => {
 
       expect(response.status).to.equal(200);
       expect(isPayingLlmoSiteStub).to.have.been.calledOnce;
+      expect(isPayingLlmoSiteStub.firstCall.args[2]).to.deep.equal({ throwOnError: true });
       expect(ensurePromptSuggestionSchedulesStub).to.have.been.calledOnce;
       const args = ensurePromptSuggestionSchedulesStub.firstCall.args[0];
       expect(args.siteId).to.equal(SITE_ID);
+      expect(args.brandId).to.equal(BRAND_UUID);
       expect(args.isPaying).to.equal(false);
       expect(args.drsClient).to.exist;
       expect(args.site.getId()).to.equal(SITE_ID);
@@ -16180,44 +16182,101 @@ describe('Brands Controller', () => {
       expect(ensurePromptSuggestionSchedulesStub.firstCall.args[0].isPaying).to.equal(true);
     });
 
-    it('keeps the activation a 200 when prompt-suggestion provisioning reports failures', async () => {
-      const { controller } = await buildActivateController({
-        ensurePromptSuggestionSchedulesStub: sinon.stub().resolves({
-          results: [{ providerId: 'prompt_generation_semrush', status: 'failed', error: 'boom' }],
-          allSucceeded: false,
-        }),
+    it('reports tier lookup failures as retryable without making schedule calls', async () => {
+      const tierRead = sinon.stub().rejects(new Error('temporary tier outage'));
+      const {
+        controller, ensurePromptSuggestionSchedulesStub, fakeDrsClient,
+        triggerBrandProfileAgentStub, postLlmoAlertStub,
+      } = await buildActivateController({
+        isPayingLlmoSiteStub: tierRead,
       });
-
       const response = await controller.activateBrandForOrg(
         buildActivateRequest({ generatePrompts: true }),
       );
-
       expect(response.status).to.equal(200);
       const body = await response.json();
-      expect(body.status).to.equal('active');
-      expect(loggerStub.error).to.have.been.calledWith(
-        sinon.match('one or more prompt-suggestion pipelines failed to provision'),
-      );
+      expect(body.brandPresenceScheduleError).to.equal('llmo_tier_lookup_failed');
+      expect(body).not.to.have.property('scheduleId');
+      expect(fakeDrsClient.submitPromptGenerationJob).to.have.been.calledOnce;
+      expect(fakeDrsClient.submitPromptGenerationJob).to.have.been.calledBefore(tierRead);
+      const acceptedJob = await fakeDrsClient.submitPromptGenerationJob.firstCall.returnValue;
+      expect(body.promptGenerationJobId).to.equal(acceptedJob.job_id);
+      expect(body.promptSuggestionSchedules).to.have.length(3);
+      body.promptSuggestionSchedules.forEach((r) => {
+        expect(r).to.include({
+          status: 'failed',
+          code: 'llmo_tier_lookup_failed',
+          upstreamStatus: 503,
+          retryable: true,
+          executionUncertain: false,
+        });
+      });
+      expect(ensurePromptSuggestionSchedulesStub).not.to.have.been.called;
+      expect(fakeDrsClient.createBrandPresenceSchedule).not.to.have.been.called;
+      expect(triggerBrandProfileAgentStub).to.have.been.calledOnce;
+      expect(postLlmoAlertStub).to.have.been.calledOnce;
+      const alert = postLlmoAlertStub.firstCall.args[0];
+      expect(alert).to.include('temporary tier outage');
+      expect(alert).to.include('brand-presence scheduling skipped');
+      expect(alert).to.include('service-owner recovery');
+      expect(alert).to.include('/prompt-suggestion-schedules');
+      expect(alert).to.include('Do not retry activation');
+      expect(loggerStub.error).to.have.been.calledOnce;
+      expect(loggerStub.error).not.to.have.been.calledWithMatch('isPaying=false');
     });
 
-    it('warns when prompt-suggestion provisioning skips right after activation', async () => {
-      const { controller } = await buildActivateController({
-        ensurePromptSuggestionSchedulesStub: sinon.stub().resolves({
-          results: [],
-          allSucceeded: true,
-          skipped: true,
-          reason: 'no-active-primary-brand',
-        }),
+    [true, false].forEach((isPaying) => {
+      it(`labels deterministic pre-submit blocks as policy for isPaying=${isPaying}`, async () => {
+        const { controller, postLlmoAlertStub } = await buildActivateController({
+          isPayingLlmoSiteStub: sinon.stub().resolves(isPaying),
+          ensurePromptSuggestionSchedulesStub: sinon.stub().resolves({
+            results: [{
+              providerId: 'prompt_generation_semrush',
+              status: 'failed',
+              code: 'brand_target_consumer_unsupported',
+              executionUncertain: false,
+            }],
+            allSucceeded: false,
+          }),
+        });
+        await controller.activateBrandForOrg(buildActivateRequest({ generatePrompts: false }));
+        expect(loggerStub.error).not.to.have.been.calledWithMatch('pipelines failed to provision');
+        expect(loggerStub.warn).to.have.been.calledWithMatch('prompt-suggestion provisioning blocked');
+        expect(postLlmoAlertStub.firstCall.args[0]).to.include(':warning:');
+        expect(postLlmoAlertStub.firstCall.args[0]).to.include('brand_target_consumer_unsupported');
+        expect(postLlmoAlertStub.firstCall.args[0]).to.include('blocked by policy');
+        expect(postLlmoAlertStub.firstCall.args[0]).not.to.include('prompt-gen/schedule failed');
+        expect(postLlmoAlertStub.firstCall.args[0]).not.to.include(':white_check_mark:');
       });
+    });
 
-      const response = await controller.activateBrandForOrg(
-        buildActivateRequest({ generatePrompts: true }),
-      );
+    ['failed', 'partial', 'trigger-failed'].forEach((status) => {
+      it(`keeps activation 200 and warns on ${status} prompt-suggestion outcomes`, async () => {
+        const triggeredJobs = status === 'partial' ? [{ job_id: 'accepted-prompt-job' }] : [];
+        const results = [{ providerId: 'prompt_generation_semrush', status, triggeredJobs }];
+        const { controller, postLlmoAlertStub } = await buildActivateController({
+          ensurePromptSuggestionSchedulesStub: sinon.stub().resolves({
+            results,
+            allSucceeded: false,
+          }),
+        });
 
-      expect(response.status).to.equal(200);
-      expect(loggerStub.warn).to.have.been.calledWith(
-        sinon.match('provisioning skipped for site').and(sinon.match('reason=no-active-primary-brand')),
-      );
+        const response = await controller.activateBrandForOrg(
+          buildActivateRequest({ generatePrompts: true }),
+        );
+
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        expect(body.status).to.equal('active');
+        expect(body.promptSuggestionSchedules).to.deep.equal(results);
+        expect(loggerStub.error).to.have.been.calledWith(
+          sinon.match('one or more prompt-suggestion pipelines failed to provision'),
+        );
+        expect(postLlmoAlertStub.firstCall.args[0]).to.include(':warning:');
+        expect(postLlmoAlertStub.firstCall.args[0]).to.include(`prompt_generation_semrush:${status}`);
+        expect(postLlmoAlertStub.firstCall.args[0]).to.include('prompt-gen/schedule failed');
+        expect(postLlmoAlertStub.firstCall.args[0]).not.to.include('blocked by policy');
+      });
     });
 
     // -------------------------------------------------------------------------

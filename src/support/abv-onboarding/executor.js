@@ -23,6 +23,7 @@ import {
 import { triggerBrandProfileAgent } from '../brand-profile-trigger.js';
 import { emitMetric, resolveEnvironment } from '../metrics-emf.js';
 import { pushCompletion } from './completion.js';
+import { isPromptSuggestionFailure } from '../prompt-suggestion-schedules.js';
 
 const METRICS_NAMESPACE = 'Mysticat/AbvOnboarding';
 
@@ -47,7 +48,7 @@ function requiredWorkFailedCause(brandActivation = {}) {
   }
   const brandalf = brandActivation.brandalfTriggered === false;
   const prompt = Boolean(brandActivation.promptSuggestionSchedulesTimedOut)
-    || Boolean(brandActivation.promptSuggestionSchedules?.some((r) => r.status === 'failed'));
+    || Boolean(brandActivation.promptSuggestionSchedules?.some(isPromptSuggestionFailure));
   if (brandalf && prompt) {
     return 'Both';
   }

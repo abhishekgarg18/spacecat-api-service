@@ -47,6 +47,7 @@ import {
   PROMPT_SUGGESTION_PIPELINES,
   registerPromptSuggestionSchedule,
   ensurePromptSuggestionSchedules,
+  isPromptSuggestionFailure,
   isPayingLlmoSite,
   SCHEDULE_REGISTRATION_TIMEOUT_MS,
   settleWithin,
@@ -1752,7 +1753,7 @@ export async function activateBrandAndGeneratePrompts({
     ? !brandalfTriggered || promptSuggestionSchedulesTimedOut
       || (promptSuggestionSchedulesSkipped === 'no-active-primary-brand'
         && !initialBrandWriteIntentionallySkipped && !semrushProvisioningPending)
-      || Boolean(promptSuggestionSchedules?.some((r) => r.status === 'failed'))
+      || Boolean(promptSuggestionSchedules?.some(isPromptSuggestionFailure))
       || brandWriteSkipped
     : promptGenerationJobId === null;
 

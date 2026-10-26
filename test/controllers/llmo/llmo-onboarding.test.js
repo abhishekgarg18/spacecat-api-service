@@ -7017,6 +7017,65 @@ describe('LLMO Onboarding Functions', () => {
       say: sandbox.stub(),
     });
 
+    describe('incomplete prompt-suggestion execution', () => {
+      let activate;
+      let createSchedule;
+      let mockDrsClient;
+      let dependencies;
+
+      before(async () => {
+        const loaded = await esmockOnboarding(createCommonEsmockDependencies({
+          mockDrsClient: { createFrom: (...args) => mockDrsClient.createFrom(...args) },
+          mockTierClient: {
+            createForSite: (...args) => dependencies.tier.createForSite(...args),
+          },
+          mockCustomerConfigV2Storage: {
+            readCustomerConfigV2FromPostgres: (...args) => (
+              dependencies.storage.readCustomerConfigV2FromPostgres(...args)
+            ),
+            writeCustomerConfigV2ToPostgres: (...args) => (
+              dependencies.storage.writeCustomerConfigV2ToPostgres(...args)
+            ),
+          },
+          mockUpsertBrand: (...args) => dependencies.upsertBrand(...args),
+          mockIsSerenityActiveForOrgOrThrow: (...args) => dependencies.serenity(...args),
+          mockDetectCdnForDomain: (...args) => dependencies.detectCdn(...args),
+        }));
+        activate = loaded.activateBrandAndGeneratePrompts;
+      });
+
+      beforeEach(() => {
+        mockDrsClient = createMockDrsClient(sandbox);
+        createSchedule = mockDrsClient.createFrom().createSchedule;
+        dependencies = {
+          tier: createMockTierClientForTier('PAID', sandbox),
+          storage: createMockCustomerConfigV2Storage(sandbox),
+          upsertBrand: sandbox.stub().resolves({ id: 'brand-123', name: 'Test Brand' }),
+          serenity: sandbox.stub().resolves(false),
+          detectCdn: sandbox.stub().resolves(null),
+        };
+      });
+
+      ['partial', 'trigger-failed'].forEach((status) => {
+        it(`does not report onboarding success after ${status} execution`, async () => {
+          const triggeredJobs = status === 'partial' ? [{ job_id: 'accepted-job' }] : [];
+          createSchedule.resolves({
+            scheduleId: 'created-schedule',
+            alreadyExisted: false,
+            triggeredJobs,
+            triggered: triggeredJobs.length > 0,
+            triggerOutcome: triggeredJobs.length ? 'triggered' : 'trigger_failed',
+            triggerError: 'submission failed',
+          });
+          const result = await activate(buildV2Params(buildV2Context()));
+          expect(result.requiredWorkFailed).to.equal(true);
+          result.promptSuggestionSchedules.forEach((r) => expect(r.status).to.equal(status));
+          expect(result.promptSuggestionSchedules[0].triggeredJobs).to.deep.equal(triggeredJobs);
+          expect(createSchedule).to.have.been.calledThrice;
+        });
+      });
+    });
+
     it('registers all three prompt-suggestion schedules after the Brandalf trigger', async () => {
       const mockDrsClient = createMockDrsClient(sandbox);
       const { activateBrandAndGeneratePrompts } = await esmockOnboarding(

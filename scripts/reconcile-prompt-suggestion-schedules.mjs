@@ -46,7 +46,9 @@
  * @adobe-aem-sites/spacecat-shared-drs-client has no read method for this) to find which of the
  * three
  * provider_ids already have a schedule row, and only calls the idempotent
- * registerPromptSuggestionSchedule() for pipelines confirmed missing. This makes --dry-run a
+ * registerPromptSuggestionSchedule() for pipelines confirmed missing in legacy mode.
+ * Explicit --brand-id execution reconciles all three pipelines for authoritative admission.
+ * This makes the default dry run a
  * real read-only report (accurate down to which pipeline is missing per site) rather than a
  * blind re-POST, and avoids needless load on DRS for the (expected to be large) majority of
  * sites that are already fully provisioned.
@@ -56,11 +58,15 @@
  *     node scripts/reconcile-prompt-suggestion-schedules.mjs [options]
  *
  * Options:
- *   --execute            Actually create missing schedules. Default is a dry run: sites and
+ *   --execute            Create missing legacy schedules, or reconcile all selected-brand
+ *                         pipelines. Default is a dry run: sites and
  *                         their missing pipelines are reported, nothing is written anywhere.
  *   --site-id UUID[,UUID...]
  *                         Only reconcile these site(s) (comma-separated). Useful to verify a
  *                         single site before a fleet-wide --execute run.
+ *   --brand-id UUID      Select one brand; requires exactly one --site-id.
+ *                         Shared execution and ambiguous legacy prompt rows fail closed.
+ *                         Uses the pinned published client; dry runs do not verify admission.
  *   --page-size N         Site.allByEnrollmentFiltered page size (default 200).
  *   --rate-limit-ms N     Sleep between sites, to keep the per-site DRS GET rate bounded on a
  *                         large fleet (default 100). Does NOT throttle the up-to-3 sequential
@@ -82,8 +88,11 @@ import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import { parseArgs } from 'node:util';
 import { env, exit } from 'node:process';
 import { getBrandBySite } from '../src/support/brands-storage.js';
+import { resolveLegacyBrandExecutionTarget } from '../src/support/brand-execution-target.js';
 import {
   PROMPT_SUGGESTION_PIPELINES,
+  getPromptSuggestionScheduleStatus,
+  isPromptSuggestionFailure,
   registerPromptSuggestionSchedule,
 } from '../src/support/prompt-suggestion-schedules.js';
 
@@ -99,6 +108,7 @@ const { values } = parseArgs({
   options: {
     execute: { type: 'boolean', default: false },
     'site-id': { type: 'string' },
+    'brand-id': { type: 'string' },
     'page-size': { type: 'string' },
     'rate-limit-ms': { type: 'string' },
   },
@@ -135,6 +145,12 @@ if (siteIdFilter) {
       exit(1);
     }
   }
+}
+const requestedBrandId = values['brand-id'];
+if (requestedBrandId !== undefined
+  && (!UUID_RE.test(requestedBrandId) || siteIdFilter?.size !== 1)) {
+  console.error('ERROR: --brand-id requires a UUID and exactly one --site-id');
+  exit(1);
 }
 if (!env.POSTGREST_URL) {
   console.error('ERROR: POSTGREST_URL is required');
@@ -189,7 +205,7 @@ const sleep = (ms) => new Promise((resolve) => {
  * @param {string} siteId
  * @returns {Promise<Set<string>>}
  */
-async function fetchExistingProviderIds(siteId) {
+async function fetchExistingProviderIds(siteId, selectedBrandId) {
   // Intentional duplication: drsClient normalizes this same DRS_API_URL internally (trailing
   // slashes stripped) but doesn't expose it via any public accessor, and reaching into its
   // internal apiBaseUrl field would be relying on an undocumented implementation detail rather
@@ -217,8 +233,20 @@ async function fetchExistingProviderIds(siteId) {
   }
   const existing = new Set();
   for (const schedule of schedules) {
-    for (const providerId of schedule.provider_ids ?? []) {
-      existing.add(providerId);
+    const providers = (schedule.provider_ids ?? []).filter(
+      (providerId) => PROMPT_SUGGESTION_PIPELINES.some((p) => p.providerId === providerId),
+    );
+    if (providers.length > 0 && selectedBrandId !== undefined) {
+      if (schedule.site_id !== siteId
+        || typeof schedule.brand_id !== 'string' || !UUID_RE.test(schedule.brand_id)) {
+        throw new Error('DRS schedule list lacks verified site/brand identity');
+      }
+    }
+    if (providers.length > 0 && (selectedBrandId === undefined
+      || schedule.brand_id.toLowerCase() === selectedBrandId.toLowerCase())) {
+      for (const providerId of providers) {
+        existing.add(providerId);
+      }
     }
   }
   return existing;
@@ -232,8 +260,14 @@ const totals = {
   sitesSkippedNoActiveBrand: 0,
   sitesFullyProvisioned: 0,
   sitesReconciled: 0,
+  sitesAwaitingAdmission: 0,
   schedulesCreated: 0,
   schedulesAlreadyExisted: 0,
+  schedulesSuperseded: 0,
+  schedulesDisabled: 0,
+  schedulesSuppressed: 0,
+  executionFailures: 0,
+  acceptedJobs: 0,
   failures: 0,
 };
 const semrushProvisioningIncomplete = [];
@@ -263,60 +297,112 @@ async function reconcileSite(site) {
   const organizationId = site.getOrganizationId();
 
   try {
-    const brand = await getBrandBySite(organizationId, siteId, postgrestClient, log);
+    let brand;
+    if (requestedBrandId !== undefined) {
+      const target = await resolveLegacyBrandExecutionTarget(
+        { dataAccess },
+        site,
+        { brandId: requestedBrandId },
+      );
+      brand = target.brand;
+    } else {
+      brand = await getBrandBySite(organizationId, siteId, postgrestClient, log);
+    }
     if (!brand) {
       totals.sitesSkippedNoActiveBrand += 1;
       return;
     }
-    if (!brand.semrushSubWorkspaceId) {
+    if (requestedBrandId === undefined && !brand.semrushSubWorkspaceId) {
       // Reported, never bypassed: this brand still gets its prompt-suggestion schedules
       // reconciled below exactly like any other in-scope brand.
       semrushProvisioningIncomplete.push({ siteId, brandId: brand.id, brandName: brand.name });
     }
 
-    const existingProviderIds = await fetchExistingProviderIds(siteId);
+    const existingProviderIds = await fetchExistingProviderIds(siteId, requestedBrandId);
     const missingPipelines = PROMPT_SUGGESTION_PIPELINES
       .filter((p) => !existingProviderIds.has(p.providerId));
 
-    if (missingPipelines.length === 0) {
+    if (missingPipelines.length === 0 && requestedBrandId === undefined) {
       totals.sitesFullyProvisioned += 1;
       return;
     }
 
     totals.sitesReconciled += 1;
     log.info(`site=${siteId} brand=${brand.id} missing=[${missingPipelines.map((p) => p.providerId).join(', ')}]`);
+    if (!execute && requestedBrandId !== undefined) {
+      totals.sitesAwaitingAdmission += 1;
+      log.info(`site=${siteId} brand=${brand.id} admission=not-verified (dry run)`);
+    }
 
     if (execute) {
-      // Up to 3 sequential POSTs per site (one per missing pipeline), each with
-      // triggerImmediately: true (hardcoded in registerPromptSuggestionSchedule) — so a
-      // fleet-wide --execute run doesn't just register schedules, it also submits up to 3
-      // immediate Fargate jobs per newly-reconciled site in rapid succession. --rate-limit-ms
-      // only throttles between sites, not between these per-site POSTs; harmless at the scale
-      // this backfill targets (a subset of the fleet still missing schedules), but an operator
-      // running --execute against a large fleet should weigh that immediate-job burst.
-      for (const { providerId, cadence } of missingPipelines) {
+      // Explicit targets need authoritative reconciliation even for existing schedules.
+      // Each POST requests a trigger; rate limiting applies between sites, not providers.
+      const pipelines = requestedBrandId !== undefined
+        ? PROMPT_SUGGESTION_PIPELINES : missingPipelines;
+      for (const { providerId, cadence } of pipelines) {
         try {
           // eslint-disable-next-line no-await-in-loop
           const result = await registerPromptSuggestionSchedule({
-            drsClient, providerId, cadence, siteId, isPaying: true, log,
+            drsClient,
+            providerId,
+            cadence,
+            siteId,
+            brandId: requestedBrandId !== undefined ? brand.id : undefined,
+            isPaying: true,
+            log,
           });
-          if (result?.alreadyExisted) {
-            // A race with a concurrent onboarding/activation call between the GET above and
-            // this POST — the idempotent createSchedule already absorbed it as a no-op.
+          totals.acceptedJobs += result?.triggeredJobs?.length ?? 0;
+          const status = getPromptSuggestionScheduleStatus(result);
+          if (isPromptSuggestionFailure({ status })) {
+            totals.executionFailures += 1;
+            totals.failures += 1;
+            failedSites.push({
+              siteId,
+              stage: `execution:${providerId}`,
+              message: status === 'failed' ? 'execution-state-conflict' : status,
+              scheduleId: result.scheduleId,
+              acceptedJobs: result.triggeredJobs?.length ?? 0,
+              executionUncertain: false,
+            });
+          }
+          if (result?.suppressed) {
+            totals.schedulesSuppressed += 1;
+          }
+          if (result?.enabled === false) {
+            totals.schedulesDisabled += 1;
+          }
+          if (result?.superseded) {
+            totals.schedulesSuperseded += 1;
+          } else if (result?.alreadyExisted) {
             totals.schedulesAlreadyExisted += 1;
           } else {
             totals.schedulesCreated += 1;
           }
         } catch (scheduleError) {
           totals.failures += 1;
-          failedSites.push({ siteId, stage: `schedule:${providerId}`, message: scheduleError.message });
+          failedSites.push({
+            siteId,
+            stage: `schedule:${providerId}`,
+            message: scheduleError.message,
+            code: scheduleError.code,
+            scheduleId: scheduleError.scheduleId,
+            retryable: false,
+            executionUncertain: true,
+          });
           log.error(`site=${siteId} providerId=${providerId} FAILED to create schedule: ${scheduleError.message}`, scheduleError);
         }
       }
     }
   } catch (siteError) {
     totals.failures += 1;
-    failedSites.push({ siteId, stage: 'reconcile', message: siteError.message });
+    failedSites.push({
+      siteId,
+      stage: 'reconcile',
+      message: siteError.message,
+      code: siteError.code,
+      retryable: siteError.retryable ?? false,
+      executionUncertain: false,
+    });
     log.error(`site=${siteId} FAILED: ${siteError.message}`, siteError);
   }
 }
@@ -378,8 +464,13 @@ if (paginationFailed) {
 
 log.info('---');
 log.info(`${execute ? '' : 'DRY RUN — '}sites scanned: ${totals.sitesScanned}, no active brand: ${totals.sitesSkippedNoActiveBrand}, already fully provisioned: ${totals.sitesFullyProvisioned}, ${execute ? 'reconciled' : 'needing reconciliation'}: ${totals.sitesReconciled}`);
+if (totals.sitesAwaitingAdmission > 0) {
+  log.info(`targets awaiting authoritative admission: ${totals.sitesAwaitingAdmission}`);
+}
 if (execute) {
-  log.info(`schedules created: ${totals.schedulesCreated}, already existed (race): ${totals.schedulesAlreadyExisted}`);
+  log.info(`schedules created: ${totals.schedulesCreated}, already existed: ${totals.schedulesAlreadyExisted}, superseded: ${totals.schedulesSuperseded}`);
+  log.info(`disabled: ${totals.schedulesDisabled}, suppressed: ${totals.schedulesSuppressed}, `
+    + `accepted jobs: ${totals.acceptedJobs}, execution failures: ${totals.executionFailures}`);
 }
 if (totals.failures > 0) {
   // totals.failures can exceed failedSites.length by one when the sweep also hit the
@@ -387,10 +478,23 @@ if (totals.failures > 0) {
   log.error(`failures: ${totals.failures}`);
 }
 if (failedSites.length > 0) {
-  log.error(`${failedSites.length} site-level failure(s) — retarget these specifically via --site-id for a retry:`);
-  for (const { siteId, stage, message } of failedSites) {
-    log.error(`  site=${siteId} stage=${stage}: ${message}`);
+  const verifyAcceptedWork = failedSites.some(
+    (failure) => failure.executionUncertain || failure.acceptedJobs > 0,
+  );
+  const action = verifyAcceptedWork
+    ? 'verify accepted work before any --site-id retry'
+    : 'no prompt work submitted; retry only retryable failures';
+  log.error(`${failedSites.length} site-level failure(s) — ${action}:`);
+  for (const {
+    siteId, stage, message, scheduleId, acceptedJobs, code, retryable, executionUncertain,
+  } of failedSites) {
+    log.error(`  site=${siteId} stage=${stage} schedule=${scheduleId ?? 'unknown'} `
+      + `acceptedJobs=${acceptedJobs ?? 'unknown'} code=${code ?? 'unknown'} `
+      + `retryable=${retryable ?? false} executionUncertain=${executionUncertain}: ${message ?? 'execution failure'}`);
   }
+}
+if (requestedBrandId !== undefined) {
+  log.info('Semrush provisioning: not checked in explicit-brand mode (identity-only target read)');
 }
 if (semrushProvisioningIncomplete.length > 0) {
   log.warn(`${semrushProvisioningIncomplete.length} active brand(s) have no Semrush (sub-)workspace provisioned — reported here, NOT bypassed with a DRS Brand Presence schedule. Needs separate Semrush-provisioning triage:`);

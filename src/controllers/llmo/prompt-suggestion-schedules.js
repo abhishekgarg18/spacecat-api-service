@@ -105,6 +105,10 @@ function PromptSuggestionSchedulesController(ctx) {
     if (!isValidUUID(siteId)) {
       return badRequest('Site ID required');
     }
+    const brandId = context.data?.brandId;
+    if (brandId !== undefined && (typeof brandId !== 'string' || !isValidUUID(brandId.trim()))) {
+      return badRequest('Brand ID must be a UUID');
+    }
 
     const clientId = context.s2sConsumer?.getClientId?.() || 'n/a';
 
@@ -158,6 +162,7 @@ function PromptSuggestionSchedulesController(ctx) {
         site,
         drsClient,
         siteId,
+        ...(brandId !== undefined ? { brandId: brandId.trim() } : {}),
         isPaying: true,
         log,
       });

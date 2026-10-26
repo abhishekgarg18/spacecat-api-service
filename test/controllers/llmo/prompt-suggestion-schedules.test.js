@@ -121,6 +121,35 @@ describe('PromptSuggestionSchedulesController', () => {
   });
 
   describe('validation', () => {
+    [null, '', 'bad-brand', {}, 42].forEach((brandId) => {
+      it(`rejects an invalid explicit brand ${JSON.stringify(brandId)}`, async () => {
+        mockContext.data = { brandId };
+        const response = await build().createSchedules(mockContext);
+        expect(response.status).to.equal(400);
+        expect(ensurePromptSuggestionSchedules).not.to.have.been.called;
+      });
+    });
+
+    it('trims and preserves an explicit selector through provisioning and partial results', async () => {
+      const brandId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const results = [{
+        providerId: 'prompt_generation_semrush',
+        status: 'partial',
+        alreadyExisted: false,
+        triggered: true,
+        triggeredJobs: [{ job_id: 'accepted-job' }],
+        triggerError: 'one submission failed',
+      }];
+      mockContext.data = { brandId: ` ${brandId} ` };
+      ensurePromptSuggestionSchedules.resolves({ results, allSucceeded: false });
+      const response = await build().createSchedules(mockContext);
+      expect(ensurePromptSuggestionSchedules.firstCall.args[0].brandId).to.equal(brandId);
+      const body = await response.json();
+      expect(body).to.include({ allSucceeded: false });
+      expect(body.results).to.deep.equal(results);
+      expect(mockContext.log.error).to.have.been.calledWithMatch('pipelines failed');
+    });
+
     it('returns 400 for an invalid siteId', async () => {
       mockContext.params.siteId = 'not-a-uuid';
       const res = await build().createSchedules(mockContext);

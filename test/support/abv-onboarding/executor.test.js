@@ -343,6 +343,8 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
   [
     { name: 'PromptSuggestion (timed out)', brandActivation: { requiredWorkFailed: true, brandalfTriggered: true, promptSuggestionSchedulesTimedOut: true }, cause: 'PromptSuggestion' },
     { name: 'PromptSuggestion (a schedule failed)', brandActivation: { requiredWorkFailed: true, brandalfTriggered: true, promptSuggestionSchedules: [{ status: 'failed' }] }, cause: 'PromptSuggestion' },
+    { name: 'PromptSuggestion (partial accepted work)', brandActivation: { requiredWorkFailed: true, brandalfTriggered: true, promptSuggestionSchedules: [{ status: 'partial' }] }, cause: 'PromptSuggestion' },
+    { name: 'PromptSuggestion (trigger failed)', brandActivation: { requiredWorkFailed: true, brandalfTriggered: true, promptSuggestionSchedules: [{ status: 'trigger-failed' }] }, cause: 'PromptSuggestion' },
     { name: 'Both', brandActivation: { requiredWorkFailed: true, brandalfTriggered: false, promptSuggestionSchedulesTimedOut: true }, cause: 'Both' },
     { name: 'Unknown', brandActivation: { requiredWorkFailed: true, brandalfTriggered: true, promptSuggestionSchedules: [{ status: 'ok' }] }, cause: 'Unknown' },
     { name: 'BrandWrite', brandActivation: { requiredWorkFailed: true, brandalfTriggered: true, brandWriteSkipped: true }, cause: 'BrandWrite' },

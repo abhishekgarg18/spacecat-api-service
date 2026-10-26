@@ -13,6 +13,8 @@
 import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
 import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { getBrandBySite } from './brands-storage.js';
+import { resolveLegacyBrandExecutionTarget } from './brand-execution-target.js';
+import { createBrandTargetError, isBrandTargetError } from './brand-target-error.js';
 
 const LLMO_PRODUCT_CODE = EntitlementModel.PRODUCT_CODES.LLMO;
 export const SCHEDULE_REGISTRATION_TIMEOUT_MS = 8000;
@@ -53,6 +55,10 @@ export async function settleWithin(promise, timeoutMs, fallback) {
 const DRS_CADENCE_TWICE_MONTHLY = 'twice_monthly';
 const DRS_CADENCE_QUARTERLY = 'quarterly';
 
+export const EXPLICIT_BRAND_SCHEDULES_FLAG = 'DRS_EXPLICIT_BRAND_SCHEDULES';
+const isExplicitBrandSchedulesEnabled = (env) => String(env?.[EXPLICIT_BRAND_SCHEDULES_FLAG] ?? '')
+  .trim().toLowerCase() === 'true';
+
 // The recurring "prompt suggestion" pipelines registered for eligible primary
 // sites, independent of CDN configuration.
 // Each providerId+cadence pair is declared exactly once here and iterated
@@ -71,6 +77,72 @@ export const PROMPT_SUGGESTION_PIPELINES = [
   { name: 'citation attempts', providerId: 'prompt_generation_agentic_traffic', cadence: DRS_CADENCE_TWICE_MONTHLY },
   { name: 'synthetic personas', providerId: 'prompt_generation_synthetic_personas', cadence: DRS_CADENCE_QUARTERLY },
 ];
+
+export function failPromptSuggestionPipelines(details) {
+  return {
+    results: PROMPT_SUGGESTION_PIPELINES.map(({ providerId }) => ({
+      ...details, providerId, status: 'failed',
+    })),
+    allSucceeded: false,
+  };
+}
+
+const PUBLIC_FAILURE_CODES = new Set([
+  'brand_target_invalid', 'brand_target_site_mismatch', 'brand_site_ambiguous',
+  'brand_target_lookup_unavailable', 'brand_target_consumer_unsupported',
+  'DRS_SCHEDULE_UNVERIFIED',
+]);
+
+function failureEvidence(error) {
+  return {
+    ...(PUBLIC_FAILURE_CODES.has(error.code) ? { code: error.code } : {}),
+    ...(Number.isInteger(error.status) && error.status >= 400 && error.status <= 599
+      ? { upstreamStatus: error.status } : {}),
+    ...(typeof error.scheduleId === 'string' ? { scheduleId: error.scheduleId } : {}),
+  };
+}
+
+export function isPromptSuggestionFailure(result) {
+  return ['failed', 'partial', 'trigger-failed'].includes(result.status);
+}
+
+export function getPromptSuggestionScheduleStatus(result) {
+  if (result?.triggered && (result.suppressed || result.enabled === false)) {
+    return 'failed';
+  }
+  if (result?.triggeredJobs?.length && result.triggerError) {
+    return 'partial';
+  }
+  if (result?.suppressed || result?.triggerOutcome === 'skipped_suppressed') {
+    return 'suppressed';
+  }
+  if (result?.enabled === false || result?.triggerOutcome === 'skipped_disabled') {
+    return 'disabled';
+  }
+  if (result?.triggerError || result?.triggerOutcome === 'trigger_failed') {
+    return 'trigger-failed';
+  }
+  return result?.alreadyExisted || result?.superseded ? 'already-existed' : 'created';
+}
+
+function scheduleEvidence(result) {
+  if (result?.triggerOutcome === undefined) {
+    return {};
+  }
+  return {
+    scheduleId: result.scheduleId,
+    alreadyExisted: result.alreadyExisted,
+    superseded: result.superseded,
+    enabled: result.enabled,
+    suppressed: result.suppressed,
+    triggered: result.triggered,
+    triggerOutcome: result.triggerOutcome,
+    triggeredJobs: (result.triggeredJobs ?? []).map((job) => (
+      typeof job?.job_id === 'string' ? { job_id: job.job_id } : {}
+    )),
+    triggerError: result.triggerError ? 'trigger_failed' : null,
+  };
+}
 
 /**
  * Reports whether a site is on the paying (PAID) LLMO tier. Non-paying sites receive
@@ -124,10 +196,11 @@ export async function isPayingLlmoSite(site, context, { throwOnError = false } =
  *   (`createSchedule`) with an immediate first run. DRS fires that run only when it
  *   creates the schedule; an idempotent repeat create returns the existing schedule
  *   without running it again.
- * - **Trial / non-paying (any other value)**: submits a single on-demand run
+ * - **Legacy no-brand trial / non-paying**: submits a single on-demand run
  *   (`submitJob`) with NO recurring schedule. These three providers are
  *   on-demand-capable, so a one-shot job is valid and gives a trial site its
- *   first suggestions without committing recurring Fargate load.
+ *   first suggestions without committing recurring Fargate load. Explicit-brand
+ *   trial runs are rejected before submission until authoritative admission exists.
  *
  * A `createSchedule` registration failure propagates to the caller: a missing
  * durable schedule cannot self-heal on a future scheduled run. This helper does not
@@ -145,6 +218,7 @@ export async function isPayingLlmoSite(site, context, { throwOnError = false } =
  * @param {string} params.providerId - DRS provider id to schedule/run.
  * @param {string} params.cadence - One of DRS_CADENCE_* labels (paying path only).
  * @param {string} params.siteId - SpaceCat site UUID.
+ * @param {string} [params.brandId] - Explicit, validated brand UUID.
  * @param {boolean} params.isPaying - True → recurring schedule; else one-shot run.
  * @param {object} params.log - Logger.
  * @param {Function} [params.say] - Optional Slack say callback.
@@ -152,11 +226,20 @@ export async function isPayingLlmoSite(site, context, { throwOnError = false } =
  *   DRS is not configured.
  */
 export async function registerPromptSuggestionSchedule({
-  drsClient, providerId, cadence, siteId, isPaying, log, say = () => {},
+  drsClient, providerId, cadence, siteId, brandId, isPaying,
+  log, say = () => {},
 }) {
   if (!drsClient.isConfigured()) {
     log.debug(`DRS client not configured, skipping ${providerId} schedule for site ${siteId}`);
     return null;
+  }
+
+  if (brandId !== undefined && !isPaying) {
+    throw createBrandTargetError(
+      'Explicit-brand one-time prompt runs require authoritative DRS admission.',
+      409,
+      'brand_target_consumer_unsupported',
+    );
   }
 
   // Trial / non-paying (or indeterminate tier): run the pipeline ONCE via an
@@ -183,6 +266,7 @@ export async function registerPromptSuggestionSchedule({
   // (the job_config.provider_ids envelope) even for a single-provider pipeline.
   const result = await drsClient.createSchedule({
     siteId,
+    ...(brandId !== undefined ? { brandId } : {}),
     providerIds: [providerId],
     cadence,
     description: `${providerId} prompt-suggestion schedule (onboarding)`,
@@ -197,7 +281,25 @@ export async function registerPromptSuggestionSchedule({
 
   log.info(`Registered DRS ${providerId} schedule ${result?.scheduleId ?? 'unknown'} `
     + `(cadence=${cadence}) for site ${siteId}${result?.alreadyExisted ? ' (already existed)' : ''}`);
-  say(`:calendar_spiral: Registered DRS ${providerId} schedule for site ${siteId}`);
+  const executionConflict = result?.triggered && (result.suppressed || result.enabled === false);
+  if (isPromptSuggestionFailure({ status: getPromptSuggestionScheduleStatus(result) })) {
+    const problem = executionConflict
+      ? 'accepted jobs despite disabled/suppressed state' : 'first run was not fully submitted';
+    log.error(`DRS ${providerId} schedule ${result.scheduleId} ${problem} `
+      + `for site ${siteId} (accepted_jobs=${result.triggeredJobs?.length ?? 0})`
+      + `${result.triggerError ? `: ${result.triggerError.slice(0, 500).replace(/[\r\n]+/g, ' ')}` : ''}`);
+    say(`:warning: DRS ${providerId} schedule for site ${siteId}: ${problem} `
+      + `(accepted jobs: ${result.triggeredJobs?.length ?? 0}); verify before retrying`);
+  } else {
+    if (brandId !== undefined && ['skipped_disabled', 'skipped_suppressed']
+      .includes(result?.triggerOutcome)) {
+      log.warn(`DRS ${providerId} schedule ${result.scheduleId} for site ${siteId} brand ${brandId} `
+        + `did not run immediately (triggerOutcome=${result.triggerOutcome}, `
+        + `enabled=${result.enabled}, suppressed=${result.suppressed})`);
+    }
+    const outcome = result?.triggerOutcome ? ` (${result.triggerOutcome})` : '';
+    say(`:calendar_spiral: Registered DRS ${providerId} schedule for site ${siteId}${outcome}`);
+  }
   return result;
 }
 
@@ -228,17 +330,20 @@ export async function registerPromptSuggestionSchedule({
  *
  * `skipped` with `reason: 'no-active-primary-brand'` means the site has no active
  * primary brand yet, so nothing was provisioned.
- * `status` is one of: 'created' (new recurring schedule), 'already-existed'
- * (idempotent no-op — treated as success), 'submitted' (trial one-shot run), or
- * 'failed' (with `error`). All three providers are independent of CDN configuration.
- * `allSucceeded` is true iff no pipeline failed.
+ * Registration status is distinct from trigger evidence: created/already-existed,
+ * disabled/suppressed, submitted (legacy trial), or failed/partial/trigger-failed.
+ * Accepted jobs and trigger errors are retained even when execution is incomplete.
+ * All providers are independent of CDN configuration. `allSucceeded` excludes
+ * failed, partial, and trigger-failed results.
  * An unconfigured DRS client returns failures rather than registration evidence.
  *
  * @param {object} params
  * @param {object} params.drsClient - Configured DRS client.
  * @param {string} params.siteId - SpaceCat site UUID.
+ * @param {string} [params.brandId] - Explicit operation-selected brand UUID.
  * @param {boolean} params.isPaying - True → recurring schedules; else one-shot runs.
- * @param {object} params.context - Request context for primary identity.
+ * @param {object} params.context - Request context for primary identity and the default-off
+ *   DRS_EXPLICIT_BRAND_SCHEDULES automatic paid-primary selection flag.
  * @param {object} [params.site] - Already-resolved site model.
  * @param {object} params.log - Logger.
  * @param {Function} [params.say] - Optional Slack say callback.
@@ -247,23 +352,33 @@ export async function registerPromptSuggestionSchedule({
  *   aggregate success flag, and the skip marker when nothing was provisioned.
  */
 export async function ensurePromptSuggestionSchedules({
-  drsClient, siteId, isPaying, context, site, log, say = () => {},
+  drsClient, siteId, brandId, isPaying, context, site,
+  log, say = () => {},
 }) {
+  let selectedBrandId = brandId;
+  let primarySite = site;
   // Short-circuit once for an unconfigured client instead of letting each
   // per-pipeline registerPromptSuggestionSchedule log "not configured" N times.
   if (!drsClient.isConfigured()) {
     log.error(`DRS client not configured for prompt-suggestion schedules for site ${siteId}`);
-    return {
-      results: PROMPT_SUGGESTION_PIPELINES.map(({ providerId }) => ({
-        providerId, status: 'failed', error: 'drs-client-not-configured',
-      })),
-      allSucceeded: false,
-    };
+    return failPromptSuggestionPipelines({ error: 'drs-client-not-configured' });
   }
 
-  if (isPaying) {
+  if (brandId !== undefined && !isPaying) {
+    log.warn(`Explicit-brand prompt suggestions blocked for trial site ${siteId}; no jobs submitted`);
+    say(`:warning: Explicit-brand prompt suggestions are unavailable for trial site ${siteId}; no jobs submitted`);
+    return failPromptSuggestionPipelines({
+      error: 'submission-failed',
+      code: 'brand_target_consumer_unsupported',
+      upstreamStatus: 409,
+      retryable: false,
+      executionUncertain: false,
+    });
+  }
+
+  if (brandId === undefined && isPaying) {
     try {
-      const primarySite = site ?? await context.dataAccess.Site.findById(siteId);
+      primarySite ??= await context.dataAccess.Site.findById(siteId);
       const client = context.dataAccess.services?.postgrestClient;
       if (!primarySite || !client?.from) {
         throw new Error('Primary site or PostgREST client unavailable');
@@ -275,14 +390,36 @@ export async function ensurePromptSuggestionSchedules({
           results: [], allSucceeded: true, skipped: true, reason: 'no-active-primary-brand',
         };
       }
+      if (isExplicitBrandSchedulesEnabled(context.env)) {
+        selectedBrandId = brand.id ?? null;
+      }
     } catch (error) {
       log.error(`Failed to resolve active primary brand for prompt suggestions site ${siteId}: ${error.message}`);
-      return {
-        results: PROMPT_SUGGESTION_PIPELINES.map(({ providerId }) => ({
-          providerId, status: 'failed', error: 'active-primary-brand-lookup-failed',
-        })),
-        allSucceeded: false,
-      };
+      return failPromptSuggestionPipelines({ error: 'active-primary-brand-lookup-failed' });
+    }
+  }
+
+  if (selectedBrandId !== undefined) {
+    try {
+      primarySite ??= await context.dataAccess.Site.findById(siteId);
+      const target = await resolveLegacyBrandExecutionTarget(context, primarySite, {
+        brandId: selectedBrandId,
+      });
+      selectedBrandId = target.brandId;
+    } catch (error) {
+      const message = `Failed to validate prompt-suggestion target site ${siteId}: ${error.message}`;
+      if (isBrandTargetError(error) && !error.retryable) {
+        log.warn(message);
+      } else {
+        log.error(message);
+      }
+      say(`:warning: Prompt-suggestion target validation failed for site ${siteId}`);
+      return failPromptSuggestionPipelines({
+        error: 'brand-target-validation-failed',
+        ...failureEvidence(error),
+        retryable: error.retryable === true,
+        executionUncertain: false,
+      });
     }
   }
 
@@ -290,28 +427,26 @@ export async function ensurePromptSuggestionSchedules({
     PROMPT_SUGGESTION_PIPELINES.map(async ({ name, providerId, cadence }) => {
       try {
         const result = await registerPromptSuggestionSchedule({
-          drsClient, providerId, cadence, siteId, isPaying, log, say,
+          drsClient,
+          providerId,
+          cadence,
+          siteId,
+          brandId: selectedBrandId,
+          isPaying,
+          log,
+          say,
         });
-        // Map the raw DRS result to a per-pipeline status. already-existed is an
-        // idempotent no-op and counts as success.
-        let status;
-        if (!isPaying) {
-          status = 'submitted';
-        } else if (result?.alreadyExisted) {
-          status = 'already-existed';
-        } else {
-          status = 'created';
-        }
-        return { providerId, status };
+        // Registration and execution are independent: accepted jobs must survive partial errors.
+        const status = isPaying ? getPromptSuggestionScheduleStatus(result) : 'submitted';
+        return {
+          ...(isPaying ? scheduleEvidence(result) : {}),
+          providerId,
+          status,
+          ...(status === 'failed' ? { error: 'execution-state-conflict' } : {}),
+        };
       } catch (scheduleError) {
-        // Pipeline REGISTRATION/SUBMIT failure: on the paying path the site would
-        // never get a recurring
-        // schedule and nothing self-heals; on the trial path the one-shot run
-        // never fires. Either way, surface it loudly with full context. The batch
-        // still completes, mirroring the brand-activation side-effect handling in
-        // brands.js (activateBrand). `status` is the upstream HTTP status when the
-        // DRS client attaches one, else 'unknown'.
-        const status = scheduleError.status ?? 'unknown';
+        // A client error can follow accepted work; never automatically retry this boundary.
+        const status = scheduleError.status ?? scheduleError.code ?? 'unknown';
         // Wording tracks the branch: paying → createSchedule (recurring schedule),
         // trial/non-paying → submitJob (one-shot run). "schedule" alone would
         // misdescribe the trial-path failure.
@@ -319,16 +454,21 @@ export async function ensurePromptSuggestionSchedules({
         log.error(`Failed to run/register DRS ${name} prompt-suggestion (${mode}) `
           + `provider_id=${providerId} site_id=${siteId} status=${status}: ${scheduleError.message}`);
         say(`:warning: Failed to run/register DRS ${name} prompt-suggestion (${mode}) `
-          + `for site ${siteId} (will need manual trigger)`);
+          + `for site ${siteId} (verify accepted work before retrying)`);
         return {
           providerId,
           status: 'failed',
           error: isPaying ? 'registration-failed' : 'submission-failed',
+          ...(selectedBrandId !== undefined ? {
+            ...failureEvidence(scheduleError),
+            retryable: false,
+            executionUncertain: !scheduleError.brandTargetError,
+          } : {}),
         };
       }
     }),
   );
 
-  const allSucceeded = results.every((r) => r.status !== 'failed');
+  const allSucceeded = !results.some(isPromptSuggestionFailure);
   return { results, allSucceeded };
 }

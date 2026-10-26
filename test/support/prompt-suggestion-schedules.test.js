@@ -137,6 +137,35 @@ describe('prompt-suggestion-schedules support module', () => {
       });
     });
 
+    it('keeps legacy trial requests unchanged when automatic explicit brands are enabled', async () => {
+      context.env = { DRS_EXPLICIT_BRAND_SCHEDULES: 'true' };
+      const result = await module.ensurePromptSuggestionSchedules({
+        context, drsClient, siteId: SITE_ID, isPaying: false, log: buildLog(),
+      });
+      expect(result.allSucceeded).to.equal(true);
+      expect(drsClient.createSchedule).not.to.have.been.called;
+      expect(getBrandBySite).not.to.have.been.called;
+      expect(drsClient.submitJob.getCalls().map(({ args }) => args[0])).to.deep.equal(
+        module.PROMPT_SUGGESTION_PIPELINES.map(({ providerId }) => ({
+          provider_id: providerId,
+          source: 'onboarding',
+          priority: 'HIGH',
+          parameters: { site_id: SITE_ID },
+        })),
+      );
+    });
+
+    it('still skips sites without an active primary when automatic selection is enabled', async () => {
+      context.env = { DRS_EXPLICIT_BRAND_SCHEDULES: 'true' };
+      getBrandBySite.resolves(null);
+      const result = await module.ensurePromptSuggestionSchedules({
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: buildLog(),
+      });
+      expect(result).to.include({ skipped: true, reason: 'no-active-primary-brand' });
+      expect(drsClient.createSchedule).not.to.have.been.called;
+      expect(drsClient.submitJob).not.to.have.been.called;
+    });
+
     it('surfaces a single pipeline failure without masking the others (allSucceeded=false)', async () => {
       const err = new Error('DRS POST /schedules failed: 500');
       err.status = 500;

@@ -5331,6 +5331,15 @@ LlmoQuestion:
       example: ['product', 'pricing', 'features']
   additionalProperties: true
 
+PromptSuggestionSchedulesRequest:
+  type: object
+  description: Optional explicit brand selector for recurring prompt-suggestion reconciliation.
+  properties:
+    brandId:
+      type: string
+      format: uuid
+      description: Explicit operation-selected brand UUID.
+
 PromptSuggestionScheduleResult:
   type: object
   description: Outcome of provisioning a single prompt-suggestion pipeline for a site.
@@ -5341,12 +5350,15 @@ PromptSuggestionScheduleResult:
       example: 'prompt_generation_semrush'
     status:
       type: string
-      enum: ['created', 'already-existed', 'submitted', 'failed']
+      enum: ['created', 'already-existed', 'submitted', 'failed', 'disabled', 'suppressed', 'partial', 'trigger-failed']
       description: >-
         Per-pipeline outcome. `created` — a new recurring schedule was registered;
-        `already-existed` — an idempotent no-op (treated as success); `submitted` —
+        `already-existed` — an existing or superseded-in-place schedule; inspect
+        `superseded` and trigger evidence rather than assuming a no-op. `submitted` —
         a one-shot run was submitted (trial path); `failed` — provisioning failed
-        (see `error`).
+        (see `error`). `disabled` and `suppressed` preserve non-executing intent.
+        `partial` means jobs were accepted alongside a trigger error;
+        `trigger-failed` means a trigger error with no accepted jobs.
       example: 'created'
     error:
       type: string
@@ -5355,8 +5367,57 @@ PromptSuggestionScheduleResult:
         - active-primary-brand-lookup-failed
         - registration-failed
         - submission-failed
+        - brand-target-validation-failed
+        - execution-state-conflict
       description: Sanitized failure reason, present only when `status` is `failed`.
       example: 'registration-failed'
+    scheduleId:
+      type: string
+      description: Committed or existing schedule ID when known.
+    alreadyExisted:
+      type: boolean
+      description: Client idempotent/existing flag; supersession is reported independently.
+    superseded:
+      type: boolean
+      description: An existing legacy schedule was replaced in place rather than newly created.
+    enabled:
+      type: boolean
+      description: Persisted enabled intent returned by DRS.
+    suppressed:
+      type: boolean
+      description: Authoritative persisted suppression returned by DRS.
+    triggered:
+      type: boolean
+      description: True when the service reports accepted first-run jobs.
+    triggerOutcome:
+      type: string
+      enum: ['not_requested', 'triggered', 'skipped_disabled', 'skipped_suppressed', 'trigger_failed', 'not_triggered']
+    triggeredJobs:
+      type: array
+      description: Accepted-job acknowledgements projected to public identifiers; never discarded on partial submission.
+      items:
+        type: object
+        additionalProperties: false
+        properties:
+          job_id:
+            type: string
+            description: Service-acknowledged job ID when supplied.
+    triggerError:
+      type: [string, 'null']
+      enum: ['trigger_failed', null]
+      description: Safe indication that DRS reported a trigger error; raw diagnostics stay in bounded server logs.
+    code:
+      type: string
+      description: Target-validation or client error code when available.
+    upstreamStatus:
+      type: integer
+      description: Validation or upstream HTTP failure status when available.
+    retryable:
+      type: boolean
+      description: Whether retry is safe; ambiguous post-submit errors are not automatically retried.
+    executionUncertain:
+      type: boolean
+      description: A failed response does not establish whether DRS accepted work.
   required:
     - providerId
     - status
@@ -5405,7 +5466,8 @@ PromptSuggestionSchedulesResult:
     allSucceeded:
       type: boolean
       description: |
-        True iff no pipeline failed. Already-existing schedules are successful
+        True iff no pipeline or requested trigger failed, including partial
+        submissions. Disabled/suppressed and already-existing schedules are successful
         outcomes. A whole-request skip is not evidence of schedule coverage.
       example: true
     results:
@@ -9384,6 +9446,25 @@ V2BrandActivateResponse:
       description: |
         Identifier of the brand-presence schedule that was created or ensured.
         Present only when a schedule was created or already existed.
+    brandPresenceScheduleError:
+      type: string
+      enum: [llmo_tier_lookup_failed]
+      description: |
+        Tier lookup failed, so brand-presence scheduling was skipped. Activation
+        remains committed. Retrying activation does not recover side effects:
+        an already-active brand returns without running them. Brand-presence
+        recovery requires the service owner after tier verification; there is
+        no recovery route in this API. This does not imply that an existing
+        schedule was removed or that earlier prompt-generation jobs were cancelled.
+    promptSuggestionSchedules:
+      type: array
+      items:
+        $ref: '#/PromptSuggestionScheduleResult'
+      description: |
+        Per-provider scheduling outcomes, distinct from committed activation.
+        For llmo_tier_lookup_failed, retryable refers only to prompt recovery:
+        after tier restoration, POST /sites/{baseSiteId}/prompt-suggestion-schedules
+        with the same brandId. Do not replay activation to recover scheduling.
   example:
     brandId: 'a1b2c3d4-5678-90ab-cdef-1234567890ab'
     status: 'active'

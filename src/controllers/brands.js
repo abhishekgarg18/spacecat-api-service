@@ -172,6 +172,8 @@ import { postLlmoAlert } from './llmo/llmo-onboarding.js';
 import {
   ensurePromptSuggestionSchedules,
   isPayingLlmoSite,
+  failPromptSuggestionPipelines,
+  isPromptSuggestionFailure,
 } from '../support/prompt-suggestion-schedules.js';
 import { triggerBrandProfileAgent } from '../support/brand-profile-trigger.js';
 import { createIntentClassifier } from '../support/intent-classifier.js';
@@ -4356,6 +4358,7 @@ function BrandsController(ctx, log, env) {
       // createErrorResponse, so raw upstream detail can't leak to the client (#5).
       let promptGenerationJobId;
       let scheduleId;
+      let brandPresenceScheduleError;
       let promptSuggestionResults = null;
       let brandProfileExecutionName = null;
       let sideEffectError;
@@ -4412,16 +4415,25 @@ function BrandsController(ctx, log, env) {
         // must NOT hardcode tier: 'PAID'; that would grant ChatGPT Paid / Copilot
         // regardless of the org's real entitlement (LLMO-7366).
         const activatedSite = await Site.findById(baseSiteId);
-        const isPaying = (drsConfigured && activatedSite)
-          ? await isPayingLlmoSite(activatedSite, context)
-          : false;
+        let isPaying = false;
+        let tierLookupFailed = false;
+        if (drsConfigured && activatedSite) {
+          try {
+            isPaying = await isPayingLlmoSite(activatedSite, context, { throwOnError: true });
+          } catch (tierError) {
+            tierLookupFailed = true;
+            brandPresenceScheduleError = 'llmo_tier_lookup_failed';
+            sideEffectError = tierError;
+            log.error(`Brand ${brandUuid}: LLMO tier lookup failed for site ${baseSiteId}: ${tierError.message}`);
+          }
+        }
 
         // 4) Schedule — prompts-gated. Create the weekly brand-presence schedule only
         // when prompts were generated now or the brand already has prompts (a promptless
         // schedule is a weekly no-op). Idempotent: createBrandPresenceSchedule POSTs and
         // tolerates a 409 dedup.
         let hasExistingPrompts = false;
-        if (!generatePrompts && drsConfigured) {
+        if (!generatePrompts && drsConfigured && !tierLookupFailed) {
           // Only worth computing when we could actually schedule — skip the DB roundtrip
           // when DRS is unavailable (no schedule would be created regardless).
           const stats = await getPromptStats({
@@ -4431,7 +4443,7 @@ function BrandsController(ctx, log, env) {
           });
           hasExistingPrompts = (stats.branded + stats.unbranded) > 0;
         }
-        if ((generatePrompts || hasExistingPrompts) && drsConfigured) {
+        if ((generatePrompts || hasExistingPrompts) && drsConfigured && !tierLookupFailed) {
           // @ts-ignore createBrandPresenceSchedule not yet in DrsClient type definitions
           const schedule = await drsClient.createBrandPresenceSchedule({
             siteId: baseSiteId,
@@ -4479,9 +4491,9 @@ function BrandsController(ctx, log, env) {
         // create→activate path never gets the recurring strategy pipelines — it would
         // get only the one-shot base_url job above (the gap that left Intuit's sub-brands
         // with no auto-generated prompt strategies). Same tier-branched provisioning as
-        // onboarding's activateBrandAndGeneratePrompts: paying → recurring schedules,
-        // trial/indeterminate → one-shot runs. Idempotent (createSchedule upserts on
-        // (site, provider)), so re-activation is safe. Unconditional (not generatePrompts-
+        // onboarding's shared provisioner: paying → recurring schedules; explicit
+        // trial runs remain blocked. DRS owns brand-aware idempotency and legacy
+        // supersession. Unconditional (not generatePrompts-
         // gated): these pipelines derive their own inputs and every active brand should be
         // monitored. ensurePromptSuggestionSchedules owns its per-pipeline errors and never
         // throws, so a failure here degrades gracefully without failing activation.
@@ -4489,30 +4501,36 @@ function BrandsController(ctx, log, env) {
           if (activatedSite) {
             // isPaying already resolved once, above, alongside the schedule's tier param.
             const {
-              results, allSucceeded, skipped, reason,
-            } = await ensurePromptSuggestionSchedules({
+              results, allSucceeded,
+            } = tierLookupFailed ? failPromptSuggestionPipelines({
+              error: 'registration-failed',
+              code: 'llmo_tier_lookup_failed',
+              upstreamStatus: 503,
+              retryable: true,
+              executionUncertain: false,
+            }) : await ensurePromptSuggestionSchedules({
               drsClient,
               siteId: baseSiteId,
+              brandId: brandUuid,
               isPaying,
               context: { ...context, log },
               site: activatedSite,
               log,
             });
             promptSuggestionResults = results;
-            if (skipped) {
-              // The brand was just written active for this site, so a skip here means the
-              // primary-brand lookup found no active brand for the site: the activation
-              // write is not visible to it, or the brand's status changed concurrently.
-              log.warn(
-                `Brand ${brandUuid}: prompt-suggestion provisioning skipped for site `
-                + `${baseSiteId} right after activation (reason=${reason})`,
+            if (!allSucceeded && !tierLookupFailed) {
+              const blocked = results.length > 0 && results.every(
+                (result) => result.code === 'brand_target_consumer_unsupported'
+                  && result.executionUncertain === false,
               );
-            }
-            if (!allSucceeded) {
-              log.error(
-                `Brand ${brandUuid}: one or more prompt-suggestion pipelines failed to `
-                + `provision for site ${baseSiteId} (isPaying=${isPaying})`,
-              );
+              if (blocked) {
+                log.warn(`Brand ${brandUuid}: prompt-suggestion provisioning blocked for site ${baseSiteId}`);
+              } else {
+                log.error(
+                  `Brand ${brandUuid}: one or more prompt-suggestion pipelines failed to `
+                  + `provision for site ${baseSiteId} (isPaying=${isPaying})`,
+                );
+              }
             }
           } else {
             log.warn(
@@ -4522,7 +4540,7 @@ function BrandsController(ctx, log, env) {
           }
         }
       } catch (error) {
-        sideEffectError = error;
+        sideEffectError ??= error;
         log.error(
           `Brand ${brandUuid} activated, but prompt-gen/schedule failed for org ${spaceCatId}:`,
           error,
@@ -4535,6 +4553,7 @@ function BrandsController(ctx, log, env) {
         baseSiteId,
         ...(promptGenerationJobId ? { promptGenerationJobId } : {}),
         ...(scheduleId ? { scheduleId } : {}),
+        ...(brandPresenceScheduleError ? { brandPresenceScheduleError } : {}),
         ...(promptSuggestionResults?.length
           ? { promptSuggestionSchedules: promptSuggestionResults } : {}),
         ...(brandProfileExecutionName ? { brandProfileExecutionName } : {}),
@@ -4544,13 +4563,34 @@ function BrandsController(ctx, log, env) {
       // Slack errors, but we wrap it defensively so an alert failure can never escape to
       // the outer catch and turn an already-committed activation into a 5xx.
       try {
-        if (sideEffectError) {
+        const promptSuggestionFailures = (promptSuggestionResults ?? [])
+          .filter(isPromptSuggestionFailure);
+        const policyBlocked = !sideEffectError && promptSuggestionFailures.length > 0
+          && promptSuggestionFailures.every(({ code, executionUncertain }) => (
+            code === 'brand_target_consumer_unsupported' && executionUncertain === false
+          ));
+        const promptSuggestionErrors = promptSuggestionFailures
+          .map(({ providerId, status, code }) => `${providerId}:${code ?? status}`)
+          .join(', ');
+        if (sideEffectError || promptSuggestionErrors) {
           // Activation succeeded; only the async side-effects failed. Surface the real
           // error to ops (the offending party) — the client still gets 200 (#4).
           await postLlmoAlert(
-            `:warning: Brand activated, but prompt-gen/schedule failed — ${brand.name} `
+            `:warning: Brand activated, but prompt-gen/schedule ${
+              policyBlocked ? 'blocked by policy' : 'failed'
+            } — ${brand.name} `
             + `(${brandUuid}) in org ${spaceCatId} [site=${baseSiteId}, `
-            + `generatePrompts=${generatePrompts}]: ${sideEffectError.message}`,
+            + `generatePrompts=${generatePrompts}]: ${
+              sideEffectError?.message ?? (policyBlocked
+                ? 'prompt suggestions blocked by target/tier policy'
+                : 'prompt-suggestion scheduling incomplete')
+            }${promptSuggestionErrors ? ` [promptSuggestions=${promptSuggestionErrors}]` : ''}${
+              brandPresenceScheduleError
+                ? '; brand-presence scheduling skipped; service-owner recovery required after tier '
+                + 'verification. Recover prompt suggestions with '
+                + `POST /sites/${baseSiteId}/prompt-suggestion-schedules and brandId=${brandUuid}. `
+                + 'Do not retry activation: an already-active brand skips side effects.'
+                : ''}`,
             context,
           );
         } else {

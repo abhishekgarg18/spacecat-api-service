@@ -1509,20 +1509,44 @@ llmo-prompt-suggestion-schedules:
       keyed off the site's CURRENT LLMO tier (re-derived server-side — the caller
       cannot supply a tier). Recurring eligibility also requires an active brand
       in the site's organization whose primary site is this site; secondary
-      associations are not targets. Ineligible sites are skipped. Trial one-shot runs are an
+      associations are not targets. Without a brandId, a site lacking an active
+      primary brand is skipped. An explicit missing, inactive or non-primary
+      brand instead returns failed provider outcomes with
+      code `brand_target_invalid` or `brand_target_site_mismatch` and
+      upstreamStatus 422; it never falls back or reports a successful skip.
+      Non-paying sites are skipped before semantic target validation.
+      Trial one-shot runs are an
       onboarding-only behavior. The underlying schedule creation is idempotent, so
       repeat calls are safe and already-existing schedules count as success.
       A failed tier lookup returns HTTP 503 with code `llmo_tier_lookup_failed`,
       without attempting provisioning or claiming that the site is non-paying.
       All three providers are independent of CDN configuration. A newly
-      created recurring schedule also runs immediately; an existing schedule is
+      created recurring schedule requests an immediate first run; an existing schedule is
       reused without another run.
+
+      An optional `brandId` selects one active primary brand explicitly; it never
+      falls back to a sibling. Shared-primary execution remains blocked pending
+      authoritative runtime qualification. The API consumes the published scoped
+      DRS client 1.18.0; authoritative DRS compatibility and owner review are
+      required before rollout. Explicit-brand trial runs remain blocked because
+      the one-shot submission API does not establish authoritative admission.
+      Disabled/suppressed schedules are non-executing outcomes, and accepted jobs
+      remain visible when a first run partially fails. Verify uncertain or partial
+      execution before retrying; a failed response does not prove zero work.
+      Non-paying sites skip before semantic brand-target validation; UUID syntax
+      is still validated before this eligibility check.
 
       Admin-or-S2S: reachable by admin `x-api-key` callers and by S2S consumers
       holding the `promptSuggestionSchedule:write` capability (used by the
       fulfillment-worker after a Commerce trial→paid flip and by a backfill
       reconciler — both follow-ups).
     operationId: createPromptSuggestionSchedules
+    requestBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/PromptSuggestionSchedulesRequest'
     responses:
       '200':
         description: >-

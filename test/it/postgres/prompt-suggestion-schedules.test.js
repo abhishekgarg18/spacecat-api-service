@@ -58,13 +58,39 @@ describe('Prompt-suggestion schedules — PostgreSQL HTTP lifecycle', () => {
         res.writeHead(500).end(JSON.stringify({ error: 'Temporary registration failure' }));
         return;
       }
-      const key = `${body.site_id}:${provider}`;
+      const prefix = `${body.site_id}:${body.job_config.cadence}:${provider}`;
+      const key = `${prefix}:${body.brand_id ?? 'legacy'}`;
+      const legacyKey = `${prefix}:legacy`;
+      const superseded = Boolean(body.brand_id && !schedules.has(key) && schedules.has(legacyKey));
+      if (superseded) {
+        schedules.set(key, { ...schedules.get(legacyKey), brand_id: body.brand_id });
+        schedules.delete(legacyKey);
+      }
       const idempotent = schedules.has(key);
       if (!idempotent) {
-        schedules.set(key, randomUUID());
+        schedules.set(key, {
+          schedule_id: randomUUID(),
+          site_id: body.site_id,
+          ...(body.brand_id ? { brand_id: body.brand_id } : {}),
+          enabled: 'true',
+          suppressed: 'false',
+        });
+      }
+      const schedule = schedules.get(key);
+      let admission = idempotent ? 'existing' : 'created';
+      if (schedule.suppressed === 'true') {
+        admission = 'suppressed';
       }
       res.writeHead(idempotent ? 200 : 201).end(JSON.stringify({
-        schedule_id: schedules.get(key), idempotent,
+        schedule_id: schedule.schedule_id,
+        idempotent: idempotent && !superseded,
+        superseded,
+        admission,
+        schedule,
+        triggered_jobs: !idempotent && body.trigger_immediately
+          && schedule.enabled === 'true' && schedule.suppressed !== 'true'
+          ? [{ job_id: randomUUID(), status: 'queued' }]
+          : [],
       }));
     });
     await new Promise((resolve) => {
@@ -134,13 +160,18 @@ describe('Prompt-suggestion schedules — PostgreSQL HTTP lifecycle', () => {
     || body.provider_id?.startsWith('prompt_generation_')
   ));
 
-  const expectRecurringWire = (siteId) => {
+  const expectRecurringWire = (siteId, brandId) => {
     const recurring = promptSuggestionRequests();
     expect(recurring).to.have.length(3);
     recurring.forEach(({ method, url, body }) => {
       expect(method).to.equal('POST');
       expect(url).to.equal('/schedules');
       expect(body.site_id).to.equal(siteId);
+      if (brandId === undefined) {
+        expect(body).not.to.have.property('brand_id');
+      } else {
+        expect(body.brand_id).to.equal(brandId);
+      }
       expect(body.trigger_immediately).to.equal(true);
       expect(body).not.to.have.property('cron_expression');
       expect(body).not.to.have.property('ims_org_id');
@@ -171,7 +202,12 @@ describe('Prompt-suggestion schedules — PostgreSQL HTTP lifecycle', () => {
       'created', 'created', 'created',
     ]);
     expect(schedules.size).to.equal(3);
-    expectRecurringWire(SITE_2_ID);
+    expectRecurringWire(SITE_2_ID, created.body.id);
+    activated.body.promptSuggestionSchedules.forEach((result) => {
+      expect(result.triggered).to.equal(true);
+      expect(result.triggerOutcome).to.equal('triggered');
+      expect(result.triggeredJobs).to.have.length(1);
+    });
 
     requests = [];
     const retried = await ctx.httpClient.admin.post(`${base}/${created.body.id}/activate`, {
@@ -182,7 +218,7 @@ describe('Prompt-suggestion schedules — PostgreSQL HTTP lifecycle', () => {
     expect(requests).to.be.empty;
   });
 
-  it('standard first activation submits trial one-shots', async () => {
+  it('standard first activation rejects explicit trial runs without submitting jobs', async () => {
     await disableSerenity();
     const created = await ctx.httpClient.admin.post(base, {
       name: 'Trial Activation Brand', status: 'pending', baseSiteId: SITE_2_ID,
@@ -194,17 +230,64 @@ describe('Prompt-suggestion schedules — PostgreSQL HTTP lifecycle', () => {
       generatePrompts: false,
     });
     expect(activated.status).to.equal(200);
-    expect(activated.body.promptSuggestionSchedules.map((r) => r.status)).to.deep.equal([
-      'submitted', 'submitted', 'submitted',
-    ]);
-    const jobs = promptSuggestionRequests();
-    expect(jobs).to.have.length(3);
-    jobs.forEach(({ url, body }) => {
-      expect(url).to.equal('/jobs');
-      expect(body.source).to.equal('onboarding');
-      expect(body.parameters).to.deep.equal({ site_id: SITE_2_ID });
+    expect(activated.body.promptSuggestionSchedules).to.have.length(3);
+    activated.body.promptSuggestionSchedules.forEach((result) => {
+      expect(result).to.include({
+        status: 'failed',
+        error: 'submission-failed',
+        code: 'brand_target_consumer_unsupported',
+        upstreamStatus: 409,
+        retryable: false,
+        executionUncertain: false,
+      });
     });
+    expect(promptSuggestionRequests()).to.be.empty;
     expect(schedules.size).to.equal(0);
+  });
+
+  [null, 42, 'not-a-uuid'].forEach((brandId) => {
+    it(`rejects malformed manual brand selector ${brandId} without DRS work`, async () => {
+      const response = await ctx.httpClient.admin.post(
+        `/sites/${SITE_1_ID}/prompt-suggestion-schedules`,
+        { brandId },
+      );
+      expect(response.status).to.equal(400);
+      expect(requests).to.be.empty;
+    });
+  });
+
+  it('explicit manual provisioning reuses its admitted schedules without duplicate jobs', async () => {
+    // Keep this seed pair unambiguous: explicit admission rejects shared primary bindings.
+    const endpoint = `/sites/${SITE_1_ID}/prompt-suggestion-schedules`;
+    const first = await ctx.httpClient.admin.post(endpoint, { brandId: BRAND_1_ID });
+    expect(first.status).to.equal(200);
+    expect(first.body.allSucceeded).to.equal(true);
+    expect(first.body.results.map((r) => r.status)).to.deep.equal([
+      'created', 'created', 'created',
+    ]);
+    expectRecurringWire(SITE_1_ID, BRAND_1_ID);
+    first.body.results.forEach((result) => {
+      expect(result.triggered).to.equal(true);
+      expect(result.triggeredJobs).to.have.length(1);
+    });
+
+    requests = [];
+    const repeat = await ctx.httpClient.admin.post(endpoint, { brandId: BRAND_1_ID });
+    expect(repeat.status).to.equal(200);
+    expect(repeat.body.allSucceeded).to.equal(true);
+    expect(repeat.body.results.map((r) => r.status)).to.deep.equal([
+      'already-existed', 'already-existed', 'already-existed',
+    ]);
+    expect(repeat.body.results.map((r) => r.scheduleId)).to.deep.equal(
+      first.body.results.map((r) => r.scheduleId),
+    );
+    repeat.body.results.forEach((result) => {
+      expect(result.triggered).to.equal(false);
+      expect(result.triggerOutcome).to.equal('not_triggered');
+      expect(result.triggeredJobs).to.be.empty;
+    });
+    expectRecurringWire(SITE_1_ID, BRAND_1_ID);
+    expect(schedules.size).to.equal(3);
   });
 
   it('manual provisioning registers paid schedules with an immediate run and is idempotent', async () => {
@@ -222,6 +305,30 @@ describe('Prompt-suggestion schedules — PostgreSQL HTTP lifecycle', () => {
     expect(repeat.body.results.map((r) => r.status)).to.deep.equal([
       'already-existed', 'already-existed', 'already-existed',
     ]);
+    expect(schedules.size).to.equal(3);
+  });
+
+  it('adopts disabled suppressed legacy schedules in place without another run', async () => {
+    const endpoint = `/sites/${SITE_1_ID}/prompt-suggestion-schedules`;
+    const legacy = await ctx.httpClient.admin.post(endpoint, {});
+    expect(legacy.body.allSucceeded).to.equal(true);
+    schedules.forEach((schedule, key) => {
+      schedules.set(key, { ...schedule, enabled: 'false', suppressed: 'true' });
+    });
+    requests = [];
+    const adopted = await ctx.httpClient.admin.post(endpoint, { brandId: BRAND_1_ID });
+    expect(adopted.status).to.equal(200);
+    expect(adopted.body.allSucceeded).to.equal(true);
+    expect(adopted.body.results.map((r) => r.scheduleId)).to.deep.equal(
+      legacy.body.results.map((r) => r.scheduleId),
+    );
+    adopted.body.results.forEach((r) => {
+      expect(r).to.include({
+        status: 'suppressed', superseded: true, enabled: false, suppressed: true, triggered: false,
+      });
+      expect(r.triggeredJobs).to.be.empty;
+    });
+    expectRecurringWire(SITE_1_ID, BRAND_1_ID);
     expect(schedules.size).to.equal(3);
   });
 
