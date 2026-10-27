@@ -52,8 +52,11 @@ function CreateBrand24Command(context) {
       await say(`:warning: ${error.message}`);
       return;
     }
-    const idMessage = projectId ? ` Project ID: ${projectId}.` : '';
-    await say(`:white_check_mark: Brand24 project created for ${domain} (language: English).${idMessage}`);
+    if (!projectId) {
+      await say(`:warning: Brand24 project created for ${domain} (language: English), but its projectId could not be confirmed. Check the project list in Brand24. Do not rerun this command to avoid creating a duplicate project.`);
+      return;
+    }
+    await say(`:white_check_mark: Brand24 project created for ${domain} (language: English), projectId: ${projectId}.`);
   };
 
   baseCommand.init(context);

@@ -60,7 +60,7 @@ describe('CreateBrand24Command', () => {
       const scope = request().reply(200, { status: 'success', data: { projectId: 456 } });
       await command.execute(`create brand24 ${domain} keyword lovesac`, { say });
       expect(scope.isDone()).to.equal(true);
-      expect(say.firstCall.args[0]).to.include('created for lovesac.com').and.include('Project ID: 456');
+      expect(say.firstCall.args[0]).to.equal(':white_check_mark: Brand24 project created for lovesac.com (language: English), projectId: 456.');
     });
   });
 
@@ -81,7 +81,7 @@ describe('CreateBrand24Command', () => {
       const scope = request(keyword).reply(200, { status: 'success', data: { projectId: 456 } });
       await command.execute(`create brand24 lovesac.com keyword ${input}`, { say });
       expect(scope.isDone()).to.equal(true);
-      expect(say.firstCall.args[0]).to.include('Project ID: 456');
+      expect(say.firstCall.args[0]).to.include('projectId: 456');
     });
   });
 
@@ -117,16 +117,31 @@ describe('CreateBrand24Command', () => {
     });
   });
 
-  it('reports success without an ID when none is returned', async () => {
-    request().reply(200, { status: 'success', data: {} });
+  it('includes a numeric string project ID from the create response in Slack', async () => {
+    const create = request().reply(200, { status: 'success', data: { projectId: '456' } });
     await command.execute('create brand24 lovesac.com keyword lovesac', { say });
-    expect(say.firstCall.args[0]).to.include('Brand24 project created').and.not.include('Project ID');
+    expect(say.firstCall.args[0]).to.equal(':white_check_mark: Brand24 project created for lovesac.com (language: English), projectId: 456.');
+    expect(create.isDone()).to.equal(true);
   });
 
-  it('returns an actionable authentication error without credentials', async () => {
-    request().reply(401, { message: 'test-secret' });
+  it('warns against retrying when creation succeeds but the project ID cannot be confirmed', async () => {
+    const create = request().reply(200, { status: 'success', data: {} });
     await command.execute('create brand24 lovesac.com keyword lovesac', { say });
-    expect(say.firstCall.args[0]).to.include('authentication failed').and.not.include('test-secret');
+    expect(say.firstCall.args[0]).to.equal(':warning: Brand24 project created for lovesac.com (language: English), but its projectId could not be confirmed. Check the project list in Brand24. Do not rerun this command to avoid creating a duplicate project.');
+    expect(create.isDone()).to.equal(true);
+  });
+
+  [
+    [401, 'authentication failed'],
+    [403, 'authentication failed'],
+    [429, 'Wait at least one minute'],
+  ].forEach(([status, message]) => {
+    it(`returns actionable guidance when creation returns ${status}`, async () => {
+      const create = request().reply(status, { message: 'test-secret' });
+      await command.execute('create brand24 lovesac.com keyword lovesac', { say });
+      expect(say.firstCall.args[0]).to.include(message).and.not.include('test-secret');
+      expect(create.isDone()).to.equal(true);
+    });
   });
 
   it('reports missing Vault configuration', async () => {
@@ -147,6 +162,6 @@ describe('CreateBrand24Command', () => {
       say,
     });
     expect(scope.isDone()).to.equal(true);
-    expect(JSON.stringify(say.firstCall.args)).to.include('Project ID: 456');
+    expect(JSON.stringify(say.firstCall.args)).to.include('projectId: 456');
   });
 });
