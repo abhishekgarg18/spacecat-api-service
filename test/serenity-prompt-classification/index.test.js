@@ -183,6 +183,185 @@ describe('serenity-prompt-classification worker entry', () => {
     };
   }
 
+  describe('CSV publication recovery artifacts', () => {
+    const sourceKey = 'serenity/prompt-imports/org/job.csv';
+    const archiveKey = 'serenity/failed-prompt-imports/org/brand/job-123.csv';
+
+    function publicationJob(status = 'IN_PROGRESS', publishStatus = 'running') {
+      const job = makeJob(status, 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        input: { kind: 'csv', s3Key: sourceKey },
+      });
+      job.setResult({
+        outcome: 'PARTIAL_FAILURE',
+        created: [{ text: 'saved prompt' }],
+        updated: [],
+        skipped: [],
+        failed: [],
+        published: false,
+        publishResults: [{ projectId: 'project-1', published: false, publishStatus }],
+      });
+      return job;
+    }
+
+    ['failed', 'timed_out', 'running', null].forEach((publishStatus) => {
+      it(`archives saved CSV rows before cleanup when publication is ${publishStatus}`, async () => {
+        const job = publicationJob('IN_PROGRESS', publishStatus);
+        const result = job.getResult();
+        const context = makeContext(job);
+        exchangeAndPersistStub.resolves('access-token');
+        classifyPromptsHandlerStub.resolves(result);
+        job.save.callsFake(async () => {
+          expect(job.getMetadata().failureArtifact).to.include({
+            status: 'preserved', bucket: 'private-bucket', key: archiveKey,
+          });
+        });
+
+        await run({ jobId: job.getId() }, context);
+
+        expect(archiveFailedPromptImportCsvStub).to.have.been.calledOnceWithExactly(context, {
+          sourceKey, orgId: 'org', brandId: 'brand', jobId: job.getId(),
+        });
+        expect(archiveFailedPromptImportCsvStub).to.have.been.calledBefore(job.save);
+        expect(job.save).to.have.been.calledBefore(deleteStoredCsvStub);
+        expect(deleteStoredCsvStub).to.have.been.calledOnceWithExactly(context, sourceKey);
+        expect(job.getStatus()).to.equal('COMPLETED');
+        expect(job.getResult()).to.equal(result);
+        expect(result).not.to.have.property('failureArtifact');
+        expect(classifyPromptsHandlerStub).to.have.been.calledOnce;
+        expect(claimPromptImportAlertStub).not.to.have.been.called;
+        expect(reportCsvImportStub).not.to.have.been.called;
+        const pendingLog = context.log.info.getCalls()
+          .find((call) => call.args[0] === 'SERENITY_CSV_IMPORT');
+        expect(pendingLog.args[1]).to.include({ kind: 'pending', outcome: 'publishUnconfirmed' });
+      });
+    });
+
+    it('retains the source when publication is unconfirmed and archiving fails', async () => {
+      const job = publicationJob();
+      const result = job.getResult();
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.resolves(result);
+      archiveFailedPromptImportCsvStub.rejects(Object.assign(new Error('archive unavailable'), {
+        code: 'S3_UNAVAILABLE',
+      }));
+
+      await run({ jobId: job.getId() }, context);
+
+      expect(archiveFailedPromptImportCsvStub).to.have.been.calledTwice;
+      expect(job.save).to.have.been.calledOnce;
+      expect(job.getMetadata().failureArtifact).to.include({
+        status: 'archive_failed', stagingKey: sourceKey, errorCode: 'S3_UNAVAILABLE',
+      });
+      expect(deleteStoredCsvStub).not.to.have.been.called;
+      expect(job.getStatus()).to.equal('COMPLETED');
+      expect(job.getResult()).to.equal(result);
+      expect(reportCsvImportStub).not.to.have.been.called;
+    });
+
+    it('retains the source when the unconfirmed publication result cannot be saved', async () => {
+      const job = publicationJob();
+      const context = makeContext(job);
+      context.getRemainingTimeInMillis = () => 0;
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.resolves(job.getResult());
+      job.save.rejects(new Error('terminal save unavailable'));
+
+      await expect(run({ jobId: job.getId() }, context))
+        .to.be.rejectedWith('terminal save unavailable');
+
+      expect(archiveFailedPromptImportCsvStub).to.have.been.calledOnce;
+      expect(job.save).to.have.been.calledOnce;
+      expect(deleteStoredCsvStub).not.to.have.been.called;
+      expect(invalidateStub).not.to.have.been.called;
+    });
+
+    it('retains an older unconfirmed upload without an archive on duplicate delivery', async () => {
+      const job = publicationJob('COMPLETED');
+
+      await run({ jobId: job.getId() }, makeContext(job));
+
+      expect(deleteStoredCsvStub).not.to.have.been.called;
+      expect(archiveFailedPromptImportCsvStub).not.to.have.been.called;
+      expect(exchangeAndPersistStub).not.to.have.been.called;
+      expect(classifyPromptsHandlerStub).not.to.have.been.called;
+    });
+
+    [false, true].forEach((saveFails) => {
+      it(`recovers an unconfirmed upload archive on redelivery; metadata save fails: ${saveFails}`, async () => {
+        const job = publicationJob('COMPLETED');
+        const result = job.getResult();
+        job.setMetadata({
+          ...job.getMetadata(),
+          failureArtifact: { status: 'archive_failed', stagingKey: sourceKey },
+        });
+        if (saveFails) {
+          job.save.rejects(new Error('archive metadata unavailable'));
+        }
+        const context = makeContext(job);
+
+        await run({ jobId: job.getId() }, context);
+
+        expect(archiveFailedPromptImportCsvStub).to.have.been.calledOnce;
+        expect(job.save).to.have.been.calledOnce;
+        expect(job.getMetadata().failureArtifact).to.include({
+          status: 'preserved', key: archiveKey,
+        });
+        if (saveFails) {
+          expect(deleteStoredCsvStub).not.to.have.been.called;
+        } else {
+          expect(deleteStoredCsvStub).to.have.been.calledOnceWithExactly(context, sourceKey);
+          expect(job.save).to.have.been.calledBefore(deleteStoredCsvStub);
+        }
+        expect(job.getStatus()).to.equal('COMPLETED');
+        expect(job.getResult()).to.equal(result);
+        expect(exchangeAndPersistStub).not.to.have.been.called;
+        expect(classifyPromptsHandlerStub).not.to.have.been.called;
+      });
+    });
+
+    it('reuses a preserved publication archive without repeating processing on redelivery', async () => {
+      const job = publicationJob('COMPLETED');
+      job.setMetadata({
+        ...job.getMetadata(),
+        failureArtifact: { status: 'preserved', bucket: 'private-bucket', key: archiveKey },
+      });
+      const context = makeContext(job);
+
+      await run({ jobId: job.getId() }, context);
+
+      expect(deleteStoredCsvStub).to.have.been.calledOnceWithExactly(context, sourceKey);
+      expect(archiveFailedPromptImportCsvStub).not.to.have.been.called;
+      expect(job.save).not.to.have.been.called;
+      expect(exchangeAndPersistStub).not.to.have.been.called;
+      expect(classifyPromptsHandlerStub).not.to.have.been.called;
+    });
+
+    it('cleans up a confirmed successful CSV import without creating an archive', async () => {
+      const job = publicationJob();
+      const context = makeContext(job);
+      const result = {
+        ...job.getResult(),
+        outcome: 'SUCCEEDED',
+        published: true,
+        publishResults: [{ projectId: 'project-1', published: true, publishStatus: 'done' }],
+      };
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.resolves(result);
+
+      await run({ jobId: job.getId() }, context);
+
+      expect(deleteStoredCsvStub).to.have.been.calledOnceWithExactly(context, sourceKey);
+      expect(job.save).to.have.been.calledBefore(deleteStoredCsvStub);
+      expect(archiveFailedPromptImportCsvStub).not.to.have.been.called;
+      expect(job.getMetadata()).not.to.have.property('failureArtifact');
+      expect(job.getStatus()).to.equal('COMPLETED');
+      expect(job.getResult()).to.equal(result);
+    });
+  });
+
   it('leases planning work, preserves blocked progress, fails explicitly and cleans up the token', async () => {
     const job = makeJob('IN_PROGRESS', 'serenity-alias-reconciliation-plan');
     exchangeAndPersistStub.resolves({ access_token: 'ims' });

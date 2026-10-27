@@ -258,17 +258,19 @@ async function recordProvisioningFailure(context, log, jobId, metadata, failureR
   }
 }
 
-function isTerminalPromptImportFailure(job) {
+function shouldPreservePromptImportCsv(job) {
   const { outcome } = classifyPromptImportOutcome({
     status: job.getStatus(),
     error: job.getError?.(),
     result: job.getResult?.() ?? {},
   });
-  return Boolean(outcome && outcome !== 'publishUnconfirmed');
+  // Publication uncertainty is not a terminal failure for alerting, but its
+  // original upload still needs the same recovery artifact before cleanup.
+  return Boolean(outcome);
 }
 
 /**
- * Archives the original CSV before persisting/notifying any terminal failure.
+ * Archives the original CSV for processing failures or unconfirmed publication.
  * Artifact errors are recorded separately and never replace the import outcome.
  *
  * @param {object} context
@@ -279,7 +281,7 @@ async function preserveFailedPromptImportCsv(context, job) {
   if (metadata?.mode !== 'promptImport' || metadata?.input?.kind !== 'csv') {
     return null;
   }
-  if (!isTerminalPromptImportFailure(job)) {
+  if (!shouldPreservePromptImportCsv(job)) {
     return null;
   }
 
@@ -343,7 +345,7 @@ async function cleanupStoredPromptImportCsv(context, job, jobId) {
   if (!key) {
     return;
   }
-  if (isTerminalPromptImportFailure(job)) {
+  if (shouldPreservePromptImportCsv(job)) {
     let artifact = metadata.failureArtifact;
     if (artifact?.status === 'archive_failed') {
       artifact = await preserveFailedPromptImportCsv(context, job);
