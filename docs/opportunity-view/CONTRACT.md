@@ -1,7 +1,7 @@
 ---
 title: Lean Opportunity View API
 status: implemented
-last_verified: 2026-10-16
+last_verified: 2026-10-26
 ---
 
 # Lean Opportunity View API
@@ -51,7 +51,8 @@ pins that name and the route's LLMO-only gating.
 - `summary` contains type-specific header metrics. `report` contains curated structured content. `rows`, `facets`, and `warnings` exist only where meaningful for that family.
 - Numeric data is finite numbers or null. Real zero stays zero. Missing, blank, boolean, and non-numeric values do not become fabricated measured zeroes.
 - Record-carried text can be localized; type-invariant copy, formatting, labels, colors, and column/action catalogs belong to consumers or OpenAPI.
-- Navigation links are HTTP(S)-allowlisted or null. A reference the stored record keeps as a
+- Navigation links are HTTP(S)-allowlisted or null. One exception: a `toc` entry's `href` is an
+  in-page fragment (`#...`) or null, because a table of contents links only within its page. A reference the stored record keeps as a
   root-relative path stays one, as the FAQ sources do, since the alternative is dropping a real
   reference for want of an origin; anything that is neither form is dropped rather than passed
   through, so a consumer never renders a `javascript:` value this view handed it. Raw internal
@@ -226,7 +227,7 @@ because a consumer porting from the UI's field names will look for the old one.
 ### Per-suggestion content is the record-carried value
 
 A curated suggestion carries the values stored on that suggestion, not the type's boilerplate.
-Three rules follow from it, and each had a counterexample worth naming:
+Five rules follow from it, and each had a counterexample worth naming:
 
 - **The customer's edit wins.** Where an edit overlay exists it is both what the UI shows and
   what an applied fix writes, so the view's `suggested` / `newValue` is the edit when present and
@@ -236,7 +237,22 @@ Three rules follow from it, and each had a counterexample worth naming:
   store one generated sentence for every occurrence of a check, and the per-suggestion fix only
   in `transformRules`. The view reads the transform rule where the suggestion carries one and
   falls back to the stored recommendation otherwise; emitting the sentence alone made each row's
-  guidance identical to every other row's.
+  guidance identical to every other row's. A `headings` transform rule whose heading has no text
+  proposes an empty heading, so `suggested` is `''` there: the sentence would read as the
+  heading's text. `headings` also carries the check's stored `checkTitle`, which the app shows on
+  every suggestion.
+- **Nested payloads are read where they are stored.** `content-freshness` records nest their
+  fields under `data.opportunity` in snake case; the view mirrors them onto the flat names,
+  including `days_since_update` and `product_link_already_present`, which every stored record
+  carries and which decide the row's `staleness` and `productLink`. The row's `pageUpdatedAt` is
+  computed, not record-carried: the primary suggestion's creation time less its stored days since
+  update, as the app computes the "last updated" date it shows. It is the page's date, not the
+  opportunity's (`opportunityUpdatedAt`).
+- **What the app renders travels with the text form.** `toc` keeps `recommendedAction` (the
+  proposed TOC as `# <text>` lines) and adds `entries`: each link's text, its in-page fragment
+  (any other href is dropped) and its `toc-sub` sub-entry flag, so a consumer can render the
+  links the stored tree holds. `summarization` carries the section's stored CSS `selector`, which
+  the app links to the section through.
 - **Formatting stays with the consumer.** `meta-tags` stores the multiple-H1 case as a
   JSON-encoded array in `current`; the view passes it through unparsed, because joining it into
   a display list is formatting rather than a value.

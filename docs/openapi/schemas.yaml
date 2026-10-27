@@ -23781,12 +23781,17 @@ LeanOpportunityPageSuggestionFaq:
 LeanOpportunityPageSuggestionHeadings:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, checkType, current, suggested, suggestedTag, explanation, isAISuggested]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, checkType, checkTitle, current, suggested, suggestedTag, explanation, isAISuggested]
   properties:
     <<: *leanPageSuggStateProps
     checkType:
       type: [string, 'null']
       description: Heading check type (for example heading-missing-h1, heading-h1-length).
+    checkTitle:
+      type: [string, 'null']
+      description: >-
+        The check's display title, as stored on the suggestion (for example Invalid Heading
+        Order). Null when unstored; falling back to checkType for display is the consumer's.
     current:
       type: [string, 'null']
     suggested:
@@ -23794,7 +23799,8 @@ LeanOpportunityPageSuggestionHeadings:
       description: >-
         The proposed heading. Taken from the suggestion's transform rules where it carries one
         (heading-order-invalid), whose stored recommendedAction is one boilerplate sentence
-        shared by every occurrence of the check; otherwise the stored recommendedAction.
+        shared by every occurrence of the check; otherwise the stored recommendedAction. A
+        transform rule whose heading has no text gives an empty string, not the sentence.
     suggestedTag:
       type: [string, 'null']
       description: >-
@@ -23859,7 +23865,7 @@ LeanOpportunityPageSuggestionStructuredData:
 LeanOpportunityPageSuggestionToc:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, checkTitle, checkType, recommendedAction, highImpact, explanation, isEdited, isAISuggested]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, checkTitle, checkType, recommendedAction, entries, highImpact, explanation, isEdited, isAISuggested]
   properties:
     <<: *leanPageSuggStateProps
     checkTitle:
@@ -23872,6 +23878,25 @@ LeanOpportunityPageSuggestionToc:
         The proposed table of contents, as newline-separated anchor lines taken from the
         suggestion's transform rules where it carries them; otherwise the stored
         recommendedAction, which is a generated per-check-type sentence.
+    entries:
+      type: [array, 'null']
+      description: >-
+        The proposed table of contents as structure, in order, from the suggestion's transform
+        rules: each link's text, its in-page fragment, and whether it is a sub-entry. Null when
+        the suggestion carries no transform rule with a link.
+      items:
+        type: object
+        additionalProperties: false
+        required: [text, href, sub]
+        properties:
+          text:
+            type: string
+          href:
+            type: [string, 'null']
+            description: The link's in-page fragment (starting with #); null for any other href.
+          sub:
+            type: boolean
+            description: True for a sub-entry (a list item of class toc-sub).
     highImpact:
       type: [boolean, 'null']
       description: Stored high-impact pin flag; pinned suggestions sort ahead of scored ones.
@@ -23888,7 +23913,7 @@ LeanOpportunityPageSuggestionToc:
 LeanOpportunityPageSuggestionSummarization:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, section, summary, fullPage, keyPoints, depthLift, isEdited]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, section, summary, fullPage, keyPoints, depthLift, selector, isEdited]
   properties:
     <<: *leanPageSuggStateProps
     section:
@@ -23903,6 +23928,12 @@ LeanOpportunityPageSuggestionSummarization:
       type: [boolean, 'null']
     depthLift:
       type: [number, 'null']
+    selector:
+      type: [string, 'null']
+      description: >-
+        The CSS selector of the summarized section, from the suggestion's transform rules. The
+        app links to the section through it. Opaque stored data: pass it only to
+        querySelector (inside a try/catch), never into CSS text or a URL. Null when unstored.
     isEdited:
       type: boolean
       description: Whether a customer has edited the suggestion.
@@ -24191,7 +24222,7 @@ LeanOpportunityPageRowReadability:
 LeanOpportunityPageRowContentFreshness:
   type: object
   additionalProperties: false
-  required: [id, scope, url, buckets, edgeStatus, traffic, productLink, staleness, suggestions]
+  required: [id, scope, url, buckets, edgeStatus, traffic, productLink, staleness, pageUpdatedAt, suggestions]
   properties:
     <<: *leanPageRowBaseProps
     productLink:
@@ -24201,6 +24232,13 @@ LeanOpportunityPageRowContentFreshness:
     staleness:
       type: [number, 'null']
       description: Days behind competitors, falling back to days since update; null when unknown.
+    pageUpdatedAt:
+      type: [string, 'null']
+      format: date-time
+      description: >-
+        When the page itself was last updated, computed as the app computes it: the row's primary
+        suggestion's creation time less its stored days since update. Not the opportunity's
+        updated date (opportunityUpdatedAt). Null when either is unknown or invalid.
     suggestions:
       type: array
       items:

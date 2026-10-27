@@ -72,26 +72,11 @@ function sourceRef(value) {
   return /^https?:\/\//i.test(str) || str.startsWith('/') ? str : null;
 }
 
-/** Joins the anchor text of a HAST tree as newline-separated `# <text>` lines (TOC action). */
-function hastAnchors(node) {
-  const content = (item) => (item?.type === 'text' ? item.value || ''
-    : records(item?.children).map(content).join(''));
-  const links = [];
-  const walk = (item) => {
-    if (!object(item)) {
-      return;
-    }
-    if (item.type === 'element' && item.tagName === 'a') {
-      const value = content(item).trim();
-      if (value) {
-        links.push(`# ${value}`);
-      }
-      return;
-    }
-    records(item.children).forEach(walk);
-  };
-  walk(node);
-  return links.length ? links.join('\n') : null;
+/** True when a HAST element's className holds `name` (an array, or a space-separated string). */
+function hasClass(item, name) {
+  const value = record(item?.properties).className;
+  const names = Array.isArray(value) ? value : (text(value) ?? '').split(/\s+/);
+  return names.includes(name);
 }
 
 /**
@@ -108,11 +93,53 @@ function hastText(node) {
     if (!object(item)) {
       return '';
     }
-    return item.type === 'text' ? item.value || ''
+    return item.type === 'text' ? text(item.value) ?? ''
       : records(item.children).map(content).join('');
   };
   const value = content(node).replace(/\s+/g, ' ').trim();
   return value || null;
+}
+
+/**
+ * The entries of a stored table of contents, in order: each link's text, its in-page fragment
+ * (`#...`; any other href is dropped, so no other scheme reaches a consumer's link), and whether
+ * its list item is a sub-entry (`toc-sub`). Null when the tree holds no link.
+ */
+function hastTocEntries(node) {
+  const entries = [];
+  const walk = (item, sub) => {
+    if (!object(item)) {
+      return;
+    }
+    if (item.type === 'element' && item.tagName === 'a') {
+      const value = hastText(item);
+      const href = text(record(item.properties).href);
+      if (value) {
+        entries.push({ text: value, href: href?.startsWith('#') ? href : null, sub });
+      }
+      return;
+    }
+    const isSub = sub || (item.tagName === 'li' && hasClass(item, 'toc-sub'));
+    records(item.children).forEach((child) => walk(child, isSub));
+  };
+  walk(node, false);
+  return entries.length ? entries : null;
+}
+
+/**
+ * The proposed TOC, from the transform rules where the suggestion carries one: `entries` as
+ * structure, so a consumer can render its links and sub-entries, and `recommendedAction` as
+ * `# <text>` lines built from the same entries. Without a linked tree, the stored
+ * `recommendedAction` (a generated per-check-type sentence) and no entries.
+ */
+function tocContent(data) {
+  const entries = hastTocEntries(record(data.transformRules).value);
+  return {
+    recommendedAction: entries
+      ? entries.map((entry) => `# ${entry.text}`).join('\n')
+      : text(data.recommendedAction),
+    entries,
+  };
 }
 
 /**
@@ -214,7 +241,7 @@ function tierOf(data) {
 }
 
 function productLinkOf(data) {
-  if (data.productLinkAlreadyPresent ?? data.product_link_already_present) {
+  if (bool(data.productLinkAlreadyPresent ?? data.product_link_already_present)) {
     return 'already-present';
   }
   return (data.productLinkUrl ?? data.product_link_url) ? 'added' : 'none';
@@ -249,16 +276,25 @@ const CONTENT = {
       isEdited: bool(data.isEdited) ?? false,
     };
   },
-  headings: (data) => ({
-    checkType: text(data.checkType),
-    current: text(data.currentValue),
-    // transformRules first: see `hastText`. Only `heading-order-invalid` carries one today, so
-    // every other check keeps its stored `recommendedAction` untouched.
-    suggested: hastText(record(data.transformRules).value) ?? text(data.recommendedAction),
-    suggestedTag: hastTagName(record(data.transformRules).value),
-    explanation: text(data.explanation),
-    isAISuggested: bool(data.isAISuggested) ?? false,
-  }),
+  headings: (data) => {
+    const tree = record(data.transformRules).value;
+    const suggestedTag = hastTagName(tree);
+    return {
+      checkType: text(data.checkType),
+      // The check's display title, as stored on every suggestion; the app shows it on each
+      // suggestion and falls back to `checkType` only when it is absent.
+      checkTitle: text(data.checkTitle),
+      current: text(data.currentValue),
+      // transformRules first: see `hastText`. Only `heading-order-invalid` carries one today, so
+      // every other check keeps its stored `recommendedAction` untouched. A tree whose heading
+      // has no text proposes an empty heading: falling back to the shared sentence there would
+      // present that sentence as the heading's text.
+      suggested: hastText(tree) ?? (suggestedTag !== null ? '' : text(data.recommendedAction)),
+      suggestedTag,
+      explanation: text(data.explanation),
+      isAISuggested: bool(data.isAISuggested) ?? false,
+    };
+  },
   'meta-tags': (data) => ({
     tagName: text(data.tagName),
     issue: text(data.issue),
@@ -285,8 +321,7 @@ const CONTENT = {
     // `recommendedAction` a generated per-checkType sentence and `transformRules` the actual
     // proposed TOC, so stored-text-first made the anchor extraction dead code and emitted the
     // generic sentence for every row.
-    recommendedAction:
-      hastAnchors(record(data.transformRules).value) ?? text(data.recommendedAction),
+    ...tocContent(data),
     highImpact: bool(data.highImpact),
     explanation: text(data.explanation),
     isEdited: bool(data.isEdited) ?? false,
@@ -299,6 +334,8 @@ const CONTENT = {
     fullPage: bool(data.fullPage),
     keyPoints: bool(data.keyPoints),
     depthLift: finite(data.depthLift),
+    // The CSS selector of the summarized section; the app links to the section through it.
+    selector: text(record(data.transformRules).selector),
     isEdited: bool(data.isEdited) ?? false,
   }),
   readability: (data) => ({
@@ -528,6 +565,12 @@ function normalizeFreshness(data) {
    * 'none'` -- a wrong value in an emitted required field, not merely a missing one.
    */
   fill('needs_review_reason', opp.needs_review_reason);
+  // Every stored record nests these two, and the row's product link and staleness read them:
+  // without them a row reported 'added' for a link already on the page, and no staleness.
+  fill('product_link_already_present', opp.product_link_already_present);
+  fill('days_since_update', opp.days_since_update);
+  // `competitive_gap_days` stays nested on purpose: the app does not mirror it, so its staleness
+  // column shows the days since update, and `stalenessOf` must show the same value.
   fill('primaryKeywordRanking', opp.primary_keyword_ranking);
   fill('product_link_url', opp.product_link_url);
   fill('product_link_title', opp.product_link_title);
@@ -875,7 +918,7 @@ function buildGroups(type, config, suggestions, context) {
     const reconciled = reconcile({ ...raw, data }, context.experiments);
     const memberships = context.bucketsEvaluable ? membershipsOf(config, reconciled) : null;
     const item = {
-      id: raw.id, status: reconciled.status, data, memberships,
+      id: raw.id, status: reconciled.status, data, memberships, createdAt: raw.createdAt,
     };
     const bucket = config.grouping === 'bucket-url' ? (memberships?.[0] ?? null) : null;
     const key = groupKey(type, config, url, data, bucket);
@@ -966,6 +1009,23 @@ function stalenessOf(data) {
   return gap ?? since;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * When the page was last updated: the primary suggestion's creation time less its stored days
+ * since update. Null when either is missing or invalid.
+ */
+function pageUpdatedAtOf(item) {
+  const days = finite(item?.data.daysSinceUpdate ?? item?.data.days_since_update);
+  const created = typeof item?.createdAt === 'string' ? Date.parse(item.createdAt) : NaN;
+  if (days === null || days < 0 || !Number.isFinite(created)) {
+    return null;
+  }
+  // A day count past the Date range gives an invalid date, whose toISOString() throws.
+  const date = new Date(created - days * DAY_MS);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
 function presentRow(type, config, group, context) {
   const { items } = group;
   const scope = rowScope(type, config, group);
@@ -999,6 +1059,7 @@ function presentRow(type, config, group, context) {
   if (config.rowFreshness) {
     row.productLink = productLinkOf(group.data);
     row.staleness = stalenessOf(group.data);
+    row.pageUpdatedAt = pageUpdatedAtOf(items[0]);
   }
   if (config.rowProduct) {
     const content = commerceContent(group.data);

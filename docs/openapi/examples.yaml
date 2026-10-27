@@ -2957,6 +2957,7 @@ lean-opportunity-page-summarization:
             fullPage: false
             keyPoints: true
             depthLift: 0.4
+            selector: main > section:nth-of-type(2)
             isEdited: false
 
 lean-opportunity-page-commerce:

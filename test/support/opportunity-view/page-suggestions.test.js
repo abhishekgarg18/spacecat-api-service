@@ -182,6 +182,7 @@ describe('lean Page Suggestions view', () => {
         edgeDeployed: false,
         edgeDeployedAt: null,
         checkType: 'heading-missing-h1',
+        checkTitle: null,
         current: null,
         suggested: 'Add H1',
         suggestedTag: null,
@@ -220,6 +221,52 @@ describe('lean Page Suggestions view', () => {
       expect(suggestion.suggestedTag).to.equal('h2');
       expect(suggestion.explanation)
         .to.equal('Heading levels should increase by one. Invalid jump: h1 -> h3');
+    });
+
+    it('carries the stored check title', () => {
+      const result = build(input('headings', [{
+        id: 'h1',
+        status: 'NEW',
+        data: { url: 'https://example.test/a', checkType: 'heading-missing-h1', checkTitle: 'Missing H1' },
+      }], okHits({})));
+      expect(result.rows[0].suggestions[0].checkTitle).to.equal('Missing H1');
+    });
+
+    it('proposes an empty heading, not the shared sentence, when the transform rule has no text', () => {
+      const result = build(input('headings', [{
+        id: 'order',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/a',
+          checkType: 'heading-order-invalid',
+          recommendedAction: 'Adjust heading levels to maintain proper hierarchy.',
+          transformRules: {
+            value: {
+              type: 'root',
+              children: [{
+                type: 'element', tagName: 'h4', properties: {}, children: [{ type: 'text', value: '' }],
+              }],
+            },
+          },
+        },
+      }], okHits({})));
+      const suggestion = result.rows[0].suggestions[0];
+      expect(suggestion.suggested).to.equal('');
+      expect(suggestion.suggestedTag).to.equal('h4');
+    });
+
+    it('reads the text of a tree with no element before the stored sentence', () => {
+      const result = build(input('headings', [{
+        id: 'text-only',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/a',
+          checkType: 'heading-order-invalid',
+          recommendedAction: 'Adjust heading levels to maintain proper hierarchy.',
+          transformRules: { value: { type: 'root', children: [{ type: 'text', value: 'Our Process' }] } },
+        },
+      }], okHits({})));
+      expect(result.rows[0].suggestions[0]).to.include({ suggested: 'Our Process', suggestedTag: null });
     });
 
     it('keeps the stored recommendation for checks that carry no transform rule', () => {
@@ -407,6 +454,108 @@ describe('lean Page Suggestions view', () => {
       expect(suggestion.explanation).to.equal('This page has no table of contents.');
     });
 
+    it('carries the TOC as entries with fragment links and sub-entries', () => {
+      const link = (href, value) => ({
+        type: 'element', tagName: 'a', properties: { href }, children: [{ type: 'text', value }],
+      });
+      const result = build(input('toc', [{
+        id: 'entries',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/a',
+          transformRules: {
+            value: {
+              type: 'root',
+              children: [{
+                type: 'element',
+                tagName: 'nav',
+                properties: { className: ['toc'] },
+                children: [{
+                  type: 'element',
+                  tagName: 'ul',
+                  properties: {},
+                  children: [
+                    {
+                      type: 'element', tagName: 'li', properties: {}, children: [link('#intro', 'Intro')],
+                    },
+                    {
+                      type: 'element',
+                      tagName: 'li',
+                      properties: { className: ['toc-sub'] },
+                      children: [link('https://example.test/elsewhere', 'Setup')],
+                    },
+                  ],
+                }],
+              }],
+            },
+          },
+        },
+      }], okHits({})));
+      expect(result.rows[0].suggestions[0].entries).to.deep.equal([
+        { text: 'Intro', href: '#intro', sub: false },
+        { text: 'Setup', href: null, sub: true },
+      ]);
+    });
+
+    it('reads a string className, marks entries nested under a sub-entry, drops empty links', () => {
+      const el = (tagName, properties, children) => ({
+        type: 'element', tagName, properties, children,
+      });
+      const link = (href, value) => el('a', { href }, [{ type: 'text', value }]);
+      const result = build(input('toc', [{
+        id: 'shapes',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/a',
+          transformRules: {
+            value: {
+              type: 'root',
+              children: [el('ul', {}, [
+                el('li', { className: 'item toc-sub' }, [link('#a', 'A\n  first')]),
+                el('li', { className: ['toc-sub'] }, [el('ul', {}, [el('li', {}, [link('#b', 'B')])])]),
+                el('li', {}, [link('#c', '   ')]),
+              ])],
+            },
+          },
+        },
+      }], okHits({})));
+      const [suggestion] = result.rows[0].suggestions;
+      expect(suggestion.entries).to.deep.equal([
+        { text: 'A first', href: '#a', sub: true },
+        { text: 'B', href: '#b', sub: true },
+      ]);
+      // The text form is built from the same entries, so both read the same text.
+      expect(suggestion.recommendedAction).to.equal('# A first\n# B');
+    });
+
+    it('ignores a non-string className or text value instead of failing the view', () => {
+      const crafted = { toString: 'x' };
+      const result = build(input('toc', [{
+        id: 'crafted',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/a',
+          transformRules: {
+            value: {
+              type: 'root',
+              children: [{
+                type: 'element',
+                tagName: 'li',
+                properties: { className: crafted },
+                children: [{
+                  type: 'element',
+                  tagName: 'a',
+                  properties: { href: '#a' },
+                  children: [{ type: 'text', value: 'A' }, { type: 'text', value: crafted }, { type: 'text' }],
+                }],
+              }],
+            },
+          },
+        },
+      }], okHits({})));
+      expect(result.rows[0].suggestions[0].entries).to.deep.equal([{ text: 'A', href: '#a', sub: false }]);
+    });
+
     it('falls back to the stored recommendation when there is no transform rule', () => {
       const result = build(input('toc', [{
         id: 'plain',
@@ -416,6 +565,7 @@ describe('lean Page Suggestions view', () => {
         },
       }], okHits({})));
       expect(result.rows[0].suggestions[0].recommendedAction).to.equal('Add TOC');
+      expect(result.rows[0].suggestions[0].entries).to.equal(null);
     });
   });
 
@@ -556,6 +706,20 @@ describe('lean Page Suggestions view', () => {
   });
 
   describe('summarization url resolution', () => {
+    it('carries the section selector the app links through', () => {
+      const result = build(input('summarization', [{
+        id: 'section',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/guide',
+          title: 'Overview',
+          summarizationText: 'A concise overview.',
+          transformRules: { selector: 'main > section:nth-of-type(2)', action: 'insertAfter' },
+        },
+      }], okHits({})));
+      expect(result.rows[0].suggestions[0].selector).to.equal('main > section:nth-of-type(2)');
+    });
+
     it('resolves a pageUrl-only suggestion, which used to be dropped', () => {
       // `urlFields` listed only `url` while the UI reads `url || pageUrl`.
       const result = build(input('summarization', [{
@@ -849,6 +1013,85 @@ describe('lean Page Suggestions view', () => {
       expect(result.rows[0].traffic).to.equal(42);
     });
 
+    it('reads the nested days since update and already-present link, and dates the last update', () => {
+      const result = build(input('content-freshness', [{
+        id: 'nested',
+        status: 'NEW',
+        createdAt: '2026-10-10T12:00:00.000Z',
+        data: {
+          opportunity: {
+            page_url: 'https://example.test/a',
+            suggested_paragraph: 'Fresh',
+            product_link_url: 'https://example.test/shop/beans',
+            product_link_already_present: true,
+            days_since_update: 10,
+          },
+        },
+      }], okHits({})));
+      const [row] = result.rows;
+      expect(row.productLink).to.equal('already-present');
+      expect(row.staleness).to.equal(10);
+      expect(row.pageUpdatedAt).to.equal('2026-09-30T12:00:00.000Z');
+      expect(row.suggestions[0])
+        .to.include({ productLinkAlreadyPresent: true, daysSinceUpdate: 10 });
+    });
+
+    it('has no last update for a day count past the date range, and still builds the view', () => {
+      const result = build(input('content-freshness', [{
+        id: 'huge',
+        status: 'NEW',
+        createdAt: '2026-10-10T12:00:00.000Z',
+        data: { url: 'https://example.test/a', suggested_paragraph: 'Fresh', days_since_update: 1e12 },
+      }], okHits({})));
+      expect(result.rows).to.have.length(1);
+      expect(result.rows[0].pageUpdatedAt).to.equal(null);
+    });
+
+    it('has no page date for negative days or an unparseable creation time', () => {
+      const result = build(input('content-freshness', [{
+        id: 'negative',
+        status: 'NEW',
+        createdAt: '2026-10-10T12:00:00.000Z',
+        data: { url: 'https://example.test/a', suggested_paragraph: 'Fresh', days_since_update: -1 },
+      }, {
+        id: 'bad-created',
+        status: 'NEW',
+        createdAt: 'not a date',
+        data: { url: 'https://example.test/b', suggested_paragraph: 'Fresh', days_since_update: 3 },
+      }], okHits({})));
+      expect(result.rows.map((row) => row.pageUpdatedAt)).to.deep.equal([null, null]);
+    });
+
+    it('dates a two-suggestion row from its primary suggestion', () => {
+      const result = build(input('content-freshness', [{
+        id: 'b-review',
+        status: 'NEW',
+        createdAt: '2026-10-10T00:00:00.000Z',
+        data: {
+          url: 'https://example.test/a', suggested_paragraph: 'Fresh', tier: 'Needs review', days_since_update: 1,
+        },
+      }, {
+        id: 'a-autofix',
+        status: 'NEW',
+        createdAt: '2026-10-20T00:00:00.000Z',
+        data: {
+          url: 'https://example.test/a', suggested_paragraph: 'Fresh', tier: 'Autofix-ready', days_since_update: 5,
+        },
+      }], okHits({})));
+      const [row] = result.rows;
+      expect(row.suggestions[0].id).to.equal('a-autofix');
+      expect(row.pageUpdatedAt).to.equal('2026-10-15T00:00:00.000Z');
+    });
+
+    it('has no last update without a creation time', () => {
+      const result = build(input('content-freshness', [{
+        id: 'no-created',
+        status: 'NEW',
+        data: { url: 'https://example.test/a', suggested_paragraph: 'Fresh', days_since_update: 3 },
+      }], okHits({})));
+      expect(result.rows[0].pageUpdatedAt).to.equal(null);
+    });
+
     it('reports an already-present product link rather than an added one', () => {
       const result = build(input('content-freshness', [{
         id: 'present',
@@ -862,6 +1105,21 @@ describe('lean Page Suggestions view', () => {
       }], okHits({})));
       expect(result.rows[0].productLink).to.equal('already-present');
       expect(result.rows[0].suggestions[0].productLinkAlreadyPresent).to.equal(true);
+    });
+
+    it('reads only a real boolean as an already-present product link', () => {
+      const result = build(input('content-freshness', [{
+        id: 'string-flag',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/a',
+          suggested_paragraph: 'Fresh',
+          product_link_url: 'https://example.test/shop/beans',
+          product_link_already_present: 'false',
+        },
+      }], okHits({})));
+      expect(result.rows[0].productLink).to.equal('added');
+      expect(result.rows[0].suggestions[0].productLinkAlreadyPresent).to.equal(false);
     });
   });
 
