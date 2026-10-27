@@ -1,3 +1,10 @@
+## [1.893.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.893.1...v1.893.2) (2026-10-27)
+
+
+### Bug Fixes
+
+* diagnose unexpected Brand24 creation response shapes ([#293](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/293)) ([efdd93e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/efdd93e87341ae308f4b86afe932e663a7baa726))
+
 ## [1.893.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.893.0...v1.893.1) (2026-10-27)
 
 
