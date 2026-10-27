@@ -1,3 +1,10 @@
+## [1.891.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.891.2...v1.891.3) (2026-10-27)
+
+
+### Bug Fixes
+
+* **suggestions:** exempt patchContent from executable-content validation (SITES-54654) ([#285](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/285)) ([6ba0bc0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6ba0bc07aad69f1f1ab325a004b72a814bcb4aec)), closes [#132](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/132) [Adobe-AEM-Sites/mystique#1497](https://github.com/Adobe-AEM-Sites/mystique/issues/1497) [#132](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/132)
+
 ## [1.891.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.891.1...v1.891.2) (2026-10-27)
 
 
