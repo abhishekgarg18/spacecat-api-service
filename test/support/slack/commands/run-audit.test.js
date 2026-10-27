@@ -60,11 +60,11 @@ describe('RunAuditCommand', () => {
   };
 
   beforeEach(() => {
-    mockBrandTargetResolver.resolve = sinon.stub().callsFake(async (ctx, site) => ({
+    mockBrandTargetResolver.resolve = sinon.stub().callsFake(async (ctx, site, auditData) => ({
       organizationId: site.getOrganizationId?.(),
       siteId: site.getId(),
       brandId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      data: {},
+      data: auditData === undefined ? {} : JSON.parse(auditData),
     }));
     dataAccessStub = {
       Configuration: { findLatest: sinon.stub() },
@@ -99,7 +99,7 @@ describe('RunAuditCommand', () => {
       const command = RunAuditCommand(context);
       expect(command.id).to.equal('run-audit');
       expect(command.name).to.equal('Run Audit');
-      expect(command.description).to.equal('Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary.');
+      expect(command.description).to.equal('Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary. For cited/reddit/youtube and offsite-brand-presence: output:v1 (default) or output:v2 (briefs); see help for v2 ceilings and playbooks.');
     });
   });
 
@@ -853,6 +853,254 @@ describe('RunAuditCommand', () => {
           'https://site.com/page-2',
         ]);
       });
+    });
+  });
+
+  describe('Offsite recommendation output controls', () => {
+    const audits = ['cited-analysis', 'reddit-analysis', 'youtube-analysis', 'offsite-brand-presence'];
+    let sandbox;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      dataAccessStub.Site.findByBaseURL.resolves({
+        getId: () => 'site-123',
+        getOrganizationId: () => 'org-123',
+      });
+      dataAccessStub.Configuration.findLatest.resolves(
+        createDefaultConfigurationMock([...audits, 'wikipedia-analysis'], ['LLMO']),
+      );
+      slackContext.channelId = 'C1';
+      slackContext.threadTs = 'T1';
+    });
+
+    afterEach(() => sandbox.restore());
+
+    audits.forEach((auditType) => {
+      it(`defaults ${auditType} to v1 and reports only queue admission`, async () => {
+        await RunAuditCommand(context).handleExecution(['site.com', `audit:${auditType}`], slackContext);
+        const [, message] = sqsStub.sendMessage.firstCall.args;
+        expect(JSON.parse(message.data).output).to.equal('v1');
+        expect(message.auditContext.slackContext).to.deep.equal({ channelId: 'C1', threadTs: 'T1' });
+        expect(slackContext.say.lastCall.args[0]).to.include('output:v1 (strategic recommendations)');
+      });
+
+      it(`normalizes keyword v2 for ${auditType} without changing existing fields`, async () => {
+        await RunAuditCommand(context).handleExecution([
+          'site.com', `audit:${auditType}`, 'output:v2', 'maxRecommendations:2',
+          'maxBriefsPerRecommendation:1', 'playbooks:produce-text,produce-video',
+          'urlLimit:5', 'enableBrandProfile:false', 'mode:existing',
+        ], slackContext);
+        sinon.assert.calledOnce(sqsStub.sendMessage);
+        const data = JSON.parse(sqsStub.sendMessage.firstCall.args[1].data);
+        expect(data).to.deep.include({
+          output: 'v2',
+          maxRecommendations: 2,
+          maxBriefsPerRecommendation: 1,
+          playbooks: ['produce-text', 'produce-video'],
+          urlLimit: '5',
+          enableBrandProfile: 'false',
+          mode: 'existing',
+        });
+        expect(slackContext.say.lastCall.args[0]).to.include('actionable briefs requested');
+        expect(slackContext.say.lastCall.args[0]).to.include('playbooks:produce-text,produce-video');
+      });
+
+      it(`ignores malformed v2-only fields for explicit ${auditType} v1`, async () => {
+        await RunAuditCommand(context).handleExecution([
+          'site.com', `audit:${auditType}`, 'output:v1', 'maxRecommendations:bad',
+          'maxBriefsPerRecommendation:false', 'playbooks:unknown',
+        ], slackContext);
+        const data = JSON.parse(sqsStub.sendMessage.firstCall.args[1].data);
+        expect(data.output).to.equal('v1');
+        expect(data).not.to.have.any.keys('maxRecommendations', 'maxBriefsPerRecommendation', 'playbooks');
+      });
+    });
+
+    it('forwards unfiltered v2 without an implicit text-only list', async () => {
+      await RunAuditCommand(context).execute('run audit site.com audit:reddit-analysis output:v2', slackContext);
+      expect(JSON.parse(sqsStub.sendMessage.firstCall.args[1].data)).to.deep.equal({
+        output: 'v2', maxRecommendations: 3, maxBriefsPerRecommendation: 3,
+      });
+    });
+
+    it('accepts positional JSON with whitespace through the real command tokenizer', async () => {
+      await RunAuditCommand(context).execute('run audit site.com youtube-analysis {"output": "v2", "playbooks": ["produce-video", "produce-text"]}', slackContext);
+      expect(JSON.parse(sqsStub.sendMessage.firstCall.args[1].data)).to.deep.equal({
+        output: 'v2',
+        maxRecommendations: 3,
+        maxBriefsPerRecommendation: 3,
+        playbooks: ['produce-video', 'produce-text'],
+      });
+    });
+
+    it('keeps keyword-like text inside positional JSON values instead of reparsing it as controls', async () => {
+      await RunAuditCommand(context).execute('run audit site.com youtube-analysis {"output": "v2", "note": "Use output:v1 and playbooks:produce-text as examples"}', slackContext);
+      sinon.assert.calledOnce(sqsStub.sendMessage);
+      const data = JSON.parse(sqsStub.sendMessage.firstCall.args[1].data);
+      expect(data.output).to.equal('v2');
+      expect(data.note).to.equal('Use output:v1 and playbooks:produce-text as examples');
+      expect(data).not.to.have.property('playbooks');
+    });
+
+    it('rejects invalid CSV generation controls before downloading sites', async () => {
+      slackContext.files = [{ name: 'sites.csv', url_private: 'https://files.slack.com/offsite-sites.csv' }];
+      const interceptor = nock('https://files.slack.com').get('/offsite-sites.csv');
+      const download = interceptor.reply(200, 'https://site.com,site-123\n');
+      try {
+        await RunAuditCommand(context).execute('run audit audit:reddit-analysis output:v2 maxRecommendations:0', slackContext);
+        expect(download.isDone()).to.equal(false);
+        sinon.assert.notCalled(sqsStub.sendMessage);
+        expect(slackContext.say.lastCall.args[0]).to.include('must be an integer');
+        expect(context.log.warn.lastCall.args[0]).to.equal('Invalid offsite generation controls domain=offsite audit=reddit event=audit_orchestration_start outcome=skip reason=invalid_generation_options');
+        sinon.assert.notCalled(context.log.error);
+      } finally {
+        nock.removeInterceptor(interceptor);
+      }
+    });
+
+    it('rejects invalid generation controls before resolving a brand target', async () => {
+      await RunAuditCommand(context).execute('run audit site.com audit:offsite-brand-presence output:v2 maxRecommendations:0', slackContext);
+      sinon.assert.notCalled(mockBrandTargetResolver.resolve);
+      sinon.assert.notCalled(sqsStub.sendMessage);
+      expect(context.log.warn.lastCall.args[0]).to.include('reason=invalid_generation_options');
+    });
+
+    it('points mixed positional CSV keyword data to the keyword audit syntax before I/O', async () => {
+      slackContext.files = [{ name: 'sites.csv', url_private: 'https://files.slack.com/offsite-sites.csv' }];
+      const interceptor = nock('https://files.slack.com').get('/offsite-sites.csv');
+      const download = interceptor.reply(200, 'https://site.com,site-123\n');
+      try {
+        await RunAuditCommand(context).execute('run audit reddit-analysis output:v2', slackContext);
+        expect(download.isDone()).to.equal(false);
+        sinon.assert.notCalled(sqsStub.sendMessage);
+        expect(slackContext.say.lastCall.args[0]).to.include('audit:reddit-analysis');
+        expect(slackContext.say.lastCall.args[0]).to.include('positional JSON');
+      } finally {
+        nock.removeInterceptor(interceptor);
+      }
+    });
+
+    [
+      'run audit audit:reddit-analysis output:v2 playbooks:produce-video',
+      'run audit reddit-analysis {"output": "v2", "playbooks": ["produce-video"]}',
+    ].forEach((message) => {
+      it(`preserves offsite options for attached site CSV input: ${message}`, async () => {
+        slackContext.files = [{ name: 'sites.csv', url_private: 'https://files.slack.com/offsite-sites.csv' }];
+        const download = nock('https://files.slack.com')
+          .get('/offsite-sites.csv')
+          .reply(200, 'https://site.com,site-123\n');
+        await RunAuditCommand(context).execute(message, slackContext);
+        expect(download.isDone()).to.equal(true);
+        sinon.assert.calledOnce(sqsStub.sendMessage);
+        const payload = sqsStub.sendMessage.firstCall.args[1];
+        expect(payload.type).to.equal('reddit-analysis');
+        expect(JSON.parse(payload.data)).to.deep.equal({
+          output: 'v2',
+          maxRecommendations: 3,
+          maxBriefsPerRecommendation: 3,
+          playbooks: ['produce-video'],
+        });
+      });
+    });
+
+    it('rejects split keyword values rather than silently truncating a playbook filter', async () => {
+      await RunAuditCommand(context).execute('run audit site.com audit:reddit-analysis output:v2 playbooks:produce-text, produce-video', slackContext);
+      sinon.assert.notCalled(sqsStub.sendMessage);
+      expect(slackContext.say.lastCall.args[0]).to.include('comma-separated playbooks without spaces');
+      expect(context.log.warn.lastCall.args[0]).to.include('reason=invalid_generation_options');
+      sinon.assert.notCalled(context.log.error);
+    });
+
+    it('does not mistake repeated command whitespace for an extra offsite argument', async () => {
+      await RunAuditCommand(context).execute('run audit site.com  audit:reddit-analysis  output:v2', slackContext);
+      sinon.assert.calledOnce(sqsStub.sendMessage);
+      expect(JSON.parse(sqsStub.sendMessage.firstCall.args[1].data).output).to.equal('v2');
+    });
+
+    it('rejects split CSV keyword values before downloading or dispatching', async () => {
+      slackContext.files = [{ name: 'sites.csv', url_private: 'https://files.slack.com/offsite-sites.csv' }];
+      await RunAuditCommand(context).execute('run audit audit:reddit-analysis output:v2 playbooks:produce-text ,produce-video', slackContext);
+      sinon.assert.notCalled(sqsStub.sendMessage);
+      expect(slackContext.say.lastCall.args[0]).to.include('comma-separated playbooks without spaces');
+    });
+
+    ['output:v3', 'output:', 'output:v2 maxRecommendations:0', 'output:v2 maxBriefsPerRecommendation:9', 'output:v2 playbooks:unknown'].forEach((suffix) => {
+      it(`rejects ${suffix} without dispatch or a queued acknowledgment`, async () => {
+        await RunAuditCommand(context).execute(`run audit site.com audit:cited-analysis ${suffix}`, slackContext);
+        sinon.assert.notCalled(sqsStub.sendMessage);
+        expect(slackContext.say.args.flat().some((message) => message.includes(':white_check_mark: Queued'))).to.equal(false);
+        expect(context.log.warn.lastCall.args[0]).to.include('reason=invalid_generation_options');
+        expect(context.log.error.args.flat().join(' ')).not.to.include('reason=sqs_send_failed');
+      });
+    });
+
+    it('keeps malformed positional data an explicit admission error', async () => {
+      await RunAuditCommand(context).handleExecution(['site.com', 'reddit-analysis', 'not-json'], slackContext);
+      sinon.assert.notCalled(sqsStub.sendMessage);
+      expect(slackContext.say.lastCall.args[0]).to.include('must be a JSON object');
+    });
+
+    it('rejects Wikipedia v2 but preserves its legacy wire data', async () => {
+      const command = RunAuditCommand(context);
+      await command.execute('run audit site.com audit:wikipedia-analysis output:v2', slackContext);
+      sinon.assert.notCalled(sqsStub.sendMessage);
+      expect(slackContext.say.lastCall.args[0]).to.include('supported only');
+      await command.execute('run audit site.com audit:wikipedia-analysis lang:de', slackContext);
+      expect(sqsStub.sendMessage.firstCall.args[1].data).to.equal('{"lang":"de"}');
+    });
+
+    it('does not enqueue or confirm v2 when enrollment is denied', async () => {
+      mockTierClient.createForSite.resolves({
+        checkValidEntitlement: sandbox.stub().resolves({ siteEnrollment: null }),
+      });
+      await RunAuditCommand(context).execute('run audit site.com audit:reddit-analysis output:v2', slackContext);
+      sinon.assert.notCalled(sqsStub.sendMessage);
+      expect(slackContext.say.lastCall.args[0]).to.include('not entitled');
+    });
+
+    it('does not enqueue v2 when its handler is disabled', async () => {
+      dataAccessStub.Configuration.findLatest.resolves(
+        createDefaultConfigurationMock('reddit-analysis', ['LLMO'], {}),
+      );
+      const config = await dataAccessStub.Configuration.findLatest();
+      config.isHandlerDisabledForSite = () => true;
+      await RunAuditCommand(context).execute('run audit site.com audit:reddit-analysis output:v2', slackContext);
+      sinon.assert.notCalled(sqsStub.sendMessage);
+      expect(slackContext.say.lastCall.args[0]).to.include('explicitly disabled');
+    });
+
+    it('confirms only after SQS has accepted the request', async () => {
+      let completeSend;
+      sqsStub.sendMessage.callsFake(() => new Promise((resolve) => {
+        completeSend = resolve;
+      }));
+      const pending = RunAuditCommand(context).execute('run audit site.com audit:reddit-analysis output:v2', slackContext);
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+      sinon.assert.calledOnce(sqsStub.sendMessage);
+      expect(slackContext.say.args.flat().some((message) => message.includes(':white_check_mark: Queued'))).to.equal(false);
+      completeSend();
+      await pending;
+      expect(slackContext.say.lastCall.args[0]).to.include(':white_check_mark: Queued');
+    });
+
+    it('does not call a failed success reply an SQS failure or dispatch twice', async () => {
+      slackContext.say = sandbox.stub().resolves();
+      slackContext.say.onSecondCall().rejects(new Error('Slack unavailable'));
+      await RunAuditCommand(context).execute('run audit site.com audit:reddit-analysis output:v2', slackContext);
+      sinon.assert.calledOnce(sqsStub.sendMessage);
+      expect(context.log.error.lastCall.args[0]).to.include('reason=slack_reply_failed');
+      expect(context.log.error.args.flat().join(' ')).not.to.include('reason=sqs_send_failed');
+    });
+
+    it('shows defaults, ceilings and non-text examples in help', () => {
+      const help = RunAuditCommand(context).usage();
+      expect(help).to.include('output:v1 (default');
+      expect(help).to.include('V1 ignores these controls');
+      expect(help).to.include('ceilings are not quotas');
+      expect(help).to.include('produce-text,produce-video');
+      expect(help).to.include('update-pdp');
     });
   });
 
@@ -1615,9 +1863,9 @@ describe('RunAuditCommand', () => {
     });
 
     it('reports a marked resolver rejection without interpreting its audit data', async () => {
-      const data = '{bad';
+      const data = '{"brandId":"bad"}';
       mockBrandTargetResolver.resolve.rejects(
-        createBrandTargetError('Audit data must be a JSON object.', 422, 'brand_target_invalid'),
+        createBrandTargetError('Brand ID must be a UUID.', 422, 'brand_target_invalid'),
       );
       dataAccessStub.Site.findByBaseURL.resolves({ getId: () => '123' });
       dataAccessStub.Configuration.findLatest.resolves(createDefaultConfigurationMock('offsite-brand-presence', ['LLMO']));
@@ -1629,7 +1877,7 @@ describe('RunAuditCommand', () => {
       expect(context.log.warn.lastCall.args[0]).to.include('reason=brand_target_invalid');
       expect(context.log.error.called).to.equal(false);
       expect(slackContext.say.lastCall.args[0]).to.equal(
-        ':nuclear-warning: Oops! Something went wrong: Audit data must be a JSON object.',
+        ':nuclear-warning: Oops! Something went wrong: Brand ID must be a UUID.',
       );
       expect(mockBrandTargetResolver.resolve.firstCall.args[2]).to.equal(data);
     });

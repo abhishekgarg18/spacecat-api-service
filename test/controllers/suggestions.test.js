@@ -3043,6 +3043,63 @@ describe('Suggestions Controller', () => {
   describe('suggestion data content validation', () => {
     const XSS_PAYLOAD = '<img src=x onerror=alert(1)>';
 
+    it('preserves supplied canonical v2 data and translations across a whole-object PATCH', async () => {
+      const canonical = {
+        version: '2.0.0',
+        id: 'recommendation-id',
+        title: 'English recommendation',
+        pipeline: { intents: [{ name: 'establish-visibility', family: 'Visibility' }] },
+        bindings: { sources: [{ id: 'source-id' }], topics: [] },
+        briefs: [{
+          id: 'brief-id',
+          title: 'English brief',
+          owner: 'Content',
+          spec: '# English brief\n\n## Angle\nUseful educational guidance.',
+          i18n: { fr_fr: { title: 'Brief traduit', spec: '# Brief traduit\n\nTexte traduit.' } },
+        }],
+        i18n: { fr_fr: { title: 'Recommendation traduite' } },
+      };
+      suggs[0].data = structuredClone(canonical);
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: { data: structuredClone(canonical) },
+        ...context,
+      });
+      expect(response.status).to.equal(200);
+      expect(suggs[0].data).to.deep.equal(canonical);
+      const body = await response.json();
+      expect(body.data.title).to.equal('English recommendation');
+      expect(body.data.briefs[0].spec).to.equal(canonical.briefs[0].spec);
+      expect(body.data.briefs[0].i18n).to.deep.equal(canonical.briefs[0].i18n);
+      expect(body.data).not.to.have.property('i18n');
+      expect(suggs[0].data.briefs[0].i18n.fr_fr.spec).to.equal(canonical.briefs[0].i18n.fr_fr.spec);
+    });
+
+    ['spec', 'translated-spec'].forEach((field) => {
+      it(`rejects executable v2 ${field} before any setter runs`, async () => {
+        const stored = structuredClone(suggs[0].data);
+        const brief = field === 'spec'
+          ? { spec: XSS_PAYLOAD }
+          : { spec: 'English spec', i18n: { fr_fr: { spec: XSS_PAYLOAD } } };
+        const response = await suggestionsController.patchSuggestion({
+          params: {
+            siteId: SITE_ID,
+            opportunityId: OPPORTUNITY_ID,
+            suggestionId: SUGGESTION_IDS[0],
+          },
+          data: { rank: 99, data: { version: '2.0.0', briefs: [brief] } },
+          ...context,
+        });
+        expect(response.status).to.equal(400);
+        expect(suggs[0].data).to.deep.equal(stored);
+        expect(suggs[0].rank).to.equal(1);
+      });
+    });
+
     it('rejects an offending item in the 207 body without persisting it', async () => {
       const response = await suggestionsController.createSuggestions({
         params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },

@@ -159,9 +159,9 @@ describe('run audit offsite-brand-presence target admission', () => {
         slackContext: { channelId: 'C1', threadTs: 'T1' },
         origin: 'api-service',
         brandId: A,
-        messageData: { brandId: A, domainScope: 'reddit' },
+        messageData: { brandId: A, domainScope: 'reddit', output: 'v1' },
       },
-      data: JSON.stringify({ brandId: A, domainScope: 'reddit' }),
+      data: JSON.stringify({ brandId: A, domainScope: 'reddit', output: 'v1' }),
     });
   });
 
@@ -169,7 +169,29 @@ describe('run audit offsite-brand-presence target admission', () => {
     await execute();
     const payload = context.sqs.sendMessage.firstCall.args[1];
     expect(payload.auditContext.brandId).to.equal(A);
-    expect(JSON.parse(payload.data)).to.deep.equal({ brandId: A });
+    expect(JSON.parse(payload.data)).to.deep.equal({ brandId: A, output: 'v1' });
+  });
+
+  it('normalizes v2 after admission and preserves canonical brand scope in both envelopes', async () => {
+    await execute(`brandId:${A.toUpperCase()} output:v2 maxRecommendations:2 playbooks:produce-text,produce-video`);
+    const payload = context.sqs.sendMessage.firstCall.args[1];
+    const data = JSON.parse(payload.data);
+    expect(data).to.deep.equal({
+      brandId: A,
+      output: 'v2',
+      maxRecommendations: 2,
+      maxBriefsPerRecommendation: 3,
+      playbooks: ['produce-text', 'produce-video'],
+    });
+    expect(payload.auditContext.messageData).to.deep.equal(data);
+    expect(payload.auditContext.brandId).to.equal(A);
+    expect(payload.auditContext.origin).to.equal('api-service');
+  });
+
+  it('does not widen shared-primary admission for a v2 request', async () => {
+    rows.push({ ...rows[0], id: B });
+    await execute(`brandId:${A} output:v2`);
+    expectRejection('Shared or linked brand execution is unavailable until the audit worker supports explicit targets.');
   });
 
   it('contains a throwing Slack diagnostic getter without retrying the error reply', async () => {
@@ -538,9 +560,10 @@ describe('run audit offsite-brand-presence target admission', () => {
   });
 
   ['{bad', 'null', '[]', '"text"'].forEach((data) => {
-    it(`rejects non-object audit data ${data}`, async () => {
+    it(`rejects non-object audit data before brand lookup ${data}`, async () => {
       await RunAuditCommand(context).execute(`run audit https://example.com offsite-brand-presence ${data}`, slack);
-      expectRejection('Audit data must be a JSON object.');
+      expectRejection('Offsite audit data must be a JSON object. Use audit:offsite-brand-presence for keyword options, or provide positional JSON.');
+      sinon.assert.notCalled(context.dataAccess.services.postgrestClient.from);
     });
   });
 

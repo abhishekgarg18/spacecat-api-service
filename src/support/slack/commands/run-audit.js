@@ -31,6 +31,13 @@ import { isOffsiteAuditType, triggerAuditForSite } from '../../utils.js';
 import { isRetiredAudit } from '../../retired-audits.js';
 import { resolveLegacyOffsiteExecutionTarget } from '../../brand-execution-target.js';
 import { getBrandTargetErrorDiagnostic, isBrandTargetError } from '../../brand-target-error.js';
+import {
+  normalizeOffsiteGenerationData,
+  OFFSITE_BRIEF_AUDITS,
+  OFFSITE_PLAYBOOKS,
+  offsiteGenerationQueuedMessage,
+  OffsiteGenerationOptionsError,
+} from '../../offsite-generation-options.js';
 
 const PHRASES = ['run audit'];
 const LHS_MOBILE = 'lhs-mobile';
@@ -173,9 +180,9 @@ function RunAuditCommand(context) {
   const baseCommand = BaseCommand({
     id: 'run-audit',
     name: 'Run Audit',
-    description: 'Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary.',
+    description: 'Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary. For cited/reddit/youtube and offsite-brand-presence: output:v1 (default) or output:v2 (briefs); see help for v2 ceilings and playbooks.',
     phrases: PHRASES,
-    usageText: `${PHRASES[0]} {site} [auditType] [auditData] OR {site} audit:{auditType} [brandId:UUID (offsite-brand-presence)] [mode:all|ai-only|ai-only-current|ai-only-missing] [key:value ...]\nKeyword keys start with an ASCII letter and contain only letters, digits, underscores or hyphens; dotted or digit-prefixed keys are positional.`,
+    usageText: `${PHRASES[0]} {site} [auditType] [auditData] OR {site} audit:{auditType} [brandId:UUID (offsite-brand-presence)] [mode:all|ai-only|ai-only-current|ai-only-missing] [key:value ...]\nKeyword keys start with an ASCII letter and contain only letters, digits, underscores or hyphens; dotted or digit-prefixed keys are positional.\nCited, Reddit, YouTube and offsite-brand-presence: output:v1 (default, strategic recommendations) or output:v2 (actionable briefs). V2 only: maxRecommendations:1-10 (default 3), maxBriefsPerRecommendation:1-8 (default 3), playbooks:comma-separated-labels. V1 ignores these controls. Omit playbooks to consider all supported evidence-eligible work; ceilings are not quotas. Examples: {site} audit:cited-analysis output:v2; {site} audit:reddit-analysis output:v2 playbooks:produce-text; {site} audit:youtube-analysis output:v2 maxRecommendations:3 playbooks:produce-text,produce-video. Supported playbooks: ${OFFSITE_PLAYBOOKS.join(', ')}`,
   });
 
   const { dataAccess, log } = context;
@@ -333,20 +340,48 @@ function RunAuditCommand(context) {
 
         if (isOffsiteAuditType(auditType)) {
           try {
-            const executionTarget = auditType === 'offsite-brand-presence'
+            let executionTarget = auditType === 'offsite-brand-presence'
               ? await resolveLegacyOffsiteExecutionTarget(context, site, auditData)
               : undefined;
+            let generationData;
+            let effectiveData = auditData;
+            if (OFFSITE_BRIEF_AUDITS.includes(auditType)) {
+              generationData = normalizeOffsiteGenerationData(
+                auditType,
+                executionTarget ? executionTarget.data : auditData,
+              );
+              effectiveData = JSON.stringify(generationData);
+              if (executionTarget) {
+                executionTarget = { ...executionTarget, data: generationData };
+              }
+            } else if (auditType === 'wikipedia-analysis' && auditData !== undefined) {
+              normalizeOffsiteGenerationData(auditType, auditData);
+            }
             await triggerAuditForSite(
               site,
               auditType,
-              auditData,
+              effectiveData,
               slackContext,
               context,
               {},
               executionTarget,
             );
             log.info(`${getQueuedOffsiteMessage(auditType)} domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_spacecat_request_dispatched outcome=success peer=spacecat-audit-worker direction=outbound siteId=${site.getId()}`);
+            if (OFFSITE_BRIEF_AUDITS.includes(auditType)) {
+              log.info(`Offsite generation options resolved domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_generation_options_resolved outcome=success siteId=${site.getId()} output=${generationData.output} maxRecommendations=${generationData.maxRecommendations ?? 'not_applicable'} maxBriefsPerRecommendation=${generationData.maxBriefsPerRecommendation ?? 'not_applicable'} playbooks=${generationData.playbooks?.join(',') ?? (generationData.output === 'v2' ? 'all_eligible' : 'not_applicable')}`);
+              try {
+                await say(offsiteGenerationQueuedMessage(auditType, baseURL, generationData));
+              } catch (replyError) {
+                const errorCategory = getSlackErrorCategory(replyError);
+                log.error(`Failed to confirm queued offsite audit domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_slack_reply outcome=failure siteId=${site.getId()} reason=slack_reply_failed errorCategory=${errorCategory}`);
+              }
+            }
           } catch (error) {
+            if (error instanceof OffsiteGenerationOptionsError) {
+              log.warn(`Invalid offsite generation controls domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_start outcome=skip siteId=${site.getId()} reason=invalid_generation_options`);
+              await postOffsiteErrorMessage(say, error, auditType, site.getId());
+              return;
+            }
             if (isBrandTargetError(error)) {
               const level = error.retryable ? 'error' : 'warn';
               const outcome = error.retryable ? 'failure' : 'skip';
@@ -448,10 +483,16 @@ function RunAuditCommand(context) {
    */
   const handleExecution = async (args, slackContext) => {
     const { say, files, botToken } = slackContext;
+    let generationAuditType;
 
     try {
-      // Parse keyword arguments
-      const { keywords, positionalArgs } = parseKeywordArguments(args);
+      const hasFiles = isNonEmptyArray(files);
+      const isPositionalOffsite = isOffsiteAuditType(args[1])
+        || (hasFiles && isOffsiteAuditType(args[0]));
+      // JSON string contents must not become keyword arguments after Slack tokenization.
+      const { keywords, positionalArgs } = isPositionalOffsite
+        ? { keywords: {}, positionalArgs: args }
+        : parseKeywordArguments(args);
 
       // Determine if we're using keyword format or positional format
       const isKeywordFormat = Object.keys(keywords).length > 0;
@@ -484,6 +525,9 @@ function RunAuditCommand(context) {
       } else {
         // Old positional format: site auditType auditData
         [baseURLInputArg, auditTypeInputArg, auditDataInputArg] = positionalArgs;
+        if (isOffsiteAuditType(auditTypeInputArg) && positionalArgs.length > 3) {
+          auditDataInputArg = positionalArgs.slice(2).join(' ');
+        }
       }
 
       if (isOffsiteAuditType(auditTypeInputArg)) {
@@ -498,7 +542,6 @@ function RunAuditCommand(context) {
         log.info(`run-audit: baseURL="${baseURLInputArg}", auditType="${auditTypeInputArg}", auditData="${auditDataInputArg}"`);
       }
 
-      const hasFiles = isNonEmptyArray(files);
       const baseURL = extractURLFromSlackInput(baseURLInputArg);
       const hasValidBaseURL = isValidUrl(baseURL);
 
@@ -508,6 +551,15 @@ function RunAuditCommand(context) {
       }
 
       const auditType = auditTypeInputArg || LHS_MOBILE;
+      if (isOffsiteAuditType(auditType)) {
+        generationAuditType = auditType;
+      }
+      const meaningfulPositionalArgs = positionalArgs.filter((arg) => arg?.trim());
+      if (isKeywordFormat && OFFSITE_BRIEF_AUDITS.includes(auditType)
+        && ((hasValidBaseURL && meaningfulPositionalArgs.length > 1)
+          || (!hasValidBaseURL && hasFiles && meaningfulPositionalArgs.length > 0))) {
+        throw new OffsiteGenerationOptionsError('Unexpected offsite command arguments. Use comma-separated playbooks without spaces (playbooks:produce-text,produce-video), or positional JSON for spaced values.');
+      }
       const prerenderMode = keywords.mode;
 
       const hasPrerenderMode = auditType === PRERENDER
@@ -525,6 +577,11 @@ function RunAuditCommand(context) {
       if (hasValidBaseURL && hasFiles && !isPrerenderCsvRun) {
         await say(':warning: Please provide either a baseURL or a CSV file with a list of site URLs.');
         return;
+      }
+
+      if (hasValidBaseURL && !hasFiles
+        && (OFFSITE_BRIEF_AUDITS.includes(auditType) || auditType === 'wikipedia-analysis')) {
+        normalizeOffsiteGenerationData(auditType, auditDataInputArg);
       }
 
       if (isSuggestionRun) {
@@ -550,7 +607,15 @@ function RunAuditCommand(context) {
         await runPrerenderAuditForUrls(baseURL, PRERENDER, effectiveData, urls, slackContext);
       } else if (hasFiles) {
         const [, auditTypeInput, auditData] = ['', baseURLInputArg, auditTypeInputArg];
-        const csvAuditType = auditTypeInput || LHS_MOBILE;
+        const offsiteKeywordRun = isKeywordFormat && isOffsiteAuditType(auditTypeInputArg);
+        const csvAuditType = offsiteKeywordRun
+          ? auditTypeInputArg : auditTypeInput || LHS_MOBILE;
+        let csvAuditData = auditData;
+        if (offsiteKeywordRun) {
+          csvAuditData = auditDataInputArg;
+        } else if (isOffsiteAuditType(csvAuditType) && positionalArgs.length > 2) {
+          csvAuditData = positionalArgs.slice(1).join(' ');
+        }
 
         if (files.length > 1) {
           await say(':warning: Please provide only one CSV file.');
@@ -563,6 +628,11 @@ function RunAuditCommand(context) {
           return;
         }
 
+        if (OFFSITE_BRIEF_AUDITS.includes(csvAuditType) || csvAuditType === 'wikipedia-analysis') {
+          generationAuditType = csvAuditType;
+          normalizeOffsiteGenerationData(csvAuditType, csvAuditData);
+        }
+
         const csvData = await parseCSV(file, botToken);
 
         say(`:adobe-run: Triggering ${csvAuditType} audit for ${csvData.length} sites.`);
@@ -571,7 +641,7 @@ function RunAuditCommand(context) {
           csvData.map(async (row) => {
             const [csvBaseURL] = row;
             if (isValidUrl(csvBaseURL)) {
-              await runAuditForSite(csvBaseURL, csvAuditType, auditData, slackContext);
+              await runAuditForSite(csvBaseURL, csvAuditType, csvAuditData, slackContext);
             } else {
               await say(`:warning: Invalid URL found in CSV file: ${csvBaseURL}`);
             }
@@ -582,7 +652,11 @@ function RunAuditCommand(context) {
         await runAuditForSite(baseURL, auditType, auditDataInputArg, slackContext);
       }
     } catch (error) {
-      log.error(error);
+      if (error instanceof OffsiteGenerationOptionsError) {
+        log.warn(`Invalid offsite generation controls domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(generationAuditType)} event=audit_orchestration_start outcome=skip reason=invalid_generation_options`);
+      } else {
+        log.error(error);
+      }
       await postErrorMessage(say, error);
     }
   };

@@ -413,6 +413,27 @@ $ npm install
 $ npm test
 ```
 
+### Offsite recommendation output
+
+The Slack `run audit` command accepts `output:v1` (the default strategic output)
+or `output:v2` (actionable briefs) for cited, Reddit, YouTube and
+`offsite-brand-presence`. In v2, `maxRecommendations` (1-10) and
+`maxBriefsPerRecommendation` (1-8) are ceilings, both defaulting to 3.
+An omitted `playbooks` considers all supported evidence-eligible work; an explicit
+comma-separated list narrows it, for example `playbooks:produce-text,produce-video`.
+V1 ignores quantity/playbook controls. Send `help` to Spacecat in Slack and read
+the **Run Audit** entry for all supported labels and complete command syntax.
+Wikipedia brief output is not supported.
+
+With an explicit locale, full suggestion responses resolve known v2 recommendation,
+impact and brief text from each node's locale map, with English fallback; those
+recognized maps are omitted from the localized view. Without a locale, nested impact
+and brief maps pass through unchanged. Root `data.i18n` is still omitted in both cases;
+other opaque nested maps are not interpreted. Neither response is a canonical edit
+payload. PATCH retains its existing whole-object replacement semantics.
+Worker propagation and UI support are separate integration requirements; API
+queue admission alone does not prove end-to-end brief generation or rendering.
+
 ### E2E Tests
 
 End-to-end tests validate the API against the live CI environment.

@@ -35,6 +35,22 @@ export const ALLOWED_I18N_FIELDS = [
   'persona',
 ];
 
+const BRIEF_I18N_FIELDS = ['title', 'description', 'rationale', 'owner', 'spec'];
+
+const localizeTextNode = (node, fields, locale) => {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) {
+    return node;
+  }
+  const { i18n, ...data } = node;
+  const translated = locale && Object.hasOwn(i18n ?? {}, locale) ? i18n[locale] : null;
+  for (const field of fields) {
+    if (typeof translated?.[field] === 'string' && translated[field].trim()) {
+      data[field] = translated[field];
+    }
+  }
+  return data;
+};
+
 /**
  * Valid skip reasons when a suggestion is marked as SKIPPED.
  * @type {string[]}
@@ -85,6 +101,9 @@ export const SuggestionDto = {
    * audit workers in `suggestion.data.i18n` as a map of locale → { field: value, ... }.
    * When `locale` is supplied the matching translation is merged on top of `data` and
    * `data.i18n` is stripped so the response shape stays stable.
+   * With an explicit locale, v2 offsite records also resolve impact and brief text from
+   * each node's own i18n map. Without one, nested maps pass through unchanged.
+   * Root data.i18n is still omitted; even a no-locale DTO is not a canonical edit payload.
    * Falls back to the original English values when the locale is absent or not found.
    *
    * @param {Readonly<Suggestion>} suggestion - Suggestion object.
@@ -103,7 +122,9 @@ export const SuggestionDto = {
     if (rawData) {
       // eslint-disable-next-line no-unused-vars
       const { i18n, ...baseData } = rawData;
-      if (locale && i18n?.[locale]) {
+      if (rawData.version === '2.0.0') {
+        data = localizeTextNode(rawData, ['title', 'description', 'rationale'], locale);
+      } else if (locale && i18n?.[locale]) {
         const localized = i18n[locale];
         const filteredLocalized = {};
         for (const field of ALLOWED_I18N_FIELDS) {
@@ -114,6 +135,16 @@ export const SuggestionDto = {
         data = { ...baseData, ...filteredLocalized };
       } else {
         data = baseData;
+      }
+      if (rawData.version === '2.0.0' && locale) {
+        if (Object.hasOwn(data, 'impact')) {
+          data.impact = localizeTextNode(data.impact, ['summary'], locale);
+        }
+        if (Array.isArray(data.briefs)) {
+          data.briefs = data.briefs.map(
+            (brief) => localizeTextNode(brief, BRIEF_I18N_FIELDS, locale),
+          );
+        }
       }
     }
 
