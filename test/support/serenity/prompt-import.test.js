@@ -267,6 +267,7 @@ describe('serenity prompt import support', () => {
       tags: 'Campaign > Q1; Priority',
       geoTargetId: 2840,
       languageCode: 'en',
+      keepStoredTags: { category: false, subcategory: false, tag: false },
     }]);
   });
 
@@ -285,13 +286,35 @@ describe('serenity prompt import support', () => {
       tags: 'Valid parent > intent',
       geoTargetId: 2840,
       languageCode: 'en',
+      keepStoredTags: { category: false, subcategory: true, tag: false },
     }]);
   });
 
-  it('rejects CSV missing prompt or category headers before durable work', async () => {
+  it('accepts a prompt-only CSV and marks every absent tag column as kept', async () => {
+    const rows = await parsePromptCsv('prompt\nWhat is Adobe?', 2840, 'en');
+
+    expect(rows).to.deep.equal([{
+      rowNumber: 2,
+      text: 'What is Adobe?',
+      category: '',
+      subcategory: '',
+      tags: '',
+      geoTargetId: 2840,
+      languageCode: 'en',
+      keepStoredTags: { category: true, subcategory: true, tag: true },
+    }]);
+  });
+
+  it('treats a present-but-blank column as stated, not kept', async () => {
+    const [row] = await parsePromptCsv('prompt,category,subcategory\nWhat is Adobe?,,', 2840, 'en');
+
+    expect(row.category).to.equal('');
+    expect(row.keepStoredTags).to.deep.equal({ category: false, subcategory: false, tag: true });
+  });
+
+  it('rejects a CSV without the prompt header before durable work', async () => {
     for (const csv of [
       'category\nBrand',
-      'prompt\nWhat is Adobe?',
     ]) {
       const findActiveKey = sinon.stub();
       const createIdempotencyKey = sinon.stub();
@@ -336,7 +359,7 @@ describe('serenity prompt import support', () => {
       }
 
       expect(thrown).to.include({ status: 400 });
-      expect(thrown.message).to.match(/missing required header/);
+      expect(thrown.message).to.equal('CSV is missing required header(s): prompt/Prompt');
       expect(findActiveKey).not.to.have.been.called;
       expect(createIdempotencyKey).not.to.have.been.called;
       expect(send).not.to.have.been.called;
@@ -494,6 +517,15 @@ describe('serenity prompt import support', () => {
 
     expect(rows).to.have.lengthOf(1);
     expect(rows[0].tags).to.equal(tags);
+  });
+
+  it('allows 50 custom tag segments when the CSV has no category', async () => {
+    const tags = Array.from({ length: 50 }, (_, index) => `tag ${index}`).join(';');
+    const rows = await parsePromptCsv(`prompt,tags\nquestion,"${tags}"`, 2840, 'en');
+
+    expect(rows).to.have.lengthOf(1);
+    await expect(parsePromptCsv(`prompt,tags\nquestion,"${tags};one more"`, 2840, 'en'))
+      .to.be.rejectedWith(/maximum of 50 prompt tags/);
   });
 
   it('rejects more than 50 taxonomy segments before storing or enqueueing CSV', async () => {
@@ -1516,6 +1548,153 @@ describe('serenity prompt import support', () => {
         deadline,
       });
     }
+  });
+
+  it('resolves a row with no category and no tags to no ids without touching taxonomy', async () => {
+    const ensureDimensionRoots = sinon.stub();
+    const ensureChildren = sinon.stub();
+    const { resolveCsvPromptTags } = await esmock(
+      '../../../src/support/serenity/prompt-import.js',
+      {
+        '../../../src/support/serenity/async-job-runner.js': {
+          createAndEnqueueJob,
+        },
+        '../../../src/support/serenity/tag-tree.js': {
+          ensureDimensionRoots,
+          ensureChildren,
+        },
+      },
+    );
+
+    const tagIds = await resolveCsvPromptTags(
+      {},
+      WORKSPACE,
+      'project-1',
+      {
+        rowNumber: 2, category: '', subcategory: '', tags: '',
+      },
+      fakeLog(),
+      Date.now() + 60_000,
+    );
+
+    expect(tagIds).to.deep.equal([]);
+    expect(ensureDimensionRoots).not.to.have.been.called;
+    expect(ensureChildren).not.to.have.been.called;
+  });
+
+  it('resolves custom tags for a row with no category', async () => {
+    const ensureDimensionRoots = sinon.stub().resolves(new Map([['tag', 'tag-root']]));
+    const ensureChildren = sinon.stub().callsFake(
+      async (transport, workspaceId, projectId, parentId, names) => ({
+        byName: new Map(names.map((name) => [name, `${parentId}:${name}`])),
+      }),
+    );
+    const { resolveCsvPromptTags } = await esmock(
+      '../../../src/support/serenity/prompt-import.js',
+      {
+        '../../../src/support/serenity/async-job-runner.js': {
+          createAndEnqueueJob,
+        },
+        '../../../src/support/serenity/tag-tree.js': {
+          ensureDimensionRoots,
+          ensureChildren,
+        },
+      },
+    );
+
+    const tagIds = await resolveCsvPromptTags(
+      {},
+      WORKSPACE,
+      'project-1',
+      {
+        rowNumber: 2, category: '', subcategory: '', tags: 'Priority',
+      },
+      fakeLog(),
+      Date.now() + 60_000,
+    );
+
+    expect(tagIds).to.deep.equal(['tag-root:Priority']);
+  });
+
+  it('fails only the dimension whose root is unavailable', async () => {
+    const ensureChildren = sinon.stub().callsFake(
+      async (transport, workspaceId, projectId, parentId, names) => ({
+        byName: new Map(names.map((name) => [name, `${parentId}:${name}`])),
+      }),
+    );
+    const load = (roots) => esmock(
+      '../../../src/support/serenity/prompt-import.js',
+      {
+        '../../../src/support/serenity/async-job-runner.js': {
+          createAndEnqueueJob,
+        },
+        '../../../src/support/serenity/tag-tree.js': {
+          ensureDimensionRoots: sinon.stub().resolves(new Map(roots)),
+          ensureChildren,
+        },
+      },
+    );
+    const resolve = (mod, row) => mod.resolveCsvPromptTags(
+      {},
+      WORKSPACE,
+      'project-1',
+      {
+        rowNumber: 2, category: '', subcategory: '', tags: '', ...row,
+      },
+      fakeLog(),
+      Date.now() + 60_000,
+    );
+
+    const noCategoryRoot = await load([['tag', 'tag-root']]);
+    await expect(resolve(noCategoryRoot, { category: 'Brand' }))
+      .to.be.rejectedWith('Required prompt tag roots are unavailable');
+    expect(await resolve(noCategoryRoot, { tags: 'Priority' })).to.deep.equal(['tag-root:Priority']);
+
+    const noTagRoot = await load([['category', 'category-root']]);
+    await expect(resolve(noTagRoot, { tags: 'Priority' }))
+      .to.be.rejectedWith('Required prompt tag roots are unavailable');
+    expect(await resolve(noTagRoot, { category: 'Brand' })).to.deep.equal(['category-root:Brand']);
+  });
+
+  it('rejects a subcategory without a category before creating taxonomy tags', async () => {
+    const ensureDimensionRoots = sinon.stub();
+    const ensureChildren = sinon.stub();
+    const { resolveCsvPromptTags } = await esmock(
+      '../../../src/support/serenity/prompt-import.js',
+      {
+        '../../../src/support/serenity/async-job-runner.js': {
+          createAndEnqueueJob,
+        },
+        '../../../src/support/serenity/tag-tree.js': {
+          ensureDimensionRoots,
+          ensureChildren,
+        },
+      },
+    );
+
+    for (const tags of ['Priority', '']) {
+      let thrown;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await resolveCsvPromptTags(
+          {},
+          WORKSPACE,
+          'project-1',
+          {
+            rowNumber: 2, category: '', subcategory: 'Products', tags,
+          },
+          fakeLog(),
+          Date.now() + 60_000,
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).to.include({ status: 400 });
+      expect(thrown.message).to.match(/subcategory requires a category/);
+    }
+    expect(ensureDimensionRoots).not.to.have.been.called;
+    expect(ensureChildren).not.to.have.been.called;
   });
 
   it('rejects an overlong tag path before creating taxonomy tags', async () => {

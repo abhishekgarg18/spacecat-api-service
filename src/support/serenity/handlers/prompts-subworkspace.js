@@ -37,6 +37,8 @@ import {
   isTargetedCreateLookupEnabled,
   isIndexError,
   findStoredPrompt,
+  keepStoredTagsOf,
+  upsertTagIdsOf,
   applyUpsertTagWrites,
   DEFAULT_PAGE_LIMIT,
   MAX_PAGE_LIMIT,
@@ -268,7 +270,11 @@ export async function handleCreatePromptsSubworkspace(
       ? projectsBySlice.get(sliceKey(value.geoTargetId, value.languageCode))
       : undefined;
     return {
-      raw, input: value, reason, projectId: project ? String(project.id) : null,
+      raw,
+      input: value,
+      reason,
+      projectId: project ? String(project.id) : null,
+      keepStoredTags: keepStoredTagsOf(raw),
     };
   });
   // Dedup index: targeted per-input lookup by default, corpus walk when the
@@ -332,13 +338,14 @@ export async function handleCreatePromptsSubworkspace(
     const stored = findStoredPrompt(projectIndex, input.text);
     try {
       if (stored) {
-        // REPLACE the existing prompt's tags; stored authorship rides along.
+        // REPLACE the existing prompt's tags; stored authorship rides along, as do
+        // stored customer tags the input did not state (lockstep with the flat twin).
         // `source` is dropped for the same reason as the flat twin: a per-item
         // CREATE override would resolve a second value into a one-value dimension.
         const { source: _, ...editable } = input;
         let typed = await injectStoredTags(projectId, {
           ...editable,
-          tagIds: [...new Set([...input.tagIds, ...stored.carryOverTagIds])],
+          tagIds: upsertTagIdsOf(stored, input.tagIds, entry.keepStoredTags),
         });
         typed = await injectComputedIntent(projectId, typed);
         return {

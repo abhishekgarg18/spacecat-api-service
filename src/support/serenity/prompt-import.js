@@ -650,13 +650,8 @@ function field(row, ...names) {
 }
 
 function validateCsvHeaders(headers) {
-  const missing = [
-    ['prompt', 'Prompt'],
-    ['category', 'Category'],
-  ].filter((variants) => !variants.some((name) => headers.includes(name)))
-    .map((variants) => variants.join('/'));
-  if (missing.length > 0) {
-    throw codedError(`CSV is missing required header(s): ${missing.join(', ')}`, 400);
+  if (!['prompt', 'Prompt'].some((name) => headers.includes(name))) {
+    throw codedError('CSV is missing required header(s): prompt/Prompt', 400);
   }
   return headers;
 }
@@ -664,11 +659,12 @@ function validateCsvHeaders(headers) {
 function parseCsvRecords(csv) {
   return new Promise((resolve, reject) => {
     const records = [];
-    let headersValidated = false;
+    /** @type {string[] | null} */
+    let headers = null;
     const parser = parse({
-      columns: (headers) => {
-        const validated = validateCsvHeaders(headers);
-        headersValidated = true;
+      columns: (names) => {
+        const validated = validateCsvHeaders(names);
+        headers = validated;
         return validated;
       },
       bom: true,
@@ -694,11 +690,11 @@ function parseCsvRecords(csv) {
       }
     });
     parser.once('end', () => {
-      if (!headersValidated) {
-        reject(codedError('CSV is missing required header(s): prompt/Prompt, category/Category', 400));
+      if (!headers) {
+        reject(codedError('CSV is missing required header(s): prompt/Prompt', 400));
         return;
       }
-      resolve(records);
+      resolve({ headers, records });
     });
     parser.end(csv);
   });
@@ -706,6 +702,10 @@ function parseCsvRecords(csv) {
 
 /**
  * Parses a prompt CSV while enforcing row and per-row taxonomy bounds.
+ *
+ * Each row carries `keepStoredTags`: the tag groups whose column is absent from
+ * the file. When a row's text matches an existing prompt, those stored tags are
+ * kept; a present-but-blank cell clears them.
  *
  * @param {string} csv - Complete UTF-8 CSV payload.
  * @param {number|undefined} geoTargetId - Geographic target applied to every row.
@@ -716,7 +716,13 @@ export async function parsePromptCsv(csv, geoTargetId, languageCode) {
   if (Buffer.byteLength(csv, 'utf8') > PROMPT_IMPORT_MAX_CSV_BYTES) {
     throw codedError('CSV exceeds the maximum size of 5 MiB', 400);
   }
-  const records = await parseCsvRecords(csv);
+  const { headers, records } = await parseCsvRecords(csv);
+  const absent = (...names) => !names.some((name) => headers.includes(name));
+  const keepStoredTags = Object.freeze({
+    category: absent('category', 'Category'),
+    subcategory: absent('subcategory', 'Subcategory', 'topic', 'Topic'),
+    tag: absent('tags', 'Tags'),
+  });
   return records.map((row, index) => {
     const parsed = {
       rowNumber: index + 2,
@@ -726,6 +732,7 @@ export async function parsePromptCsv(csv, geoTargetId, languageCode) {
       tags: field(row, 'tags', 'Tags'),
       geoTargetId,
       languageCode,
+      keepStoredTags,
     };
     // eslint-disable-next-line no-use-before-define
     assertCsvTagLimit(parsed);
@@ -789,7 +796,7 @@ function assertCsvTagLimit(row) {
   // Count every nonempty segment, not just leaves: each can create a tag.
   return parseTagFamilies(
     row.tags,
-    MAX_PROMPT_TAG_IDS - 1 - (row.subcategory ? 1 : 0),
+    MAX_PROMPT_TAG_IDS - (row.category ? 1 : 0) - (row.subcategory ? 1 : 0),
     row.rowNumber,
   );
 }
@@ -816,13 +823,21 @@ export async function resolveCsvPromptTags(
   deadline,
   rootsByProject,
 ) {
-  const category = normalizeAuthoredTagName(row.category, 'category');
+  const category = row.category
+    ? normalizeAuthoredTagName(row.category, 'category')
+    : '';
   const subcategory = row.subcategory
     ? normalizeAuthoredTagName(row.subcategory, 'subcategory')
     : '';
+  if (subcategory && !category) {
+    throw codedError('subcategory requires a category', 400);
+  }
   const families = assertCsvTagLimit(row).map((family) => (
     family.map((rawSegment) => normalizeAuthoredTagName(rawSegment, 'tag'))
   ));
+  if (!category && families.length === 0) {
+    return [];
+  }
   let rootsPromise = rootsByProject?.get(projectId);
   if (!rootsPromise) {
     rootsPromise = ensureDimensionRoots(
@@ -845,49 +860,56 @@ export async function resolveCsvPromptTags(
   }
   const categoryRootId = roots.get(DIMENSION.CATEGORY);
   const tagRootId = roots.get(DIMENSION.TAG);
-  if (!categoryRootId || !tagRootId) {
-    throw new Error('Required prompt tag roots are unavailable');
-  }
 
   // Category, subcategory, and every custom segment are validated above before any
   // taxonomy helper can create roots or an earlier path segment.
-  const categoryLevel = await ensureChildren(
-    transport,
-    workspaceId,
-    projectId,
-    categoryRootId,
-    [category],
-    log,
-    undefined,
-    undefined,
-    { retryServiceUnavailableOnce: true, deadline },
-  );
-  const categoryId = categoryLevel.byName.get(category);
-  if (!categoryId) {
-    throw new Error(`Category "${category}" was not readable after creation`);
-  }
-  const tagIds = [categoryId];
-
-  if (subcategory) {
-    const subcategoryLevel = await ensureChildren(
+  /** @type {string[]} */
+  const tagIds = [];
+  if (category) {
+    if (!categoryRootId) {
+      throw new Error('Required prompt tag roots are unavailable');
+    }
+    const categoryLevel = await ensureChildren(
       transport,
       workspaceId,
       projectId,
-      categoryId,
-      [subcategory],
+      categoryRootId,
+      [category],
       log,
       undefined,
       undefined,
       { retryServiceUnavailableOnce: true, deadline },
     );
-    const subcategoryId = subcategoryLevel.byName.get(subcategory);
-    if (!subcategoryId) {
-      throw new Error(`Subcategory "${subcategory}" was not readable after creation`);
+    const categoryId = categoryLevel.byName.get(category);
+    if (!categoryId) {
+      throw new Error(`Category "${category}" was not readable after creation`);
     }
-    tagIds.push(subcategoryId);
+    tagIds.push(categoryId);
+
+    if (subcategory) {
+      const subcategoryLevel = await ensureChildren(
+        transport,
+        workspaceId,
+        projectId,
+        categoryId,
+        [subcategory],
+        log,
+        undefined,
+        undefined,
+        { retryServiceUnavailableOnce: true, deadline },
+      );
+      const subcategoryId = subcategoryLevel.byName.get(subcategory);
+      if (!subcategoryId) {
+        throw new Error(`Subcategory "${subcategory}" was not readable after creation`);
+      }
+      tagIds.push(subcategoryId);
+    }
   }
 
   for (const family of families) {
+    if (!tagRootId) {
+      throw new Error('Required prompt tag roots are unavailable');
+    }
     let parentId = tagRootId;
     for (const segment of family) {
       // eslint-disable-next-line no-await-in-loop

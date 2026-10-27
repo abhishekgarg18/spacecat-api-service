@@ -1353,15 +1353,15 @@ export default function serenityTests(
       expect(list.body.items.some((p) => p.text === text)).to.equal(true);
     });
 
-    it('POST /serenity/prompts skips a row that supplies no tagIds, and says why', async () => {
+    it('POST /serenity/prompts creates a row that supplies no tagIds (category is optional)', async () => {
       await createUsMarket();
       const post = await getHttpClient().admin.post(`${base}/prompts`, {
         prompts: [{ text: 'Untagged prompt', geoTargetId: US_GEO, languageCode: 'en' }],
       });
       expect(post.status).to.equal(200);
-      expect(post.body.created).to.be.an('array').that.is.empty;
-      expect(post.body.skipped).to.have.lengthOf(1);
-      expect(post.body.skipped[0].reason).to.match(/tagIds must be a non-empty array/);
+      expect(post.body.skipped).to.be.an('array').that.is.empty;
+      expect(post.body.created).to.have.lengthOf(1);
+      expect(post.body.created[0].text).to.equal('Untagged prompt');
     });
 
     it('POST /serenity/prompts dedups a repeated prompt text on the same slice', async () => {

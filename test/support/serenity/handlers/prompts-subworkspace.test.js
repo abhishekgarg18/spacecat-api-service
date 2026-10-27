@@ -303,6 +303,32 @@ describe('prompts-subworkspace handlers', () => {
       expect(items[0].references).to.not.include(TAG_IDS.sourceConfig);
     });
 
+    it('keeps the stored category when tagIds is absent (lockstep with the flat twin)', async () => {
+      const transport = makeTransport({
+        listPromptsByTags: sinon.stub().resolves({
+          items: [{
+            id: 'sem-existing',
+            name: 'p',
+            tags: [{
+              id: 'cat-footwear',
+              name: 'Footwear',
+              parent_id: TAG_IDS.categoryRoot,
+              path: [{ id: TAG_IDS.categoryRoot, name: 'category' }],
+            }],
+          }],
+        }),
+        updatePromptTagsByIds: sinon.stub().resolves(),
+        patchPromptsMetadataBatch: sinon.stub().resolves(),
+      });
+
+      await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{ text: 'p', geoTargetId: 2840, languageCode: 'en' }],
+      }, log);
+
+      expect(transport.updatePromptTagsByIds.firstCall.args[2][0].references)
+        .to.include('cat-footwear');
+    });
+
     // Lockstep with the flat twin: the DEFAULT targeted lookup issues one `search`
     // per distinct input text (cost scales with input, not corpus) and matches the
     // EXACT row only, never a substring over-match.

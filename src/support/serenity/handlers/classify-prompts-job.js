@@ -29,6 +29,8 @@ import {
   mapLimit,
   buildPromptIndexByProject,
   findStoredPrompt,
+  keepStoredTagsOf,
+  upsertTagIdsOf,
   isIndexError,
   applyUpsertTagWrites,
   BULK_CREATE_CONCURRENCY,
@@ -409,6 +411,7 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
             normalized.value.languageCode,
           ),
           rowNumber: index + 1,
+          keepStoredTags: keepStoredTagsOf(raw),
         };
       }
       return {
@@ -469,7 +472,12 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
         tagIds,
       });
       return normalized.value
-        ? { input: normalized.value, projectId, rowNumber: raw.rowNumber }
+        ? {
+          input: normalized.value,
+          projectId,
+          rowNumber: raw.rowNumber,
+          keepStoredTags: raw.keepStoredTags ?? null,
+        }
         : {
           skipped: {
             text,
@@ -635,7 +643,7 @@ async function runPromptImport(context, transport, metadata) {
         const { source: _, ...editable } = entry.input;
         let typed = await injectStoredTags(entry.projectId, {
           ...editable,
-          tagIds: [...new Set([...entry.input.tagIds, ...stored.carryOverTagIds])],
+          tagIds: upsertTagIdsOf(stored, entry.input.tagIds, entry.keepStoredTags),
         });
         typed = await injectComputedIntent(entry.projectId, typed);
         return {

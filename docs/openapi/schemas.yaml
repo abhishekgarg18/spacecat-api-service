@@ -13523,8 +13523,13 @@ SerenityPromptInput:
     One row in a bulk-create prompts request. Tags are addressed by upstream id
     (`tagIds`, from a prior tags list/create) and never by name: a name cannot
     identify a nested tag, because upstream scopes tag-name uniqueness to
-    (project, parent). A `tags` key is rejected with 400.
-  required: [text, geoTargetId, languageCode, tagIds]
+    (project, parent). `tagIds` is optional: a new prompt without it is
+    created with no customer tags (no category). When the text already exists
+    the prompt's tags are replaced: an omitted `tagIds` keeps its stored
+    category, subcategory and custom tags, while `[]` clears them (except on
+    the legacy `async: true` path; see `async`). A `tags`
+    key is rejected with 400.
+  required: [text, geoTargetId, languageCode]
   properties:
     text:
       type: string
@@ -13537,9 +13542,11 @@ SerenityPromptInput:
     tagIds:
       type: array
       items: { type: string }
-      minItems: 1
       maxItems: 50
-      description: Upstream tag ids to attach to this prompt.
+      description: >
+        Upstream tag ids to attach to this prompt (category, optional
+        subcategory, custom tags). Optional; omitted keeps an existing
+        prompt's customer tags, `[]` clears them. Not nullable.
     geoTargetId:
       type: integer
       minimum: 1
@@ -13572,7 +13579,10 @@ SerenityCreatePromptsRequest:
       default: false
       description: >
         When true, the request uses the pre-existing asynchronous classify-prompts
-        worker and returns its legacy 202 envelope. To opt into the durable
+        worker and returns its legacy 202 envelope. That worker only creates: it
+        does not run the upsert, so for a text that already exists it adds the
+        supplied `tagIds` to the stored tags instead of replacing them, and `[]`
+        does not clear them. To opt into the durable
         prompt-import contract for a manual request, also send `Idempotency-Key`.
         Both job types are polled via
         `GET .../serenity/prompts/jobs/{jobId}` (serenity-docs#33).
@@ -13590,14 +13600,20 @@ SerenityPromptCsvImportRequest:
       type: string
       format: binary
       description: |
-        Original CSV file. `prompt`/`Prompt` and `category`/`Category` headers
-        are required. Subcategory also accepts the legacy `topic`/`Topic`;
+        Original CSV file. Only the `prompt`/`Prompt` header is required;
+        `category`/`Category`, subcategory, and tags are optional columns, and a
+        row may leave them blank (a row with a subcategory but no category is
+        reported as failed). For a row whose text already exists, an absent
+        column keeps that prompt's stored value (category, subcategory, or
+        custom tags) while a blank cell clears it; a kept subcategory, at any
+        depth, is dropped when the row sets a different category. Subcategory also accepts the
+        legacy `topic`/`Topic`;
         custom tag families use `tags`/`Tags`, separated
         by `;`, with path segments separated by `›` or `>`. Export-only columns
         such as origin, source, intent, type, market, updatedAt, and updatedBy
         are ignored. Maximum file size is 5 MiB, maximum prompt-row count is
         3,000, and each row may contain at most 50 authored taxonomy segments
-        including its category and optional subcategory. Missing headers,
+        including its optional category and subcategory. Missing headers,
         malformed CSV, and oversized files are rejected before durable acceptance.
         Invalid individual row text or tag names are reported in the job result
         without creating tags for those rows.
@@ -14061,9 +14077,11 @@ SerenityUpdatePromptRequest:
     `geoTargetId` + `languageCode` so the server can resolve the upstream
     project without scanning. `geoTargetId`, `languageCode`, and `text` are
     always required — the upstream provider's API has no GET-by-id, so the
-    body is treated as the full next state. `tagIds` (non-empty) is required;
-    tags are addressed by upstream id and never by name, so a `tags` key is
-    rejected with 400.
+    body is treated as the full next state. `tagIds` is required but may be
+    empty: `[]` writes no caller tags. The server re-adds only `type` and
+    `intent`, so echo the prompt's `origin`/`source` ids to keep them (unlike
+    the create upsert, PATCH does not carry them over). Tags are addressed by
+    upstream id and never by name, so a `tags` key is rejected with 400.
   required: [geoTargetId, languageCode, text, tagIds]
   properties:
     geoTargetId:
@@ -14080,7 +14098,6 @@ SerenityUpdatePromptRequest:
     tagIds:
       type: array
       items: { type: string }
-      minItems: 1
       maxItems: 50
       description: Upstream tag ids the prompt carries after the edit (full replacement set).
 

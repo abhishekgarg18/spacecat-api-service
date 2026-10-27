@@ -46,6 +46,7 @@ import {
   MAX_PROMPT_INDEX_PAGES,
   TARGETED_LOOKUP_MAX_PAGES,
   TARGETED_LOOKUP_LIMIT,
+  upsertTagIdsOf,
 } from '../../../../src/support/serenity/handlers/prompts.js';
 import { ErrorWithStatusCode } from '../../../../src/support/utils.js';
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
@@ -1882,26 +1883,6 @@ describe('handlers/prompts.js — handleUpdatePrompt', () => {
     expect(result.body.error).to.equal('invalidRequest');
   });
 
-  it('400s when tagIds is present but empty', async () => {
-    const transport = {};
-    const dataAccess = makeDataAccess([]);
-
-    const result = await handleUpdatePrompt(
-      transport,
-      dataAccess,
-      BRAND,
-      WORKSPACE,
-      'sem-1',
-      {
-        geoTargetId: 2840, languageCode: 'en', text: 'next', tagIds: [],
-      },
-      fakeLog(),
-    );
-
-    expect(result.status).to.equal(400);
-    expect(result.body.error).to.equal('invalidRequest');
-  });
-
   // Mirror of the create-path contract (normalizePromptInput trims + rejects
   // empty): an edit must not slip an empty prompt past validation into the
   // patch, where it would be classified and written blank.
@@ -1995,6 +1976,41 @@ describe('handlers/prompts.js — handleUpdatePrompt', () => {
     expect(transport.deletePromptsByIds).to.have.callCount(0);
     expect(transport.createPromptsWithMetadata).to.have.callCount(0);
     expect(transport.publishProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-us-en');
+  });
+
+  it('edits a prompt down to no customer tags (empty tagIds keeps only server-owned tags)', async () => {
+    const project = makeProject({
+      semrushProjectId: 'proj-us-en', geoTargetId: 2840, languageCode: 'en',
+    });
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(project);
+    const transport = {
+      listProjectTags: makeListProjectTagsStub(),
+      patchPrompt: sinon.stub().resolves({ id: 'sem-1', name: 'next', is_updated: true }),
+      updatePromptTagsByIds: sinon.stub().resolves(null),
+      listPromptsByTags: sinon.stub().resolves({ items: [] }),
+      publishProject: sinon.stub().resolves(),
+    };
+
+    const result = await handleUpdatePrompt(
+      transport,
+      dataAccess,
+      BRAND,
+      WORKSPACE,
+      'sem-1',
+      {
+        geoTargetId: 2840, languageCode: 'en', text: 'next', tagIds: [],
+      },
+      fakeLog(),
+    );
+
+    expect(result.status).to.equal(200);
+    expect(result.body.tagIds).to.deep.equal([TAG_IDS.intentInformational]);
+    expect(transport.updatePromptTagsByIds).to.have.been.calledOnceWithExactly(
+      WORKSPACE,
+      'proj-us-en',
+      [{ id: 'sem-1', references: [TAG_IDS.intentInformational], replace: true }],
+    );
   });
 
   // Guards the documented always-reclassify invariant: an unchanged-text edit
@@ -3964,6 +3980,24 @@ describe('handlers/prompts.js — prompt-text length/character validation (LLMO-
       expect(reason).to.match(/disallowed control characters/);
     });
 
+    it('rejects supplied-but-unusable tagIds, including null', () => {
+      for (const tagIds of [null, 'abc', {}, ['bad id']]) {
+        const { value, reason } = normalizePromptInput({ ...base, text: 'hi', tagIds });
+        expect(value).to.equal(null);
+        expect(reason).to.equal('tagIds must be an array of valid upstream tag ids');
+      }
+    });
+
+    it('accepts absent or empty tagIds as an uncategorized prompt', () => {
+      const { tagIds, ...noTags } = base;
+      expect(tagIds).to.deep.equal(['t1']);
+      for (const input of [{ ...noTags, text: 'hi' }, { ...noTags, text: 'hi', tagIds: [] }]) {
+        const { value, reason } = normalizePromptInput(input);
+        expect(reason).to.equal(null);
+        expect(value.tagIds).to.deep.equal([]);
+      }
+    });
+
     it('accepts ordinary whitespace (newline, tab) and unicode/emoji in the text', () => {
       const text = 'line one\nline two\tcol — café 🎉';
       const { value, reason } = normalizePromptInput({ ...base, text });
@@ -3979,6 +4013,19 @@ describe('handlers/prompts.js — prompt-text length/character validation (LLMO-
       const text = 'x'.repeat(MAX_PROMPT_TEXT_LENGTH);
       const result = parseUpdatePromptBody({ ...updateBase, text });
       expect(result.ok).to.equal(true);
+    });
+
+    it('accepts an empty tagIds array but still requires the field', () => {
+      expect(parseUpdatePromptBody({ ...updateBase, text: 'hi', tagIds: [] }))
+        .to.deep.equal({ ok: true, text: 'hi', tagIds: [] });
+      const { tagIds, ...noTags } = updateBase;
+      expect(tagIds).to.deep.equal(['t1']);
+      const missing = parseUpdatePromptBody({ ...noTags, text: 'hi' });
+      expect(missing.ok).to.equal(false);
+      expect(missing.body.error).to.equal('missingFields');
+      const nulled = parseUpdatePromptBody({ ...updateBase, text: 'hi', tagIds: null });
+      expect(nulled.ok).to.equal(false);
+      expect(nulled.body.message).to.equal('tagIds must be an array of valid upstream tag ids');
     });
 
     it('400s text one character over MAX_PROMPT_TEXT_LENGTH', () => {
@@ -4444,6 +4491,13 @@ describe('handlers/prompts.js — create is an upsert (existing text replaces ta
     id, name, parent_id: rootId, path: [{ id: rootId, name: rootName }],
   });
   const categoryTag = dimTag(TAG_IDS.categoryRoot, 'category');
+  const customTag = dimTag(TAG_IDS.tagRoot, 'tag');
+  const subcategoryTag = (id, name, categoryId) => ({
+    id,
+    name,
+    parent_id: categoryId,
+    path: [{ id: TAG_IDS.categoryRoot, name: 'category' }, { id: categoryId, name: 'Footwear' }],
+  });
   const sourceTag = dimTag(TAG_IDS.sourceRoot, 'source');
   const originTag = dimTag(TAG_IDS.originRoot, 'origin');
 
@@ -4563,6 +4617,73 @@ describe('handlers/prompts.js — create is an upsert (existing text replaces ta
     expect(items).to.have.lengthOf(1);
     expect(items[0].references).to.include('cat-last');
     expect(items[0].references).to.not.include('cat-first');
+  });
+
+  describe('absent vs empty tagIds on an existing text', () => {
+    const categorized = () => storedPrompt({
+      tags: [
+        categoryTag('cat-footwear', 'Footwear'),
+        subcategoryTag('sub-running', 'Running', 'cat-footwear'),
+        customTag('tag-nike', 'Nike'),
+        originTag(TAG_IDS.originAi, 'ai'),
+      ],
+    });
+    const { tagIds: _, ...noTagIds } = importRow('best shoes', []);
+
+    it('keeps the stored category, subcategory and custom tags when tagIds is absent', async () => {
+      const { transport, dataAccess } = setup([categorized()]);
+
+      const result = await runImport(transport, dataAccess, [noTagIds]);
+
+      expect(result.updated).to.have.lengthOf(1);
+      expect(referencesOf(transport)).to.include.members([
+        'cat-footwear', 'sub-running', 'tag-nike', TAG_IDS.originAi,
+      ]);
+    });
+
+    it('clears the stored customer tags, but not authorship, when tagIds is []', async () => {
+      const { transport, dataAccess } = setup([categorized()]);
+
+      await runImport(transport, dataAccess, [importRow('best shoes', [])]);
+
+      const references = referencesOf(transport);
+      expect(references).to.include(TAG_IDS.originAi);
+      expect(references.filter((id) => ['cat-footwear', 'sub-running', 'tag-nike'].includes(id)))
+        .to.deep.equal([]);
+    });
+  });
+
+  describe('upsertTagIdsOf (per-column keep for CSV)', () => {
+    const stored = {
+      semrushPromptId: PROMPT_ID,
+      carryOverTagIds: ['origin-ai'],
+      customerTags: {
+        categoryIds: ['cat-footwear'],
+        subcategories: [{ id: 'sub-running', categoryId: 'cat-footwear' }],
+        tagIds: ['tag-nike'],
+      },
+    };
+    const keep = (category, subcategory, tag) => ({ category, subcategory, tag });
+
+    it('keeps a stored subcategory only under the same category', () => {
+      expect(upsertTagIdsOf(stored, ['cat-footwear'], keep(false, true, false)))
+        .to.deep.equal(['cat-footwear', 'sub-running', 'origin-ai']);
+      expect(upsertTagIdsOf(stored, ['cat-sneakers'], keep(false, true, true)))
+        .to.deep.equal(['cat-sneakers', 'tag-nike', 'origin-ai']);
+      expect(upsertTagIdsOf(stored, [], keep(false, true, false)))
+        .to.deep.equal(['origin-ai']);
+    });
+
+    it('keeps the category but clears its subcategory when only the subcategory column is present', () => {
+      expect(upsertTagIdsOf(stored, [], keep(true, false, false)))
+        .to.deep.equal(['cat-footwear', 'origin-ai']);
+    });
+
+    it('keeps nothing extra when every column is present', () => {
+      expect(upsertTagIdsOf(stored, ['cat-new'], keep(false, false, false)))
+        .to.deep.equal(['cat-new', 'origin-ai']);
+      expect(upsertTagIdsOf(stored, ['cat-new'], null)).to.deep.equal(['cat-new', 'origin-ai']);
+    });
   });
 
   it('warns when a stored prompt has tags but resolves no origin/source to carry over', async () => {

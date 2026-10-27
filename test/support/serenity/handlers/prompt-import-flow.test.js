@@ -286,6 +286,93 @@ describe('prompt import worker whole-file flow', () => {
     expect(transport.promptWrites[0].tagIds).to.have.members(result.created[0].tagIds);
   });
 
+  describe('re-importing an existing categorized prompt', () => {
+    const storedTags = [
+      {
+        id: 'cat-stored',
+        name: 'Footwear',
+        parent_id: TAG_IDS.categoryRoot,
+        path: [{ id: TAG_IDS.categoryRoot, name: 'category' }],
+      },
+      {
+        id: 'sub-stored',
+        name: 'Running',
+        parent_id: 'cat-stored',
+        path: [{ id: TAG_IDS.categoryRoot, name: 'category' }, { id: 'cat-stored', name: 'Footwear' }],
+      },
+      {
+        id: 'tag-stored',
+        name: 'Nike',
+        parent_id: TAG_IDS.tagRoot,
+        path: [{ id: TAG_IDS.tagRoot, name: 'tag' }],
+      },
+    ];
+    const reimport = async (csv) => {
+      const transport = makeTransport();
+      transport.listPromptsByTags.resolves({
+        page: 1, total: 1, items: [{ id: 'sem-existing', name: 'best hiking boots', tags: storedTags }],
+      });
+      transport.updatePromptTagsByIds = sinon.stub().resolves();
+      transport.patchPromptsMetadataBatch = sinon.stub().resolves();
+      const { classifyPromptsHandler } = await loadHandler(transport);
+      const { context } = makeContext(csv, [makeProject('project-upsert')]);
+      const result = await classifyPromptsHandler(context, makeJob(promptImportMetadata()), 'worker-token');
+      expect(result.updated).to.have.lengthOf(1);
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+      return transport.updatePromptTagsByIds.firstCall.args[2][0].references;
+    };
+
+    it('keeps the stored tags when the CSV has only a prompt column', async () => {
+      const references = await reimport('prompt\nbest hiking boots');
+
+      expect(references).to.include.members(['cat-stored', 'sub-stored', 'tag-stored']);
+    });
+
+    it('clears them for blank cells in present columns', async () => {
+      const references = await reimport('prompt,category,subcategory,tags\nbest hiking boots,,,');
+
+      expect(references.filter((id) => ['cat-stored', 'sub-stored', 'tag-stored'].includes(id)))
+        .to.deep.equal([]);
+    });
+
+    it('keeps every level under the row\'s category when the subcategory column is absent', async () => {
+      const rootCrumb = { id: TAG_IDS.categoryRoot, name: 'category' };
+      const travelCrumb = { id: 'category-travel', name: 'Travel' };
+      const transport = makeTransport();
+      transport.listPromptsByTags.resolves({
+        page: 1,
+        total: 1,
+        items: [{
+          id: 'sem-existing',
+          name: 'best hiking boots',
+          tags: [
+            {
+              id: 'category-travel', name: 'Travel', parent_id: TAG_IDS.categoryRoot, path: [rootCrumb],
+            },
+            {
+              id: 'subcategory-guides', name: 'Guides', parent_id: 'category-travel', path: [rootCrumb, travelCrumb],
+            },
+            {
+              id: 'subcategory-trail',
+              name: 'Trail',
+              parent_id: 'subcategory-guides',
+              path: [rootCrumb, travelCrumb, { id: 'subcategory-guides', name: 'Guides' }],
+            },
+          ],
+        }],
+      });
+      transport.updatePromptTagsByIds = sinon.stub().resolves();
+      transport.patchPromptsMetadataBatch = sinon.stub().resolves();
+      const { classifyPromptsHandler } = await loadHandler(transport);
+      const { context } = makeContext('prompt,category\nbest hiking boots,Travel', [makeProject('project-upsert')]);
+
+      await classifyPromptsHandler(context, makeJob(promptImportMetadata()), 'worker-token');
+
+      expect(transport.updatePromptTagsByIds.firstCall.args[2][0].references)
+        .to.include.members(['category-travel', 'subcategory-guides', 'subcategory-trail']);
+    });
+  });
+
   it('shares taxonomy resolution for two CSV rows and skips a blank row', async () => {
     const projectId = 'project-shared-tags';
     const transport = makeTransport();

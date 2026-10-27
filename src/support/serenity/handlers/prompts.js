@@ -1400,6 +1400,18 @@ function sanitizeTagIds(raw) {
 }
 
 /**
+ * @param {unknown} raw
+ * @param {string[]} sanitized
+ * @returns {boolean}
+ */
+function hasUnusableTagIds(raw, sanitized) {
+  if (raw === undefined) {
+    return false;
+  }
+  return !Array.isArray(raw) || (raw.length > 0 && sanitized.length === 0);
+}
+
+/**
  * Rejects any caller-supplied CREATE tag set over the public prompt limit
  * before project resolution, classification, or server-managed tag injection.
  *
@@ -1452,9 +1464,13 @@ export function promptTextRejectionReason(text) {
  * (`aio/prompts/tagged`) can only ever reach ROOT tags — its request shape has
  * no field for a parent, so a name absent from the root level mints a NEW ROOT.
  * Under the dimension-root model every tag value is a descendant of a dimension
- * root, so a name cannot identify one. `tagIds` is therefore required and must
- * resolve to a non-empty array; a `tags` key is rejected outright rather than
- * silently ignored, so a stale caller fails loudly instead of writing
+ * root, so a name cannot identify one. Customer tags (category, subcategory,
+ * custom) are therefore only ever `tagIds`, and they are optional: an absent or
+ * empty `tagIds` yields `[]` (an uncategorized prompt; the server still injects
+ * its own dimension tags afterwards). On an UPSERT hit the two differ: absent
+ * keeps the stored customer tags, `[]` clears them (see {@link keepStoredTagsOf}).
+ * A `tags` key is rejected outright rather
+ * than silently ignored, so a stale caller fails loudly instead of writing
  * phantom root tags.
  *
  * Returns the rejection REASON alongside the value. The three ways an input can
@@ -1484,11 +1500,8 @@ export function normalizePromptInput(input) {
     };
   }
   const tagIds = sanitizeTagIds(input?.tagIds);
-  if (tagIds.length === 0) {
-    return {
-      value: null,
-      reason: 'tagIds must be a non-empty array of upstream tag ids',
-    };
+  if (hasUnusableTagIds(input?.tagIds, tagIds)) {
+    return { value: null, reason: 'tagIds must be an array of valid upstream tag ids' };
   }
   // source — per-item override for the Track flow (LLMO-6556). Absent ⇒ the batch
   // default (`config` for the human dialog) applies downstream. Present ⇒ must be
@@ -1868,11 +1881,11 @@ export function parseUpdatePromptBody(body) {
     };
   }
   const tagIds = validTagIds(body.tagIds);
-  if (tagIds.length === 0) {
+  if (!Array.isArray(body.tagIds) || hasUnusableTagIds(body.tagIds, tagIds)) {
     return {
       ok: false,
       status: 400,
-      body: { error: 'invalidRequest', message: 'tagIds must be a non-empty array' },
+      body: { error: 'invalidRequest', message: 'tagIds must be an array of valid upstream tag ids' },
     };
   }
   return { ok: true, text, tagIds };
@@ -1896,7 +1909,7 @@ function tagDimensionOf(tag) {
 /**
  * The tag ids an UPSERT must carry over from the prompt it rewrites.
  *
- * The tag write is a FULL replace and a CSV row supplies only `category` ids.
+ * The tag write is a FULL replace, so anything not in the next set is removed.
  * `type` and `intent` are recomputed from the text, but `origin` and `source` are
  * CREATE-only facts an edit never re-derives — the PATCH endpoint gets them
  * echoed back by the client, and an upsert has no such echo. Without this a CSV
@@ -1916,12 +1929,13 @@ function tagDimensionOf(tag) {
  * discovered in the data.
  *
  * @param {any} item - the upstream prompt item.
+ * @param {Array<{ id: string, name: string,
+ *   path: Array<{ id: string, name: string }> | null }>} tags - `buildTagsOf(item)`.
  * @param {any} [log]
  * @param {string} [projectId] - log context only.
  * @returns {string[]}
  */
-function carryOverTagIdsOf(item, log, projectId) {
-  const tags = buildTagsOf(item);
+function carryOverTagIdsOf(item, tags, log, projectId) {
   const carried = [DIMENSION.ORIGIN, DIMENSION.SOURCE]
     .map((dimension) => tags.find((t) => t.id && tagDimensionOf(t) === dimension))
     .filter(Boolean)
@@ -1934,6 +1948,110 @@ function carryOverTagIdsOf(item, log, projectId) {
     });
   }
   return carried;
+}
+
+/**
+ * @typedef {{ categoryIds: string[], subcategories: Array<{ id: string, categoryId: string }>,
+ *   tagIds: string[] }} StoredCustomerTags
+ * @typedef {{ semrushPromptId: string, carryOverTagIds: string[],
+ *   customerTags?: StoredCustomerTags }} StoredPromptEntry
+ */
+
+/**
+ * The stored prompt's customer tags, grouped the way an upsert can keep them:
+ * categories (depth 1 under the category root), subcategories (deeper, with the
+ * top-level category they sit under), and custom tags (anything under the tag root).
+ *
+ * @param {Array<{ id: string, parentId: string | null,
+ *   path: Array<{ id: string, name: string }> | null, name: string }>} tags
+ * @returns {StoredCustomerTags}
+ */
+function storedCustomerTagsOf(tags) {
+  /** @type {StoredCustomerTags} */
+  const out = { categoryIds: [], subcategories: [], tagIds: [] };
+  for (const tag of tags) {
+    const depth = tag.path?.length ?? 0;
+    if (tag.id && depth > 0) {
+      const dimension = tagDimensionOf(tag);
+      if (dimension === DIMENSION.TAG) {
+        out.tagIds.push(tag.id);
+      } else if (dimension === DIMENSION.CATEGORY && depth === 1) {
+        out.categoryIds.push(tag.id);
+      } else if (dimension === DIMENSION.CATEGORY) {
+        // path[0] is the category root, so path[1] is the top-level category at any depth.
+        const top = /** @type {Array<{ id: string }>} */ (tag.path)[1];
+        out.subcategories.push({ id: tag.id, categoryId: top?.id ?? '' });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * @param {any} item - the upstream prompt item.
+ * @param {any} [log]
+ * @param {string} [projectId] - log context only.
+ * @returns {StoredPromptEntry}
+ */
+function storedPromptEntryOf(item, log, projectId) {
+  const tags = buildTagsOf(item);
+  return {
+    semrushPromptId: String(item.id),
+    carryOverTagIds: carryOverTagIdsOf(item, tags, log, projectId),
+    customerTags: storedCustomerTagsOf(tags),
+  };
+}
+
+/**
+ * Which stored customer-tag groups an UPSERT keeps because the input did not
+ * state them. Absence is not a clear: an absent `tagIds` (or, for CSV, an absent
+ * column) says nothing about tags, while `[]` or a blank cell deliberately
+ * clears them. Without this, re-posting existing texts without `tagIds`, or a
+ * CSV that lost its category column, would strip every matched prompt's tags.
+ *
+ * @typedef {{ category: boolean, subcategory: boolean, tag: boolean }} KeepStoredTags
+ */
+
+/** @type {Readonly<KeepStoredTags>} */
+export const KEEP_ALL_STORED_TAGS = Object.freeze({ category: true, subcategory: true, tag: true });
+
+/**
+ * @param {any} raw - one create input as received.
+ * @returns {KeepStoredTags | null}
+ */
+export function keepStoredTagsOf(raw) {
+  return raw?.tagIds === undefined ? KEEP_ALL_STORED_TAGS : null;
+}
+
+/**
+ * The full replacement tag set for an UPSERT hit: the input's ids, the stored
+ * customer tags the input did not state, and the carried-over authorship.
+ * A kept subcategory, at any depth, must still sit under a category in the next
+ * set, so a changed or cleared category drops it.
+ *
+ * @param {StoredPromptEntry} stored
+ * @param {string[]} inputTagIds
+ * @param {KeepStoredTags | null | undefined} keep
+ * @returns {string[]}
+ */
+export function upsertTagIdsOf(stored, inputTagIds, keep) {
+  const kept = [];
+  const customer = stored.customerTags;
+  if (keep && customer) {
+    if (keep.category) {
+      kept.push(...customer.categoryIds);
+    }
+    if (keep.subcategory) {
+      const categories = new Set([...inputTagIds, ...kept]);
+      kept.push(...customer.subcategories
+        .filter((s) => keep.category || categories.has(s.categoryId))
+        .map((s) => s.id));
+    }
+    if (keep.tag) {
+      kept.push(...customer.tagIds);
+    }
+  }
+  return [...new Set([...inputTagIds, ...kept, ...stored.carryOverTagIds])];
 }
 
 /**
@@ -2004,9 +2122,8 @@ export function isTargetedCreateLookupEnabled(env) {
  * @param {string} projectId
  * @param {any} [log]
  * @param {{ onUpstreamCall?: () => void, writeDeadline?: number }} [opts]
- * @returns {Promise<{ byText: Map<string, { semrushPromptId: string,
- *   carryOverTagIds: string[] }>, byLower: Map<string, { semrushPromptId: string,
- *   carryOverTagIds: string[] }> }>}
+ * @returns {Promise<{ byText: Map<string, StoredPromptEntry>,
+ *   byLower: Map<string, StoredPromptEntry> }>}
  */
 export async function buildExistingPromptIndex(
   transport,
@@ -2015,9 +2132,9 @@ export async function buildExistingPromptIndex(
   log,
   { onUpstreamCall, writeDeadline } = {},
 ) {
-  /** @type {Map<string, { semrushPromptId: string, carryOverTagIds: string[] }>} */
+  /** @type {Map<string, StoredPromptEntry>} */
   const byText = new Map();
-  /** @type {Map<string, { semrushPromptId: string, carryOverTagIds: string[] }>} */
+  /** @type {Map<string, StoredPromptEntry>} */
   const byLower = new Map();
   const ingest = (items) => {
     for (const item of items) {
@@ -2025,10 +2142,7 @@ export async function buildExistingPromptIndex(
       const text = String(item?.name ?? '').trim();
       const id = item?.id ? String(item.id) : '';
       if (text && id) {
-        const entry = {
-          semrushPromptId: id,
-          carryOverTagIds: carryOverTagIdsOf(item, log, projectId),
-        };
+        const entry = storedPromptEntryOf(item, log, projectId);
         if (!byText.has(text)) {
           byText.set(text, entry);
         }
@@ -2125,9 +2239,8 @@ export async function buildExistingPromptIndex(
  * @param {string[]} texts - the trimmed input texts for this project
  * @param {any} [log]
  * @param {{ onUpstreamCall?: () => void, writeDeadline?: number }} [opts]
- * @returns {Promise<{ byText: Map<string, { semrushPromptId: string,
- *   carryOverTagIds: string[] }>, byLower: Map<string, { semrushPromptId: string,
- *   carryOverTagIds: string[] }> }>}
+ * @returns {Promise<{ byText: Map<string, StoredPromptEntry>,
+ *   byLower: Map<string, StoredPromptEntry> }>}
  */
 export async function buildTargetedPromptIndex(
   transport,
@@ -2137,9 +2250,9 @@ export async function buildTargetedPromptIndex(
   log,
   { onUpstreamCall, writeDeadline } = {},
 ) {
-  /** @type {Map<string, { semrushPromptId: string, carryOverTagIds: string[] }>} */
+  /** @type {Map<string, StoredPromptEntry>} */
   const byText = new Map();
-  /** @type {Map<string, { semrushPromptId: string, carryOverTagIds: string[] }>} */
+  /** @type {Map<string, StoredPromptEntry>} */
   const byLower = new Map();
   const distinct = [...new Set(
     (texts || []).map((t) => String(t ?? '').trim()).filter(Boolean),
@@ -2193,10 +2306,7 @@ export async function buildTargetedPromptIndex(
       // input text: byText resolves an exact-case input, byLower resolves a case
       // variant via findStoredPrompt's `byLower.get(text.toLowerCase())` fallback.
       const storedName = exact.name.trim();
-      const entry = {
-        semrushPromptId: String(exact.id),
-        carryOverTagIds: carryOverTagIdsOf(exact, log, projectId),
-      };
+      const entry = storedPromptEntryOf(exact, log, projectId);
       byText.set(storedName, entry);
       byLower.set(storedName.toLowerCase(), entry);
     }
@@ -2209,7 +2319,7 @@ export async function buildTargetedPromptIndex(
  *
  * @param {{ byText: Map<string, any>, byLower: Map<string, any> } | undefined} index
  * @param {string} text
- * @returns {{ semrushPromptId: string, carryOverTagIds: string[] } | undefined}
+ * @returns {StoredPromptEntry | undefined}
  */
 export function findStoredPrompt(index, text) {
   if (!index) {
@@ -2409,7 +2519,9 @@ export async function applyUpsertTagWrites(
 
 /**
  * POST /serenity/prompts — bulk create.
- * Each input must carry `(geoTargetId, languageCode, text, tagIds)`. Inputs
+ * Each input must carry `(geoTargetId, languageCode, text)`; `tagIds` is
+ * optional (absent or empty means no customer tags on a new prompt; on an
+ * existing text, absent keeps its stored customer tags and `[]` clears them). Inputs
  * are grouped by slice; the matching BrandSemrushProject row resolves the
  * upstream project; publish runs once per affected project at the end.
  *
@@ -2549,6 +2661,7 @@ export async function handleCreatePrompts(
       input: value,
       reason,
       projectId: project ? project.getSemrushProjectId() : null,
+      keepStoredTags: keepStoredTagsOf(raw),
     };
   });
   // Dedup index: targeted per-input lookup by default (cost scales with input),
@@ -2615,7 +2728,8 @@ export async function handleCreatePrompts(
     try {
       if (stored) {
         // REPLACE the existing prompt's tags. The stored authorship rides along so
-        // the full replace cannot strip it; deduped because a caller that supplied
+        // the full replace cannot strip it, as do the stored customer tags when the
+        // input omits `tagIds`; deduped because a caller that supplied
         // one of those ids itself would otherwise write it twice.
         //
         // `source` is dropped from the input: it is a per-item CREATE override
@@ -2625,7 +2739,7 @@ export async function handleCreatePrompts(
         const { source: _, ...editable } = input;
         let typed = await injectStoredTags(projectId, {
           ...editable,
-          tagIds: [...new Set([...input.tagIds, ...stored.carryOverTagIds])],
+          tagIds: upsertTagIdsOf(stored, input.tagIds, entry.keepStoredTags),
         });
         typed = await injectComputedIntent(projectId, typed);
         return {
