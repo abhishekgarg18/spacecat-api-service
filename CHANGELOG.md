@@ -1,3 +1,10 @@
+# [1.892.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.891.3...v1.892.0) (2026-10-27)
+
+
+### Features
+
+* **brand-semantic-index:** metadata filter and prioritize on the search endpoint (LLMO-8454) ([#281](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/281)) ([a2868ad](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a2868ad2ba6a25326bec38947154fd82ef56103a)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.891.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.891.2...v1.891.3) (2026-10-27)
 
 
