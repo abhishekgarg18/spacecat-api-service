@@ -212,6 +212,16 @@ describe('suggestion-data-validation', () => {
     ['a generated updateTo is still checked', { htmlWithIssues: [{ updateFrom: '<iframe src=x>', updateTo: '<img src=x onerror=alert(1)>' }] }, 'inline event handler'],
     ['a HAST node under the exempt key is still checked', { htmlWithIssues: [{ node: { type: 'element', tagName: 'img', properties: { onError: 'alert(1)' } } }] }, 'inline event handler properties'],
     ['an arbitrary subtree under diffContent is still checked', { diffContent: { note: '<img src=x onerror=1>' } }, 'inline event handler'],
+    // SITES-54654: a CWV head.html patch carries <script> context lines even when
+    // the change itself only adds a <link rel="preconnect">.
+    ['a CWV patchContent diff with <script> context lines', {
+      issues: [{
+        type: 'lcp',
+        patchContent: 'diff --git a/head.html b/head.html\n--- a/head.html\n+++ b/head.html\n@@ -1,2 +1,3 @@\n+<link rel="preconnect" href="https://x.scene7.com">\n <meta name="viewport" content="width=device-width">\n <script src="/ext/scripts/aem.js" type="module"></script>\n',
+      }],
+    }, null],
+    ['an arbitrary subtree under patchContent is still checked', { issues: [{ patchContent: { note: '<img src=x onerror=1>' } }] }, 'inline event handler'],
+    ['CWV guidance next to an exempt patch is still checked', { issues: [{ patchContent: '<script>x</script>', value: '<script>alert(1)</script>' }] }, 'disallowed <script>'],
   ]);
 
   describeCases('nested and i18n payloads', [

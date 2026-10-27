@@ -40,10 +40,11 @@ x-suggestion-content-validation: &suggestionContentValidation |
   escape it (`&lt;script&gt;`, `onclick&#61;`), which is accepted anywhere. A
   benign pair is unaffected (`<img src="/a.png" alt="width=100">`).
 
-  Fields that quote the customer's own page for diagnostic display are exempt:
-  `diffContent`, and the captured-source leaves of `htmlWithIssues`
-  (`updateFrom`, `targetSelector`), which legitimately contain the very markup
-  an accessibility rule is reporting.
+  Fields that quote the customer's own page or source for diagnostic display
+  are exempt: `diffContent`, `patchContent` (a unified git diff shown as text
+  and applied as a git patch, never rendered as HTML), and the captured-source
+  leaves of `htmlWithIssues` (`updateFrom`, `targetSelector`), which
+  legitimately contain the very markup an accessibility rule is reporting.
 
   On `POST` a rejected item is reported with status code 400 inside the 207
   response and is not persisted; the rest of the batch is unaffected. On

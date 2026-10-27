@@ -95,13 +95,20 @@ const URL_VALUED_KEYS = new Set([
 ]);
 
 /**
- * Fields whose string value is skipped. These quote the customer's own page for
- * diagnostic display and may legitimately contain a `<script>` tag; they are
- * not treated as trusted markup by the UI. Keep this list short — adding to it
- * is a deliberate, reviewable act.
+ * Fields whose string value is skipped. These quote the customer's own page or
+ * source for diagnostic display and may legitimately contain a `<script>` tag;
+ * they are not treated as trusted markup by the UI. Keep this list short —
+ * adding to it is a deliberate, reviewable act.
+ *
+ * `patchContent` is a unified git diff of the customer's source (CWV and other
+ * code-patch opportunities). It is shown as escaped text (`CodeDiffViewer`
+ * renders it inside a `<pre>`), downloaded as a `.diff`, and applied by the
+ * autofix worker as a git patch; it is never rendered or deployed as HTML.
+ * Even an untouched `head.html` diff carries `<script src=…>` context lines, so
+ * scanning it rejected every such CWV patch (SITES-54654).
  * @type {Set<string>}
  */
-export const EXEMPT_FIELDS = new Set(['diffContent']);
+export const EXEMPT_FIELDS = new Set(['diffContent', 'patchContent']);
 
 /**
  * Fields that hold an array of captured page fragments rather than a single
