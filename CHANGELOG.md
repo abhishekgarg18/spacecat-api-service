@@ -1,3 +1,10 @@
+## [1.891.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.891.1...v1.891.2) (2026-10-27)
+
+
+### Bug Fixes
+
+* **serenity:** make prompt category optional on create, edit and CSV import | LLMO-8737 ([#277](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/277)) ([1983cb5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1983cb517ba5e8b246505f9b417584476b77b29f))
+
 ## [1.891.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.891.0...v1.891.1) (2026-10-27)
 
 
