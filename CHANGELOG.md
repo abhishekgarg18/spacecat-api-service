@@ -1,3 +1,10 @@
+## [1.893.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.893.0...v1.893.1) (2026-10-27)
+
+
+### Bug Fixes
+
+* show Brand24 creation response project ID in Slack ([#292](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/292)) ([432b127](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/432b1272b9872ccab964feb768a9e0d6660cbcd5))
+
 # [1.893.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.892.0...v1.893.0) (2026-10-27)
 
 
