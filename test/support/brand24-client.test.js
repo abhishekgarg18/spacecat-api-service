@@ -1,0 +1,140 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { expect } from 'chai';
+import nock from 'nock';
+import sinon from 'sinon';
+import { createBrand24Project } from '../../src/support/brand24-client.js';
+import { UPSTREAM_TIMEOUT_MS } from '../../src/support/market-discovery/client.js';
+
+const BASE_URL = 'https://brand24.example.test';
+const PATH = '/api-data/v1/account/123/create_project';
+const ENV = {
+  BRAND24_ACCOUNT_ID: '123', BRAND24_API_KEY: 'test-secret', BRAND24_BASE_URL: BASE_URL,
+};
+
+describe('createBrand24Project', () => {
+  let sandbox;
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+  });
+
+  afterEach(() => {
+    nock.cleanAll();
+    sandbox.restore();
+  });
+
+  const request = () => nock(BASE_URL, {
+    reqheaders: { 'x-api-key': ENV.BRAND24_API_KEY, 'content-type': 'application/json' },
+  })
+    .post(PATH, { keywords: [{ keyword: 'lovesac' }] })
+    .query({ project_name: 'lovesac.com', language: 'english' });
+
+  it('sends the documented query, keyword JSON and authentication and returns data.projectId', async () => {
+    const scope = request().reply(200, { status: 'success', data: { projectId: 456 } });
+    expect(await createBrand24Project(ENV, 'lovesac.com', 'lovesac')).to.equal(456);
+    expect(scope.isDone()).to.equal(true);
+  });
+
+  it('URL-encodes project names and serializes keyword characters as JSON', async () => {
+    const scope = nock(BASE_URL)
+      .post(PATH, { keywords: [{ keyword: 'love&seat' }] })
+      .query({ project_name: 'lovesac.com', language: 'english' })
+      .reply(200, { status: 'success', data: { projectId: 456 } });
+    await createBrand24Project(ENV, 'lovesac.com', 'love&seat');
+    expect(scope.isDone()).to.equal(true);
+  });
+
+  it('accepts a trailing slash on the configured origin', async () => {
+    const scope = request().reply(200, { status: 'success', data: { projectId: 456 } });
+    expect(await createBrand24Project({ ...ENV, BRAND24_BASE_URL: `${BASE_URL}/` }, 'lovesac.com', 'lovesac')).to.equal(456);
+    expect(scope.isDone()).to.equal(true);
+  });
+
+  it('uses the same timeout ceiling as Brand24 reads', async () => {
+    const timeout = sandbox.spy(AbortSignal, 'timeout');
+    const scope = request().reply(200, { status: 'success', data: { projectId: 456 } });
+    await createBrand24Project(ENV, 'lovesac.com', 'lovesac');
+    expect(timeout.calledWithExactly(UPSTREAM_TIMEOUT_MS)).to.equal(true);
+    expect(scope.isDone()).to.equal(true);
+  });
+
+  [undefined, {}, { ...ENV, BRAND24_ACCOUNT_ID: '../123' }, { ...ENV, BRAND24_ACCOUNT_ID: '0' },
+    { ...ENV, BRAND24_API_KEY: '' }, { ...ENV, BRAND24_API_KEY: ' ' }].forEach((env, index) => {
+    it(`rejects missing or invalid configuration without making a request (${index})`, async () => {
+      const scope = request().reply(200, { status: 'success' });
+      await expect(createBrand24Project(env, 'lovesac.com', 'lovesac'))
+        .to.be.rejectedWith('Brand24 is not configured');
+      expect(scope.isDone()).to.equal(false);
+    });
+  });
+
+  [
+    undefined, '', ' ', 'not-a-url', 'file:///tmp/brand24', 'https://user:pass@brand24.example.test',
+    `${BASE_URL}/api-data`, `${BASE_URL}?key=secret`, `${BASE_URL}#hash`,
+  ].forEach((baseUrl, index) => {
+    it(`rejects missing or invalid origins without a production fallback (${index})`, async () => {
+      const scope = request().reply(200, { status: 'success' });
+      await expect(createBrand24Project({ ...ENV, BRAND24_BASE_URL: baseUrl }, 'lovesac.com', 'lovesac'))
+        .to.be.rejectedWith('set a valid BRAND24_BASE_URL origin in Vault');
+      expect(scope.isDone()).to.equal(false);
+    });
+  });
+
+  [
+    [400, 'Check the keyword and account project limits'],
+    [401, 'authentication failed'],
+    [403, 'authentication failed'],
+    [429, 'Wait at least one minute'],
+    [500, 'Check Brand24 before retrying'],
+  ].forEach(([status, message]) => {
+    it(`handles HTTP ${status} without exposing vendor responses`, async () => {
+      const scope = request().reply(status, { message: ENV.BRAND24_API_KEY });
+      await expect(createBrand24Project(ENV, 'lovesac.com', 'lovesac'))
+        .to.be.rejectedWith(message).and.not.rejectedWith(ENV.BRAND24_API_KEY);
+      expect(scope.isDone()).to.equal(true);
+    });
+  });
+
+  it('handles a vendor failure envelope even with HTTP 200', async () => {
+    request().reply(200, { status: 'fail', code: 400, message: ENV.BRAND24_API_KEY });
+    await expect(createBrand24Project(ENV, 'lovesac.com', 'lovesac'))
+      .to.be.rejectedWith('Brand24 rejected the request');
+  });
+
+  it('handles malformed JSON without exposing the body', async () => {
+    request().reply(200, ENV.BRAND24_API_KEY);
+    await expect(createBrand24Project(ENV, 'lovesac.com', 'lovesac'))
+      .to.be.rejectedWith('could not be confirmed');
+  });
+
+  it('handles an invalid response envelope', async () => {
+    request().reply(200, null);
+    await expect(createBrand24Project(ENV, 'lovesac.com', 'lovesac'))
+      .to.be.rejectedWith('could not be confirmed');
+  });
+
+  it('does not retry a network failure or leak its error', async () => {
+    const scope = request().replyWithError(`Network error: ${ENV.BRAND24_API_KEY}`);
+    await expect(createBrand24Project(ENV, 'lovesac.com', 'lovesac'))
+      .to.be.rejectedWith('Check Brand24 before retrying').and.not.rejectedWith(ENV.BRAND24_API_KEY);
+    expect(scope.isDone()).to.equal(true);
+  });
+
+  [undefined, {}, { projectId: '456' }, { projectId: -1 }].forEach((data, index) => {
+    it(`returns no ID when the successful response has no valid project ID (${index})`, async () => {
+      request().reply(200, { status: 'success', data });
+      expect(await createBrand24Project(ENV, 'lovesac.com', 'lovesac')).to.equal(null);
+    });
+  });
+});

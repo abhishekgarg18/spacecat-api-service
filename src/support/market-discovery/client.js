@@ -11,7 +11,7 @@
  */
 
 /**
- * Brand24 caller — the single place this service talks to Brand24 over HTTP. Holds the
+ * Brand24 read caller — project creation uses `support/brand24-client.js`. Holds the
  * `BRAND24_API_KEY`/`BRAND24_BASE_URL` read, path building, allow-listed query forwarding,
  * date-range validation and envelope unwrapping, so callers only choose an endpoint key and map
  * the result to their own HTTP response.
