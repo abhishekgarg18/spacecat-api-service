@@ -26188,10 +26188,7 @@ BrandSemanticSearchRequest:
         What to search: `topic` (Brand Presence topics) and/or `claim` (Brand Claims
         clusters). Required; any other value is a 400. Duplicates are ignored.
       items:
-        type: string
-        enum:
-          - topic
-          - claim
+        $ref: '#/BrandSemanticTarget'
     k:
       type: integer
       minimum: 1
@@ -26205,6 +26202,54 @@ BrandSemanticSearchRequest:
       description: >
         Cosine-similarity floor; matches scoring below it are dropped. When omitted, the
         deployment-configured floor applies (0.5 by default).
+    filter:
+      allOf:
+        - $ref: '#/BrandSemanticMetadataSelector'
+      description: >
+        Keeps only matches whose `metadata` contains the given fields, per target (for example
+        `{"claim": {"model": "gpt-4.1"}}`). Applied with `minScore`, before the `k` cut, so up
+        to `k` matching entries are returned; a field no entry has matches nothing.
+    prioritize:
+      allOf:
+        - $ref: '#/BrandSemanticMetadataSelector'
+      description: >
+        Returns matches whose `metadata` contains the given fields first, per target, then fills
+        up to `k` with the other matches; each group is ordered by score (for example
+        `{"claim": {"hasRecommendation": true}}`). `minScore` still applies to every match. A
+        target can appear in both `filter` and `prioritize`: the filter picks the entries, then
+        prioritize orders them.
+BrandSemanticTarget:
+  type: string
+  enum:
+    - topic
+    - claim
+  description: A searchable index target.
+BrandSemanticMetadataSelector:
+  type: object
+  propertyNames:
+    $ref: '#/BrandSemanticTarget'
+  description: >
+    Metadata fields per target, matched against an entry's `metadata` by containment. Keys must
+    be targets listed in `targets`; each value holds 1-10 fields (names of 1-64 characters,
+    without control characters or surrounding whitespace, not `displayText`) with a string (at
+    most 256 characters, no control characters), number or boolean value. At most 2048 bytes
+    as UTF-8 JSON. `{}` is the same as omitting the selector. Only the request's shape is
+    checked, not the field names.
+  additionalProperties:
+    type: object
+    minProperties: 1
+    maxProperties: 10
+    propertyNames:
+      minLength: 1
+      maxLength: 64
+      not:
+        const: displayText
+    additionalProperties:
+      oneOf:
+        - type: string
+          maxLength: 256
+        - type: number
+        - type: boolean
 BrandSemanticMatch:
   type: object
   required:
@@ -26235,7 +26280,7 @@ BrandSemanticMatch:
       description: >
         Entry details. `displayText` (always the first key) is the text to show; the other
         fields depend on the source, e.g. `markets`, `models`, `promptCount` for topics and
-        `markets`, `week`, `numClaims`, `totalCitations` for claims.
+        `markets`, `week`, `numClaims`, `totalCitations`, `hasRecommendation` for claims.
       properties:
         displayText:
           type: string

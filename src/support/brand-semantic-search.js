@@ -80,6 +80,76 @@ export function parseSemanticTargets(rawTargets) {
   return { targets: [...new Set(rawTargets)] };
 }
 
+export const MAX_SELECTOR_FIELDS = 10;
+export const MAX_SELECTOR_FIELD_LENGTH = 64;
+export const MAX_SELECTOR_STRING_LENGTH = 256;
+export const MAX_SELECTOR_BYTES = 2048;
+
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// jsonb rejects NUL, which would fail the RPC instead of the request.
+// eslint-disable-next-line no-control-regex
+const hasControlChars = (text) => /[\u0000-\u001f]/.test(text);
+
+const isSelectorField = (field) => field.length > 0 && field.length <= MAX_SELECTOR_FIELD_LENGTH
+  && field === field.trim() && !hasControlChars(field) && field !== 'displayText';
+
+const isSelectorValue = (value) => (typeof value === 'string'
+    && value.length <= MAX_SELECTOR_STRING_LENGTH && !hasControlChars(value))
+  || (typeof value === 'number' && Number.isFinite(value))
+  || typeof value === 'boolean';
+
+/**
+ * Validates `filter` / `prioritize`: optional; an object keyed by requested targets, each value an
+ * object of 1-`MAX_SELECTOR_FIELDS` metadata fields with string, number or boolean values, matched
+ * against a row's metadata by containment. Checks the shape only: a field no row has simply
+ * matches nothing.
+ * @returns {{ selector: object|undefined } | { error: string }}
+ */
+export function parseMetadataSelector(raw, name, targets) {
+  if (raw === undefined) {
+    return { selector: undefined };
+  }
+  if (!isPlainObject(raw)) {
+    return { error: `${name} must be an object keyed by target` };
+  }
+  if (Buffer.byteLength(JSON.stringify(raw)) > MAX_SELECTOR_BYTES) {
+    return { error: `${name} must be at most ${MAX_SELECTOR_BYTES} bytes as JSON` };
+  }
+  for (const [target, fields] of Object.entries(raw)) {
+    if (!targets.includes(target)) {
+      return { error: `${name} keys must be targets listed in targets` };
+    }
+    const entries = isPlainObject(fields) ? Object.entries(fields) : [];
+    if (entries.length === 0 || entries.length > MAX_SELECTOR_FIELDS) {
+      return { error: `${name}.${target} must be an object with 1 to ${MAX_SELECTOR_FIELDS} fields` };
+    }
+    // Messages never echo a field name: it is user input and ends up in the x-error header.
+    for (const [field, value] of entries) {
+      if (!isSelectorField(field)) {
+        return {
+          error: `${name}.${target} field names must be 1 to ${MAX_SELECTOR_FIELD_LENGTH} characters, without control characters or surrounding whitespace, and not displayText`,
+        };
+      }
+      if (!isSelectorValue(value)) {
+        return {
+          error: `${name}.${target} values must be strings of at most ${MAX_SELECTOR_STRING_LENGTH} characters without control characters, finite numbers or booleans`,
+        };
+      }
+    }
+  }
+  return { selector: Object.keys(raw).length > 0 ? raw : undefined };
+}
+
+/** The selector's entries for the targets actually searched (unindexed targets are skipped). */
+const selectorFor = (selector, searchTargets) => {
+  const entries = Object.entries(selector ?? {})
+    .filter(([target]) => searchTargets.includes(target));
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+};
+
+const selectorLog = (selector) => Object.keys(selector ?? {}).join(',') || '-';
+
 /**
  * Searches a brand's semantic index and builds the response (or a validation error the caller
  * surfaces as `badRequest`). Reads the index stats first and embeds nothing when none of the
@@ -91,7 +161,8 @@ export function parseSemanticTargets(rawTargets) {
  *   there is something to search
  * @param {object} cfg
  * @param {string} cfg.brandId
- * @param {object} cfg.body - the request body (`queries`, `targets`, `k`, `minScore`)
+ * @param {object} cfg.body - the request body (`queries`, `targets`, `k`, `minScore`, `filter`,
+ *   `prioritize`)
  * @param {number} [cfg.defaultMinScore] - floor used when `minScore` is omitted
  * @param {number} [cfg.embeddingTimeoutMs] - budget for the embed call
  * @param {object} [cfg.log]
@@ -117,10 +188,20 @@ export async function searchBrandSemanticIndex(postgrestClient, getEmbeddingClie
   if (minScoreResult.error) {
     return { error: minScoreResult.error };
   }
+  const filterResult = parseMetadataSelector(body.filter, 'filter', targetsResult.targets);
+  if (filterResult.error) {
+    return { error: filterResult.error };
+  }
+  const prioritizeResult = parseMetadataSelector(body.prioritize, 'prioritize', targetsResult.targets);
+  if (prioritizeResult.error) {
+    return { error: prioritizeResult.error };
+  }
   const { keys } = queriesResult;
   const { targets } = targetsResult;
   const { k } = kResult;
   const { minScore } = minScoreResult;
+  const filter = filterResult.selector;
+  const prioritize = prioritizeResult.selector;
 
   const stats = await getBrandSemanticIndexStats(postgrestClient, {
     brandId, entityTypes: targets,
@@ -132,6 +213,8 @@ export async function searchBrandSemanticIndex(postgrestClient, getEmbeddingClie
   }]));
   const searchTargets = targets.filter((target) => index[target].indexed);
   const distinctKeys = [...new Set(keys.filter((key) => key !== null))];
+  const appliedFilter = selectorFor(filter, searchTargets);
+  const appliedPrioritize = selectorFor(prioritize, searchTargets);
 
   const matchesByKey = new Map();
   let embedStats = { hits: 0, misses: 0, cacheError: undefined };
@@ -151,7 +234,13 @@ export async function searchBrandSemanticIndex(postgrestClient, getEmbeddingClie
     let matchesList;
     try {
       matchesList = await lookupBrandSemanticEntities(postgrestClient, {
-        brandId, entityTypes: searchTargets, vectors, k, minScore,
+        brandId,
+        entityTypes: searchTargets,
+        vectors,
+        k,
+        minScore,
+        filter: appliedFilter,
+        prioritize: appliedPrioritize,
       });
       searchMs = Date.now() - searchStart;
     } finally {
@@ -183,7 +272,7 @@ export async function searchBrandSemanticIndex(postgrestClient, getEmbeddingClie
 
   const totalMatches = Object.values(matchCounts).reduce((sum, count) => sum + count, 0);
   const matchLog = targets.map((target) => `matches.${target}=${matchCounts[target]}`).join(' ');
-  log?.info?.(`[brand-semantic-search] brandId=${brandId} targets=${targets.join(',')} searched=${searchTargets.join(',')} queries=${keys.length} distinct=${distinctKeys.length} k=${k} minScore=${minScore} cacheHits=${embedStats.hits} cacheMisses=${embedStats.misses} cacheReadFailed=${Boolean(embedStats.cacheError)} vectorsMs=${vectorsMs} searchMs=${searchMs} matches=${totalMatches} ${matchLog} unmatched=${unmatchedQueryIndexes.length}`);
+  log?.info?.(`[brand-semantic-search] brandId=${brandId} targets=${targets.join(',')} searched=${searchTargets.join(',')} queries=${keys.length} distinct=${distinctKeys.length} k=${k} minScore=${minScore} cacheHits=${embedStats.hits} cacheMisses=${embedStats.misses} cacheReadFailed=${Boolean(embedStats.cacheError)} vectorsMs=${vectorsMs} searchMs=${searchMs} matches=${totalMatches} ${matchLog} unmatched=${unmatchedQueryIndexes.length} filter=${selectorLog(appliedFilter)} prioritize=${selectorLog(appliedPrioritize)}`);
 
   return { response: { results, unmatchedQueryIndexes, index } };
 }

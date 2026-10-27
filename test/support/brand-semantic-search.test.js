@@ -15,7 +15,12 @@ import sinon from 'sinon';
 import { hashText, MAX_TEXT_LENGTH } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 import {
+  MAX_SELECTOR_BYTES,
+  MAX_SELECTOR_FIELDS,
+  MAX_SELECTOR_FIELD_LENGTH,
+  MAX_SELECTOR_STRING_LENGTH,
   MAX_SEMANTIC_QUERIES,
+  parseMetadataSelector,
   parseSemanticQueries,
   parseSemanticTargets,
   searchBrandSemanticIndex,
@@ -181,6 +186,64 @@ describe('brand-semantic-search support', () => {
     });
   });
 
+  describe('parseMetadataSelector', () => {
+    const parse = (raw) => parseMetadataSelector(raw, 'prioritize', ['topic', 'claim']);
+    const fieldsError = `prioritize.claim must be an object with 1 to ${MAX_SELECTOR_FIELDS} fields`;
+
+    it('accepts an absent or empty selector as none', () => {
+      expect(parse(undefined)).to.deep.equal({ selector: undefined });
+      expect(parse({})).to.deep.equal({ selector: undefined });
+    });
+
+    it('accepts scalar fields per requested target, including unknown field names', () => {
+      const raw = { claim: { hasRecommendation: true, numClaims: 3, model: 'gpt-4.1' }, topic: { unknown: 'x' } };
+      expect(parse(raw)).to.deep.equal({ selector: raw });
+    });
+
+    it('rejects a selector that is not an object keyed by requested targets', () => {
+      expect(parse(null)).to.deep.equal({ error: 'prioritize must be an object keyed by target' });
+      expect(parse([{ claim: {} }])).to.deep.equal({ error: 'prioritize must be an object keyed by target' });
+      expect(parseMetadataSelector({ claim: { a: 1 } }, 'filter', ['topic']))
+        .to.deep.equal({ error: 'filter keys must be targets listed in targets' });
+    });
+
+    it('rejects a target value that is not an object of 1 to the maximum fields', () => {
+      const tooMany = Object.fromEntries(Array.from({ length: MAX_SELECTOR_FIELDS + 1 }, (_, i) => [`f${i}`, i]));
+      expect(parse({ claim: true })).to.deep.equal({ error: fieldsError });
+      expect(parse({ claim: {} })).to.deep.equal({ error: fieldsError });
+      expect(parse({ claim: tooMany })).to.deep.equal({ error: fieldsError });
+    });
+
+    it('rejects blank, padded, long, control-character or displayText field names', () => {
+      const error = `prioritize.claim field names must be 1 to ${MAX_SELECTOR_FIELD_LENGTH} characters, without control characters or surrounding whitespace, and not displayText`;
+      [' ', ' model', 'model ', 'mo\u0000del', 'mo\ndel', 'f'.repeat(MAX_SELECTOR_FIELD_LENGTH + 1), 'displayText'].forEach((field) => {
+        expect(parse({ claim: { [field]: 1 } })).to.deep.equal({ error });
+      });
+    });
+
+    it('rejects values that are not scalars, are too long or hold control characters', () => {
+      const error = `prioritize.claim values must be strings of at most ${MAX_SELECTOR_STRING_LENGTH} characters without control characters, finite numbers or booleans`;
+      [null, [true], { a: 1 }, Number.NaN, 'x'.repeat(MAX_SELECTOR_STRING_LENGTH + 1), 'a\u0000b'].forEach((v) => {
+        expect(parse({ claim: { v } })).to.deep.equal({ error });
+      });
+    });
+
+    it('does not echo the field name in errors', () => {
+      expect(parse({ claim: { 模型: null } }).error).to.not.include('模型');
+      expect(parse({ claim: { 'a\r\nb': 1 } }).error).to.not.include('a\r\nb');
+    });
+
+    it('rejects a selector over the size cap', () => {
+      const error = `prioritize must be at most ${MAX_SELECTOR_BYTES} bytes as JSON`;
+      const big = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`f${i}`, 'x'.repeat(250)]));
+      expect(parse({ claim: big })).to.deep.equal({ error });
+      // Under the cap in characters, over it in UTF-8 bytes (3 per character).
+      const wide = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`f${i}`, '模'.repeat(200)]));
+      expect(JSON.stringify({ claim: wide }).length).to.be.below(MAX_SELECTOR_BYTES);
+      expect(parse({ claim: wide })).to.deep.equal({ error });
+    });
+  });
+
   describe('searchBrandSemanticIndex', () => {
     it('returns validation errors before touching the index or the embedder', async () => {
       const pg = makePostgrest();
@@ -191,8 +254,51 @@ describe('brand-semantic-search support', () => {
         .to.deep.equal({ error: 'k must be an integer between 1 and 100' });
       expect(await search(pg, { queries: ['a'], targets: ['topic'], minScore: 2 }))
         .to.deep.equal({ error: 'minScore must be a number between 0 and 1' });
+      expect(await search(pg, { queries: ['a'], targets: ['topic'], filter: { claim: { a: 1 } } }))
+        .to.deep.equal({ error: 'filter keys must be targets listed in targets' });
+      expect(await search(pg, { queries: ['a'], targets: ['topic'], prioritize: 'x' }))
+        .to.deep.equal({ error: 'prioritize must be an object keyed by target' });
       expect(pg.calls.reads).to.have.length(0);
       expect(getEmbeddingClient).to.not.have.been.called;
+    });
+
+    it('passes filter and prioritize for the searched targets and logs the applied ones', async () => {
+      const pg = makePostgrest({
+        stats: { claim: { count: 4, updatedAt: '2026-10-12T00:00:00Z' } },
+        rpcResults: [{ data: [row(0, 'claim', 'c2', 0.6), row(0, 'claim', 'c1', 0.9)], error: null }],
+      });
+      const out = await search(pg, {
+        queries: ['a'],
+        targets: ['topic', 'claim'],
+        filter: { topic: { model: 'gpt-4.1' }, claim: { model: 'gpt-4.1' } },
+        prioritize: { claim: { hasRecommendation: true } },
+      });
+
+      expect(pg.calls.rpc[0].params.p_entity_types).to.deep.equal(['claim']);
+      expect(pg.calls.rpc[0].params.p_filter).to.deep.equal({ claim: { model: 'gpt-4.1' } });
+      expect(pg.calls.rpc[0].params.p_prioritize)
+        .to.deep.equal({ claim: { hasRecommendation: true } });
+      expect(out.response.results[0].claims.map((m) => m.id)).to.deep.equal(['c2', 'c1']);
+      expect(log.info).to.have.been.calledWithMatch('filter=claim prioritize=claim');
+    });
+
+    it('sends only the selector that was given', async () => {
+      const pg = makePostgrest({ stats: { claim: { count: 1, updatedAt: '2026-10-12T00:00:00Z' } } });
+      await search(pg, {
+        queries: ['a'], targets: ['claim'], prioritize: { claim: { hasRecommendation: true } },
+      });
+      expect(pg.calls.rpc[0].params.p_prioritize)
+        .to.deep.equal({ claim: { hasRecommendation: true } });
+      expect(pg.calls.rpc[0].params).to.not.have.property('p_filter');
+    });
+
+    it('omits the selectors when none applies to a searched target', async () => {
+      const pg = makePostgrest({ stats: { claim: { count: 1, updatedAt: '2026-10-12T00:00:00Z' } } });
+      await search(pg, {
+        queries: ['a'], targets: ['topic', 'claim'], prioritize: { topic: { model: 'm' } },
+      });
+      expect(pg.calls.rpc[0].params).to.not.have.any.keys('p_filter', 'p_prioritize');
+      expect(log.info).to.have.been.calledWithMatch('filter=- prioritize=-');
     });
 
     it('searches the distinct queries and groups the matches per query and target', async () => {

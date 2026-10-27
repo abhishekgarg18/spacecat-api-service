@@ -35,7 +35,9 @@ brand-semantic-index-search:
 
 
       Each usable query returns, per requested target, its top `k` index
-      entries scoring at least `minScore`, best first. Queries are referred to
+      entries scoring at least `minScore`, best first. Optional `filter` keeps
+      only entries whose `metadata` contains given fields, and `prioritize`
+      returns such entries ahead of the others; both are per target. Queries are referred to
       by their position in `queries` (`queryIndex`); a query with no match in
       any target, or that is not a usable string, is listed in
       `unmatchedQueryIndexes` instead of `results`. `index` reports, per requested

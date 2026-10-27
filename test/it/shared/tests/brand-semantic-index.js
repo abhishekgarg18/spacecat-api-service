@@ -87,6 +87,32 @@ export default function brandSemanticIndexTests(getHttpClient, resetData) {
       expect(res.body.results[0].topics[0]).to.include({ source: 'semrush', sourceId: null });
     });
 
+    // Needs a data-service image with the selector-aware rpc_brand_semantic_search.
+    // "Mobile banking app" is orthogonal to the query (score exactly 0), so only the selectors
+    // can put it ahead of, or instead of, "Retail store locations".
+    it('user: filter keeps matching entries and prioritize ranks them first', async () => {
+      const prioritized = await getHttpClient().user.post(path(), {
+        queries: [STORE_OPENING_QUERY],
+        targets: ['topic'],
+        k: 1,
+        minScore: 0,
+        prioritize: { topic: { promptCount: 3 } },
+      });
+      const filtered = await getHttpClient().user.post(path(), {
+        queries: [STORE_OPENING_QUERY],
+        targets: ['topic'],
+        minScore: 0,
+        filter: { topic: { promptCount: 3 } },
+      });
+
+      expect(prioritized.status).to.equal(200);
+      expect(prioritized.body.results[0].topics.map((t) => t.metadata.displayText))
+        .to.deep.equal(['Mobile banking app']);
+      expect(filtered.status).to.equal(200);
+      expect(filtered.body.results[0].topics.map((t) => t.metadata.displayText))
+        .to.deep.equal(['Mobile banking app']);
+    });
+
     // The fixture seeds the same rows for another brand: a leak would double every count.
     it('user: searches only the requested brand', async () => {
       const res = await getHttpClient().user.post(path(), {
