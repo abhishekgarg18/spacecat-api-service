@@ -20,16 +20,19 @@ describe('CreateBrand24Command', () => {
   let command;
   let say;
   let sandbox;
+  let log;
 
   beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    log = { warn: sandbox.stub() };
     command = CreateBrand24Command({
+      log,
       env: {
         BRAND24_ACCOUNT_ID: '123',
         BRAND24_API_KEY: 'test-secret',
         BRAND24_BASE_URL: 'https://brand24.example.test',
       },
     });
-    sandbox = sinon.createSandbox();
     say = sandbox.stub().resolves();
   });
 
@@ -56,7 +59,7 @@ describe('CreateBrand24Command', () => {
     '<http://lovesac.com|lovesac.com>',
     '<https://lovesac.com>',
   ].forEach((domain) => {
-    it(`parses ${domain} and confirms the project ID`, async () => {
+    it(`parses ${domain} and confirms creation with the project ID`, async () => {
       const scope = request().reply(200, { status: 'success', data: { projectId: 456 } });
       await command.execute(`create brand24 ${domain} keyword lovesac`, { say });
       expect(scope.isDone()).to.equal(true);
@@ -81,7 +84,7 @@ describe('CreateBrand24Command', () => {
       const scope = request(keyword).reply(200, { status: 'success', data: { projectId: 456 } });
       await command.execute(`create brand24 lovesac.com keyword ${input}`, { say });
       expect(scope.isDone()).to.equal(true);
-      expect(say.firstCall.args[0]).to.include('projectId: 456');
+      expect(say.firstCall.args[0]).to.equal(':white_check_mark: Brand24 project created for lovesac.com (language: English), projectId: 456.');
     });
   });
 
@@ -117,18 +120,23 @@ describe('CreateBrand24Command', () => {
     });
   });
 
-  it('includes a numeric string project ID from the create response in Slack', async () => {
+  it('includes a valid numeric string project ID in the confirmation', async () => {
     const create = request().reply(200, { status: 'success', data: { projectId: '456' } });
     await command.execute('create brand24 lovesac.com keyword lovesac', { say });
     expect(say.firstCall.args[0]).to.equal(':white_check_mark: Brand24 project created for lovesac.com (language: English), projectId: 456.');
     expect(create.isDone()).to.equal(true);
   });
 
-  it('warns against retrying when creation succeeds but the project ID cannot be confirmed', async () => {
-    const create = request().reply(200, { status: 'success', data: {} });
-    await command.execute('create brand24 lovesac.com keyword lovesac', { say });
-    expect(say.firstCall.args[0]).to.equal(':warning: Brand24 project created for lovesac.com (language: English), but its projectId could not be confirmed. Check the project list in Brand24. Do not rerun this command to avoid creating a duplicate project.');
-    expect(create.isDone()).to.equal(true);
+  [{}, { projectId: 'invalid' }, { projectId: 0 }].forEach((data) => {
+    it(`uses plain success and logs diagnostics for unusable ID: ${JSON.stringify(data)}`, async () => {
+      const create = request().reply(200, { status: 'success', data });
+      await command.execute('create brand24 lovesac.com keyword lovesac', { say });
+      expect(say.calledOnce).to.equal(true);
+      expect(say.firstCall.args[0]).to.equal(':white_check_mark: Brand24 project created for lovesac.com (language: English).');
+      expect(log.warn.calledOnce).to.equal(true);
+      expect(log.warn.firstCall.args[0]).to.include('[brand24] create_project succeeded without a usable data.projectId');
+      expect(create.isDone()).to.equal(true);
+    });
   });
 
   [
@@ -162,6 +170,6 @@ describe('CreateBrand24Command', () => {
       say,
     });
     expect(scope.isDone()).to.equal(true);
-    expect(JSON.stringify(say.firstCall.args)).to.include('projectId: 456');
+    expect(JSON.stringify(say.firstCall.args)).to.include('Brand24 project created for lovesac.com (language: English), projectId: 456.');
   });
 });

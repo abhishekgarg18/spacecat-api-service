@@ -146,4 +146,41 @@ describe('createBrand24Project', () => {
       expect(listing.isDone()).to.equal(false);
     });
   });
+
+  it('does not log the response when the documented project ID is usable', async () => {
+    const log = { warn: sandbox.stub() };
+    const scope = request().reply(200, { status: 'success', data: { projectId: '456' } });
+    expect(await createBrand24Project(ENV, 'lovesac.com', 'lovesac', log)).to.equal(456);
+    expect(log.warn.called).to.equal(false);
+    expect(scope.isDone()).to.equal(true);
+  });
+
+  [
+    { data: { projectId: 'test-secret', project_id: 456, secret: 'private' }, message: { id: 456 } },
+    { data: null, message: 'test-secret' },
+    { data: [], message: { projectId: 456 } },
+    { projectId: 456 },
+  ].forEach((body, index) => {
+    it(`logs only fixed field types for an unexpected successful response (${index})`, async () => {
+      const log = { warn: sandbox.stub() };
+      const scope = request().reply(200, { status: 'success', ...body });
+      expect(await createBrand24Project(ENV, 'lovesac.com', 'lovesac', log)).to.equal(null);
+      expect(log.warn.calledOnce).to.equal(true);
+      const message = log.warn.firstCall.args[0];
+      expect(message).to.include('[brand24] create_project succeeded without a usable data.projectId');
+      expect(message).not.to.include('test-secret').and.not.to.include('private')
+        .and.not.to.include('lovesac').and.not.to.include('456');
+      const shape = JSON.parse(message.split('responseShape=')[1]);
+      expect(Object.keys(shape)).to.deep.equal(['root', 'data', 'message']);
+      expect(shape.data.projectIdValid).to.equal(false);
+      expect(shape.root.projectIdType).to.equal(typeof body.projectId);
+      if (body.message?.projectId === 456) {
+        expect(shape.message.projectIdValid).to.equal(true);
+      }
+      if (body.data?.project_id === 456) {
+        expect(shape.data.project_idType).to.equal('number');
+      }
+      expect(scope.isDone()).to.equal(true);
+    });
+  });
 });

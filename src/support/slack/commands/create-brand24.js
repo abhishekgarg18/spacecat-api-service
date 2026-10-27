@@ -47,16 +47,13 @@ function CreateBrand24Command(context) {
     }
     let projectId;
     try {
-      projectId = await createBrand24Project(context.env, domain, keyword);
+      projectId = await createBrand24Project(context.env, domain, keyword, context.log);
     } catch (error) {
       await say(`:warning: ${error.message}`);
       return;
     }
-    if (!projectId) {
-      await say(`:warning: Brand24 project created for ${domain} (language: English), but its projectId could not be confirmed. Check the project list in Brand24. Do not rerun this command to avoid creating a duplicate project.`);
-      return;
-    }
-    await say(`:white_check_mark: Brand24 project created for ${domain} (language: English), projectId: ${projectId}.`);
+    const projectIdMessage = projectId ? `, projectId: ${projectId}` : '';
+    await say(`:white_check_mark: Brand24 project created for ${domain} (language: English)${projectIdMessage}.`);
   };
 
   baseCommand.init(context);

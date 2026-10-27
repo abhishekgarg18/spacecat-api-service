@@ -32,11 +32,28 @@ function parseProjectId(value) {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+function responseShape(value) {
+  const typeOf = (entry) => {
+    if (entry === null) {
+      return 'null';
+    }
+    return Array.isArray(entry) ? 'array' : typeof entry;
+  };
+  // Only fixed field names and types: never response values or vendor-controlled keys.
+  return {
+    type: typeOf(value),
+    projectIdType: typeOf(value?.projectId),
+    projectIdValid: parseProjectId(value?.projectId) !== null,
+    project_idType: typeOf(value?.project_id),
+    idType: typeOf(value?.id),
+  };
+}
+
 /**
  * Returns a project ID, or null when created but the ID is unconfirmed.
  * Throws when creation is blocked, rejected, or its outcome is uncertain; never retries the POST.
  */
-export async function createBrand24Project(env, domain, keyword) {
+export async function createBrand24Project(env, domain, keyword, log) {
   const {
     BRAND24_ACCOUNT_ID: accountId, BRAND24_API_KEY: apiKey, BRAND24_BASE_URL: baseUrl,
   } = env || {};
@@ -89,5 +106,14 @@ export async function createBrand24Project(env, domain, keyword) {
   if (result?.status !== 'success') {
     throw projectCreationError(result?.code);
   }
-  return parseProjectId(result.data?.projectId);
+  const projectId = parseProjectId(result.data?.projectId);
+  if (!projectId) {
+    const shape = {
+      root: responseShape(result),
+      data: responseShape(result.data),
+      message: responseShape(result.message),
+    };
+    log?.warn(`[brand24] create_project succeeded without a usable data.projectId responseShape=${JSON.stringify(shape)}`);
+  }
+  return projectId;
 }
