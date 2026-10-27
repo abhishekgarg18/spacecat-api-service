@@ -1,3 +1,10 @@
+## [1.891.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.891.0...v1.891.1) (2026-10-27)
+
+
+### Bug Fixes
+
+* preserve prompt CSVs when publication is unconfirmed ([#280](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/280)) ([36afb77](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/36afb77cf0c9ce9f87f63a19c96802e82234643d)), closes [#186](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/186)
+
 # [1.891.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.890.0...v1.891.0) (2026-10-26)
 
 
