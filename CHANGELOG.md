@@ -1,3 +1,12 @@
+# [1.893.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.892.0...v1.893.0) (2026-10-27)
+
+
+### Features
+
+* **market-signals:** create Brand24 projects from slack command ([#282](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/282)) ([4cde6db](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4cde6db8893b4d05b0da2ff5652555a4001dc165))
+* **opportunity-view:** page-suggestion values for headings, content-freshness, toc and summarization (LLMO-8462) ([#284](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/284)) ([a7824c2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a7824c27587b4302c13625eb660071b4447bab06)), closes [Hi#level](https://github.com/Hi/issues/level)
+* support v2 offsite controls and localization LLMO-5406 ([#283](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/283)) ([e4a4998](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e4a499807baa89f2deb41fe0ae833ee822254718))
+
 # [1.892.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.891.3...v1.892.0) (2026-10-27)
 
 
