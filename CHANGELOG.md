@@ -1,3 +1,11 @@
+## [1.895.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.895.0...v1.895.1) (2026-10-28)
+
+
+### Bug Fixes
+
+* **deps:** bump spacecat-shared-utils to 1.128.3 ([#299](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/299)) ([95fdaf2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/95fdaf20673cca445cac72525659cf75c88c0b88)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **llmo-traffic:** classify access failures as 403 or 500, not 400 ([#290](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/290)) ([dd45e94](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/dd45e94612f69bf0cab0ebf0d5a4f897fc614639))
+
 # [1.895.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.894.0...v1.895.0) (2026-10-28)
 
 
