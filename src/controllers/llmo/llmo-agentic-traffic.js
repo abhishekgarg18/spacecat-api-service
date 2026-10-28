@@ -19,6 +19,8 @@ import crypto from 'crypto';
 import { generateIsoWeekRange, getWeekDateRange } from './llmo-brand-presence.js';
 import { parseAgentTypes } from './llmo-agent-types.js';
 import { checkDateRange } from './traffic-date-range.js';
+import { UnauthorizedProductError } from '../../support/errors.js';
+import { EntitlementDenialError } from '../../support/entitlement-denial-error.js';
 import { cachedOk } from '../../support/cached-response.js';
 import {
   rotationContext,
@@ -498,11 +500,22 @@ async function withAgenticTrafficAuth(context, getSiteAndValidateAccess, handler
     if (error.message?.includes(ERR_SITE_ACCESS)) {
       return forbidden('Only users belonging to the organization can view agentic traffic data');
     }
+    // hasAccess(org, '', 'LLMO') throws these when the caller is simply not
+    // entitled (wrong x-product, no LLMO entitlement, PLG tier): a denial, not
+    // an outage.
+    if (error instanceof UnauthorizedProductError || error instanceof EntitlementDenialError) {
+      log.info(`Agentic traffic ${handlerName} denied: ${error.message}`);
+      return forbidden('Access denied: a valid LLMO entitlement is required to view agentic traffic data');
+    }
     if (error.message?.includes(ERR_NOT_FOUND)) {
       return badRequest(error.message);
     }
+    // Anything else (TierClient / data-access failure, connection error) is an
+    // infrastructure problem, not a caller error: answer 500 so it alarms, and
+    // keep the raw message in the log rather than in the response body.
+    // Matches withReferralTrafficAuth.
     log.error(`Agentic traffic ${handlerName} access error: ${error.message}`);
-    return badRequest(error.message);
+    return internalServerError('Access validation failed');
   }
 
   // Demo sites read through a rotating client (frozen data → rolling window);

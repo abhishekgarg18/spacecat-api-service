@@ -16,6 +16,8 @@ import {
 import { cachedOk } from '../../support/cached-response.js';
 import { generateIsoWeekRange, getWeekDateRange } from './llmo-brand-presence.js';
 import { checkDateRange } from './traffic-date-range.js';
+import { UnauthorizedProductError } from '../../support/errors.js';
+import { EntitlementDenialError } from '../../support/entitlement-denial-error.js';
 import {
   rotationContext,
   shouldRotate,
@@ -272,6 +274,13 @@ async function withReferralTrafficAuth(
   } catch (error) {
     if (error.message?.includes(ERR_SITE_ACCESS)) {
       return forbidden('Only users belonging to the organization can view referral traffic data');
+    }
+    // hasAccess(org, '', 'LLMO') throws these when the caller is simply not
+    // entitled (wrong x-product, no LLMO entitlement, PLG tier): a denial, not
+    // an outage.
+    if (error instanceof UnauthorizedProductError || error instanceof EntitlementDenialError) {
+      log.info(`Referral traffic ${handlerName} denied: ${error.message}`);
+      return forbidden('Access denied: a valid LLMO entitlement is required to view referral traffic data');
     }
     if (error.message?.includes(ERR_NOT_FOUND)) {
       return badRequest(error.message);

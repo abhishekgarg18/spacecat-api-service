@@ -13,6 +13,8 @@
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
+import { UnauthorizedProductError } from '../../../src/support/errors.js';
+import { EntitlementDenialError } from '../../../src/support/entitlement-denial-error.js';
 import {
   createAgenticTrafficMoversHandler,
   createAgenticTrafficKpisHandler,
@@ -253,14 +255,28 @@ describe('llmo-agentic-traffic', () => {
   // ── Shared: Access control ─────────────────────────────────────────────────
 
   describe('access control', () => {
-    it('returns 400 with message for unexpected access error', async () => {
+    it('returns 403 when the org has no LLMO entitlement', async () => {
+      const deny = sinon.stub().rejects(new EntitlementDenialError('Missing entitlement for organization'));
+      const res = await createAgenticTrafficKpisHandler(deny)(makeContext());
+      expect(res.status).to.equal(403);
+    });
+
+    it('returns 403 for an unauthorized product', async () => {
+      const deny = sinon.stub().rejects(new UnauthorizedProductError('[Error] Unauthorized request'));
+      const res = await createAgenticTrafficKpisHandler(deny)(makeContext());
+      expect(res.status).to.equal(403);
+    });
+
+    it('returns 500 without leaking the message for an unexpected access error', async () => {
       const unexpectedError = sinon.stub().rejects(new Error('Something unexpected'));
       const ctx = makeContext();
       const handler = createAgenticTrafficKpisHandler(unexpectedError);
       const res = await handler(ctx);
-      expect(res.status).to.equal(400);
+      expect(res.status).to.equal(500);
       const body = await res.json();
-      expect(body.message).to.include('Something unexpected');
+      expect(body.message).to.equal('Access validation failed');
+      expect(body.message).to.not.include('Something unexpected');
+      expect(ctx.log.error).to.have.been.calledWithMatch('Something unexpected');
     });
     it('returns 403 when getSiteAndValidateAccess throws an access error', async () => {
       const denyAccess = sinon.stub().rejects(new Error('Only users belonging to the organization'));

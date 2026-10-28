@@ -13,6 +13,8 @@
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
+import { UnauthorizedProductError } from '../../../src/support/errors.js';
+import { EntitlementDenialError } from '../../../src/support/entitlement-denial-error.js';
 import {
   createReferralTrafficFilterDimensionsHandler,
   createReferralTrafficKpisHandler,
@@ -152,6 +154,18 @@ describe('llmo-referral-traffic', () => {
       const handler = createReferralTrafficKpisHandler(deny);
       const res = await handler(makeContext());
       expect(res.status).to.equal(400);
+    });
+
+    it('returns 403 when the org has no LLMO entitlement', async () => {
+      const deny = sinon.stub().rejects(new EntitlementDenialError('Missing entitlement for organization'));
+      const res = await createReferralTrafficKpisHandler(deny)(makeContext());
+      expect(res.status).to.equal(403);
+    });
+
+    it('returns 403 for an unauthorized product', async () => {
+      const deny = sinon.stub().rejects(new UnauthorizedProductError('[Error] Unauthorized request'));
+      const res = await createReferralTrafficKpisHandler(deny)(makeContext());
+      expect(res.status).to.equal(403);
     });
 
     it('returns 500 for unexpected access errors', async () => {
