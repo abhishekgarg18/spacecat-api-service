@@ -1,3 +1,10 @@
+# [1.899.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.898.1...v1.899.0) (2026-10-28)
+
+
+### Features
+
+* share global prompt usage snapshot for brand claims readiness ([#304](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/304)) ([559fbf7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/559fbf761f6550a7c2017673b2b9b3e580e0183f))
+
 ## [1.898.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.898.0...v1.898.1) (2026-10-28)
 
 
