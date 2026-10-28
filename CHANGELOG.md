@@ -1,3 +1,10 @@
+# [1.898.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.897.0...v1.898.0) (2026-10-28)
+
+
+### Features
+
+* **opportunity-view:** carry stale verdict, freshness edits and summarization deploy text ([#303](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/303)) ([2645d47](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2645d4771d1f30e3d26c09ef55e853960caab606)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.897.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.896.0...v1.897.0) (2026-10-28)
 
 
