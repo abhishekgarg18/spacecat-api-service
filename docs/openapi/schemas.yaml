@@ -23739,7 +23739,7 @@ LeanOpportunityCitedRowV2:
 LeanOpportunityPageSuggestionStateful:
   type: object
   additionalProperties: false
-  required: &leanPageSuggStateRequired [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict]
   description: Anchor host for the per-suggestion state fields every typed suggestion merges.
   properties: &leanPageSuggStateProps
     id:
@@ -23776,11 +23776,19 @@ LeanOpportunityPageSuggestionStateful:
         when it is not deployed. The deploy path stores this stamp in the same place the
         boolean above is derived from, so both readings travel rather than one shadowing the
         other.
+    staleValidationVerdict:
+      type: [string, 'null']
+      description: >-
+        The stale-suggestion validator's verdict for this suggestion, as the audit worker stored
+        it (valid, outdated or unable) with surrounding whitespace trimmed, or null when the
+        suggestion was never validated or the stored verdict is not a non-blank string. The app
+        flags an edge-deployed suggestion whose verdict is outdated. Passed through unvalidated
+        so a new verdict value does not break the contract.
 
 LeanOpportunityPageSuggestionCodeChange:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, patchValue, contentBefore, expectedContentAfter, rationale, selector, action]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, patchValue, contentBefore, expectedContentAfter, rationale, selector, action]
   description: >-
     Code-change content, shared by the three types that render through one patch section.
   properties:
@@ -23806,7 +23814,7 @@ LeanOpportunityPageSuggestionCodeChange:
 LeanOpportunityPageSuggestionFaq:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, question, answer, sources, topic, questionRelevanceReason, answerSuitabilityReason, shouldOptimize, isEdited]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, question, answer, sources, topic, questionRelevanceReason, answerSuitabilityReason, shouldOptimize, isEdited]
   properties:
     <<: *leanPageSuggStateProps
     question:
@@ -23841,7 +23849,7 @@ LeanOpportunityPageSuggestionFaq:
 LeanOpportunityPageSuggestionHeadings:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, checkType, checkTitle, current, suggested, suggestedTag, explanation, isAISuggested]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, checkType, checkTitle, current, suggested, suggestedTag, explanation, isAISuggested]
   properties:
     <<: *leanPageSuggStateProps
     checkType:
@@ -23877,7 +23885,7 @@ LeanOpportunityPageSuggestionHeadings:
 LeanOpportunityPageSuggestionMetaTags:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, tagName, issue, current, suggested, isEdited, aiRationale, seoImpact, seoRecommendation, primaryKeyword, serpPosition, searchVolume]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, tagName, issue, current, suggested, isEdited, aiRationale, seoImpact, seoRecommendation, primaryKeyword, serpPosition, searchVolume]
   properties:
     <<: *leanPageSuggStateProps
     tagName:
@@ -23913,7 +23921,7 @@ LeanOpportunityPageSuggestionMetaTags:
 LeanOpportunityPageSuggestionStructuredData:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, entity, rationale]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, entity, rationale]
   properties:
     <<: *leanPageSuggStateProps
     entity:
@@ -23925,7 +23933,7 @@ LeanOpportunityPageSuggestionStructuredData:
 LeanOpportunityPageSuggestionToc:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, checkTitle, checkType, recommendedAction, entries, highImpact, explanation, isEdited, isAISuggested]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, checkTitle, checkType, recommendedAction, entries, highImpact, explanation, isEdited, isAISuggested]
   properties:
     <<: *leanPageSuggStateProps
     checkTitle:
@@ -23973,7 +23981,7 @@ LeanOpportunityPageSuggestionToc:
 LeanOpportunityPageSuggestionSummarization:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, section, summary, fullPage, keyPoints, depthLift, selector, isEdited]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, section, summary, fullPage, keyPoints, depthLift, selector, isEdited, deployText, aiGeneratedText]
   properties:
     <<: *leanPageSuggStateProps
     section:
@@ -23981,7 +23989,8 @@ LeanOpportunityPageSuggestionSummarization:
     summary:
       type: [string, 'null']
       description: >-
-        The stored summarization output, untransformed, for the same reason as the FAQ answer.
+        The stored summarization text (summarizationText), untransformed, for the same reason as
+        the FAQ answer. A custom deploy overwrites it, so after one it equals deployText.
     fullPage:
       type: [boolean, 'null']
     keyPoints:
@@ -23996,12 +24005,25 @@ LeanOpportunityPageSuggestionSummarization:
         querySelector (inside a try/catch), never into CSS text or a URL. Null when unstored.
     isEdited:
       type: boolean
-      description: Whether a customer has edited the suggestion.
+      description: >-
+        Whether a customer has edited the suggestion: the stored flag only, false when none is
+        stored. The flag also covers edits of the summary itself, so it is not derived from
+        deployText.
+    deployText:
+      type: [string, 'null']
+      description: >-
+        The operator's custom deploy text (stored as summarizationDeployText), as stored. The app
+        shows and deploys it instead of summary when set. Null when there is none or it is blank.
+    aiGeneratedText:
+      type: [string, 'null']
+      description: >-
+        The AI summary the custom deploy text replaced (stored as aiGeneratedSummarizationText),
+        which the app restores on revert. Null when there is none or it is blank.
 
 LeanOpportunityPageSuggestionReadability:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, originalText, improvedText, readabilityImprovement, seoImpact, category, aiRationale, aiSuggestion, seoRecommendation, isEdited]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, originalText, improvedText, readabilityImprovement, seoImpact, category, aiRationale, aiSuggestion, seoRecommendation, isEdited]
   properties:
     <<: *leanPageSuggStateProps
     originalText:
@@ -24035,6 +24057,7 @@ LeanOpportunityPageSuggestionContentFreshness:
     - edgeStatus
     - edgeDeployed
     - edgeDeployedAt
+    - staleValidationVerdict
     - originalParagraph
     - suggestedParagraph
     - tier
@@ -24052,6 +24075,10 @@ LeanOpportunityPageSuggestionContentFreshness:
     - dimLinkFit
     - primaryKeywordRanking
     - aiCitationCount
+    - isEdited
+    - editedSuggestedParagraph
+    - editedBaseParagraph
+    - editedAt
   properties:
     <<: *leanPageSuggStateProps
     originalParagraph:
@@ -24098,11 +24125,33 @@ LeanOpportunityPageSuggestionContentFreshness:
       type: [number, 'null']
     aiCitationCount:
       type: [number, 'null']
+    isEdited:
+      type: boolean
+      description: >-
+        Whether the operator's edit deploys instead of the AI rewrite: true only when the stored
+        flag is true and editedSuggestedParagraph is not blank, the rule the deploy path uses. A
+        missing or non-boolean flag reads as false. When this is false, editedSuggestedParagraph
+        can still carry a leftover edit, which consumers ignore. An edit that is markup only has
+        no visible text; detecting that stays the consumer's rule.
+    editedSuggestedParagraph:
+      type: [string, 'null']
+      description: >-
+        The operator's edited rewrite, an HTML fragment returned as stored and not sanitized by
+        the view. Consumers must sanitize it before rendering it as HTML. suggestedParagraph
+        stays the AI rewrite. Null when there is no edit or it is blank.
+    editedBaseParagraph:
+      type: [string, 'null']
+      description: >-
+        The AI rewrite the edit was made against. The app compares it to suggestedParagraph
+        to tell when a re-scan has made the edit stale. Null when not recorded.
+    editedAt:
+      type: [string, 'null']
+      description: When the edit was saved, as the stored ISO 8601 string. Null when not recorded.
 
 LeanOpportunityPageSuggestionCommerceProduct:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, product, sku, imageUrl]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, product, sku, imageUrl]
   properties:
     <<: *leanPageSuggStateProps
     product:
@@ -24115,7 +24164,7 @@ LeanOpportunityPageSuggestionCommerceProduct:
 LeanOpportunityPageSuggestionCommerceCatalog:
   type: object
   additionalProperties: false
-  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, sku, attribute, oldValue, newValue, isEdited]
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, staleValidationVerdict, sku, attribute, oldValue, newValue, isEdited]
   properties:
     <<: *leanPageSuggStateProps
     sku:

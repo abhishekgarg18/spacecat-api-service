@@ -53,6 +53,7 @@ const text = (value) => (typeof value === 'string' ? value : null);
 const finite = (value) => (Number.isFinite(value) ? value : null);
 const bool = (value) => (typeof value === 'boolean' ? value : null);
 
+// Blank-to-null only: a non-blank string comes back unchanged, padding included. It does not trim.
 function trimmed(value) {
   const str = text(value);
   return str && str.trim() ? str : null;
@@ -337,6 +338,10 @@ const CONTENT = {
     // The CSS selector of the summarized section; the app links to the section through it.
     selector: text(record(data.transformRules).selector),
     isEdited: bool(data.isEdited) ?? false,
+    // The operator's custom deploy text and the AI text it replaced, as stored. The app shows
+    // and deploys `deployText` when set, and restores `aiGeneratedText` on revert.
+    deployText: trimmed(data.summarizationDeployText),
+    aiGeneratedText: trimmed(data.aiGeneratedSummarizationText),
   }),
   readability: (data) => ({
     originalText: text(data.textPreview),
@@ -370,6 +375,15 @@ const CONTENT = {
     dimLinkFit: text(data.dimLinkFit ?? data.dim_link_fit),
     primaryKeywordRanking: finite(data.primaryKeywordRanking ?? data.primary_keyword_ranking),
     aiCitationCount: finite(data.aiCitationCount ?? data.ai_citation_count),
+    // The operator's rewrite edit, stored flat on `data`. `suggestedParagraph` stays the AI
+    // rewrite; the app decides which to show. `editedBaseParagraph` is the AI rewrite the edit
+    // was made against, which the app compares to detect an edit gone stale after a re-scan.
+    // Same rule as the deploy path (Mystique manual_edit.edited_text): the edit counts only when
+    // the stored flag is true and the edit is not blank.
+    isEdited: data.isEdited === true && trimmed(data.editedSuggestedParagraph) !== null,
+    editedSuggestedParagraph: trimmed(data.editedSuggestedParagraph),
+    editedBaseParagraph: trimmed(data.editedBaseParagraph),
+    editedAt: trimmed(data.editedAt),
   }),
   'semantic-value-visibility': (data) => codeChangeContent(data),
   'multimedia-video': (data) => codeChangeContent(data),
@@ -987,6 +1001,10 @@ function presentSuggestion(type, config, item) {
      * neither reading is ambiguous.
      */
     edgeDeployedAt: finite(record(item.data).edgeDeployed),
+    // The stale-suggestion validator's verdict (valid / outdated / unable), as stored by the
+    // audit worker. The app flags an edge-deployed suggestion whose verdict is outdated.
+    staleValidationVerdict: trimmed(record(record(item.data).staleness_validation).verdict)
+      ?.trim() ?? null,
   };
   return { ...base, ...CONTENT[type](item.data) };
 }

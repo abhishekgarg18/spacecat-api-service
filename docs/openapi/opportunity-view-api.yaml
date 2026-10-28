@@ -245,6 +245,8 @@ site-opportunity-view:
                 $ref: './examples.yaml#/lean-opportunity-page-faq'
               pageSummarization:
                 $ref: './examples.yaml#/lean-opportunity-page-summarization'
+              pageContentFreshness:
+                $ref: './examples.yaml#/lean-opportunity-page-content-freshness'
               pageCommerce:
                 $ref: './examples.yaml#/lean-opportunity-page-commerce'
               wikipedia:

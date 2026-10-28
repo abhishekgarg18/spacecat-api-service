@@ -2887,6 +2887,7 @@ lean-opportunity-page-faq:
             edgeStatus: null
             edgeDeployed: false
             edgeDeployedAt: null
+            staleValidationVerdict: null
             question: Do you offer annual billing?
             answer: Yes, annual billing saves **20 percent** on every plan.
             sources: [/pricing]
@@ -2901,6 +2902,7 @@ lean-opportunity-page-faq:
             edgeStatus: deployed
             edgeDeployed: true
             edgeDeployedAt: 1760000000000
+            staleValidationVerdict: valid
             question: Is there a free trial?
             answer: Yes, a 14-day free trial is available.
             sources: [/pricing, 'https://help.example.com/trials']
@@ -2922,6 +2924,7 @@ lean-opportunity-page-faq:
             edgeStatus: null
             edgeDeployed: false
             edgeDeployedAt: null
+            staleValidationVerdict: null
             question: What payment methods are supported?
             answer: All major cards and PayPal.
             sources: []
@@ -2971,6 +2974,7 @@ lean-opportunity-page-summarization:
             edgeStatus: null
             edgeDeployed: false
             edgeDeployedAt: null
+            staleValidationVerdict: null
             section: Overview
             summary: A concise overview improves assistant answers.
             fullPage: false
@@ -2978,6 +2982,64 @@ lean-opportunity-page-summarization:
             depthLift: 0.4
             selector: main > section:nth-of-type(2)
             isEdited: false
+            deployText: null
+            aiGeneratedText: null
+
+lean-opportunity-page-content-freshness:
+  summary: Content-freshness page view with an operator edit beside the AI rewrite
+  value:
+    type: content-freshness
+    opportunityId: 019ee633-ab4e-7e85-9d72-6f0a1b2c3d61
+    asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
+    summary:
+      urls: 3
+      items: 3
+      buckets:
+        current: 3
+        fixed: 0
+        ignored: 0
+    rows:
+      - id: page:/blog/coffee-guide
+        scope: page
+        url: /blog/coffee-guide
+        buckets: [current]
+        edgeStatus: null
+        traffic: 1800
+        productLink: none
+        staleness: 420
+        pageUpdatedAt: '2025-01-03T09:00:00.000Z'
+        suggestions:
+          - id: s-1
+            status: NEW
+            buckets: [current]
+            edgeStatus: null
+            edgeDeployed: false
+            edgeDeployedAt: null
+            staleValidationVerdict: null
+            originalParagraph: Our 2023 guide to the best coffee beans.
+            suggestedParagraph: Our 2026 guide to the best coffee beans, updated for this season.
+            tier: Autofix-ready
+            needsReviewReason: null
+            primaryKeyword: best coffee beans
+            daysSinceUpdate: 640
+            competitiveGapDays: 420
+            competitorMedianDays: 220
+            productLinkUrl: null
+            productLinkTitle: null
+            productLinkAlreadyPresent: false
+            dimKeyword: Strong
+            dimWriting: Strong
+            dimRefresh: Strong
+            dimLinkFit: N/A
+            primaryKeywordRanking: 7
+            aiCitationCount: 2
+            isEdited: true
+            editedSuggestedParagraph: >-
+              Our 2026 guide to the <a href="https://example.com/beans">best coffee beans</a>.
+            editedBaseParagraph: Our 2026 guide to the best coffee beans, updated for this season.
+            editedAt: '2026-10-04T09:00:00.000Z'
 
 lean-opportunity-page-commerce:
   summary: Commerce product-page enrichment with exclusive bucket-split rows and store-view facet
@@ -3016,6 +3078,7 @@ lean-opportunity-page-commerce:
             edgeStatus: null
             edgeDeployed: false
             edgeDeployedAt: null
+            staleValidationVerdict: null
             product: Widget Pro
             sku: WP-100
             imageUrl: https://store.example/img/wp-100.jpg

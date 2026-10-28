@@ -123,6 +123,7 @@ describe('lean Page Suggestions view', () => {
         edgeStatus: null,
         edgeDeployed: false,
         edgeDeployedAt: null,
+        staleValidationVerdict: null,
         question: 'Annual billing?',
         // As stored: the UI renders this through a markdown renderer, so stripping the markup
         // here destroyed formatting no consumer could restore.
@@ -181,6 +182,7 @@ describe('lean Page Suggestions view', () => {
         edgeStatus: null,
         edgeDeployed: false,
         edgeDeployedAt: null,
+        staleValidationVerdict: null,
         checkType: 'heading-missing-h1',
         checkTitle: null,
         current: null,
@@ -353,6 +355,7 @@ describe('lean Page Suggestions view', () => {
         expect(unscoped).to.not.equal(undefined);
         expect(Object.keys(unscoped.suggestions[0])).to.deep.equal([
           'id', 'status', 'buckets', 'edgeStatus', 'edgeDeployed', 'edgeDeployedAt',
+          'staleValidationVerdict',
           'patchValue', 'contentBefore', 'expectedContentAfter', 'rationale', 'selector', 'action',
         ]);
       });
@@ -379,6 +382,7 @@ describe('lean Page Suggestions view', () => {
           edgeStatus: null,
           edgeDeployed: false,
           edgeDeployedAt: null,
+          staleValidationVerdict: null,
           patchValue: '<img alt="A chart of growth">',
           contentBefore: '<img>',
           expectedContentAfter: '<img alt="A chart of growth">',
@@ -604,6 +608,60 @@ describe('lean Page Suggestions view', () => {
       },
       sourceStates: { agenticHits: 'ok', citationsSheet: 'ok', geoExperiments: 'ok' },
       ...extra,
+    });
+
+    it('carries the custom deploy text and the AI text it replaced, as stored', () => {
+      // A custom deploy overwrites summarizationText with the deployed text, so both match.
+      const result = build(input('summarization', [{
+        id: 'custom',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/guide',
+          title: 'Overview',
+          summarizationText: 'Operator summary.',
+          summarizationDeployText: 'Operator summary.',
+          aiGeneratedSummarizationText: 'AI summary.',
+        },
+      }, {
+        id: 'plain',
+        status: 'NEW',
+        data: { url: 'https://example.test/faq', title: 'FAQ', summarizationText: 'Answers.' },
+      }], okHits({})));
+      const byId = Object.fromEntries(result.rows.flatMap((row) => row.suggestions)
+        .map((suggestion) => [suggestion.id, suggestion]));
+      expect(byId.custom).to.include({
+        summary: 'Operator summary.', deployText: 'Operator summary.', aiGeneratedText: 'AI summary.',
+      });
+      // No stored flag: deployText alone does not make the suggestion edited.
+      expect(byId.custom.isEdited).to.equal(false);
+      expect(byId.plain).to.include({ deployText: null, aiGeneratedText: null });
+    });
+
+    it('reads a blank or non-string custom deploy text as no custom text', () => {
+      const result = build(input('summarization', [{
+        id: 'blank',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/guide',
+          summarizationText: 'AI summary.',
+          summarizationDeployText: '  ',
+          aiGeneratedSummarizationText: '',
+        },
+      }, {
+        id: 'numeric',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/faq',
+          summarizationText: 'AI summary.',
+          summarizationDeployText: 42,
+          aiGeneratedSummarizationText: { text: 'AI summary.' },
+        },
+      }], okHits({})));
+      const views = result.rows.flatMap((row) => row.suggestions);
+      expect(views).to.have.length(2);
+      views.forEach((suggestion) => {
+        expect(suggestion, suggestion.id).to.include({ deployText: null, aiGeneratedText: null });
+      });
     });
 
     it('emits citations, high-impact score and selector facets', () => {
@@ -936,6 +994,123 @@ describe('lean Page Suggestions view', () => {
   });
 
   describe('content-freshness', () => {
+    it('carries the operator edit beside the AI rewrite, with the base it was made against', () => {
+      // The app's stale-edit check compares `editedBaseParagraph` with the AI rewrite, so the
+      // view must carry it as well as the edit itself; without it every edit reads as stale.
+      const result = build(input('content-freshness', [{
+        id: 'edited',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/a',
+          suggested_paragraph: 'AI rewrite',
+          isEdited: true,
+          editedSuggestedParagraph: 'Operator <a href="https://example.test/x">rewrite</a>',
+          editedBaseParagraph: 'AI rewrite',
+          editedAt: '2026-10-04T09:00:00.000Z',
+        },
+      }, {
+        id: 'unedited',
+        status: 'NEW',
+        data: { url: 'https://example.test/b', suggested_paragraph: 'Other rewrite' },
+      }, {
+        id: 'padded',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/c',
+          suggested_paragraph: ' AI rewrite\n',
+          isEdited: true,
+          editedSuggestedParagraph: ' Operator rewrite\n',
+          editedBaseParagraph: ' AI rewrite\n',
+        },
+      }], okHits({})));
+      const byId = Object.fromEntries(result.rows.flatMap((row) => row.suggestions)
+        .map((suggestion) => [suggestion.id, suggestion]));
+      // The stale-edit check compares texts exactly, so padding must come back unchanged.
+      expect(byId.padded).to.include({
+        isEdited: true,
+        editedSuggestedParagraph: ' Operator rewrite\n',
+        editedBaseParagraph: ' AI rewrite\n',
+      });
+      expect(byId.edited).to.include({
+        suggestedParagraph: 'AI rewrite',
+        isEdited: true,
+        editedSuggestedParagraph: 'Operator <a href="https://example.test/x">rewrite</a>',
+        editedBaseParagraph: 'AI rewrite',
+        editedAt: '2026-10-04T09:00:00.000Z',
+      });
+      expect(byId.unedited).to.include({
+        isEdited: false,
+        editedSuggestedParagraph: null,
+        editedBaseParagraph: null,
+        editedAt: null,
+      });
+    });
+
+    it('reads an edit as edited only when the stored flag is true and the edit is not blank', () => {
+      // The deploy rule (Mystique manual_edit.edited_text, the app's isRewriteEdited): the edit
+      // deploys only when isEdited is true, so a missing or non-boolean flag is not an edit.
+      const result = build(input('content-freshness', [{
+        id: 'unflagged',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/a',
+          suggested_paragraph: 'AI rewrite',
+          editedSuggestedParagraph: 'Operator rewrite',
+        },
+      }, {
+        id: 'blank',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/b',
+          suggested_paragraph: 'AI rewrite',
+          editedSuggestedParagraph: ' ',
+          editedBaseParagraph: '',
+          editedAt: '',
+        },
+      }, {
+        id: 'cleared',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/c',
+          suggested_paragraph: 'AI rewrite',
+          isEdited: false,
+          editedSuggestedParagraph: 'Old operator rewrite',
+        },
+      }, {
+        id: 'stringFlag',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/d',
+          suggested_paragraph: 'AI rewrite',
+          isEdited: 'true',
+          editedSuggestedParagraph: 'Operator rewrite',
+        },
+      }, {
+        id: 'flaggedBlank',
+        status: 'NEW',
+        data: {
+          url: 'https://example.test/e',
+          suggested_paragraph: 'AI rewrite',
+          isEdited: true,
+          editedSuggestedParagraph: '  ',
+        },
+      }], okHits({})));
+      const byId = Object.fromEntries(result.rows.flatMap((row) => row.suggestions)
+        .map((suggestion) => [suggestion.id, suggestion]));
+      // The edit still travels as stored, but without a true flag the AI rewrite deploys.
+      expect(byId.unflagged).to.include({ isEdited: false, editedSuggestedParagraph: 'Operator rewrite' });
+      expect(byId.blank).to.include({
+        isEdited: false, editedSuggestedParagraph: null, editedBaseParagraph: null, editedAt: null,
+      });
+      // The flag wins over a leftover edit, which still travels as stored.
+      expect(byId.cleared).to.include({
+        isEdited: false, editedSuggestedParagraph: 'Old operator rewrite',
+      });
+      // A non-boolean flag is not true, and a true flag needs a non-blank edit.
+      expect(byId.stringFlag.isEdited).to.equal(false);
+      expect(byId.flaggedBlank).to.include({ isEdited: false, editedSuggestedParagraph: null });
+    });
+
     const suggestions = [
       {
         id: 'f1',
@@ -1169,6 +1344,51 @@ describe('lean Page Suggestions view', () => {
     });
   });
 
+  describe('stale-suggestion validator verdict', () => {
+    it('carries the stored verdict on every page type, and null when absent or not a verdict', () => {
+      // `pageUrl` as well as `url`: missing-structured-data drops a row without `pageUrl`.
+      const row = (id, status, url, extra) => ({
+        id,
+        status,
+        data: {
+          url,
+          pageUrl: url,
+          item: { question: 'Q', answer: 'A' },
+          suggestedParagraph: 'Fresh',
+          improvedText: 'Better',
+          summarizationText: 'Summary',
+          newValue: 'New',
+          ...extra,
+        },
+      });
+      PAGE_TYPES.forEach((type) => {
+        const result = build(input(type, [
+          row('validated', 'FIXED', 'https://example.test/a', {
+            edgeDeployed: 1760000000000,
+            staleness_validation: { verdict: 'outdated', reason: 'The page changed.' },
+          }),
+          row('invalid', 'NEW', 'https://example.test/b', { staleness_validation: { verdict: 7 } }),
+          row('blank', 'NEW', 'https://example.test/c', { staleness_validation: { verdict: '  ' } }),
+          row('never', 'NEW', 'https://example.test/d', {}),
+          row('padded', 'NEW', 'https://example.test/e', { staleness_validation: { verdict: ' outdated\n' } }),
+          row('nullRecord', 'NEW', 'https://example.test/f', { staleness_validation: null }),
+          row('stringRecord', 'NEW', 'https://example.test/g', { staleness_validation: 'outdated' }),
+        ], okHits({})));
+        const verdicts = Object.fromEntries(result.rows.flatMap((r) => r.suggestions)
+          .map((suggestion) => [suggestion.id, suggestion.staleValidationVerdict]));
+        expect(verdicts, type).to.deep.equal({
+          validated: 'outdated',
+          invalid: null,
+          blank: null,
+          never: null,
+          padded: 'outdated',
+          nullRecord: null,
+          stringRecord: null,
+        });
+      });
+    });
+  });
+
   describe('edge deployment timestamp', () => {
     it('carries the deploy stamp as well as the boolean it is derived from', () => {
       // The deploy path writes `Date.now()` into `edgeDeployed`, so normalizing it to a boolean
@@ -1277,6 +1497,7 @@ describe('lean Page Suggestions view', () => {
           edgeStatus: null,
           edgeDeployed: false,
           edgeDeployedAt: null,
+          staleValidationVerdict: null,
           sku: 'SKU-1002',
           attribute: 'catalog.description',
           oldValue: 'Old copy',
@@ -1291,6 +1512,7 @@ describe('lean Page Suggestions view', () => {
           edgeStatus: null,
           edgeDeployed: false,
           edgeDeployedAt: null,
+          staleValidationVerdict: null,
           sku: 'SKU-1001',
           attribute: 'catalog.name',
           oldValue: 'Blue Widget',

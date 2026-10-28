@@ -227,12 +227,36 @@ because a consumer porting from the UI's field names will look for the old one.
 ### Per-suggestion content is the record-carried value
 
 A curated suggestion carries the values stored on that suggestion, not the type's boilerplate.
-Five rules follow from it, and each had a counterexample worth naming:
+Six rules follow from it, and each had a counterexample worth naming:
 
 - **The customer's edit wins.** Where an edit overlay exists it is both what the UI shows and
   what an applied fix writes, so the view's `suggested` / `newValue` is the edit when present and
   the generated value otherwise, with `isEdited` saying which. This covers `meta-tags`
   (`editedSuggestion`) and `commerce-product-catalog-enrichment` (`editedNewValue`).
+- **Edits the app resolves travel beside the generated value.** Where the app, not the view,
+  decides which text to show, the view carries both. `content-freshness` keeps
+  `suggestedParagraph` as the AI rewrite and adds the operator's `isEdited`,
+  `editedSuggestedParagraph`, `editedAt` and `editedBaseParagraph` (the AI rewrite the edit was
+  made against, which the app compares with the current rewrite to tell when a re-scan made the
+  edit stale, so it travels too). `isEdited` follows the deploy rule (Mystique
+  `manual_edit.edited_text`): it is true only when the stored flag is `true` and
+  `editedSuggestedParagraph` is not blank, so a missing or non-boolean flag reads as `false`.
+  Unlike `meta-tags`, there is no fallback to whether an edit exists, because the deploy path
+  ignores an unflagged edit. When `isEdited` is false, a leftover `editedSuggestedParagraph`
+  still travels and the consumer ignores it. An edit that is markup only has no visible text;
+  detecting that stays the consumer's rule. `editedSuggestedParagraph` is an HTML fragment
+  returned as stored: the view does not sanitize it, so a consumer must sanitize it before
+  rendering it as HTML. `summarization` returns `summary` as the stored
+  `summarizationText`, which a custom deploy overwrites with the deployed text, and adds the
+  custom `deployText` (`summarizationDeployText`) and the `aiGeneratedText`
+  (`aiGeneratedSummarizationText`) a revert restores. Its `isEdited` is the stored flag only:
+  the flag also covers edits of the summary itself, as the legacy app reads it, so it is not
+  derived from `deployText`. Folding the edit into the generated field, as above, would lose the
+  stale check and the revert. Every per-suggestion text field is returned as stored and not
+  sanitized by the view. New fields follow the naming their type already uses: `summarization`
+  already renames its text fields (`title` to `section`, `summarizationText` to `summary`), so
+  its edit texts are renamed too; `content-freshness` keeps the stored names
+  (`suggestedParagraph`), so its edit fields keep theirs.
 - **Transform rules outrank a shared sentence.** `headings` (`heading-order-invalid`) and `toc`
   store one generated sentence for every occurrence of a check, and the per-suggestion fix only
   in `transformRules`. The view reads the transform rule where the suggestion carries one and
@@ -267,6 +291,16 @@ selector or action stay with the consumer.
 `commerce-product-catalog-enrichment` has its own suggestion schema rather than sharing the
 product-page one: a catalog suggestion stores `attribute`, `oldValue` and `newValue` and carries
 no `productInfo` at all, so the product-page shape described none of its content.
+
+Every page suggestion also carries `staleValidationVerdict`: the stale-suggestion validator's
+stored `staleness_validation.verdict` (`valid`, `outdated` or `unable`), with surrounding
+whitespace trimmed and otherwise passed through unvalidated, or `null` when the suggestion was
+never validated or the stored verdict is not a non-blank string. Blank edit and deploy texts
+read as `null` too. The app flags an edge-deployed suggestion whose verdict is `outdated`.
+
+Response fields are additive: a release can add fields to a suggestion. The schemas are closed
+(`additionalProperties: false`) to keep this server honest, so a consumer must not validate
+responses against a pinned older copy of them.
 
 ### Generic Narrative specifics
 
