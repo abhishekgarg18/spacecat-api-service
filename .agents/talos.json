@@ -1,0 +1,9 @@
+{
+  "review-style": {
+    "comments": "concise",
+    "theme": "off"
+  },
+  "jira": {
+    "project": "SITES"
+  }
+}
