@@ -1,3 +1,10 @@
+## [1.898.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.898.0...v1.898.1) (2026-10-28)
+
+
+### Bug Fixes
+
+* normalize new Slack staging domain URLs (LLMO-8818) ([#306](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/306)) ([3a8a280](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3a8a280a99f615e2a649a2833c84b9c8d03cff7b))
+
 # [1.898.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.897.0...v1.898.0) (2026-10-28)
 
 
