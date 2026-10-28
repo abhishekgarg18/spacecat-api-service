@@ -1,3 +1,10 @@
+# [1.896.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.895.1...v1.896.0) (2026-10-28)
+
+
+### Features
+
+* **opportunity-view:** viewer LaunchDarkly context for card-mode flags (LLMO-8782) ([#297](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/297)) ([4255178](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4255178dbe6f44d13c2c945ccd6616e237fec6b5)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.895.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.895.0...v1.895.1) (2026-10-28)
 
 
