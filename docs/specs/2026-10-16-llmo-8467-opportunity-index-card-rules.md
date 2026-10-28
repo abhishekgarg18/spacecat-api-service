@@ -5,7 +5,7 @@
 | **Status** | Decided |
 | **Author** | Char |
 | **Created** | 2026-10-16 |
-| **Updated** | 2026-10-23 (LLMO-8677: `siteId` in card mode) |
+| **Updated** | 2026-10-27 (LLMO-8782: `viewer` flag context) |
 | **Decided** | 2026-10-16 |
 | **Approvers** | Char (RFC project-elmo-ui#109 decision owner); Ekrem Dogan (ABV MCP owner, for the contract) |
 | **Jira** | LLMO-8467 (sub-task of LLMO-8458, epic LLMO-7385). Consumer: LLMO-8468 |
@@ -131,7 +131,9 @@ resolves the same scope (`brand-sites.js`).
   - `organization`: key = SpaceCat org id, `identityProviderId` = the **routed organization's**
     IMS org (Decision 1), not the caller's;
   - `site`: with `siteId`, the `siteId` site on every route (LLMO-8677, see section 9); else, on a
-    brand route, the brand's `baseSiteId` with `baseUrl`; none on `brands/all`.
+    brand route, the brand's `baseSiteId` with `baseUrl`; none on `brands/all`;
+  - `viewer` (LLMO-8782, see "Changes after the decision"): for a user session, the session's IMS
+    org as `key` and `identityProviderId`; none otherwise.
 - `FT_LLMO-COMPETITOR-ANALYSIS` is a constant `false`.
 - When LaunchDarkly cannot answer: each flag reads as off (the UI does the same), the response is
   200, and it carries warning `flags-unavailable`.
@@ -261,6 +263,27 @@ affects every brand with one.
   @`b68134b55` over one site's records.
   Approval: Char (decision owner); Ekrem Dogan (ABV MCP owner, for the contract): pending, requested
   on spacecat-api-service PR 270.
+- Amendment to Decision 1 (LLMO-8782, 2026-10-27):
+  - Card mode keeps evaluating the flags for the routed organization. The `organization`, `site`
+    and `environment` contexts do not change.
+  - Card mode adds one LaunchDarkly context kind, `viewer: { key, identityProviderId }`. Both
+    values are the IMS org of the caller's session, read like the UI reads it: the `ims_org_id`
+    claim of a local no-login token, else the first LLMO tenant of the session token.
+  - The UI adds the same `viewer` context. So one rule works in the UI and on the server.
+  - Existing rules do not read `viewer`, so they give the same result as before. For them,
+    Decision 1 still holds: a customer, an admin and the ABV MCP see the same cards.
+  - A rule that reads `viewer` is the one allowed exception. It makes a card depend on who is
+    looking. Use it only for internal pre-release access, for example: viewer is the internal
+    org AND site is X.
+  - A caller without an LLMO session org (S2S, API key) has no viewer. A rule on `viewer` does
+    not match for that caller.
+  - The ABV MCP uses the same `/auth/login` session. So for the same user and org, the MCP gets
+    the same viewer and the same cards as the UI.
+  Why: a flag targeted at "internal IMS org AND site" matched on the page (whose `organization`
+  carries the caller's IMS org) and never in card mode (whose `organization` carries the routed
+  organization's), so a pre-release card stayed hidden for internal users. This narrows X2.
+  Approval: Char (decision owner), 2026-10-27; Ekrem Dogan (ABV MCP owner, for the contract):
+  approved on spacecat-api-service PR 297, 2026-10-28.
 
 ## Out of scope
 

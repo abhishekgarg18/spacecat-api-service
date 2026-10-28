@@ -16,6 +16,7 @@ import esmock from 'esmock';
 import sinon from 'sinon';
 import { Response } from '@adobe/fetch';
 import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import {
   CARD_FIELDS_CONCURRENCY,
   CARD_FIELDS_MAX_IDS,
@@ -32,6 +33,7 @@ import {
   loadOrgSites,
   loadTrialTier,
   readSiteRecords,
+  readViewerImsOrgId,
   toCardFields,
 } from '../../../src/support/opportunity-view/index-sources.js';
 
@@ -41,6 +43,21 @@ const SITE_1 = '019ee4aa-0000-7000-8000-000000000a01';
 const SITE_2 = '019ee4aa-0000-7000-8000-000000000a02';
 const SITE_3 = '019ee4aa-0000-7000-8000-000000000a03';
 const ACTIVE = ['NEW', 'IN_PROGRESS', 'PENDING_VALIDATION', 'APPROVED', 'ERROR'];
+const VIEWER_IDENT = '0123456789ABCDEF01234567';
+const VIEWER_ORG = `${VIEWER_IDENT}@AdobeOrg`;
+const OTHER_IDENT = '89ABCDEF0123456789ABCDEF';
+
+const llmoTenant = (id) => ({ id, entitlement: { productCode: 'LLMO' } });
+
+/** The `AuthInfo` accessors `readViewerImsOrgId` reads, over a session token payload. */
+function authInfoFake(profile, type = 'jwt') {
+  return {
+    getType: () => type,
+    getProfile: () => profile,
+    isS2SConsumer: () => profile?.is_s2s_consumer,
+    isS2SAdmin: () => profile?.is_s2s_admin,
+  };
+}
 
 const uuid = (n) => `019ee51b-0000-7000-8000-${String(n).padStart(12, '0')}`;
 const ids = (count, from = 1) => Array.from({ length: count }, (_, i) => uuid(from + i));
@@ -325,6 +342,7 @@ describe('opportunity index sources: card mode reads', () => {
         flags: { metaTags: true, contentFreshness: false, contentCoverage: true },
         gatingSkipped: true,
         failed: false,
+        viewer: 'none',
       });
       expect(createFrom).to.have.been.calledOnceWithExactly(context);
       const multi = {
@@ -368,6 +386,7 @@ describe('opportunity index sources: card mode reads', () => {
           flags: { metaTags: false, contentFreshness: false, contentCoverage: false },
           gatingSkipped: false,
           failed: false,
+          viewer: 'none',
         });
         expect(variation.firstCall.args[1]).to.deep.equal({
           kind: 'multi',
@@ -388,6 +407,7 @@ describe('opportunity index sources: card mode reads', () => {
         flags: { metaTags: true, contentFreshness: false, contentCoverage: true },
         gatingSkipped: true,
         failed: true,
+        viewer: 'none',
       });
       expect(log.warn).to.have.been.calledOnceWith(
         '[opportunity-view-index] card flags read as off',
@@ -406,6 +426,7 @@ describe('opportunity index sources: card mode reads', () => {
         flags: { metaTags: false, contentFreshness: false, contentCoverage: false },
         gatingSkipped: false,
         failed: true,
+        viewer: 'none',
       });
       expect(log.warn).to.have.been.calledOnce;
       expect(log.warn.firstCall.args[1].unavailable).to.have.length(4);
@@ -436,6 +457,7 @@ describe('opportunity index sources: card mode reads', () => {
           flags: { metaTags: values[0], contentFreshness: values[1], contentCoverage: values[2] },
           gatingSkipped: values[3],
           failed: true,
+          viewer: 'none',
         });
         expect(log.warn).to.have.been.calledOnceWithExactly('[opportunity-view-index] card flags read as off', { unavailable: [key] });
       });
@@ -456,12 +478,79 @@ describe('opportunity index sources: card mode reads', () => {
           flags: { metaTags: false, contentFreshness: false, contentCoverage: false },
           gatingSkipped: false,
           failed: true,
+          viewer: 'none',
         });
         expect(log.warn).to.have.been.calledTwice;
         expect(log.warn.firstCall.args[0]).to.equal('[opportunity-view-index] card flags unavailable');
         if (failure.startsWith('missing')) {
           expect(createFrom).to.not.have.been.called;
         }
+      });
+    });
+
+    describe('viewer context', () => {
+      const brand = { baseSiteId: SITE_1, baseUrl: 'https://brand.com' };
+      const existing = {
+        kind: 'multi',
+        environment: { key: 'dev', name: 'dev' },
+        organization: { key: ORG, name: ORG, identityProviderId: 'routed@AdobeOrg' },
+        site: { key: SITE_1, name: 'https://brand.com', baseUrl: 'https://brand.com' },
+      };
+
+      it('adds the session IMS org as the viewer and leaves every existing kind unchanged', async () => {
+        context.attributes = { authInfo: authInfoFake({ tenants: [llmoTenant(VIEWER_IDENT)] }) };
+        const result = await evaluateCardFlags(context, { organization, brand });
+        const viewer = { key: VIEWER_ORG, identityProviderId: VIEWER_ORG };
+        expect(result.viewer).to.equal('session');
+        expect(variation.callCount).to.equal(4);
+        variation.getCalls().forEach((call) => {
+          expect(call.args[1]).to.deep.equal({ ...existing, viewer });
+        });
+      });
+
+      it('reads the viewer through the real AuthInfo of a user session, and none for an S2S consumer', async () => {
+        const session = new AuthInfo().withType('jwt').withAuthenticated(true)
+          .withProfile({ tenants: [llmoTenant(VIEWER_IDENT)] });
+        context.attributes = { authInfo: session };
+        expect((await evaluateCardFlags(context, { organization, brand })).viewer).to.equal('session');
+        expect(variation.firstCall.args[1].viewer).to.deep.equal({
+          key: VIEWER_ORG, identityProviderId: VIEWER_ORG,
+        });
+
+        variation.resetHistory();
+        context.attributes = {
+          authInfo: new AuthInfo().withType('jwt').withAuthenticated(true)
+            .withProfile({ is_s2s_consumer: true, tenants: [llmoTenant(VIEWER_IDENT)] }),
+        };
+        expect((await evaluateCardFlags(context, { organization, brand })).viewer).to.equal('none');
+        expect(variation.firstCall.args[1]).to.deep.equal(existing);
+      });
+
+      it('sends the viewer on "All brands", where no site is sent', async () => {
+        context.attributes = { authInfo: authInfoFake({ tenants: [llmoTenant(VIEWER_IDENT)] }) };
+        await evaluateCardFlags(context, { organization, brand: null });
+        expect(variation.firstCall.args[1]).to.not.have.property('site');
+        expect(variation.firstCall.args[1].viewer).to.deep.equal({
+          key: VIEWER_ORG, identityProviderId: VIEWER_ORG,
+        });
+      });
+
+      [
+        ['no auth info', undefined],
+        ['an S2S consumer', authInfoFake({ is_s2s_consumer: true, tenants: [llmoTenant(VIEWER_IDENT)] })],
+        ['a session without an LLMO tenant', authInfoFake({ tenants: [] })],
+      ].forEach(([name, authInfo]) => {
+        it(`sends exactly the existing context without a viewer for ${name}`, async () => {
+          context.attributes = { authInfo };
+          const result = await evaluateCardFlags(context, { organization, brand });
+          expect(result.failed).to.equal(false);
+          expect(result.viewer).to.equal('none');
+          expect(variation.callCount).to.equal(4);
+          variation.getCalls().forEach((call) => {
+            expect(call.args[1]).to.deep.equal(existing);
+          });
+          expect(log.warn).to.not.have.been.called;
+        });
       });
     });
 
@@ -473,6 +562,63 @@ describe('opportunity index sources: card mode reads', () => {
       context.log = {};
       const withoutWarn = await evaluateCardFlags(context, { organization, brand: null });
       expect(withoutWarn.failed).to.equal(true);
+    });
+  });
+
+  describe('readViewerImsOrgId', () => {
+    it('reads the first LLMO tenant as the IMS org, as the UI does', () => {
+      expect(readViewerImsOrgId(authInfoFake({
+        tenants: [
+          { id: OTHER_IDENT, entitlement: { productCode: 'ASO' } },
+          llmoTenant(VIEWER_IDENT),
+          llmoTenant(OTHER_IDENT),
+        ],
+      }))).to.equal(VIEWER_ORG);
+    });
+
+    it('keeps one auth source suffix and the tenant id casing', () => {
+      expect(readViewerImsOrgId(authInfoFake({ tenants: [llmoTenant(VIEWER_ORG)] })))
+        .to.equal(VIEWER_ORG);
+      const lower = VIEWER_IDENT.toLowerCase();
+      expect(readViewerImsOrgId(authInfoFake({ tenants: [llmoTenant(`${lower}@adobeorg`)] })))
+        .to.equal(`${lower}@AdobeOrg`);
+    });
+
+    it('prefers the ims_org_id claim of a local no-login token', () => {
+      expect(readViewerImsOrgId(authInfoFake({
+        ims_org_id: 'LOCAL@AdobeOrg', tenants: [llmoTenant(VIEWER_IDENT)],
+      }))).to.equal('LOCAL@AdobeOrg');
+    });
+
+    [
+      ['a blank ims_org_id claim', { ims_org_id: '', tenants: [llmoTenant(VIEWER_IDENT)] }],
+      // The UI throws for a null claim without trying the tenants, so the server sends no viewer.
+      ['a null ims_org_id claim', { ims_org_id: null, tenants: [llmoTenant(VIEWER_IDENT)] }],
+      ['a padded ims_org_id claim', { ims_org_id: ' LOCAL@AdobeOrg ', tenants: [] }],
+      ['a non-string ims_org_id claim', { ims_org_id: 42, tenants: [] }],
+      ['no LLMO tenant', { tenants: [{ id: VIEWER_IDENT, entitlement: { productCode: 'ASO' } }] }],
+      ['a tenant without an entitlement', { tenants: [{ id: VIEWER_IDENT }, null] }],
+      ['no tenants claim', {}],
+      ['a non-array tenants claim', { tenants: 'nope' }],
+      ['a malformed first LLMO tenant id', { tenants: [llmoTenant('not-an-org')] }],
+      ['a malformed later LLMO tenant id', { tenants: [llmoTenant(VIEWER_IDENT), llmoTenant(7)] }],
+    ].forEach(([name, profile]) => {
+      it(`answers null for ${name}`, () => {
+        expect(readViewerImsOrgId(authInfoFake(profile))).to.equal(null);
+      });
+    });
+
+    [
+      ['no auth info', undefined],
+      ['an auth info without accessors', {}],
+      ['a scoped API key', authInfoFake({ tenants: [llmoTenant(VIEWER_IDENT)] }, 'scopedApiKey')],
+      ['an S2S consumer', authInfoFake({ is_s2s_consumer: true, tenants: [llmoTenant(VIEWER_IDENT)] })],
+      ['an S2S admin', authInfoFake({ is_s2s_admin: true, tenants: [llmoTenant(VIEWER_IDENT)] })],
+      ['a session without a profile', { getType: () => 'jwt' }],
+    ].forEach(([name, authInfo]) => {
+      it(`answers null for ${name}`, () => {
+        expect(readViewerImsOrgId(authInfo)).to.equal(null);
+      });
     });
   });
 

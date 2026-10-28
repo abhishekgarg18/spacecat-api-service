@@ -387,7 +387,9 @@ org-opportunity-index:
         - `meta-tags` (`FT_LLMO-2717`), `content-freshness` (`FT_LLMO-4911`) and
           `llm-content-gaps` (`FT_LLMO-2275`) only when their flag is on; never
           `offsite-competitor-analysis`. The flags are evaluated once per request for the routed
-          organization (its IMS org) and a site: with `siteId`, that site on every route; else, on a brand route, the brand's primary site; when
+          organization (its IMS org), a site (with `siteId`, that site on every route; else, on a
+          brand route, the brand's primary site) and, for a user session, the viewer (the session's
+          IMS org, as the app sends it); when
           LaunchDarkly cannot answer they read as off, with warning `flags-unavailable`;
         - with more than one `meta-tags` record, one per site (the newest V2 record, else the
           newest), placed last in tech-seo;

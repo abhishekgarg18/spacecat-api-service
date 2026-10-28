@@ -986,7 +986,8 @@ describe('Opportunity View Controller: opportunity index', function () {
     it('logs one card-mode line with the card count', async () => {
       await getIndex();
       expect(context.log.info).to.have.been.calledOnce;
-      expect(context.log.info.firstCall.args[0]).to.include('mode=cards').and.include('cards=7');
+      expect(context.log.info.firstCall.args[0]).to.include('mode=cards').and.include('cards=7')
+        .and.include(' viewer=none ');
     });
 
     it('takes site updatedAt from entities, treating a missing accessor as last', async () => {
@@ -1042,6 +1043,32 @@ describe('Opportunity View Controller: opportunity index', function () {
       expect(variation.firstCall.args[1].site).to.deep.equal({
         key: SITE_2, name: 'https://b.example.com', baseUrl: 'https://b.example.com',
       });
+    });
+
+    it('sends the caller\'s session IMS org as the viewer context, and none for a request without one', async () => {
+      const viewerOrg = '0123456789ABCDEF01234567@AdobeOrg';
+      context.attributes = {
+        authInfo: {
+          getType: () => 'jwt',
+          getProfile: () => ({
+            tenants: [{ id: '0123456789ABCDEF01234567', entitlement: { productCode: 'LLMO' } }],
+          }),
+          isS2SConsumer: () => false,
+          isS2SAdmin: () => false,
+        },
+      };
+      expect((await getIndex()).status).to.equal(200);
+      expect(variation.callCount).to.equal(4);
+      const viewer = { key: viewerOrg, identityProviderId: viewerOrg };
+      variation.getCalls().forEach((call) => {
+        expect(call.args[1].viewer).to.deep.equal(viewer);
+      });
+      expect(context.log.info.lastCall.args[0]).to.include(' viewer=session ')
+        .and.not.include(viewerOrg);
+      delete context.attributes;
+      variation.resetHistory();
+      expect((await getIndex()).status).to.equal(200);
+      expect(variation.firstCall.args[1]).to.not.have.property('viewer');
     });
 
     it('with a siteId whose one read fails, answers the bodyless input-unavailable 503 (no partial 200)', async () => {

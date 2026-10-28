@@ -109,6 +109,7 @@ async function respondWithCards(ctx, {
         + ` siteId=${siteId ?? 'none'}`
         + ` cards=${body.rows.length} records=${feed.length} sites=${sites.length}`
         + ` unavailable=${unavailableSiteIds.length} warnings=${(body.warnings ?? []).join(',')}`
+        + ` viewer=${flagState.viewer}`
         + ` responseBytes=${Buffer.byteLength(JSON.stringify(body))}`
         + ` readMs=${readMs} enrichMs=${enrichMs} buildMs=${buildMs}`);
     }

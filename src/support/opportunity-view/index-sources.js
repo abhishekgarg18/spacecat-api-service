@@ -594,26 +594,71 @@ export async function loadCardFields(postgrestClient, ids, { log } = {}) {
   }
 }
 
+/** A session tenant id as the UI accepts it: the IMS org ident, with or without `@AdobeOrg`. */
+const VIEWER_TENANT_ID = /^[a-f0-9]{24}(@AdobeOrg)?$/i;
+
+/**
+ * The IMS org of the caller's session, read as the UI reads it for its own LaunchDarkly context
+ * (`getSessionImsOrgId`, project-elmo-ui `src/utils/jwtUtils.ts`): the `ims_org_id` claim when the
+ * token carries one (local no-login tokens), else the first LLMO tenant as `<id>@AdobeOrg`. Login
+ * puts exactly one tenant in a session, the org the user signed in with, so for the same user and
+ * org the UI and the ABV MCP (which exchanges the user's IMS token at the same `/auth/login`) get
+ * the same value.
+ *
+ * Only a user session has a viewer: an S2S token also carries a tenant, but it is the consumer's
+ * org, not someone looking at the page. Where the UI throws on a malformed claim, this answers
+ * null: the viewer is optional and its absence never fails the request.
+ *
+ * @param {object|undefined} authInfo The request's `AuthInfo`.
+ * @returns {string|null} The viewer's IMS org, or null.
+ */
+export function readViewerImsOrgId(authInfo) {
+  if (authInfo?.getType?.() !== 'jwt' || authInfo.isS2SConsumer?.() || authInfo.isS2SAdmin?.()) {
+    return null;
+  }
+  const profile = authInfo.getProfile?.();
+  const claim = profile?.ims_org_id;
+  if (claim !== undefined) {
+    // Used as-is, without the tenant id check or suffix: the UI's `getSessionImsOrgId` does the
+    // same, and only local no-login tokens carry the claim. Normalizing it would make the server
+    // and the UI send different viewers for one token.
+    return hasText(claim) && claim === claim.trim() ? claim : null;
+  }
+  const tenants = Array.isArray(profile?.tenants) ? profile.tenants : [];
+  const llmoTenants = tenants.filter((tenant) => tenant?.entitlement?.productCode === 'LLMO');
+  // The UI rejects the whole session when any LLMO tenant id is malformed, not only the first.
+  if (llmoTenants.length === 0
+    || !llmoTenants.every((tenant) => typeof tenant.id === 'string' && VIEWER_TENANT_ID.test(tenant.id))) {
+    return null;
+  }
+  return `${llmoTenants[0].id.replace(/@AdobeOrg$/i, '')}@AdobeOrg`;
+}
+
 /**
  * The card flags, evaluated once per request as the page evaluates them (R16): one multi-context
  * with the environment, the routed organization (its IMS org as `identityProviderId`, not the
- * caller's: Decision 1 of RFC project-elmo-ui#109) and a site. With a `siteId` the cards are the
- * page's cards for a brand whose only site is that site (LLMO-8677), so that site is the `site`
- * context, as the page sends a brand's primary site. Without one, a brand route sends the
- * brand's primary site (`baseSiteId` with `baseUrl`, `useFeatureFlagContext.ts:64-115`) and
+ * caller's: Decision 1 of RFC project-elmo-ui#109), a site and the viewer. With a `siteId` the
+ * cards are the page's cards for a brand whose only site is that site (LLMO-8677), so that site
+ * is the `site` context, as the page sends a brand's primary site. Without one, a brand route
+ * sends the brand's primary site (`baseSiteId` with `baseUrl`, `useFeatureFlagContext.ts`) and
  * `brands/all` sends no site, as the page does on "All brands".
+ *
+ * The `viewer` context (LLMO-8782, the amendment to Decision 1) is the caller's session IMS org,
+ * as the page sends it: `{ key, identityProviderId }`, both that org. It is additive: a rule that
+ * does not read it gets the same input as before. A caller without one (S2S, API key) sends none.
  *
  * A flag LaunchDarkly cannot answer reads as off, as in the UI (`!!flags[key]`), and sets `failed`.
  * `LaunchDarklyClient.variation` returns the default on any SDK failure, so the default `null` is
  * the "unavailable" signal.
  *
- * @param {object} context The request context (`env`, `log`).
+ * @param {object} context The request context (`env`, `log`, `attributes.authInfo`).
  * @param {object} input
  * @param {object} input.organization The routed organization.
  * @param {object|null} input.brand The routed brand, or null for `all`.
  * @param {{ id: string, baseURL: string }|null} [input.site] The `siteId` site, or null.
  * @returns {Promise<{ flags: { metaTags: boolean, contentFreshness: boolean,
- *   contentCoverage: boolean }, gatingSkipped: boolean, failed: boolean }>}
+ *   contentCoverage: boolean }, gatingSkipped: boolean, failed: boolean,
+ *   viewer: 'session'|'none' }>} `viewer` says whether a viewer was sent, never which one.
  */
 export async function evaluateCardFlags(context, { organization, brand, site = null }) {
   const environment = context.env?.AWS_ENV;
@@ -629,6 +674,7 @@ export async function evaluateCardFlags(context, { organization, brand, site = n
   } else if (hasText(brand?.baseSiteId) && hasText(brand?.baseUrl)) {
     siteContext = { key: brand.baseSiteId, name: brand.baseUrl, baseUrl: brand.baseUrl };
   }
+  const viewerImsOrgId = readViewerImsOrgId(context.attributes?.authInfo);
   const ldContext = {
     kind: 'multi',
     environment: { key: environment, name: environment },
@@ -639,6 +685,7 @@ export async function evaluateCardFlags(context, { organization, brand, site = n
       ...(hasText(imsOrgId) && { identityProviderId: normalizeImsOrgId(imsOrgId) }),
     },
     ...(siteContext && { site: siteContext }),
+    ...(viewerImsOrgId && { viewer: { key: viewerImsOrgId, identityProviderId: viewerImsOrgId } }),
   };
   const keys = Object.keys(CARD_FLAGS);
   let values;
@@ -677,6 +724,7 @@ export async function evaluateCardFlags(context, { organization, brand, site = n
     },
     gatingSkipped: read.skipTrialGating,
     failed,
+    viewer: viewerImsOrgId ? 'session' : 'none',
   };
 }
 
