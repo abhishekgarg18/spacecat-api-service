@@ -18,7 +18,7 @@ function invalidResponse(reason) {
 }
 
 export const PromptCitationsDto = {
-  toJSON(raw, { promptText }, citationType) {
+  toJSON(raw, { promptText, topic }, citationType) {
     if (!Array.isArray(raw?.blocks?.data)) {
       throw invalidResponse('blocks.data must be an array');
     }
@@ -42,6 +42,10 @@ export const PromptCitationsDto = {
         url: row.url,
       };
     });
-    return { prompt: promptText, [citationType]: citations };
+    return {
+      ...(promptText !== undefined ? { prompt: promptText } : {}),
+      ...(topic !== undefined ? { topic } : {}),
+      [citationType]: citations,
+    };
   },
 };

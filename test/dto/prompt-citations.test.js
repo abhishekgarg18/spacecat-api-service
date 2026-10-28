@@ -52,6 +52,24 @@ import { ElementsTransportError } from '../../src/support/elements/errors.js';
         .to.deep.equal({ prompt: params.promptText, [citationType]: [] });
     });
 
+    it('omits prompt when no prompt filter was selected', () => {
+      expect(toJSON({ blocks: { data: [row] } }, { topic: 'Furniture' }))
+        .to.deep.equal({ topic: 'Furniture', [citationType]: [row] });
+    });
+
+    it('echoes the exact topic alongside the selected prompt, including empty results', () => {
+      const topic = '  Black Friday and Holiday Furniture Deals  ';
+      for (const data of [[row], []]) {
+        expect(toJSON({ blocks: { data } }, { ...params, topic }))
+          .to.deep.equal({ prompt: params.promptText, topic, [citationType]: data });
+      }
+    });
+
+    it('omits both filter fields when neither was selected', () => {
+      expect(toJSON({ blocks: { data: [row] } }, {}))
+        .to.deep.equal({ [citationType]: [row] });
+    });
+
     [null, {}, { blocks: {} }, { blocks: { data: {} } }].forEach((raw) => {
       it(`rejects a malformed envelope ${JSON.stringify(raw)}`, () => {
         expect(() => toJSON(raw, params))

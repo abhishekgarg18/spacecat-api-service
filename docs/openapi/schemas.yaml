@@ -1,9 +1,14 @@
 SerenityPromptOwnedCitations:
   type: object
   additionalProperties: false
-  required: [prompt, owned-citations]
+  required: [owned-citations]
   properties:
-    prompt: { type: string }
+    prompt:
+      type: string
+      description: Selected prompt text; omitted when promptText is not supplied.
+    topic:
+      type: string
+      description: Selected topic text; omitted when topic is not supplied.
     owned-citations:
       type: array
       items: { $ref: '#/SerenityPromptCitation' }
@@ -11,9 +16,14 @@ SerenityPromptOwnedCitations:
 SerenityPromptThirdPartyCitations:
   type: object
   additionalProperties: false
-  required: [prompt, third-party-citations]
+  required: [third-party-citations]
   properties:
-    prompt: { type: string }
+    prompt:
+      type: string
+      description: Selected prompt text; omitted when promptText is not supplied.
+    topic:
+      type: string
+      description: Selected topic text; omitted when topic is not supplied.
     third-party-citations:
       type: array
       items: { $ref: '#/SerenityPromptCitation' }

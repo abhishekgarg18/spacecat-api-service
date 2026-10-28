@@ -222,6 +222,52 @@ export default function promptExecutionsTests(
       expect(exchangeToken).not.to.have.been.called;
     });
 
+    if (endpoint !== 'executions') {
+      [false, true].forEach((withPrompt) => {
+        [false, true].forEach((withTopic) => {
+          [false, true].forEach((interactive) => {
+            it(`handles optional citation filters (prompt=${withPrompt}, topic=${withTopic}, interactive=${interactive})`, async () => {
+              const url = new URL(requestPath({ model: 'search-gpt' }), 'http://localhost');
+              const payload = expectedPayload('search-gpt');
+              if (!withPrompt) {
+                url.searchParams.delete('promptText');
+                delete payload.filters.typed_simple.keyword;
+              }
+              if (withTopic) {
+                const topic = 'Black Friday and Holiday Furniture Deals';
+                url.searchParams.set('topic', topic);
+                payload.filters.advanced.filters.unshift({ op: 'eq', val: topic, col: 'CBF_topic' });
+              }
+              const client = interactive ? clients.user : clients.s2sSentimentRead;
+              const response = await client.get(`${url.pathname}${url.search}`, interactive ? promiseHeaders : {});
+              expect(response.status).to.equal(200);
+              expect(response.body).to.deep.equal({
+                ...(withPrompt ? { prompt: query.promptText } : {}),
+                ...(withTopic ? { topic: 'Black Friday and Holiday Furniture Deals' } : {}),
+                [endpoint]: expectedRows,
+              });
+              expect(calls).to.deep.equal([{
+                url: interactive ? interactiveUrl : s2sUrl,
+                payload: interactive ? payload : { render_data: payload },
+              }]);
+            });
+          });
+        });
+      });
+
+      it('rejects repeated or blank topics without requesting Elements', async () => {
+        const responses = await Promise.all(['', ' '].map(
+          (topic) => clients.s2sSentimentRead.get(requestPath({ topic })),
+        ));
+        responses.forEach((response) => expect(response.status).to.equal(400));
+        const response = await clients.s2sSentimentRead.get(
+          `${requestPath({ topic: 'Furniture' })}&topic=Holiday`,
+        );
+        expect(response.status).to.equal(400);
+        expect(calls).to.deep.equal([]);
+      });
+    }
+
     it('denies an S2S consumer without brand:read before requesting Elements', async () => {
       const response = await clients.s2sConsumerReadOnly.get(requestPath());
       expect(response.status).to.equal(403);
@@ -262,6 +308,22 @@ export default function promptExecutionsTests(
         error: 'elementsUpstreamError', message: 'Upstream request failed',
       });
       expect(calls).to.have.lengthOf(1);
+    });
+
+    [false, true].forEach((interactive) => {
+      it(`distinguishes oversized citations from generic upstream failures (interactive=${interactive})`, async () => {
+        rows[0] = { ...rows[0], internal: 'x'.repeat(5 * 1024 * 1024) };
+        const client = interactive ? clients.user : clients.s2sSentimentRead;
+        const response = await client.get(requestPath(), interactive ? promiseHeaders : {});
+        expect(response.status).to.equal(502);
+        expect(response.body).to.deep.equal(endpoint === 'executions' ? {
+          error: 'elementsUpstreamError', message: 'Upstream request failed',
+        } : {
+          error: 'promptCitationsResponseTooLarge',
+          message: 'Citation results exceed the response size limit. Narrow the date range or filter by promptText, topic or model.',
+        });
+        expect(calls).to.have.lengthOf(1);
+      });
     });
   });
 }

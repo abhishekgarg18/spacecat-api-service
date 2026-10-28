@@ -13,10 +13,20 @@ returns `{ prompt, "owned-citations": [{ category, domain, stability, times_cite
 `GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/third-party-citations`
 returns the same citation fields under `"third-party-citations"` instead.
 Each route uses its dedicated upstream element; classification is not inferred locally.
-Required query parameters are `startDate`, `endDate` (YYYY-MM-DD), exact
-`promptText`, and a brand-owned Semrush `projectId` (UUIDv4). Optional `model`
-selects one canonical code (for example `search-gpt`); omit it for all models.
+Required query parameters are `startDate`, `endDate` (YYYY-MM-DD), and a
+brand-owned Semrush `projectId` (UUIDv4). Optional, non-blank `promptText` and
+`topic` select an exact prompt and topic (`CBF_topic`), respectively; both can be
+supplied together or omitted for all citations in the selected scope.
+The response echoes supplied filters as `prompt` and `topic`, omitting each when
+its corresponding filter is not supplied. Generated response types therefore
+treat `prompt` as optional; consumers must handle its absence when `promptText`
+is omitted. Optional `model` selects one canonical code (for example `search-gpt`);
+omit it for all models.
 As with prompt executions, `endDate - startDate` must be 0 through 56 days.
+Each request makes one upstream call with a 20-second timeout, no retries or
+pagination, and a 5 MiB (5,242,880 bytes) upstream response limit. Oversized results
+return `502` with error `promptCitationsResponseTooLarge`; narrow the date range
+or filter by `promptText`, `topic` or `model` before retrying.
 Interactive callers require an exchangeable `x-promise-token` and brand
 `llmo/can_view`; S2S consumers require `brand:read`. The brand's own Serenity
 sub-workspace is resolved server-side. No new environment configuration is needed.

@@ -14,6 +14,7 @@ import { expect } from 'chai';
 import {
   buildPromptExecutionsPayload,
   parsePromptExecutionsQuery,
+  parsePromptCitationsQuery,
   PROMPT_EXECUTIONS_QUERY_KEYS,
 } from '../../../../src/support/elements/definitions/prompt-executions.js';
 import { ELEMENT_MODELS } from '../../../../src/support/elements/constants.js';
@@ -104,6 +105,28 @@ describe('prompt-executions definitions', () => {
   });
 
   describe('buildPromptExecutionsPayload', () => {
+    it('combines optional topic and prompt filters independently', () => {
+      for (const promptText of [undefined, query().promptText]) {
+        for (const topic of [undefined, 'Black Friday and Holiday Furniture Deals']) {
+          const input = query({ promptText, topic, model: 'search-gpt' });
+          const payload = buildPromptExecutionsPayload(input);
+          expect(payload.filters.typed_simple).to.deep.equal({
+            start_date: { type: 'date', val: input.startDate },
+            end_date: { type: 'date', val: input.endDate },
+            ...(promptText ? { keyword: { type: 'string', val: promptText } } : {}),
+          });
+          expect(payload.filters.advanced).to.deep.equal({
+            op: 'and',
+            filters: [
+              ...(topic ? [{ op: 'eq', val: topic, col: 'CBF_topic' }] : []),
+              { op: 'eq', val: 'search-gpt', col: 'CBF_model' },
+              { op: 'eq', val: input.projectId, col: 'CBF_project' },
+            ],
+          });
+        }
+      }
+    });
+
     it('builds the exact typed filters and omits both model and brand for all-model requests', () => {
       const input = query();
       expect(buildPromptExecutionsPayload({ ...input, brandName: 'Unused brand' })).to.deep.equal({
@@ -131,6 +154,53 @@ describe('prompt-executions definitions', () => {
           { op: 'eq', val: query().projectId, col: 'CBF_project' },
         ],
       });
+    });
+
+    it('does not silently omit a supplied empty topic at the payload boundary', () => {
+      const payload = buildPromptExecutionsPayload(query({ topic: '' }));
+      expect(payload.filters.advanced.filters).to.deep.include({
+        op: 'eq', val: '', col: 'CBF_topic',
+      });
+    });
+  });
+
+  describe('parsePromptCitationsQuery', () => {
+    it('allows neither, either or both exact-text filters', () => {
+      for (const promptText of [undefined, '  Exact prompt  ']) {
+        for (const topic of [undefined, '  Exact topic  ']) {
+          const input = query();
+          delete input.promptText;
+          if (promptText !== undefined) {
+            input.promptText = promptText;
+          }
+          if (topic !== undefined) {
+            input.topic = topic;
+          }
+          expect(parsePromptCitationsQuery(input)).to.deep.equal({
+            ...input, promptText, model: undefined,
+          });
+        }
+      }
+    });
+
+    it('rejects blank, repeated and non-string filters', () => {
+      for (const key of ['promptText', 'topic']) {
+        for (const value of ['', ' \n\t ', ['one', 'two'], null, 42]) {
+          const message = typeof value === 'string'
+            ? `${key} must not be blank`
+            : `${key} must be supplied exactly once`;
+          expect(() => parsePromptCitationsQuery(query({ [key]: value })))
+            .to.throw(ErrorWithStatusCode, message).with.property('status', 400);
+        }
+      }
+    });
+
+    it('keeps topic unsupported and prompt required for executions', () => {
+      expect(() => parsePromptExecutionsQuery(query({ topic: 'Furniture' })))
+        .to.throw('Unsupported query parameter: topic');
+      const input = query();
+      delete input.promptText;
+      expect(() => parsePromptExecutionsQuery(input)).to.throw('promptText is required');
     });
   });
 });

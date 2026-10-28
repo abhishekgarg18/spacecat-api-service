@@ -18,9 +18,13 @@ export const PROMPT_EXECUTIONS_QUERY_KEYS = Object.freeze([
   'startDate', 'endDate', 'promptText', 'projectId', 'model',
 ]);
 
-export function parsePromptExecutionsQuery(query) {
+export const PROMPT_CITATIONS_QUERY_KEYS = Object.freeze([
+  ...PROMPT_EXECUTIONS_QUERY_KEYS, 'topic',
+]);
+
+function parsePromptQuery(query, allowedKeys, promptRequired) {
   for (const [key, value] of Object.entries(query)) {
-    if (!PROMPT_EXECUTIONS_QUERY_KEYS.includes(key)) {
+    if (!allowedKeys.includes(key)) {
       throw new ErrorWithStatusCode(`Unsupported query parameter: ${key}`, 400);
     }
     if (typeof value !== 'string') {
@@ -37,8 +41,13 @@ export function parsePromptExecutionsQuery(query) {
   if (difference < 0 || difference > 56) {
     throw new ErrorWithStatusCode('endDate must be between startDate and 56 days after startDate', 400);
   }
-  if (typeof promptText !== 'string' || !promptText.trim()) {
+  if (promptRequired && (promptText === undefined || !promptText.trim())) {
     throw new ErrorWithStatusCode('promptText is required and must not be blank', 400);
+  }
+  for (const key of ['promptText', 'topic']) {
+    if (query[key] !== undefined && !query[key].trim()) {
+      throw new ErrorWithStatusCode(`${key} must not be blank`, 400);
+    }
   }
   if (!isValidUUID(projectId) || projectId.charAt(14) !== '4') {
     throw new ErrorWithStatusCode('projectId is required and must be a single UUIDv4', 400);
@@ -47,14 +56,28 @@ export function parsePromptExecutionsQuery(query) {
     throw new ErrorWithStatusCode('model must be a single canonical model code; omit it for all models', 400);
   }
   return {
-    startDate, endDate, promptText, projectId, model,
+    startDate,
+    endDate,
+    promptText,
+    projectId,
+    model,
+    ...(query.topic !== undefined ? { topic: query.topic } : {}),
   };
 }
 
+export function parsePromptExecutionsQuery(query) {
+  return parsePromptQuery(query, PROMPT_EXECUTIONS_QUERY_KEYS, true);
+}
+
+export function parsePromptCitationsQuery(query) {
+  return parsePromptQuery(query, PROMPT_CITATIONS_QUERY_KEYS, false);
+}
+
 export function buildPromptExecutionsPayload({
-  startDate, endDate, promptText, projectId, model,
+  startDate, endDate, promptText, projectId, model, topic,
 }) {
   const filters = [
+    ...(topic !== undefined ? [{ op: 'eq', val: topic, col: 'CBF_topic' }] : []),
     ...(model ? [{ op: 'eq', val: model, col: 'CBF_model' }] : []),
     { op: 'eq', val: projectId, col: 'CBF_project' },
   ];
@@ -63,7 +86,7 @@ export function buildPromptExecutionsPayload({
       typed_simple: {
         start_date: { type: 'date', val: startDate },
         end_date: { type: 'date', val: endDate },
-        keyword: { type: 'string', val: promptText },
+        ...(promptText !== undefined ? { keyword: { type: 'string', val: promptText } } : {}),
       },
       advanced: { op: 'and', filters },
     },

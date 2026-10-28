@@ -1654,6 +1654,46 @@ describe('createElementsService', () => {
       });
     });
 
+    [false, true].forEach((withPrompt) => {
+      [false, true].forEach((withTopic) => {
+        it(`sends optional citation filters (prompt=${withPrompt}, topic=${withTopic})`, async () => {
+          const promptText = withPrompt ? params.promptText : undefined;
+          const topic = withTopic ? 'Black Friday and Holiday Furniture Deals' : undefined;
+          fetchElement.resolves({ blocks: { data: [] } });
+          const result = await citationsService[method]('ws-1', {
+            ...params, promptText, topic, model: 'search-gpt',
+          });
+          expect(result).to.deep.equal({
+            ...(withPrompt ? { prompt: promptText } : {}),
+            ...(withTopic ? { topic } : {}),
+            [citationType]: [],
+          });
+          expect(fetchElement).to.have.been.calledOnceWithExactly(
+            'ws-1',
+            elementId,
+            {
+              filters: {
+                typed_simple: {
+                  start_date: { type: 'date', val: params.startDate },
+                  end_date: { type: 'date', val: params.endDate },
+                  ...(withPrompt ? { keyword: { type: 'string', val: promptText } } : {}),
+                },
+                advanced: {
+                  op: 'and',
+                  filters: [
+                    ...(withTopic ? [{ op: 'eq', val: topic, col: 'CBF_topic' }] : []),
+                    { op: 'eq', val: 'search-gpt', col: 'CBF_model' },
+                    { op: 'eq', val: params.projectId, col: 'CBF_project' },
+                  ],
+                },
+              },
+            },
+            { timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 5 * 1024 * 1024 },
+          );
+        });
+      });
+    });
+
     it('returns a valid empty list', async () => {
       fetchElement.resolves({ blocks: { data: [] } });
       expect(await citationsService[method]('ws-1', params))

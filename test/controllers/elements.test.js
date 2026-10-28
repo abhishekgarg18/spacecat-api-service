@@ -24,6 +24,7 @@ import { addDaysToDate } from '../../src/support/elements/week-utils.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
 import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
 import AdminRateLimitError from '../../src/support/elements/admin-rate-limit-error.js';
+import { ElementsResponseTooLargeError } from '../../src/support/elements/response-too-large-error.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -466,7 +467,84 @@ describe('ElementsController', () => {
       expect(createElementsServiceStub).to.not.have.been.called;
     });
 
-    ['startDate', 'endDate', 'promptText', 'projectId'].forEach((key) => {
+    if (responseKey !== 'executions') {
+      [false, true].forEach((withPrompt) => {
+        [false, true].forEach((withTopic) => {
+          it(`forwards optional filters (prompt=${withPrompt}, topic=${withTopic})`, async () => {
+            const ctx = executionContext();
+            const url = new URL(ctx.request.url);
+            if (!withPrompt) {
+              url.searchParams.delete('promptText');
+            }
+            if (withTopic) {
+              url.searchParams.set('topic', 'Black Friday and Holiday Furniture Deals');
+            }
+            ctx.request.url = url.toString();
+            expect((await invoke(ctx)).status).to.equal(200);
+            expect(serviceStub[serviceMethod]).to.have.been.calledOnceWithExactly(
+              SUB_WORKSPACE_ID,
+              {
+                ...query,
+                promptText: withPrompt ? query.promptText : undefined,
+                model: undefined,
+                ...(withTopic ? { topic: 'Black Friday and Holiday Furniture Deals' } : {}),
+              },
+            );
+          });
+        });
+      });
+
+      it('rejects blank and repeated topics before upstream work', async () => {
+        const blank = executionContext({ topic: ' ' });
+        const repeated = executionContext({ topic: 'Furniture' });
+        repeated.request.url += '&topic=Holiday';
+        const blankResponse = await invoke(blank);
+        const repeatedResponse = await invoke(repeated);
+        expect(blankResponse.status).to.equal(400);
+        expect(await readBody(blankResponse)).to.deep.equal({
+          error: 'invalidRequest', message: 'topic must not be blank',
+        });
+        expect(repeatedResponse.status).to.equal(400);
+        expect(await readBody(repeatedResponse)).to.deep.equal({
+          error: 'invalidRequest', message: 'topic must be supplied exactly once',
+        });
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+
+      it('distinguishes oversized citation results without exposing upstream details', async () => {
+        serviceStub[serviceMethod].rejects(new ElementsResponseTooLargeError(
+          5 * 1024 * 1024,
+          'private upstream response at https://upstream.example/workspace',
+          { workspaceId: SUB_WORKSPACE_ID, attempts: 1 },
+        ));
+        const ctx = executionContext();
+        const url = new URL(ctx.request.url);
+        url.searchParams.delete('promptText');
+        ctx.request.url = url.toString();
+        const response = await invoke(ctx);
+        expect(response.status).to.equal(502);
+        expect(await readBody(response)).to.deep.equal({
+          error: 'promptCitationsResponseTooLarge',
+          message: 'Citation results exceed the response size limit. Narrow the date range or filter by promptText, topic or model.',
+        });
+        expect(serviceStub[serviceMethod]).to.have.been.calledOnce;
+        expect(ctx.log.error).to.have.been.calledOnce;
+        expect(ctx.log.error.firstCall.args[0]).to.include(SUB_WORKSPACE_ID);
+      });
+    } else {
+      it('rejects topic filters on executions before upstream work', async () => {
+        const response = await invoke(executionContext({ topic: 'Furniture' }));
+        expect(response.status).to.equal(400);
+        expect(await readBody(response)).to.deep.equal({
+          error: 'invalidRequest', message: 'Unsupported query parameter: topic',
+        });
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+    }
+
+    const requiredKeys = ['startDate', 'endDate', 'projectId',
+      ...(responseKey === 'executions' ? ['promptText'] : [])];
+    requiredKeys.forEach((key) => {
       it(`requires ${key} before upstream work`, async () => {
         const ctx = executionContext();
         const url = new URL(ctx.request.url);

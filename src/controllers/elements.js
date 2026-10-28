@@ -20,6 +20,7 @@ import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import { getBrandIdentity, brandOwnsPrimarySite } from '../support/brands-storage.js';
 import { createElementsTransport } from '../support/elements/elements-transport.js';
 import { ElementsTransportError } from '../support/elements/errors.js';
+import { ElementsResponseTooLargeError } from '../support/elements/response-too-large-error.js';
 import AdminRateLimitError from '../support/elements/admin-rate-limit-error.js';
 import { elementsRequestLogContext } from '../support/elements/request-log-context.js';
 import { createElementsService } from '../support/elements/elements-service.js';
@@ -31,6 +32,7 @@ import {
   normalizeSentimentMetric, SENTIMENT_METRICS, CITATIONS_SORT_COLUMNS, performanceSortColumns,
   selectPromptRankingsPage, validatePromptRankingsPaging, derivePreviousPeriod,
   parsePromptExecutionsQuery, PROMPT_EXECUTIONS_QUERY_KEYS,
+  parsePromptCitationsQuery, PROMPT_CITATIONS_QUERY_KEYS,
 } from '../support/elements/definitions/index.js';
 import { GRANULARITIES, parseGranularity } from '../support/elements/granularity.js';
 import {
@@ -308,6 +310,17 @@ function mapError(e, log, reqCtx, onMappedError) {
   const errorToken = 'internalServerError';
   onMappedError?.({ status: 500, error: errorToken });
   return createResponse({ error: errorToken, message: 'Internal server error' }, 500);
+}
+
+function mapPromptCitationsError(e, log, reqCtx) {
+  if (e instanceof ElementsResponseTooLargeError) {
+    logUpstreamError(log, 'Elements upstream error', e, reqCtx);
+    return createResponse({
+      error: 'promptCitationsResponseTooLarge',
+      message: 'Citation results exceed the response size limit. Narrow the date range or filter by promptText, topic or model.',
+    }, 502);
+  }
+  return mapError(e, log, reqCtx);
 }
 
 /**
@@ -3447,15 +3460,15 @@ export default function ElementsController(context, log, env) {
     };
   }
 
-  const listPromptData = async (ctx, serviceMethod) => {
+  const listPromptData = async (ctx, serviceMethod, {
+    parseQuery, queryKeys, onError = mapError,
+  }) => {
     try {
       const auth = await authorizeBrandSubWorkspace(ctx, log);
       if (auth.error) {
         return auth.error;
       }
-      const query = parsePromptExecutionsQuery(
-        extractQuery(ctx, PROMPT_EXECUTIONS_QUERY_KEYS),
-      );
+      const query = parseQuery(extractQuery(ctx, queryKeys));
       if (!ctx.dataAccess?.BrandSemrushProject) {
         throw new ErrorWithStatusCode('Brand project catalog is unavailable', 503);
       }
@@ -3467,13 +3480,21 @@ export default function ElementsController(context, log, env) {
       const result = await service[serviceMethod](auth.workspaceId, query);
       return ok(result);
     } catch (e) {
-      return mapError(e, log, reqCtxOf(ctx));
+      return onError(e, log, reqCtxOf(ctx));
     }
   };
 
-  const listPromptExecutions = (ctx) => listPromptData(ctx, 'getPromptExecutions');
-  const listPromptOwnedCitations = (ctx) => listPromptData(ctx, 'getPromptOwnedCitations');
-  const listPromptThirdPartyCitations = (ctx) => listPromptData(ctx, 'getPromptThirdPartyCitations');
+  const promptCitationsOptions = {
+    parseQuery: parsePromptCitationsQuery,
+    queryKeys: PROMPT_CITATIONS_QUERY_KEYS,
+    onError: mapPromptCitationsError,
+  };
+  const listPromptExecutions = (ctx) => listPromptData(ctx, 'getPromptExecutions', {
+    parseQuery: parsePromptExecutionsQuery,
+    queryKeys: PROMPT_EXECUTIONS_QUERY_KEYS,
+  });
+  const listPromptOwnedCitations = (ctx) => listPromptData(ctx, 'getPromptOwnedCitations', promptCitationsOptions);
+  const listPromptThirdPartyCitations = (ctx) => listPromptData(ctx, 'getPromptThirdPartyCitations', promptCitationsOptions);
 
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses

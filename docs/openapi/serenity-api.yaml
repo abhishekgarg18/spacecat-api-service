@@ -132,7 +132,7 @@ v2-serenity-prompt-owned-citations:
   get: &promptCitationsOperation
     tags: [serenity]
     operationId: listSerenityPromptOwnedCitations
-    summary: List owned citations for one prompt
+    summary: List owned citations with optional prompt and topic filters
     description: |
       Fetches element d9bf0ac6-24f9-4d98-a809-c0156d6636c0 in the brand's
       server-resolved Semrush sub-workspace, scoped to one owned, non-deleted
@@ -143,9 +143,17 @@ v2-serenity-prompt-owned-citations:
       inclusive (up to 57 calendar dates).
       Omitted model means all models. A supplied model is one canonical code,
       not a display name, comma-separated list, or the all sentinel.
+      promptText and topic are independently optional exact-text filters, combined
+      with AND when both are supplied. Omit both for all citations in the selected
+      project, date range and model scope. The response omits prompt when promptText is omitted.
+      A supplied topic is echoed as topic in the response; otherwise topic is omitted.
       Unknown or repeated query parameters are rejected.
       Owned classification and citation counts come from the upstream element;
       no local domain classification, deduplication or pagination is added.
+      Each request makes one upstream call with a 20-second timeout, no retries,
+      and a 5 MiB (5,242,880 bytes) upstream response limit. Oversized responses
+      return 502 with error promptCitationsResponseTooLarge; narrow the date range
+      or filter by promptText, topic or model before retrying.
       Malformed upstream data fails the request instead of returning partial results.
       An empty upstream data array returns the selected prompt and owned-citations: [].
     security:
@@ -163,8 +171,13 @@ v2-serenity-prompt-owned-citations:
         schema: { type: string, format: date }
       - name: promptText
         in: query
-        required: true
-        description: Exact, non-blank prompt text; URL-encode without changing its content.
+        required: false
+        description: Optional exact, non-blank prompt text; URL-encode without changing its content.
+        schema: { type: string, minLength: 1 }
+      - name: topic
+        in: query
+        required: false
+        description: Optional exact, non-blank topic name, sent as CBF_topic. Omit for all topics.
         schema: { type: string, minLength: 1 }
       - name: projectId
         in: query
@@ -180,7 +193,7 @@ v2-serenity-prompt-owned-citations:
           not: { const: all }
     responses: &promptCitationsResponses
       '200':
-        description: Owned source URLs and citation counts for the selected prompt.
+        description: Owned source URLs and citation counts for the selected scope.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityPromptOwnedCitations' }
@@ -192,7 +205,7 @@ v2-serenity-prompt-owned-citations:
       '404': { description: 'Organization, brand, active Serenity sub-workspace or upstream element not found.' }
       '409': { description: Brand sub-workspace is misconfigured as the organization parent. }
       '429': { $ref: './responses.yaml#/semrush-admin-rate-limited' }
-      '502': { description: 'Upstream request failed, exceeded the response size limit, or returned malformed data.' }
+      '502': { description: 'Upstream request failed or returned malformed data (elementsUpstreamError), or exceeded the 5 MiB upstream response limit (promptCitationsResponseTooLarge; narrow the date range or filter by promptText, topic or model).' }
       '503': { description: Required project catalog or upstream credentials unavailable. }
       '500': { $ref: './responses.yaml#/500' }
 
@@ -201,7 +214,7 @@ v2-serenity-prompt-third-party-citations:
   get:
     <<: *promptCitationsOperation
     operationId: listSerenityPromptThirdPartyCitations
-    summary: List third-party citations for one prompt
+    summary: List third-party citations with optional prompt and topic filters
     description: |
       Fetches element d20ff7a8-a83a-483f-9adb-c86d26126987 in the brand's
       server-resolved Semrush sub-workspace, scoped to one owned, non-deleted
@@ -212,15 +225,23 @@ v2-serenity-prompt-third-party-citations:
       inclusive (up to 57 calendar dates).
       Omitted model means all models. A supplied model is one canonical code,
       not a display name, comma-separated list, or the all sentinel.
+      promptText and topic are independently optional exact-text filters, combined
+      with AND when both are supplied. Omit both for all citations in the selected
+      project, date range and model scope. The response omits prompt when promptText is omitted.
+      A supplied topic is echoed as topic in the response; otherwise topic is omitted.
       Unknown or repeated query parameters are rejected.
       Third-party classification and citation counts come from the upstream element;
       no local domain classification, deduplication or pagination is added.
+      Each request makes one upstream call with a 20-second timeout, no retries,
+      and a 5 MiB (5,242,880 bytes) upstream response limit. Oversized responses
+      return 502 with error promptCitationsResponseTooLarge; narrow the date range
+      or filter by promptText, topic or model before retrying.
       Malformed upstream data fails the request instead of returning partial results.
       An empty upstream data array returns the selected prompt and third-party-citations: [].
     responses:
       <<: *promptCitationsResponses
       '200':
-        description: Third-party source URLs and citation counts for the selected prompt.
+        description: Third-party source URLs and citation counts for the selected scope.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityPromptThirdPartyCitations' }
