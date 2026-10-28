@@ -264,9 +264,18 @@ export function createSiteTrafficByUrlHandler() {
       pageviews: readTotal(coverageRow, 'total_pageviews'),
       entries: readTotal(coverageRow, 'total_entries'),
       bounces: readTotal(coverageRow, 'total_bounces'),
+      // Commerce totals arrived in a later data-service release, so they are
+      // null on a deployment that has the traffic totals but not these yet.
+      orders: readTotal(coverageRow, 'total_orders'),
+      // Revenue may be a decimal: toNumber keeps the fraction.
+      revenue: readTotal(coverageRow, 'total_revenue'),
     };
-    if (coverageResult.data?.[0] && Object.values(totals).includes(null)) {
+    const hasCoverageRow = Boolean(coverageResult.data?.[0]);
+    const { orders, revenue, ...trafficTotals } = totals;
+    if (hasCoverageRow && Object.values(trafficTotals).includes(null)) {
       log.warn(`Site traffic coverage RPC returned no total_* columns for site ${siteId}; totals are null (data service predates them)`);
+    } else if (hasCoverageRow && (orders === null || revenue === null)) {
+      log.debug(`Site traffic coverage RPC returned no total_orders/total_revenue for site ${siteId}; commerce totals are null`);
     }
 
     return ok({

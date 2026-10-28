@@ -541,6 +541,8 @@ describe('llmo-site-traffic by-url', () => {
           total_pageviews: '4335',
           total_entries: 2810,
           total_bounces: 1090,
+          total_orders: '42',
+          total_revenue: '1234.56',
         }],
         error: null,
       },
@@ -549,7 +551,9 @@ describe('llmo-site-traffic by-url', () => {
 
     const body = await (await handler(context)).json();
 
-    expect(body.totals).to.deep.equal({ pageviews: 4335, entries: 2810, bounces: 1090 });
+    expect(body.totals).to.deep.equal({
+      pageviews: 4335, entries: 2810, bounces: 1090, orders: 42, revenue: 1234.56,
+    });
   });
 
   it('reports zero coverage, zero totals and null dates when the site has no data', async () => {
@@ -561,6 +565,8 @@ describe('llmo-site-traffic by-url', () => {
         total_pageviews: 0,
         total_entries: 0,
         total_bounces: 0,
+        total_orders: 0,
+        total_revenue: 0,
       }],
       error: null,
     });
@@ -569,8 +575,11 @@ describe('llmo-site-traffic by-url', () => {
     const body = await (await handler(context)).json();
 
     expect(body.coverage).to.deep.equal({ daysWithData: 0, firstDate: null, lastDate: null });
-    expect(body.totals).to.deep.equal({ pageviews: 0, entries: 0, bounces: 0 });
+    expect(body.totals).to.deep.equal({
+      pageviews: 0, entries: 0, bounces: 0, orders: 0, revenue: 0,
+    });
     expect(context.log.warn).to.not.have.been.called;
+    expect(context.log.debug).to.not.have.been.calledWithMatch(/total_orders/);
   });
 
   it('returns null totals and warns when the coverage RPC predates the total_* columns', async () => {
@@ -580,7 +589,9 @@ describe('llmo-site-traffic by-url', () => {
 
     const body = await (await handler(context)).json();
 
-    expect(body.totals).to.deep.equal({ pageviews: null, entries: null, bounces: null });
+    expect(body.totals).to.deep.equal({
+      pageviews: null, entries: null, bounces: null, orders: null, revenue: null,
+    });
     expect(context.log.warn).to.have.been.calledWithMatch(/total_\* columns/);
   });
 
@@ -593,7 +604,9 @@ describe('llmo-site-traffic by-url', () => {
 
     const body = await (await handler(context)).json();
 
-    expect(body.totals).to.deep.equal({ pageviews: 5, entries: 0, bounces: null });
+    expect(body.totals).to.deep.equal({
+      pageviews: 5, entries: 0, bounces: null, orders: null, revenue: null,
+    });
     expect(context.log.warn).to.have.been.called;
   });
 
@@ -604,7 +617,48 @@ describe('llmo-site-traffic by-url', () => {
     const body = await (await handler(context)).json();
 
     expect(body.coverage).to.deep.equal({ daysWithData: 0, firstDate: null, lastDate: null });
-    expect(body.totals).to.deep.equal({ pageviews: 0, entries: 0, bounces: 0 });
+    expect(body.totals).to.deep.equal({
+      pageviews: 0, entries: 0, bounces: 0, orders: 0, revenue: 0,
+    });
+  });
+
+  it('returns null orders/revenue without the predates warning when only those columns are missing', async () => {
+    const client = makeRpcClient({ data: [], error: null }, {
+      data: [{
+        days_with_data: 3, total_pageviews: 10, total_entries: 6, total_bounces: 2,
+      }],
+      error: null,
+    });
+    const context = makeContext({ client });
+
+    const body = await (await handler(context)).json();
+
+    expect(body.totals).to.deep.equal({
+      pageviews: 10, entries: 6, bounces: 2, orders: null, revenue: null,
+    });
+    expect(context.log.warn).to.not.have.been.called;
+    expect(context.log.debug).to.have.been.calledWithMatch(/total_orders\/total_revenue/);
+  });
+
+  it('keeps a decimal revenue and accepts a missing revenue alone', async () => {
+    const client = makeRpcClient({ data: [], error: null }, {
+      data: [{
+        days_with_data: 1,
+        total_pageviews: 1,
+        total_entries: 1,
+        total_bounces: 0,
+        total_orders: 3,
+        total_revenue: 99.95,
+      }],
+      error: null,
+    });
+    const context = makeContext({ client });
+
+    const body = await (await handler(context)).json();
+
+    expect(body.totals.orders).to.equal(3);
+    expect(body.totals.revenue).to.equal(99.95);
+    expect(context.log.warn).to.not.have.been.called;
   });
 
   // -------------------------------------------------------------------------

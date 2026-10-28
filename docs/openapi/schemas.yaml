@@ -17172,10 +17172,29 @@ SiteTrafficTotals:
       type: [integer, 'null']
       minimum: 0
       example: 1090
+    orders:
+      type: [integer, 'null']
+      minimum: 0
+      description: |
+        Site total orders for the cut over the window. `null` when the data
+        service does not report it yet (a deployment that predates commerce
+        totals).
+      example: 42
+    revenue:
+      type: [number, 'null']
+      description: |
+        Site total revenue for the cut over the window, in the Adobe Analytics
+        report suite currency; may be a decimal (and negative if refunds are
+        booked as revenue).
+        `null` when the data service does not report it yet (a deployment
+        that predates commerce totals).
+      example: 1234.56
   required:
     - pageviews
     - entries
     - bounces
+    - orders
+    - revenue
 
 SiteTrafficCoverage:
   type: object

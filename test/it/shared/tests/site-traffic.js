@@ -53,14 +53,17 @@ export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraff
     it('returns empty rows and zero coverage for a site with no data', async () => {
       const res = await getHttpClient().admin.get(path(SITE_1_ID), LLMO);
       expect(res.status).to.equal(200);
-      expect(res.body).to.deep.equal({
+      // orders/revenue are left out: null until the pinned data-service image
+      // includes total_orders/total_revenue, 0 after.
+      const { totals, ...rest } = res.body;
+      expect(rest).to.deep.equal({
         startDate: '2099-01-01',
         endDate: '2099-01-31',
         trafficType: 'all',
         coverage: { daysWithData: 0, firstDate: null, lastDate: null },
-        totals: { pageviews: 0, entries: 0, bounces: 0 },
         rows: [],
       });
+      expect(totals).to.include({ pageviews: 0, entries: 0, bounces: 0 });
     });
 
     it('aggregates per (host, urlPath) across days, ranked by pageviews, with coverage', async () => {
@@ -167,7 +170,7 @@ export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraff
         expect(res.body.coverage).to.deep.equal({
           daysWithData: 1, firstDate: '2099-01-10', lastDate: '2099-01-10',
         });
-        expect(res.body.totals).to.deep.equal({ pageviews: 3, entries: 2, bounces: 1 });
+        expect(res.body.totals).to.include({ pageviews: 3, entries: 2, bounces: 1 });
       });
 
       it('accepts the traffic_type alias', async () => {
@@ -190,7 +193,7 @@ export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraff
         expect(res.status).to.equal(200);
         expect(res.body.trafficType).to.equal('all');
         expect(res.body.rows).to.have.length(1);
-        expect(res.body.totals).to.deep.equal({ pageviews: 40, entries: 12, bounces: 3 });
+        expect(res.body.totals).to.include({ pageviews: 40, entries: 12, bounces: 3 });
       });
     });
 
