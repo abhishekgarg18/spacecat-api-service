@@ -12,12 +12,41 @@ site-token-by-type:
         pattern: '^[a-z][a-z0-9_]*$'
         example: grant_cwv
   get:
+    parameters:
+      - name: opportunityId
+        in: query
+        required: false
+        description: Opportunity owned by this site and mapped to the requested token type.
+        schema:
+          type: string
+          format: uuid
     tags:
       - site
     summary: Get token allocation for a site by type
     description: |
       Returns the current-cycle token allocation for the given site and token type.
       No token is auto-created on reads; if no token exists for the current cycle a 404 is returned.
+      With opportunityId, adds an opportunitySummary containing only aggregate counts.
+      Current counts eligible NEW and APPROVED optimization groups before grant filtering;
+      available counts those groups accessible under the same PLG grant filtering as suggestions.
+      CWV counts are not capped at the top three selected for granting; decorative alt text
+      is excluded and broken backlinks are grouped by target URL.
+      For CWV with issue data, Current counts page groups with untouched actionable issues.
+      Issues in FIXED, ERROR, SKIPPED or APPROVED status are not actionable. Fix issueId
+      (preferred) or patchType keys remove matching issues from Current, including pending
+      fixes; a FAILED fix removes an issue only when its suggestion has failed terminally.
+      Partially acted-upon IN_PROGRESS and ERROR pages may retain untouched work.
+      Whole-suggestion FIXED and SKIPPED pages do not re-enter Current.
+      Legacy CWV suggestions without issue data retain NEW/APPROVED eligibility.
+      Completed counts genuinely completed grant groups attached to the current-cycle token,
+      including grants from superseded opportunities of this token type. Allocation (used)
+      alone is not proof of completion. Every member must be FIXED or, for CWV with issue
+      data, have successful DEPLOYED/PUBLISHED fix coverage of every issue. Partial, pending
+      and failed coverage never proves completion; legacy CWV still requires suggestion FIXED.
+      no_current_issues takes precedence whenever Current is zero. monthly_quota_completed
+      requires Current issues, zero available groups, exhausted capacity and exactly total
+      current-cycle grant groups, all genuinely completed. Other states return a null reason.
+      Without opportunityId the existing token response is unchanged.
     operationId: getSiteTokenByType
     responses:
       '200':
@@ -29,6 +58,8 @@ site-token-by-type:
             examples:
               token:
                 $ref: './examples.yaml#/TokenExample'
+              opportunitySummary:
+                $ref: './examples.yaml#/TokenOpportunitySummaryExample'
       '400':
         $ref: './responses.yaml#/400'
       '401':
@@ -36,7 +67,7 @@ site-token-by-type:
       '403':
         $ref: './responses.yaml#/403'
       '404':
-        description: Site not found or no token exists for the current cycle
+        description: Site or opportunity not found, opportunity belongs to another site, or no token exists for the current cycle
       '500':
         $ref: './responses.yaml#/500'
     security:

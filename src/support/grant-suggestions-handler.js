@@ -13,6 +13,7 @@
 import {
   Opportunity as OpportunityModel,
   Suggestion as SuggestionModel,
+  FixEntity as FixEntityModel,
 } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { getTokenGrantConfigByOpportunity } from '@adobe-aem-sites/spacecat-shared-utils';
 
@@ -58,7 +59,7 @@ function defaultSortFn(groupA, groupB) {
  *
  * Each entry is keyed by opportunity type and may define:
  *
- *   groupFn(suggestions) => Array<Group>
+ *   groupFn(suggestions, forGrantSelection) => Array<Group>
  *     Groups suggestions into logical units. Each group is created via
  *     createGroup(items, rankFn?) and consumes one token when granted.
  *     Use this when multiple suggestions should be treated as a single
@@ -67,6 +68,9 @@ function defaultSortFn(groupA, groupB) {
  *     if omitted, the group rank defaults to the first item's rank.
  *     Not needed when each suggestion should be granted independently
  *     (the default is one group per suggestion).
+ *     forGrantSelection is true when choosing which groups to grant, so
+ *     strategies can apply selection limits (e.g. CWV's top three); it is
+ *     false when counting all current optimizations.
  *
  *   sortFn(groupA, groupB) => number
  *     Custom comparator for ordering groups. Receives group objects
@@ -124,14 +128,14 @@ const OPPORTUNITY_STRATEGIES = {
   // as projected traffic lost (organic × metric-severity multiplier).
   // Tie-breaks by suggestion ID ascending for deterministic ordering.
   cwv: {
-    groupFn: (suggestions) => {
+    groupFn: (suggestions, forGrantSelection) => {
       const getPageviews = (s) => {
         const data = typeof s?.getData === 'function' ? s.getData() : s?.data;
         return data?.pageviews ?? 0;
       };
       return [...suggestions]
         .sort((a, b) => getPageviews(b) - getPageviews(a))
-        .slice(0, 3)
+        .slice(0, forGrantSelection ? 3 : suggestions.length)
         .map((s) => createGroup([s]));
     },
     sortFn: (groupA, groupB) => {
@@ -162,7 +166,7 @@ const OPPORTUNITY_STRATEGIES = {
 };
 
 /**
- * Groups and sorts suggestions for grant selection.
+ * Groups eligible optimizations using the canonical grant strategies.
  * Each group consumes one token when granted.
  * Uses per-opportunity strategies from OPPORTUNITY_STRATEGIES,
  * falling back to default (one group per suggestion, rank asc).
@@ -170,9 +174,10 @@ const OPPORTUNITY_STRATEGIES = {
  * @param {Array} suggestions - Suggestion entities or plain objects.
  * @param {string} [opportunityName] - Opportunity name for
  *   strategy lookup.
+ * @param {boolean} [forGrantSelection=false] - Apply selection limits such as CWV's top three.
  * @returns {Array<{items: Array, getRank: Function}>} Sorted groups.
  */
-export function getTopSuggestions(suggestions, opportunityName) {
+export function getOptimizationGroups(suggestions, opportunityName, forGrantSelection = false) {
   if (!Array.isArray(suggestions) || suggestions.length === 0) {
     return [];
   }
@@ -180,9 +185,147 @@ export function getTopSuggestions(suggestions, opportunityName) {
   const { groupFn, sortFn } = strategy;
   // c8 ignore: groupFn branch covered when strategies are added
   const groups = groupFn
-    ? groupFn(suggestions) /* c8 ignore next */
+    ? groupFn(suggestions, forGrantSelection) /* c8 ignore next */
     : suggestions.map((s) => createGroup([s]));
   return [...groups].sort(sortFn ?? defaultSortFn);
+}
+
+/**
+ * Groups and sorts suggestions for granting, preserving per-type selection limits.
+ */
+export function getTopSuggestions(suggestions, opportunityName) {
+  return getOptimizationGroups(suggestions, opportunityName, true);
+}
+
+const NON_ACTIONABLE_CWV_ISSUE_STATUSES = new Set(['FIXED', 'ERROR', 'SKIPPED', 'APPROVED']);
+const CURRENT_CWV_STATUSES = new Set([
+  SuggestionModel.STATUSES.NEW,
+  SuggestionModel.STATUSES.APPROVED,
+  SuggestionModel.STATUSES.IN_PROGRESS,
+  SuggestionModel.STATUSES.ERROR,
+]);
+const SUCCESSFUL_FIX_STATUSES = new Set([
+  FixEntityModel.STATUSES.DEPLOYED,
+  FixEntityModel.STATUSES.PUBLISHED,
+]);
+
+function hasCwvIssueKey(issue, keys) {
+  return (typeof issue?.id === 'string' && keys?.has(issue.id.toLowerCase()))
+    || (typeof issue?.type === 'string' && keys?.has(issue.type.toLowerCase()));
+}
+
+/**
+ * Mirrors CWV Current's fix keys: issueId takes precedence over patchType.
+ * Retryable FAILED fixes leave issues untouched; pending fixes consume Current
+ * work but only DEPLOYED/PUBLISHED fixes can prove successful completion.
+ */
+function getCwvIssueKeysBySuggestion(suggestions, fixes, successfulOnly = false) {
+  const terminalIds = new Set(suggestions.filter((s) => {
+    const apply = s.getData()?.apply;
+    return s.getStatus() === SuggestionModel.STATUSES.ERROR
+      || Boolean(apply?.terminalReason ?? apply?.terminal_reason);
+  }).map((s) => s.getId()));
+  const keysBySuggestion = new Map();
+  fixes.forEach((fix) => {
+    const details = fix.getChangeDetails();
+    const suggestionId = details?.suggestionId;
+    const key = details?.issueId ?? details?.patchType;
+    if (typeof suggestionId !== 'string' || typeof key !== 'string' || !key) {
+      return;
+    }
+    if (successfulOnly && !SUCCESSFUL_FIX_STATUSES.has(fix.getStatus())) {
+      return;
+    }
+    if (!successfulOnly && fix.getStatus() === FixEntityModel.STATUSES.FAILED
+      && !terminalIds.has(suggestionId)) { return; }
+    const keys = keysBySuggestion.get(suggestionId) ?? new Set();
+    keys.add(key.toLowerCase());
+    keysBySuggestion.set(suggestionId, keys);
+  });
+  return keysBySuggestion;
+}
+
+export function getCurrentCwvSuggestions(suggestions, fixes) {
+  const keysBySuggestion = getCwvIssueKeysBySuggestion(suggestions, fixes);
+  return suggestions.filter((s) => {
+    if (!CURRENT_CWV_STATUSES.has(s.getStatus())) {
+      return false;
+    }
+    const issues = s.getData()?.issues;
+    if (!Array.isArray(issues)) {
+      return s.getStatus() === SuggestionModel.STATUSES.NEW
+        || s.getStatus() === SuggestionModel.STATUSES.APPROVED;
+    }
+    return issues.some((issue) => !NON_ACTIONABLE_CWV_ISSUE_STATUSES.has(issue?.status ?? '')
+      && !hasCwvIssueKey(issue, keysBySuggestion.get(s.getId())));
+  });
+}
+
+/**
+ * Count completed allocation groups from the current token's grant ledger only.
+ * A member must be FIXED or have full successful CWV issue coverage.
+ * Legacy CWV without issue data cannot prove completion from fix keys alone.
+ */
+export async function getCompletedOptimizationCount(dataAccess, token, currentCycle, {
+  opportunityType,
+  opportunityId,
+  fixesByOpportunity = new Map(),
+} = {}) {
+  // Defensive: the token lookup already targets the current cycle, so this only fires
+  // if that lookup and config.currentCycle disagree (e.g. a call spanning a cycle boundary).
+  if (token.getCycle() !== currentCycle) {
+    return { completedCount: 0, grantGroupCount: 0 };
+  }
+  const { Suggestion, SuggestionGrant } = dataAccess;
+  const grants = await SuggestionGrant.allByIndexKeys({ tokenId: token.getId() });
+  if (!grants.length) {
+    return { completedCount: 0, grantGroupCount: 0 };
+  }
+  const ids = [...new Set(grants.map((g) => g.getSuggestionId()))];
+  const { data } = await Suggestion.batchGetByKeys(ids.map((suggestionId) => ({ suggestionId })));
+  const suggestionsById = new Map(data.map((s) => [s.getId(), s]));
+  const successfulKeysByOpportunity = new Map();
+  if (opportunityType === 'cwv') {
+    const opportunityIds = [...new Set(data
+      .filter((s) => s.getStatus() !== SuggestionModel.STATUSES.FIXED
+        && Array.isArray(s.getData()?.issues) && s.getData().issues.length > 0)
+      .map((s) => s.getOpportunityId() ?? opportunityId))];
+    await Promise.all(opportunityIds.map(async (id) => {
+      if (!fixesByOpportunity.has(id)) {
+        fixesByOpportunity.set(id, await dataAccess.FixEntity.allByOpportunityId(id));
+      }
+      const keys = getCwvIssueKeysBySuggestion(data, fixesByOpportunity.get(id), true);
+      successfulKeysByOpportunity.set(id, keys);
+    }));
+  }
+  const isCompleted = (s) => {
+    if (!s) {
+      return false;
+    }
+    if (s.getStatus() === SuggestionModel.STATUSES.FIXED) {
+      return true;
+    }
+    if (opportunityType !== 'cwv') {
+      return false;
+    }
+    const issues = s.getData()?.issues;
+    const keys = successfulKeysByOpportunity.get(s.getOpportunityId() ?? opportunityId)
+      ?.get(s.getId());
+    return Array.isArray(issues) && issues.length > 0
+      && issues.every((issue) => hasCwvIssueKey(issue, keys));
+  };
+  const groups = new Map();
+  grants.forEach((g) => {
+    const groupId = g.getGrantId();
+    if (!groups.has(groupId)) {
+      groups.set(groupId, []);
+    }
+    groups.get(groupId).push(suggestionsById.get(g.getSuggestionId()));
+  });
+  const completedCount = [...groups.values()]
+    .filter((items) => items.every(isCompleted))
+    .length;
+  return { completedCount, grantGroupCount: groups.size };
 }
 
 /**

@@ -16,6 +16,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import {
   getTopSuggestions,
+  getOptimizationGroups,
   grantSuggestionsForOpportunity,
   revokeExistingGrants,
   revokeGrantsForSuggestions,
@@ -33,6 +34,29 @@ describe('grant-suggestions-handler', () => {
   });
 
   describe('getTopSuggestions', () => {
+    it('counts all CWV issues without changing the top-three grant selection', () => {
+      const suggestions = Array.from({ length: 5 }, (_, i) => ({
+        getId: () => `id-${i}`,
+        getData: () => ({ pageviews: i }),
+        getRank: () => i,
+      }));
+      expect(getOptimizationGroups(suggestions, 'cwv')).to.have.lengthOf(5);
+      expect(getTopSuggestions(suggestions, 'cwv')).to.have.lengthOf(3);
+    });
+
+    it('shares backlink grouping and decorative alt-text eligibility with grant selection', () => {
+      const suggestions = [
+        { getId: () => 'a', getData: () => ({ url_to: 'target' }) },
+        { getId: () => 'b', getData: () => ({ urlTo: 'target' }) },
+      ];
+      expect(getOptimizationGroups(suggestions, 'broken-backlinks')).to.have.lengthOf(1);
+      expect(getOptimizationGroups([
+        { getData: () => ({ recommendations: [{ isDecorative: true }] }) },
+        { getData: () => ({ recommendations: [{ isDecorative: false }] }) },
+      ], 'alt-text')).to.have.lengthOf(1);
+      expect(getOptimizationGroups([], 'cwv')).to.deep.equal([]);
+    });
+
     it('returns empty array when suggestions is null or undefined', () => {
       expect(getTopSuggestions(null)).to.deep.equal([]);
       expect(getTopSuggestions(undefined)).to.deep.equal([]);

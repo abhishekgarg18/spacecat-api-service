@@ -8211,6 +8211,8 @@ Token:
       $ref: '#/DateTime'
     updatedAt:
       $ref: '#/DateTime'
+    opportunitySummary:
+      $ref: '#/TokenOpportunitySummary'
   required:
     - id
     - siteId
@@ -8221,6 +8223,35 @@ Token:
     - remaining
     - createdAt
     - updatedAt
+
+TokenOpportunitySummary:
+  type: object
+  additionalProperties: false
+  required:
+    - opportunityId
+    - currentOptimizationCount
+    - availableOptimizationCount
+    - completedOptimizationCount
+    - emptyStateReason
+  properties:
+    opportunityId:
+      $ref: '#/Id'
+    currentOptimizationCount:
+      type: integer
+      minimum: 0
+      description: Eligible optimization groups before grant filtering. CWV with issue data counts pages retaining untouched actionable issues; legacy CWV and other types use NEW/APPROVED.
+    availableOptimizationCount:
+      type: integer
+      minimum: 0
+      description: Current optimization groups accessible under actual PLG grant filtering.
+    completedOptimizationCount:
+      type: integer
+      minimum: 0
+      description: Current-cycle token grant groups whose every member is FIXED or has full successful CWV issue coverage, including superseded opportunities. Pending and failed fixes are not completion.
+    emptyStateReason:
+      type: [string, "null"]
+      enum: [no_current_issues, monthly_quota_completed, null]
+      description: No Current issues takes precedence; monthly completion requires exhausted capacity and every allocated group genuinely completed.
 
 PresignedUrlResponse:
   type: object

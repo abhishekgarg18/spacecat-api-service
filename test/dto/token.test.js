@@ -11,7 +11,7 @@
  */
 
 import { expect } from 'chai';
-import { TokenDto } from '../../src/dto/token.js';
+import { TokenDto, OpportunitySummaryDto } from '../../src/dto/token.js';
 
 describe('TokenDto', () => {
   const mockToken = {
@@ -70,5 +70,21 @@ describe('TokenDto', () => {
     expect(result.total).to.equal(3);
     expect(result.used).to.equal(3);
     expect(result.remaining).to.equal(0);
+  });
+});
+
+describe('OpportunitySummaryDto', () => {
+  it('serializes only the public opportunity summary fields', () => {
+    const summary = {
+      opportunityId: 'opportunity-id',
+      currentOptimizationCount: 4,
+      availableOptimizationCount: 0,
+      completedOptimizationCount: 3,
+      emptyStateReason: 'monthly_quota_completed',
+    };
+    expect(OpportunitySummaryDto.toJSON({ ...summary, suggestions: ['hidden'] }))
+      .to.deep.equal(summary);
+    expect(OpportunitySummaryDto.toJSON({ ...summary, emptyStateReason: null }).emptyStateReason)
+      .to.equal(null);
   });
 });

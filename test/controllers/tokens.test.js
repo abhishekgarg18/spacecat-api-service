@@ -15,6 +15,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { getTokenGrantConfigByOpportunity } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import TokensController from '../../src/controllers/tokens.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
@@ -359,6 +360,460 @@ describe('Tokens Controller', () => {
   });
 
   describe('getByTokenType', () => {
+    describe('opportunity summary', () => {
+      const opportunityId = '323e4567-e89b-12d3-a456-426614174002';
+      let context;
+      let opportunityType;
+      let opportunitySiteId;
+      let current;
+      let ledger;
+      let grantedSuggestions;
+      let summaryToken;
+      let fixes;
+
+      const suggestion = (id, status = 'NEW', data = {}) => ({
+        getId: () => id,
+        getStatus: () => status,
+        getData: () => data,
+        getRank: () => 1,
+        getOpportunityId: () => opportunityId,
+      });
+      const grant = (id, groupId) => ({
+        getSuggestionId: () => id,
+        getGrantId: () => groupId,
+      });
+
+      beforeEach(() => {
+        opportunityType = 'cwv';
+        opportunitySiteId = siteId;
+        current = [suggestion('current')];
+        ledger = [];
+        grantedSuggestions = [];
+        fixes = [];
+        summaryToken = {
+          ...mockToken,
+          getTokenType: () => 'grant_cwv',
+          getCycle: () => getTokenGrantConfigByOpportunity('cwv').currentCycle,
+          getTotal: () => 3,
+          getUsed: () => 3,
+          getRemaining: () => 0,
+        };
+        mockDataAccess.Token.findBySiteIdAndTokenType.callsFake(async () => summaryToken);
+        mockDataAccess.Opportunity = {
+          findById: sandbox.stub().resolves({
+            getId: () => opportunityId,
+            getSiteId: () => opportunitySiteId,
+            getType: () => opportunityType,
+          }),
+        };
+        mockDataAccess.Suggestion = {
+          allByOpportunityId: sandbox.stub().callsFake(async () => current),
+          allByOpportunityIdAndStatus: sandbox.stub().callsFake(async (id, status) => (
+            current.filter((s) => s.getStatus() === status)
+          )),
+          batchGetByKeys: sandbox.stub().callsFake(async () => ({ data: grantedSuggestions })),
+        };
+        mockDataAccess.SuggestionGrant = {
+          splitSuggestionsByGrantStatus: sandbox.stub().resolves({ grantedIds: [] }),
+          allByIndexKeys: sandbox.stub().callsFake(async () => ledger),
+        };
+        mockDataAccess.FixEntity = {
+          allByOpportunityId: sandbox.stub().callsFake(async () => fixes),
+        };
+        tokensController = TokensController({ dataAccess: mockDataAccess });
+        context = {
+          params: { siteId, tokenType: 'grant_cwv' },
+          data: { opportunityId },
+          pathInfo: {
+            headers: {
+              'x-client-type': 'sites-optimizer-ui',
+              'x-view-as-trial': 'true',
+            },
+          },
+          log: { error: sandbox.stub() },
+        };
+      });
+
+      const readSummary = async () => {
+        const response = await tokensController.getByTokenType(context);
+        expect(response.status).to.equal(200);
+        return (await response.json()).opportunitySummary;
+      };
+
+      const completeQuota = () => {
+        ledger = [grant('fixed-1', 'group-1'), grant('fixed-2', 'group-2'),
+          grant('fixed-3', 'group-3')];
+        grantedSuggestions = ledger.map((g) => suggestion(g.getSuggestionId(), 'FIXED'));
+      };
+
+      const cwvSuggestion = (id, status = 'NEW', issues = [
+        { id: 'lcp-issue', type: 'LCP', status: 'NEW' },
+        { id: 'cls-issue', type: 'CLS', status: 'NEW' },
+      ]) => suggestion(id, status, { issues });
+      const cwvFix = (suggestionId, patchType, status, issueId) => ({
+        getStatus: () => status ?? 'DEPLOYED',
+        getChangeDetails: () => ({
+          suggestionId, patchType, ...(issueId && { issueId }),
+        }),
+      });
+      const deployRawNewQuota = () => {
+        completeQuota();
+        grantedSuggestions = ledger.map((g) => cwvSuggestion(g.getSuggestionId()));
+        current = [...grantedSuggestions, cwvSuggestion('hidden')];
+        fixes = grantedSuggestions.flatMap((s) => [
+          cwvFix(s.getId(), 'lcp', 'DEPLOYED'),
+          cwvFix(s.getId(), 'cls', 'PUBLISHED'),
+        ]);
+        mockDataAccess.SuggestionGrant.splitSuggestionsByGrantStatus
+          .resolves({ grantedIds: grantedSuggestions.map((s) => s.getId()) });
+      };
+
+      it('proves raw NEW CWV grants completed while hidden untouched pages remain', async () => {
+        deployRawNewQuota();
+        expect(await readSummary()).to.deep.equal({
+          opportunityId,
+          currentOptimizationCount: 1,
+          availableOptimizationCount: 0,
+          completedOptimizationCount: 3,
+          emptyStateReason: 'monthly_quota_completed',
+        });
+        expect(mockDataAccess.FixEntity.allByOpportunityId).to.have.been.calledOnce;
+      });
+
+      it(
+        'reports no_current_issues after all CWV issues are acted upon, including historical FIXED',
+        async () => {
+          deployRawNewQuota();
+          current = [...grantedSuggestions, cwvSuggestion('historical', 'FIXED')];
+          expect((await readSummary()).emptyStateReason).to.equal('no_current_issues');
+        },
+      );
+
+      it('does not complete a partially fixed CWV page', async () => {
+        deployRawNewQuota();
+        fixes.pop();
+        const summary = await readSummary();
+        expect(summary.currentOptimizationCount).to.equal(2);
+        expect(summary.availableOptimizationCount).to.equal(1);
+        expect(summary.completedOptimizationCount).to.equal(2);
+        expect(summary.emptyStateReason).to.equal(null);
+      });
+
+      it('requires successful issue coverage for every CWV member of a grant group', async () => {
+        deployRawNewQuota();
+        const extra = cwvSuggestion('same-grant');
+        ledger.push(grant(extra.getId(), 'group-1'));
+        grantedSuggestions.push(extra);
+        current.push(extra);
+        fixes.push(cwvFix(extra.getId(), 'lcp'));
+        expect((await readSummary()).completedOptimizationCount).to.equal(2);
+        fixes.push(cwvFix(extra.getId(), 'cls'));
+        expect((await readSummary()).completedOptimizationCount).to.equal(3);
+      });
+
+      ['PENDING', 'FAILED', 'ROLLED_BACK', 'UNKNOWN'].forEach((status) => {
+        it(`does not treat ${status} fix coverage as CWV completion`, async () => {
+          deployRawNewQuota();
+          fixes = grantedSuggestions.flatMap((s) => [
+            cwvFix(s.getId(), 'lcp', status),
+            cwvFix(s.getId(), 'cls', status),
+          ]);
+          const summary = await readSummary();
+          expect(summary.completedOptimizationCount).to.equal(0);
+          expect(summary.emptyStateReason).not.to.equal('monthly_quota_completed');
+          expect(summary.currentOptimizationCount).to.equal(status === 'FAILED' ? 4 : 1);
+        });
+      });
+
+      it('removes pending CWV issues from Current without declaring any completed groups', async () => {
+        current = [cwvSuggestion('pending')];
+        fixes = [cwvFix('pending', 'lcp', 'PENDING'), cwvFix('pending', 'cls', 'PENDING')];
+        const summary = await readSummary();
+        expect(summary.currentOptimizationCount).to.equal(0);
+        expect(summary.completedOptimizationCount).to.equal(0);
+        expect(summary.emptyStateReason).to.equal('no_current_issues');
+      });
+
+      it('keeps retryable FAILED issues Current but removes terminally failed issue keys', async () => {
+        current = [cwvSuggestion('retryable')];
+        fixes = [cwvFix('retryable', 'lcp', 'FAILED'), cwvFix('retryable', 'cls', 'FAILED')];
+        expect((await readSummary()).currentOptimizationCount).to.equal(1);
+        current = [suggestion('retryable', 'NEW', {
+          issues: [{ type: 'LCP' }, { type: 'CLS' }],
+          apply: { terminal_reason: 'attempts_exhausted' },
+        })];
+        expect((await readSummary()).currentOptimizationCount).to.equal(0);
+        expect((await readSummary()).completedOptimizationCount).to.equal(0);
+      });
+
+      it('matches case-insensitive issueId before patchType and ignores unlinked fixes', async () => {
+        current = [cwvSuggestion('issue')];
+        fixes = [cwvFix('issue', 'lcp', 'DEPLOYED', 'CLS-ISSUE')];
+        expect((await readSummary()).currentOptimizationCount).to.equal(1);
+        fixes.push(cwvFix('issue', 'cls', 'DEPLOYED', 'LCP-ISSUE'));
+        expect((await readSummary()).currentOptimizationCount).to.equal(0);
+        fixes = [cwvFix(undefined, 'lcp'), cwvFix('issue', undefined)];
+        expect((await readSummary()).currentOptimizationCount).to.equal(1);
+      });
+
+      it('filters CWV non-actionable issue statuses and counts partially acted pages once', async () => {
+        current = [
+          cwvSuggestion('terminal', 'NEW', ['FIXED', 'ERROR', 'SKIPPED', 'APPROVED']
+            .map((status) => ({ type: status, status }))),
+          cwvSuggestion('partially-pending', 'IN_PROGRESS'),
+          cwvSuggestion('partial-error', 'ERROR'),
+          cwvSuggestion('skipped-page', 'SKIPPED'),
+        ];
+        fixes = [cwvFix('partially-pending', 'lcp', 'PENDING')];
+        expect((await readSummary()).currentOptimizationCount).to.equal(2);
+      });
+
+      it('preserves legacy CWV eligibility without issues and never infers fix coverage', async () => {
+        current = [suggestion('legacy'), suggestion('legacy-progress', 'IN_PROGRESS')];
+        ledger = [grant('legacy', 'group-1')];
+        grantedSuggestions = [current[0]];
+        fixes = [cwvFix('legacy', 'lcp'), cwvFix('legacy', 'cls')];
+        const summary = await readSummary();
+        expect(summary.currentOptimizationCount).to.equal(1);
+        expect(summary.completedOptimizationCount).to.equal(0);
+        current = [cwvSuggestion('empty', 'NEW', [])];
+        expect((await readSummary()).emptyStateReason).to.equal('no_current_issues');
+      });
+
+      it('keeps an unidentifiable CWV issue untouched and cannot prove its completion', async () => {
+        deployRawNewQuota();
+        const unidentified = cwvSuggestion('fixed-1', 'NEW', [{ status: 'NEW' }]);
+        grantedSuggestions[0] = unidentified;
+        current[0] = unidentified;
+        const summary = await readSummary();
+        expect(summary.currentOptimizationCount).to.equal(2);
+        expect(summary.completedOptimizationCount).to.equal(2);
+        expect(summary.emptyStateReason).to.equal(null);
+      });
+
+      it('does not return an authoritative summary when CWV fixes cannot be loaded', async () => {
+        mockDataAccess.FixEntity.allByOpportunityId.rejects(new Error('fix read failed'));
+        expect((await tokensController.getByTokenType(context)).status).to.equal(500);
+      });
+
+      it('does not skip ERROR or APPROVED issues when proving full successful CWV coverage', async () => {
+        deployRawNewQuota();
+        grantedSuggestions[0] = cwvSuggestion('fixed-1', 'NEW', [
+          { type: 'LCP', status: 'NEW' }, { type: 'CLS', status: 'APPROVED' },
+        ]);
+        fixes = fixes.filter((f) => !(f.getChangeDetails().suggestionId === 'fixed-1'
+          && f.getChangeDetails().patchType === 'cls'));
+        expect((await readSummary()).completedOptimizationCount).to.equal(2);
+      });
+
+      it(
+        'uses successful issue coverage from superseded opportunities only for current-token grants',
+        async () => {
+          deployRawNewQuota();
+          grantedSuggestions = grantedSuggestions.map((s) => ({
+            ...s, getOpportunityId: () => tokenId,
+          }));
+          current = [cwvSuggestion('hidden')];
+          mockDataAccess.FixEntity.allByOpportunityId
+            .withArgs(opportunityId).resolves([])
+            .withArgs(tokenId).resolves(fixes);
+          expect((await readSummary()).emptyStateReason).to.equal('monthly_quota_completed');
+        },
+      );
+
+      it('adds counts without leaking suggestion content or capping CWV Current at three', async () => {
+        current = Array.from({ length: 5 }, (_, i) => suggestion(`c-${i}`, i ? 'NEW' : 'APPROVED'));
+        mockDataAccess.SuggestionGrant.splitSuggestionsByGrantStatus
+          .resolves({ grantedIds: ['c-0'] });
+        expect(await readSummary()).to.deep.equal({
+          opportunityId,
+          currentOptimizationCount: 5,
+          availableOptimizationCount: 1,
+          completedOptimizationCount: 0,
+          emptyStateReason: null,
+        });
+      });
+
+      it('reports completed quota only from all current-token FIXED groups', async () => {
+        completeQuota();
+        expect(await readSummary()).to.deep.equal({
+          opportunityId,
+          currentOptimizationCount: 1,
+          availableOptimizationCount: 0,
+          completedOptimizationCount: 3,
+          emptyStateReason: 'monthly_quota_completed',
+        });
+        expect(mockDataAccess.SuggestionGrant.allByIndexKeys)
+          .to.have.been.calledWith({ tokenId });
+      });
+
+      ['NEW', 'APPROVED', 'IN_PROGRESS', 'SKIPPED', 'ERROR', 'OUTDATED',
+        'REJECTED', 'PENDING_VALIDATION'].forEach((status) => {
+        it(`does not treat an allocated ${status} grant as completed`, async () => {
+          completeQuota();
+          grantedSuggestions[0] = suggestion('fixed-1', status);
+          const summary = await readSummary();
+          expect(summary.completedOptimizationCount).to.equal(2);
+          expect(summary.emptyStateReason).to.equal(null);
+        });
+      });
+
+      it('does not count missing granted suggestions as completed', async () => {
+        completeQuota();
+        grantedSuggestions.pop();
+        expect((await readSummary()).emptyStateReason).to.equal(null);
+      });
+
+      it('counts grant groups, requiring every member of a granted group to be FIXED', async () => {
+        completeQuota();
+        ledger.push(grant('extra', 'group-1'));
+        grantedSuggestions.push(suggestion('extra', 'APPROVED'));
+        expect((await readSummary()).completedOptimizationCount).to.equal(2);
+        grantedSuggestions[3] = suggestion('extra', 'FIXED');
+        expect((await readSummary()).completedOptimizationCount).to.equal(3);
+      });
+
+      it('never proves completion from used capacity without grants or historical FIXED', async () => {
+        current.push(suggestion('historical', 'FIXED'));
+        expect((await readSummary()).emptyStateReason).to.equal(null);
+        completeQuota();
+        summaryToken = { ...summaryToken, getCycle: () => '2020-01' };
+        expect((await readSummary()).completedOptimizationCount).to.equal(0);
+      });
+
+      it('prioritizes no_current_issues over completed historical grants', async () => {
+        completeQuota();
+        current = [suggestion('historical', 'FIXED')];
+        expect((await readSummary()).emptyStateReason).to.equal('no_current_issues');
+      });
+
+      it('does not claim completion with remaining capacity or accessible Current', async () => {
+        completeQuota();
+        summaryToken = { ...summaryToken, getRemaining: () => 1 };
+        expect((await readSummary()).emptyStateReason).to.equal(null);
+        summaryToken = { ...summaryToken, getRemaining: () => 0 };
+        mockDataAccess.SuggestionGrant.splitSuggestionsByGrantStatus
+          .resolves({ grantedIds: ['current'] });
+        expect((await readSummary()).emptyStateReason).to.equal(null);
+      });
+
+      it('does not claim completion from incomplete, excess or zero-capacity allocations', async () => {
+        completeQuota();
+        ledger.pop();
+        expect((await readSummary()).emptyStateReason).to.equal(null);
+        completeQuota();
+        ledger.push(grant('extra', 'extra-group'));
+        grantedSuggestions.push(suggestion('extra', 'FIXED'));
+        expect((await readSummary()).emptyStateReason).to.equal(null);
+        ledger = [];
+        summaryToken = { ...summaryToken, getTotal: () => 0, getUsed: () => 0 };
+        expect((await readSummary()).emptyStateReason).to.equal(null);
+      });
+
+      it('exposes all eligible Current when actual PLG filtering is bypassed', async () => {
+        context.pathInfo.headers = {};
+        const summary = await readSummary();
+        expect(summary.availableOptimizationCount).to.equal(1);
+        expect(summary.emptyStateReason).to.equal(null);
+        expect(mockDataAccess.SuggestionGrant.splitSuggestionsByGrantStatus)
+          .not.to.have.been.called;
+      });
+
+      it('groups backlinks and excludes decorative alt text', async () => {
+        opportunityType = 'broken-backlinks';
+        context.params.tokenType = 'grant_broken_backlinks';
+        current = [suggestion('a', 'NEW', { url_to: 'target' }),
+          suggestion('b', 'APPROVED', { urlTo: 'target' })];
+        expect((await readSummary()).currentOptimizationCount).to.equal(1);
+        opportunityType = 'alt-text';
+        context.params.tokenType = 'grant_alt_text';
+        current = [suggestion('a', 'NEW', { recommendations: [{ isDecorative: true }] })];
+        expect((await readSummary()).emptyStateReason).to.equal('no_current_issues');
+      });
+
+      ['', null, 'invalid', [opportunityId]].forEach((value) => {
+        it(`rejects invalid opportunity query ${JSON.stringify(value)}`, async () => {
+          context.data.opportunityId = value;
+          expect((await tokensController.getByTokenType(context)).status).to.equal(400);
+        });
+      });
+
+      it('rejects absent and cross-site opportunities before reading their suggestions', async () => {
+        opportunitySiteId = tokenId;
+        expect((await tokensController.getByTokenType(context)).status).to.equal(404);
+        mockDataAccess.Opportunity.findById.resolves(null);
+        expect((await tokensController.getByTokenType(context)).status).to.equal(404);
+        expect(mockDataAccess.Suggestion.allByOpportunityIdAndStatus).not.to.have.been.called;
+      });
+
+      ['alt-text', 'unknown'].forEach((type) => {
+        it(`validates ${type} token mapping even when the source list is empty`, async () => {
+          current = [];
+          opportunityType = type;
+          expect((await tokensController.getByTokenType(context)).status).to.equal(400);
+        });
+      });
+
+      it('checks site access before accessing opportunity data', async () => {
+        mockAccessControlUtil.hasAccess.resolves(false);
+        expect((await tokensController.getByTokenType(context)).status).to.equal(403);
+        expect(mockDataAccess.Opportunity.findById).not.to.have.been.called;
+      });
+
+      describe('S2S consumers', () => {
+        beforeEach(() => {
+          mockAccessControlUtil.hasAdminAccess.returns(false);
+          mockAccessControlUtil.hasS2SCapability = sandbox.stub().resolves({ allowed: true });
+          context.log.info = sandbox.stub();
+          tokensController = TokensController({ dataAccess: mockDataAccess, s2sConsumer: {} });
+        });
+
+        it('requires suggestion:read before reading opportunity data', async () => {
+          mockAccessControlUtil.hasS2SCapability.resolves({
+            allowed: false, reason: 'missing-capability', clientId: 'client', consumerId: 'consumer',
+          });
+          context.invocation = { id: 'request-1' };
+          const response = await tokensController.getByTokenType(context);
+
+          expect(response.status).to.equal(403);
+          expect(mockAccessControlUtil.hasS2SCapability).to.have.been.calledOnceWith('suggestion:read');
+          expect(mockDataAccess.Opportunity.findById).not.to.have.been.called;
+          expect(context.log.info).to.have.been.calledWithMatch(
+            'reason=missing-capability clientId=client consumerId=consumer requestId=request-1',
+          );
+        });
+
+        it('logs placeholders when a denied consumer cannot be identified', async () => {
+          mockAccessControlUtil.hasS2SCapability.resolves({ allowed: false, reason: 'not-found' });
+          expect((await tokensController.getByTokenType(context)).status).to.equal(403);
+          expect(context.log.info).to.have.been.calledWithMatch(
+            'reason=not-found clientId=n/a consumerId=n/a requestId=unknown',
+          );
+        });
+
+        it('returns the summary when suggestion:read is granted', async () => {
+          expect(await readSummary()).to.have.property('opportunityId', opportunityId);
+          expect(mockAccessControlUtil.hasS2SCapability).to.have.been.calledOnceWith('suggestion:read');
+        });
+
+        it('skips the capability check for admins and plain token reads', async () => {
+          mockAccessControlUtil.hasAdminAccess.returns(true);
+          expect(await readSummary()).to.have.property('opportunityId', opportunityId);
+          mockAccessControlUtil.hasAdminAccess.returns(false);
+          delete context.data;
+          const response = await tokensController.getByTokenType(context);
+          expect(response.status).to.equal(200);
+          expect(await response.json()).to.not.have.property('opportunitySummary');
+          expect(mockAccessControlUtil.hasS2SCapability).not.to.have.been.called;
+        });
+      });
+
+      it('fails without a summary when grant lookup fails', async () => {
+        mockDataAccess.SuggestionGrant.splitSuggestionsByGrantStatus.rejects(new Error('failed'));
+        expect((await tokensController.getByTokenType(context)).status).to.equal(500);
+      });
+    });
+
     it('should return a token by type for the current cycle', async () => {
       const context = {
         params: { siteId, tokenType: 'monthly_suggestion_cwv' },

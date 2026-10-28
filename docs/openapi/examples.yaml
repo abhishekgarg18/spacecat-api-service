@@ -1215,6 +1215,25 @@ TokenExample:
     createdAt: "2025-03-01T00:00:00Z"
     updatedAt: "2025-03-10T00:00:00Z"
 
+TokenOpportunitySummaryExample:
+  description: Exhausted monthly quota with genuinely completed granted optimizations
+  value:
+    id: "223e4567-e89b-12d3-a456-426614174001"
+    siteId: "123e4567-e89b-12d3-a456-426614174000"
+    tokenType: grant_cwv
+    cycle: "2025-03"
+    total: 3
+    used: 3
+    remaining: 0
+    createdAt: "2025-03-01T00:00:00Z"
+    updatedAt: "2025-03-10T00:00:00Z"
+    opportunitySummary:
+      opportunityId: "323e4567-e89b-12d3-a456-426614174002"
+      currentOptimizationCount: 5
+      availableOptimizationCount: 0
+      completedOptimizationCount: 3
+      emptyStateReason: monthly_quota_completed
+
 FeatureFlagDisabledExample:
   description: Example response after DELETE (flag persisted as false)
   value:

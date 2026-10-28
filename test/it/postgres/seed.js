@@ -116,6 +116,13 @@ import {
 import { taskManagementConnections } from './seed-data/task-management-connections.js';
 import { tickets } from './seed-data/tickets.js';
 import { ticketSuggestions } from './seed-data/ticket-suggestions.js';
+import {
+  tokenOpportunitySummaryFixes,
+  tokenOpportunitySummaryOpportunities,
+  tokenOpportunitySummaryGrantGroups,
+  tokenOpportunitySummarySuggestions,
+  tokenOpportunitySummaryTokens,
+} from './seed-data/tokens.js';
 
 const POSTGREST_PORT = process.env.IT_POSTGREST_PORT || '3300';
 const POSTGREST_URL = `http://localhost:${POSTGREST_PORT}`;
@@ -955,6 +962,58 @@ export async function seedOpportunityViewIndexFixture() {
   await insertRows('brand_urls', indexBrandUrls);
   await insertRows('opportunities', indexOpportunities);
   await insertRows('suggestions', indexSuggestions, { batch: true });
+}
+
+/**
+ * Grants suggestions through wrpc_grant_suggestions as postgrest_writer, the same
+ * write path used in production. Each call creates one grant group and uses one token.
+ */
+async function grantSuggestions(suggestionIds, { site_id: siteId, token_type: tokenType, cycle }) {
+  const res = await fetch(`${POSTGREST_URL}/rpc/wrpc_grant_suggestions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+    },
+    body: JSON.stringify({
+      p_suggestion_ids: suggestionIds,
+      p_site_id: siteId,
+      p_token_type: tokenType,
+      p_cycle: cycle,
+    }),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`Failed to grant suggestions: ${res.status} ${text}`);
+  }
+  const [result] = JSON.parse(text);
+  if (!result?.success) {
+    throw new Error(`Failed to grant suggestions: ${result?.reason ?? text}`);
+  }
+}
+
+/**
+ * Optional per-test fixture for the token-by-type opportunity summary IT. Kept out
+ * of the baseline seed so existing opportunity/suggestion/fix count assertions
+ * remain unchanged.
+ */
+export async function seedTokenOpportunitySummaryFixture() {
+  await Promise.all([
+    insertRows('tokens', tokenOpportunitySummaryTokens, { asWriter: true }),
+    insertRows('opportunities', tokenOpportunitySummaryOpportunities),
+  ]);
+  await Promise.all([
+    insertRows('suggestions', tokenOpportunitySummarySuggestions),
+    insertRows('fix_entities', tokenOpportunitySummaryFixes),
+  ]);
+  // suggestion_grants is not writable by PostgREST roles; grants are only
+  // created by the SECURITY DEFINER RPC, which also consumes the token. Calls
+  // run sequentially because grants on one token lock and increment the same row.
+  for (const { tokenId, suggestionIds } of tokenOpportunitySummaryGrantGroups) {
+    const token = tokenOpportunitySummaryTokens.find(({ id }) => id === tokenId);
+    // eslint-disable-next-line no-await-in-loop
+    await grantSuggestions(suggestionIds, token);
+  }
 }
 
 /**

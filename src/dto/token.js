@@ -11,6 +11,19 @@
  */
 
 /**
+ * Public aggregate opportunity summary; never serializes suggestion contents.
+ */
+export const OpportunitySummaryDto = {
+  toJSON: (summary) => ({
+    opportunityId: summary.opportunityId,
+    currentOptimizationCount: summary.currentOptimizationCount,
+    availableOptimizationCount: summary.availableOptimizationCount,
+    completedOptimizationCount: summary.completedOptimizationCount,
+    emptyStateReason: summary.emptyStateReason,
+  }),
+};
+
+/**
  * Data transfer object for Token.
  */
 export const TokenDto = {

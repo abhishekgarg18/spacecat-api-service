@@ -22,11 +22,20 @@ import {
   isValidUUID,
   hasText,
   isInteger,
+  getTokenGrantConfigByOpportunity,
 } from '@adobe-aem-sites/spacecat-shared-utils';
+import { Suggestion as SuggestionModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
-import { TokenDto } from '../dto/token.js';
+import { TokenDto, OpportunitySummaryDto } from '../dto/token.js';
 import { SuggestionGrantDto } from '../dto/suggestion-grant.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { CAP_SUGGESTION_READ } from '../routes/capability-constants.js';
+import { getIsSummitPlgEnabled } from '../support/utils.js';
+import {
+  getOptimizationGroups,
+  getCompletedOptimizationCount,
+  getCurrentCwvSuggestions,
+} from '../support/grant-suggestions-handler.js';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 500;
@@ -47,9 +56,30 @@ function TokensController(ctx) {
     throw new Error('Data access required');
   }
 
-  const { Token, Site, SuggestionGrant } = dataAccess;
+  const {
+    Token, Site, SuggestionGrant, Opportunity, Suggestion, FixEntity,
+  } = dataAccess;
 
   const accessControlUtil = AccessControlUtil.fromContext(ctx);
+
+  /**
+   * Layer-2 suggestion:read check for S2S consumers requesting an opportunity summary.
+   * The route needs only token:read, but the summary is derived from suggestion and fix
+   * data. Non-S2S callers (JWT users) are governed by the site access check.
+   * @param {object} context - Context of the request.
+   * @returns {Promise<Response|null>} Forbidden response when denied, otherwise null.
+   */
+  const authorizeSummarySuggestionRead = async (context) => {
+    if (!ctx.s2sConsumer || accessControlUtil.hasAdminAccess()) {
+      return null;
+    }
+    const result = await accessControlUtil.hasS2SCapability(CAP_SUGGESTION_READ);
+    if (!result.allowed) {
+      context.log.info(`[acl] Denied GET /sites/:siteId/tokens/by-type/:tokenType?opportunityId - reason=${result.reason} clientId=${result.clientId ?? 'n/a'} consumerId=${result.consumerId ?? 'n/a'} requestId=${context.invocation?.id ?? 'unknown'}`);
+      return forbidden('Forbidden');
+    }
+    return null;
+  };
 
   /**
    * Lists all tokens for a site with optional filters and cursor-based pagination.
@@ -126,12 +156,17 @@ function TokensController(ctx) {
    */
   const getByTokenType = async (context) => {
     const { siteId, tokenType } = context.params;
+    const { opportunityId } = context.data || {};
+    const wantsSummary = opportunityId !== undefined;
 
     if (!isValidUUID(siteId)) {
       return badRequest('Site ID required');
     }
     if (!hasText(tokenType)) {
       return badRequest('Token type required');
+    }
+    if (wantsSummary && (typeof opportunityId !== 'string' || !isValidUUID(opportunityId))) {
+      return badRequest('Valid opportunity ID required');
     }
 
     try {
@@ -144,12 +179,93 @@ function TokensController(ctx) {
         return forbidden('Access denied to this site');
       }
 
+      let opportunity;
+      let config;
+      if (wantsSummary) {
+        const denied = await authorizeSummarySuggestionRead(context);
+        if (denied) {
+          return denied;
+        }
+        opportunity = await Opportunity.findById(opportunityId);
+        if (!opportunity || opportunity.getSiteId() !== siteId) {
+          return notFound('Opportunity not found');
+        }
+        config = getTokenGrantConfigByOpportunity(opportunity.getType());
+        if (!config || config.tokenType !== tokenType) {
+          return badRequest('Opportunity does not match token type');
+        }
+      }
+
       const token = await Token.findBySiteIdAndTokenType(siteId, tokenType, true);
       if (!token) {
         return notFound('Token not found for the current cycle');
       }
 
-      return ok(TokenDto.toJSON(token));
+      const response = TokenDto.toJSON(token);
+      if (wantsSummary) {
+        const opportunityType = opportunity.getType();
+        const fixesByOpportunity = new Map();
+        let current;
+        if (opportunityType === 'cwv') {
+          const [suggestions, fixes] = await Promise.all([
+            Suggestion.allByOpportunityId(opportunityId),
+            FixEntity.allByOpportunityId(opportunityId),
+          ]);
+          fixesByOpportunity.set(opportunityId, fixes);
+          current = getCurrentCwvSuggestions(suggestions, fixes);
+        } else {
+          current = (await Promise.all([
+            Suggestion.allByOpportunityIdAndStatus(opportunityId, SuggestionModel.STATUSES.NEW),
+            Suggestion.allByOpportunityIdAndStatus(
+              opportunityId,
+              SuggestionModel.STATUSES.APPROVED,
+            ),
+          ])).flat();
+        }
+        const currentOptimizationCount = getOptimizationGroups(current, opportunityType).length;
+        let accessible = current;
+        // Snapshot of the current grant state: unlike the suggestions list, this does not
+        // trigger lazy granting. Grant lookup failures intentionally fail closed (500) so the
+        // UI never shows a quota-completed state based on an incomplete grant read.
+        // getIsSummitPlgEnabled itself fails open (logs and returns false) on an entitlement
+        // read error, so the summary then treats the site as non-PLG: available equals current
+        // and emptyStateReason can't be monthly_quota_completed.
+        if (current.length && await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil)) {
+          const { grantedIds } = await SuggestionGrant
+            .splitSuggestionsByGrantStatus(current.map((s) => s.getId()));
+          const grantedIdSet = new Set(grantedIds);
+          accessible = current.filter((s) => grantedIdSet.has(s.getId()));
+        }
+        const availableOptimizationCount = getOptimizationGroups(accessible, opportunityType)
+          .length;
+        const completion = await getCompletedOptimizationCount(
+          dataAccess,
+          token,
+          config.currentCycle,
+          { opportunityType, opportunityId, fixesByOpportunity },
+        );
+        const { completedCount, grantGroupCount } = completion;
+        let emptyStateReason = null;
+        if (currentOptimizationCount === 0) {
+          emptyStateReason = 'no_current_issues';
+        } else if (availableOptimizationCount === 0
+          // remaining <= 0 and used >= total are redundant by design (remaining is
+          // derived from total - used); both are kept to guard against an inconsistent
+          // token row.
+          && token.getTotal() > 0 && token.getRemaining() <= 0
+          && token.getUsed() >= token.getTotal()
+          && grantGroupCount === token.getTotal() && completedCount === token.getTotal()) {
+          emptyStateReason = 'monthly_quota_completed';
+        }
+        response.opportunitySummary = OpportunitySummaryDto.toJSON({
+          opportunityId,
+          currentOptimizationCount,
+          availableOptimizationCount,
+          completedOptimizationCount: completedCount,
+          emptyStateReason,
+        });
+      }
+      return ok(response);
     } catch (e) {
       context.log.error(`Error getting token by type ${tokenType} for site ${siteId}: ${e.message}`);
       return internalServerError(e.message);
