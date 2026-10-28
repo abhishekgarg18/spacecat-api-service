@@ -118,6 +118,7 @@
     "@adobe/helix-universal-logger": "3.0.29",
     "@aws-sdk/client-cloudfront": "3.1139.0",
     "@aws-sdk/client-cloudwatch-logs": "3.1139.0",
+    "@aws-sdk/client-dynamodb": "3.1139.0",
     "@aws-sdk/client-iam": "3.1139.0",
     "@aws-sdk/client-lambda": "3.1139.0",
     "@aws-sdk/client-s3": "3.1139.0",

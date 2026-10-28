@@ -12,16 +12,29 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { createRequire } from 'node:module';
+import { FT_MAC_FACS_PERMISSIONS } from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { S3Client } from '@aws-sdk/client-s3';
 import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { ctx } from './harness.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 import adminCooldown, { createAdminCooldown } from '../../../src/support/elements/admin-cooldown.js';
-import { resetPostgres, seedBrandClaimsHeadFixture } from './seed.js';
+import {
+  resetPostgres, seedBrandClaimsHeadFixture, seedBrandClaimsSnapshotAccessFixture,
+} from './seed.js';
+import { createFacsSubjectToken } from '../shared/auth.js';
+import { createHttpClient } from '../shared/http-client.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import {
-  BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, NON_EXISTENT_BRAND_ID,
-  ORG_1_ID, ORG_2_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID,
+  BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, BRAND_CLAIMS_EMPTY_WORKSPACE_ID, NON_EXISTENT_BRAND_ID,
+  ORG_1_ID, ORG_2_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID, SERENITY_ORG_PARENT_WS_ID,
+  ORG_1_IMS_ORG_ID, FACS_LLMO_VIEWER_SUBJECT, FACS_LLMO_NO_GRANT_SUBJECT,
+  FACS_LLMO_CONFIGURE_ONLY_SUBJECT,
 } from '../shared/seed-ids.js';
+
+const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
+const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client'));
 
 const feedUrl = (brandId, query = 'geoTargetId=2356&languageCode=en&date=2026-09-07') => (
   `/v2/orgs/${ORG_1_ID}/brands/${brandId}/serenity/brand-presence/responses?${query}`
@@ -34,18 +47,100 @@ function expectBodyless(response, status, count = null) {
   expect(response.headers.get('x-response-row-count')).to.equal(count);
 }
 
+// Keep HTTP, authorization and PostgreSQL real; isolate only the AWS cache boundary.
+function stubPromptUsageCache(sandbox) {
+  const key = 'it-prompt-usage-snapshot.json';
+  const fetchedAt = Date.now();
+  const row = {
+    workspace: 'Test Brand',
+    projects: 1,
+    source_prompts: 1,
+    origin_ai: 0,
+    origin_human: 1,
+    origin_other: 0,
+    src_ai_onboarding: 0,
+    src_base_url: 0,
+    src_citation_attempt: 0,
+    src_config: 1,
+    src_drs: 0,
+    src_flow: 0,
+    src_gsc: 0,
+    src_other: 0,
+    src_semrush: 0,
+    src_synthetic_personas: 0,
+  };
+  const read = sandbox.stub().resolves({
+    Item: {
+      snapshot: { S: key },
+      fetchedAt: { N: String(fetchedAt) },
+      freshUntil: { N: String(fetchedAt + 86400000) },
+    },
+  });
+  const dynamoSend = DynamoDBClient.prototype.send;
+  sandbox.stub(DynamoDBClient.prototype, 'send').callsFake(function send(command, ...args) {
+    if (command.input.TableName !== 'it-prompt-usage-cache') {
+      return dynamoSend.call(this, command, ...args);
+    }
+    if (command.constructor.name === 'GetItemCommand') {
+      return read(command);
+    }
+    return Promise.resolve({});
+  });
+  const s3Send = S3Client.prototype.send;
+  sandbox.stub(S3Client.prototype, 'send').callsFake(function send(command, ...args) {
+    if (command.input.Bucket !== 'it-prompt-usage-cache') {
+      return s3Send.call(this, command, ...args);
+    }
+    if (command.constructor.name !== 'GetObjectCommand') {
+      return Promise.resolve({});
+    }
+    return Promise.resolve({
+      Body: {
+        transformToString: async () => JSON.stringify({
+          blocks: {
+            data: [
+              {
+                ...row,
+                customer_ws_id: SERENITY_ORG_PARENT_WS_ID,
+                workspace_id: SERENITY_MOCK_WORKSPACE_ID,
+                latest_execution_day: '2026-09-08T00:00:00Z',
+              },
+              {
+                ...row,
+                customer_ws_id: SERENITY_ORG_PARENT_WS_ID,
+                workspace_id: BRAND_CLAIMS_EMPTY_WORKSPACE_ID,
+                latest_execution_day: null,
+              },
+              {
+                ...row,
+                customer_ws_id: 'unrelated-parent',
+                workspace_id: 'unrelated-brand',
+                latest_execution_day: '2026-09-08T00:00:00Z',
+              },
+            ],
+          },
+        }),
+      },
+    });
+  });
+  return { read };
+}
+
 describe('Brand Claims response feed persistence boundaries', () => {
   let originalFetch;
   let sandbox;
+  let cache;
 
   before(async () => {
     await resetPostgres();
     await seedBrandClaimsHeadFixture();
+    await seedBrandClaimsSnapshotAccessFixture();
   });
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
     sandbox = sinon.createSandbox();
+    cache = stubPromptUsageCache(sandbox);
     const cooldown = createAdminCooldown();
     sandbox.stub(adminCooldown, 'remainingMs').callsFake(cooldown.remainingMs);
     sandbox.stub(adminCooldown, 'block').callsFake(cooldown.block);
@@ -56,9 +151,95 @@ describe('Brand Claims response feed persistence boundaries', () => {
     sandbox.restore();
   });
 
-  it('admits S2S brand:read through the real wrappers and probes one matching execution', async () => {
+  it('admits S2S brand:read through the real wrappers using cached brand freshness', async () => {
     const response = await ctx.httpClient.s2sSentimentRead.head(feedUrl(BRAND_1_ID));
     expectBodyless(response, 200, '1');
+    expect(response.headers.get('x-response-available')).to.equal('true');
+    expect(response.headers.get('x-latest-execution-day')).to.equal('2026-09-08');
+  });
+
+  it('shares one customer snapshot between the organization GET and brand HEAD', async () => {
+    const snapshot = await ctx.httpClient.s2sSentimentRead.get(
+      `/v2/orgs/${ORG_1_ID}/serenity/prompt-usage/snapshot`,
+    );
+    expect(snapshot.status).to.equal(200);
+    expect(snapshot.body).to.have.all.keys('data', 'fetchedAt', 'freshUntil');
+    expect(snapshot.body.data.map((row) => row.workspace_id)).to.have.members([
+      SERENITY_MOCK_WORKSPACE_ID, BRAND_CLAIMS_EMPTY_WORKSPACE_ID,
+    ]);
+    const head = await ctx.httpClient.s2sSentimentRead.head(feedUrl(BRAND_1_ID));
+    expectBodyless(head, 200, '1');
+    expect(head.headers.get('x-snapshot-fetched-at')).to.equal(snapshot.body.fetchedAt);
+    expect(cache.read.callCount).to.equal(2);
+    expect(cache.read.firstCall.args[0].input.Key).to.deep.equal(
+      cache.read.secondCall.args[0].input.Key,
+    );
+  });
+
+  describe('FACS snapshot collection visibility', () => {
+    let internalOrgs;
+    let personas;
+    let flag;
+
+    before(async () => {
+      const specs = {
+        viewer: { sub: FACS_LLMO_VIEWER_SUBJECT },
+        noGrant: { sub: FACS_LLMO_NO_GRANT_SUBJECT },
+        configureOnly: { sub: FACS_LLMO_CONFIGURE_ONLY_SUBJECT },
+        orgWide: { sub: FACS_LLMO_NO_GRANT_SUBJECT, facsPermissions: ['llmo/can_view'] },
+      };
+      personas = Object.fromEntries(await Promise.all(Object.entries(specs)
+        .map(async ([name, spec]) => {
+          const token = await createFacsSubjectToken(spec);
+          return [name, createHttpClient(ctx.baseUrl, { ...ctx.tokens, user: token }).user];
+        })));
+    });
+
+    beforeEach(() => {
+      internalOrgs = process.env.FACS_EXCEPTION_INTERNAL_ORGS;
+      process.env.FACS_EXCEPTION_INTERNAL_ORGS = '';
+      flag = sandbox.stub().resolves(true);
+      sandbox.stub(LaunchDarklyClient, 'createFrom').returns({
+        init: sandbox.stub().resolves(), isFlagEnabledForIMSOrg: flag,
+      });
+    });
+
+    afterEach(() => {
+      if (internalOrgs === undefined) {
+        delete process.env.FACS_EXCEPTION_INTERNAL_ORGS;
+      } else {
+        process.env.FACS_EXCEPTION_INTERNAL_ORGS = internalOrgs;
+      }
+    });
+
+    [
+      ['viewer', [SERENITY_MOCK_WORKSPACE_ID]],
+      ['noGrant', []],
+      ['configureOnly', []],
+      ['orgWide', [SERENITY_MOCK_WORKSPACE_ID, BRAND_CLAIMS_EMPTY_WORKSPACE_ID]],
+    ].forEach(([persona, workspaces]) => {
+      it(`serves only viewable snapshot rows for ${persona}`, async () => {
+        const response = await personas[persona].get(
+          `/v2/orgs/${ORG_1_ID}/serenity/prompt-usage/snapshot`,
+          { 'x-product': 'LLMO' },
+        );
+        expect(response.status, JSON.stringify(response.body)).to.equal(200);
+        expect(response.body.data.map((row) => row.workspace_id)).to.have.members(workspaces);
+        expect(response.body).to.have.all.keys('data', 'fetchedAt', 'freshUntil');
+        expect(response.headers.get('cache-control')).to.equal('no-store');
+        expect(flag).to.have.been.calledWithExactly(FT_MAC_FACS_PERMISSIONS.LLMO, ORG_1_IMS_ORG_ID);
+        expect(cache.read).to.have.been.calledOnce;
+      });
+    });
+  });
+
+  it('returns a retryable bodyless 503 without readiness metadata during a shared cooldown', async () => {
+    cache.read.resolves({ Item: { retryAt: { N: String(Date.now() + 60000) } } });
+    const response = await ctx.httpClient.s2sSentimentRead.head(feedUrl(BRAND_1_ID));
+    expectBodyless(response, 503);
+    expect(Number(response.headers.get('retry-after'))).to.be.within(1, 60);
+    expect(response.headers.get('x-response-available')).to.equal(null);
+    expect(response.headers.get('x-snapshot-fetched-at')).to.equal(null);
   });
 
   it('returns a zero count for an owned market with an empty corpus', async () => {
@@ -74,6 +255,7 @@ describe('Brand Claims response feed persistence boundaries', () => {
   ['60', undefined].forEach((retryAfter) => {
     ['get', 'head'].forEach((method) => {
       it(`preserves admin 429 with Retry-After=${retryAfter} through real ${method} wrappers`, async () => {
+        cache.read.resolves({});
         let intercepted = 0;
         globalThis.fetch = async (input, init) => {
           const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
@@ -202,6 +384,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
   let originalFetch;
   let sandbox;
   let calls;
+  let cache;
 
   const date = '2026-09-07';
   const indiaProject = 'it-brand-markets-live-in';
@@ -284,6 +467,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
   beforeEach(() => {
     originalFetch = globalThis.fetch;
     sandbox = sinon.createSandbox();
+    cache = stubPromptUsageCache(sandbox);
     const cooldown = createAdminCooldown();
     sandbox.stub(adminCooldown, 'remainingMs').callsFake(cooldown.remainingMs);
     sandbox.stub(adminCooldown, 'block').callsFake(cooldown.block);
@@ -375,7 +559,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
     });
   });
 
-  it('HEAD reports the brand total from one probe including unknown and deleted projects', async () => {
+  it('HEAD uses brand freshness without probing execution rows', async () => {
     serveRows([
       execution(deletedProject, 'A'),
       execution(indiaProject, 'B'),
@@ -385,10 +569,9 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
     const response = await ctx.httpClient.s2sSentimentRead.head(
       feedUrl(BRAND_1_ID, `date=${date}`),
     );
-    expectBodyless(response, 200, '4');
-    expect(calls).to.have.length(1);
-    expect(calls[0].body.render_data).not.to.have.property('project_id');
-    expect(calls[0].body.render_data.pagination).to.include({ limit: 1, offset: 0 });
+    expectBodyless(response, 200, '1');
+    expect(response.headers.get('x-response-available')).to.equal('true');
+    expect(calls).to.have.length(0);
   });
 
   it('distinguishes an empty brand corpus from a brand without live markets', async () => {
@@ -409,7 +592,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
       feedUrl(BRAND_CLAIMS_EMPTY_BRAND_ID, `date=${date}`),
     );
     expectBodyless(head, 200, '0');
-    expect(calls).to.have.length(2);
+    expect(calls).to.have.length(1);
   });
 
   ['get', 'head'].forEach((method) => {
@@ -476,11 +659,11 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
       });
     });
 
-    [
+    (method === 'get' ? [
       ['another date', { date: '2026-09-14' }, 1],
       ['another model', { model: 'perplexity' }, 1],
       ['impossible row count', {}, 0],
-    ].forEach(([label, changes, rowCount]) => {
+    ] : []).forEach(([label, changes, rowCount]) => {
       it(`${method} rejects upstream ${label} rather than dropping rows or returning a false count`, async () => {
         interceptElements(() => new Response(JSON.stringify({
           blocks: {
@@ -500,6 +683,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
     });
 
     it(`${method} preserves a brand-wide upstream 429 and Retry-After`, async () => {
+      cache.read.resolves({});
       interceptElements(() => new Response(null, {
         status: 429, headers: { 'Retry-After': '60' },
       }));

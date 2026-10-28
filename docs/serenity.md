@@ -42,14 +42,86 @@ that diagnostic is intentionally retained rather than suppressing data-quality e
 Duplicate query rejection is intentional in both modes; consumers must send each
 key once, and a market fallback is not permission to retry duplicate keys.
 
-HEAD uses a single one-row Elements probe and returns the selected scope's total
-in `X-Response-Row-Count`, with an empty body and `Cache-Control: no-store`.
-Errors omit the count; existing `Retry-After`/`X-Error` behavior is unchanged.
-The page-size cap (500), upstream byte budget, and
-`BRAND_CLAIMS_MAX_OUTBOUND_BYTES` remain unchanged. This change introduces no new
-configuration or market-count limit.
+HEAD reads its customer's rows from the shared prompt-usage snapshot (see below). A brand is ready
+when its `latest_execution_day` is on or after the requested Monday, in UTC.
+Optional market selectors still undergo ownership checks, but readiness is brand-wide,
+not market/model-specific. `X-Response-Available` is `true` or `false`;
+`X-Latest-Execution-Day` is included when known, along with `X-Snapshot-Fetched-At`.
+For deployed admission callers, `X-Response-Row-Count` remains as a deprecated **0/1
+availability indicator**, not an exact count. Errors omit these headers.
+The response is bodyless with `Cache-Control: no-store`. GET execution-feed behavior,
+pagination, and byte ceilings are unchanged.
 
-The human-controlled deployment order is:
+### Shared global prompt-usage snapshot
+
+`GET /v2/orgs/{spaceCatId}/serenity/prompt-usage/snapshot` returns `{ data, fetchedAt, freshUntil }`.
+The existing `/serenity/prompt-usage` prompt-library endpoint remains unchanged.
+`data` contains the customer's brand workspace rows: `customer_ws_id`, `workspace_id`,
+`workspace`, `latest_execution_day` (nullable), `projects`, `source_prompts`,
+`origin_ai/human/other`, and the `src_*` counts. It replaces per-brand/project/tag
+report queries. Call once per organization; the organization-access and LLMO FACS
+gates apply before cache access. The parent workspace is resolved server-side.
+IMS bearer-token callers must have access to the organization named in the URL;
+denied callers receive 403 before the cache is read. No brand ID or Semrush
+promise token is required for this organization-level snapshot.
+
+Both GET and HEAD share one 24-hour, all-customer snapshot of SEO element
+`919badf7-4e58-4f65-af8f-1c829c0a29d6`, using the admin technical account with
+`filters: { typed_simple: {} }`. The upstream URL uses the server-configured
+`SEMRUSH_PROMPT_USAGE_WORKSPACE_ID`, never the requesting customer's workspace.
+Semrush's supplied execution workspace is `00817fcf-9fd0-4723-837b-34c0ff43620b`;
+a live check on 2026-10-28 returned 933 workspaces across 193 customer workspace IDs
+in one unfiltered request. This is an execution context, not a customer filter.
+Confirm access with the deployment's admin key before enabling the feature.
+After authorization, both routes filter the shared snapshot by the organization's
+server-resolved `customer_ws_id`; other customers' rows are never returned.
+For FACS-enabled, resource-scoped LLMO callers, the snapshot is further narrowed
+to workspaces belonging to brands they may view. No viewable brands yields empty
+`data` with the snapshot's freshness metadata; visibility lookup failures return
+an error. Org-wide grants and existing FACS bypasses retain all customer rows.
+Grants for unprovisioned brands (no sub-workspace), no grants, or only
+`can_configure` grants also yield 200 with empty `data`, not 403. This is a
+visibility-filtered collection, so an empty result alone does not establish that
+the organization has no usage. Grant discovery is complete; workspace bindings
+are read in bounded, projected batches and incomplete reads fail explicitly.
+S2S consumers retain `brand:read`, matching the brand-level usage and Claims
+admission surfaces; the prompt-library allocation endpoint remains separate.
+A snapshot fetched before HEAD's requested Monday
+is refreshed. Within the TTL, new execution days and newly added workspaces may
+remain invisible until the next refresh. Empty results/null execution days mean
+unavailable; invalid schemas and cache failures never become successful negatives.
+
+DynamoDB stores strongly consistent metadata and a conditional 60-second refresh
+lease per credential/execution workspace, shared by every customer. The upstream call is bounded to 20 seconds without
+transport retries. Validated snapshots are immutable S3 objects; publication requires
+the current owner and an unexpired lease. A crashed worker's lease can be taken over,
+but an obsolete worker cannot publish over its replacement. This is single-flight,
+not exactly-once: a crash after upstream fetch can require a later repeat.
+Contenders wait up to four seconds, then return 503 with `Retry-After`.
+Failures preserve previous snapshots without extending freshness and record retry
+cooldowns. All customers share the same lease and upstream Retry-After cooldown;
+there is no per-customer refresh fan-out. Other Semrush features still consume the
+same external quota.
+
+Deploy the infrastructure and audit-worker's retryable 503 admission deferral
+support before enabling these API changes. Configure API-service Vault before
+deploying the API:
+
+- `SEMRUSH_PROMPT_USAGE_CACHE_TABLE`: `<profile>-semrush-prompt-usage-cache`
+- `SEMRUSH_PROMPT_USAGE_CACHE_BUCKET`: `<profile>-importer`
+- `SEMRUSH_PROMPT_USAGE_WORKSPACE_ID`: the fixed execution workspace supplied by Semrush
+- Existing `SEO_API_BASE_URL` and `SEMRUSH_ADMIN_ELEMENT_API_KEY`.
+
+The infrastructure IAM module provisions the encrypted on-demand DynamoDB table
+and Lambda grants; importer lifecycle removes immutable cache objects after seven
+days (well beyond their freshness window). Never delete metadata to release a lock.
+Callers must honor 429/503 `Retry-After`; they must not retry in a tight loop.
+The supplied GM fixture contains only one customer. Multi-customer tests cover
+shared refreshes and isolation; the live check above confirms cross-customer
+scope for the technical account.
+
+For the earlier brand-wide execution-feed rollout, independently of the snapshot
+cache prerequisites above, the human-controlled deployment order is:
 
 1. Land the [specification amendment](https://github.com/Adobe-AEM-Sites/mysticat-architecture/pull/102) (merged).
 2. Deploy this additive API brand mode to production.
@@ -63,10 +135,10 @@ consumed by old workers requiring checkpoint arrays; drain or reconcile new
 deferrals before worker rollback or mixed old versions. This API change neither
 merges nor deploys those consumers.
 
-Unit and PostgreSQL integration tests cover the additive mode, query validation,
-attribution, counts, pagination, and authorization. No new deployed e2e scenario
-is needed: this change reuses the existing route/auth/infra wiring and adds no
-consumer workflow within this repository.
+Unit and PostgreSQL integration tests cover the brand-wide execution-feed mode,
+query validation, attribution, counts, pagination, and authorization. That mode
+reuses the existing route/auth wiring. The shared snapshot cache additionally
+requires the AWS resources and consumer retry handling described above.
 
 ## Prompt deletion audit logs
 

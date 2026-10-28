@@ -56,7 +56,11 @@ function fakeContext({
     // the unmocked primitive).
     attributes: { authInfo: { getType: () => 'ims', getScopes: () => [{ name: 'admin' }] } },
     dataAccess: {
-      Organization: { findById: sinon.stub().resolves({ getId: () => ORG }) },
+      Organization: {
+        findById: sinon.stub().resolves({
+          getId: () => ORG, getSemrushWorkspaceId: () => 'parent-ws',
+        }),
+      },
       // The market-generation job's owning site — loadJobScopedToCaller resolves it
       // (metadata.siteId) and enforces ownership via the mocked AccessControlUtil.
       Site: { findById: sinon.stub().resolves({ getId: () => SITE }) },
@@ -1238,12 +1242,25 @@ const FIXTURES = {
     expectedStatus: 200,
     usesElementsController: true,
     controllerMethod: 'headResponseFeed',
-    serviceMethod: 'getResponseFeed',
+    serviceMethod: 'getPromptUsageSnapshot',
     query: { geoTargetId: '2840', languageCode: 'en', date: '2026-08-24' },
-    handlerResult: { data: [], page: { rowCount: 0 } },
-    expectServiceParams: { offset: 0, pageSize: 1 },
+    handlerResult: {
+      data: [], fetchedAt: '2026-08-25T00:00:00Z', freshUntil: '2026-08-26T00:00:00Z',
+    },
+    expectServiceParams: { minimumFetchedAt: Date.parse('2026-08-24T00:00:00Z') },
     expectedHeaders: { 'x-response-row-count': '0' },
     bodyless: true,
+  },
+  getSerenityPromptUsageSnapshot: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getPromptUsage',
+    serviceMethod: 'getPromptUsageSnapshot',
+    handlerResult: {
+      data: [],
+      fetchedAt: '2026-10-28T00:00:00Z',
+      freshUntil: '2026-10-29T00:00:00Z',
+    },
   },
   listSerenityBrandPresenceSubreddits: {
     expectedStatus: 200,
@@ -1756,8 +1773,8 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       type: 'integer', minimum: 1, maximum: 500, default: 500,
     });
     expect(head.parameters[1].schema).to.deep.equal({ type: 'integer', minimum: 1, maximum: 500 });
-    expect(head.parameters[0].description).to.include('always uses offset 0');
-    expect(head.parameters[1].description).to.include('always requests one row');
+    expect(head.parameters[0].description).to.include('ignored by the snapshot lookup');
+    expect(head.parameters[1].description).to.include('ignored by the snapshot lookup');
     expect(get.responses['403']).to.deep.equal(head.responses['403']);
     expect(get.responses['400'].headers['X-Error']).to.exist;
     expect(head.responses['400'].headers).to.equal(undefined);
@@ -1848,10 +1865,16 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
           resolveBrandUuid: () => Promise.resolve(BRAND),
         },
         '../../src/support/org-access.js': {
-          authorizeOrgAccess: () => Promise.resolve({ organization: { getId: () => ORG } }),
+          authorizeOrgAccess: (ctx) => ctx.dataAccess.Organization.findById(ORG)
+            .then((organization) => ({ organization })),
         },
         '../../src/support/elements/elements-service.js': {
           createElementsService: () => elementsServiceForwarders,
+        },
+        '../../src/support/elements/prompt-usage-cache.js': {
+          createPromptUsageCache: () => ({
+            get: (...args) => forwardElementsService('getPromptUsageSnapshot', ...args),
+          }),
         },
         '../../src/support/serenity/rest-transport.js': {
           createSerenityTransport: () => ({
@@ -2154,15 +2177,20 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
 
     const headFixture = {
       ...FIXTURES.headSerenityBrandPresenceResponses,
-      handlerResult: { data: [], page: { rowCount: 4888 } },
+      handlerResult: {
+        data: [{ workspace_id: WORKSPACE, latest_execution_day: '2026-08-25T00:00:00Z' }],
+        fetchedAt: '2026-08-25T12:00:00Z',
+      },
     };
     const headState = activateFixture(headFixture);
     const head = await elementsController.headResponseFeed(fakeContext({ query: fixture.query }));
     expect(head.status).to.equal(200);
-    expect(head.headers.get('x-response-row-count')).to.equal('4888');
+    expect(head.headers.get('x-response-row-count')).to.equal('1');
+    expect(head.headers.get('x-response-available')).to.equal('true');
     expect(head.headers.get('cache-control')).to.equal('no-store');
     expect(await head.text()).to.equal('');
-    expect(headState.elementsServiceStubs.getResponseFeed).to.have.been.calledOnce;
+    expect(headState.elementsServiceStubs.getPromptUsageSnapshot).to.have.been.calledOnce;
+    expect(headState.elementsServiceStubs.getResponseFeed).not.to.have.been.called;
   });
 
   for (const value of ['[]', null, {}]) {

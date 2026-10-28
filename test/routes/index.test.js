@@ -639,6 +639,7 @@ describe('getRouteHandlers', () => {
     getSerenityProductAnalysisPromptDetails: () => undefined,
     listResponseFeed: sinon.stub(),
     headResponseFeed: sinon.stub(),
+    getPromptUsage: sinon.stub(),
   };
 
   const mockAgenticCategoriesController = {
@@ -1128,6 +1129,7 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/cited-domains',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/responses',
       'HEAD /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/responses',
+      'GET /v2/orgs/:spaceCatId/serenity/prompt-usage/snapshot',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/sentiment-overview',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/subreddits',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/reddit-threads',
@@ -1661,6 +1663,11 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes[`GET ${feedPath}`].handler).to.equal(mockElementsController.listResponseFeed);
     expect(dynamicRoutes[`HEAD ${feedPath}`].handler).to.equal(mockElementsController.headResponseFeed);
     expect(dynamicRoutes[`HEAD ${feedPath}`].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    const usagePath = 'GET /v2/orgs/:spaceCatId/serenity/prompt-usage/snapshot';
+    expect(dynamicRoutes[usagePath].handler).to.equal(mockElementsController.getPromptUsage);
+    expect(dynamicRoutes[usagePath].paramNames).to.deep.equal(['spaceCatId']);
+    expect(routeRequiredCapabilities[usagePath]).to.equal('brand:read');
+    expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[usagePath]).to.equal('llmo/can_view');
     expect(dynamicRoutes['GET /audits/latest/:auditType'].handler).to.equal(mockAuditsController.getAllLatest);
     expect(dynamicRoutes['GET /audits/latest/:auditType'].paramNames).to.deep.equal(['auditType']);
     expect(dynamicRoutes['GET /configurations/:version'].handler).to.equal(mockConfigurationController.getByVersion);

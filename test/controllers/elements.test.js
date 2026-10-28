@@ -25,6 +25,7 @@ import { SerenityTransportError } from '../../src/support/serenity/rest-transpor
 import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
 import AdminRateLimitError from '../../src/support/elements/admin-rate-limit-error.js';
 import { ElementsResponseTooLargeError } from '../../src/support/elements/response-too-large-error.js';
+import { PromptUsagePendingError } from '../../src/support/elements/prompt-usage-cache.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -149,7 +150,7 @@ function fakeContext({
   isS2SConsumer = false,
   params = {},
   url = `https://api.example.com/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/serenity/brand-presence/url-inspector/filter-dimensions`,
-  org = { getId: () => ORG_ID },
+  org = { getId: () => ORG_ID, getSemrushWorkspaceId: () => WORKSPACE_ID },
   spacecatBrands = [{ id: 'brand-1', name: 'Adobe' }],
   brandSemrushProjects = [],
   withBrandSemrushProject = false,
@@ -223,6 +224,11 @@ describe('ElementsController', () => {
   let getWorkspaceResourcesStub;
   let createSerenityTransportStub;
   let ElementsController;
+  let promptUsageStub;
+  let createPromptUsageCacheStub;
+  let workspaceQuery;
+  let workspaceRows;
+  let listViewableResourceIdsStub;
 
   before(async function loadElementsController() {
     this.timeout(10000);
@@ -262,11 +268,17 @@ describe('ElementsController', () => {
       '../../src/support/elements/elements-service.js': {
         createElementsService: (...args) => createElementsServiceStub(...args),
       },
+      '../../src/support/elements/prompt-usage-cache.js': {
+        createPromptUsageCache: (...args) => createPromptUsageCacheStub(...args),
+      },
       '../../src/support/elements/errors.js': {
         ElementsTransportError: MockElementsTransportError,
       },
       '../../src/support/brands-storage.js': {
         getBrandIdentity: (...args) => getBrandIdentityStub(...args),
+      },
+      '../../src/support/state-access-mapping-utils.js': {
+        listViewableResourceIds: (...args) => listViewableResourceIdsStub(...args),
       },
       '../../src/support/serenity/workspace-resolver.js': {
         resolveBrandWorkspace: (...args) => resolveBrandWorkspaceStub(...args),
@@ -299,6 +311,31 @@ describe('ElementsController', () => {
     isSerenityActiveForBrandStub = sandbox.stub().resolves(true);
     recordFlatFenceRefusedStub = sandbox.stub();
     accessControlHasAccessStub = sandbox.stub().resolves(true);
+    promptUsageStub = sandbox.stub().resolves({
+      data: [{
+        workspace_id: SUB_WORKSPACE_ID, latest_execution_day: '2026-09-08T00:00:00Z',
+      }],
+      fetchedAt: '2026-09-08T12:00:00Z',
+      freshUntil: '2026-09-09T12:00:00Z',
+    });
+    createPromptUsageCacheStub = sandbox.stub().returns({ get: promptUsageStub });
+    workspaceRows = [
+      { id: BRAND_ID, semrush_sub_workspace_id: SUB_WORKSPACE_ID },
+      { id: 'other-brand', semrush_sub_workspace_id: 'other-workspace' },
+      { id: 'unprovisioned-brand', semrush_sub_workspace_id: null },
+    ];
+    workspaceQuery = {
+      select: sandbox.stub().returnsThis(),
+      eq: sandbox.stub().returnsThis(),
+      neq: sandbox.stub().returnsThis(),
+      in: sandbox.stub().returnsThis(),
+      limit: sandbox.stub().callsFake(() => {
+        const ids = workspaceQuery.in.lastCall.args[1];
+        const data = workspaceRows.filter((row) => ids.includes(row.id));
+        return Promise.resolve({ data, count: data.length, error: null });
+      }),
+    };
+    listViewableResourceIdsStub = sandbox.stub().resolves(new Set([BRAND_ID]));
 
     getBrandIdentityStub = sandbox.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
 
@@ -350,6 +387,290 @@ describe('ElementsController', () => {
   });
 
   afterEach(() => sandbox.restore());
+
+  describe('customer prompt usage', () => {
+    function scopedContext() {
+      const ctx = fakeContext({
+        org: {
+          getId: () => ORG_ID,
+          getImsOrgId: () => 'customer@AdobeOrg',
+          getSemrushWorkspaceId: () => WORKSPACE_ID,
+        },
+      });
+      ctx.attributes.facs = {
+        enabled: true, product: 'LLMO', subjectId: 'brand-viewer', subjectGroupIds: ['12345'],
+      };
+      ctx.dataAccess.services.postgrestClient.from.returns(workspaceQuery);
+      return ctx;
+    }
+
+    it('narrows a brand-scoped FACS caller to viewable workspace rows without changing the cache', async () => {
+      const snapshot = {
+        data: [
+          { workspace_id: SUB_WORKSPACE_ID, workspace: 'Allowed brand', source_prompts: 12 },
+          { workspace_id: 'other-workspace', workspace: 'Hidden brand', source_prompts: 99 },
+          { workspace_id: 'unmapped-workspace', workspace: 'Unknown brand', source_prompts: 3 },
+        ],
+        fetchedAt: '2026-09-08T12:00:00Z',
+        freshUntil: '2026-09-09T12:00:00Z',
+      };
+      promptUsageStub.resolves(snapshot);
+      listViewableResourceIdsStub.resolves(new Set([BRAND_ID, 'unprovisioned-brand']));
+      const ctx = scopedContext();
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(200);
+      expect(await readBody(response)).to.deep.equal({
+        ...snapshot, data: [snapshot.data[0]],
+      });
+      expect(snapshot.data).to.have.length(3);
+      expect(listViewableResourceIdsStub).to.have.been.calledOnceWithExactly(
+        ctx.dataAccess.services.postgrestClient,
+        {
+          imsOrgId: 'customer@AdobeOrg',
+          product: 'LLMO',
+          resourceType: 'brand',
+          subjectId: 'brand-viewer',
+          subjectGroupIds: ['12345'],
+          requireComplete: true,
+        },
+      );
+      const { postgrestClient } = ctx.dataAccess.services;
+      expect(postgrestClient.from).to.have.been.calledOnceWithExactly('brands');
+      expect(workspaceQuery.select).to.have.been.calledOnceWithExactly('id, semrush_sub_workspace_id', { count: 'exact' });
+      expect(workspaceQuery.eq).to.have.been.calledOnceWithExactly('organization_id', ORG_ID);
+      expect(workspaceQuery.neq).to.have.been.calledOnceWithExactly('status', 'deleted');
+      expect(workspaceQuery.in).to.have.been.calledOnceWithExactly('id', [BRAND_ID, 'unprovisioned-brand']);
+      expect(workspaceQuery.limit).to.have.been.calledOnceWithExactly(2);
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+    });
+
+    it('returns empty data with freshness metadata when the caller has no viewable brands', async () => {
+      listViewableResourceIdsStub.resolves(new Set());
+      const ctx = scopedContext();
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      const snapshot = await promptUsageStub.firstCall.returnValue;
+      expect(response.status).to.equal(200);
+      expect(await readBody(response)).to.deep.equal({ ...snapshot, data: [] });
+      expect(workspaceQuery.select).not.to.have.been.called;
+    });
+
+    it('does not expose rows for grants that have no matching organization brand', async () => {
+      listViewableResourceIdsStub.resolves(new Set(['foreign-or-deleted-brand']));
+      const ctx = scopedContext();
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(200);
+      expect((await readBody(response)).data).to.deep.equal([]);
+    });
+
+    it('returns empty data when the only viewable brand has no sub-workspace', async () => {
+      listViewableResourceIdsStub.resolves(new Set(['unprovisioned-brand']));
+      const ctx = scopedContext();
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(200);
+      const snapshot = await promptUsageStub.firstCall.returnValue;
+      expect(await readBody(response)).to.deep.equal({ ...snapshot, data: [] });
+    });
+
+    ['org-wide', 'disabled', 'bypass', 'non-brand-product'].forEach((mode) => {
+      it(`retains the complete customer snapshot for ${mode} FACS access`, async () => {
+        const ctx = scopedContext();
+        if (mode === 'org-wide') {
+          ctx.attributes.authInfo.hasFacsPermission = sandbox.stub().returns(true);
+        } else if (mode === 'disabled') {
+          ctx.attributes.facs.enabled = false;
+        } else if (mode === 'non-brand-product') {
+          ctx.attributes.facs.product = 'ASO';
+        } else {
+          delete ctx.attributes.facs;
+        }
+        const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+        expect(response.status).to.equal(200);
+        expect(await readBody(response)).to.deep.equal(await promptUsageStub.firstCall.returnValue);
+        expect(listViewableResourceIdsStub).not.to.have.been.called;
+        expect(workspaceQuery.select).not.to.have.been.called;
+        if (mode === 'org-wide') {
+          expect(ctx.attributes.authInfo.hasFacsPermission)
+            .to.have.been.calledOnceWithExactly('llmo/can_view');
+        }
+      });
+    });
+
+    ['grants', 'brands'].forEach((boundary) => {
+      it(`fails closed when the ${boundary} visibility lookup fails`, async () => {
+        const stub = boundary === 'grants' ? listViewableResourceIdsStub : workspaceQuery.limit;
+        stub.rejects(new Error('visibility database unavailable'));
+        const ctx = scopedContext();
+        const log = fakeLog();
+        const response = await ElementsController(ctx, log, ENV).getPromptUsage(ctx);
+        expect(response.status).to.equal(500);
+        expect(await readBody(response)).to.deep.equal({
+          error: 'internalServerError', message: 'Internal server error',
+        });
+        expect(log.error).to.have.been.called;
+        expect(promptUsageStub).not.to.have.been.called;
+        expect(createPromptUsageCacheStub).not.to.have.been.called;
+      });
+    });
+
+    it('reads more than 500 granted brands in bounded projected queries without hiding late rows', async () => {
+      workspaceRows = Array.from({ length: 501 }, (_, i) => ({
+        id: `brand-${i}`, semrush_sub_workspace_id: `workspace-${i}`,
+      }));
+      listViewableResourceIdsStub.resolves(new Set(workspaceRows.map((row) => row.id)));
+      const lastRow = { workspace_id: 'workspace-500', source_prompts: 12 };
+      promptUsageStub.resolves({ data: [lastRow], fetchedAt: 'now', freshUntil: 'later' });
+      const ctx = scopedContext();
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(200);
+      expect((await readBody(response)).data).to.deep.equal([lastRow]);
+      expect(workspaceQuery.in.callCount).to.equal(6);
+      expect(workspaceQuery.in.getCalls().flatMap((call) => call.args[1]))
+        .to.deep.equal(workspaceRows.map((row) => row.id));
+      expect(workspaceQuery.limit.getCalls().map((call) => call.args[0]))
+        .to.deep.equal([100, 100, 100, 100, 100, 1]);
+    });
+
+    [
+      { data: [], count: 1, error: null },
+      { data: [], count: null, error: null },
+      { data: null, count: 0, error: null },
+      { data: null, count: null, error: { message: 'private database details' } },
+    ].forEach((result, index) => {
+      it(`fails closed with a generic body for an incomplete or failed workspace read (${index})`, async () => {
+        workspaceQuery.limit.resolves(result);
+        const ctx = scopedContext();
+        const log = fakeLog();
+        const response = await ElementsController(ctx, log, ENV).getPromptUsage(ctx);
+        expect(response.status).to.equal(500);
+        expect(await readBody(response)).to.deep.equal({
+          error: 'internalServerError', message: 'Internal server error',
+        });
+        expect(log.error).to.have.been.called;
+        expect(promptUsageStub).not.to.have.been.called;
+      });
+    });
+
+    it('fails explicitly without PostgREST rather than returning an empty snapshot', async () => {
+      const ctx = scopedContext();
+      delete ctx.dataAccess.services.postgrestClient;
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(500);
+      expect(await readBody(response)).to.deep.equal({
+        error: 'internalServerError', message: 'Internal server error',
+      });
+      expect(listViewableResourceIdsStub).not.to.have.been.called;
+      expect(promptUsageStub).not.to.have.been.called;
+    });
+
+    it('rejects incomplete group discovery rather than silently hiding granted rows', async () => {
+      const ctx = scopedContext();
+      ctx.attributes.facs.subjectGroupIds = Array.from({ length: 101 }, (_, i) => String(i + 1));
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(500);
+      expect(await readBody(response)).to.deep.equal({
+        error: 'internalServerError', message: 'Internal server error',
+      });
+      expect(listViewableResourceIdsStub).not.to.have.been.called;
+      expect(promptUsageStub).not.to.have.been.called;
+    });
+
+    it('returns 409 before visibility lookups when the parent workspace is unconfigured', async () => {
+      const ctx = scopedContext();
+      ctx.dataAccess.Organization.findById.resolves({ getImsOrgId: () => 'customer@AdobeOrg' });
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(409);
+      expect(listViewableResourceIdsStub).not.to.have.been.called;
+      expect(workspaceQuery.select).not.to.have.been.called;
+      expect(promptUsageStub).not.to.have.been.called;
+    });
+
+    it('returns all customer workspace rows and freshness metadata', async () => {
+      const ctx = fakeContext({ url: 'https://api.example.com/prompt-usage' });
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(200);
+      expect(await readBody(response)).to.deep.equal(await promptUsageStub.firstCall.returnValue);
+      expect(promptUsageStub).to.have.been.calledOnceWithExactly(WORKSPACE_ID, undefined);
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+      expect(ctx.dataAccess.Organization.findById).to.have.been.calledOnceWithExactly(ORG_ID);
+      expect(accessControlHasAccessStub).to.have.been.calledOnceWithExactly(
+        await ctx.dataAccess.Organization.findById.firstCall.returnValue,
+      );
+      expect(exchangePromiseTokenStub).not.to.have.been.called;
+    });
+
+    ['ims', 'jwt'].forEach((authType) => {
+      it(`checks organization access for a ${authType} caller before creating the cache`, async () => {
+        accessControlHasAccessStub.resolves(false);
+        const ctx = fakeContext({ authType, isS2SConsumer: authType === 'jwt' });
+        const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+        expect(response.status).to.equal(403);
+        expect(accessControlHasAccessStub).to.have.been.calledOnce;
+        expect(createPromptUsageCacheStub).not.to.have.been.called;
+        expect(promptUsageStub).not.to.have.been.called;
+      });
+    });
+
+    it('uses the path organization and its authorized workspace, without a brand parameter', async () => {
+      const otherOrgId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      const organization = {
+        getId: () => otherOrgId,
+        getSemrushWorkspaceId: () => 'authorized-parent-workspace',
+      };
+      const ctx = fakeContext({
+        params: { spaceCatId: otherOrgId },
+        org: organization,
+        url: `https://api.example.com/v2/orgs/${otherOrgId}/serenity/prompt-usage/snapshot`,
+      });
+      delete ctx.params.brandId;
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(200);
+      expect(ctx.dataAccess.Organization.findById).to.have.been.calledOnceWithExactly(otherOrgId);
+      expect(accessControlHasAccessStub).to.have.been.calledOnceWithExactly(organization);
+      expect(promptUsageStub).to.have.been.calledOnceWithExactly(
+        'authorized-parent-workspace',
+        undefined,
+      );
+    });
+
+    it('does not access the cache when the path organization is missing', async () => {
+      const ctx = fakeContext({ org: null });
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(404);
+      expect(accessControlHasAccessStub).not.to.have.been.called;
+      expect(createPromptUsageCacheStub).not.to.have.been.called;
+    });
+
+    it('does not access the cache for a denied organization', async () => {
+      accessControlHasAccessStub.resolves(false);
+      const ctx = fakeContext();
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(403);
+      expect(promptUsageStub).not.to.have.been.called;
+    });
+
+    it('rejects caller-supplied workspace overrides', async () => {
+      const ctx = fakeContext({ url: 'https://api.example.com/prompt-usage?workspaceId=foreign' });
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(400);
+      expect(promptUsageStub).not.to.have.been.called;
+    });
+
+    it('fails explicitly when the parent workspace is unconfigured', async () => {
+      const ctx = fakeContext({ org: { getId: () => ORG_ID } });
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(409);
+      expect(promptUsageStub).not.to.have.been.called;
+    });
+
+    it('returns a retryable 503 while another Lambda refreshes the snapshot', async () => {
+      promptUsageStub.rejects(new PromptUsagePendingError(7));
+      const ctx = fakeContext({ url: 'https://api.example.com/prompt-usage/snapshot' });
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(503);
+      expect(response.headers.get('retry-after')).to.equal('7');
+      expect((await readBody(response)).error).to.equal('promptUsagePending');
+    });
+  });
 
   describe('requested-brand identity failure boundaries', () => {
     [
@@ -3946,7 +4267,7 @@ describe('ElementsController', () => {
       expect(serviceStub.getResponseFeed).to.have.been.calledTwice;
     });
 
-    it('HEAD counts the entire brand with one minimal page and no project restriction', async () => {
+    it('HEAD checks brand freshness from the shared customer snapshot', async () => {
       const ctx = validContext({
         url: feedUrl('?date=2026-09-07&offset=20&pageSize=25'),
       });
@@ -3956,11 +4277,13 @@ describe('ElementsController', () => {
       const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
       expect(res.status).to.equal(200);
       expect(await res.text()).to.equal('');
-      expect(res.headers.get('x-response-row-count')).to.equal('5432');
+      expect(res.headers.get('x-response-row-count')).to.equal('1');
+      expect(res.headers.get('x-response-available')).to.equal('true');
       expect(res.headers.get('cache-control')).to.equal('no-store');
-      expect(serviceStub.getResponseFeed).to.have.been.calledOnceWithExactly(SUB_WORKSPACE_ID, {
-        date: '2026-09-07', offset: 0, pageSize: 1, maxUpstreamBytes: 8 * 1024 * 1024,
+      expect(promptUsageStub).to.have.been.calledOnceWithExactly(WORKSPACE_ID, {
+        minimumFetchedAt: Date.parse('2026-09-07T00:00:00Z'),
       });
+      expect(serviceStub.getResponseFeed).not.to.have.been.called;
     });
 
     ['listResponseFeed', 'headResponseFeed'].forEach((method) => {
@@ -3999,7 +4322,8 @@ describe('ElementsController', () => {
         });
         const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
         expect(res.status).to.equal(200);
-        expect(serviceStub.getResponseFeed).to.have.been.calledOnce;
+        expect(method === 'listResponseFeed' ? serviceStub.getResponseFeed : promptUsageStub)
+          .to.have.been.calledOnce;
         if (method === 'listResponseFeed') {
           const body = await readBody(res);
           expect(body.slice.markets).to.deep.equal([
@@ -4026,7 +4350,8 @@ describe('ElementsController', () => {
         });
         const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
         expect(res.status).to.equal(200);
-        expect(serviceStub.getResponseFeed).to.have.been.calledOnce;
+        expect(method === 'listResponseFeed' ? serviceStub.getResponseFeed : promptUsageStub)
+          .to.have.been.calledOnce;
         if (method === 'listResponseFeed') {
           const body = await readBody(res);
           const market = { geoTargetId: 2840, languageCode: 'en', region: 'US' };
@@ -4072,10 +4397,12 @@ describe('ElementsController', () => {
       it(`${method} preserves rate limits in brand mode`, async () => {
         const ctx = validContext({ url: feedUrl('?date=2026-09-07') });
         serviceStub.getResponseFeed.rejects(new AdminRateLimitError('61'));
+        promptUsageStub.rejects(new AdminRateLimitError('61'));
         const res = await ElementsController(ctx, fakeLog(), ENV)[method](ctx);
         expect(res.status).to.equal(429);
         expect(res.headers.get('retry-after')).to.equal('61');
-        expect(serviceStub.getResponseFeed).to.have.been.calledOnce;
+        expect(method === 'listResponseFeed' ? serviceStub.getResponseFeed : promptUsageStub)
+          .to.have.been.calledOnce;
       });
     });
 
@@ -4150,7 +4477,7 @@ describe('ElementsController', () => {
       });
     });
 
-    it('HEAD probes one row at offset zero and returns the total count without a body', async () => {
+    it('HEAD ignores paging after validation and returns brand readiness without a body', async () => {
       serviceStub.getResponseFeed.resolves({
         ...FEED_RESULT,
         page: {
@@ -4163,18 +4490,15 @@ describe('ElementsController', () => {
       const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
       expect(res.status).to.equal(200);
       expect(await res.text()).to.equal('');
-      expect(res.headers.get('x-response-row-count')).to.equal('46');
+      expect(res.headers.get('x-response-row-count')).to.equal('1');
+      expect(res.headers.get('x-latest-execution-day')).to.equal('2026-09-08');
       expect(res.headers.get('cache-control')).to.equal('no-store');
-      expect(serviceStub.getResponseFeed).to.have.been.calledOnceWith(SUB_WORKSPACE_ID, {
-        projectId: PROJECT_ID_A,
-        date: '2026-09-07',
-        offset: 0,
-        pageSize: 1,
-        maxUpstreamBytes: 8 * 1024 * 1024,
-      });
+      expect(serviceStub.getResponseFeed).not.to.have.been.called;
+      expect(promptUsageStub).to.have.been.calledOnce;
     });
 
     it('HEAD distinguishes an empty corpus from available responses', async () => {
+      promptUsageStub.resolves({ data: [], fetchedAt: '2026-09-08T12:00:00Z' });
       serviceStub.getResponseFeed.resolves({
         data: [],
         page: {
@@ -4188,6 +4512,49 @@ describe('ElementsController', () => {
       expect(await res.text()).to.equal('');
     });
 
+    it('HEAD preserves refresh deferral without publishing readiness headers', async () => {
+      promptUsageStub.rejects(new PromptUsagePendingError(5));
+      const ctx = validContext();
+      const response = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(response.status).to.equal(503);
+      expect(response.headers.get('retry-after')).to.equal('5');
+      expect(response.headers.get('x-response-available')).to.equal(null);
+      expect(response.headers.get('x-response-row-count')).to.equal(null);
+      expect(await response.text()).to.equal('');
+    });
+
+    it('HEAD rejects future Mondays rather than repeatedly refreshing an uncacheable cutoff', async () => {
+      const future = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+      future.setUTCDate(future.getUTCDate() - ((future.getUTCDay() + 6) % 7));
+      const ctx = validContext({ url: feedUrl(`?date=${future.toISOString().slice(0, 10)}`) });
+      const response = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(response.status).to.equal(400);
+      expect(promptUsageStub).not.to.have.been.called;
+    });
+
+    [
+      ['2026-09-06T00:00:00Z', false],
+      ['2026-09-07T00:00:00Z', true],
+      ['2026-09-08T00:00:00Z', true],
+      [null, false],
+    ].forEach(([day, available]) => {
+      it(`HEAD compares the UTC execution day ${day} against Monday inclusively`, async () => {
+        promptUsageStub.resolves({
+          data: [
+            { workspace_id: 'another-brand', latest_execution_day: '2026-09-10T00:00:00Z' },
+            { workspace_id: SUB_WORKSPACE_ID, latest_execution_day: day },
+          ],
+          fetchedAt: '2026-09-08T12:00:00Z',
+        });
+        const ctx = validContext();
+        const response = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+        expect(response.status).to.equal(200);
+        expect(response.headers.get('x-response-available')).to.equal(String(available));
+        expect(response.headers.get('x-response-row-count')).to.equal(available ? '1' : '0');
+        expect(serviceStub.getResponseFeed).not.to.have.been.called;
+      });
+    });
+
     it('HEAD does not apply the outbound JSON body ceiling to a bodyless response', async () => {
       const ctx = validContext();
       const res = await ElementsController(ctx, fakeLog(), {
@@ -4199,23 +4566,8 @@ describe('ElementsController', () => {
       expect(await res.text()).to.equal('');
     });
 
-    it('HEAD rejects invalid brand_mentions during upstream validation without a count or body', async () => {
-      const { transformBrandClaimsResponsesResponse } = await esmock(
-        '../../src/support/elements/definitions/brand-claims-responses.js',
-        {
-          '../../src/support/elements/errors.js': {
-            ElementsTransportError: MockElementsTransportError,
-          },
-        },
-      );
-      serviceStub.getResponseFeed.callsFake(async () => transformBrandClaimsResponsesResponse({
-        blocks: {
-          data: [{
-            ...FEED_RESULT.data[0], project_id: PROJECT_ID_A, brand_mentions: null,
-          }],
-          data_statistics: [{ rowCount: 1 }],
-        },
-      }));
+    it('HEAD rejects malformed usage snapshots without a count or body', async () => {
+      promptUsageStub.rejects(new MockElementsTransportError(502, 'Malformed prompt usage data'));
       const ctx = validContext();
       const log = fakeLog();
       const res = await ElementsController(ctx, log, ENV).headResponseFeed(ctx);
@@ -4224,7 +4576,7 @@ describe('ElementsController', () => {
       expect(res.headers.get('x-response-row-count')).to.equal(null);
       expect(res.headers.get('cache-control')).to.equal('no-store');
       expect(log.error).to.have.been.calledWithMatch(
-        'Malformed Brand Claims Elements response at blocks.data[0].brand_mentions',
+        'Malformed prompt usage data',
       );
     });
 
@@ -4289,6 +4641,7 @@ describe('ElementsController', () => {
       ['listResponseFeed', 'headResponseFeed'].forEach((method) => {
         it(`${method} preserves admin 429 with Retry-After=${retryAfter}`, async () => {
           serviceStub.getResponseFeed.rejects(new AdminRateLimitError(retryAfter));
+          promptUsageStub.rejects(new AdminRateLimitError(retryAfter));
           const log = fakeLog();
           const ctx = validContext({ log });
           const res = await ElementsController(ctx, log, ENV)[method](ctx);
@@ -4307,7 +4660,7 @@ describe('ElementsController', () => {
 
     [429, 500, 504].forEach((upstreamStatus) => {
       it(`HEAD preserves failure semantics for upstream status ${upstreamStatus}`, async () => {
-        serviceStub.getResponseFeed.rejects(
+        promptUsageStub.rejects(
           new MockElementsTransportError(upstreamStatus, 'upstream failed'),
         );
         const log = fakeLog();
@@ -4320,28 +4673,25 @@ describe('ElementsController', () => {
       });
     });
 
-    it('HEAD suppresses the authentication error body for a missing IMS bearer', async () => {
+    it('HEAD uses the shared snapshot without requiring an upstream IMS bearer', async () => {
       const ctx = validContext({ bearer: null });
       const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
-      expect(res.status).to.equal(401);
+      expect(res.status).to.equal(200);
       expect(await res.text()).to.equal('');
-      expect(res.headers.get('x-response-row-count')).to.equal(null);
+      expect(res.headers.get('x-response-row-count')).to.equal('1');
       expect(serviceStub.getResponseFeed).to.not.have.been.called;
     });
 
     it('HEAD uses S2S authentication and propagates missing upstream configuration', async () => {
-      createElementsTransportStub.throws(new ErrorWithStatusCode('missing S2S key', 503));
+      createPromptUsageCacheStub.throws(new ErrorWithStatusCode('missing S2S key', 503));
       const ctx = validContext({ authType: 'jwt', isS2SConsumer: true, bearer: null });
       const log = fakeLog();
       const res = await ElementsController(ctx, log, ENV).headResponseFeed(ctx);
       expect(res.status).to.equal(503);
       expect(await res.text()).to.equal('');
-      expect(createElementsTransportStub).to.have.been.calledWithMatch({
+      expect(createPromptUsageCacheStub).to.have.been.calledWithMatch({
         env: ENV,
-        imsToken: undefined,
-        isS2SConsumer: true,
         log,
-        requestContext: sinon.match({ source: 'elements-controller' }),
       });
       expect(serviceStub.getResponseFeed).to.not.have.been.called;
       expect(log.error).to.have.been.called;

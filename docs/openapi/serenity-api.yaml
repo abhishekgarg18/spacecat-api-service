@@ -3155,45 +3155,57 @@ v2-serenity-brand-presence-responses:
 
   head:
     tags: [serenity]
-    summary: Check whether a Brand Claims brand or market slice contains responses
+    summary: Check brand execution freshness for Brand Claims admission
     description: |
       Applies the GET operation's organization, brand, sub-workspace, query, and
-      owned-market checks, with the same brand-versus-market selection.
-      Queries the same production Semrush element using offset 0 and pageSize 1;
-      this is not a native upstream HEAD request. The probed row undergoes GET's strict
-      upstream validation, including brand_mentions; malformed values return a bodyless
-      502 rather than a successful count. Application-returned responses
-      have no body, including on errors, and use Cache-Control: no-store.
+      owned-market checks. Reads the customer's rows from the same 24-hour global prompt-usage snapshot as
+      GET /v2/orgs/{spaceCatId}/serenity/prompt-usage/snapshot, not the execution feed.
+      Readiness is brand-wide, regardless of optional market selectors or model:
+      latest_execution_day on or after the requested Monday is sufficient.
+      This does not guarantee response rows for a particular market, model, or date.
+      Application-returned responses have no body, including on errors, and use Cache-Control: no-store.
       Adapter-generated errors and gateway/CDN-generated responses may differ;
-      callers must require a valid count header on a 200 response.
+      callers must require a valid availability header on a 200 response.
 
-      HTTP 200 alone does not indicate data availability: read X-Response-Row-Count.
-      Zero means the selected brand-or-market/Monday corpus is empty; a positive count means
-      responses are available. Error responses omit this header and must not be
-      interpreted as an empty successful feed.
+      HTTP 200 alone does not indicate readiness: read X-Response-Available.
+      X-Response-Row-Count is retained for existing admission callers as a deprecated
+      0/1 availability indicator, NOT an exact execution-row count.
+      Missing workspace rows or null execution days mean unavailable.
+      Malformed data and cache/refresh failures are errors, never successful negatives.
+      A snapshot fetched before the requested Monday is refreshed even within its TTL.
+      Future Mondays are rejected with 400.
+      Errors omit availability headers and must not be interpreted as an empty feed.
       Optional offset/pageSize parameters are validated as for GET but do not change
-      the one-row availability probe.
+      the snapshot lookup.
     operationId: headSerenityBrandPresenceResponses
     security: *responseFeedSecurity
     parameters:
       - name: offset
         in: query
         required: false
-        description: Validated for GET compatibility; the probe always uses offset 0.
+        description: Validated for GET compatibility; ignored by the snapshot lookup.
         schema: *responseFeedOffsetSchema
       - name: pageSize
         in: query
         required: false
-        description: Validated for GET compatibility; the probe always requests one row.
+        description: Validated for GET compatibility; ignored by the snapshot lookup.
         schema: { type: integer, minimum: 1, maximum: 500 }
     responses:
       '200':
-        description: Slice checked; inspect the count header to determine availability.
+        description: Snapshot checked; inspect the availability header.
         headers:
           X-Response-Row-Count:
-            description: Total responses in the selected brand-or-market/Monday slice; brand mode returns the brand total.
+            description: Deprecated compatibility indicator (0 or 1), not an exact row count.
             required: true
-            schema: { type: integer, minimum: 0 }
+            schema: { type: integer, enum: [0, 1] }
+          X-Response-Available:
+            description: Whether the brand's latest execution day is on or after the requested Monday.
+            required: true
+            schema: { type: string, enum: ['true', 'false'] }
+          X-Latest-Execution-Day:
+            schema: { type: string, format: date }
+          X-Snapshot-Fetched-At:
+            schema: { type: string, format: date-time }
           Cache-Control:
             schema: { type: string, enum: [no-store] }
       '400':
@@ -3210,9 +3222,92 @@ v2-serenity-brand-presence-responses:
       '502':
         description: Upstream request, timeout, or response validation failed. An upstream 404 is returned as 404 (`elementsNotFound`) instead.
       '503':
-        description: Required data access or upstream credential configuration unavailable.
+        description: Configuration unavailable, refresh in progress, or retry cooldown active.
+        headers:
+          Retry-After:
+            schema: { type: string }
       '500':
         description: Internal error.
+
+v2-serenity-prompt-usage-snapshot:
+  get:
+    tags: [serenity]
+    operationId: getSerenityPromptUsageSnapshot
+    summary: Read one customer's prompt usage across all brand workspaces
+    description: |
+      Organization-authorized snapshot from Semrush SEO element 919badf7.
+      Does not accept query parameters or caller-selected upstream workspace IDs.
+      Includes configured prompt counts by origin/source and latest execution day,
+      not execution-row counts. Shared with Brand Claims HEAD admission.
+      Cached globally for 24 hours per upstream credential and fixed execution workspace.
+      Only rows matching the authorized organization's parent workspace are returned.
+      Resource-scoped LLMO callers in FACS-enabled organizations additionally receive
+      only rows for brands they may view. No viewable brands yields empty data;
+      visibility lookup failures return an error rather than unfiltered rows.
+      Callers with no grants, only can_configure grants, or grants only on brands
+      without a sub-workspace receive 200 with empty data, not 403. An empty
+      collection therefore does not prove that the organization has no usage.
+      S2S consumers require brand:read, as for Brand Claims admission.
+      Concurrent cache misses share one refresh lease; callers must honor Retry-After.
+    security:
+      - session_token: []
+    parameters:
+      - name: spaceCatId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    responses:
+      '200':
+        description: Complete customer snapshot; an empty data array is valid.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data, fetchedAt, freshUntil]
+              properties:
+                fetchedAt: { type: string, format: date-time }
+                freshUntil: { type: string, format: date-time }
+                data:
+                  type: array
+                  items:
+                    type: object
+                    required: [customer_ws_id, workspace_id, workspace, latest_execution_day, projects, source_prompts, origin_ai, origin_human, origin_other]
+                    properties:
+                      customer_ws_id: { type: string }
+                      workspace_id: { type: string }
+                      workspace: { type: string }
+                      latest_execution_day: { type: [string, 'null'], format: date-time }
+                      projects: { type: integer, minimum: 0 }
+                      source_prompts: { type: integer, minimum: 0 }
+                      origin_ai: { type: integer, minimum: 0 }
+                      origin_human: { type: integer, minimum: 0 }
+                      origin_other: { type: integer, minimum: 0 }
+                      src_ai_onboarding: { type: integer, minimum: 0 }
+                      src_base_url: { type: integer, minimum: 0 }
+                      src_citation_attempt: { type: integer, minimum: 0 }
+                      src_config: { type: integer, minimum: 0 }
+                      src_drs: { type: integer, minimum: 0 }
+                      src_flow: { type: integer, minimum: 0 }
+                      src_gsc: { type: integer, minimum: 0 }
+                      src_other: { type: integer, minimum: 0 }
+                      src_semrush: { type: integer, minimum: 0 }
+                      src_synthetic_personas: { type: integer, minimum: 0 }
+      '400': { $ref: './responses.yaml#/400' }
+      '403':
+        description: Caller lacks organization access.
+      '404':
+        description: Organization not found.
+      '409':
+        description: Customer parent workspace is unconfigured.
+      '429': { $ref: './responses.yaml#/semrush-admin-rate-limited' }
+      '502':
+        description: Upstream request or schema validation failed.
+      '503':
+        description: Cache configuration unavailable, refresh pending, or shared cooldown active.
+        headers:
+          Retry-After:
+            schema: { type: string }
+      '500': { $ref: './responses.yaml#/500' }
 
 v2-serenity-brand-presence-subreddits:
   parameters:

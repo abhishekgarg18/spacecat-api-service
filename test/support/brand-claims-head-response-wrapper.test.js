@@ -74,6 +74,25 @@ describe('brandClaimsHeadResponseWrapper', () => {
     const original = new Response('result', {
       headers: { 'x-response-row-count': '0' },
     });
+
+    it('removes all readiness metadata on failures returned by inner wrappers', async () => {
+      const handler = brandClaimsHeadResponseWrapper(async () => new Response('denied', {
+        status: 403,
+        headers: {
+          'x-response-row-count': '1',
+          'x-response-available': 'true',
+          'x-latest-execution-day': '2026-10-27',
+          'x-snapshot-fetched-at': '2026-10-28T00:00:00Z',
+        },
+      }));
+      const response = await handler({ method: 'HEAD', url: path }, {});
+      for (const name of [
+        'x-response-row-count', 'x-response-available', 'x-latest-execution-day', 'x-snapshot-fetched-at',
+      ]) {
+        expect(response.headers.get(name)).to.equal(null);
+      }
+      expect(await response.text()).to.equal('');
+    });
     const handler = brandClaimsHeadResponseWrapper(async () => original);
     const head = await handler({ method: 'HEAD', url: path }, {});
     expect(head.headers.get('x-response-row-count')).to.equal('0');

@@ -440,6 +440,13 @@ export async function seedBrandClaimsHeadFixture() {
   await insertRows('brand_to_semrush_projects', [brandClaimsEmptyProject], { asWriter: true });
 }
 
+export async function seedBrandClaimsSnapshotAccessFixture() {
+  await insertRows(
+    'facs_access_mappings',
+    facsListReadsMappings.filter((row) => row.resource_id === BRAND_1_ID),
+  );
+}
+
 export async function seedSentimentAnalysisProjectFixture() {
   await insertRows(
     'brand_to_semrush_projects',

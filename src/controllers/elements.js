@@ -18,9 +18,16 @@ import { hasText, isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spaceca
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 
 import { getBrandIdentity, brandOwnsPrimarySite } from '../support/brands-storage.js';
+import {
+  listViewableResourceIds, resolveSubjectGroupIds,
+} from '../support/state-access-mapping-utils.js';
+import { isFacsRebacResource } from '../routes/facs-capabilities.js';
 import { createElementsTransport } from '../support/elements/elements-transport.js';
 import { ElementsTransportError } from '../support/elements/errors.js';
 import { ElementsResponseTooLargeError } from '../support/elements/response-too-large-error.js';
+import {
+  createPromptUsageCache, PromptUsagePendingError,
+} from '../support/elements/prompt-usage-cache.js';
 import AdminRateLimitError from '../support/elements/admin-rate-limit-error.js';
 import { elementsRequestLogContext } from '../support/elements/request-log-context.js';
 import { createElementsService } from '../support/elements/elements-service.js';
@@ -235,6 +242,12 @@ function configuredByteLimit(env, name, fallback) {
 
 function mapError(e, log, reqCtx, onMappedError) {
   const requestContext = reqCtx ?? {};
+  if (e instanceof PromptUsagePendingError) {
+    log.warn('Prompt usage snapshot refresh pending');
+    return createResponse({ error: 'promptUsagePending', message: e.message }, 503, {
+      'Retry-After': e.retryAfter, 'Cache-Control': 'no-store',
+    });
+  }
   if (e instanceof AdminRateLimitError) {
     const errorToken = 'semrushAdminRateLimited';
     onMappedError?.({ status: 429, error: errorToken });
@@ -1498,6 +1511,14 @@ function sentimentAnalysisScope(ctx, brand, projectId, markets, filters) {
   };
 }
 
+function promptUsageParentWorkspace(organization) {
+  const workspaceId = organization?.getSemrushWorkspaceId?.();
+  if (!hasText(workspaceId)) {
+    throw new ErrorWithStatusCode('Organization has no Semrush workspace', 409);
+  }
+  return workspaceId;
+}
+
 export default function ElementsController(context, log, env) {
   if (!isNonEmptyObject(context)) {
     throw new Error('Context required');
@@ -1547,6 +1568,77 @@ export default function ElementsController(context, log, env) {
       log,
     );
   }
+
+  async function promptUsage(ctx, options, organization) {
+    const org = organization
+      ?? await ctx.dataAccess.Organization.findById(ctx.params.spaceCatId);
+    const parentWorkspaceId = promptUsageParentWorkspace(org);
+    return createPromptUsageCache({ env, log }).get(parentWorkspaceId, options);
+  }
+
+  const getPromptUsage = async (ctx) => {
+    try {
+      const access = await authorizeOrgAccess(ctx, { routeLabel: 'prompt-usage' });
+      if (access.error) {
+        return access.error;
+      }
+      if (Object.keys(extractQuery(ctx)).length > 0) {
+        return badRequest('Prompt usage does not accept query parameters');
+      }
+      promptUsageParentWorkspace(access.organization);
+      const facs = ctx.attributes?.facs;
+      const hasFacsCapability = facs?.enabled
+        && ctx.attributes?.authInfo?.hasFacsPermission?.(`${facs.product.toLowerCase()}/can_view`);
+      let viewableWorkspaces;
+      if (facs?.enabled && !hasFacsCapability && isFacsRebacResource(facs.product, 'brand')) {
+        const postgrestClient = ctx.dataAccess.services?.postgrestClient;
+        if (typeof postgrestClient?.from !== 'function') {
+          throw new Error('Prompt usage visibility requires PostgREST');
+        }
+        const viewable = await listViewableResourceIds(postgrestClient, {
+          imsOrgId: access.organization.getImsOrgId(),
+          product: facs.product,
+          resourceType: 'brand',
+          subjectId: facs.subjectId,
+          subjectGroupIds: resolveSubjectGroupIds(ctx, { requireComplete: true }),
+          requireComplete: true,
+        });
+        const brandIds = [...viewable];
+        const batches = [];
+        for (let offset = 0; offset < brandIds.length; offset += 100) {
+          batches.push(brandIds.slice(offset, offset + 100));
+        }
+        const brands = await mapWithConcurrency(batches, FANOUT_CONCURRENCY, async (ids) => {
+          const { data, error, count } = await postgrestClient.from('brands')
+            .select('id, semrush_sub_workspace_id', { count: 'exact' })
+            .eq('organization_id', ctx.params.spaceCatId)
+            .neq('status', 'deleted')
+            .in('id', ids)
+            .limit(ids.length);
+          if (error) {
+            throw new Error('Prompt usage brand workspace lookup failed', { cause: error });
+          }
+          if (!Array.isArray(data) || !Number.isInteger(count) || count !== data.length) {
+            throw new Error('Incomplete prompt usage brand workspace lookup');
+          }
+          return data;
+        });
+        // Snapshot rows carry workspace IDs; provisioning enforces exclusive brand ownership.
+        viewableWorkspaces = new Set(brands.flat()
+          .filter((brand) => hasText(brand.semrush_sub_workspace_id))
+          .map((brand) => brand.semrush_sub_workspace_id));
+      }
+      const snapshot = await promptUsage(ctx, undefined, access.organization);
+      return ok({
+        ...snapshot,
+        data: viewableWorkspaces
+          ? snapshot.data.filter((row) => viewableWorkspaces.has(row.workspace_id))
+          : snapshot.data,
+      }, { 'Cache-Control': 'no-store' });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
 
   /**
    * Shared scaffolding for the two URL Inspector KPI endpoints
@@ -3717,6 +3809,9 @@ export default function ElementsController(context, log, env) {
       if (new Date(`${date}T00:00:00Z`).getUTCDay() !== 1) {
         return badRequest('date must be a Monday');
       }
+      if (isHead && date > new Date().toISOString().slice(0, 10)) {
+        return badRequest('HEAD date must not be in the future');
+      }
 
       const parseInteger = (value, fallback, min, max, name) => {
         if (value === undefined) {
@@ -3772,6 +3867,22 @@ export default function ElementsController(context, log, env) {
         'BRAND_CLAIMS_MAX_OUTBOUND_BYTES',
         BRAND_CLAIMS_MAX_OUTBOUND_BYTES,
       );
+      if (isHead) {
+        const snapshot = await promptUsage(ctx, {
+          minimumFetchedAt: Date.parse(`${date}T00:00:00Z`),
+        });
+        const row = snapshot.data.find((entry) => entry.workspace_id === workspaceId);
+        const latestDay = row?.latest_execution_day?.slice(0, 10);
+        const available = Boolean(latestDay && latestDay >= date);
+        return ok('', {
+          'X-Response-Available': String(available),
+          // Compatibility for deployed callers: HEAD now returns an availability bit,
+          // not the exact number of execution rows. GET retains its exact pagination.
+          'X-Response-Row-Count': available ? '1' : '0',
+          ...(latestDay && { 'X-Latest-Execution-Day': latestDay }),
+          'X-Snapshot-Fetched-At': snapshot.fetchedAt,
+        });
+      }
       const service = await buildService(ctx);
       const project = matches[0];
       // Omitting project_id is safe only in the brand-exclusive sub-workspace:
@@ -3779,15 +3890,10 @@ export default function ElementsController(context, log, env) {
       const result = await service.getResponseFeed(workspaceId, {
         ...(!brandScope && { projectId: project.semrushProjectId }),
         date,
-        offset: isHead ? 0 : offset,
-        pageSize: isHead ? 1 : pageSize,
+        offset,
+        pageSize,
         maxUpstreamBytes,
       });
-      if (isHead) {
-        return ok('', {
-          'X-Response-Row-Count': String(result.page.rowCount),
-        });
-      }
       const marketByProject = new Map();
       if (brandScope) {
         const marketByLocation = new Map(markets.map((market) => [
@@ -3855,7 +3961,14 @@ export default function ElementsController(context, log, env) {
     const response = await responseFeed(ctx, { method: 'HEAD' });
     const headers = { 'Cache-Control': 'no-store' };
     if (response.status === 200) {
-      headers['X-Response-Row-Count'] = response.headers.get('X-Response-Row-Count');
+      for (const name of [
+        'X-Response-Row-Count', 'X-Response-Available', 'X-Latest-Execution-Day',
+        'X-Snapshot-Fetched-At',
+      ]) {
+        if (response.headers.has(name)) {
+          headers[name] = response.headers.get(name);
+        }
+      }
     }
     for (const name of ['x-error', 'retry-after']) {
       if (response.headers.has(name)) {
@@ -4700,6 +4813,7 @@ export default function ElementsController(context, log, env) {
     listCitedDomains,
     listResponseFeed,
     headResponseFeed,
+    getPromptUsage,
     listSubreddits,
     listRedditThreads,
     listYoutubeVideos,

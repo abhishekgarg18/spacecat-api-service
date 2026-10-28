@@ -285,6 +285,8 @@ paths:
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses:
     # GET/HEAD share additive brand-wide mode; paired market selectors retain market mode.
     $ref: './serenity-api.yaml#/v2-serenity-brand-presence-responses'
+  /v2/orgs/{spaceCatId}/serenity/prompt-usage/snapshot:
+    $ref: './serenity-api.yaml#/v2-serenity-prompt-usage-snapshot'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/subreddits:
     $ref: './serenity-api.yaml#/v2-serenity-brand-presence-subreddits'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/reddit-threads:

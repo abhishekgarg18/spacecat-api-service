@@ -42,7 +42,12 @@ export function brandClaimsHeadResponseWrapper(fn) {
     headers.delete('content-length');
     headers.delete('content-encoding');
     if (response.status !== 200) {
-      headers.delete('x-response-row-count');
+      for (const name of [
+        'x-response-row-count', 'x-response-available', 'x-latest-execution-day',
+        'x-snapshot-fetched-at',
+      ]) {
+        headers.delete(name);
+      }
     }
     return new Response(null, { status: response.status, headers });
   };
