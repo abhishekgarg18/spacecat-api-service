@@ -1,3 +1,10 @@
+# [1.895.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.894.0...v1.895.0) (2026-10-28)
+
+
+### Features
+
+* **tokens:** opportunity quota summary on token-by-type (SITES-46872) ([#91](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/91)) ([20b9928](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/20b9928f0fa99ae00ca8fd869212d97d57a1aca2))
+
 # [1.894.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.893.2...v1.894.0) (2026-10-28)
 
 
