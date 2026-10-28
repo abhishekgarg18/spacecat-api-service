@@ -1,3 +1,10 @@
+# [1.894.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.893.2...v1.894.0) (2026-10-28)
+
+
+### Features
+
+* add support for topic filter in the owned citations and third party citations serenity apis ([#296](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/296)) ([834dfd7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/834dfd74fee7b4be53cf7d7ad42e65be6925dc3e))
+
 ## [1.893.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.893.1...v1.893.2) (2026-10-27)
 
 
