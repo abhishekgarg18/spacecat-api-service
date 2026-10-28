@@ -1,3 +1,10 @@
+# [1.897.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.896.0...v1.897.0) (2026-10-28)
+
+
+### Features
+
+* **site-traffic:** return orders and revenue site totals on by-url (LLMO-8068) ([#273](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/273)) ([fa7deba](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fa7debaf8d6effe345b8ef09e0d54540028f60f3))
+
 # [1.896.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.895.1...v1.896.0) (2026-10-28)
 
 
