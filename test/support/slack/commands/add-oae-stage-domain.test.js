@@ -214,9 +214,9 @@ describe('AddOaeStageDomainCommand', () => {
         { tokowakaEnabled: true },
         { lastModifiedBy: 'slack-add-oae-stage-domain', isStageDomain: true },
       );
-      expect(mockConfig.updateEdgeOptimizeConfig).to.have.been.calledWith(
-        sinon.match({ stagingDomains: sinon.match.array }),
-      );
+      expect(mockConfig.updateEdgeOptimizeConfig.firstCall.args[0].stagingDomains).to.deep.equal([
+        { domain: STAGE_DOMAIN, id: 'stage-site-id-789' },
+      ]);
       expect(mockProdSite.save).to.have.been.calledOnce;
       expect(slackContext.say).to.have.been.calledWithMatch(/Successfully onboarded 1 stage domain/);
     });
@@ -319,6 +319,9 @@ describe('AddOaeStageDomainCommand', () => {
       await command.handleExecution(['example.com/docs', 'staging.otherdomain.com/docs'], slackContext);
 
       expect(slackContext.say).to.have.been.calledWithMatch(/Successfully onboarded 1 stage domain/);
+      expect(mockConfig.updateEdgeOptimizeConfig.firstCall.args[0].stagingDomains).to.deep.equal([
+        { domain: 'staging.otherdomain.com/docs', id: 'stage-site-id-789' },
+      ]);
     });
 
     it('allows stage domain with a different registered domain than prod (no base-domain check)', async () => {
@@ -390,6 +393,53 @@ describe('AddOaeStageDomainCommand', () => {
         'existing.example.com',
         STAGE_DOMAIN,
       ]);
+    });
+
+    it('stores the bare domain from a Slack link and preserves existing entries', async () => {
+      const existingEntry = {
+        domain: '<https://legacy.example.com|legacy.example.com>',
+        id: 'existing-id',
+      };
+      const slackFormattedDomain = '<https://www-vqa3.costco.com|www-vqa3.costco.com>';
+      const expectedDomain = 'www-vqa3.costco.com';
+      mockConfig.getEdgeOptimizeConfig.returns({ stagingDomains: [existingEntry] });
+
+      dataAccessStub.Site.findByBaseURL.callsFake((url) => Promise.resolve(
+        url === PROD_SITE_URL ? mockProdSite : null,
+      ));
+      dataAccessStub.Site.create.resolves(mockStageSite);
+      tokowakaClientStub.fetchMetaconfig.resolves(null);
+      tokowakaClientStub.createMetaconfig.resolves({ apiKeys: ['key1'] });
+
+      const command = AddOaeStageDomainCommand(context);
+      await command.handleExecution([PROD_SITE_INPUT, slackFormattedDomain], slackContext);
+
+      const updatedStagingDomains = mockConfig.updateEdgeOptimizeConfig
+        .firstCall.args[0].stagingDomains;
+      expect(updatedStagingDomains[0]).to.equal(existingEntry);
+      expect(updatedStagingDomains[1]).to.deep.equal({
+        domain: expectedDomain,
+        id: 'stage-site-id-789',
+      });
+      expect(slackContext.say.lastCall.args[0]).to.contain(`\`${expectedDomain}\``);
+      expect(slackContext.say.lastCall.args[0]).to.not.contain(slackFormattedDomain);
+    });
+
+    it('does not duplicate a domain already added through the REST API', async () => {
+      const existingEntry = { domain: STAGE_DOMAIN, id: 'stage-site-id-789' };
+      mockConfig.getEdgeOptimizeConfig.returns({ stagingDomains: [existingEntry] });
+      dataAccessStub.Site.findByBaseURL.callsFake((url) => Promise.resolve(
+        url === PROD_SITE_URL ? mockProdSite : mockStageSite,
+      ));
+      tokowakaClientStub.fetchMetaconfig.resolves({ apiKeys: ['key1'] });
+
+      const command = AddOaeStageDomainCommand(context);
+      await command.handleExecution([PROD_SITE_INPUT, STAGE_DOMAIN], slackContext);
+
+      expect(mockConfig.updateEdgeOptimizeConfig.firstCall.args[0].stagingDomains).to.deep.equal([
+        existingEntry,
+      ]);
+      expect(dataAccessStub.Site.create).to.not.have.been.called;
     });
 
     it('handles null edgeOptimizeConfig gracefully', async () => {

@@ -75,7 +75,8 @@ function AddOaeStageDomainCommand(context) {
       if (!stageBaseURL) {
         invalidDomains.push(domain);
       } else {
-        domainEntries.push({ domain, stageBaseURL });
+        const stageDomain = stageBaseURL.replace(/^https:\/\//, '');
+        domainEntries.push({ domain: stageDomain, stageBaseURL });
       }
     }
     if (invalidDomains.length > 0) {
