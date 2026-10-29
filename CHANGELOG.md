@@ -1,3 +1,10 @@
+# [1.903.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.902.0...v1.903.0) (2026-10-29)
+
+
+### Features
+
+* **security:** value estimation for security-xss (SITES-54515) ([#286](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/286)) ([c37284b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c37284ba4db9ce90f77449c6216389a05ad05691)), closes [Adobe-AEM-Sites/spacecat-audit-worker#83](https://github.com/Adobe-AEM-Sites/spacecat-audit-worker/issues/83) [Adobe-AEM-Sites/spacecat-audit-worker#75](https://github.com/Adobe-AEM-Sites/spacecat-audit-worker/issues/75)
+
 # [1.902.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.901.0...v1.902.0) (2026-10-29)
 
 
