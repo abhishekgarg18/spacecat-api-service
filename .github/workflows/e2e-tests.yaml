@@ -12,6 +12,8 @@ permissions:
 jobs:
   e2e-tests:
     runs-on: gh-hosted
+    outputs:
+      deployment-verified: ${{ github.event_name == 'workflow_dispatch' && steps.dev-revision.outcome == 'success' && steps.dev-stability.outcome == 'success' }}
     strategy:
       matrix:
         environment: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["dev"]' || '["prod", "dev"]') }}
@@ -37,6 +39,8 @@ jobs:
         run: node scripts/verify-dev-e2e.mjs before
 
       - name: Run tests
+        # Replace the existing command, do not add another E2E execution.
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/test-metrics@3c8f03f370f0ae3d6056606923d6f2da11c2f135
         env:
           ENVIRONMENT: ${{ matrix.environment }}
           AEM_E2E_IMPORT_API_KEY_PROD: ${{ matrix.environment == 'prod' && secrets.AEM_E2E_IMPORT_API_KEY_PROD || '' }}
@@ -44,8 +48,44 @@ jobs:
           USER_API_KEY: ${{ secrets.USER_API_KEY }}
           API_E2E_TESTS_CLIENT_ID_DEV: ${{ matrix.environment == 'dev' && secrets.API_E2E_TESTS_CLIENT_ID_DEV || '' }}
           API_E2E_TESTS_CLIENT_SECRET_DEV: ${{ matrix.environment == 'dev' && secrets.API_E2E_TESTS_CLIENT_SECRET_DEV || '' }}
-        run: npm run test-e2e ${{ github.event_name == 'workflow_dispatch' && '-- --forbid-pending' || '' }}
+        with:
+          command-json: ${{ github.event_name == 'workflow_dispatch' && '["npm","run","test-e2e","--","--forbid-pending"]' || '["npm","run","test-e2e"]' }}
+          suite: e2e
+          environment: ${{ matrix.environment }}
+          runner-profile: gh-hosted
+          deployed-revision: ${{ env.E2E_VERIFIED_DEV_VERSION || '' }}
+          deployment-verified-at-start: ${{ steps.dev-revision.outcome == 'success' }}
 
       - name: Verify DEV did not change during e2e
+        id: dev-stability
         if: always() && github.event_name == 'workflow_dispatch' && steps.dev-revision.outcome == 'success'
         run: node scripts/verify-dev-e2e.mjs after
+
+  test-metrics:
+    if: always()
+    needs: [e2e-tests]
+    runs-on: gh-hosted
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Download this E2E run's measurements
+        # Scheduled E2E has no verified deployment identity; it always collects only.
+        continue-on-error: ${{ github.event_name != 'workflow_dispatch' || vars.E2E_TEST_METRICS_MODE != 'enforce' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-metrics-*
+          path: ${{ runner.temp }}/test-metrics-results
+      - name: Report E2E runtime and memory without running tests again
+        if: always()
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/test-metrics-report@3c8f03f370f0ae3d6056606923d6f2da11c2f135
+        with:
+          results-directory: ${{ runner.temp }}/test-metrics-results
+          github-token: ${{ github.token }}
+          mode: ${{ github.event_name == 'workflow_dispatch' && vars.E2E_TEST_METRICS_MODE || 'collect' }}
+          expected-json: ${{ github.event_name == 'workflow_dispatch' && '[{"suite":"e2e","environment":"dev"}]' || '[{"suite":"e2e","environment":"prod"},{"suite":"e2e","environment":"dev"}]' }}
+          upstream-result: ${{ needs.e2e-tests.result }}
+          e2e-deployment-verified: ${{ needs.e2e-tests.outputs.deployment-verified == 'true' }}

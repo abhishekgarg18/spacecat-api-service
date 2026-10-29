@@ -64,8 +64,11 @@ describe('Live e2e workflow contract', () => {
       .to.equal(actionExpression("matrix.environment == 'prod' && secrets.AEM_E2E_IMPORT_API_KEY_PROD || ''"));
     expect(tests.env.AEM_E2E_IMPORT_API_KEY_DEV)
       .to.equal(actionExpression("matrix.environment == 'dev' && secrets.AEM_E2E_IMPORT_API_KEY_DEV || ''"));
-    expect(tests.run)
-      .to.equal(`npm run test-e2e ${actionExpression("github.event_name == 'workflow_dispatch' && '-- --forbid-pending' || ''")}`);
+    expect(tests.uses).to.match(/^Adobe-AEM-Sites\/mysticat-ci\/\.github\/actions\/test-metrics@[a-f0-9]{40}$/);
+    expect(tests.run).to.equal(undefined);
+    expect(tests.with['command-json']).to.equal(actionExpression(
+      'github.event_name == \'workflow_dispatch\' && \'["npm","run","test-e2e","--","--forbid-pending"]\' || \'["npm","run","test-e2e"]\'',
+    ));
   });
 
   it('verifies deployed revision before mutations and stability even after test failure', () => {

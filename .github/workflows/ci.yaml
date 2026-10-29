@@ -53,13 +53,17 @@ jobs:
   # it-postgres.
   ci:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    # v3.7.0 adds the it-postgres-timeout-minutes and it-postgres-ghcr-login inputs.
-    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@v3.7.0
+    # Metrics pilot: merged shared foundation PR #11 and artifact-isolation follow-up #12.
+    # Pin their main-reachable merge commit until explicitly adopting a published release.
+    # No release/tag is published automatically by this consumer change.
+    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@3c8f03f370f0ae3d6056606923d6f2da11c2f135
     with:
       service-name: api-service
       # Four unit-test workers use 3072 MiB per-process heaps on this four-core runner.
       # Treat --jobs and the heap ceiling in package.json as a paired memory budget.
       build-runner: gh-hosted-linux-ubuntu24-4core
+      test-metrics: true
+      test-metrics-mode: ${{ vars.TEST_METRICS_MODE || 'collect' }}
       validate-pr-title: true
       docs-lint: true
       it-postgres: true
