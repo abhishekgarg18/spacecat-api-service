@@ -3361,6 +3361,7 @@ Opportunity:
         - $ref: '#/BrokenBacklinksOpportunityData'
         - $ref: '#/BrokenInternalLinksOpportunityData'
         - $ref: '#/CWVOpportunityData'
+        - $ref: '#/SecurityOpportunityData'
     origin:
       $ref: '#/OpportunityOrigin'
     title:
@@ -4186,6 +4187,63 @@ CWVOpportunityData:
       type: number
       description: Projected Traffic Value, calculated by multiplying the Projected Traffic Lost by the Cost Per Click (CPC) value.
   additionalProperties: true
+SecurityOpportunityData:
+  description: |
+    Estimated value stored on security opportunities (`security-vulnerabilities`,
+    `security-permissions`, `security-permissions-redundant`, `security-csp`, `security-xss`).
+    Server-computed; recomputed by the audit, or for `security-xss` whenever a finding is added,
+    removed or changes status. Older opportunities may not have these fields.
+  type: object
+  properties:
+    laborSaved:
+      description: One-time labor saved by resolving the open items.
+      type: object
+      properties:
+        hours:
+          $ref: '#/NumberRange'
+        usd:
+          $ref: '#/NumberRange'
+    riskAvoided:
+      description: Annual security risk avoided. Present only while at least one item is open and the type carries risk.
+      type: object
+      properties:
+        annual:
+          $ref: '#/NumberRange'
+        category:
+          type: string
+          example: 'security'
+    valueMeta:
+      description: Inputs used for the estimate.
+      type: object
+      properties:
+        model:
+          type: string
+          example: 'security-xss-value-v1'
+        unit:
+          type: string
+          example: 'finding'
+        rawUnits:
+          type: integer
+          description: Open items counted before any cap.
+          example: 1
+        units:
+          type: integer
+          description: Units priced after any cap.
+          example: 1
+        rate:
+          type: number
+          description: Hourly rate in USD.
+          example: 350
+  additionalProperties: true
+NumberRange:
+  type: object
+  properties:
+    low:
+      type: number
+      example: 700
+    high:
+      type: number
+      example: 2100
 CWVGuidance:
   description: Guidance specific to Core Web Vitals improvements opportunity
   type: object

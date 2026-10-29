@@ -5512,6 +5512,171 @@ describe('Suggestions Controller', () => {
     expect(bulkPatchResponse.suggestions[1]).to.have.property('message', 'Validation error');
   });
 
+  describe('security-xss value refresh', () => {
+    let refreshStub;
+    let XssController;
+    let xssController;
+
+    before(async () => {
+      XssController = await esmock('../../src/controllers/suggestions.js', {
+        '../../src/support/security-xss-value.js': {
+          refreshSecurityXssValue: (...args) => refreshStub(...args),
+        },
+        '../../src/support/utils.js': {
+          getIMSPromiseToken: async () => ({ promise_token: 'promiseTokenExample' }),
+          getIsSummitPlgEnabled: async () => false,
+        },
+      });
+    });
+
+    beforeEach(() => {
+      refreshStub = sandbox.stub().resolves(true);
+      xssController = XssController({
+        dataAccess: mockSuggestionDataAccess, pathInfo: { headers: {} }, ...authContext,
+      }, mockSqs, {
+        AUTOFIX_JOBS_QUEUE: 'https://autofix-jobs-queue',
+        LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'https://llmo-experimentation-engine-queue',
+      });
+    });
+
+    it('refreshes the validated opportunity once after suggestions are created', async () => {
+      const response = await xssController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [suggs[0], suggs[1]],
+        ...context,
+      });
+      expect(response.status).to.equal(207);
+      expect(refreshStub).to.have.been.calledOnce;
+      expect(refreshStub.firstCall.args[0].Opportunity).to.equal(mockSuggestionDataAccess.Opportunity);
+      expect(refreshStub.firstCall.args[1]).to.equal(opportunity);
+    });
+
+    it('rejects a create for an opportunity of another site before writing anything', async () => {
+      opportunity.getSiteId.returns('7f3e0cf3-6b5f-4c56-9e1a-8d2f3b4c5a6e');
+      const response = await xssController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [suggs[0]],
+        ...context,
+      });
+      expect(response.status).to.equal(404);
+      expect(await response.json()).to.have.property('message', 'Opportunity not found');
+      expect(mockSuggestion.create).to.not.have.been.called;
+      expect(refreshStub).to.not.have.been.called;
+    });
+
+    it('rejects a create for an unknown opportunity', async () => {
+      const response = await xssController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID_NOT_FOUND },
+        data: [suggs[0]],
+        ...context,
+      });
+      expect(response.status).to.equal(404);
+      expect(mockSuggestion.create).to.not.have.been.called;
+      expect(refreshStub).to.not.have.been.called;
+    });
+
+    it('does not refresh when no suggestion was created', async () => {
+      suggs[0].throwError = true;
+      const response = await xssController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [suggs[0]],
+        ...context,
+      });
+      expect(response.status).to.equal(207);
+      expect(refreshStub).to.not.have.been.called;
+    });
+
+    it('refreshes after a single suggestion changes status, but not after a rank-only edit', async () => {
+      await xssController.patchSuggestion({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID, suggestionId: SUGGESTION_IDS[0] },
+        data: { rank: 42 },
+        ...context,
+      });
+      expect(refreshStub).to.not.have.been.called;
+
+      const response = await xssController.patchSuggestion({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID, suggestionId: SUGGESTION_IDS[0] },
+        data: { status: 'FIXED' },
+        ...context,
+      });
+      expect(response.status).to.equal(200);
+      expect(refreshStub).to.have.been.calledOnce;
+      expect(refreshStub.firstCall.args[1].getSiteId()).to.equal(SITE_ID);
+    });
+
+    it('refreshes once after a bulk status change', async () => {
+      const response = await xssController.patchSuggestionsStatus({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [
+          { id: SUGGESTION_IDS[0], status: 'FIXED' },
+          { id: SUGGESTION_IDS[1], status: 'APPROVED' },
+        ],
+        ...context,
+      });
+      expect(response.status).to.equal(207);
+      expect(refreshStub).to.have.been.calledOnce;
+      expect(refreshStub.firstCall.args[1].getSiteId()).to.equal(SITE_ID);
+    });
+
+    it('does not refresh when a bulk request changes no status', async () => {
+      const response = await xssController.patchSuggestionsStatus({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [{ id: SUGGESTION_IDS[0], status: suggs[0].status }],
+        ...context,
+      });
+      expect(response.status).to.equal(207);
+      expect(refreshStub).to.not.have.been.called;
+    });
+
+    it('refreshes after a suggestion is removed', async () => {
+      const response = await xssController.removeSuggestion({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID, suggestionId: SUGGESTION_IDS[0] },
+        ...context,
+      });
+      expect(response.status).to.equal(204);
+      expect(refreshStub).to.have.been.calledOnce;
+      expect(refreshStub.firstCall.args[1].getId()).to.equal(OPPORTUNITY_ID);
+    });
+
+    it('does not refresh when removing the suggestion fails', async () => {
+      removeStub.rejects(new Error('db down'));
+      const response = await xssController.removeSuggestion({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID, suggestionId: SUGGESTION_IDS[0] },
+        ...context,
+      });
+      expect(response.status).to.equal(500);
+      expect(refreshStub).to.not.have.been.called;
+    });
+
+    it('refreshes after autofix moves suggestions to in-progress', async () => {
+      opportunity.getType = sandbox.stub().returns('meta-tags');
+      mockSuggestion.allByOpportunityId.resolves([mockSuggestionEntity(suggs[0])]);
+      mockSuggestion.bulkUpdateStatus.resolves([mockSuggestionEntity({ ...suggs[0], status: 'IN_PROGRESS' })]);
+      const response = await xssController.autofixSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionIds: [SUGGESTION_IDS[0]] },
+        ...context,
+      });
+      expect(response.status).to.equal(207);
+      expect(refreshStub).to.have.been.calledOnce;
+      expect(refreshStub).to.have.been.calledAfter(mockSuggestion.bulkUpdateStatus);
+      expect(refreshStub.firstCall.args[1].getId()).to.equal(OPPORTUNITY_ID);
+    });
+
+    it('does not refresh on an autofix assess, which leaves statuses unchanged', async () => {
+      opportunity.getType = sandbox.stub().returns('meta-tags');
+      mockSuggestion.allByOpportunityId.resolves([mockSuggestionEntity(suggs[0])]);
+      const response = await xssController.autofixSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionIds: [SUGGESTION_IDS[0]], action: 'assess' },
+        ...context,
+      });
+      expect(response.status).to.equal(207);
+      expect(mockSuggestion.bulkUpdateStatus).to.not.have.been.called;
+      expect(refreshStub).to.not.have.been.called;
+    });
+  });
+
   describe('REJECTED status validation', () => {
     it('should return 403 when non-admin user tries to reject a suggestion', async () => {
       // Create a suggestion with PENDING_VALIDATION status

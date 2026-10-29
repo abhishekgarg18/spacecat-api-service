@@ -51,6 +51,7 @@ import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import TokowakaClient, { ROUTING_VALIDATOR_TYPE } from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import { OFFSITE_FEEDBACK_STATUSES, recordOffsiteSuggestionFeedback } from '../support/offsite-suggestion-feedback.js';
+import { refreshSecurityXssValue } from '../support/security-xss-value.js';
 import { SuggestionDto, SUGGESTION_VIEWS, SUGGESTION_SKIP_REASONS } from '../dto/suggestion.js';
 import { isValidLocale } from '../utils/validations.js';
 import { applyFieldProjection } from '../utils/field-projection.js';
@@ -1163,6 +1164,11 @@ function SuggestionsController(ctx, sqs, env) {
       return forbidden('User does not belong to the organization');
     }
 
+    const opportunity = await Opportunity.findById(opptyId);
+    if (!opportunity || opportunity.getSiteId() !== siteId) {
+      return notFound('Opportunity not found');
+    }
+
     // suggestionKey is a protected identity field (readOnly on the ORM schema,
     // collision-checked only via the internal rekey_bbl_suggestion RPC used by
     // Mystique's in-process projector). Setting it on create via this public API
@@ -1245,6 +1251,10 @@ function SuggestionsController(ctx, sqs, env) {
         failed: responses.length - succeded,
       },
     };
+
+    if (succeded > 0) {
+      await refreshSecurityXssValue({ Opportunity, log: context.log }, opportunity);
+    }
 
     return createResponse(fullResponse, 207);
   };
@@ -1413,6 +1423,7 @@ function SuggestionsController(ctx, sqs, env) {
           await recordOffsiteSuggestionFeedback(context, {
             site, opportunity, suggestion: updatedSuggestion, previousStatus,
           });
+          await refreshSecurityXssValue({ Opportunity, log: context.log }, opportunity);
         }
         return ok(SuggestionDto.toJSON(updatedSuggestion));
       }
@@ -1504,6 +1515,7 @@ function SuggestionsController(ctx, sqs, env) {
 
     // One traversal budget for the whole batch (VULN-37518).
     const statusContentBudget = createValidationBudget();
+    let changedOpportunity = null;
 
     const suggestionPromises = context.data.map(async (item, index) => {
       const {
@@ -1700,6 +1712,9 @@ function SuggestionsController(ctx, sqs, env) {
             previousStatus: currentStatus,
           });
         }
+        if (currentStatus !== status) {
+          changedOpportunity = opportunity;
+        }
         return {
           index,
           uuid: id,
@@ -1727,6 +1742,9 @@ function SuggestionsController(ctx, sqs, env) {
         failed: responses.length - succeded,
       },
     };
+    if (changedOpportunity) {
+      await refreshSecurityXssValue({ Opportunity, log: context.log }, changedOpportunity);
+    }
     return createResponse(fullResponse, 207);
   };
   const getSuggestionUrl = (suggestionData, opp) => suggestionData?.url
@@ -2140,6 +2158,7 @@ function SuggestionsController(ctx, sqs, env) {
           validSuggestions,
           SuggestionModel.STATUSES.IN_PROGRESS,
         );
+        await refreshSecurityXssValue({ Opportunity, log: context.log }, opportunity);
       }
     }
 
@@ -2291,10 +2310,11 @@ function SuggestionsController(ctx, sqs, env) {
 
     try {
       await suggestion.remove();
-      return noContent();
     } catch (e) {
       return createResponse({ message: 'Error removing suggestion' }, 500);
     }
+    await refreshSecurityXssValue({ Opportunity, log: context.log }, opportunity);
+    return noContent();
   };
 
   /**
