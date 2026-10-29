@@ -1,3 +1,10 @@
+# [1.901.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.900.0...v1.901.0) (2026-10-29)
+
+
+### Features
+
+* **opportunity-view:** page filter for the card-mode opportunity index ([#291](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/291)) ([9eb3610](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9eb3610aa5ebed7cb2aea1b19ac9cb8af24bb17d)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.900.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.899.0...v1.900.0) (2026-10-29)
 
 
