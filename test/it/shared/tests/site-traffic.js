@@ -53,8 +53,6 @@ export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraff
     it('returns empty rows and zero coverage for a site with no data', async () => {
       const res = await getHttpClient().admin.get(path(SITE_1_ID), LLMO);
       expect(res.status).to.equal(200);
-      // orders/revenue are left out: null until the pinned data-service image
-      // includes total_orders/total_revenue, 0 after.
       const { totals, ...rest } = res.body;
       expect(rest).to.deep.equal({
         startDate: '2099-01-01',
@@ -63,7 +61,9 @@ export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraff
         coverage: { daysWithData: 0, firstDate: null, lastDate: null },
         rows: [],
       });
-      expect(totals).to.include({ pageviews: 0, entries: 0, bounces: 0 });
+      expect(totals).to.include({
+        pageviews: 0, entries: 0, bounces: 0, orders: 0, revenue: 0,
+      });
     });
 
     it('aggregates per (host, urlPath) across days, ranked by pageviews, with coverage', async () => {
