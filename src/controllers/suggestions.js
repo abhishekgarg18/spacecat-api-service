@@ -85,6 +85,15 @@ import {
   loadInsightsDocument,
   isImpactMeasurementEligible,
 } from '../support/geo-experiment-helper.js';
+import {
+  OAS_EXPERIMENT_TYPE,
+  OAS_DEPLOYED_URLS_KEY,
+  OAS_SNAPSHOTS_LOCATION_KEY,
+  resolveOasDeployedUrls,
+  verifyOpportunityOwnership,
+  loadOasInsights,
+  isImeDemoSite,
+} from '../support/oas-insights.js';
 import { FixDto } from '../dto/fix.js';
 import { GeoExperimentDto } from '../dto/geo-experiment.js';
 import {
@@ -253,8 +262,28 @@ const EXPERIMENT_NAME_BY_OPPORTUNITY_TYPE = {
   summarization: 'Add LLM-Friendly Summaries',
 };
 
+// Strategy-UI names for optimize-at-source experiments, by opportunity type. Kept separate from the
+// edge-deploy map above so edge-deploy's derived names are unaffected; unlisted types fall back to
+// getExperimentName.
+const OAS_EXPERIMENT_NAME_BY_OPPORTUNITY_TYPE = {
+  headings: 'Improve page headings',
+};
+
 const getExperimentName = (opportunityType) => EXPERIMENT_NAME_BY_OPPORTUNITY_TYPE[opportunityType]
   || `${opportunityType.charAt(0).toUpperCase()}${opportunityType.slice(1).replace(/-/g, ' ')}`;
+
+// The phase a newly-created experiment starts at, per type. Keeps the create API generic: each
+// experiment type declares its own entry point here and the engine's matching strategy dispatches
+// on it. New types default to the generic INITIATED phase.
+// Metadata keys the engine / this API own; a caller cannot set them on create.
+const ENGINE_OWNED_METADATA_KEYS = [
+  OAS_DEPLOYED_URLS_KEY, OAS_SNAPSHOTS_LOCATION_KEY, 'publishCheck', 'postWindow', 'isDemo',
+];
+
+const INITIAL_PHASE_BY_TYPE = {
+  [GeoExperimentModel.TYPES.ONSITE_OPPORTUNITY_DEPLOYMENT]: GeoExperimentModel.PHASES.INITIATED,
+  [GeoExperimentModel.TYPES.OPTIMIZE_AT_SOURCE]: GeoExperimentModel.PHASES.OAS_INITIATED,
+};
 
 // The underlying opportunity type is generic (opportunityId, not prerenderOpportunityId) so a
 // future opportunity type can be added later without reshaping the route. This map is the one
@@ -3115,6 +3144,178 @@ function SuggestionsController(ctx, sqs, env) {
   };
 
   /**
+   * Creates a GeoExperiment directly (type-driven), decoupled from the edge-deploy flow.
+   *
+   * Unlike deploySuggestionToEdge (which creates an onsite experiment as a side effect of deploying
+   * suggestions to the Tokowaka edge), this endpoint does no edge deploy and no suggestion
+   * mutation. It is the entry point for experiment types whose deployment happens elsewhere (e.g.
+   * optimize-at-source, where the UI deploys at source). optimize-at-source also writes an atomic
+   * strategy (as edge-deploy does) so the experiment shows in the Strategy UI; other types do not.
+   *
+   * Body: { type (required), name?, opportunityId?, opportunityType?, suggestionIds?, metadata? }.
+   * Schedule config is NOT taken from the body — it is resolved from the EXPERIMENT_SCHEDULE_CONFIG
+   * env var and stamped into metadata.scheduleConfig.
+   */
+  const createGeoExperiment = async (context) => {
+    const { siteId } = context.params;
+    if (!isValidUUID(siteId)) {
+      return badRequest('Site ID required');
+    }
+
+    const {
+      type, name, opportunityId, opportunityType, suggestionIds, metadata,
+    } = context.data ?? {};
+
+    if (!Object.values(GeoExperimentModel.TYPES).includes(type)) {
+      return badRequest(`type must be one of: ${Object.values(GeoExperimentModel.TYPES).join(', ')}`);
+    }
+    if (suggestionIds !== undefined
+      && (!Array.isArray(suggestionIds) || !suggestionIds.every(isValidUUID))) {
+      return badRequest('suggestionIds must be an array of valid UUIDs');
+    }
+    if (opportunityId !== undefined && !isValidUUID(opportunityId)) {
+      return badRequest('opportunityId must be a valid UUID');
+    }
+    if (metadata !== undefined && !isObject(metadata)) {
+      return badRequest('metadata must be an object');
+    }
+    if (isNonEmptyArray(suggestionIds) && opportunityId === undefined) {
+      return badRequest('opportunityId is required when suggestionIds are supplied');
+    }
+
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+    if (!await accessControlUtil.hasAccess(site)) {
+      return forbidden('User does not have access to this site');
+    }
+
+    // Whatever the type, the opportunity must belong to this site and the suggestions to that
+    // opportunity (optimize_at_source re-checks this while resolving its URLs below).
+    if (opportunityId !== undefined && type !== OAS_EXPERIMENT_TYPE) {
+      const owned = await verifyOpportunityOwnership(
+        { Opportunity, Suggestion },
+        siteId,
+        opportunityId,
+        suggestionIds ?? [],
+      );
+      if (owned.error) {
+        return owned.error.status === 404
+          ? notFound(owned.error.message)
+          : badRequest(owned.error.message);
+      }
+    }
+
+    // Schedule config comes from env (not the body). We require the post window (the measurement
+    // window every experiment type needs); pre is optional and type-specific.
+    const postSchedule = getScheduleParams(context, type, opportunityType, 'post');
+    if (!postSchedule?.[GeoExperimentModel.SCHEDULE_CONFIG_KEYS.EXPIRY_MS]) {
+      context.log.warn(`[geo-experiment-failed] site: ${siteId}, type: ${type}, missing post schedule config`);
+      return badRequest('Server is missing schedule configuration for this experiment type');
+    }
+
+    let experimentName = hasText(name)
+      ? name
+      : getExperimentName(opportunityType || type);
+    let oasOpportunityType;
+
+    // Preserve caller-supplied metadata fields (minus the engine-owned ones) and add the resolved
+    // schedule config.
+    const callerMetadata = { ...(metadata ?? {}) };
+    ENGINE_OWNED_METADATA_KEYS.forEach((key) => delete callerMetadata[key]);
+    const builtMetadata = buildExperimentMetadata(
+      context,
+      callerMetadata,
+      type,
+      opportunityType,
+    );
+
+    const profile = context.attributes?.authInfo?.profile;
+    const geoExperimentId = crypto.randomUUID();
+    const experimentMetadata = { ...builtMetadata };
+
+    // Demo sites (IME_DEMO_SITES) have no real GSC/Semrush data; flag the experiment so the engine
+    // fills in sample metrics. Driven only by the env allow-list, never by the caller (the key is
+    // stripped from caller metadata above). Real customer sites are never flagged and never mocked.
+    const isDemo = isImeDemoSite(context.env, siteId);
+    if (isDemo) {
+      experimentMetadata.isDemo = true;
+    }
+
+    if (type === OAS_EXPERIMENT_TYPE) {
+      // Optimize-at-source: the live pages to publish-check come from the suggestions being
+      // applied (never from the request), validated before anything is written.
+      const resolved = await resolveOasDeployedUrls(
+        { Opportunity, Suggestion },
+        siteId,
+        opportunityId,
+        suggestionIds,
+      );
+      if (resolved.error) {
+        return resolved.error.status === 404
+          ? notFound(resolved.error.message)
+          : badRequest(resolved.error.message);
+      }
+      experimentMetadata[OAS_DEPLOYED_URLS_KEY] = resolved.urls;
+      oasOpportunityType = resolved.opportunityType;
+      if (!hasText(name)) {
+        experimentName = OAS_EXPERIMENT_NAME_BY_OPPORTUNITY_TYPE[oasOpportunityType]
+          || getExperimentName(oasOpportunityType);
+      }
+      // No baseline is written here. The experiment starts at its entry phase and the engine's
+      // first tick collects the baseline (real GSC/Semrush, or sample metrics when isDemo).
+    }
+
+    const geoExperiment = await GeoExperiment.create({
+      geoExperimentId,
+      siteId,
+      ...(opportunityId ? { opportunityId } : {}),
+      type,
+      name: experimentName,
+      status: GeoExperimentModel.STATUSES.GENERATING_BASELINE,
+      phase: INITIAL_PHASE_BY_TYPE[type]
+        || GeoExperimentModel.PHASES.INITIATED,
+      suggestionIds: suggestionIds ?? [],
+      metadata: experimentMetadata,
+      updatedBy: profile?.email || 'geo-experiment',
+    });
+
+    if (!geoExperiment?.getId?.()) {
+      return internalServerError('GeoExperiment was not created');
+    }
+
+    if (type === OAS_EXPERIMENT_TYPE) {
+      // Same as edge-deploy: the atomic strategy is what makes the experiment visible in the
+      // Opportunity Workspace Strategy UI, so a missing one means an invisible experiment. If it
+      // cannot be written, roll the experiment back rather than leave it behind.
+      try {
+        await createAtomicStrategy({
+          siteId,
+          geoExperimentId,
+          opportunityId,
+          opportunityType: oasOpportunityType,
+          name: geoExperiment.getName?.() || experimentName,
+          profile,
+          s3: context.s3,
+          log: context.log,
+        });
+      } catch (strategyError) {
+        context.log.error(`[geo-experiment-failed] site: ${siteId}, Failed to create atomic strategy for ${geoExperimentId}: ${strategyError.message}`, strategyError);
+        try {
+          await geoExperiment.remove();
+        } catch (removeError) {
+          context.log.error(`[geo-experiment-failed] Failed to clean up GeoExperiment ${geoExperimentId}: ${removeError.message}`, removeError);
+        }
+        return internalServerError('Failed to create the optimization strategy');
+      }
+    }
+
+    context.log.info(`[geo-experiment] Created ${type} GeoExperiment ${geoExperiment.getId()} for site ${siteId}`);
+    return createResponse(GeoExperimentDto.toJSON(geoExperiment), 201);
+  };
+
+  /**
    * Lists all geo experiments for a site (no prompts included).
    */
   const listGeoExperiments = async (context) => {
@@ -3196,7 +3397,13 @@ function SuggestionsController(ctx, sqs, env) {
     // written by Mystique/the engine to the Mystique assets bucket (S3_MYSTIQUE_BUCKET),
     // NOT the default services bucket — read it from there.
     let insights;
-    if (includeInsights) {
+    if (includeInsights && geoExperiment.getType() === OAS_EXPERIMENT_TYPE) {
+      // Optimize-at-source keeps one document per snapshot (baseline + each post day) in the
+      // services bucket's insights folder. Return ALL of them, ordered by day: each carries its
+      // own `day`/`takenAt` and flat per-metric {value, baseline, change, changePct, improved,
+      // direction}, so a reader takes the latest by `day`.
+      insights = await loadOasInsights(context, geoExperiment);
+    } else if (includeInsights) {
       insights = null;
       const insightsS3Key = geoExperiment.getInsightsLocation?.();
       const { S3_MYSTIQUE_BUCKET: mystiqueBucket } = context.env;
@@ -3553,7 +3760,9 @@ function SuggestionsController(ctx, sqs, env) {
     const isDeployed = status === GeoExperimentModel.STATUSES.IN_PROGRESS;
 
     const opportunityId = geoExperiment.getOpportunityId();
-    const opportunity = opportunityId ? await Opportunity.findById(opportunityId) : null;
+    const foundOpportunity = opportunityId ? await Opportunity.findById(opportunityId) : null;
+    // An opportunity on another site is treated as absent: never touch another tenant's data.
+    const opportunity = foundOpportunity?.getSiteId() === siteId ? foundOpportunity : null;
     const allSuggestions = opportunity
       ? await Suggestion.allByOpportunityId(opportunityId)
       : [];
@@ -4582,6 +4791,7 @@ function SuggestionsController(ctx, sqs, env) {
     createSuggestions,
     deploySuggestionToEdge,
     getEdgeDeployedUrls,
+    createGeoExperiment,
     listGeoExperiments,
     getGeoExperiment,
     getGeoExperimentResults,

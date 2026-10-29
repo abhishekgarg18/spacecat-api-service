@@ -528,6 +528,7 @@ export default function getRouteHandlers(
     'PATCH /sites/:siteId/opportunities/:opportunityId/suggestions/:suggestionId': suggestionsController.patchSuggestion,
     'DELETE /sites/:siteId/opportunities/:opportunityId/suggestions/:suggestionId': suggestionsController.removeSuggestion,
     'GET /sites/:siteId/edge-deployed-urls': suggestionsController.getEdgeDeployedUrls,
+    'POST /sites/:siteId/geo-experiments': suggestionsController.createGeoExperiment,
     'GET /sites/:siteId/geo-experiments': suggestionsController.listGeoExperiments,
     'GET /sites/:siteId/geo-experiments/:geoExperimentId': suggestionsController.getGeoExperiment,
     'GET /sites/:siteId/geo-experiments/:geoExperimentId/results': suggestionsController.getGeoExperimentResults,

@@ -68,6 +68,7 @@ export const INTERNAL_ROUTES = [
   'POST /sites/:siteId/opportunities/:opportunityId/suggestions/edge-live-preview',
 
   // Geo experiment — write/delete endpoints used by DRS/UI
+  'POST /sites/:siteId/geo-experiments',
   'PATCH /sites/:siteId/geo-experiments/:geoExperimentId',
   'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/enable',
   'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/disable',

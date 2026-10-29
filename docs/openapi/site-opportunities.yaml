@@ -845,6 +845,77 @@ site-geo-experiments:
         $ref: './responses.yaml#/404'
     security:
       - session_token: [ ]
+  post:
+    operationId: createGeoExperiment
+    summary: Create a geo experiment
+    description: |
+      Creates a GeoExperiment of the given `type`, decoupled from the edge-deploy flow.
+      Unlike the edge-deploy endpoint, this creates the experiment record — and, for
+      optimize-at-source, an atomic strategy so the experiment appears in the Opportunity
+      Workspace — but it does not deploy suggestions or mutate suggestion state. It is
+      the entry point for experiment types whose deployment happens elsewhere (e.g.
+      optimize-at-source, where the change is applied at source and the customer publishes
+      it). The measurement schedule is resolved from the EXPERIMENT_SCHEDULE_CONFIG
+      environment configuration, not from the request body.
+
+      For `optimize_at_source`, `opportunityId` and a non-empty `suggestionIds` are required.
+      The live pages to track are derived server-side from those suggestions (each suggestion's
+      `url`, else `pageUrl`; de-duplicated) and stored in `metadata.deployedUrls`; any
+      `deployedUrls` in the request metadata is overridden. The opportunity must belong to the
+      site and every suggestion to that opportunity. No baseline is written at create; the
+      experiment starts at its type's initial phase (`oas_initiated` for `optimize_at_source`)
+      and the experimentation engine collects the baseline on its first tick.
+    tags:
+      - geo-experiments
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - type
+            properties:
+              type:
+                type: string
+                description: The experiment type (must be a supported GeoExperiment type).
+              name:
+                type: string
+                description: Optional display name; a default is derived when omitted.
+              opportunityId:
+                type: string
+                format: uuid
+                description: Optional linked opportunity id.
+              opportunityType:
+                type: string
+                description: Optional opportunity type, used for name defaults and schedule resolution.
+              suggestionIds:
+                type: array
+                items:
+                  type: string
+                  format: uuid
+                description: Optional suggestion ids the experiment targets.
+              metadata:
+                type: object
+                description: Optional free-form metadata attached to the experiment.
+                additionalProperties: true
+    responses:
+      '201':
+        description: The created geo experiment
+        content:
+          application/json:
+            schema:
+              $ref: '#/GeoExperiment'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+    security:
+      - session_token: [ ]
 
 site-geo-experiment:
   parameters:
@@ -922,13 +993,87 @@ site-geo-experiment:
                               type: string
                       description: Prompts from S3, or null if not yet available
                     insights:
-                      anyOf:
-                        - $ref: './schemas.yaml#/ExperimentInsights'
-                        - type: 'null'
+                      type:
+                        - object
+                        - array
+                        - 'null'
                       description: |
-                        Impact-measurement insights (ExperimentInsights) fetched from S3.
-                        Only present when the request sets `includeInsights=true`; null when
-                        insights do not exist yet or the S3 fetch fails.
+                        Insights fetched from S3. Only present when the request sets
+                        `includeInsights=true`.
+
+                        For most experiment types this is the impact-measurement insights object
+                        (ExperimentInsights); null when insights do not exist yet or the S3 fetch
+                        fails.
+
+                        For `optimize_at_source` experiments it is an **array** with one document
+                        per snapshot, ordered by `day`: the baseline ("before", `day` 0) followed
+                        by one document per day of the post-publish tracking window. The latest
+                        snapshot is the one with the highest `day`. Every metric is a single
+                        self-contained object. An empty array means no snapshot is readable yet.
+                      items:
+                        type: object
+                        required:
+                          - type
+                          - day
+                          - takenAt
+                          - metrics
+                        properties:
+                          type:
+                            type: string
+                            enum:
+                              - baseline
+                              - post
+                          day:
+                            type: integer
+                            minimum: 0
+                            description: 0 for the baseline, otherwise the 1-based day of the tracking window.
+                          takenAt:
+                            type: string
+                            format: date-time
+                          source:
+                            type: string
+                            description: Where the figures came from; `mock` until a metrics provider is wired in.
+                          metrics:
+                            type: object
+                            description: |
+                              Keyed by metric (`searchClicks`, `searchImpressions`,
+                              `averagePosition`, `aiAnswerAppearances`).
+                            additionalProperties:
+                              type: object
+                              required:
+                                - value
+                                - baseline
+                                - change
+                                - changePct
+                                - improved
+                                - direction
+                              properties:
+                                value:
+                                  type: number
+                                  description: The metric's value in this snapshot.
+                                baseline:
+                                  type: number
+                                  description: The "before" value this snapshot is compared against.
+                                change:
+                                  type: number
+                                  description: value minus baseline (signed).
+                                changePct:
+                                  type: number
+                                  description: change as a percentage of baseline (signed).
+                                improved:
+                                  type:
+                                    - boolean
+                                    - 'null'
+                                  description: |
+                                    Whether the movement is good for this metric (for
+                                    `averagePosition` lower is better). Null when there is no change.
+                                direction:
+                                  type: string
+                                  enum:
+                                    - up
+                                    - down
+                                    - flat
+                                  description: How the value moved relative to the baseline.
       '400':
         $ref: './responses.yaml#/400'
       '401':

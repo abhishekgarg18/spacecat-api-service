@@ -123,6 +123,13 @@ export function buildEnv(publicKeyB64) {
     // not exercised by the IT suite (no external HTTP mocking).
     CLOUDFLARE_CLIENT_ID: 'it-cloudflare-client-id',
 
+    // Post-window schedule stamped into new geo experiments (POST /sites/:siteId/geo-experiments)
+    EXPERIMENT_SCHEDULE_CONFIG: JSON.stringify({
+      onsite_opportunity_deployment: {
+        default: { post: { cronExpression: '0 10 * * *', expiryMs: 1209600000 } },
+      },
+    }),
+
     // Consumers (S2S) — allow ORG_1 IMS org for seeding and IT tests
     S2S_ALLOWED_IMS_ORG_IDS: 'AAAAAAAABBBBBBBBCCCCCCCC@AdobeOrg',
 

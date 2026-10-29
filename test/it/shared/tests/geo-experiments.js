@@ -19,9 +19,12 @@ import {
   GEO_EXP_3_ID,
   GEO_EXP_AUTO_EXTEND_IDLE_ID,
   GEO_EXP_AUTO_EXTEND_RUNNING_ID,
+  OPPTY_1_ID,
+  OPPTY_6_ID,
   SITE_1_ID,
   SITE_2_ID,
   SITE_3_ID,
+  SUGG_1_ID,
 } from '../seed-ids.js';
 
 const BUCKET = 'spacecat-it-test';
@@ -327,6 +330,46 @@ export default function geoExperimentTests(getHttpClient, resetData) {
         expect(response.status).to.equal(404);
       });
     }
+  });
+
+  describe('Geo experiment create', () => {
+    const TYPE = 'onsite_opportunity_deployment';
+    const create = (siteId, body) => getHttpClient().user.post(`/sites/${siteId}/geo-experiments`, body);
+
+    before(resetData);
+
+    it('creates an experiment (201) for a supported type with an owned opportunity and suggestion', async () => {
+      const response = await create(SITE_1_ID, {
+        type: TYPE,
+        opportunityId: OPPTY_1_ID,
+        suggestionIds: [SUGG_1_ID],
+        metadata: { deployedUrls: ['https://evil.example.com'] },
+      });
+      expect(response.status).to.equal(201);
+      expect(response.body.type).to.equal(TYPE);
+      expect(response.body.siteId).to.equal(SITE_1_ID);
+      expect(response.body.opportunityId).to.equal(OPPTY_1_ID);
+      expect(response.body.suggestionIds).to.deep.equal([SUGG_1_ID]);
+      expect(response.body.metadata).to.not.have.property('deployedUrls');
+      expect(response.body.metadata.scheduleConfig.post.expiryMs).to.equal(1209600000);
+    });
+
+    it('denies a user creating an experiment on another org\'s site (403)', async () => {
+      const response = await create(SITE_3_ID, { type: TYPE });
+      expect(response.status).to.equal(403);
+    });
+
+    it('rejects an unknown type (400)', async () => {
+      const response = await create(SITE_1_ID, { type: 'nope' });
+      expect(response.status).to.equal(400);
+    });
+
+    it('rejects another site\'s opportunity (404)', async () => {
+      const response = await create(SITE_1_ID, {
+        type: TYPE, opportunityId: OPPTY_6_ID, suggestionIds: [SUGG_1_ID],
+      });
+      expect(response.status).to.equal(404);
+    });
   });
 
   describe('Geo experiment auto-extend enable/disable', () => {

@@ -614,6 +614,7 @@ const routeFacsCapabilities = {
       'PATCH /sites/:siteId/opportunities/:opportunityId/suggestions/auto-fix': 'llmo/can_deploy',
       // Cancel can trigger the same edge rollback as edge-rollback for an IN_PROGRESS
       // experiment, so it needs the same capability, not can_configure.
+      'POST /sites/:siteId/geo-experiments': 'llmo/can_deploy',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/cancel': 'llmo/can_deploy',
 
       // ---- Configure (default for writes that aren't onboard/deploy) -----
