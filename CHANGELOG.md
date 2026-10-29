@@ -1,3 +1,15 @@
+# [1.902.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.901.0...v1.902.0) (2026-10-29)
+
+
+### Bug Fixes
+
+* **opportunity-view:** carry the stored edge tier on not-fixed suggestions (LLMO-8783) ([#307](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/307)) ([f13e8bd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f13e8bd1fe2dc7aeba8050918d5af2c6371841b9)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* **ci:** collect runtime and memory during existing test runs ([#301](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/301)) ([d385654](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d385654530fae4c22124cd4b79aae2685a2b0816)), closes [#11](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/11) [#12](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/12) [#186](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/186)
+
 # [1.901.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.900.0...v1.901.0) (2026-10-29)
 
 
