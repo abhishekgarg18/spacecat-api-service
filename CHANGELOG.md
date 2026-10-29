@@ -1,3 +1,10 @@
+## [1.903.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.903.0...v1.903.1) (2026-10-29)
+
+
+### Bug Fixes
+
+* reuse S3_BUCKET_NAME for prompt usage cache ([#315](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/315)) ([4507af6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4507af6b889323b43600641ccb0e310af20840a7))
+
 # [1.903.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.902.0...v1.903.0) (2026-10-29)
 
 
