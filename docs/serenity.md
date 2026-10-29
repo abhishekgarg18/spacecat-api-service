@@ -108,13 +108,21 @@ support before enabling these API changes. Configure API-service Vault before
 deploying the API:
 
 - `SEMRUSH_PROMPT_USAGE_CACHE_TABLE`: `<profile>-semrush-prompt-usage-cache`
-- `SEMRUSH_PROMPT_USAGE_CACHE_BUCKET`: `<profile>-importer`
+- Existing `S3_BUCKET_NAME`: must point to `<profile>-importer`, where the cache
+  IAM permissions and seven-day lifecycle apply.
 - `SEMRUSH_PROMPT_USAGE_WORKSPACE_ID`: the fixed execution workspace supplied by Semrush
 - Existing `SEO_API_BASE_URL` and `SEMRUSH_ADMIN_ELEMENT_API_KEY`.
 
 The infrastructure IAM module provisions the encrypted on-demand DynamoDB table
 and Lambda grants; importer lifecycle removes immutable cache objects after seven
 days (well beyond their freshness window). Never delete metadata to release a lock.
+The cache deliberately shares the importer bucket under the reserved
+`semrush/prompt-usage/v1/` prefix, covered by the cache-specific IAM and lifecycle
+rules for `semrush/prompt-usage/`. It does not need a dedicated bucket.
+Verify the bucket target in every deployment environment, including stage and
+ephemeral. DynamoDB metadata stores object keys, not bucket names: changing the
+bucket while a snapshot is live requires migrating its objects or coordinating
+snapshot expiration before switching; this change does not migrate objects.
 Callers must honor 429/503 `Retry-After`; they must not retry in a tight loop.
 The supplied GM fixture contains only one customer. Multi-customer tests cover
 shared refreshes and isolation; the live check above confirms cross-customer

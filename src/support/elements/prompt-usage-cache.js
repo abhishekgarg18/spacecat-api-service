@@ -82,11 +82,11 @@ export function createPromptUsageCache({
   fetchUsage,
 }) {
   const table = env.SEMRUSH_PROMPT_USAGE_CACHE_TABLE;
-  const bucket = env.SEMRUSH_PROMPT_USAGE_CACHE_BUCKET;
+  const bucket = env.S3_BUCKET_NAME;
   const executionWorkspaceId = env.SEMRUSH_PROMPT_USAGE_WORKSPACE_ID;
   if (!table || !bucket || !executionWorkspaceId || !env.SEMRUSH_ADMIN_ELEMENT_API_KEY) {
     throw new ErrorWithStatusCode(
-      'Prompt usage cache table, bucket, execution workspace and admin key must be configured',
+      'Prompt usage cache table, S3_BUCKET_NAME, execution workspace and admin key must be configured',
       503,
     );
   }

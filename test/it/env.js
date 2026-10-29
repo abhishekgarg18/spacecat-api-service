@@ -171,7 +171,6 @@ export function buildEnv(publicKeyB64) {
     SEO_API_BASE_URL: `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`,
     SEMRUSH_ADMIN_ELEMENT_API_KEY: 'it-elements-api-key',
     SEMRUSH_PROMPT_USAGE_CACHE_TABLE: 'it-prompt-usage-cache',
-    SEMRUSH_PROMPT_USAGE_CACHE_BUCKET: 'it-prompt-usage-cache',
     SEMRUSH_PROMPT_USAGE_WORKSPACE_ID: '00817fcf-9fd0-4723-837b-34c0ff43620b',
     NODE_TLS_REJECT_UNAUTHORIZED: '0',
     // Test-only escape hatch: accept the harness's non-IMS JWT on /serenity/*.

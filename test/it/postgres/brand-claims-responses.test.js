@@ -88,7 +88,11 @@ function stubPromptUsageCache(sandbox) {
   });
   const s3Send = S3Client.prototype.send;
   sandbox.stub(S3Client.prototype, 'send').callsFake(function send(command, ...args) {
-    if (command.input.Bucket !== 'it-prompt-usage-cache') {
+    if (command.input.Bucket === 'spacecat-it-test'
+      && command.input.Key?.startsWith('semrush/prompt-usage/v1/')) {
+      throw new Error('Unexpected prompt usage refresh: this fixture requires a fresh snapshot');
+    }
+    if (command.input.Bucket !== 'spacecat-it-test' || command.input.Key !== key) {
       return s3Send.call(this, command, ...args);
     }
     if (command.constructor.name !== 'GetObjectCommand') {

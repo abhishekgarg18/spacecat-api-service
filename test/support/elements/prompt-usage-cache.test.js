@@ -111,6 +111,7 @@ describe('shared prompt usage cache', () => {
     };
     s3 = {
       send: sinon.spy(async (command) => {
+        expect(command.input.Bucket).to.equal(options.env.S3_BUCKET_NAME);
         const { Key: key, Body: body } = command.input;
         if (command.constructor.name === 'PutObjectCommand') {
           objects.set(key, body);
@@ -129,7 +130,7 @@ describe('shared prompt usage cache', () => {
     options = {
       env: {
         SEMRUSH_PROMPT_USAGE_CACHE_TABLE: 'cache',
-        SEMRUSH_PROMPT_USAGE_CACHE_BUCKET: 'bucket',
+        S3_BUCKET_NAME: 'bucket',
         SEMRUSH_PROMPT_USAGE_WORKSPACE_ID: EXECUTION_WORKSPACE,
         SEMRUSH_ADMIN_ELEMENT_API_KEY: 'secret',
         SEO_API_BASE_URL: 'https://api.semrush.com',
@@ -148,6 +149,7 @@ describe('shared prompt usage cache', () => {
   });
 
   it('fetches once across independent instances and returns the persisted snapshot', async () => {
+    options.env.S3_BUCKET_NAME = 'configured-importer-bucket';
     const first = await createPromptUsageCache(options).get(PARENT);
     const second = await createPromptUsageCache(options).get(PARENT);
     expect(second).to.deep.equal(first);
@@ -158,6 +160,16 @@ describe('shared prompt usage cache', () => {
       .find(({ args }) => args[0].input.ExpressionAttributeValues?.[':snapshot']).args[0].input;
     expect(publication.UpdateExpression).to.include('SET #snapshot = :snapshot');
     expect(publication.ExpressionAttributeNames).to.include({ '#snapshot': 'snapshot' });
+  });
+
+  it('requires S3_BUCKET_NAME before accessing the cache', () => {
+    delete options.env.S3_BUCKET_NAME;
+    expect(() => createPromptUsageCache(options))
+      .to.throw('S3_BUCKET_NAME')
+      .with.property('status', 503);
+    expect(dynamo.send.called).to.equal(false);
+    expect(s3.send.called).to.equal(false);
+    expect(upstream.called).to.equal(false);
   });
 
   it('deduplicates 100 simultaneous cold-cache requests across Lambda instances', async () => {
