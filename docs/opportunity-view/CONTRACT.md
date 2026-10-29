@@ -298,6 +298,18 @@ whitespace trimmed and otherwise passed through unvalidated, or `null` when the 
 never validated or the stored verdict is not a non-blank string. Blank edit and deploy texts
 read as `null` too. The app flags an edge-deployed suggestion whose verdict is `outdated`.
 
+A page suggestion's `edgeStatus` is its full edge tier when it is in the `fixed` bucket. Outside
+that bucket it is the stored edge tier only (`stale`, `last-mod-missing`, `live-stale` or
+`live-last-mod-missing`, from `data.edgeOptimizeStatus`), or `null`. The audit worker stamps
+`STALE` and `LAST_MOD_MISSING` on suggestions that were never deployed, and the app shows those
+as "not served" warnings, so the view must carry them there too. The row's `edgeStatus` stays
+`null` outside the `fixed` bucket. While the buckets are unknown (`buckets` is `null`, for example
+with `experiments-unavailable`), a suggestion carries only its stored tier or `null`, never
+`deployed` or `marked-fixed`. A terminal experiment record clears only the
+`EXPERIMENT_IN_PROGRESS` marker, as the app's `applyTerminalExperimentStatus` does, so a stored
+tier stays after an experiment completes or fails. The Prerender view does not follow this rule: its
+`edgeStatus` stays `null` outside the `fixed` bucket.
+
 Response fields are additive: a release can add fields to a suggestion. The schemas are closed
 (`additionalProperties: false`) to keep this server honest, so a consumer must not validate
 responses against a pinned older copy of them.

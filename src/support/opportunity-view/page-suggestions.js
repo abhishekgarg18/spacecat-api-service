@@ -636,10 +636,14 @@ function membershipsOf(config, suggestion) {
   return BUCKETS.filter((bucket) => ({ current, fixed, ignored }[bucket]));
 }
 
+function storedEdgeTier(data) {
+  const stored = record(data).edgeOptimizeStatus;
+  return EDGE_TIERS.find(([, value]) => stored === value)?.[0] ?? null;
+}
+
 function edgeStatusOf(config, items) {
-  const tier = EDGE_TIERS.find(([, value]) => items.some(
-    (item) => record(item.data).edgeOptimizeStatus === value,
-  ));
+  const tier = EDGE_TIERS.find(([label]) => items
+    .some((item) => storedEdgeTier(item.data) === label));
   if (tier) {
     return tier[0];
   }
@@ -706,8 +710,12 @@ function reconcile(suggestion, experiments) {
     return { ...suggestion, inExperiment: true };
   }
   if (experiments.completed.has(id) || experiments.failedOrCancelled.has(id)) {
+    // Only the in-progress marker is cleared, as in the app: a stored STALE / LAST_MOD_MISSING
+    // stays, because the app still shows it as a "not served" warning.
     const rest = { ...record(data) };
-    delete rest.edgeOptimizeStatus;
+    if (rest.edgeOptimizeStatus === 'EXPERIMENT_IN_PROGRESS') {
+      delete rest.edgeOptimizeStatus;
+    }
     return {
       ...suggestion,
       status: experiments.completed.has(id) ? 'FIXED' : suggestion.status,
@@ -1023,13 +1031,17 @@ function buildGroups(type, config, suggestions, context) {
     const reconciled = reconcile({ ...raw, data }, context.experiments);
     const memberships = context.bucketsEvaluable ? membershipsOf(config, reconciled) : null;
     const item = {
-      id: raw.id, status: reconciled.status, data, memberships, createdAt: raw.createdAt,
+      id: raw.id,
+      status: reconciled.status,
+      data: reconciled.data,
+      memberships,
+      createdAt: raw.createdAt,
     };
     const bucket = config.grouping === 'bucket-url' ? (memberships?.[0] ?? null) : null;
-    const key = groupKey(type, config, url, data, bucket);
+    const key = groupKey(type, config, url, reconciled.data, bucket);
     if (!groups.has(key)) {
       groups.set(key, {
-        key, url, bucket, data, items: [],
+        key, url, bucket, data: reconciled.data, items: [],
       });
     }
     groups.get(key).items.push(item);
@@ -1078,12 +1090,24 @@ function rowId(type, config, group) {
   return `page:${group.url}`;
 }
 
+/*
+ * A fixed suggestion gets the full tier ladder. Any other suggestion gets only its stored edge
+ * tier: the audit worker stamps STALE / LAST_MOD_MISSING on suggestions that were never
+ * deployed, and the app shows those as "not served" warnings (`hasNotServedEdgeStatus`).
+ */
+function suggestionEdgeStatus(config, item) {
+  if (item.memberships?.includes('fixed')) {
+    return edgeStatusOf(config, [item]);
+  }
+  return storedEdgeTier(item.data);
+}
+
 function presentSuggestion(type, config, item) {
   const base = {
     id: item.id,
     status: item.status,
     buckets: item.memberships,
-    edgeStatus: item.memberships?.includes('fixed') ? edgeStatusOf(config, [item]) : null,
+    edgeStatus: suggestionEdgeStatus(config, item),
     edgeDeployed: Boolean(record(item.data).edgeDeployed),
     /*
      * The deploy path stamps `Date.now()` into `edgeDeployed`, so the normalized boolean above

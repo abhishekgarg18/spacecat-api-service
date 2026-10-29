@@ -23760,7 +23760,11 @@ LeanOpportunityPageSuggestionStateful:
     edgeStatus:
       type: [string, 'null']
       enum: [stale, last-mod-missing, live-stale, live-last-mod-missing, in-progress, outdated, deployed, marked-fixed, null]
-      description: Edge optimization tier, most-urgent first; null when the suggestion is not in the fixed bucket.
+      description: >-
+        Edge optimization tier, most-urgent first, when the suggestion is in the fixed bucket.
+        Outside it, or while the buckets are unknown (null), only the stored tier (stale,
+        last-mod-missing, live-stale or live-last-mod-missing), or null. The audit worker
+        stamps STALE and LAST_MOD_MISSING on never-deployed suggestions.
     edgeDeployed:
       type: [boolean, 'null']
       description: |

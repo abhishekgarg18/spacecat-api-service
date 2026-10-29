@@ -100,6 +100,57 @@ describe('lean Page Suggestions view', () => {
     expect(() => collectPageTrafficUrls({})).to.throw('needs an opportunity object');
   });
 
+  // Enough content for every type: readability and missing-structured-data group by pageUrl, and
+  // content-freshness drops a suggestion without a rewrite.
+  const everyTypeData = (edgeOptimizeStatus) => ({
+    url: 'https://example.test/page',
+    pageUrl: 'https://example.test/page',
+    suggested_paragraph: 'Rewrite',
+    textPreview: 'Hard text',
+    improvedText: 'Easy text',
+    edgeOptimizeStatus,
+  });
+
+  it('carries the stored edge tier on a suggestion outside the fixed bucket', () => {
+    const tiers = [
+      ['STALE', 'stale'],
+      ['LAST_MOD_MISSING', 'last-mod-missing'],
+      ['LIVE_STALE', 'live-stale'],
+      ['LIVE_LAST_MOD_MISSING', 'live-last-mod-missing'],
+      ['EXPERIMENT_IN_PROGRESS', null],
+      [undefined, null],
+    ];
+    PAGE_TYPES.forEach((type) => {
+      const suggestions = tiers.map(([stored], index) => ({
+        id: `s-${index}`,
+        status: 'NEW',
+        data: everyTypeData(stored),
+      }));
+      const result = build(input(type, suggestions));
+      const emitted = result.rows.flatMap((row) => row.suggestions);
+      expect(emitted, type).to.have.length(tiers.length);
+      tiers.forEach(([, expected], index) => {
+        const item = emitted.find((suggestion) => suggestion.id === `s-${index}`);
+        expect(item.buckets, type).to.not.include('fixed');
+        expect(item.edgeStatus, `${type} s-${index}`).to.equal(expected);
+      });
+      result.rows.forEach((row) => expect(row.edgeStatus, type).to.equal(null));
+    });
+  });
+
+  it('carries the stored edge tier on an ignored suggestion', () => {
+    PAGE_TYPES.forEach((type) => {
+      const result = build(input(type, [{
+        id: 's-1',
+        status: 'SKIPPED',
+        data: everyTypeData('STALE'),
+      }]));
+      const [item] = result.rows.flatMap((row) => row.suggestions);
+      expect(item.buckets, type).to.deep.equal(['ignored']);
+      expect(item.edgeStatus, type).to.equal('stale');
+    });
+  });
+
   describe('faq', () => {
     const suggestions = [
       { id: 's-1', status: 'NEW', data: { url: 'https://example.test/pricing', item: { question: 'Annual billing?', answer: '**Yes**, saves 20 percent.', sources: ['https://example.test/pricing', 'https://help.test'] } } },
@@ -689,6 +740,20 @@ describe('lean Page Suggestions view', () => {
       expect(result.warnings).to.include('experiments-unavailable');
     });
 
+    it('carries only the stored edge tier while the buckets are unknown', () => {
+      const result = build(facetInput({
+        suggestions: [
+          { ...suggestions[0], status: 'FIXED', data: { ...suggestions[0].data, edgeDeployed: 1 } },
+          { ...suggestions[1], data: { ...suggestions[1].data, edgeOptimizeStatus: 'STALE' } },
+        ],
+        sourceStates: { agenticHits: 'ok', citationsSheet: 'ok', geoExperiments: 'unavailable' },
+      }));
+      const emitted = result.rows.flatMap((row) => row.suggestions);
+      expect(emitted.map((item) => item.buckets)).to.deep.equal([null, null]);
+      expect(emitted.find((item) => item.id === 's-1').edgeStatus).to.equal(null);
+      expect(emitted.find((item) => item.id === 's-2').edgeStatus).to.equal('stale');
+    });
+
     it('nulls citations and warns when the citations sheet is unavailable', () => {
       const result = build(facetInput({ sourceStates: { agenticHits: 'ok', citationsSheet: 'unavailable', geoExperiments: 'ok' } }));
       expect(result.rows.every((row) => row.citations === null)).to.equal(true);
@@ -705,9 +770,9 @@ describe('lean Page Suggestions view', () => {
      * The assertions are on what the response actually carries. The raw marker is never emitted,
      * so asserting its absence from the body would pass whatever the code did.
      */
-    const withStaleMarker = (ids) => facetInput({
+    const withMarker = (marker, ids, extra = {}) => facetInput({
       suggestions: suggestions.map((item) => (item.id === 's-1'
-        ? { ...item, data: { ...item.data, edgeOptimizeStatus: 'EXPERIMENT_IN_PROGRESS' } }
+        ? { ...item, data: { ...item.data, ...extra, edgeOptimizeStatus: marker } }
         : item)),
       sourceInputs: {
         agenticHits: {},
@@ -723,16 +788,17 @@ describe('lean Page Suggestions view', () => {
       },
       sourceStates: { agenticHits: 'ok', citationsSheet: 'ok', geoExperiments: 'ok' },
     });
+    const withInProgressMarker = (ids) => withMarker('EXPERIMENT_IN_PROGRESS', ids);
     const target = (result) => result.rows.flatMap((row) => row.suggestions)
       .find((item) => item.id === 's-1');
 
-    it('a completed experiment beats a stale marker: the suggestion becomes FIXED', () => {
-      const result = build(withStaleMarker({ completedSuggestionIds: ['s-1'] }));
+    it('a completed experiment beats a leftover in-progress marker: the suggestion becomes FIXED', () => {
+      const result = build(withInProgressMarker({ completedSuggestionIds: ['s-1'] }));
       expect(target(result).status).to.equal('FIXED');
     });
 
-    it('a failed experiment beats a stale marker: the suggestion leaves the fixed bucket', () => {
-      const result = build(withStaleMarker({ failedOrCancelledSuggestionIds: ['s-1'] }));
+    it('a failed experiment beats a leftover in-progress marker: the suggestion leaves the fixed bucket', () => {
+      const result = build(withInProgressMarker({ failedOrCancelledSuggestionIds: ['s-1'] }));
       const item = target(result);
       expect(item.status).to.equal('NEW');
       expect(item.buckets).to.deep.equal(['current']);
@@ -740,10 +806,40 @@ describe('lean Page Suggestions view', () => {
     });
 
     it('keeps the marker authoritative when no record mentions the suggestion', () => {
-      const item = target(build(withStaleMarker({})));
+      const item = target(build(withInProgressMarker({})));
       expect(item.status).to.equal('NEW');
       expect(item.buckets).to.deep.equal(['fixed']);
       expect(item.edgeStatus).to.equal('marked-fixed');
+    });
+
+    /*
+     * A terminal experiment record clears only the in-progress marker. The app's
+     * `applyTerminalExperimentStatus` leaves any other stored value alone, so a leftover STALE
+     * stays a "not served" warning.
+     */
+    it('a failed experiment keeps a stored STALE tier outside the fixed bucket', () => {
+      const item = target(build(withMarker('STALE', { failedOrCancelledSuggestionIds: ['s-1'] })));
+      expect(item.buckets).to.deep.equal(['current']);
+      expect(item.edgeStatus).to.equal('stale');
+    });
+
+    it('a completed experiment keeps a stored STALE tier inside the fixed bucket', () => {
+      const result = build(withMarker('STALE', { completedSuggestionIds: ['s-1'] }));
+      const item = target(result);
+      expect(item.buckets).to.deep.equal(['fixed']);
+      expect(item.edgeStatus).to.equal('stale');
+      expect(result.rows.find((row) => row.url === 'https://example.test/guide').edgeStatus)
+        .to.equal('stale');
+    });
+
+    it('a completed experiment keeps a stored STALE tier on an edge-deployed suggestion', () => {
+      const result = build(withMarker('STALE', { completedSuggestionIds: ['s-1'] }, { edgeDeployed: 1_700_000_000_000 }));
+      const item = target(result);
+      expect(item.buckets).to.deep.equal(['fixed']);
+      expect(item.edgeDeployed).to.equal(true);
+      expect(item.edgeStatus).to.equal('stale');
+      expect(result.rows.find((row) => row.url === 'https://example.test/guide').edgeStatus)
+        .to.equal('stale');
     });
 
     it('reconciles GA experiments: completed to fixed, in-progress wins', () => {
