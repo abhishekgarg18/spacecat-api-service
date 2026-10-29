@@ -36,8 +36,11 @@ import {
   readSiteRecords,
   resolveEffectiveScope,
 } from '../support/opportunity-view/index-sources.js';
+import { applyPageFilter } from '../support/opportunity-view/page-filter.js';
 import { readIndexQuery } from '../support/opportunity-view/parameters.js';
-import { DENIAL_ERROR_NAMES } from '../support/opportunity-view/sources.js';
+import {
+  assertSuggestionFeedScope, DENIAL_ERROR_NAMES, SOURCE_STATES,
+} from '../support/opportunity-view/sources.js';
 import {
   VIEW_FAILURE_INPUT,
   VIEW_FAILURES,
@@ -53,13 +56,33 @@ function queryRejection(error) {
 }
 
 /**
+ * Whether the caller may read the suggestions of these opportunities of `siteId`: the suggestions
+ * route's own scope, as the single view asks it (`assertSuggestionFeedScope`: the S2S capability
+ * `suggestion:read`, then FACS). False when any opportunity is refused; a check that fails for
+ * another reason throws, so the page filter degrades instead of answering.
+ */
+async function canReadPageSuggestions(ctx, siteId, opportunityIds) {
+  const results = await Promise.allSettled(opportunityIds.map((opportunityId) => (
+    assertSuggestionFeedScope(ctx, { siteId, opportunityId }))));
+  const failures = results.filter(({ status }) => status === 'rejected').map(({ reason }) => reason);
+  if (failures.some((error) => error?.sourceState === SOURCE_STATES.NOT_AUTHORIZED)) {
+    return false;
+  }
+  if (failures.length > 0) {
+    throw failures[0];
+  }
+  return true;
+}
+
+/**
  * Card mode (`?mode=cards`): the cards of the Opportunities page. The scope, its authorization
  * and its failures are the records mode's; everything read here only enriches rows already in
- * scope, degrades instead of failing, and never widens the scope.
+ * scope, degrades instead of failing, and never widens the scope. With `pageUrl` (one site only)
+ * the page filter then keeps the cards with live suggestions on that page (`page-filter.js`).
  */
 async function respondWithCards(ctx, {
   hasView, organization, brandId, brand, siteId, brandSiteMatch, sites, orgSites, recordsBySite,
-  unavailableSiteIds, readMs,
+  unavailableSiteIds, readMs, pageUrl = null,
 }) {
   const { log, dataAccess } = ctx;
   const postgrestClient = dataAccess.services?.postgrestClient;
@@ -85,7 +108,7 @@ async function respondWithCards(ctx, {
     ]);
     const enrichMs = Date.now() - enrichStart;
     const buildStart = Date.now();
-    const body = buildCardIndex({
+    const built = buildCardIndex({
       orgId: organization.getId(),
       brandId: brandId === 'all' ? null : brandId,
       siteId,
@@ -104,6 +127,26 @@ async function respondWithCards(ctx, {
       entitlementFailed: trialTier.failed,
     });
     const buildMs = Date.now() - buildStart;
+    let body = built;
+    let pageStats = '';
+    if (pageUrl !== null) {
+      const filtered = await applyPageFilter(postgrestClient, built, {
+        pageUrl,
+        siteId,
+        log,
+        authorize: (opportunityIds) => canReadPageSuggestions(ctx, siteId, opportunityIds),
+      });
+      if (filtered.denied) {
+        return forbidden('Opportunity index suggestion access denied');
+      }
+      body = filtered.body;
+      const { stats } = filtered;
+      // Counts, bytes and timing only: the page URL is caller input and stays out of the log.
+      pageStats = ` pageCards=${stats.matched} pageCardsBefore=${stats.cardsBefore}`
+        + ` pageChecked=${stats.checked} pageUncheckable=${stats.uncheckable}`
+        + ` pageRowsRead=${stats.rowsRead} pageBytes=${stats.bytes}`
+        + ` pageComplete=${body.page.complete} pageMs=${stats.ms}`;
+    }
     if (log?.info) {
       log.info(`[opportunity-view-index] mode=cards orgId=${organization.getId()}`
         + ` siteId=${siteId ?? 'none'}`
@@ -111,7 +154,7 @@ async function respondWithCards(ctx, {
         + ` unavailable=${unavailableSiteIds.length} warnings=${(body.warnings ?? []).join(',')}`
         + ` viewer=${flagState.viewer}`
         + ` responseBytes=${Buffer.byteLength(JSON.stringify(body))}`
-        + ` readMs=${readMs} enrichMs=${enrichMs} buildMs=${buildMs}`);
+        + ` readMs=${readMs} enrichMs=${enrichMs} buildMs=${buildMs}${pageStats}`);
     }
     return ok(body, { 'cache-control': 'no-store' });
   } catch (error) {
@@ -233,6 +276,7 @@ export function createIndexHandler(ctx, { accessControlUtil, hasView }) {
           recordsBySite,
           unavailableSiteIds,
           readMs,
+          pageUrl: query.pageUrl ?? null,
         });
       }
 

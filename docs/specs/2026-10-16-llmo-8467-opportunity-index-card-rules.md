@@ -284,6 +284,14 @@ affects every brand with one.
   organization's), so a pre-release card stayed hidden for internal users. This narrows X2.
   Approval: Char (decision owner), 2026-10-27; Ekrem Dogan (ABV MCP owner, for the contract):
   approved on spacecat-api-service PR 297, 2026-10-28.
+- Page filter (2026-10-27): card mode on one site takes `pageUrl` and keeps only the cards with
+  live suggestions about that page, each with `page.activeSuggestions`, plus a `page` summary
+  (`docs/opportunity-view/CONTRACT.md`, "Page filter"). It is additive and changes no card rule.
+  Why: the ABV MCP's page operation (get-page-opportunities) used the URL index
+  (`suggestion_urls`), which the producers do not keep complete, so it missed live suggestions.
+  The filter reads the suggestions themselves and uses the page-suggestions view's page rule.
+  Approval: Char (decision owner), 2026-10-28; Ekrem Dogan (ABV MCP owner, for the contract):
+  pending, requested on spacecat-api-service PR 291.
 
 ## Out of scope
 

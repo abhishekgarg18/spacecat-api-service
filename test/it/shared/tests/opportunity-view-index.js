@@ -30,12 +30,15 @@ import {
   INDEX_BRAND_ID,
   INDEX_BRAND_UNMATCHED_ID,
   INDEX_OPPTY,
+  INDEX_PAGE_OPPTY,
+  INDEX_PAGE_URL,
   INDEX_SITE_A_ID,
   INDEX_SITE_B_ID,
   INDEX_SITE_C_ID,
   ORG_1_ID,
   ORG_1_IMS_ORG_ID,
   ORG_2_ID,
+  SITE_3_ID,
 } from '../seed-ids.js';
 
 const ALL = `/org/${ORG_1_ID}/brands/all/opportunity-views`;
@@ -508,6 +511,109 @@ export default function opportunityViewIndexTests(getHttpClient, resetData) {
       expect(admin.status).to.equal(200);
       expect(admin.body.rows.map((row) => row.card.key))
         .to.deep.equal(user.body.rows.map((row) => row.card.key));
+    });
+
+    describe('the page filter (?pageUrl=)', () => {
+      const SITE_C_CARDS = `${CARDS}&siteId=${INDEX_SITE_C_ID}`;
+      const page = (url) => `${SITE_C_CARDS}&pageUrl=${encodeURIComponent(url)}`;
+
+      it('enterpriseUser: lists only the cards with live suggestions about the page, from the suggestions themselves', async () => {
+        const unfiltered = await getHttpClient().enterpriseUser.get(SITE_C_CARDS);
+        const res = await getHttpClient().enterpriseUser.get(page(INDEX_PAGE_URL));
+        expect(res.status).to.equal(200);
+        expect(res.body).to.not.have.property('warnings');
+        const wanted = [INDEX_PAGE_OPPTY.readability, INDEX_PAGE_OPPTY.faq];
+        // The unfiltered card order, kept.
+        expect(res.body.rows.map((row) => row.card.key)).to.deep.equal(unfiltered.body.rows
+          .map((row) => row.card.key).filter((key) => wanted.includes(key)));
+        const count = (id) => res.body.rows.find((row) => row.id === id).page.activeSuggestions;
+        expect(count(INDEX_PAGE_OPPTY.readability)).to.equal(2);
+        expect(count(INDEX_PAGE_OPPTY.faq)).to.equal(1);
+        const checkable = unfiltered.body.rows.filter((row) => Object.values(INDEX_PAGE_OPPTY)
+          .includes(row.id)).length;
+        expect(checkable).to.equal(4);
+        expect(res.body.page).to.deep.equal({
+          url: INDEX_PAGE_URL,
+          complete: true,
+          checkedCards: checkable,
+          uncheckableCards: unfiltered.body.rows.length - checkable,
+        });
+        const { activeSuggestions } = unfiltered.body.rows
+          .find((row) => row.id === INDEX_PAGE_OPPTY.summarizationTerminal);
+        expect(activeSuggestions).to.equal(0);
+        expect(JSON.stringify(res.body)).to.not.include('private-seeder');
+      });
+
+      it('enterpriseUser: matches the page whatever its case, scheme, www or trailing slash, but not another query', async () => {
+        const variant = await getHttpClient().enterpriseUser.get(page('HTTP://WWW.Index-B.example.test/en/products/sofa/'));
+        expect(variant.status).to.equal(200);
+        expect(variant.body.rows.map((row) => row.id)).to.have.members([
+          INDEX_PAGE_OPPTY.readability, INDEX_PAGE_OPPTY.faq,
+        ]);
+        const query = await getHttpClient().enterpriseUser.get(page(`${INDEX_PAGE_URL}?ref=x`));
+        expect(query.body.rows.map((row) => row.id)).to.deep.equal([INDEX_PAGE_OPPTY.toc]);
+        // The second one is past the first 1,000-row keyset page of the opportunity.
+        expect(query.body.rows[0].page.activeSuggestions).to.equal(2);
+        expect(query.body.page.complete).to.equal(true);
+      });
+
+      it('enterpriseUser: reads meta-tags by its nested page and content-freshness by its whole data, with their flags on', async () => {
+        flagValues = { ...flagValues, 'FT_LLMO-2717': true, 'FT_LLMO-4911': true };
+        const res = await getHttpClient().enterpriseUser.get(page(INDEX_PAGE_URL));
+        expect(res.status).to.equal(200);
+        expect(res.body).to.not.have.property('warnings');
+        const count = (id) => res.body.rows.find((row) => row.id === id)?.page.activeSuggestions;
+        expect(res.body.rows.map((row) => row.id)).to.have.members([
+          INDEX_PAGE_OPPTY.readability, INDEX_PAGE_OPPTY.faq,
+          INDEX_PAGE_OPPTY.metaTags, INDEX_PAGE_OPPTY.contentFreshness,
+        ]);
+        expect(count(INDEX_PAGE_OPPTY.metaTags)).to.equal(2);
+        expect(count(INDEX_PAGE_OPPTY.contentFreshness)).to.equal(1);
+        expect(res.body.page.complete).to.equal(true);
+      });
+
+      it('enterpriseUser: is not complete when the flags could not be evaluated', async () => {
+        flagValues = {};
+        const res = await getHttpClient().enterpriseUser.get(page(INDEX_PAGE_URL));
+        expect(res.status).to.equal(200);
+        expect(res.body.warnings).to.deep.equal(['flags-unavailable']);
+        expect(res.body.page.complete).to.equal(false);
+      });
+
+      it('enterpriseUser: answers 403 for another organization\'s site', async () => {
+        const res = await getHttpClient().enterpriseUser.get(
+          `${CARDS}&siteId=${SITE_3_ID}&pageUrl=${encodeURIComponent(INDEX_PAGE_URL)}`,
+        );
+        expect(res.status).to.equal(403);
+      });
+
+      it('enterpriseUser: answers a confirmed empty list for a page with no live suggestion', async () => {
+        const res = await getHttpClient().enterpriseUser.get(page('https://index-b.example.test/en/none'));
+        expect(res.status).to.equal(200);
+        expect(res.body.rows).to.deep.equal([]);
+        expect(res.body.page.complete).to.equal(true);
+      });
+
+      [
+        `${CARDS}&pageUrl=${encodeURIComponent(INDEX_PAGE_URL)}`,
+        `${ALL}?siteId=${INDEX_SITE_C_ID}&pageUrl=${encodeURIComponent(INDEX_PAGE_URL)}`,
+        `${SITE_C_CARDS}&pageUrl=${encodeURIComponent('/en/products/sofa')}`,
+        `${SITE_C_CARDS}&pageUrl=`,
+      ].forEach((url) => {
+        it(`enterpriseUser: rejects ${url.slice(url.indexOf('?'))} with 400`, async () => {
+          const res = await getHttpClient().enterpriseUser.get(url);
+          expect(res.status).to.equal(400);
+          expect(res.body.message).to.equal('Invalid opportunity index parameter: pageUrl');
+        });
+      });
+
+      it('admin: reads the same filtered cards as the organization\'s own user', async () => {
+        const user = await getHttpClient().enterpriseUser.get(page(INDEX_PAGE_URL));
+        const admin = await getHttpClient().admin.get(page(INDEX_PAGE_URL));
+        expect(admin.status).to.equal(200);
+        expect(admin.body.rows.map((row) => row.card.key))
+          .to.deep.equal(user.body.rows.map((row) => row.card.key));
+      });
     });
   });
 }

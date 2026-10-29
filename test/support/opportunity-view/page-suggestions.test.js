@@ -16,7 +16,8 @@ import addFormats from 'ajv-formats';
 import { expect } from 'chai';
 import yaml from 'js-yaml';
 import {
-  buildPageSuggestionsView, collectPageTrafficUrls, PAGE_TYPES,
+  buildPageSuggestionsView, collectPageTrafficUrls, PAGE_TYPES, PAGE_URL_DATA_PATHS,
+  WHOLE_DATA_PAGE_TYPES, suggestionPageUrl,
 } from '../../../src/support/opportunity-view/page-suggestions.js';
 
 const SITE = { id: 'site-1', baseUrl: 'https://example.test', organizationId: 'org-1' };
@@ -1554,6 +1555,17 @@ describe('lean Page Suggestions view', () => {
       expect(urls).to.deep.equal(['https://example.test/a']);
     });
 
+    it('keeps an absolute url as stored, and drops a relative one without a base url that parses', () => {
+      const rows = [
+        { id: 'a', status: 'NEW', data: { url: '/rel', checkType: 'heading-empty' } },
+        { id: 'b', status: 'NEW', data: { url: 'https://A.test/X/', checkType: 'heading-empty' } },
+      ];
+      [{ ...SITE, baseUrl: null }, { ...SITE, baseUrl: 'not a url' }].forEach((site) => {
+        expect(collectPageTrafficUrls(freeze(input('headings', rows, { ...okHits({}), site }))))
+          .to.deep.equal(['https://A.test/X/']);
+      });
+    });
+
     /*
      * The controller starts the traffic lookup before the stored sources have loaded, which is only
      * sound for a request that names no `storeView`: then the URL list is a function of the feed
@@ -1637,6 +1649,35 @@ describe('lean Page Suggestions view', () => {
         sourceStates: { commerceConfig: 'ok' },
       })));
       expect(urls).to.deep.equal(['https://store.example/us/p/a']);
+    });
+  });
+
+  describe('the page of one suggestion (shared with the index page filter)', () => {
+    it('lists the data paths a type can name its page by, and the types that need the whole data', () => {
+      expect(PAGE_URL_DATA_PATHS).to.deep.equal(['url', 'pageUrl', 'opportunity.page_url']);
+      expect(WHOLE_DATA_PAGE_TYPES).to.deep.equal(['content-freshness']);
+    });
+
+    it('reads the type\'s URL fields in order, after the type\'s normalization', () => {
+      const both = { url: 'https://a.test/u', pageUrl: 'https://a.test/p' };
+      expect(suggestionPageUrl('readability', both)).to.equal('https://a.test/p');
+      expect(suggestionPageUrl('summarization', both)).to.equal('https://a.test/u');
+      expect(suggestionPageUrl('missing-structured-data', { url: 'https://a.test/u' }))
+        .to.equal(null);
+      expect(suggestionPageUrl('meta-tags', { url: 'https://a.test/u', opportunity: { page_url: 'https://a.test/m' } }))
+        .to.equal('https://a.test/m');
+      expect(suggestionPageUrl('content-freshness', { opportunity: { page_url: 'https://a.test/f' } }))
+        .to.equal('https://a.test/f');
+      expect(suggestionPageUrl('content-freshness', { url: 'https://a.test/u', opportunity: { page_url: 'https://a.test/f' } }))
+        .to.equal('https://a.test/u');
+    });
+
+    it('is null for no page, a non-object data and a type the view does not serve', () => {
+      expect(suggestionPageUrl('faq', { url: '' })).to.equal(null);
+      expect(suggestionPageUrl('faq', { url: null, pageUrl: 7 })).to.equal(null);
+      expect(suggestionPageUrl('faq', null)).to.equal(null);
+      expect(suggestionPageUrl('faq', ['https://a.test/x'])).to.equal(null);
+      expect(suggestionPageUrl('prerender', { url: 'https://a.test/x' })).to.equal(null);
     });
   });
 });

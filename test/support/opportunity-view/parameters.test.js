@@ -11,7 +11,10 @@
  */
 
 import { expect } from 'chai';
-import { readViewQuery, readIndexQuery, queryForType } from '../../../src/support/opportunity-view/parameters.js';
+import {
+  readViewQuery, readIndexQuery, queryForType, PAGE_URL_MAX_LENGTH,
+} from '../../../src/support/opportunity-view/parameters.js';
+import { pageKey } from '../../../src/support/opportunity-view/page-key.js';
 
 const AGENTIC = 'llm-error-pages-5xx';
 const invalid = (fn) => expect(fn).to.throw().with.property('status', 400);
@@ -145,11 +148,68 @@ describe('lean opportunity index parameters', () => {
       .forEach((query) => invalid(() => readIndexQuery(query)));
   });
 
-  it('rejects every key but siteId and mode, including locale and the raw routes\' site_id alias', () => {
-    ['locale', 'site_id', 'brandId', 'limit', 'cursor', 'type', 'status'].forEach((key) => {
+  it('rejects every key but siteId, mode and pageUrl, including locale and the raw routes\' site_id alias', () => {
+    ['locale', 'site_id', 'brandId', 'limit', 'cursor', 'type', 'status', 'url', 'urls'].forEach((key) => {
       invalid(() => readIndexQuery({ [key]: SITE }));
     });
     invalid(() => readIndexQuery({ siteId: SITE, locale: 'fr_fr' }));
+  });
+
+  describe('pageUrl', () => {
+    const PAGE = 'https://www.example.com/products/sofa?ref=x';
+
+    it('accepts an absolute http(s) URL with mode cards and a siteId, unchanged', () => {
+      expect(readIndexQuery({ mode: 'cards', siteId: SITE, pageUrl: PAGE }))
+        .to.deep.equal({ mode: 'cards', siteId: SITE, pageUrl: PAGE });
+      expect(readIndexQuery({ pageUrl: 'HTTP://example.com', siteId: SITE, mode: 'cards' }).pageUrl)
+        .to.equal('HTTP://example.com');
+    });
+
+    it('accepts a URL of exactly the maximum length and rejects one character more', () => {
+      const prefix = 'https://example.com/';
+      const longest = `${prefix}${'a'.repeat(PAGE_URL_MAX_LENGTH - prefix.length)}`;
+      expect(readIndexQuery({ mode: 'cards', siteId: SITE, pageUrl: longest }).pageUrl)
+        .to.equal(longest);
+      invalid(() => readIndexQuery({ mode: 'cards', siteId: SITE, pageUrl: `${longest}a` }));
+    });
+
+    it('accepts only URLs the page filter can key: a space, a non-breaking space, an IDN host', () => {
+      ['https://example.com/my page', 'https://example.com/my\u00a0page', 'https://bücher.example/x',
+        'HTTP://Example.com:80/a/../b#top', PAGE].forEach((pageUrl) => {
+        expect(readIndexQuery({ mode: 'cards', siteId: SITE, pageUrl }).pageUrl).to.equal(pageUrl);
+        expect(pageKey(pageUrl, null), pageUrl).to.be.a('string').and.not.equal('');
+      });
+    });
+
+    it('rejects a URL that carries a user name or a password', () => {
+      ['https://user:secret@example.com/x', 'https://user@example.com/x', 'https://:secret@example.com/']
+        .forEach((pageUrl) => invalid(() => readIndexQuery({ mode: 'cards', siteId: SITE, pageUrl })));
+    });
+
+    it('requires mode cards and a siteId: a page belongs to one site and only cards carry a list', () => {
+      [{ pageUrl: PAGE }, { pageUrl: PAGE, siteId: SITE }, { pageUrl: PAGE, mode: 'cards' },
+        { pageUrl: PAGE, mode: 'records', siteId: SITE }].forEach((query) => {
+        invalid(() => readIndexQuery(query));
+      });
+    });
+
+    it('rejects a path, another scheme, a blank, repeated, non-string or control-character value', () => {
+      ['/products/sofa', 'products/sofa', 'www.example.com/x', 'ftp://example.com/x',
+        'mailto:a@example.com', 'https://', '', ' ', ` ${PAGE}`, 'https://example.com/a\nb',
+        'https://example.com/a\u0000b', 'https://example.com/\u007f', null, 7, [PAGE], [PAGE, PAGE],
+      ].forEach((pageUrl) => invalid(() => readIndexQuery({ mode: 'cards', siteId: SITE, pageUrl })));
+    });
+
+    it('names pageUrl as the offending parameter when its dependencies are missing', () => {
+      let error;
+      try {
+        readIndexQuery({ pageUrl: PAGE, mode: 'cards' });
+      } catch (e) {
+        error = e;
+      }
+      expect(error.parameter).to.equal('pageUrl');
+      expect(error.message).to.equal('Invalid opportunity index parameter: pageUrl');
+    });
   });
 
   it('rejects a non-object query, a repeated, blank, non-string or non-UUID siteId', () => {

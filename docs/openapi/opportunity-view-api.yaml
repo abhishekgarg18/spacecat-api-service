@@ -324,7 +324,7 @@ org-opportunity-index:
         (else 403). Only that site is read, in both modes. In card mode the cards are the page's
         cards for a brand whose only site is this one (its own newest error page, its own Robots
         card, this site as the flag site); for the page's site filter over a brand, read without
-        `siteId` and filter the cards by `siteId`. `siteId` and `mode` are the only
+        `siteId` and filter the cards by `siteId`. `siteId`, `mode` and `pageUrl` are the only
         query parameters: any other key (`locale` and the raw routes' `site_id` alias included),
         a repeated value or a blank value returns 400.
       schema:
@@ -340,6 +340,24 @@ org-opportunity-index:
         type: string
         enum: [records, cards]
         default: records
+    - name: pageUrl
+      in: query
+      required: false
+      description: |
+        The page filter: only the cards with at least one active suggestion about this page,
+        each with `page.activeSuggestions`, plus the `page` summary. An absolute `http` or
+        `https` URL of at most 2048 characters, without control characters and without a user
+        name or password. Accepted only with `mode=cards` and `siteId`; otherwise, and for any
+        other value, 400. Percent-encode the whole value as one query parameter: an unencoded
+        `+` reads as a space, and an unencoded `&` or `#` ends the value. It travels in the
+        request URL, query string included, and so reaches access logs: do not send a page URL
+        that carries a secret (a token or signed parameters). An IRI (`café`, an IDN host) is
+        accepted and normalized. See "Page filter".
+      schema:
+        type: string
+        format: iri
+        pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+        maxLength: 2048
   get:
     operationId: getOrgOpportunityIndex
     summary: List the opportunities of an organization or brand, and whether each has a view
@@ -408,6 +426,40 @@ org-opportunity-index:
       Card mode reads only for rows already in scope and degrades (a warning, never a 503) when
       a card source is down. Titles are the stored ones; clients localize by type.
 
+      **Page filter (`mode=cards&siteId=...&pageUrl=...`).** Which cards have live suggestions
+      about one page, read from the suggestions themselves (never from the URL index):
+        - checkable cards are the record cards (not the synthetic Robots card) of the
+          page-suggestions view's types and `info-gain`. The filter does not check any other
+          card (some, such as prerender, do have page-level suggestions): such a card is counted
+          in `page.uncheckableCards` and not listed;
+        - a suggestion counts when its status is in the active set (as `activeSuggestions`) and
+          the page it is about matches `pageUrl`. The page is read as the page-suggestions view
+          groups it (the type's URL fields, in order); a reference without a scheme that starts
+          with the site's own host is read as `https://` + reference, and any other relative
+          reference is resolved against the card's `siteBaseURL`. Every reference is normalized
+          by the WHATWG URL parser (percent-encoding, IDN host, default port, dot segments) and
+          loses its fragment, an empty query and one trailing path slash (also before a query);
+          two pages then match when they are equal after lower-casing and dropping the scheme
+          and a leading `www`/`www2`; the query is kept;
+        - a card whose `activeSuggestions` is 0 is checked without a read;
+        - before the read, the suggestions route's own scope (S2S `suggestion:read`, then FACS)
+          is asked for every opportunity to read, as the single view asks it: a refusal is 403
+          with no read, and a check that fails for another reason is
+          `page-suggestions-unavailable`;
+        - the read is bounded (20,000 suggestions, 16 MB of JSON, 10 seconds; for a large read the time limit
+          is the bound that applies first). A capped read (`page-suggestions-too-many`) and a
+          failed or timed-out read (`page-suggestions-unavailable`) both keep the cards matched
+          by the suggestions read before the read stopped. Both set `page.complete` to false and
+          neither is a 503. The types read by their page paths are read before content-freshness
+          (read with its whole data), so a stopped read can miss whole types, and each
+          `page.activeSuggestions` is then a lower bound;
+        - `flags-unavailable` also sets `page.complete` to false: cards behind a flag may be
+          missing;
+        - only `page.complete: true` with no row means no checked card has a live suggestion
+          about the page. Counts are live reads, matched by the page's canonical key, so one
+          count can span several rows of the page-suggestions view, which groups by the stored
+          URL.
+
       Authorization is the raw organization opportunity routes': access to the organization with
       the `LLMO` product. A failed access check answers 400, never 503: a non-admin caller
       without `x-product: LLMO` and an organization without a valid LLMO entitlement are told so,
@@ -445,12 +497,20 @@ org-opportunity-index:
                 $ref: './examples.yaml#/opportunity-index-cards-brand'
               cardsDegraded:
                 $ref: './examples.yaml#/opportunity-index-cards-degraded'
+              cardsPage:
+                $ref: './examples.yaml#/opportunity-index-cards-page'
       '400':
         $ref: './responses.yaml#/400'
       '401':
         $ref: './responses.yaml#/401'
       '403':
-        $ref: './responses.yaml#/403'
+        description: |
+          The caller may not read the scope (a `siteId` outside it), or, with `pageUrl`, the
+          suggestions route's own scope (S2S `suggestion:read`, then FACS) refuses one of the
+          opportunities the page filter would read: `Opportunity index suggestion access denied`.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
       '404':
         $ref: './responses.yaml#/404'
       '500':

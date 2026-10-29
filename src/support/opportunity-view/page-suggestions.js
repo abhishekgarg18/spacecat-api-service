@@ -782,6 +782,98 @@ function suggestionUrl(config, data) {
   return typeof url === 'string' && url !== '' ? url : null;
 }
 
+/**
+ * A suggestion's normalized `data` and the page it is about: the one page rule, shared by this
+ * view's grouping and traffic URLs and by {@link suggestionPageUrl} (the page filter's rule), so
+ * the two cannot drift apart.
+ */
+function normalizedPage(config, rawData) {
+  const data = normalizeData(config, rawData);
+  return { data, url: suggestionUrl(config, data) };
+}
+
+/**
+ * Opportunity types this view does not serve whose page is still known, with the `data` fields that
+ * name it, in order. `info-gain` stores it in `url` (11 of its 12 live suggestions in production on
+ * 2026-10-27). With the view's own types, these are every type whose page a reader can tell.
+ */
+const OTHER_PAGE_URL_FIELDS = Object.freeze({
+  'info-gain': Object.freeze(['url']),
+});
+
+/** Every type whose page {@link pageReferenceOf} can tell: this view's types and the others. */
+export const PAGE_REFERENCE_TYPES = Object.freeze([
+  ...Object.keys(CONFIG), ...Object.keys(OTHER_PAGE_URL_FIELDS),
+]);
+
+/**
+ * The `data` paths any type in {@link PAGE_REFERENCE_TYPES} can name its page by: the `urlFields`
+ * of every page type, the fields of the other types, and `opportunity.page_url`, which the
+ * meta-tags and content-freshness normalizers read. A reader that selects only these paths, with a
+ * missing value and a JSON null read alike, gets the page of every type except the
+ * {@link WHOLE_DATA_PAGE_TYPES}: their rules use only `??` and the first non-empty string.
+ */
+export const PAGE_URL_DATA_PATHS = Object.freeze([...new Set([
+  ...Object.values(CONFIG).flatMap((config) => config.urlFields),
+  ...Object.values(OTHER_PAGE_URL_FIELDS).flat(),
+  'opportunity.page_url',
+])]);
+
+/**
+ * The normalizers proven to read only values, never whether a key exists (`??` only), so a read of
+ * {@link PAGE_URL_DATA_PATHS} gives them the same page as the whole record. The page filter's
+ * parity test pins each one. A normalizer not listed here is read with the whole `data`.
+ */
+const PATH_SAFE_NORMALIZERS = new Set(['meta-tags']);
+
+/**
+ * The page types read with their whole `data`: every type with a normalizer not in
+ * {@link PATH_SAFE_NORMALIZERS}, so a new normalizer is safe by default. Today that is
+ * content-freshness, which fills `url` from `opportunity.page_url` only when `url` is missing: a
+ * `url` stored as JSON null names no page while a missing one takes the fallback, and only the
+ * whole stored `data` tells the two apart.
+ */
+export const WHOLE_DATA_PAGE_TYPES = Object.freeze(Object.keys(CONFIG)
+  .filter((type) => CONFIG[type].normalize !== undefined
+    && !PATH_SAFE_NORMALIZERS.has(CONFIG[type].normalize)));
+
+/**
+ * The page a suggestion of a page type is about, exactly as this view groups it: the type's
+ * `urlFields` in order, after the type's own normalization. `null` for a suggestion that names no
+ * page (an unscoped row here), for a non-object `data`, and for a type this view does not serve.
+ *
+ * @param {string} type The opportunity type.
+ * @param {object} data The suggestion's `data`: the whole record for a type in
+ *   {@link WHOLE_DATA_PAGE_TYPES}, else at least its {@link PAGE_URL_DATA_PATHS}.
+ * @returns {string|null} The stored page reference, unresolved.
+ */
+export function suggestionPageUrl(type, data) {
+  const config = CONFIG[type];
+  if (config === undefined || !object(data)) {
+    return null;
+  }
+  return normalizedPage(config, data).url;
+}
+
+/**
+ * The stored page reference of a suggestion of any type in {@link PAGE_REFERENCE_TYPES},
+ * unresolved: this view's rule for its own types ({@link suggestionPageUrl}), the first non-empty
+ * string field for the others. Null when the suggestion names no page (such as a topic-level FAQ)
+ * and for a type whose page cannot be told.
+ *
+ * @param {string} type The opportunity type.
+ * @param {object} data The suggestion's `data`.
+ * @returns {string|null}
+ */
+export function pageReferenceOf(type, data) {
+  const fields = OTHER_PAGE_URL_FIELDS[type];
+  if (fields === undefined) {
+    return suggestionPageUrl(type, data);
+  }
+  const field = fields.find((name) => typeof data?.[name] === 'string' && data[name] !== '');
+  return field === undefined ? null : data[field];
+}
+
 /** Longest-sibling-prefix store-view scope: keep suggestions under the scope, not a child scope. */
 function scopeByStoreView(config, suggestions, storeView, storeViews) {
   if (config.facets !== 'commerce' || storeView === undefined || storeView === null) {
@@ -913,8 +1005,7 @@ function buildGroups(type, config, suggestions, context) {
     if (!object(raw) || typeof raw.id !== 'string' || !raw.id.trim() || !object(raw.data)) {
       return;
     }
-    const data = normalizeData(config, raw.data);
-    const url = suggestionUrl(config, data);
+    const { data, url } = normalizedPage(config, raw.data);
     if (!loaded.has(raw.status)) {
       return;
     }
@@ -1421,8 +1512,7 @@ export function collectPageTrafficUrls(input) {
     if (!object(raw) || typeof raw.id !== 'string' || !object(raw.data) || !loaded.has(raw.status)) {
       return;
     }
-    const data = normalizeData(config, raw.data);
-    const url = suggestionUrl(config, data);
+    const { data, url } = normalizedPage(config, raw.data);
     if (url === null || excluded.has(data.checkType) || dropsEmpty(config, data)) {
       return;
     }

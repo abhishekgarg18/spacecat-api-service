@@ -25607,7 +25607,9 @@ LeanOpportunityIndexCards:
     the page's order (sections `onsite`, `technical`, `offsite`; inside a section the page's list
     order, then the raw feed's order with ties broken on ids). Each row is one card: the record
     fields of its source record plus `card`. A row `id` can repeat (the synthetic Robots card
-    shares its source record); `card.key` is unique. `warnings` is omitted when empty.
+    shares its source record); `card.key` is unique. `warnings` is omitted when empty. With
+    `pageUrl` (the page filter) only the cards with live suggestions about that page are listed,
+    each with `page`, and the body carries `page`.
   type: object
   additionalProperties: false
   required: [scope, rows, trial]
@@ -25620,6 +25622,8 @@ LeanOpportunityIndexCards:
         $ref: '#/LeanOpportunityIndexCardRow'
     trial:
       $ref: '#/LeanOpportunityIndexTrial'
+    page:
+      $ref: '#/LeanOpportunityIndexPageFilter'
     warnings:
       type: array
       uniqueItems: true
@@ -25630,6 +25634,10 @@ LeanOpportunityIndexCards:
         `scrapeForbidden` could not be read; figures are `null` and no card is hidden on them.
         `flags-unavailable`: LaunchDarkly could not answer; every card flag reads as off, as on
         the page. `entitlement-unavailable`: `trial.tier` is `null` because the read failed.
+        With `pageUrl` only: `page-suggestions-unavailable` (the suggestions could not all be
+        read, in time or at all) or `page-suggestions-too-many` (the read stopped at its row
+        limit). Either keeps the cards matched by the suggestions read before the read stopped
+        and sets `page.complete` to false.
       items:
         type: string
         enum:
@@ -25638,6 +25646,57 @@ LeanOpportunityIndexCards:
           - card-fields-unavailable
           - flags-unavailable
           - entitlement-unavailable
+          - page-suggestions-unavailable
+          - page-suggestions-too-many
+
+LeanOpportunityIndexPageFilter:
+  type: object
+  additionalProperties: false
+  required: [url, complete, checkedCards, uncheckableCards]
+  description: |
+    The page filter's summary (`pageUrl` only). `complete: true` with no row is a confirmed
+    answer: no checkable card has a live suggestion about the page. `complete: false` is never
+    that answer.
+  properties:
+    url:
+      type: string
+      description: The `pageUrl` as given.
+    complete:
+      type: boolean
+      description: |
+        Whether every checkable card was checked: false under `page-suggestions-unavailable`
+        or `page-suggestions-too-many`, and false under `flags-unavailable` (cards behind a
+        flag, such as meta-tags or content-freshness, may then be missing from the answer).
+    checkedCards:
+      type: integer
+      minimum: 0
+      description: |
+        The checkable cards of the unfiltered answer: record cards of the page-suggestions view's
+        types and `info-gain`. A card counted at 0 active suggestions is checked without a read.
+    uncheckableCards:
+      type: integer
+      minimum: 0
+      description: |
+        The other cards of the unfiltered answer (other types and the synthetic Robots card).
+        The filter does not check them (some, such as prerender, do have page-level
+        suggestions), so they are never listed under the filter; an empty `rows` says nothing
+        about them.
+
+LeanOpportunityIndexCardPage:
+  type: object
+  additionalProperties: false
+  required: [activeSuggestions]
+  description: The card's figure for the filtered page (`pageUrl` only).
+  properties:
+    activeSuggestions:
+      type: integer
+      minimum: 1
+      description: |
+        The card's suggestions in the active set (as `activeSuggestions`) about the page, read
+        live. With `page.complete: false` it is a lower bound: the read may have stopped before
+        all of the card's suggestions were read. Matched by the page's canonical key, so one
+        count can span several rows of the page-suggestions view, which groups by the stored
+        URL.
 
 LeanOpportunityIndexCardRow:
   type: object
@@ -25687,6 +25746,8 @@ LeanOpportunityIndexCardRow:
       description: As in `LeanOpportunityIndexRow`; `null` means unknown.
     card:
       $ref: '#/LeanOpportunityIndexCard'
+    page:
+      $ref: '#/LeanOpportunityIndexCardPage'
 
 LeanOpportunityIndexCard:
   type: object

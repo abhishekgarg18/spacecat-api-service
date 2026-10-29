@@ -15,6 +15,8 @@ import {
   INDEX_BRAND_ID,
   INDEX_BRAND_UNMATCHED_ID,
   INDEX_OPPTY,
+  INDEX_PAGE_OPPTY,
+  INDEX_PAGE_URL,
   INDEX_SITE_A_ID,
   INDEX_SITE_B_ID,
   INDEX_SITE_C_ID,
@@ -204,6 +206,26 @@ export const indexOpportunities = [
   record({
     id: INDEX_OPPTY.errorPage403Approved, siteId: INDEX_SITE_C_ID, type: 'llm-error-pages-403', at: '2026-10-08T00:00:01.000Z',
   }),
+  // The page filter's records (site C, base URL https://index-b.example.test/en).
+  record({
+    id: INDEX_PAGE_OPPTY.readability, siteId: INDEX_SITE_C_ID, type: 'readability', at: '2026-10-07T00:00:04.000Z',
+  }),
+  record({
+    id: INDEX_PAGE_OPPTY.faq, siteId: INDEX_SITE_C_ID, type: 'faq', at: '2026-10-07T00:00:03.000Z',
+  }),
+  record({
+    id: INDEX_PAGE_OPPTY.toc, siteId: INDEX_SITE_C_ID, type: 'toc', at: '2026-10-07T00:00:02.000Z',
+  }),
+  record({
+    id: INDEX_PAGE_OPPTY.summarizationTerminal, siteId: INDEX_SITE_C_ID, type: 'summarization', at: '2026-10-07T00:00:01.000Z',
+  }),
+  // Behind FT_LLMO-2717 and FT_LLMO-4911: listed only with those flags on.
+  record({
+    id: INDEX_PAGE_OPPTY.metaTags, siteId: INDEX_SITE_C_ID, type: 'meta-tags', at: '2026-10-07T00:00:00.500Z',
+  }),
+  record({
+    id: INDEX_PAGE_OPPTY.contentFreshness, siteId: INDEX_SITE_C_ID, type: 'content-freshness', at: '2026-10-07T00:00:00.400Z',
+  }),
 ];
 
 let suggestionSequence = 0;
@@ -239,4 +261,60 @@ export const indexSuggestions = [
   ]),
   ...suggestions(INDEX_OPPTY.citedPending, ['PENDING_VALIDATION', 'PENDING_VALIDATION', 'SKIPPED']),
   ...suggestions(INDEX_OPPTY.errorPage403Approved, ['APPROVED', 'DEPLOYED', 'DEPLOYED']),
+];
+
+let pageSuggestionSequence = 0;
+const pageSuggestion = (opportunityId, status, data) => {
+  pageSuggestionSequence += 1;
+  return {
+    id: `019ee51d-0000-7000-8000-${String(pageSuggestionSequence).padStart(12, '0')}`,
+    opportunity_id: opportunityId,
+    type: 'CONTENT_UPDATE',
+    rank: pageSuggestionSequence,
+    status,
+    data,
+    updated_by: 'private-seeder',
+  };
+};
+
+/**
+ * The page filter's suggestions. Each one says why it counts, or why not, for INDEX_PAGE_URL.
+ * None is in `suggestion_urls`: the filter must not need the URL index.
+ */
+export const indexPageSuggestions = [
+  // readability reads pageUrl before url; case, www and a trailing slash do not matter.
+  pageSuggestion(INDEX_PAGE_OPPTY.readability, 'NEW', {
+    url: 'https://index-b.example.test/en/other', pageUrl: 'https://INDEX-B.example.test/en/products/sofa/',
+  }),
+  pageSuggestion(INDEX_PAGE_OPPTY.readability, 'APPROVED', {
+    pageUrl: 'https://www.index-b.example.test/en/products/sofa',
+  }),
+  // Not live: not counted.
+  pageSuggestion(INDEX_PAGE_OPPTY.readability, 'FIXED', { pageUrl: INDEX_PAGE_URL }),
+  // A relative url, resolved against the site's base URL.
+  pageSuggestion(INDEX_PAGE_OPPTY.faq, 'IN_PROGRESS', { url: '/en/products/sofa' }),
+  // A topic-level FAQ: about no page.
+  pageSuggestion(INDEX_PAGE_OPPTY.faq, 'NEW', { url: '', topic: 'sofas' }),
+  // Another query string is another page.
+  pageSuggestion(INDEX_PAGE_OPPTY.toc, 'NEW', { url: `${INDEX_PAGE_URL}?ref=x` }),
+  // On the page, but terminal only: the card is counted 0 and checked without a read.
+  pageSuggestion(INDEX_PAGE_OPPTY.summarizationTerminal, 'SKIPPED', { url: INDEX_PAGE_URL }),
+  // A url that is not a string ends the field chain: pageUrl is not read, so not on the page.
+  pageSuggestion(INDEX_PAGE_OPPTY.toc, 'NEW', { url: 42, pageUrl: INDEX_PAGE_URL }),
+  // meta-tags: the page is only in the nested opportunity.page_url.
+  pageSuggestion(INDEX_PAGE_OPPTY.metaTags, 'NEW', { opportunity: { page_url: INDEX_PAGE_URL } }),
+  // meta-tags stores many urls without a scheme: the site's own host, here with a trailing slash
+  // and an empty query, still names the page.
+  pageSuggestion(INDEX_PAGE_OPPTY.metaTags, 'NEW', { url: 'www.index-b.example.test/en/products/sofa/?' }),
+  // content-freshness fills url from the nested page_url only when url is missing.
+  pageSuggestion(INDEX_PAGE_OPPTY.contentFreshness, 'NEW', { opportunity: { page_url: INDEX_PAGE_URL } }),
+  pageSuggestion(INDEX_PAGE_OPPTY.contentFreshness, 'NEW', {
+    url: '', opportunity: { page_url: INDEX_PAGE_URL },
+  }),
+  // More than one keyset page (1,000 rows) on one opportunity, off the page, then one more on the
+  // `?ref=x` page with the highest id: it is reached only through `id > after` on real PostgREST.
+  ...Array.from({ length: 1001 }, (_, i) => pageSuggestion(INDEX_PAGE_OPPTY.toc, 'NEW', {
+    url: `https://index-b.example.test/en/other-${i}`,
+  })),
+  pageSuggestion(INDEX_PAGE_OPPTY.toc, 'NEW', { url: `${INDEX_PAGE_URL}?ref=x` }),
 ];

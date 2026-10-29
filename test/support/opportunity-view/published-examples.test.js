@@ -188,10 +188,11 @@ describe('published opportunity index card-mode examples', () => {
       .filter(([name]) => name.startsWith('opportunity-index-cards-')));
   });
 
-  it('ships the two documented examples', () => {
+  it('ships the three documented examples', () => {
     expect(Object.keys(examples).sort()).to.deep.equal([
       'opportunity-index-cards-brand',
       'opportunity-index-cards-degraded',
+      'opportunity-index-cards-page',
     ]);
   });
 
@@ -223,5 +224,26 @@ describe('published opportunity index card-mode examples', () => {
     value.rows.forEach((row) => expect(row.card.figures).to.deep.equal({
       issues: null, projectedTrafficLost: null, projectedTrafficValue: null,
     }));
+  });
+
+  it('shows the page filter: only cards with a page count, and a complete summary', () => {
+    const { value } = examples['opportunity-index-cards-page'];
+    expect(value.rows.every((row) => row.page.activeSuggestions >= 1)).to.equal(true);
+    expect(value.rows.every((row) => row.card.synthetic === null)).to.equal(true);
+    expect(value.page.complete).to.equal(true);
+    expect(value.page.checkedCards + value.page.uncheckableCards)
+      .to.be.at.least(value.rows.length);
+    expect(value).to.not.have.property('warnings');
+  });
+
+  it('rejects a page member that is not the filter\'s shape', () => {
+    const { value } = examples['opportunity-index-cards-page'];
+    const broken = (patch) => validate({ ...value, ...patch });
+    expect(broken({ page: { ...value.page, complete: 'yes' } })).to.equal(false);
+    expect(broken({ page: { url: value.page.url } })).to.equal(false);
+    const zero = { ...value.rows[0], page: { activeSuggestions: 0 } };
+    expect(broken({ rows: [zero] })).to.equal(false);
+    expect(broken({ warnings: ['page-suggestions-unknown'] })).to.equal(false);
+    expect(broken({ warnings: ['page-suggestions-too-many'] })).to.equal(true);
   });
 });

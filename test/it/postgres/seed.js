@@ -71,6 +71,7 @@ import {
   indexBrands,
   indexBrandUrls,
   indexOpportunities,
+  indexPageSuggestions,
   indexSuggestions,
 } from './seed-data/opportunity-view-index.js';
 import { opportunitySemanticEmbedding } from './seed-data/opportunity-semantic-embedding.js';
@@ -969,6 +970,7 @@ export async function seedOpportunityViewIndexFixture() {
   await insertRows('brand_urls', indexBrandUrls);
   await insertRows('opportunities', indexOpportunities);
   await insertRows('suggestions', indexSuggestions, { batch: true });
+  await insertRows('suggestions', indexPageSuggestions);
 }
 
 /**

@@ -450,6 +450,18 @@ export const INDEX_OPPTY = Object.freeze({
   errorPage403Approved: oppty(22), // listed with 1 (APPROVED)
 });
 
+// The page filter (`?mode=cards&siteId=&pageUrl=`) on site C, kept apart from INDEX_OPPTY so the
+// card-order assertions above stay as they are. The page is INDEX_PAGE_URL.
+export const INDEX_PAGE_URL = 'https://index-b.example.test/en/products/sofa';
+export const INDEX_PAGE_OPPTY = Object.freeze({
+  readability: oppty(31), // 2 on the page, by pageUrl (read first for readability)
+  faq: oppty(32), // 1 on the page, by a relative url; a topic-level suggestion names no page
+  toc: oppty(33), // live, but not on the page (another query string): not listed; 1,000+ rows
+  summarizationTerminal: oppty(34), // only terminal suggestions on the page: counted 0, not read
+  metaTags: oppty(35), // FT_LLMO-2717: 2 on the page (nested page_url; a url without a scheme)
+  contentFreshness: oppty(36), // FT_LLMO-4911: 1 on the page; an empty url keeps another off it
+});
+
 // ── FACS-enforced list reads (shared/tests/facs-list-reads.js) ──
 // Subjects are canonical IMS user idents; each one is minted a JWT with an EMPTY `facs_permissions`
 // claim, so what it may read comes only from the state-layer bindings seeded for it

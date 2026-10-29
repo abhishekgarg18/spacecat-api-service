@@ -10,7 +10,11 @@
  * governing permissions and limitations under the License.
  */
 
+import { readFileSync } from 'node:fs';
+import Ajv from 'ajv';
+import addFormats from 'ajv-formats';
 import { expect, use } from 'chai';
+import yaml from 'js-yaml';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
@@ -89,6 +93,7 @@ describe('Opportunity View Controller: opportunity index', function () {
   let rpc;
   let readGuards;
   let getIndex;
+  let suggestionScope;
 
   before(async () => {
     // Two levels: the sources are loaded with their own collaborators mocked, then handed to the
@@ -104,6 +109,9 @@ describe('Opportunity View Controller: opportunity index', function () {
     });
     ({ createIndexHandler } = await esmock('../../src/controllers/opportunity-view-index.js', {
       '../../src/support/opportunity-view/index-sources.js': sources,
+      '../../src/support/opportunity-view/sources.js': {
+        assertSuggestionFeedScope: (...args) => suggestionScope(...args),
+      },
       '../../src/support/opportunity-view/index-builder.js': {
         buildCardIndex: (...args) => buildCardIndex(...args),
         buildOpportunityIndex: (...args) => buildOpportunityIndex(...args),
@@ -117,6 +125,7 @@ describe('Opportunity View Controller: opportunity index', function () {
 
   beforeEach(() => {
     sandbox = sinon.createSandbox();
+    suggestionScope = sandbox.stub().resolves();
     acl = {
       hasAccess: sandbox.stub().resolves(true),
       hasAdminAccess: sandbox.stub().returns(false),
@@ -1150,6 +1159,232 @@ describe('Opportunity View Controller: opportunity index', function () {
       expect((await getIndex()).status).to.equal(500);
       context.log = {};
       expect((await getIndex()).status).to.equal(500);
+    });
+
+    describe('page filter', () => {
+      const PAGE = 'https://a.example.com/products/sofa';
+      let suggestionQueries;
+      let answerPage;
+
+      /** The suggestions read: a keyset builder that records its calls and answers `answerPage`. */
+      function suggestionsBuilder() {
+        const query = { calls: [] };
+        suggestionQueries.push(query);
+        const builder = {};
+        ['select', 'eq', 'in', 'gt', 'order', 'limit', 'abortSignal'].forEach((method) => {
+          builder[method] = (...args) => {
+            query.calls.push([method, ...args]);
+            return builder;
+          };
+        });
+        builder.then = (resolve, reject) => Promise.resolve()
+          .then(() => answerPage(query)).then(resolve, reject);
+        return builder;
+      }
+
+      beforeEach(() => {
+        suggestionQueries = [];
+        // One page of rows on the first read of a keyset, then the empty page that ends it.
+        answerPage = (query) => {
+          if (query.calls.some(([name]) => name === 'gt')) {
+            return { data: [] };
+          }
+          // Every checkable type here is read by its page paths, as named JSON values, one
+          // opportunity per keyset.
+          const opportunityId = query.calls.find(([name]) => name === 'eq')[2];
+          return {
+            data: [
+              {
+                id: 's1', opportunityId: uuid(8), url: '/products/sofa', pageUrl: null, opportunity_page_url: null,
+              },
+              {
+                id: 's2', opportunityId: uuid(9), url: 'https://a.example.com/x', pageUrl: 'HTTPS://A.example.com/Products/Sofa/', opportunity_page_url: null,
+              },
+              {
+                id: 's3', opportunityId: uuid(9), url: null, pageUrl: PAGE, opportunity_page_url: null,
+              },
+              {
+                id: 's4', opportunityId: uuid(3), url: 'https://a.example.com/other', pageUrl: null, opportunity_page_url: null,
+              },
+            ].filter((row) => row.opportunityId === opportunityId),
+          };
+        };
+        const fields = context.dataAccess.services.postgrestClient.from();
+        context.dataAccess.services.postgrestClient.from = sandbox.stub().callsFake(
+          (table) => (table === 'suggestions' ? suggestionsBuilder() : fields),
+        );
+        opportunitiesBySite.set(SITE_1, [
+          ...opportunitiesBySite.get(SITE_1),
+          opportunityEntity({ id: uuid(8), type: 'faq' }),
+          opportunityEntity({ id: uuid(9), type: 'readability' }),
+        ]);
+        context.data = { mode: 'cards', siteId: SITE_1, pageUrl: PAGE };
+      });
+
+      it('keeps only the cards with live suggestions on the page, in page order, with their counts', async () => {
+        const response = await getIndex();
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        delete context.data.pageUrl;
+        const unfiltered = (await (await getIndex()).json()).rows.map((row) => row.card.key);
+        expect(body.rows.map((row) => row.card.key))
+          .to.deep.equal(unfiltered.filter((key) => [uuid(8), uuid(9)].includes(key)));
+        const pageOf = (id) => body.rows.find((row) => row.id === id).page;
+        expect(pageOf(uuid(9))).to.deep.equal({ activeSuggestions: 2 });
+        expect(pageOf(uuid(8))).to.deep.equal({ activeSuggestions: 1 });
+        expect(body.rows.find((row) => row.id === uuid(8)).card.figures.issues).to.equal(2);
+        expect(body.page).to.deep.equal({
+          url: PAGE, complete: true, checkedCards: 3, uncheckableCards: 4,
+        });
+        expect(body).to.not.have.property('warnings');
+        expect(body.scope.siteIds).to.deep.equal([SITE_1]);
+      });
+
+      it('answers bodies that validate against the published card-mode schema', async () => {
+        const schemas = yaml.load(readFileSync(new URL('../../docs/openapi/schemas.yaml', import.meta.url), 'utf8'));
+        const ajv = new Ajv({ strict: false, allErrors: true });
+        addFormats(ajv);
+        ajv.addSchema(Object.fromEntries(Object.entries(schemas)
+          .filter(([name]) => name.startsWith('LeanOpportunity'))), 'lean');
+        const validate = ajv.compile({ $ref: 'lean#/LeanOpportunityIndexCards' });
+        const complete = await (await getIndex()).json();
+        expect(validate(complete), JSON.stringify(validate.errors)).to.equal(true);
+        answerPage = () => ({ error: { message: 'down' } });
+        const failed = await (await getIndex()).json();
+        expect(validate(failed), JSON.stringify(validate.errors)).to.equal(true);
+        answerPage = (query) => (query.calls.some(([name]) => name === 'gt')
+          ? { error: { message: 'down' } } : {
+            data: [{
+              id: 's3', opportunityId: uuid(9), url: null, pageUrl: PAGE, opportunity_page_url: null,
+            }],
+          });
+        const partial = await (await getIndex()).json();
+        expect(partial.rows.map((row) => [row.id, row.page]))
+          .to.deep.equal([[uuid(9), { activeSuggestions: 1 }]]);
+        expect(partial.page.complete).to.equal(false);
+        expect(partial.warnings).to.deep.equal(['page-suggestions-unavailable']);
+        expect(validate(partial), JSON.stringify(validate.errors)).to.equal(true);
+      });
+
+      it('reads the active suggestions of the checkable cards only, by their page paths', async () => {
+        await getIndex();
+        // One keyset per opportunity (no content-freshness card here), each ended by its empty
+        // page.
+        expect(suggestionQueries).to.have.length(6);
+        const selectOf = (query) => query.calls.find(([name]) => name === 'select')[1];
+        const idOf = (query) => query.calls.find(([name]) => name === 'eq');
+        suggestionQueries.forEach((query) => expect(selectOf(query))
+          .to.equal('id,opportunityId:opportunity_id,url:data->url,'
+            + 'pageUrl:data->pageUrl,opportunity_page_url:data->opportunity->page_url'));
+        expect(suggestionQueries.filter((query) => !query.calls.some(([name]) => name === 'gt'))
+          .map(idOf)).to.have.deep.members([uuid(3), uuid(8), uuid(9)]
+          .map((id) => ['eq', 'opportunity_id', id]));
+        suggestionQueries.forEach((query) => expect(query.calls.filter(([name]) => name === 'in'))
+          .to.deep.equal([['in', 'status', ACTIVE]]));
+      });
+
+      it('logs counts and timing on the one card-mode line, never the page URL', async () => {
+        await getIndex();
+        expect(context.log.info).to.have.been.calledOnce;
+        const line = context.log.info.firstCall.args[0];
+        expect(line).to.include('cards=2').and.include('pageCards=2').and.include('pageCardsBefore=7')
+          .and.include('pageChecked=3')
+          .and.include('pageUncheckable=4')
+          .and.include('pageRowsRead=4')
+          .and.include('pageBytes=')
+          .and.include('pageComplete=true')
+          .and.include('pageMs=');
+        expect(line).to.not.include('sofa');
+      });
+
+      it('answers 200 with no card and page-suggestions-unavailable when the first read fails', async () => {
+        answerPage = () => ({ error: { message: 'down' } });
+        const response = await getIndex();
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        expect(body.rows).to.deep.equal([]);
+        expect(body.page.complete).to.equal(false);
+        expect(body.warnings).to.deep.equal(['page-suggestions-unavailable']);
+        expect(context.log.warn).to.have.been.calledWith('[opportunity-view-index] page suggestions unavailable');
+      });
+
+      it('asks the suggestions route\'s scope for every opportunity it reads, and only with pageUrl', async () => {
+        await getIndex();
+        expect(suggestionScope.callCount).to.equal(3);
+        suggestionScope.getCalls().forEach((call) => expect(call.args[0]).to.equal(context));
+        expect(suggestionScope.getCalls().map((call) => call.args[1]))
+          .to.have.deep.members([uuid(3), uuid(8), uuid(9)]
+            .map((opportunityId) => ({ siteId: SITE_1, opportunityId })));
+        suggestionScope.resetHistory();
+        delete context.data.pageUrl;
+        await getIndex();
+        expect(suggestionScope.called).to.equal(false);
+      });
+
+      it('answers 403 and reads no suggestion when the suggestions route refuses one opportunity', async () => {
+        const denied = new Error('Source capability denied');
+        denied.sourceState = 'not-authorized';
+        const down = new Error('Source authorization failed');
+        down.sourceState = 'unavailable';
+        suggestionScope.callsFake(async (ctx, { opportunityId }) => {
+          if (opportunityId === uuid(8)) {
+            throw down;
+          }
+          if (opportunityId === uuid(9)) {
+            throw denied;
+          }
+        });
+        const response = await getIndex();
+        expect(response.status).to.equal(403);
+        expect((await response.json()).message).to.equal('Opportunity index suggestion access denied');
+        expect(suggestionQueries).to.deep.equal([]);
+      });
+
+      it('answers an incomplete 200 and reads no suggestion when the scope check fails', async () => {
+        const down = new Error('Source authorization failed');
+        down.sourceState = 'unavailable';
+        suggestionScope.rejects(down);
+        const response = await getIndex();
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        expect(body.rows).to.deep.equal([]);
+        expect(body.page.complete).to.equal(false);
+        expect(body.warnings).to.deep.equal(['page-suggestions-unavailable']);
+        expect(suggestionQueries).to.deep.equal([]);
+      });
+
+      it('answers 403 for a siteId outside the organization, before reading any suggestion', async () => {
+        context.data = { mode: 'cards', siteId: '019ee4aa-0000-7000-8000-0000000000ff', pageUrl: PAGE };
+        const response = await getIndex();
+        expect(response.status).to.equal(403);
+        expect(suggestionQueries).to.deep.equal([]);
+      });
+
+      it('is not complete when the flags could not be evaluated', async () => {
+        variation.resolves(null);
+        const body = await (await getIndex()).json();
+        expect(body.warnings).to.include('flags-unavailable');
+        expect(body.page.complete).to.equal(false);
+      });
+
+      it('is a 400 naming pageUrl without a siteId, and without card mode', async () => {
+        context.data = { mode: 'cards', pageUrl: PAGE };
+        let response = await getIndex();
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.equal('Invalid opportunity index parameter: pageUrl');
+        context.data = { siteId: SITE_1, pageUrl: PAGE };
+        response = await getIndex();
+        expect(response.status).to.equal(400);
+        expect(suggestionQueries).to.have.length(0);
+      });
+
+      it('reads no suggestion and adds no page member without pageUrl', async () => {
+        delete context.data.pageUrl;
+        const body = await (await getIndex()).json();
+        expect(body).to.not.have.property('page');
+        expect(body.rows.every((row) => !('page' in row))).to.equal(true);
+        expect(suggestionQueries).to.have.length(0);
+      });
     });
   });
 

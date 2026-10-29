@@ -53,6 +53,9 @@ contract and the code cannot drift apart silently.
 | `src/controllers/opportunity-view-index.js` | `createIndexHandler`: validates, authorizes, loads, builds, responds. Exported as `getIndex` by `OpportunityViewController`, so no controller joins the positional wiring of `getRouteHandlers`. |
 | `src/support/opportunity-view/index-builder.js` | The pure part. Records mode: eligibility constants (each names the UI file it mirrors and the pinned revision), `validElmo`, `selectIndexRows`, `buildOpportunityIndex`. Card mode: `orderCardFeed`, `cardCandidates`, `buildCardIndex` and the page's helpers (`determineCategory`, `fixCardTags`, `staleErrorPageIds`, `preferMetaTagsV2`), pinned by `CARD_UI_PIN`. |
 | `src/support/opportunity-view/index-sources.js` | The I/O: site list, effective scope (brand, entitlement, FACS), the projected per-site opportunity reads, and `loadActiveSuggestionCounts`, the one caller of `rpc_opportunity_suggestion_counts`. Card mode adds `loadCardFields` (a JSON-path read of `opportunities`, never the blobs), `evaluateCardFlags` (LaunchDarkly) and `loadTrialTier` (the LLMO entitlement). |
+| `src/support/opportunity-view/page-filter.js` | Card mode's page filter (`?mode=cards&siteId=&pageUrl=`): the scope check through the caller's `authorize`, the bounded per-opportunity keyset read of live suggestions, the matching, and the `page` member. See CONTRACT.md, "Page filter". |
+| `src/support/opportunity-view/page-key.js` | `pageKey`, the one rule two page references match by. A leaf module, so the query validator (`parameters.js`) uses it without loading the filter. |
+| `src/support/opportunity-view/page-suggestions.js` | The page-suggestions view, and the page registry the filter reads by (`PAGE_REFERENCE_TYPES`, `PAGE_URL_DATA_PATHS`, `WHOLE_DATA_PAGE_TYPES`, `pageReferenceOf`): one page rule for the view and the filter. |
 | `src/support/opportunity-view/brand-sites.js` | The brand-to-site matcher, ported from the UI and held to `test/fixtures/opportunity-view/brand-sites-vectors.json`. |
 | `test/fixtures/opportunity-view/card-rules-vectors.json` | Card mode's parity vectors: the UI's own code run over the cases of `generate-card-rules-vectors.mjs` (same directory) at the pinned revision. `test/support/opportunity-view/card-rules-vectors.test.js` holds the builder to them. |
 | `test/it/shared/tests/opportunity-view-index.js` | Integration suite; its fixture is `test/it/postgres/seed-data/opportunity-view-index.js`. It needs the data-service image pinned in `test/it/postgres/docker-compose.yml` to contain the count RPC. |
@@ -73,6 +76,8 @@ changes a card rule, bump the pin in `generate-card-rules-vectors.mjs`, `index-b
 `CONTRACT.md`, regenerate the vectors, and make the builder follow the diff. The design and its
 approved deviations are in
 [`docs/specs/2026-10-16-llmo-8467-opportunity-index-card-rules.md`](../specs/2026-10-16-llmo-8467-opportunity-index-card-rules.md).
+On one site, `pageUrl` keeps only the cards with live suggestions about that page (the page
+filter, CONTRACT.md "Page filter").
 
 | Rule | Value |
 |---|---|

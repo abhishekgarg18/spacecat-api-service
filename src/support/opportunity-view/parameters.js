@@ -12,6 +12,7 @@
 
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { isValidLocale } from '../../utils/validations.js';
+import { pageKey } from './page-key.js';
 
 const AGENTIC = ['period', 'agentType', 'userAgent', 'category', 'country'];
 const CITATIONS = ['platform', 'category', 'region', 'channel', 'citationWindow'];
@@ -83,14 +84,42 @@ export function readViewQuery(data) {
 }
 
 /*
- * The opportunity index takes two query keys. The grammar is closed on purpose: `locale` (the index
- * does not localize), the raw routes' `site_id` alias and every unknown key are rejected, and so is
- * a repeated or blank value, so a typo is a 400 instead of an unfiltered answer.
+ * The opportunity index takes three query keys. The grammar is closed on purpose: `locale` (the
+ * index does not localize), the raw routes' `site_id` alias and every unknown key are rejected, and
+ * so is a repeated or blank value, so a typo is a 400 instead of an unfiltered answer.
  */
-const INDEX_PARAMETERS = new Set(['siteId', 'mode']);
+const INDEX_PARAMETERS = new Set(['siteId', 'mode', 'pageUrl']);
 
 /** `mode`: `records` (the default, unchanged) or `cards` (the Opportunities page's cards). */
 export const INDEX_MODES = Object.freeze(['records', 'cards']);
+
+/** The longest `pageUrl` accepted, as for the URL lookup routes (`MAX_URL_LENGTH`). */
+export const PAGE_URL_MAX_LENGTH = 2048;
+
+// A control character is never part of a URL; a value carrying one is rejected, not cleaned.
+// eslint-disable-next-line no-control-regex -- control-character range is intentional here
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * An absolute http(s) URL of at most PAGE_URL_MAX_LENGTH characters, without control codes and
+ * without a user name or password (credentials do not belong in a query string or an access log).
+ */
+function isPageUrl(value) {
+  if (value.length > PAGE_URL_MAX_LENGTH || CONTROL_CHARACTERS.test(value)
+    || !/^https?:\/\//i.test(value)) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    // A guard, not a separate rule: with today's `pageKey` every URL that passes the checks above
+    // has a key. It keeps the two from drifting apart, so the filter never answers a confirmed
+    // empty list for a URL it cannot match.
+    return ['http:', 'https:'].includes(url.protocol) && url.username === '' && url.password === ''
+      && pageKey(value, null) !== null;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Validates the query of `GET /org/:spaceCatId/brands/:brandId/opportunity-views`.
@@ -98,8 +127,11 @@ export const INDEX_MODES = Object.freeze(['records', 'cards']);
  * Throws the same error shape as {@link readViewQuery} (`status` 400 and `parameter` set), so the
  * handler echoes only rejections this module produced.
  *
+ * `pageUrl` (the page filter) is card mode on one site only: it needs `mode=cards` and `siteId`,
+ * because a page belongs to one site and only the cards say which list an opportunity is in.
+ *
  * @param {object|null|undefined} data The request's query data.
- * @returns {{ siteId?: string, mode: 'records'|'cards' }} The accepted query.
+ * @returns {{ siteId?: string, mode: 'records'|'cards', pageUrl?: string }} The accepted query.
  */
 export function readIndexQuery(data) {
   if (data === null || data === undefined) {
@@ -113,11 +145,22 @@ export function readIndexQuery(data) {
     if (!INDEX_PARAMETERS.has(key) || typeof value !== 'string') {
       throw invalid(key, 'index');
     }
-    if (key === 'siteId' ? !isValidUUID(value) : !INDEX_MODES.includes(value)) {
+    let valid;
+    if (key === 'siteId') {
+      valid = isValidUUID(value);
+    } else if (key === 'mode') {
+      valid = INDEX_MODES.includes(value);
+    } else {
+      valid = isPageUrl(value);
+    }
+    if (!valid) {
       throw invalid(key, 'index');
     }
     query[key] = value;
   });
+  if (query.pageUrl !== undefined && (query.mode !== 'cards' || query.siteId === undefined)) {
+    throw invalid('pageUrl', 'index');
+  }
   return query;
 }
 

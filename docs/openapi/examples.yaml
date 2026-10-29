@@ -3821,6 +3821,55 @@ opportunity-index-cards-degraded:
     warnings:
       - card-fields-unavailable
       - flags-unavailable
+opportunity-index-cards-page:
+  summary: The page filter on one site, complete, one card with live suggestions about the page
+  value:
+    scope:
+      orgId: 019e0a31-6c20-7f10-9b2d-3a41d6c0e001
+      brandId: null
+      siteId: 019ee4aa-0000-7000-8000-000000000a02
+      siteIds:
+        - 019ee4aa-0000-7000-8000-000000000a02
+      brandSiteMatch: all-brands
+    rows:
+      - id: 019ee51b-1001-7000-8000-000000000006
+        siteId: 019ee4aa-0000-7000-8000-000000000a02
+        siteBaseURL: https://shop.example.com
+        type: toc
+        status: NEW
+        title: Add a table of contents
+        tags:
+          - isElmo
+          - toc
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-07T10:00:00.000Z'
+        hasView: true
+        activeSuggestions: 37
+        card:
+          key: 019ee51b-1001-7000-8000-000000000006
+          section: technical
+          list: tech-seo
+          category: tech-seo
+          tags:
+            - isElmo
+            - tech-seo
+          displayType: toc
+          synthetic: null
+          thumbnail: null
+          figures:
+            issues: 4
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+        page:
+          activeSuggestions: 2
+    trial:
+      tier: PAID
+      gatingSkipped: false
+    page:
+      url: https://shop.example.com/products/sofa
+      complete: true
+      checkedCards: 3
+      uncheckableCards: 2
 V2BrandUpdateBrandContextRequest:
   summary: Customer edited an AI-drafted Brand context
   value:
