@@ -1,3 +1,10 @@
+# [1.900.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.899.0...v1.900.0) (2026-10-29)
+
+
+### Features
+
+* add generic create experiment api ([#77](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/77)) ([c9d27b7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c9d27b73d99f0028c224077d0179f3015c0e9d7f))
+
 # [1.899.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.898.1...v1.899.0) (2026-10-28)
 
 
