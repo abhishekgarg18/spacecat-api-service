@@ -303,14 +303,24 @@ that bucket it is the stored edge tier only (`stale`, `last-mod-missing`, `live-
 `live-last-mod-missing`, from `data.edgeOptimizeStatus`), or `null`. The audit worker stamps
 `STALE` and `LAST_MOD_MISSING` on suggestions that were never deployed, and the app shows those
 as "not served" warnings, so the view must carry them there too. The row's `edgeStatus` stays
-`null` outside the `fixed` bucket. While the buckets are unknown (`buckets` is `null`, for example
-with `experiments-unavailable`), a suggestion carries only its stored tier or `null`, never
-`deployed` or `marked-fixed`. A terminal experiment record clears only the
+`null` outside the `fixed` bucket, except for the summarization lock described below. While the
+buckets are unknown (`buckets` is `null`, for example with `experiments-unavailable`), a
+suggestion carries only its stored tier, the summarization lock, or `null`, never `deployed` or
+`marked-fixed`. A terminal experiment record clears only the
 `EXPERIMENT_IN_PROGRESS` marker, as the app's `applyTerminalExperimentStatus` does, so a stored
 tier stays after an experiment completes or fails. The Prerender view does not follow this rule: its
 `edgeStatus` stays `null` outside the `fixed` bucket.
 
-Response fields are additive: a release can add fields to a suggestion. The schemas are closed
+Summarization adds one tier ahead of all the others: `experiment-in-progress`, in any bucket and
+while the buckets are unknown, on a suggestion locked in a running experiment and on its row. A
+locked suggestion must not be selected or redeployed. With the GA flag on, a suggestion in the
+`fixed` bucket because of a running experiment now reports `experiment-in-progress` where it used
+to report `marked-fixed`. Who is locked is described under "Experiment reconciliation matches the
+client".
+
+Response fields are additive: a release can add fields to a suggestion, and enum values such as
+`edgeStatus` can gain new values (`experiment-in-progress` is one). A consumer must treat an unknown
+value as opaque, not as an error or as one of the values it knows. The schemas are closed
 (`additionalProperties: false`) to keep this server honest, so a consumer must not validate
 responses against a pinned older copy of them.
 
@@ -372,6 +382,7 @@ Consequences worth knowing:
 - Bucket memberships and deployment state stay nullable and must be read as unknown, never as "not deployed". Prerender's experiment records are not among the sources that null them: while `experiments-unavailable` is present a Prerender row's experiment state may be missing, so a row listed as Current may be in an experiment.
 - `POST /sites/{siteId}/agentic-traffic/hits-by-urls` is on the deliberate `INTERNAL_ROUTES` list (UI only, not exposed to S2S), so an S2S consumer is denied the live-traffic source. Because that source is optional, its views still answer 200 with `traffic-not-authorized` and null traffic rather than failing. `test/support/opportunity-view/source-routes.test.js` holds every source route to one of the two maps, so a rename cannot silently turn into "nothing to check".
 - A caller with no single tenant id (an S2S or admin identity) cannot resolve the summarization GA flag, so that source reports an outage and the view returns 200 with `experiments-unavailable` rather than failing. Before the degrade policy it was a 503, which made summarization unreadable for those callers. That is now the ONLY reason it degrades: the flag context also needs the site's organization id, and the handler did not pass one, so for a while every summarization view reported `experiments-unavailable` whoever asked. The source reads the id from the site entity it already receives rather than relying on the handler to copy it across.
+- **Summarization reads the experiment records with the GA flag off as well**, to decide which suggestions are locked (see "Experiment reconciliation matches the client"). With the flag off a read failure fails open: the lock falls back to the stored markers, the buckets stay evaluable and `experiments-unavailable` is warned. A denial still fails the view closed, so a tenant caller that the `GET /sites/{siteId}/geo-experiments` route denies now receives 403 for a summarization view with the flag off too, where it used to receive 200. A caller with no single tenant id is not affected: the flag lookup fails before the records are read, so it still receives 200 with `experiments-unavailable`, as above.
 - **Prerender reads the site's experiments unconditionally**, with no rollout flag and so no flag context: the app lists the experiments of every prerender opportunity, and a service-to-service caller, which carries no tenant, reads them like any other caller. A read failure fails open: the experiment sets are empty, the rows reconcile by their stored markers alone, the view answers 200 and `experiments-unavailable` stays in `warnings`. A denial fails the view closed, as it does for every stored source. The records come from `GET /sites/{siteId}/geo-experiments`, so a caller that route denies (site access, FACS `llmo/can_view`, or, for a service-to-service caller, a missing `site:read`) receives 403 for the Prerender view, where the app renders without experiments.
 
 Denials are classified by error TYPE, not by message. `AccessControlUtil.validateEntitlement` types all four: `UnauthorizedProductError` for an unauthorized tier, `EntitlementDenialError` for a missing entitlement, a missing site enrollment and an unset tier. An earlier version of this endpoint matched two denial MESSAGES instead, which silently misclassified the unset-tier case as an outage. The match is on the error `name` rather than `instanceof`, because both classes set it in their constructor for exactly this purpose and it survives a duplicated module graph (the deploy bundle, esmock in tests) where `instanceof` stops matching.
@@ -396,6 +407,22 @@ experiment is Fixed), the tab `buckets`, the emitted `status` and `edgeStatus`; 
 `report.segments` aggregate the rows as stored, where the app builds its path rows from the
 reconciled rows: a page that a completed experiment turns `FIXED` counts toward its path row as
 the page is stored.
+
+Summarization separates the LOCK from the re-classification. With the GA flag on, the records
+re-classify as above and a suggestion in a running experiment is also locked. With the flag off,
+nothing is re-classified (no `FIXED`, no bucket change), but the records still decide the lock: a
+suggestion is locked when an in-progress record names it, or when it carries the marker and no
+terminal record names it. When the records are unknown (the source failed, or with the flag off
+they could not be read) the stored marker alone decides. The lock is emitted as `edgeStatus:
+"experiment-in-progress"`. An "in-progress record" is any record whose status is not `COMPLETED`,
+`FAILED` or `CANCELLED`, so a non-terminal status such as `GENERATING_BASELINE` locks too. This
+matches the app, whose `mapApiStatusToUI` maps every other status to in progress.
+
+This deliberately differs from the app with only `FT_LLMO-5055_1` on, in both directions. That app
+fetches no experiment list, so it locks by the marker alone: it keeps locking suggestions whose
+experiment already ended, and it does not lock a suggestion that an in-progress record names but
+that carries no marker. The view decides by the records, as described above, which is what the
+app does once it fetches the list (GA, or `FT_LLMO-5055_2`).
 
 Every Prerender row class (domain, path, page) carries `buckets`, and `summary.buckets` is the
 tally of those memberships over all three classes, so it equals the tab badges of the app's table.

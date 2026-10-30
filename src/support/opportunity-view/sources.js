@@ -976,7 +976,7 @@ async function citationsSheet(context, input, stats) {
 }
 
 /* -------------------------------------------------------------------------------------------- */
-/* Geo experiments source (summarization behind the GA flag, prerender always).                  */
+/* Geo experiments source (summarization and prerender).                                        */
 /* -------------------------------------------------------------------------------------------- */
 
 function experimentInput(isGAExperience) {
@@ -1026,20 +1026,10 @@ async function summarizationGA(context, site, siteEntity) {
   return enabled;
 }
 
-/**
- * The site's experiments for this opportunity, as the ids of the suggestions each state covers.
- *
- * Summarization reads them only behind its GA flag. Prerender has no GA concept: the app lists the
- * experiments of a prerender opportunity unconditionally and reconciles its rows against them, so
- * this source never evaluates the flag for it, and builds no flag context (a service-to-service
- * caller, which carries no tenant, cannot).
- */
-async function geoExperiments(context, {
+/** Reads and authorizes the site's experiment records for the opportunity's visible suggestions. */
+async function experimentRecords(context, {
   siteEntity, site, opportunity, suggestions = [],
 }) {
-  if (opportunity.type === 'summarization' && !await summarizationGA(context, site, siteEntity)) {
-    return experimentInput(false);
-  }
   await assertSiteAccess(context, siteEntity);
   await sourceScope(context, site.id, ROUTE_GEO_EXPERIMENTS);
   const result = await context.dataAccess.GeoExperiment.allBySiteId(site.id);
@@ -1082,11 +1072,66 @@ async function geoExperiments(context, {
     failedOrCancelled.delete(id);
   });
   return {
-    isGAExperience: true,
     inProgressSuggestionIds: [...inProgress].sort(),
     completedSuggestionIds: [...completed].sort(),
     failedOrCancelledSuggestionIds: [...failedOrCancelled].sort(),
   };
+}
+
+/*
+ * The fields of a "source degraded" log line, shared so that every degraded source logs the same
+ * keys a responder or an alert can count on.
+ */
+function degradedLogFields(id, state, error, input) {
+  return {
+    source: id,
+    state,
+    reason: error.reason ?? null,
+    type: input.opportunity?.type ?? null,
+    siteId: input.site?.id ?? null,
+    opportunityId: input.opportunity?.id ?? null,
+    ...logSafe(error),
+  };
+}
+
+/**
+ * The site's experiments for this opportunity, as the ids of the suggestions each state covers.
+ *
+ * Prerender has no GA concept: the app lists the experiments of a prerender opportunity
+ * unconditionally and reconciles its rows against them, so this source never evaluates the flag
+ * for it, and builds no flag context (a service-to-service caller, which carries no tenant,
+ * cannot).
+ *
+ * Summarization evaluates its GA flag, which decides whether the records re-classify suggestions
+ * (`isGAExperience`). It reads the records either way: without GA they still decide which
+ * suggestions are locked in a running experiment, as the app does when it lists the experiments.
+ * Without GA a failed read is not an outage of the view: the lock falls back to the stored
+ * `EXPERIMENT_IN_PROGRESS` markers, which is all the app reads when it lists no experiments, and
+ * `recordsUnavailable` carries the warning. A denial still fails the view closed.
+ */
+async function geoExperiments(context, input, stats = {}) {
+  const { siteEntity, site, opportunity } = input;
+  if (opportunity.type !== 'summarization') {
+    return { isGAExperience: true, ...await experimentRecords(context, input) };
+  }
+  if (await summarizationGA(context, site, siteEntity)) {
+    return { isGAExperience: true, ...await experimentRecords(context, input) };
+  }
+  try {
+    return { isGAExperience: false, ...await experimentRecords(context, input) };
+  } catch (error) {
+    if (failureState(error) !== SOURCE_STATES.UNAVAILABLE) {
+      throw error;
+    }
+    const line = 'source degraded source=geoExperiments state=unavailable fallback=stored-markers';
+    context.log?.warn?.(
+      `[opportunity-view] ${line}`,
+      degradedLogFields('geoExperiments', SOURCE_STATES.UNAVAILABLE, error, input),
+    );
+    // eslint-disable-next-line no-param-reassign
+    stats.fallback = 'stored-markers';
+    return { ...experimentInput(false), recordsUnavailable: true };
+  }
 }
 
 const LOADERS = Object.freeze({
@@ -1131,7 +1176,8 @@ function logSourceTiming(context, id, state, startedAt, stats) {
   const reads = id === CITATIONS_INPUT
     ? ` fileReads=${stats.fileReads} readMsMax=${stats.readMsMax} readMsSum=${stats.readMsSum}` : '';
   const scan = Number.isFinite(stats.scanMs) ? ` scanMs=${stats.scanMs}` : '';
-  context.log?.info?.(`[opportunity-view] source=${id} state=${state} durationMs=${Date.now() - startedAt}${reads}${scan}`);
+  const fallback = stats.fallback ? ` fallback=${stats.fallback}` : '';
+  context.log?.info?.(`[opportunity-view] source=${id} state=${state} durationMs=${Date.now() - startedAt}${reads}${scan}${fallback}`);
 }
 
 /**
@@ -1152,9 +1198,10 @@ export async function loadViewSources(context, input = {}) {
   await Promise.all(ids.map(async (id) => {
     const startedAt = Date.now();
     // The citations source fills the read fields (the wall time of its daily sheet reads); the
-    // edge-deployed source fills `scanMs` when its scan was started before it.
+    // edge-deployed source fills `scanMs` when its scan was started before it; the experiments
+    // source fills `fallback` when it answered from the stored markers after a failed read.
     const stats = {
-      fileReads: 0, readMsMax: 0, readMsSum: 0, scanMs: null,
+      fileReads: 0, readMsMax: 0, readMsSum: 0, scanMs: null, fallback: null,
     };
     let state;
     try {
@@ -1188,19 +1235,15 @@ export async function loadViewSources(context, input = {}) {
       // An expected degradation (the site's sheets live in Postgres) is not an alert: it logs at
       // info so a `warn` count keeps meaning "something broke".
       const level = error.reason === PG_MIGRATED_REASON ? 'info' : 'warn';
-      context.log?.[level]?.(`[opportunity-view] source degraded source=${id} state=${state}`, {
-        source: id,
-        state,
-        reason: error.reason ?? null,
-        type: input.opportunity?.type ?? null,
-        siteId: input.site?.id ?? null,
-        opportunityId: input.opportunity?.id ?? null,
-        ...logSafe(error),
-      });
+      context.log?.[level]?.(
+        `[opportunity-view] source degraded source=${id} state=${state}`,
+        degradedLogFields(id, state, error, input),
+      );
       // A prerender view renders without experiments when the list cannot be read, as the app does
       // (a failed list is an empty one): the rows reconcile by their stored markers alone and the
-      // `unavailable` state keeps the warning. A denial still fails the view closed, and
-      // summarization keeps an unavailable source unknown.
+      // `unavailable` state keeps the warning. A denial still fails the view closed. Summarization
+      // keeps an unavailable source unknown here; only with its GA flag off does `geoExperiments`
+      // itself fall back to the stored markers, before this catch.
       const failOpen = id === 'geoExperiments' && state === SOURCE_STATES.UNAVAILABLE
         && input.opportunity?.type === 'prerender';
       values[id] = failOpen ? experimentInput(true) : null;

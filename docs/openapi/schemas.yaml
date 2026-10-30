@@ -23928,12 +23928,15 @@ LeanOpportunityPageSuggestionStateful:
       description: Non-exclusive membership; null when an experiment or deployment source could not evaluate it.
     edgeStatus:
       type: [string, 'null']
-      enum: [stale, last-mod-missing, live-stale, live-last-mod-missing, in-progress, outdated, deployed, marked-fixed, null]
+      enum: [experiment-in-progress, stale, last-mod-missing, live-stale, live-last-mod-missing, in-progress, outdated, deployed, marked-fixed, null]
       description: >-
         Edge optimization tier, most-urgent first, when the suggestion is in the fixed bucket.
         Outside it, or while the buckets are unknown (null), only the stored tier (stale,
-        last-mod-missing, live-stale or live-last-mod-missing), or null. The audit worker
-        stamps STALE and LAST_MOD_MISSING on never-deployed suggestions.
+        last-mod-missing, live-stale or live-last-mod-missing), the summarization lock below,
+        or null. The audit worker
+        stamps STALE and LAST_MOD_MISSING on never-deployed suggestions. Summarization only:
+        experiment-in-progress, in any bucket and ahead of every other tier, when the
+        suggestion is locked in a running experiment (it must not be selected or redeployed).
     edgeDeployed:
       type: [boolean, 'null']
       description: |
@@ -24390,8 +24393,11 @@ LeanOpportunityPageRowStateful:
       description: Row-level aggregate of the nested suggestions' membership; null when membership could not be evaluated.
     edgeStatus:
       type: [string, 'null']
-      enum: [stale, last-mod-missing, live-stale, live-last-mod-missing, in-progress, outdated, deployed, marked-fixed, null]
-      description: Row-level aggregate edge tier; null when the row has no fixed member.
+      enum: [experiment-in-progress, stale, last-mod-missing, live-stale, live-last-mod-missing, in-progress, outdated, deployed, marked-fixed, null]
+      description: >-
+        Row-level aggregate edge tier; null when the row has no fixed member, except for the
+        summarization lock. Summarization only: experiment-in-progress, in any bucket and ahead
+        of every other tier, when any nested suggestion is locked in a running experiment.
     traffic:
       type: [number, 'null']
       description: Row traffic; null when the hits source is unavailable or denied (traffic-unavailable / traffic-not-authorized), 0 only for a real zero.

@@ -129,12 +129,16 @@ describe('lean Page Suggestions view', () => {
       const result = build(input(type, suggestions));
       const emitted = result.rows.flatMap((row) => row.suggestions);
       expect(emitted, type).to.have.length(tiers.length);
-      tiers.forEach(([, expected], index) => {
+      // Summarization alone locks a suggestion its stored marker puts in a running experiment
+      // (no records here, so the marker decides); the lock also tags its row.
+      const locked = type === 'summarization' ? 'experiment-in-progress' : null;
+      tiers.forEach(([stored, expected], index) => {
         const item = emitted.find((suggestion) => suggestion.id === `s-${index}`);
         expect(item.buckets, type).to.not.include('fixed');
-        expect(item.edgeStatus, `${type} s-${index}`).to.equal(expected);
+        expect(item.edgeStatus, `${type} s-${index}`)
+          .to.equal(stored === 'EXPERIMENT_IN_PROGRESS' ? locked : expected);
       });
-      result.rows.forEach((row) => expect(row.edgeStatus, type).to.equal(null));
+      result.rows.forEach((row) => expect(row.edgeStatus, type).to.equal(locked));
     });
   });
 
@@ -809,7 +813,147 @@ describe('lean Page Suggestions view', () => {
       const item = target(build(withInProgressMarker({})));
       expect(item.status).to.equal('NEW');
       expect(item.buckets).to.deep.equal(['fixed']);
-      expect(item.edgeStatus).to.equal('marked-fixed');
+      expect(item.edgeStatus).to.equal('experiment-in-progress');
+    });
+
+    it('a GA in-progress experiment tags the fixed row as experiment-in-progress', () => {
+      const result = build(withInProgressMarker({ inProgressSuggestionIds: ['s-1'] }));
+      const row = result.rows.find((item) => item.url === 'https://example.test/guide');
+      expect(row.buckets).to.deep.equal(['fixed']);
+      expect(row.edgeStatus).to.equal('experiment-in-progress');
+      expect(target(result).edgeStatus).to.equal('experiment-in-progress');
+    });
+
+    /*
+     * Without GA the experiment records only decide the lock: a running experiment locks its
+     * suggestion, an ended one releases a leftover marker, and nothing is re-classified (no
+     * FIXED, no fixed bucket). The lock is `experiment-in-progress` on the suggestion and its row.
+     */
+    const withoutGA = (marker, ids, extra = {}) => {
+      const request = withMarker(marker, ids);
+      return {
+        ...request,
+        sourceInputs: {
+          ...request.sourceInputs,
+          geoExperiments: {
+            ...request.sourceInputs.geoExperiments, isGAExperience: false, ...extra,
+          },
+        },
+      };
+    };
+    const guideRow = (result) => result.rows.find((row) => row.url === 'https://example.test/guide');
+    const baseline = () => target(build(withoutGA(undefined, {})));
+
+    it('without GA, a running experiment record locks the suggestion and its row only', () => {
+      const result = build(withoutGA(undefined, { inProgressSuggestionIds: ['s-1'] }));
+      const item = target(result);
+      expect(item.status).to.equal('NEW');
+      expect(item.buckets).to.deep.equal(baseline().buckets);
+      expect(item.buckets).to.not.include('fixed');
+      expect(item.edgeStatus).to.equal('experiment-in-progress');
+      expect(guideRow(result).edgeStatus).to.equal('experiment-in-progress');
+      expect(result.rows.find((row) => row.url === 'https://example.test/faq').edgeStatus)
+        .to.equal(null);
+      expect(result.warnings ?? []).to.not.include('experiments-unavailable');
+    });
+
+    it('without GA, an ended experiment record releases a leftover marker without re-classifying', () => {
+      ['completedSuggestionIds', 'failedOrCancelledSuggestionIds'].forEach((key) => {
+        const result = build(withoutGA('EXPERIMENT_IN_PROGRESS', { [key]: ['s-1'] }));
+        const item = target(result);
+        expect(item.status, key).to.equal('NEW');
+        expect(item.buckets, key).to.deep.equal(baseline().buckets);
+        expect(item.edgeStatus, key).to.equal(null);
+        expect(guideRow(result).edgeStatus, key).to.equal(null);
+      });
+    });
+
+    it('without GA, a marker no record mentions still locks', () => {
+      const result = build(withoutGA('EXPERIMENT_IN_PROGRESS', {}));
+      expect(target(result).edgeStatus).to.equal('experiment-in-progress');
+      expect(target(result).buckets).to.deep.equal(baseline().buckets);
+      expect(guideRow(result).edgeStatus).to.equal('experiment-in-progress');
+    });
+
+    it('without GA, unreadable records lock by the marker, keep the buckets and warn', () => {
+      const result = build(withoutGA('EXPERIMENT_IN_PROGRESS', { completedSuggestionIds: ['s-1'] }, { recordsUnavailable: true }));
+      const item = target(result);
+      expect(item.edgeStatus).to.equal('experiment-in-progress');
+      expect(item.buckets).to.deep.equal(baseline().buckets);
+      expect(result.summary.buckets).to.not.equal(null);
+      expect(result.warnings).to.include('experiments-unavailable');
+      const unmarked = build(withoutGA(undefined, {}, { recordsUnavailable: true }));
+      expect(target(unmarked).edgeStatus).to.equal(null);
+    });
+
+    it('locks by the marker while the experiment source failed, with the buckets unknown', () => {
+      const request = withInProgressMarker({});
+      const result = build({
+        ...request,
+        sourceStates: { ...request.sourceStates, geoExperiments: 'unavailable' },
+      });
+      const item = target(result);
+      expect(item.buckets).to.equal(null);
+      expect(item.edgeStatus).to.equal('experiment-in-progress');
+      expect(guideRow(result).edgeStatus).to.equal('experiment-in-progress');
+      expect(result.warnings).to.include('experiments-unavailable');
+    });
+
+    /*
+     * The lock outranks every other tier, in every bucket and in both GA modes, and one locked
+     * suggestion locks its whole row (`rowEdgeStatus` uses `some`, not `every`).
+     */
+    const withS1 = (request, patch) => ({
+      ...request,
+      suggestions: request.suggestions.map((item) => (item.id === 's-1' ? { ...item, ...patch } : item)),
+    });
+    const gaModes = [
+      ['GA on', (ids) => withMarker(undefined, ids)],
+      ['GA off', (ids) => withoutGA(undefined, ids)],
+    ];
+    const fixedAndDeployed = (request) => withS1(request, {
+      status: 'FIXED',
+      data: { ...suggestions[0].data, edgeDeployed: 1_700_000_000_000 },
+    });
+
+    gaModes.forEach(([mode, request]) => {
+      it(`${mode}: the lock beats the deployed tier of a fixed, edge-deployed suggestion`, () => {
+        const control = build(fixedAndDeployed(request({})));
+        expect(target(control).edgeStatus, 'control').to.equal('deployed');
+        expect(guideRow(control).edgeStatus, 'control').to.equal('deployed');
+        const result = build(fixedAndDeployed(request({ inProgressSuggestionIds: ['s-1'] })));
+        expect(target(result).edgeDeployed).to.equal(true);
+        expect(target(result).edgeStatus).to.equal('experiment-in-progress');
+        expect(guideRow(result).edgeStatus).to.equal('experiment-in-progress');
+      });
+
+      it(`${mode}: the lock is emitted on a SKIPPED suggestion and its row`, () => {
+        const result = build(withS1(request({ inProgressSuggestionIds: ['s-1'] }), { status: 'SKIPPED' }));
+        expect(target(result).edgeStatus).to.equal('experiment-in-progress');
+        expect(guideRow(result).edgeStatus).to.equal('experiment-in-progress');
+      });
+
+      it(`${mode}: one locked suggestion locks a row that also holds an unlocked one`, () => {
+        const base = request({ inProgressSuggestionIds: ['s-1'] });
+        const result = build({
+          ...base,
+          suggestions: [...base.suggestions, {
+            id: 's-3',
+            status: 'NEW',
+            data: { url: 'https://example.test/guide', title: 'More', summarizationText: 'More.' },
+          }],
+        });
+        const row = guideRow(result);
+        expect(row.suggestions.map((item) => item.id)).to.have.members(['s-1', 's-3']);
+        expect(row.suggestions.find((item) => item.id === 's-3').edgeStatus).to.equal(null);
+        expect(target(result).edgeStatus).to.equal('experiment-in-progress');
+        expect(row.edgeStatus).to.equal('experiment-in-progress');
+      });
+    });
+
+    it('GA off: a SKIPPED locked suggestion stays in the ignored bucket', () => {
+      const result = build(withS1(withoutGA(undefined, { inProgressSuggestionIds: ['s-1'] }), { status: 'SKIPPED' }));
+      expect(target(result).buckets).to.deep.equal(['ignored']);
     });
 
     /*

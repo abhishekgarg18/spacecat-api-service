@@ -41,6 +41,9 @@ import {
 
 const BUCKETS = ['current', 'fixed', 'ignored'];
 
+// A suggestion locked in a running experiment. It outranks every stored or derived tier.
+const EXPERIMENT_TIER = 'experiment-in-progress';
+
 const EDGE_TIERS = [
   ['stale', 'STALE'], ['last-mod-missing', 'LAST_MOD_MISSING'],
   ['live-stale', 'LIVE_STALE'], ['live-last-mod-missing', 'LIVE_LAST_MOD_MISSING'],
@@ -658,22 +661,47 @@ function edgeStatusOf(config, items) {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Experiment reconciliation (summarization GA)                                                 */
+/* Experiment reconciliation (summarization)                                                    */
 /* ------------------------------------------------------------------------------------------ */
 
-function experimentSets(config, input, sources) {
-  if (!config.reclass || sources.failed('geoExperiments')) {
+/*
+ * How far the experiment records can be used, decided once for the view: `null` for a type that
+ * does not reconcile experiments; `failed` when the source failed; `unreadable` when, with the GA
+ * flag off, the source could not read the records and fell back to the stored markers; else
+ * `known`. Both the lock (`experimentSets`) and the bucket warning (`experimentContext`) read it.
+ */
+function experimentRecordsState(config, input, sources) {
+  if (!config.reclass) {
     return null;
   }
-  const geo = record(input.sourceInputs?.geoExperiments);
-  if (geo.isGAExperience !== true) {
-    return { active: false };
+  if (sources.failed('geoExperiments')) {
+    return 'failed';
   }
+  return record(input.sourceInputs?.geoExperiments).recordsUnavailable === true
+    ? 'unreadable'
+    : 'known';
+}
+
+/*
+ * `null` for a type that does not reconcile experiments. Otherwise `reclassifies` says whether the
+ * records re-classify suggestions (the GA flag), and `known` whether the records could be read.
+ * Unknown records still lock by the stored marker: the app treats a failed experiment list as an
+ * empty one, so its marker decides there too.
+ */
+function experimentSets(recordsState, input) {
+  if (recordsState === null) {
+    return null;
+  }
+  if (recordsState !== 'known') {
+    return { reclassifies: false, known: false };
+  }
+  const geo = record(input.sourceInputs?.geoExperiments);
   const set = (value) => new Set(records(value).filter((id) => typeof id === 'string'));
   const inProgress = set(geo.inProgressSuggestionIds);
   const terminal = (value) => new Set([...set(value)].filter((id) => !inProgress.has(id)));
   return {
-    active: true,
+    reclassifies: geo.isGAExperience === true,
+    known: true,
     inProgress,
     completed: terminal(geo.completedSuggestionIds),
     failedOrCancelled: terminal(geo.failedOrCancelledSuggestionIds),
@@ -700,14 +728,32 @@ function experimentSets(config, input, sources) {
  * suggestion before classifying tabs (`applyTerminalExperimentStatus`), so its marker-first
  * `isSuggestionInExperiment` only ever sees reconciled suggestions. See CONTRACT.md "Experiment
  * reconciliation matches the client".
+ *
+ * Two results come back. `inExperiment` re-classifies (GA only: it feeds the buckets).
+ * `experimentLocked` is the lock the row carries as `experiment-in-progress`:
+ *
+ *   - GA on: the same as `inExperiment`;
+ *   - GA off: a running record, or a marker no ended record releases; status, data and buckets
+ *     are left alone;
+ *   - records unknown (source failed or records unreadable): the stored marker alone.
  */
 function reconcile(suggestion, experiments) {
-  if (!experiments?.active) {
-    return { ...suggestion, inExperiment: false };
+  if (!experiments) {
+    return { ...suggestion, inExperiment: false, experimentLocked: false };
   }
   const { id, data } = suggestion;
+  const marked = record(data).edgeOptimizeStatus === 'EXPERIMENT_IN_PROGRESS';
+  if (!experiments.known) {
+    return { ...suggestion, inExperiment: false, experimentLocked: marked };
+  }
+  if (!experiments.reclassifies) {
+    // Without GA the records lock a suggestion but never re-classify it.
+    const ended = experiments.completed.has(id) || experiments.failedOrCancelled.has(id);
+    const locked = experiments.inProgress.has(id) || (marked && !ended);
+    return { ...suggestion, inExperiment: false, experimentLocked: locked };
+  }
   if (experiments.inProgress.has(id)) {
-    return { ...suggestion, inExperiment: true };
+    return { ...suggestion, inExperiment: true, experimentLocked: true };
   }
   if (experiments.completed.has(id) || experiments.failedOrCancelled.has(id)) {
     // Only the in-progress marker is cleared, as in the app: a stored STALE / LAST_MOD_MISSING
@@ -721,12 +767,10 @@ function reconcile(suggestion, experiments) {
       status: experiments.completed.has(id) ? 'FIXED' : suggestion.status,
       data: rest,
       inExperiment: false,
+      experimentLocked: false,
     };
   }
-  if (record(data).edgeOptimizeStatus === 'EXPERIMENT_IN_PROGRESS') {
-    return { ...suggestion, inExperiment: true };
-  }
-  return { ...suggestion, inExperiment: false };
+  return { ...suggestion, inExperiment: marked, experimentLocked: marked };
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1034,6 +1078,7 @@ function buildGroups(type, config, suggestions, context) {
       id: raw.id,
       status: reconciled.status,
       data: reconciled.data,
+      experimentLocked: reconciled.experimentLocked,
       memberships,
       createdAt: raw.createdAt,
     };
@@ -1096,6 +1141,9 @@ function rowId(type, config, group) {
  * deployed, and the app shows those as "not served" warnings (`hasNotServedEdgeStatus`).
  */
 function suggestionEdgeStatus(config, item) {
+  if (item.experimentLocked) {
+    return EXPERIMENT_TIER;
+  }
   if (item.memberships?.includes('fixed')) {
     return edgeStatusOf(config, [item]);
   }
@@ -1159,6 +1207,18 @@ function pageUpdatedAtOf(item) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+/*
+ * A row in a running experiment is locked whatever its bucket: the app blocks selecting and
+ * redeploying it, so the lock outranks every other tier. Unlike the Prerender view, which emits
+ * its row tier only inside the fixed bucket, the lock is emitted in every bucket.
+ */
+function rowEdgeStatus(config, items, buckets) {
+  if (items.some((item) => item.experimentLocked)) {
+    return EXPERIMENT_TIER;
+  }
+  return buckets?.includes('fixed') ? edgeStatusOf(config, items) : null;
+}
+
 function presentRow(type, config, group, context) {
   const { items } = group;
   const scope = rowScope(type, config, group);
@@ -1173,7 +1233,7 @@ function presentRow(type, config, group, context) {
     scope,
     url: group.url,
     buckets,
-    edgeStatus: buckets?.includes('fixed') ? edgeStatusOf(config, items) : null,
+    edgeStatus: rowEdgeStatus(config, items, buckets),
     traffic,
   };
   if (config.rowEntity) {
@@ -1424,20 +1484,31 @@ function scopedSuggestions(type, config, input, sources) {
 }
 
 /**
- * Whether summarization bucket memberships can be evaluated, and the warning code when they
- * cannot. A failed experiment source is `experiments-unavailable`; memberships are then UNKNOWN
- * rather than guessed, because unknown is never "off". The source itself resolves the GA flag to
- * a real boolean or fails, so there is no third "flag present but indeterminate" state to report.
+ * Whether summarization bucket memberships can be evaluated, and the warning code for the
+ * experiment records, from `experimentRecordsState`:
+ *
+ *   - `failed` (the source failed): the memberships are UNKNOWN rather than guessed, because
+ *     unknown is never "off", and the view warns `experiments-unavailable`;
+ *   - `unreadable` (GA off, the records could not be read): the buckets stay evaluable, because
+ *     without GA the records only lock suggestions and never re-classify them; the view still
+ *     warns `experiments-unavailable`, and the lock falls back to the stored marker;
+ *   - `known`, or a type that does not reconcile experiments: evaluable, no warning.
+ *
+ * The source itself resolves the GA flag to a real boolean or fails, so there is no third "flag
+ * present but indeterminate" state to report.
  */
-function experimentContext(config, input, sources) {
-  if (!config.reclass || !sources.failed('geoExperiments')) {
-    return { evaluable: true, warning: null };
+function experimentContext(recordsState) {
+  if (recordsState === 'failed') {
+    return { evaluable: false, warning: 'experiments-unavailable' };
   }
-  return { evaluable: false, warning: 'experiments-unavailable' };
+  if (recordsState === 'unreadable') {
+    return { evaluable: true, warning: 'experiments-unavailable' };
+  }
+  return { evaluable: true, warning: null };
 }
 
-function contextOf(config, input, sources, experiment) {
-  const experiments = experiment.evaluable ? experimentSets(config, input, sources) : null;
+function contextOf(input, sources, recordsState, experiment) {
+  const experiments = experimentSets(recordsState, input);
   return {
     experiments,
     bucketsEvaluable: experiment.evaluable,
@@ -1464,8 +1535,9 @@ export function buildPageSuggestionsView(input) {
   const { type } = input.opportunity;
   const config = configOf(type);
   const sources = sourcesOf(input);
-  const experiment = experimentContext(config, input, sources);
-  const context = contextOf(config, input, sources, experiment);
+  const recordsState = experimentRecordsState(config, input, sources);
+  const experiment = experimentContext(recordsState);
+  const context = contextOf(input, sources, recordsState, experiment);
   const scoped = scopedSuggestions(type, config, input, sources);
   const { groups, tallies } = buildGroups(type, config, scoped, context);
   const dataByRow = new WeakMap();

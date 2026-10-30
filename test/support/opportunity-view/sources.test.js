@@ -1329,8 +1329,10 @@ describe('lean Opportunity view native sources', () => {
     }
 
     beforeEach(() => {
-      // The experiments source evaluates FACS too; the counts below are the sheet reads' alone.
-      gaFlag.resolves(false);
+      // The experiments source evaluates FACS and S2S capability too, with or without GA, and how
+      // often depends on the test (denials, S2S, repeated requests). An unresolvable flag stops it
+      // before any authorization, so the counts below are the sheet reads' alone.
+      gaFlag.resolves(null);
       context.attributes.authInfo.hasFacsPermission = sandbox.stub().returns(true);
     });
 
@@ -1864,18 +1866,25 @@ describe('lean Opportunity view native sources', () => {
     };
   }
 
-  it('skips the experiment model with a healthy known value when the GA flag is false', async () => {
+  /*
+   * Without GA the records still decide which suggestions are locked in a running experiment, so
+   * the source reads them and marks them as not re-classifying (`isGAExperience: false`).
+   */
+  it('reads the experiment records when the GA flag is false, marked as not GA', async () => {
     summarizationExperiments();
     gaFlag.resolves(false);
+    context.dataAccess.GeoExperiment.allBySiteId.resolves({
+      data: [experiment('IN_PROGRESS', ['a']), experiment('COMPLETED', ['b'])],
+    });
     const result = await loadViewSources(context, input);
     expect(result.states.geoExperiments).to.equal(SOURCE_STATES.OK);
     expect(result.values.geoExperiments).to.deep.equal({
       isGAExperience: false,
-      inProgressSuggestionIds: [],
-      completedSuggestionIds: [],
+      inProgressSuggestionIds: ['a'],
+      completedSuggestionIds: ['b'],
       failedOrCancelledSuggestionIds: [],
     });
-    expect(context.dataAccess.GeoExperiment.allBySiteId.called).to.equal(false);
+    expect(context.dataAccess.GeoExperiment.allBySiteId.firstCall.args).to.deep.equal([SITE_ID]);
     expect(gaFlag.firstCall.args).to.deep.equal(['FT_LLMO-7079', {
       kind: 'multi',
       environment: { key: 'dev', name: 'dev' },
@@ -1886,6 +1895,104 @@ describe('lean Opportunity view native sources', () => {
       },
       site: { key: SITE_ID, name: BASE_URL, baseUrl: BASE_URL },
     }, null]);
+  });
+
+  it('reads a non-terminal status such as GENERATING_BASELINE as in progress', async () => {
+    summarizationExperiments();
+    gaFlag.resolves(false);
+    context.dataAccess.GeoExperiment.allBySiteId.resolves({
+      data: [experiment('GENERATING_BASELINE', ['a']), experiment('CANCELLED', ['b'])],
+    });
+    const result = await loadViewSources(context, input);
+    expect(result.values.geoExperiments).to.deep.include({
+      inProgressSuggestionIds: ['a'],
+      failedOrCancelledSuggestionIds: ['b'],
+    });
+  });
+
+  it('without GA, a failed record read falls back to the stored markers and stays healthy', async () => {
+    summarizationExperiments();
+    gaFlag.resolves(false);
+    context.dataAccess.GeoExperiment.allBySiteId.rejects(new Error('private experiment database failure'));
+    const result = await loadViewSources(context, input);
+    expect(result.states.geoExperiments).to.equal(SOURCE_STATES.OK);
+    expect(result.values.geoExperiments).to.deep.equal({
+      isGAExperience: false,
+      inProgressSuggestionIds: [],
+      completedSuggestionIds: [],
+      failedOrCancelledSuggestionIds: [],
+      recordsUnavailable: true,
+    });
+    const lines = context.log.warn.getCalls()
+      .filter(({ args }) => args[0].includes('source=geoExperiments'));
+    expect(lines).to.have.lengthOf(1);
+    expect(lines[0].args[0]).to.include('fallback=stored-markers');
+    expect(lines[0].args[1]).to.include({
+      source: 'geoExperiments', state: SOURCE_STATES.UNAVAILABLE, type: 'summarization', siteId: SITE_ID,
+    });
+    const timing = context.log.info.getCalls().map(({ args }) => args[0])
+      .filter((message) => String(message).startsWith('[opportunity-view] source='));
+    expect(timing.find((line) => line.includes('source=geoExperiments')))
+      .to.include(`state=${SOURCE_STATES.OK}`).and.include('fallback=stored-markers');
+    expect(timing.filter((line) => line.includes('fallback='))).to.have.lengthOf(1);
+  });
+
+  /*
+   * Every UNAVAILABLE shape the record read can fail with takes the same fallback: a malformed
+   * collection, malformed suggestion IDs, a malformed state, and a thrown plain error.
+   */
+  [
+    ['a null collection', () => ({ data: null })],
+    ['a malformed suggestion ID list', () => ({ data: [experiment('IN_PROGRESS', 'a')] })],
+    ['a non-identifier suggestion ID', () => ({ data: [experiment('IN_PROGRESS', ['a', 42])] })],
+    ['a malformed experiment state', () => ({ data: [experiment('', ['a'])] })],
+  ].forEach(([shape, collection]) => {
+    it(`without GA, ${shape} falls back to the stored markers`, async () => {
+      summarizationExperiments();
+      gaFlag.resolves(false);
+      context.dataAccess.GeoExperiment.allBySiteId.resolves(collection());
+      const result = await loadViewSources(context, input);
+      expect(result.states.geoExperiments).to.equal(SOURCE_STATES.OK);
+      expect(result.values.geoExperiments).to.include({
+        isGAExperience: false, recordsUnavailable: true,
+      });
+      expect(result.values.geoExperiments.inProgressSuggestionIds).to.deep.equal([]);
+      const lines = context.log.warn.getCalls()
+        .filter(({ args }) => String(args[0]).includes('fallback=stored-markers'));
+      expect(lines).to.have.lengthOf(1);
+    });
+  });
+
+  it('without GA, a typed denial thrown by the record read is rethrown, not a fallback', async () => {
+    summarizationExperiments();
+    gaFlag.resolves(false);
+    const denial = Object.assign(new Error('read denied'), { sourceState: SOURCE_STATES.NOT_AUTHORIZED });
+    context.dataAccess.GeoExperiment.allBySiteId.rejects(denial);
+    const result = await loadViewSources(context, input);
+    expect(result.states.geoExperiments).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+    expect(result.values.geoExperiments).to.equal(null);
+    expect(context.log.warn.getCalls().map(({ args }) => String(args[0])))
+      .to.not.satisfy((lines) => lines.some((line) => line.includes('fallback=')));
+  });
+
+  [
+    ['site access is denied', () => hasAccess.resolves(false)],
+    ['an entitlement is missing', () => hasAccess.rejects(new EntitlementDenialError('Missing entitlement'))],
+    ['native FACS denies the route', () => {
+      context.attributes.authInfo.hasFacsPermission = () => false;
+    }],
+  ].forEach(([reason, deny]) => {
+    it(`without GA, a denied record read still fails the source closed when ${reason}`, async () => {
+      summarizationExperiments();
+      gaFlag.resolves(false);
+      deny();
+      const result = await loadViewSources(context, input);
+      expect(result.states.geoExperiments).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+      expect(result.values.geoExperiments).to.equal(null);
+      expect(context.dataAccess.GeoExperiment.allBySiteId.called).to.equal(false);
+      expect(context.log.warn.getCalls().map(({ args }) => String(args[0])))
+        .to.not.satisfy((lines) => lines.some((line) => line.includes('fallback=')));
+    });
   });
 
   it('reports unavailable flag evaluation honestly rather than permanently defaulting GA false', async () => {
