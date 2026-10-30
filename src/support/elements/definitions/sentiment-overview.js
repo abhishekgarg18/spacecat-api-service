@@ -100,6 +100,7 @@ function defaultDateRange() {
  * @param {string|string[]} [params.topic] - Topic names ORed in an independent `CBF_topic` filter.
  * @param {string} [params.intent] - Raw intent value (e.g. `commercial`) on `CBF_intent`.
  * @param {string} [params.type] - Full branding tag path (e.g. `type__branded`) on `CBF_tags`.
+ * @param {string} [params.tag] - Complete filter-dimensions tag ID on `CBF_tags`.
  * @param {string} [params.brandName] - Brand display name to scope the sentiment counts to
  *   this brand (`CBF_brand`). Omitted, blank or whitespace-only → brand-agnostic, which
  *   blends the sub-workspace's tracked competitors into the result (see the module header).
@@ -111,7 +112,7 @@ function defaultDateRange() {
  */
 export function buildSentimentOverviewPayload({
   model, platform, startDate, endDate, category, tagPaths, projectId, projectIds, brandName, topic,
-  intent, type, origin, source, granularity = 'week',
+  intent, type, origin, source, tag, granularity = 'week',
 } = {}) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -152,7 +153,7 @@ export function buildSentimentOverviewPayload({
   advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
   advancedFilters.push(...buildTopicFilters(topic));
   advancedFilters.push(...buildIntentFilters(intent));
-  advancedFilters.push(...buildPromptTagFilters(type, origin, source));
+  advancedFilters.push(...buildPromptTagFilters(type, origin, source, tag));
 
   return {
     // `week` by default (the original contract); `granularity` day/month → `date`/`month`.

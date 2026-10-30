@@ -442,22 +442,30 @@ function tagFilterParams(query) {
  * mutual-exclusion constraint with each other or with the four facets above.
  * Market Tracking accepts repeated `topic` and `category` values, each dimension
  * matched in its own OR block. Repeated categories still count as ONE facet.
+ * Market Tracking also opts `tag` into this exclusive facet group; Competitor Summary does not.
  *
  * @param {object} query - Extracted query params.
+ * @param {object} [options] - Route-specific facet support.
+ * @param {boolean} [options.allowTag=false] - Accept `tag` on market-tracking-trends only.
  * @returns {{ categories?: string[], intent?: string, topic?: string|string[] }}
  * @throws {ErrorWithStatusCode} 400 (`code: 'multipleFacetFilters'`) when more than
  *   one of `category`/`origin`/`source`/`type` is supplied.
  */
-function facetFilterParams(query) {
+function facetFilterParams(query, { allowTag = false } = {}) {
   const categories = [...new Set((Array.isArray(query?.category)
     ? query.category : [query?.category])
     .filter((value) => typeof value === 'string')
     .map((value) => value.trim()).filter((value) => value && value !== 'all'))];
-  const facets = ['category', 'origin', 'source', 'type']
+  const facetNames = ['category', 'origin', 'source', 'type'];
+  const tag = typeof query?.tag === 'string' ? query.tag.trim() : '';
+  if (allowTag && tag && tag !== 'all') {
+    facetNames.push('tag');
+  }
+  const facets = facetNames
     .filter((key) => (key === 'category' ? categories.length > 0 : hasText(query?.[key])));
   if (facets.length > 1) {
     const error = new ErrorWithStatusCode(
-      `Only one of category, origin, source, type may be provided at a time (received: ${facets.join(', ')})`,
+      `Only one of ${facetNames.join(', ')} may be provided at a time (received: ${facets.join(', ')})`,
       400,
     );
     error.code = 'multipleFacetFilters';
@@ -2273,6 +2281,7 @@ export default function ElementsController(context, log, env) {
         endDate,
         category: query.categoryId || query.category,
         brandName: resolveBrandFilterName(brand, log, 'listSentimentOverview'),
+        tag: query.tag,
         metric: parseSentimentMetric(query),
         topic: query.topic,
         intent: query.intent,
@@ -2374,6 +2383,7 @@ export default function ElementsController(context, log, env) {
       // Brand-scope the element to this brand's mentions (CBF_brand); without it the
       // per-topic aggregates count any tracked brand in the topic's responses.
       const topics = await service.getTopics(workspaceId, {
+        tag: query.tag,
         topic: query.topic,
         intent: query.intent,
         type: query.type,
@@ -2952,7 +2962,7 @@ export default function ElementsController(context, log, env) {
         projectIds,
         brandName: brand.name,
         granularity,
-        ...facetFilterParams(query),
+        ...facetFilterParams(query, { allowTag: true }),
       });
       return cachedOk(result);
     } catch (e) {
@@ -3370,6 +3380,7 @@ export default function ElementsController(context, log, env) {
       }
 
       const result = await service.getKpiHeadlines(workspaceId, {
+        tag: query.tag,
         topic: query.topic,
         intent: query.intent,
         type: query.type,
@@ -3478,6 +3489,7 @@ export default function ElementsController(context, log, env) {
       }
 
       const result = await service.getSourceVisibilityHeadline(workspaceId, {
+        tag: query.tag,
         topic: query.topic,
         intent: query.intent,
         type: query.type,

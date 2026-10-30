@@ -6,6 +6,19 @@
 
 https://opensource.adobe.com/spacecat-api-service/
 
+### Brand Presence Tag Filtering
+
+The Serenity brand-presence `kpi-headlines`, `source-visibility-headline`,
+`market-tracking-trends`, `sentiment-overview` and `topics` GET endpoints accept
+an optional `tag` query parameter containing one complete filter-dimensions ID
+(for example `tag__parent__child`, not a UUID). It is forwarded as exact
+`CBF_tags` equality without changing the existing query parameters.
+Market Tracking applies it to both mentions and citations for legacy weekly
+and explicit day/week/month requests; it accepts at most one of `tag`,
+`category`, `origin`, `source` and `type` at a time (400 otherwise).
+Omit `tag` for unfiltered behavior. Metadata, citation/execution drill-downs,
+and Source Visibility's brand-URL catalog lookup remain unchanged.
+
 ### Prompt Citations
 
 `GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/owned-citations`

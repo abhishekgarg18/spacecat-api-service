@@ -66,6 +66,66 @@ describe('Brand Presence topic, intent, category and branding query parameters',
     ['topics', [ELEMENT_IDS.PROMPTS_BY_TOPIC]],
   ];
   endpoints.forEach(([endpoint, expectedElements]) => {
+    const granularities = endpoint === 'market-tracking-trends'
+      ? [undefined, 'day', 'week', 'month'] : [undefined];
+    granularities.forEach((granularity) => {
+      [undefined, 'tag__parent__child', 'tag__Parent, & space__Child'].forEach((tag) => {
+        it(`${endpoint} forwards tag=${tag || 'omitted'} (${granularity || 'legacy'}) to every metric element`, async () => {
+          const query = new URLSearchParams({
+            startDate: '2026-09-01',
+            endDate: '2026-09-07',
+            projectId: SERENITY_MOCK_PROJECT_ID,
+            intent: 'commercial',
+            platform: 'search-gpt',
+            topic: 'Tables, Chairs',
+          });
+          if (tag) {
+            query.set('tag', tag);
+          }
+          if (granularity) {
+            query.set('granularity', granularity);
+          }
+          const response = await ctx.httpClient.s2sSentimentRead.get(
+            `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/${endpoint}?${query}`,
+          );
+          expect(response.status).to.equal(200);
+          const metricCalls = elementCalls
+            .filter((call) => call.elementId !== ELEMENT_IDS.BRAND_URLS);
+          expect(metricCalls.map((call) => call.elementId)).to.have.members(expectedElements);
+          for (const { payload } of metricCalls) {
+            const { filters, op } = payload.filters.advanced;
+            expect(op).to.equal('and');
+            expect(filters.filter((filter) => filter.filters?.some((f) => f.col === 'CBF_tags')))
+              .to.deep.equal(tag ? [{
+                op: 'or', filters: [{ op: 'eq', val: tag, col: 'CBF_tags' }],
+              }] : []);
+            expect(filters).to.deep.include({
+              op: 'or', filters: [{ op: 'eq', val: SERENITY_MOCK_PROJECT_ID, col: 'CBF_project' }],
+            });
+            expect(filters).to.deep.include({
+              op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }],
+            });
+            expect(filters).to.deep.include({
+              op: 'or', filters: [{ op: 'eq', val: 'Tables, Chairs', col: 'CBF_topic' }],
+            });
+            expect(filters).to.deep.include({
+              op: 'or', filters: [{ op: 'eq', val: 'commercial', col: 'CBF_intent' }],
+            });
+            expect(payload.filters.simple).to.include({
+              start_date: '2026-09-01', end_date: '2026-09-07',
+            });
+            if (endpoint === 'market-tracking-trends') {
+              expect(payload.auto_bucketing).to.equal(granularity === 'day' ? 'date' : granularity || 'week');
+            }
+          }
+          const lookup = elementCalls.find((call) => call.elementId === ELEMENT_IDS.BRAND_URLS);
+          if (lookup) {
+            expect(JSON.stringify(lookup.payload)).not.to.include('CBF_tags');
+          }
+        });
+      });
+    });
+
     [undefined, 'type__branded', 'type__non-branded'].forEach((type) => {
       [undefined, 'day'].forEach((granularity) => {
         it(`${endpoint} applies branding ${type || 'All'} through routing (${granularity || 'legacy'})`, async () => {
@@ -256,6 +316,21 @@ describe('Brand Presence topic, intent, category and branding query parameters',
           }
         });
       });
+    });
+  });
+
+  ['category', 'origin', 'source', 'type'].forEach((facet) => {
+    it(`market-tracking-trends rejects tag combined with ${facet} without vendor calls`, async () => {
+      const query = new URLSearchParams({
+        tag: 'tag__parent__child',
+        [facet]: `${facet}__value`,
+      });
+      const response = await ctx.httpClient.s2sSentimentRead.get(
+        `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/market-tracking-trends?${query}`,
+      );
+      expect(response.status).to.equal(400);
+      expect(response.body.error).to.equal('multipleFacetFilters');
+      expect(elementCalls).to.deep.equal([]);
     });
   });
 });

@@ -73,13 +73,14 @@ export function derivePreviousPeriod(startDate, endDate) {
  * @param {string} [params.type] - Full branding tag path (e.g. `type__branded`) on `CBF_tags`.
  * @param {string} [params.origin] - Full authorship tag path (e.g. `origin__human`).
  * @param {string} [params.source] - Full producing-system tag path (e.g. `source__semrush`).
+ * @param {string} [params.tag] - Complete filter-dimensions tag ID (e.g. `tag__parent__child`).
  * @param {string|string[]} [params.category] - Full category/subcategory tag paths;
  *   arrays match exact `CBF_tags` values in one OR group.
  * @param {string} [params.granularity='day'] - `day` | `week` | `month` line bucketing.
  */
 export function buildKpiHeadlinePayload({
   brandName, model, platform, startDate, endDate, projectIds = [], category, tagPaths, topic,
-  intent, type, origin, source, granularity = 'day',
+  intent, type, origin, source, tag, granularity = 'day',
 }) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -97,7 +98,7 @@ export function buildKpiHeadlinePayload({
   filters.push(...buildFacetedTagFilters({ tagPaths, category }));
   filters.push(...buildTopicFilters(topic));
   filters.push(...buildIntentFilters(intent));
-  filters.push(...buildPromptTagFilters(type, origin, source));
+  filters.push(...buildPromptTagFilters(type, origin, source, tag));
   return {
     comparison_data_formatting: 'union',
     // `date` (day) by default — the MFE's own value; `granularity` week/month re-bucket
@@ -163,13 +164,14 @@ export function transformBrandUrlsResponse(raw) {
  * @param {string} [params.type] - Full branding tag path (e.g. `type__branded`) on `CBF_tags`.
  * @param {string} [params.origin] - Full authorship tag path (e.g. `origin__human`).
  * @param {string} [params.source] - Full producing-system tag path (e.g. `source__semrush`).
+ * @param {string} [params.tag] - Complete filter-dimensions tag ID (e.g. `tag__parent__child`).
  * @param {string|string[]} [params.category] - Full category/subcategory tag paths;
  *   arrays match exact `CBF_tags` values in one OR group.
  * @param {string} [params.granularity='day'] - `day` | `week` | `month` line bucketing.
  */
 export function buildSourceVisibilityPayload({
   brandUrls, model, platform, startDate, endDate, projectIds = [], category, tagPaths, topic,
-  intent, type, origin, source, granularity = 'day',
+  intent, type, origin, source, tag, granularity = 'day',
 }) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -190,7 +192,7 @@ export function buildSourceVisibilityPayload({
   filters.push(...buildFacetedTagFilters({ tagPaths, category }));
   filters.push(...buildTopicFilters(topic));
   filters.push(...buildIntentFilters(intent));
-  filters.push(...buildPromptTagFilters(type, origin, source));
+  filters.push(...buildPromptTagFilters(type, origin, source, tag));
   return {
     comparison_data_formatting: 'union',
     // `date` (day) by default — the MFE's own value; `granularity` week/month re-bucket

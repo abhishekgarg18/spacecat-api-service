@@ -2883,6 +2883,18 @@ v2-serenity-brand-presence-sentiment-overview:
         schema:
           type: array
           items: { type: string }
+      - &brandPresenceTagParameter
+        name: tag
+        in: query
+        required: false
+        description: |
+          Single complete filter-dimensions tag ID, for example
+          `tag__parent__child`, not a tag UUID. Forwarded without adding or
+          stripping a prefix as exact `CBF_tags` equality in a one-item OR
+          group. Omitted, blank or `all` adds no tag filter. Existing query
+          parameters remain unchanged. KPI main and comparison periods share
+          this filter; the source-visibility brand-URL lookup remains unfiltered.
+        schema: { type: string }
       - &brandPresenceTypeParameter
         name: type
         in: query
@@ -3752,6 +3764,7 @@ v2-serenity-brand-presence-topics:
       - *brandPresenceTypeParameter
       - *brandPresenceOriginParameter
       - *brandPresenceSourceParameter
+      - *brandPresenceTagParameter
       - name: startDate
         in: query
         required: false
@@ -5330,7 +5343,7 @@ v2-serenity-market-tracking-trends:
       half-supplied range falls back to the full default as a unit. The resolved
       span is capped at 366 days (400 otherwise).
 
-      Optional facet filters: at most ONE of `category`/`origin`/`source`/`type`
+      Optional facet filters: at most ONE of `category`/`origin`/`source`/`type`/`tag`
       (full, pre-formatted `CBF_tags` values forwarded verbatim; more than one is
       a 400 `multipleFacetFilters`), plus independent `intent` (`CBF_intent`)
       and `topic` (`CBF_topic`) filters. Repeat `topic` to match any selected
@@ -5343,6 +5356,18 @@ v2-serenity-market-tracking-trends:
     security:
       - session_token: []
     parameters:
+      - name: tag
+        in: query
+        required: false
+        description: |
+          Single complete filter-dimensions tag ID such as `tag__parent__child`,
+          not a tag UUID. Forwarded verbatim as exact `CBF_tags` equality in
+          the shared facet OR group for both mentions and citations, with
+          legacy weekly or explicit day/week/month bucketing. At most one of
+          `tag`, `category`, `origin`, `source` and `type` may be supplied;
+          combining them returns 400 `multipleFacetFilters`. Omitted, blank
+          or `all` adds no tag filter.
+        schema: { type: string }
       - name: granularity
         in: query
         required: false
@@ -5707,6 +5732,7 @@ v2-serenity-kpi-headlines:
       - *brandPresenceTypeParameter
       - *brandPresenceOriginParameter
       - *brandPresenceSourceParameter
+      - *brandPresenceTagParameter
     responses:
       '429':
         $ref: './responses.yaml#/semrush-admin-rate-limited'
@@ -5907,6 +5933,7 @@ v2-serenity-source-visibility-headline:
       - *brandPresenceTypeParameter
       - *brandPresenceOriginParameter
       - *brandPresenceSourceParameter
+      - *brandPresenceTagParameter
     responses:
       '429':
         $ref: './responses.yaml#/semrush-admin-rate-limited'

@@ -1715,7 +1715,7 @@ export function createElementsService(transport, log) {
      */
     async getKpiHeadlines(workspaceId, {
       brandName, model, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
-      topic, intent, type, origin, source, granularity,
+      topic, intent, type, origin, source, tag, granularity,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const [sov, brandVis] = await Promise.all([
@@ -1736,6 +1736,7 @@ export function createElementsService(transport, log) {
             type,
             origin,
             source,
+            tag,
             granularity: granularity || 'day',
           }),
         ),
@@ -1756,6 +1757,7 @@ export function createElementsService(transport, log) {
             type,
             origin,
             source,
+            tag,
             granularity: granularity || 'day',
           }),
         ),
@@ -1801,7 +1803,7 @@ export function createElementsService(transport, log) {
      */
     async getSourceVisibilityHeadline(workspaceId, {
       brandName, model, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
-      topic, intent, type, origin, source, granularity,
+      topic, intent, type, origin, source, tag, granularity,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const callOpts = {
@@ -1839,6 +1841,7 @@ export function createElementsService(transport, log) {
           type,
           origin,
           source,
+          tag,
           granularity: granularity || 'day',
         }),
         callOpts,

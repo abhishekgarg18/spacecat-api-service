@@ -47,6 +47,25 @@ describe('kpi-headlines definitions', () => {
       endDate: '2026-09-07',
     };
     Object.entries(builders).forEach(([name, build]) => {
+      [undefined, '', '  ', 'all', 'tag__parent__child', 'tag__Parent, & space__Child']
+        .forEach((tag) => {
+          it(`${name} applies the optional full tag ID ${JSON.stringify(tag)}`, () => {
+            const baseline = build(params);
+            const payload = build({ ...params, tag });
+            const expected = tag?.trim();
+            expect(payload.filters.advanced.op).to.equal('and');
+            expect(payload.filters.advanced.filters).to.have.deep.members([
+              ...baseline.filters.advanced.filters,
+              ...(expected && expected !== 'all' ? [{
+                op: 'or', filters: [{ op: 'eq', val: expected, col: 'CBF_tags' }],
+              }] : []),
+            ]);
+            expect(payload).to.deep.equal({
+              ...baseline,
+              filters: { ...baseline.filters, advanced: payload.filters.advanced },
+            });
+          });
+        });
       Object.entries({
         type: ['type__branded', ' type__non-branded '],
         origin: ['origin__human', ' origin__ai '],

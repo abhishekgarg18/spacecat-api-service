@@ -1,3 +1,9 @@
+## Unreleased
+
+### Bug Fixes
+
+* **serenity:** forward the optional full tag ID to Brand Presence KPI, source visibility, market tracking, sentiment and topics element payloads.
+
 ## [1.905.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.905.0...v1.905.1) (2026-10-30)
 
 

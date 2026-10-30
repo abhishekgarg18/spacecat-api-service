@@ -96,11 +96,12 @@ function toNumberOrNull(value) {
  *   `brands.name` and Semrush silently zeroes the counts, which is indistinguishable from
  *   a genuine "no presence". That is why a blank name falls back to brand-agnostic rather
  *   than sending a value that cannot match.
+ * @param {string} [params.tag] - Complete filter-dimensions tag ID on `CBF_tags`.
  * @returns {object} Semrush element request payload.
  */
 export function buildTopicPromptsPayload({
   topic, model, platform, startDate, endDate, tagPaths, category, projectId, projectIds,
-  brandName, intent, type, origin, source,
+  brandName, intent, type, origin, source, tag,
 } = {}) {
   const resolvedModel = resolveElementModel(model || platform);
 
@@ -126,7 +127,7 @@ export function buildTopicPromptsPayload({
   // Topic scoping: the bare topic name on CBF_topic (verified live). Absent → all topics.
   advancedFilters.push(...buildTopicFilters(topic));
   advancedFilters.push(...buildIntentFilters(intent));
-  advancedFilters.push(...buildPromptTagFilters(type, origin, source));
+  advancedFilters.push(...buildPromptTagFilters(type, origin, source, tag));
   // Project scoping: CBF_project (one or more Semrush project ids), inside its own `or` block.
   const ids = Array.isArray(projectIds) && projectIds.length > 0
     ? projectIds

@@ -3244,6 +3244,8 @@ describe('ElementsController', () => {
           ['origin', 'origin__ai'],
           ['source', 'source__semrush'],
           ['source', 'source__gsc'],
+          ['tag', 'tag__parent__child'],
+          ['tag', 'tag__Parent, & space__Child'],
         ].forEach(([facet, value]) => {
           [undefined, 'day'].forEach((granularity) => {
             it(`${route} forwards ${facet}=${value} (${granularity || 'legacy'})`, async () => {
@@ -3381,6 +3383,50 @@ describe('ElementsController', () => {
               expect(params.topic).to.deep.equal(['Sofas', 'Tables, Chairs']);
             });
           });
+        });
+      });
+
+      [undefined, 'day', 'week', 'month'].forEach((granularity) => {
+        [undefined, '', '  ', 'all', 'tag__parent__child'].forEach((tag) => {
+          it(`market-tracking-trends forwards tag=${tag} (${granularity || 'legacy'})`, async () => {
+            const query = new URLSearchParams({
+              startDate: '2026-09-03',
+              endDate: '2026-10-02',
+              projectId: PROJECT_ID_A,
+              intent: 'commercial',
+              topic: 'Sofas',
+            });
+            if (tag !== undefined) {
+              query.set('tag', tag);
+            }
+            if (granularity) {
+              query.set('granularity', granularity);
+            }
+            const ctx = bpCtx('market-tracking-trends', `?${query}`);
+            const response = await ElementsController(ctx, fakeLog(), ENV)
+              .getMarketTrackingTrends(ctx);
+            expect(response.status).to.equal(200);
+            expect(serviceStub.getMarketTrackingTrends).to.have.been.calledOnce;
+            const params = serviceStub.getMarketTrackingTrends.firstCall.args[1];
+            expect(params.categories).to.deep.equal(tag?.trim() && tag !== 'all' ? [tag] : undefined);
+            expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
+            expect(params).to.include({ intent: 'commercial', topic: 'Sofas', granularity });
+          });
+        });
+      });
+
+      ['category', 'origin', 'source', 'type'].forEach((facet) => {
+        it(`market-tracking-trends rejects tag combined with ${facet} before fetching metrics`, async () => {
+          const query = new URLSearchParams({
+            tag: 'tag__parent__child',
+            [facet]: `${facet}__value`,
+          });
+          const ctx = bpCtx('market-tracking-trends', `?${query}`);
+          const response = await ElementsController(ctx, fakeLog(), ENV)
+            .getMarketTrackingTrends(ctx);
+          expect(response.status).to.equal(400);
+          expect((await readBody(response)).error).to.equal('multipleFacetFilters');
+          expect(serviceStub.getMarketTrackingTrends).not.to.have.been.called;
         });
       });
 

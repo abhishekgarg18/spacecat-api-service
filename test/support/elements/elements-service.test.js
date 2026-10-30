@@ -1162,6 +1162,35 @@ describe('createElementsService', () => {
     });
   });
 
+  describe('market-tracking selected tag propagation', () => {
+    [undefined, 'day', 'week', 'month'].forEach((granularity) => {
+      it(`filters both metric elements by the full tag ID (${granularity || 'legacy'})`, async () => {
+        transport.fetchElement.resolves({ blocks: { lines: [] } });
+        const tag = 'tag__parent__child';
+        await service.getMarketTrackingTrends('ws-1', {
+          brandName: 'Lovesac',
+          startDate: '2026-09-01',
+          endDate: '2026-09-07',
+          projectIds: ['project-a'],
+          categories: [tag],
+          granularity,
+        });
+        const calls = transport.fetchElement.getCalls();
+        expect(calls.map((call) => call.args[1])).to.have.members([
+          ELEMENT_IDS.TRENDS_MV, ELEMENT_IDS.MARKET_CITATIONS_TREND,
+        ]);
+        calls.forEach((call) => {
+          expect(call.args[0]).to.equal('ws-1');
+          expect(call.args[2].filters.advanced.filters).to.deep.include({
+            op: 'or', filters: [{ op: 'eq', val: tag, col: 'CBF_tags' }],
+          });
+          expect(call.args[2].auto_bucketing)
+            .to.equal(granularity === 'day' ? 'date' : granularity || 'week');
+        });
+      });
+    });
+  });
+
   describe('prompt tags across metric services', () => {
     [
       ['getKpiHeadlines', [ELEMENT_IDS.KPI_SHARE_OF_VOICE, ELEMENT_IDS.KPI_BRAND_VISIBILITY]],
@@ -1177,6 +1206,11 @@ describe('createElementsService', () => {
         { origin: 'origin__ai' },
         { source: 'source__semrush' },
         { source: 'source__gsc' },
+        { tag: 'tag__parent__child' },
+        { tag: 'tag__Parent, & space__Child' },
+        { tag: '' },
+        { tag: '  ' },
+        { tag: 'all' },
         { origin: 'all' },
         { source: ' ' },
       ].forEach((facet) => {
