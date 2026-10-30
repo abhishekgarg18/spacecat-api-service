@@ -1,3 +1,10 @@
+# [1.904.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.903.1...v1.904.0) (2026-10-30)
+
+
+### Features
+
+* **brand-claims:** llmo-8318 read, dismiss and restore claims api ([#234](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/234)) ([1497483](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/14974830db4adc31b52eedb33b5d3e3c85281e62))
+
 ## [1.903.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.903.0...v1.903.1) (2026-10-29)
 
 
