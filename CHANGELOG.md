@@ -1,3 +1,10 @@
+# [1.906.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.905.1...v1.906.0) (2026-10-30)
+
+
+### Features
+
+* add support for passing tag in the serenity apis for brand presence dashboard filter ([#322](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/322)) ([708e935](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/708e9353f60ae4e6b1f9726d08fd36785fd9cc72))
+
 ## Unreleased
 
 ### Bug Fixes
