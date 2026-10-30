@@ -1,3 +1,10 @@
+# [1.905.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.904.1...v1.905.0) (2026-10-30)
+
+
+### Features
+
+* **LLMO-8783:** lock summarization rows in a running experiment without GA ([#321](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/321)) ([00c565f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/00c565fc41b84465c7089e86bde7a5d199bb36d4)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.904.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.904.0...v1.904.1) (2026-10-30)
 
 
