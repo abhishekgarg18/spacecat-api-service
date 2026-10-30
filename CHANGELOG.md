@@ -1,3 +1,10 @@
+## [1.904.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.904.0...v1.904.1) (2026-10-30)
+
+
+### Bug Fixes
+
+* **llmo:** enforce tenant authorization on llmo strategy (VULN-40061) | LLMO-8188 ([#317](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/317)) ([da516eb](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/da516ebcb07c4ede3531b0b81762f8ee8a960910))
+
 # [1.904.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.903.1...v1.904.0) (2026-10-30)
 
 
