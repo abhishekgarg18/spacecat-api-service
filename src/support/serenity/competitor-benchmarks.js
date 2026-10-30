@@ -135,7 +135,7 @@ function competitorNameOf(c) {
 // The case-folded key a competitor and its benchmark are matched on. Upstream
 // enforces `brand_name` uniqueness within a project case-insensitively, so this
 // is the identity a benchmark actually has there.
-function competitorKey(name) {
+export function competitorKey(name) {
   return typeof name === 'string' ? name.trim().toLowerCase() : '';
 }
 
@@ -420,8 +420,9 @@ function benchmarkBody(c, aliases) {
  * @param {Array<{name?: string, url?: string, regions?: string[], aliases?: string[]}>}
  *   competitors - the brand's competitors to track (validated by
  *   {@link collectCompetitorBenchmarks}).
- * @param {{name: string, key: string, domain: string|null}[]} removed - the
- *   competitors removed from the brand, from {@link removedCompetitors}.
+ * @param {{name: string, key: string, domain: string|null, ignored?: boolean}[]} removed -
+ *   the competitors removed from the brand, from {@link removedCompetitors}. An
+ *   `ignored` removal never deletes a benchmark on a reserved identity.
  * @param {string} market - ISO-2 country code of the target project.
  * @param {object} [log] - optional logger ({ info? }).
  * @param {Set<string>} [reservedIdentities=new Set()] - the brand's own site
@@ -597,11 +598,25 @@ export async function syncCompetitorBenchmarksForProject(
     }
   }
 
+  // An ignored row can share the name the brand's own benchmark still carries after
+  // a brand rename, and that benchmark may be unflagged (see
+  // resolveBenchmarksByCompetitor). For ignored removals, a benchmark on a reserved
+  // identity is never deleted: a leftover benchmark is recoverable, a deleted own
+  // benchmark is not.
+  const reservedIds = new Set(benchmarks
+    .filter((b) => hasText(b?.id) && isReserved(b?.domain, reservedIdentities))
+    .map((b) => String(b.id)));
   const toDelete = [];
   for (const r of removedList) {
     const id = resolved.get(r.key)?.id;
     if (id && hasText(id)) {
-      toDelete.push(id);
+      if (r.ignored === true && reservedIds.has(id)) {
+        log?.warn?.('competitor-benchmarks: kept benchmark on own site for ignored competitor', {
+          workspaceId, projectId, market, competitor: r.name, benchmarkId: id,
+        });
+      } else {
+        toDelete.push(id);
+      }
     }
   }
 

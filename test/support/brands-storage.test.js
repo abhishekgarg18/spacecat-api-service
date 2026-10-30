@@ -36,6 +36,7 @@ import {
   getBrandAliases,
   getBrandUrlSources,
   getBrandCompetitors,
+  getIgnoredBrandCompetitors,
   getBrandCompetitorRecoveryState,
   getBrandBySite,
   getBrandsBySite,
@@ -1803,6 +1804,65 @@ describe('brands-storage', () => {
       expect(result.socialAccounts).to.deep.equal([
         { url: 'https://x.com/acme', regions: ['us'] },
       ]);
+    });
+  });
+
+  describe('getIgnoredBrandCompetitors', () => {
+    it('returns [] when postgrestClient or brandId is missing', async () => {
+      expect(await getIgnoredBrandCompetitors(BRAND_ID, null)).to.deep.equal([]);
+      expect(await getIgnoredBrandCompetitors('', { from: () => {} })).to.deep.equal([]);
+    });
+
+    it('returns only ignored rows that have a url', async () => {
+      const query = createChainableQuery({
+        data: [
+          {
+            name: 'Active', url: 'https://active.com', aliases: [], regions: [], status: 'active',
+          },
+          {
+            name: 'NoStatus', url: 'https://nostatus.com', aliases: [], regions: [],
+          },
+          {
+            name: 'Pending', url: 'https://pending.com', aliases: [], regions: [], status: 'pending',
+          },
+          {
+            name: 'Rejected',
+            url: 'https://rejected.com',
+            aliases: ['Rej'],
+            regions: ['us'],
+            status: 'ignored',
+          },
+          {
+            name: 'Bare', url: 'https://bare.com', aliases: null, regions: null, status: 'ignored',
+          },
+          {
+            name: 'NoUrl', url: '', aliases: [], regions: [], status: 'ignored',
+          },
+        ],
+        error: null,
+      });
+      const postgrestClient = { from: sinon.stub().returns(query) };
+      expect(await getIgnoredBrandCompetitors(BRAND_ID, postgrestClient)).to.deep.equal([
+        {
+          name: 'Rejected', url: 'https://rejected.com', aliases: ['Rej'], regions: ['us'],
+        },
+        {
+          name: 'Bare', url: 'https://bare.com', aliases: [], regions: [],
+        },
+      ]);
+      expect(postgrestClient.from).to.have.been.calledOnceWith('competitors');
+    });
+
+    it('returns [] when null data and throws when the read fails', async () => {
+      const empty = {
+        from: sinon.stub().returns(createChainableQuery({ data: null, error: null })),
+      };
+      expect(await getIgnoredBrandCompetitors(BRAND_ID, empty)).to.deep.equal([]);
+      const failing = {
+        from: sinon.stub().returns(createChainableQuery({ data: null, error: { message: 'DB error' } })),
+      };
+      await expect(getIgnoredBrandCompetitors(BRAND_ID, failing))
+        .to.be.rejectedWith('Failed to get brand competitors: DB error');
     });
   });
 
@@ -7610,6 +7670,62 @@ describe('brands-storage', () => {
             expect(client.capturedCalls.insert).to.deep.equal([]);
           }
         });
+      });
+
+      const casSource = (client) => client.capturedCalls.eq
+        .filter((c) => c.table === 'competitors' && c.col === 'source').map((c) => c.val);
+
+      [
+        ['URL', { url: 'https://new-rival.example' }],
+        ['regions', { regions: ['US'] }],
+      ].forEach(([label, entryFields]) => {
+        it(`flips ai_generated to customer when the ${label} changes, keeping the CAS on the stored source`, async () => {
+          const stored = rival({ source: 'ai_generated' });
+          const { client, result } = save([stored], [{ name: 'Rival', ...entryFields }], [{
+            data: [rival({ source: 'customer', ...entryFields })], error: null,
+          }]);
+          await result;
+          const patch = client.capturedCalls.update.find((c) => c.table === 'competitors').row;
+          expect(patch).to.include({ source: 'customer' });
+          ['id', 'organization_id', 'brand_id', 'name'].forEach((key) => {
+            expect(patch).not.to.have.property(key);
+          });
+          expect(casSource(client)).to.deep.equal(['ai_generated']);
+        });
+      });
+
+      it('flips discovered to customer when the URL changes', async () => {
+        const url = 'https://new-rival.example';
+        const { client, result } = save([rival({ source: 'discovered' })], [{ name: 'Rival', url }], [{
+          data: [rival({ source: 'customer', url })], error: null,
+        }]);
+        await result;
+        expect(client.capturedCalls.update.find((c) => c.table === 'competitors').row)
+          .to.include({ source: 'customer' });
+      });
+
+      [
+        ['regions differ only in case and order', { regions: ['us', 'DE'] }, ['DE', 'US']],
+        ['the entry omits regions', { aliases: ['New'] }, ['US']],
+      ].forEach(([label, entryFields, storedRegions]) => {
+        it(`keeps ai_generated provenance when ${label}`, async () => {
+          const stored = rival({ source: 'ai_generated', regions: storedRegions });
+          const { client, result } = save([stored], [{ name: 'Rival', ...entryFields }], [{
+            data: [rival({ source: 'ai_generated', ...entryFields })], error: null,
+          }]);
+          await result;
+          const patch = client.capturedCalls.update.find((c) => c.table === 'competitors').row;
+          expect(patch).not.to.have.property('source');
+        });
+      });
+
+      it('keeps customer source and omits source from the patch when a customer row changes URL', async () => {
+        const { client, result } = save([rival()], [{ name: 'Rival', url: 'https://new-rival.example' }], [{
+          data: [rival({ url: 'https://new-rival.example' })], error: null,
+        }]);
+        await result;
+        const patch = client.capturedCalls.update.find((c) => c.table === 'competitors').row;
+        expect(patch).not.to.have.property('source');
       });
 
       it('protects every inactive lifecycle from source-less echoes and omission', async () => {

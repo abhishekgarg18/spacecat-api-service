@@ -17,6 +17,7 @@ import {
   seedActivationDuplicateNameFixture,
   seedActivationSiteConflictFixture,
   seedSentimentAnalysisProjectFixture,
+  seedBrandReviewCandidatesFixture,
 } from './seed.js';
 import {
   resetSemrushMocks, setUmMockQuota, dumpUmMock, dumpPeMock, putPeBenchmark,
@@ -37,4 +38,5 @@ serenityTests(() => ctx.httpClient, resetPostgres, resetSemrushMocks, {
   seedFlatModeBrand: seedFlatModeBrandFixture,
   seedActivationDuplicateName: seedActivationDuplicateNameFixture,
   seedActivationSiteConflict: seedActivationSiteConflictFixture,
+  reviewCandidates: seedBrandReviewCandidatesFixture,
 });

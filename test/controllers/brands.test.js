@@ -11357,6 +11357,7 @@ describe('Brands Controller', () => {
       syncCompetitorBenchmarksAcrossMarkets = sinon.stub().resolves({ rejected: [] }),
       syncBrandAliasesAcrossMarkets = sinon.stub().resolves({ rejected: [] }),
       getBrandCompetitors = sinon.stub().resolves([]),
+      getIgnoredBrandCompetitors = sinon.stub().resolves([]),
       getBrandById,
       getBrandCompetitorRecoveryState,
       readSerenityFlagScopes,
@@ -11377,7 +11378,7 @@ describe('Brands Controller', () => {
     }) {
       // Only override getBrandById when a test supplies one; otherwise leave the
       // real export in place (partial esmock keeps the rest of the module real).
-      const brandsStorageMock = { updateBrand, getBrandCompetitors };
+      const brandsStorageMock = { updateBrand, getBrandCompetitors, getIgnoredBrandCompetitors };
       if (getBrandById) {
         brandsStorageMock.getBrandById = getBrandById;
       }
@@ -13448,6 +13449,82 @@ describe('Brands Controller', () => {
       expect((await response.json()).competitors).to.deep.equal(competitors);
     });
 
+    describe('ignored competitor removals (LLMO-8842)', () => {
+      const ignoredRow = (name, url) => ({
+        name, url, aliases: [], regions: [],
+      });
+      const rival = { name: 'Rival', url: 'https://rival.com', regions: ['us'] };
+
+      async function patchCompetitors({
+        active = [], ignored = [], brandName = 'Updated Brand', competitors = [rival],
+      }) {
+        const updated = {
+          id: BRAND_UUID, name: brandName, semrushSubWorkspaceId: 'ws-9', competitors,
+        };
+        const sync = sinon.stub().resolves({ rejected: [] });
+        const getIgnored = sinon.stub().resolves(ignored);
+        const updateBrand = sinon.stub().resolves(updated);
+        const controller = await buildUpdateController({
+          updateBrand,
+          getBrandCompetitors: sinon.stub().resolves(active),
+          getIgnoredBrandCompetitors: getIgnored,
+          createSerenityTransport: sinon.stub().returns({
+            listProjects: sinon.stub().resolves({ items: [] }),
+          }),
+          syncCompetitorBenchmarksAcrossMarkets: sync,
+          resolveSemrushImsToken: sinon.stub().resolves('ims-test'),
+        });
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { competitors },
+          dataAccess: mockDataAccess,
+          pathInfo: { headers: { authorization: '******' } },
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+        expect(response.status).to.equal(200);
+        return { sync, getIgnored, updateBrand };
+      }
+
+      it('removes an already-ignored competitor by exact name only', async () => {
+        const { sync, getIgnored, updateBrand } = await patchCompetitors({
+          ignored: [ignoredRow('Gone Inc', 'https://gone.com')],
+        });
+        expect(getIgnored).to.have.been.calledOnceWith(BRAND_UUID);
+        expect(getIgnored).to.have.been.calledBefore(updateBrand);
+        expect(sync.firstCall.args[2]).to.deep.equal([
+          {
+            name: 'Gone Inc', key: 'gone inc', domain: null, ignored: true,
+          },
+        ]);
+      });
+
+      it('does not remove an ignored entry that is the brand itself', async () => {
+        const { sync } = await patchCompetitors({
+          ignored: [ignoredRow('UPDATED brand', 'https://own.com')],
+        });
+        expect(sync.firstCall.args[2]).to.deep.equal([]);
+      });
+
+      it('treats an ignored rename on the same site as in-place, not a removal', async () => {
+        const { sync } = await patchCompetitors({
+          ignored: [ignoredRow('Acme', 'https://acme.com')],
+          competitors: [{ name: 'Acme Co', url: 'https://acme.com', regions: ['us'] }],
+        });
+        expect(sync.firstCall.args[2]).to.deep.equal([]);
+      });
+
+      it('does not duplicate a removal already derived from the active baseline', async () => {
+        const { sync } = await patchCompetitors({
+          active: [ignoredRow('Gone', 'https://gone.com')],
+          ignored: [ignoredRow('gone', 'https://other.com')],
+        });
+        expect(sync.firstCall.args[2]).to.deep.equal([
+          { name: 'Gone', key: 'gone', domain: 'gone.com' },
+        ]);
+      });
+    });
+
     it('preserves the original benchmark removal baseline after a committed deletion conflicts', async () => {
       const original = [{
         id: 'owned-rival',
@@ -13583,7 +13660,7 @@ describe('Brands Controller', () => {
 
       async function invoke({
         state, scopes, sync, conflict = true, workspace = 'owned-workspace',
-        createWriterPostgrestClient,
+        createWriterPostgrestClient, getIgnoredBrandCompetitors,
       }) {
         const error = Object.assign(new Error('Competitor configuration changed; retry'), {
           code: 'brand_stale_write',
@@ -13607,6 +13684,7 @@ describe('Brands Controller', () => {
           resolveSemrushImsToken: sinon.stub().resolves('ims-test'),
           syncCompetitorBenchmarksAcrossMarkets: sync,
           ...(createWriterPostgrestClient ? { createWriterPostgrestClient } : {}),
+          ...(getIgnoredBrandCompetitors ? { getIgnoredBrandCompetitors } : {}),
         });
         const response = await controller.updateBrandForOrg({
           ...context,
@@ -13636,6 +13714,33 @@ describe('Brands Controller', () => {
         });
         expect(body).not.to.have.property('competitorRecovery');
         expect(body).not.to.have.property('competitors');
+      });
+
+      it('also removes ignored competitors, except the brand itself, during conflict recovery', async () => {
+        const named = { ...current, name: 'Owned Brand' };
+        const state = sinon.stub().resolves(named);
+        const ignored = sinon.stub().resolves([
+          {
+            name: 'Dropped', url: 'https://dropped.example', aliases: [], regions: [],
+          },
+          {
+            name: 'owned brand', url: 'https://owned.example', aliases: [], regions: [],
+          },
+        ]);
+        const sync = sinon.stub().resolves({ rejected: [] });
+        await invoke({
+          state,
+          scopes: sinon.stub().resolves(activeScopes),
+          sync,
+          getIgnoredBrandCompetitors: ignored,
+        });
+        expect(ignored.lastCall.args[0]).to.equal(BRAND_UUID);
+        expect(sync.firstCall.args[2]).to.deep.equal([
+          { name: 'Removed', key: 'removed', domain: 'removed.example' },
+          {
+            name: 'Dropped', key: 'dropped', domain: null, ignored: true,
+          },
+        ]);
       });
 
       [

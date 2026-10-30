@@ -97,6 +97,7 @@ import {
   isPreservedSlackDraft,
   getBrandsBySite,
   getBrandCompetitors,
+  getIgnoredBrandCompetitors,
   getBrandCompetitorRecoveryState,
   getBrandAliases,
   normalizeBrandAliases,
@@ -160,6 +161,7 @@ import {
 } from '../support/serenity/serenity-active.js';
 import {
   buildReservedIdentities,
+  competitorKey,
   dropReservedCompetitors,
   removedCompetitors,
   syncCompetitorBenchmarksAcrossMarkets,
@@ -301,6 +303,29 @@ function brandDomainFromPayload(brandData) {
  */
 function brandPrimaryUrlFromPayload(brandData) {
   return siteIdentityFromUrlString(brandUrlFromPayload(brandData));
+}
+
+/**
+ * The brand's own name is never removed: Semrush's create API cannot set `main_brand`,
+ * so the own-brand benchmark may be unflagged and match by name like a competitor
+ * (see `ensureOwnBrandBenchmark`). The own benchmark keeps its name when the brand
+ * is renamed, so ignored removals are also tagged `ignored` and the sync never
+ * deletes a benchmark on the brand's own site identity for them.
+ *
+ * @param {object[]} previous - Active competitors before the edit.
+ * @param {object[]} ignored - Ignored competitors before the edit.
+ * @param {object[]} current - Competitors after the edit.
+ * @param {string} [brandName] - The brand's own name.
+ * @returns {{name: string, key: string, domain: string|null, ignored?: true}[]}
+ */
+function competitorRemovals(previous, ignored, current, brandName) {
+  const removed = removedCompetitors(previous, current);
+  const taken = new Set(removed.map((r) => r.key));
+  taken.add(competitorKey(brandName));
+  const ignoredRemovals = removedCompetitors(ignored, current)
+    .filter((r) => !taken.has(r.key))
+    .map((r) => ({ ...r, domain: null, ignored: true }));
+  return [...removed, ...ignoredRemovals];
 }
 
 /**
@@ -3291,11 +3316,14 @@ function BrandsController(ctx, log, env) {
       }
 
       // Capture the competitor list BEFORE the update so the Semrush re-sync can
-      // compute which competitors were removed (old − new) — the only ones it
-      // deletes upstream (Semrush-auto-generated ones are never in our list).
+      // compute which competitors were removed (old − new), plus every ignored
+      // competitor, by exact name — the only ones it deletes upstream.
       const competitorsTouched = updates.competitors !== undefined;
       const oldCompetitors = competitorsTouched
         ? await getBrandCompetitors(brandUuid, postgrestClient)
+        : [];
+      const ignoredCompetitors = competitorsTouched
+        ? await getIgnoredBrandCompetitors(brandUuid, postgrestClient)
         : [];
       // Brand aliases (the extra names the brand is known by) re-sync to every
       // market's project brand_names + own-brand benchmark on edit. Captured
@@ -3779,7 +3807,12 @@ function BrandsController(ctx, log, env) {
             );
           }
           if (competitorsTouched) {
-            const removed = removedCompetitors(oldCompetitors, updated.competitors);
+            const removed = competitorRemovals(
+              oldCompetitors,
+              ignoredCompetitors,
+              updated.competitors,
+              updated.name,
+            );
             const competitorResult = await syncCompetitorBenchmarksAcrossMarkets(
               transport,
               updated.competitors,
@@ -3912,11 +3945,20 @@ function BrandsController(ctx, log, env) {
             if (!current?.serenityActive) {
               throw new Error('Competitor repair state changed while preparing synchronization');
             }
+            const ignoredCompetitors = await getIgnoredBrandCompetitors(
+              recovery.brandId,
+              recoveryClient,
+            );
             const pendingProjects = new Set();
             const result = await syncCompetitorBenchmarksAcrossMarkets(
               transport,
               current.competitors,
-              removedCompetitors(recovery.previousCompetitors, current.competitors),
+              competitorRemovals(
+                recovery.previousCompetitors,
+                ignoredCompetitors,
+                current.competitors,
+                current.name,
+              ),
               current.semrushSubWorkspaceId,
               log,
               {

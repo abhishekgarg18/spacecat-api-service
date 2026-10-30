@@ -2293,6 +2293,103 @@ export default function serenityTests(
     });
   });
 
+  describe('Serenity API — ignored competitors leave Semrush on brand edit (live mock, LLMO-8842)', () => {
+    const { dumpPeMock, reviewCandidates } = mockControls;
+    const brandPath = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`;
+    const ACCEPTED_URL = 'https://accepted-rival.example';
+
+    before(function skipWithoutMockControls() {
+      if (typeof dumpPeMock !== 'function' || typeof reviewCandidates !== 'function') {
+        this.skip();
+      }
+    });
+
+    beforeEach(async () => {
+      await resetData();
+      await resetMocks();
+    });
+
+    const storedBenchmarkNames = async () => {
+      const dump = await dumpPeMock();
+      return Object.entries(dump)
+        .filter(([collection]) => collection.startsWith('benchmarks:'))
+        .flatMap(([, rows]) => (Array.isArray(rows) ? rows : []))
+        .map((row) => row.brand_name);
+    };
+
+    const setupAcceptedRivalWithBenchmark = async () => {
+      const http = getHttpClient();
+      const market = await http.admin.post(`${brandPath}/serenity/markets`, {
+        market: 'US', languageCode: 'en', brandDomain: 'example.com', brandNames: ['Test Brand'],
+      });
+      expect(market.status).to.equal(201);
+      const urls = await http.admin.patch(brandPath, { urls: ['https://example.com/about'] });
+      expect(urls.status).to.equal(200);
+      await reviewCandidates(BRAND_1_ID);
+      const sync = await http.admin.patch(brandPath, {
+        competitors: [{ name: 'Accepted Rival' }],
+      });
+      expect(sync.status, JSON.stringify(sync.body)).to.equal(200);
+      expect(await storedBenchmarkNames()).to.include('Accepted Rival');
+    };
+
+    const ignoreAcceptedRival = async () => {
+      const res = await getHttpClient().admin.patch(`${brandPath}/competitors/status`, {
+        name: 'Accepted Rival', status: 'ignored',
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+      expect(res.body.status).to.equal('ignored');
+    };
+
+    it('removes the benchmark of an accepted AI competitor that was ignored and dropped from the list', async () => {
+      await setupAcceptedRivalWithBenchmark();
+      await ignoreAcceptedRival();
+      expect(await storedBenchmarkNames()).to.include('Accepted Rival');
+
+      const res = await getHttpClient().admin.patch(brandPath, { competitors: [] });
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+
+      const names = await storedBenchmarkNames();
+      expect(names).to.not.include('Accepted Rival');
+      expect(names).to.include('Test Brand');
+    });
+
+    it('sweeps a competitor ignored earlier on the next competitor-touching save, not before', async () => {
+      await setupAcceptedRivalWithBenchmark();
+      await ignoreAcceptedRival();
+
+      const unrelated = await getHttpClient().admin.patch(brandPath, {
+        brandAliases: [{ name: 'Test Alias', regions: ['WW'] }],
+      });
+      expect(unrelated.status).to.equal(200);
+      expect(await storedBenchmarkNames()).to.include('Accepted Rival');
+
+      const res = await getHttpClient().admin.patch(brandPath, {
+        competitors: [{ name: 'Customer Rival', url: 'https://customer-rival.example', regions: ['WW'] }],
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+
+      const names = await storedBenchmarkNames();
+      expect(names).to.not.include('Accepted Rival');
+      expect(names).to.include('Customer Rival');
+    });
+
+    it('keeps one benchmark under the new name when an ignored competitor is renamed on the same URL', async () => {
+      await setupAcceptedRivalWithBenchmark();
+      await ignoreAcceptedRival();
+
+      const res = await getHttpClient().admin.patch(brandPath, {
+        competitors: [{ name: 'Accepted Rival Renamed', url: ACCEPTED_URL }],
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+
+      const names = await storedBenchmarkNames();
+      expect(names).to.include('Accepted Rival Renamed');
+      expect(names).to.not.include('Accepted Rival');
+      expect(names.filter((n) => n.startsWith('Accepted Rival'))).to.have.lengthOf(1);
+    });
+  });
+
   describe('Serenity API — Brand Presence elements (live via the Elements fixtures)', () => {
     // Real HTTP → route capability → org/brand authorization → PostgreSQL brand/project
     // resolution → Elements transport → HTTPS to the PE mock's Caddy Elements fixtures

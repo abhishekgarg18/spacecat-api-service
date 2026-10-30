@@ -1410,6 +1410,10 @@ async function syncCompetitors(brandId, organizationId, competitors, postgrestCl
   return mapCompetitorsToV2(rows);
 }
 
+const regionSetKey = (regions) => JSON.stringify(
+  [...new Set((regions || []).map((r) => String(r).toUpperCase()))].sort(),
+);
+
 // eslint-disable-next-line max-len
 async function reconcileCompetitors(brandId, organizationId, competitors, existingRows, postgrestClient, updatedBy, onCommitted) {
   if (competitors === undefined || competitors === null) {
@@ -1447,6 +1451,12 @@ async function reconcileCompetitors(brandId, organizationId, competitors, existi
     const row = {
       organization_id: organizationId, brand_id: brandId, name, ...fields, updated_by: updatedBy,
     };
+    if (stored && stored.source !== 'customer'
+      && ((fields.url !== undefined && fields.url !== stored.url)
+        || (Object.hasOwn(entry, 'regions')
+          && regionSetKey(fields.regions) !== regionSetKey(stored.regions)))) {
+      row.source = 'customer';
+    }
     (stored ? changed : added).push(row);
   }
   const removed = [...existing.values()].filter((row) => !requested.has(row.name)
@@ -2005,6 +2015,27 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
   };
 }
 
+async function readCompetitorsMatching(brandId, postgrestClient, matchesStatus) {
+  if (!postgrestClient?.from || !hasText(brandId)) {
+    return [];
+  }
+  const { data, error } = await postgrestClient
+    .from('competitors')
+    .select('name, url, aliases, regions, status')
+    .eq('brand_id', brandId);
+  if (error) {
+    throw new Error(`Failed to get brand competitors: ${error.message}`);
+  }
+  return (data || [])
+    .filter((c) => hasText(c?.url) && matchesStatus(c))
+    .map((c) => ({
+      name: c.name,
+      url: c.url,
+      aliases: c.aliases || [],
+      regions: c.regions || [],
+    }));
+}
+
 /**
  * Reads a brand's competitors ("other brands to track") for propagation to the
  * brand's Semrush projects as benchmarks. Returns `{ name, url, aliases, regions }`
@@ -2021,24 +2052,23 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
  * @returns {Promise<{name: string, url: string, aliases: string[], regions: string[]}[]>}
  */
 export async function getBrandCompetitors(brandId, postgrestClient) {
-  if (!postgrestClient?.from || !hasText(brandId)) {
-    return [];
-  }
-  const { data, error } = await postgrestClient
-    .from('competitors')
-    .select('name, url, aliases, regions, status')
-    .eq('brand_id', brandId);
-  if (error) {
-    throw new Error(`Failed to get brand competitors: ${error.message}`);
-  }
-  return (data || [])
-    .filter((c) => hasText(c?.url) && isActiveEntry(c))
-    .map((c) => ({
-      name: c.name,
-      url: c.url,
-      aliases: c.aliases || [],
-      regions: c.regions || [],
-    }));
+  return readCompetitorsMatching(brandId, postgrestClient, isActiveEntry);
+}
+
+/**
+ * Same shape as {@link getBrandCompetitors} but only `status='ignored'` rows, for
+ * upstream benchmark deletion only; never push them to Semrush.
+ *
+ * @param {string} brandId - Brand UUID.
+ * @param {object} postgrestClient - PostgREST client.
+ * @returns {Promise<{name: string, url: string, aliases: string[], regions: string[]}[]>}
+ */
+export async function getIgnoredBrandCompetitors(brandId, postgrestClient) {
+  return readCompetitorsMatching(
+    brandId,
+    postgrestClient,
+    (row) => row.status === 'ignored',
+  );
 }
 
 /**

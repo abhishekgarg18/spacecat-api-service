@@ -301,6 +301,55 @@ describe('competitor-benchmarks helpers', () => {
       });
     });
 
+    it('never deletes an own-site benchmark for an ignored removal', async () => {
+      // The brand was renamed from Acme; its unflagged own benchmark keeps the old
+      // name, and an ignored row named Acme must not delete it.
+      const transport = makeTransport([
+        {
+          id: 'own', main_brand: false, brand_name: 'Acme', domain: 'acme.com',
+        },
+        {
+          id: 'gone-id', main_brand: false, brand_name: 'Gone', domain: 'gone.com',
+        },
+      ]);
+      const removed = [
+        {
+          name: 'Acme', key: 'acme', domain: null, ignored: true,
+        },
+        {
+          name: 'Gone', key: 'gone', domain: null, ignored: true,
+        },
+      ];
+      const log = { warn: sandbox.stub(), info: sandbox.stub() };
+      const result = await syncCompetitorBenchmarksForProject(
+        transport,
+        WS,
+        PID,
+        [],
+        removed,
+        'us',
+        log,
+        buildReservedIdentities(['acme.com']),
+      );
+      expect(transport.deleteBenchmarks).to.have.been.calledOnceWith(WS, PID, ['gone-id']);
+      expect(result.deleted).to.equal(1);
+      expect(log.warn).to.have.been.calledWithMatch(
+        'competitor-benchmarks: kept benchmark on own site for ignored competitor',
+        { competitor: 'Acme', benchmarkId: 'own' },
+      );
+    });
+
+    it('still deletes an own-site benchmark for a non-ignored removal', async () => {
+      const transport = makeTransport([
+        {
+          id: 'suns', main_brand: false, brand_name: 'Suns', domain: 'nba.com',
+        },
+      ]);
+      const removed = [{ name: 'Suns', key: 'suns', domain: 'nba.com' }];
+      await syncCompetitorBenchmarksForProject(transport, WS, PID, [], removed, 'us', undefined, buildReservedIdentities(['nba.com']));
+      expect(transport.deleteBenchmarks).to.have.been.calledOnceWith(WS, PID, ['suns']);
+    });
+
     it('is a no-op (changed:false) when nothing to add or remove', async () => {
       // Already carries the lowercase form of its name, so there is nothing to add.
       const transport = makeTransport([{ id: 'bing', domain: 'bing.com', brand_aliases: ['bing'] }]);

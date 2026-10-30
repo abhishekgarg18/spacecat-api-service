@@ -209,6 +209,37 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(omitted.status).to.equal(200);
       expect(omitted.body.competitors[0].aliases).to.deep.equal(['Accepted Alias']);
     });
+
+    it('makes an accepted AI competitor customer-owned when its url or regions are edited', async function test() {
+      if (!fixtures.reviewCandidates) {
+        this.skip();
+      }
+      const http = getHttpClient();
+      const edits = [
+        ['url', { url: 'https://accepted-rival-new.example' }],
+        ['regions', { regions: ['US'] }],
+      ];
+      for (const [label, edit] of edits) {
+        // eslint-disable-next-line no-await-in-loop
+        const created = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+          name: `Source Flip ${label} Brand`, status: 'pending', region: ['US'],
+        });
+        expect(created.status, JSON.stringify(created.body)).to.equal(201);
+        // eslint-disable-next-line no-await-in-loop
+        await fixtures.reviewCandidates(created.body.id);
+        const path = `/v2/orgs/${ORG_1_ID}/brands/${created.body.id}`;
+        // eslint-disable-next-line no-await-in-loop
+        const saved = await http.admin.patch(path, {
+          competitors: [{ name: 'Accepted Rival', ...edit }],
+        });
+        expect(saved.status, `${label}: ${JSON.stringify(saved.body)}`).to.equal(200);
+        // eslint-disable-next-line no-await-in-loop
+        const read = await http.admin.get(path);
+        const row = read.body.competitors.find((c) => c.name === 'Accepted Rival');
+        expect(row, label).to.include({ source: 'customer', status: 'active' });
+        expect(row, label).to.deep.include(edit);
+      }
+    });
   });
 
   describe('Brands v2 configuration regions independent of provisioning', () => {
