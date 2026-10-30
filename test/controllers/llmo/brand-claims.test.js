@@ -17,7 +17,10 @@ import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { Request } from '@adobe/fetch';
 import bodyData from '@adobe/helix-shared-body-data';
-import { HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { gzipSync } from 'zlib';
+import {
+  GetObjectCommand as S3GetObjectCommand, HeadObjectCommand, ListObjectsV2Command,
+} from '@aws-sdk/client-s3';
 
 use(sinonChai);
 
@@ -2506,5 +2509,117 @@ describe('handleBrandClaimsFeedback', () => {
 
     expect(result.status).to.equal(500);
     expect(s3Send).not.to.have.been.called;
+  });
+});
+
+describe('loadBrandClaimsReport', () => {
+  let loadBrandClaimsReport;
+  let send;
+  let context;
+  let objects; // key -> Buffer body; HEAD succeeds only for these keys
+  let weeksByPrefix;
+
+  const brandKey = (week) => `${brandPrefix(TEST_BRAND_ID)}${week}/data.json.gz`;
+  const report = { report_id: 'r-0123456789abcdef', clusters: [{ claim_key: 'c-0123456789abcdef' }] };
+  const body = (bytes) => ({ Body: { transformToByteArray: async () => bytes } });
+
+  before(async function loadModule() {
+    this.timeout(10000);
+    const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
+      '@adobe-aem-sites/spacecat-shared-http-utils': {
+        ok: (data) => ({ status: 200, json: async () => data }),
+        badRequest: (message) => ({ status: 400, json: async () => ({ message }) }),
+        notFound: (message) => ({ status: 404, json: async () => ({ message }) }),
+        internalServerError: (message) => ({ status: 500, json: async () => ({ message }) }),
+        createResponse: (data, status) => ({ status, json: async () => data }),
+      },
+      ...authModuleMocks(),
+    });
+    loadBrandClaimsReport = mod.loadBrandClaimsReport;
+  });
+
+  beforeEach(() => {
+    resetAuthStubs();
+    objects = { [brandKey('2026-W18')]: gzipSync(Buffer.from(JSON.stringify(report))) };
+    weeksByPrefix = { [brandPrefix(TEST_BRAND_ID)]: [brandWeekPrefix(TEST_BRAND_ID, '2026-W18')] };
+    send = sinon.stub().callsFake((command) => {
+      if (command instanceof ListObjectsV2Command) {
+        return listByPrefix(weeksByPrefix)(command);
+      }
+      if (command instanceof HeadObjectCommand) {
+        return existingKeys(Object.keys(objects))(command);
+      }
+      if (command instanceof S3GetObjectCommand) {
+        return Promise.resolve(body(objects[command.input.Key]));
+      }
+      return Promise.reject(new Error('unexpected command'));
+    });
+    context = {
+      log: { info: sinon.stub(), warn: sinon.stub(), error: sinon.stub() },
+      dataAccess: mockDataAccess(),
+      s3: { s3Client: { send }, s3Bucket: 'test-bucket' },
+    };
+  });
+
+  it('loads and inflates the brand report for an explicit week', async () => {
+    const result = await loadBrandClaimsReport(context, mockSite, TEST_BRAND_ID, '2026-W18');
+    expect(result.denied).to.equal(null);
+    expect(result.brand.id).to.equal(TEST_BRAND_ID);
+    expect(result.report).to.deep.equal(report);
+    expect(s3Commands(send, ListObjectsV2Command)).to.have.length(0);
+    expect(s3Commands(send, S3GetObjectCommand)[0].input).to.deep.equal({ Bucket: 'test-bucket', Key: brandKey('2026-W18') });
+  });
+
+  it('loads the newest week when none is given, and accepts an uncompressed body', async () => {
+    weeksByPrefix[brandPrefix(TEST_BRAND_ID)].push(brandWeekPrefix(TEST_BRAND_ID, '2026-W19'));
+    objects[brandKey('2026-W19')] = Buffer.from(JSON.stringify({ ...report, report_id: 'r-1111111111111111' }));
+    const result = await loadBrandClaimsReport(context, mockSite, TEST_BRAND_ID);
+    expect(result.report.report_id).to.equal('r-1111111111111111');
+  });
+
+  it('returns report_not_found when no candidate exists', async () => {
+    const { denied, report: loaded } = await loadBrandClaimsReport(context, mockSite, TEST_BRAND_ID, '2026-W01');
+    expect(denied.status).to.equal(404);
+    expect((await denied.json()).code).to.equal('report_not_found');
+    expect(loaded).to.equal(null);
+  });
+
+  it('passes through a brand authorization denial without reading S3', async () => {
+    authStubs.getBrandById.resolves(null);
+    const { denied } = await loadBrandClaimsReport(context, mockSite, TEST_BRAND_ID, '2026-W18');
+    expect(denied.status).to.equal(404);
+    expect(send).not.to.have.been.called;
+  });
+
+  it('returns 500 when report storage is not configured', async () => {
+    const { denied } = await loadBrandClaimsReport({ ...context, s3: {} }, mockSite, TEST_BRAND_ID);
+    expect(denied.status).to.equal(500);
+  });
+
+  [
+    ['malformed JSON', () => gzipSync(Buffer.from('{not json'))],
+    ['a JSON array', () => gzipSync(Buffer.from('[]'))],
+    ['JSON null', () => Buffer.from('null')],
+    ['an oversized object', () => Buffer.alloc(32 * 1024 * 1024 + 1)],
+  ].forEach(([label, bytes]) => {
+    it(`returns 503 for ${label}`, async () => {
+      objects[brandKey('2026-W18')] = bytes();
+      const { denied } = await loadBrandClaimsReport(context, mockSite, TEST_BRAND_ID, '2026-W18');
+      expect(denied.status).to.equal(503);
+      expect(context.log.error).to.have.been.called;
+    });
+  });
+
+  it('rejects a declared oversized object without reading its body', async () => {
+    const transformToByteArray = sinon.stub();
+    const destroy = sinon.stub();
+    send.withArgs(sinon.match.instanceOf(S3GetObjectCommand)).resolves({
+      ContentLength: 32 * 1024 * 1024 + 1,
+      Body: { transformToByteArray, destroy },
+    });
+    const { denied } = await loadBrandClaimsReport(context, mockSite, TEST_BRAND_ID, '2026-W18');
+    expect(denied.status).to.equal(503);
+    expect(transformToByteArray).not.to.have.been.called;
+    expect(destroy).to.have.been.calledOnce;
   });
 });

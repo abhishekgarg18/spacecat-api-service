@@ -249,9 +249,11 @@ export async function storeProductFeedback(context, site, options) {
     }
   }
 
+  // An object returned by afterPersist is merged into the 202 body (e.g. the saved state).
+  let persisted;
   if (afterPersist) {
     try {
-      await afterPersist(recordToStore);
+      persisted = await afterPersist(recordToStore);
     } catch (error) {
       log.error(`Failed to materialize ${logName} product feedback event=${eventId}: ${error.message}`);
       return internalServerError(failureMessage);
@@ -259,5 +261,8 @@ export async function storeProductFeedback(context, site, options) {
   }
 
   log.info(`Stored ${logName} product feedback event=${eventId} org=${organizationId} site=${site.getId()} brand=${brand.id}`);
-  return accepted({ id: eventId });
+  const extra = persisted !== null && typeof persisted === 'object' && !Array.isArray(persisted)
+    ? persisted
+    : {};
+  return accepted({ ...extra, id: eventId });
 }

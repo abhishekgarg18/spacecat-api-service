@@ -2881,6 +2881,141 @@ llmo-brand-claims-feedback:
     security:
       - session_token: [ ]
 
+llmo-brand-claims-dismissals:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  get:
+    tags:
+      - llmo
+    summary: List the claims currently dismissed in a Brand Claims report
+    description: |
+      Returns the authoritative current dismissal state for one report, read from
+      the database in one indexed query. Only claims that are dismissed right now are
+      listed; a restored claim is not. Decisions are shared by everyone in the
+      organization and apply to one brand, site and report.
+
+      `brandId` must belong to the site, and FACS checks the caller's grant on that
+      brand (`llmo/can_view`). The `reportId` is the `report_id` of the report the
+      caller has loaded.
+    operationId: getBrandClaimsDismissals
+    parameters:
+      - name: brandId
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: reportId
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: '^r-[0-9a-f]{16}$'
+    responses:
+      '200':
+        description: Claims currently dismissed in the report
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandClaimsDismissalsList'
+            examples:
+              dismissed:
+                $ref: './examples.yaml#/BrandClaimsDismissalsList'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: Brand authorization or dismissal storage is temporarily unavailable
+    security:
+      - session_token: [ ]
+  post:
+    tags:
+      - llmo
+    summary: Dismiss or restore one Brand Claims claim
+    description: |
+      Saves a dismiss or restore decision for one claim of a report. A dismissal hides
+      the claim for everyone in the organization; a restore makes it active again. It
+      never changes the report's findings, verdicts or measurements, and it is never a
+      rating.
+
+      The service loads the report the requested `week` currently serves (the newest
+      week when omitted) and only accepts a decision for that report and a claim it
+      contains. The stored claim text and fingerprint come from the report, not the
+      request. Organization, actor and decision time are derived by the service.
+
+      Each decision is recorded once in the append-only Overview recommendation event
+      stream (`source: brand_claim`, origin in `entryPoint`) and then applied to the
+      current state. Retrying with the same `eventId` is safe: it reuses the original
+      decision time, so it neither duplicates the event nor reorders decisions, and it
+      is finished from the recorded event without re-checking the report, so it still
+      applies after the report was replaced. If a request fails after its event was
+      recorded, the stream holds that decision until a retry applies it. A delayed
+      retry cannot undo a newer decision; the response reports the saved state and
+      `applied: false` when a newer decision won, so the UI can refresh.
+
+      Conflict codes (409): `report_replaced` (the week now serves a different report;
+      `currentReportId` is returned, reload before retrying), `report_not_dismissable`
+      (a report exported before claim identifiers existed), `claim_not_dismissable`
+      (the claim has no text). Not found (404): `report_not_found`, `claim_not_found`.
+    operationId: submitBrandClaimsDismissal
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/BrandClaimsDismissalRequest'
+          examples:
+            dismiss:
+              $ref: './examples.yaml#/BrandClaimsDismissRequest'
+            restore:
+              $ref: './examples.yaml#/BrandClaimsRestoreRequest'
+    responses:
+      '202':
+        description: Decision recorded; body carries the authoritative saved state
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandClaimsDismissalResponse'
+            examples:
+              applied:
+                $ref: './examples.yaml#/BrandClaimsDismissalResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: Brand, report or claim not found
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandClaimsDismissalError'
+      '409':
+        description: The report was replaced, or the report or claim cannot be dismissed
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandClaimsDismissalError'
+            examples:
+              replaced:
+                $ref: './examples.yaml#/BrandClaimsDismissalReportReplaced'
+      '413':
+        description: Note exceeds 500 characters
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: Brand authorization, report or dismissal storage is temporarily unavailable
+    security:
+      - session_token: [ ]
+
 llmo-prompt-strategy-recommendation-feedback:
   parameters:
     - name: spaceCatId

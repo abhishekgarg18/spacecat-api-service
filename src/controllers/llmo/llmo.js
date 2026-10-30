@@ -45,6 +45,7 @@ import {
   resolveSubjectGroupIds,
 } from '../../support/state-access-mapping-utils.js';
 import { UnauthorizedProductError } from '../../support/errors.js';
+import { EntitlementDenialError } from '../../support/entitlement-denial-error.js';
 import {
   HLX_SHEET_DATA_PG_MIGRATION_FORBIDDEN_MESSAGE,
   isHlxSheetDataBlocked,
@@ -109,6 +110,10 @@ import {
   handleBrandClaimsWeeks,
   handleRequestBrandClaims,
 } from './brand-claims.js';
+import {
+  handleBrandClaimsDismissalAction,
+  handleBrandClaimsDismissals,
+} from './brand-claims-dismissals.js';
 import { handleImpactHighlights } from './impact-highlights.js';
 import { handleProductFeedback } from './product-feedback.js';
 import { handlePromptStrategyFeedback } from './prompt-strategy-feedback.js';
@@ -1658,6 +1663,62 @@ function LlmoController(ctx) {
     }
   };
 
+  // FACS is not enforced for every caller (flag off, IMS without FACS claims, exception orgs),
+  // so the LLMO product, entitlement and site enrollment are checked here too. The LLMO site
+  // config is not required: decisions target an existing report, not the config.
+  const resolveBrandClaimsDecisionSite = async (context) => {
+    const { siteId } = context.params;
+    const site = await context.dataAccess.Site.findById(siteId);
+    if (!site) {
+      return { denied: notFound(`Site not found: ${siteId}`) };
+    }
+    let allowed;
+    try {
+      allowed = await accessControlUtil.hasAccess(site, '', EntitlementModel.PRODUCT_CODES.LLMO);
+    } catch (error) {
+      if (error instanceof UnauthorizedProductError || error instanceof EntitlementDenialError) {
+        return { denied: forbidden(error.message) };
+      }
+      throw error;
+    }
+    if (!allowed) {
+      return { denied: forbidden('Only users belonging to the organization can view its sites') };
+    }
+    return { site };
+  };
+
+  // Claims currently dismissed in one report (LLMO-8318)
+  const getBrandClaimsDismissals = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    try {
+      const { denied, site } = await resolveBrandClaimsDecisionSite(context);
+      if (denied) {
+        return denied;
+      }
+      return await handleBrandClaimsDismissals(context, site);
+    } catch (error) {
+      log.error(`Error reading Brand Claims dismissals for site ${siteId}: ${error.message}`);
+      return internalServerError('Brand claim dismissals are temporarily unavailable');
+    }
+  };
+
+  // Dismiss or restore one claim (LLMO-8318)
+  const submitBrandClaimsDismissal = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    try {
+      const { denied, site } = await resolveBrandClaimsDecisionSite(context);
+      if (denied) {
+        return denied;
+      }
+      return await handleBrandClaimsDismissalAction(context, site);
+    } catch (error) {
+      log.error(`Error saving a Brand Claims dismissal for site ${siteId}: ${error.message}`);
+      return internalServerError('Unable to save the claim decision');
+    }
+  };
+
   // Brand-scoped feedback routes (`/v2/orgs/:spaceCatId/brands/:brandId/...`):
   // the path brand is the authorized resource; its primary site is derived and
   // access-checked here and recorded as provenance.
@@ -2650,6 +2711,8 @@ function LlmoController(ctx) {
     getImpactHighlights,
     requestBrandClaims,
     submitBrandClaimsFeedback,
+    getBrandClaimsDismissals,
+    submitBrandClaimsDismissal,
     submitProductFeedback,
     submitPromptStrategyFeedback,
     submitOverviewRecommendationFeedback,

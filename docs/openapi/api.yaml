@@ -894,6 +894,8 @@ paths:
     $ref: './llmo-api.yaml#/llmo-brand-claims-request'
   /sites/{siteId}/llmo/brand-claims/feedback:
     $ref: './llmo-api.yaml#/llmo-brand-claims-feedback'
+  /sites/{siteId}/llmo/brand-claims/dismissals:
+    $ref: './llmo-api.yaml#/llmo-brand-claims-dismissals'
   /v2/orgs/{spaceCatId}/brands/{brandId}/product-feedback:
     $ref: './llmo-api.yaml#/llmo-product-feedback'
   /v2/orgs/{spaceCatId}/brands/{brandId}/prompt-strategy/recommendations/feedback:

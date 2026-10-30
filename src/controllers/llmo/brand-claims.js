@@ -14,7 +14,10 @@ import {
   badRequest, notFound, accepted, internalServerError, createResponse,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
-import { HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { gunzipSync } from 'zlib';
+import {
+  GetObjectCommand as GetReportObjectCommand, HeadObjectCommand, ListObjectsV2Command,
+} from '@aws-sdk/client-s3';
 import { cachedOk } from '../../support/cached-response.js';
 import { dateToIsoWeek, ISO_WEEK_RE } from '../../support/elements/week-utils.js';
 import { isValidLocale } from '../../utils/validations.js';
@@ -286,6 +289,71 @@ async function latestRunCandidates(s3, bucketName, site, scope, log) {
     return prefixes.map((prefix) => `${prefix}${newest}/data.json.gz`);
   }
   return !brandId || siteHistory ? [`${sitePrefix(site.getId())}data.json.gz`] : [];
+}
+
+// Bounds for loading a report server-side (dismissal validation). The default-language
+// file is read so stored claim text is the original, not a translation.
+const MAX_REPORT_GZIP_BYTES = 32 * 1024 * 1024;
+const MAX_REPORT_JSON_BYTES = 192 * 1024 * 1024;
+
+/**
+ * Authorizes an explicit brand for the site and loads that brand's default-language report
+ * for `week` (or the newest week), using the same candidate order as `handleBrandClaims`.
+ *
+ * @returns {Promise<{denied: Response|null, brand: object|null, report: object|null}>}
+ */
+export async function loadBrandClaimsReport(context, site, brandId, week = null) {
+  const { log, s3 } = context;
+  const deny = (denied) => ({ denied, brand: null, report: null });
+  if (!s3?.s3Client || !s3?.s3Bucket) {
+    log.error('Brand claims report storage is not configured');
+    return deny(internalServerError('Brand claims are temporarily unavailable'));
+  }
+  const { denied, brand } = await authorizeExplicitBrand(context, site, brandId);
+  if (denied) {
+    return deny(denied);
+  }
+  const bucketName = s3.s3Bucket;
+  try {
+    const siteHistory = await ownsSiteHistory(context, site, brand);
+    const candidates = week
+      ? runPrefixes(site, brand.id, siteHistory).map((prefix) => `${prefix}${week}/data.json.gz`)
+      : await latestRunCandidates(s3, bucketName, site, { brandId: brand.id, siteHistory }, log);
+    let key = null;
+    for (const candidate of candidates) {
+      // eslint-disable-next-line no-await-in-loop -- candidates are tried in preference order
+      if (await objectExists(s3, bucketName, candidate)) {
+        key = candidate;
+        break;
+      }
+    }
+    if (!key) {
+      return deny(createResponse({ code: 'report_not_found', message: 'Brand claims report not found' }, 404));
+    }
+    const object = await s3.s3Client.send(new GetReportObjectCommand({
+      Bucket: bucketName, Key: key,
+    }));
+    if (object.ContentLength > MAX_REPORT_GZIP_BYTES) {
+      // Not read, so release the connection.
+      object.Body?.destroy?.();
+      throw new Error(`report ${key} exceeds ${MAX_REPORT_GZIP_BYTES} bytes`);
+    }
+    const bytes = Buffer.from(await object.Body.transformToByteArray());
+    // ContentLength can be absent, so the bytes read are checked too.
+    if (bytes.length > MAX_REPORT_GZIP_BYTES) {
+      throw new Error(`report ${key} exceeds ${MAX_REPORT_GZIP_BYTES} bytes`);
+    }
+    const isGzip = bytes[0] === 0x1f && bytes[1] === 0x8b;
+    const json = isGzip ? gunzipSync(bytes, { maxOutputLength: MAX_REPORT_JSON_BYTES }) : bytes;
+    const report = JSON.parse(json.toString('utf-8'));
+    if (report === null || typeof report !== 'object' || Array.isArray(report)) {
+      throw new Error(`report ${key} is not a JSON object`);
+    }
+    return { denied: null, brand, report };
+  } catch (err) {
+    log.error(`Brand claims report load failed for site ${site.getId()}, brand ${brand.id}: ${err.name}: ${err.message}`);
+    return deny(createResponse({ message: 'Brand claims report temporarily unavailable' }, 503));
+  }
 }
 
 /**

@@ -92,14 +92,16 @@ function loadAllDeclaredRouteParams(discoveryRoutes = SITE_BRAND_DISCOVERY_ROUTE
  * product maps. The invariant applies once for the union, not per product.
  */
 describe('routeFacsCapabilities', () => {
-  it('classifies every site-scoped Claims/impact-highlights read with explicit selector precedence', () => {
+  it('classifies every site-scoped Claims/impact-highlights brand-data route with explicit selector precedence', () => {
     const claimsReads = [...loadAllDeclaredRoutes()].filter(
-      (route) => /^GET \/sites\/:siteId\/llmo\/(brand-claims(?:\/weeks)?|impact-highlights)$/.test(route),
+      (route) => /^(?:GET|POST) \/sites\/:siteId\/llmo\/(brand-claims(?:\/weeks|\/dismissals)?|impact-highlights)$/.test(route),
     );
     expect(Object.keys(SITE_BRAND_DATA_ROUTES)).to.include.members(claimsReads);
     expect(SITE_BRAND_DATA_ROUTES).to.deep.equal({
       'GET /sites/:siteId/llmo/brand-claims': { modelPrecedence: true },
       'GET /sites/:siteId/llmo/brand-claims/weeks': { modelPrecedence: false },
+      'GET /sites/:siteId/llmo/brand-claims/dismissals': { modelPrecedence: false },
+      'POST /sites/:siteId/llmo/brand-claims/dismissals': { modelPrecedence: false },
       'GET /sites/:siteId/llmo/impact-highlights': { modelPrecedence: false },
       'GET /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
       'POST /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },

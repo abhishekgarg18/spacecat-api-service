@@ -25,6 +25,7 @@ import {
   NOT_PROVISIONED_VALUE,
 } from '../../../src/controllers/llmo/llmo-source.js';
 import { UnauthorizedProductError } from '../../../src/support/errors.js';
+import { EntitlementDenialError } from '../../../src/support/entitlement-denial-error.js';
 import { HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS } from '../../../src/support/hlx-pg-migration.js';
 
 use(sinonChai);
@@ -5110,6 +5111,114 @@ describe('LlmoController', () => {
       expect(result.status).to.equal(400);
       const responseBody = await result.json();
       expect(responseBody.message).to.include('LLM Optimizer is not enabled');
+    });
+  });
+
+  describe('Brand Claims dismissals', () => {
+    let dismissalsContext;
+
+    beforeEach(() => {
+      dismissalsContext = {
+        ...mockContext,
+        params: { siteId: TEST_SITE_ID },
+        env: { ...mockEnv, ENV: 'dev' },
+        s3: { s3Client: { send: sinon.stub() }, s3Bucket: 'test-bucket' },
+        data: {},
+      };
+    });
+
+    it('delegates the read to the dismissals handler', async () => {
+      const result = await controller.getBrandClaimsDismissals(dismissalsContext);
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('brandId is required');
+    });
+
+    it('delegates the write to the dismissal action handler', async () => {
+      const result = await controller.submitBrandClaimsDismissal(dismissalsContext);
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('eventId must be a valid UUID');
+    });
+
+    it('returns 403 when the caller has no access to the site organization', async () => {
+      const controllerDenied = controllerWithAccessDenied(mockContext);
+      expect((await controllerDenied.getBrandClaimsDismissals(dismissalsContext)).status)
+        .to.equal(403);
+      expect((await controllerDenied.submitBrandClaimsDismissal(dismissalsContext)).status)
+        .to.equal(403);
+    });
+
+    it('returns 404 for an unknown site', async () => {
+      mockDataAccess.Site.findById.resolves(null);
+      expect((await controller.getBrandClaimsDismissals(dismissalsContext)).status).to.equal(404);
+      expect((await controller.submitBrandClaimsDismissal(dismissalsContext)).status).to.equal(404);
+    });
+
+    it('does not require the LLMO site config', async () => {
+      mockConfig.getLlmoConfig.returns({});
+      const result = await controller.getBrandClaimsDismissals(dismissalsContext);
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('brandId is required');
+    });
+
+    describe('LLMO product and entitlement check', () => {
+      let hasAccess;
+      let gated;
+
+      before(async function loadGatedController() {
+        this.timeout(10000);
+        const LlmoGated = await esmock('../../../src/controllers/llmo/llmo.js', {
+          '../../../src/support/access-control-util.js': {
+            default: { fromContext: () => ({ hasAccess: (...args) => hasAccess(...args) }) },
+          },
+          '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
+        });
+        gated = LlmoGated(mockContext);
+      });
+
+      beforeEach(() => {
+        hasAccess = sinon.stub().resolves(true);
+      });
+
+      it('checks site access for the LLMO product', async () => {
+        await gated.getBrandClaimsDismissals(dismissalsContext);
+        await gated.submitBrandClaimsDismissal(dismissalsContext);
+        expect(hasAccess).to.have.been.calledTwice;
+        hasAccess.getCalls().forEach((call) => {
+          expect(call.args[1]).to.equal('');
+          expect(call.args[2]).to.equal('LLMO');
+        });
+      });
+
+      [
+        ['a product mismatch', () => new UnauthorizedProductError('[Error] Unauthorized request')],
+        ['a missing entitlement', () => new EntitlementDenialError('Missing entitlement for organization')],
+        ['a missing site enrollment', () => new EntitlementDenialError('Missing enrollment for site')],
+      ].forEach(([label, makeError]) => {
+        it(`returns 403 for ${label} on read and write`, async () => {
+          hasAccess = sinon.stub().rejects(makeError());
+          const read = await gated.getBrandClaimsDismissals(dismissalsContext);
+          const write = await gated.submitBrandClaimsDismissal(dismissalsContext);
+          expect(read.status).to.equal(403);
+          expect(write.status).to.equal(403);
+          expect((await write.json()).message).to.equal(makeError().message);
+        });
+      });
+
+      it('returns a generic 500 for any other access error', async () => {
+        hasAccess = sinon.stub().rejects(new Error('emailId is required'));
+        const write = await gated.submitBrandClaimsDismissal(dismissalsContext);
+        expect(write.status).to.equal(500);
+        expect((await write.json()).message).to.equal('Unable to save the claim decision');
+      });
+    });
+
+    it('returns a generic 500 when the site lookup throws', async () => {
+      mockDataAccess.Site.findById.rejects(new Error('db down'));
+      const read = await controller.getBrandClaimsDismissals(dismissalsContext);
+      const write = await controller.submitBrandClaimsDismissal(dismissalsContext);
+      expect(read.status).to.equal(500);
+      expect(write.status).to.equal(500);
+      expect((await write.json()).message).to.equal('Unable to save the claim decision');
     });
   });
 

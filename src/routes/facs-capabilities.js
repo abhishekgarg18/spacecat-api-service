@@ -302,6 +302,8 @@ const routeFacsCapabilities = {
       'PATCH /sites/:siteId/llmo/config': 'llmo/can_configure',
       'POST /sites/:siteId/llmo/brand-claims/request': 'llmo/can_configure',
       'POST /sites/:siteId/llmo/brand-claims/feedback': 'llmo/can_view',
+      // Org-shared dismiss/restore; viewers may decide for the org (LLMO-8314 A6, provisional).
+      'POST /sites/:siteId/llmo/brand-claims/dismissals': 'llmo/can_view',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback': 'llmo/can_view',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback': 'llmo/can_view',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback': 'llmo/can_view',
@@ -561,6 +563,7 @@ const routeFacsCapabilities = {
       // Site LLMO surfaces — read side
       'GET /sites/:siteId/llmo/brand-claims': 'llmo/can_view',
       'GET /sites/:siteId/llmo/brand-claims/weeks': 'llmo/can_view',
+      'GET /sites/:siteId/llmo/brand-claims/dismissals': 'llmo/can_view',
       'GET /sites/:siteId/llmo/impact-highlights': 'llmo/can_view',
       'GET /sites/:siteId/llmo/config': 'llmo/can_view',
       'GET /sites/:siteId/llmo/customer-intent': 'llmo/can_view',
@@ -1580,6 +1583,8 @@ export function isFacsRebacResource(product, resourceType) {
 export const SITE_BRAND_DATA_ROUTES = {
   'GET /sites/:siteId/llmo/brand-claims': { modelPrecedence: true },
   'GET /sites/:siteId/llmo/brand-claims/weeks': { modelPrecedence: false },
+  'GET /sites/:siteId/llmo/brand-claims/dismissals': { modelPrecedence: false },
+  'POST /sites/:siteId/llmo/brand-claims/dismissals': { modelPrecedence: false },
   'GET /sites/:siteId/llmo/impact-highlights': { modelPrecedence: false },
   'GET /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
   'POST /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },

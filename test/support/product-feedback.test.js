@@ -83,3 +83,51 @@ describe('storeProductFeedback internal flag', () => {
     expect((await store({ user_id: 'abc123@staff-directory.e' })).internal).to.equal(false);
   });
 });
+
+describe('storeProductFeedback afterPersist result', () => {
+  const site = { getId: () => 'site-1', getOrganizationId: () => 'org-1' };
+  const context = () => ({
+    env: { ABV_LEARNING_DATA_BUCKET: 'bucket', ABV_ID_HASH_SALT: 'salt' },
+    s3: {
+      s3Client: { send: async () => {} },
+      PutObjectCommand: function PutObjectCommand(input) { this.input = input; },
+      GetObjectCommand: function GetObjectCommand(input) { this.input = input; },
+    },
+    attributes: { authInfo: { getProfile: () => ({ user_id: 'a@AdobeID' }) } },
+    log: { warn: sinon.stub(), info: sinon.stub(), error: sinon.stub() },
+    dataAccess: {
+      Organization: { findById: async () => ({ getName: () => 'Org', getImsOrgId: () => 'ims@AdobeOrg' }) },
+      Entitlement: { findByOrganizationIdAndProductCode: async () => ({ getTier: () => 'PAID' }) },
+    },
+  });
+  const store = (afterPersist) => storeProductFeedback(context(), site, {
+    eventId: EVENT_ID,
+    brand: { id: 'brand-1', name: 'Brand' },
+    prefix: 'product_feedback/test',
+    recordFields: { surface: 'test' },
+    note: '',
+    markerMatches: () => true,
+    buildRecordKey: (record) => `product_feedback/test/${record.id}.json`,
+    afterPersist,
+    logName: 'Test',
+    metricName: 'test_feedback',
+    unavailableMessage: 'unavailable',
+    failureMessage: 'failed',
+  });
+
+  it('merges an object returned by afterPersist into the 202 body, keeping the event id', async () => {
+    const response = await store(async (record) => ({ state: { at: record.timestamp }, id: 'ignored' }));
+    expect(response.status).to.equal(202);
+    const body = await response.json();
+    expect(body.id).to.equal(EVENT_ID);
+    expect(body.state.at).to.match(/^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it('ignores a non-object afterPersist result', async () => {
+    for (const result of [undefined, null, 'x', ['a']]) {
+      // eslint-disable-next-line no-await-in-loop
+      const body = await (await store(async () => result)).json();
+      expect(body).to.deep.equal({ id: EVENT_ID });
+    }
+  });
+});

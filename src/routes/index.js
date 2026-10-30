@@ -721,6 +721,8 @@ export default function getRouteHandlers(
     'GET /sites/:siteId/llmo/impact-highlights': llmoController.getImpactHighlights,
     'POST /sites/:siteId/llmo/brand-claims/request': llmoController.requestBrandClaims,
     'POST /sites/:siteId/llmo/brand-claims/feedback': llmoController.submitBrandClaimsFeedback,
+    'GET /sites/:siteId/llmo/brand-claims/dismissals': llmoController.getBrandClaimsDismissals,
+    'POST /sites/:siteId/llmo/brand-claims/dismissals': llmoController.submitBrandClaimsDismissal,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback': llmoController.submitProductFeedback,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback': llmoController.submitPromptStrategyFeedback,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback': llmoController.submitOverviewRecommendationFeedback,

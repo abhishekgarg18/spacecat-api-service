@@ -850,6 +850,8 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/llmo/impact-highlights': 'site:read',
   'POST /sites/:siteId/llmo/brand-claims/request': 'site:write',
   'POST /sites/:siteId/llmo/brand-claims/feedback': 'site:read',
+  'GET /sites/:siteId/llmo/brand-claims/dismissals': 'site:read',
+  'POST /sites/:siteId/llmo/brand-claims/dismissals': 'site:write',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback': 'brand:read',

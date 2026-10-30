@@ -347,6 +347,8 @@ describe('getRouteHandlers', () => {
     getImpactHighlights: () => null,
     requestBrandClaims: () => null,
     submitBrandClaimsFeedback: () => null,
+    getBrandClaimsDismissals: () => null,
+    submitBrandClaimsDismissal: () => null,
     submitProductFeedback: () => null,
     submitPromptStrategyFeedback: () => null,
     submitOverviewRecommendationFeedback: () => null,
@@ -1452,6 +1454,8 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/llmo/impact-highlights',
       'POST /sites/:siteId/llmo/brand-claims/request',
       'POST /sites/:siteId/llmo/brand-claims/feedback',
+      'GET /sites/:siteId/llmo/brand-claims/dismissals',
+      'POST /sites/:siteId/llmo/brand-claims/dismissals',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback',
@@ -1998,6 +2002,8 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /sites/:siteId/llmo/impact-highlights'].handler).to.equal(mockLlmoController.getImpactHighlights);
     expect(dynamicRoutes['GET /sites/:siteId/llmo/impact-highlights'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/brand-claims/feedback'].handler).to.equal(mockLlmoController.submitBrandClaimsFeedback);
+    expect(dynamicRoutes['GET /sites/:siteId/llmo/brand-claims/dismissals'].handler).to.equal(mockLlmoController.getBrandClaimsDismissals);
+    expect(dynamicRoutes['POST /sites/:siteId/llmo/brand-claims/dismissals'].handler).to.equal(mockLlmoController.submitBrandClaimsDismissal);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/brand-claims/feedback'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback'].handler).to.equal(mockLlmoController.submitProductFeedback);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);

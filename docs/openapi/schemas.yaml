@@ -14973,6 +14973,117 @@ BrandClaimsFeedbackRequest:
       report: '#/BrandClaimsReportFeedbackRequest'
       claim_cluster: '#/BrandClaimsClaimFeedbackRequest'
 
+BrandClaimsDismissalRequest:
+  type: object
+  additionalProperties: false
+  required: [eventId, action, brandId, reportId, claimKey]
+  properties:
+    eventId:
+      type: string
+      format: uuid
+      description: Client-generated UUIDv4 for this decision; reuse it when retrying.
+    action:
+      type: string
+      enum: [dismiss, restore]
+    brandId:
+      type: string
+      format: uuid
+    week:
+      type: string
+      pattern: '^\d{4}-W\d{2}$'
+      description: ISO week of the report; the newest week when omitted.
+    reportId:
+      type: string
+      pattern: '^r-[0-9a-f]{16}$'
+      description: The `report_id` of the report the caller loaded.
+    claimKey:
+      type: string
+      pattern: '^c-[0-9a-f]{16}$'
+      description: The `claim_key` of the claim (cluster) to dismiss or restore.
+    entryPoint:
+      type: string
+      enum: [claim_details, claim_inline]
+      default: claim_details
+    reason:
+      type: string
+      enum: [not_relevant, already_addressed, impact_unclear, inaccurate, other]
+      description: Optional reason; dismiss only.
+    note:
+      type: string
+      maxLength: 500
+      description: Optional free-text note; dismiss only.
+
+BrandClaimsDismissalState:
+  type: object
+  required: [claimKey, isDismissed, reason, decidedAt, applied]
+  properties:
+    claimKey:
+      type: string
+    isDismissed:
+      type: boolean
+    reason:
+      type: [string, 'null']
+    decidedAt:
+      type: string
+      format: date-time
+      description: Time of the decision now in effect.
+    applied:
+      type: boolean
+      description: False when a newer decision already won and this one was not applied.
+
+BrandClaimsDismissalResponse:
+  type: object
+  required: [id, state]
+  properties:
+    id:
+      type: string
+      format: uuid
+    state:
+      $ref: '#/BrandClaimsDismissalState'
+
+BrandClaimsDismissalError:
+  type: object
+  required: [message]
+  properties:
+    code:
+      type: string
+      enum: [report_replaced, report_not_dismissable, claim_not_dismissable, report_not_found, claim_not_found]
+    message:
+      type: string
+    currentReportId:
+      type: string
+      description: Present for `report_replaced`.
+
+BrandClaimsDismissalsList:
+  type: object
+  required: [siteId, brandId, reportId, dismissals]
+  properties:
+    siteId:
+      type: string
+      format: uuid
+    brandId:
+      type: string
+      format: uuid
+    reportId:
+      type: string
+    dismissals:
+      type: array
+      items:
+        type: object
+        required: [claimKey, reason, claimText, claimFingerprint, decidedAt]
+        properties:
+          claimKey:
+            type: string
+          reason:
+            type: [string, 'null']
+          claimText:
+            type: [string, 'null']
+          claimFingerprint:
+            type: [string, 'null']
+          decidedAt:
+            type: string
+            format: date-time
+
 ProductFeedbackRequest:
   type: object
   additionalProperties: false
