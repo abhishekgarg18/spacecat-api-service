@@ -420,7 +420,6 @@ describe('getRouteHandlers', () => {
 
   const mockTrialUserController = {
     getByOrganizationID: () => null,
-    createTrialUserForEmailInvite: () => null,
     deleteTrialUser: () => null,
     getEmailPreferences: sinon.stub(),
     updateEmailPreferences: sinon.stub(),
@@ -1514,7 +1513,6 @@ describe('getRouteHandlers', () => {
       'GET /organizations/:organizationId/trial-users',
       'GET /organizations/:organizationId/userDetails/:externalUserId',
       'POST /organizations/:organizationId/userDetails',
-      'POST /organizations/:organizationId/trial-user-invite',
       'DELETE /organizations/:organizationId/trial-users/:trialUserId',
       'GET /organizations/:organizationId/entitlements',
       'POST /organizations/:organizationId/entitlements',

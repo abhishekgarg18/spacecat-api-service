@@ -675,7 +675,6 @@ const routeFacsCapabilities = {
       // POST (non-onboard, non-deploy, non-query)
       'POST /consent-banner': 'llmo/can_configure',
       'POST /organizations/:organizationId/sites/:siteId/contact-sales-lead': 'llmo/can_configure',
-      'POST /organizations/:organizationId/trial-user-invite': 'llmo/can_configure',
       'POST /sites/:siteId/graph': 'llmo/can_configure',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/trigger-impact-measurement': 'llmo/can_configure',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/validate': 'llmo/can_configure',
@@ -1143,7 +1142,6 @@ const routeFacsCapabilities = {
       'POST /consent-banner': 'aso/can_configure',
       'POST /organizations/:organizationId/sites/:siteId/contact-sales-lead': 'aso/can_configure',
       'PATCH /contact-sales-leads/:contactSalesLeadId': 'aso/can_configure',
-      'POST /organizations/:organizationId/trial-user-invite': 'aso/can_configure',
       'PATCH /trial-users/email-preferences': 'aso/can_configure',
       'POST /sites/:siteId/traffic/predominant-type': 'aso/can_configure',
       'POST /sites/:siteId/traffic/predominant-type/:channel': 'aso/can_configure',

@@ -17,35 +17,22 @@ import {
   ok,
   forbidden,
   createResponse,
-  created,
   internalServerError,
   unauthorized,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
-  hasText,
   isNonEmptyObject,
   isValidUUID,
-  isValidEmail,
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import { TrialUser as TrialUserModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
-import { ImsClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { TrialUserDto } from '../dto/trial-user.js';
 import AccessControlUtil from '../support/access-control-util.js';
 import { CAP_TRIAL_USER_READ } from '../routes/capability-constants.js';
 
 /**
- * Builds the email payload XML for trial user invitation.
- * @param {string} emailAddress - Single email address.
- * @returns {string} XML email payload.
- */
-function buildEmailPayload(emailAddress) {
-  return `<sendTemplateEmailReq>
-    <toList>${emailAddress}</toList>
-</sendTemplateEmailReq>`;
-}
-/**
- * TrialUsers controller. Provides methods to read and create trial users.
+ * TrialUsers controller. Reads and removes trial users and manages their email
+ * preferences.
  * @param {object} ctx - Context of the request.
  * @returns {object} TrialUsers controller.
  * @constructor
@@ -107,110 +94,6 @@ function TrialUsersController(ctx) {
   };
 
   /**
-   * Creates a trial user invite for an organization.
-   * @param {object} context - Context of the request.
-   * @returns {Promise<Response>} TrialUser response.
-   */
-  const createTrialUserForEmailInvite = async (context) => {
-    const { organizationId } = context.params;
-    const { emailId } = context.data;
-    const { env } = context;
-
-    if (!isValidUUID(organizationId)) {
-      return badRequest('Organization ID required');
-    }
-
-    if (!hasText(emailId)) {
-      return badRequest('Email ID is required');
-    }
-
-    if (!isValidEmail(emailId)) {
-      return badRequest('Valid email address is required');
-    }
-
-    try {
-      // Check if user has access to the organization
-      const organization = await Organization.findById(organizationId);
-      if (!organization) {
-        return notFound('Organization not found');
-      }
-
-      if (!await accessControlUtil.hasAccess(organization)) {
-        return forbidden('Access denied to this organization');
-      }
-
-      // Check if trial user already exists with this email in this organization
-      const existingTrialUsers = await TrialUser.allByEmailId(emailId);
-      const existingTrialUser = existingTrialUsers
-        .find((user) => user.getOrganizationId() === organizationId);
-      if (existingTrialUser) {
-        return createResponse({ message: `Trial user with this email already exists ${existingTrialUser.getId()}` }, 409);
-      }
-
-      if (!env.EMAIL_IMS_CLIENT_ID) {
-        context.log.error('[trial-users] EMAIL_IMS_CLIENT_ID is not configured');
-        return internalServerError('Email service is not configured');
-      }
-      // Use a local env copy for the email-specific IMS credentials.
-      // Do NOT mutate context.env: it is reused across warm Lambda invocations,
-      // so writing IMS_CLIENT_ID here would leak the email client's credentials
-      // into later requests that expect the default client.
-      const emailEnv = {
-        ...env,
-        IMS_CLIENT_ID: env.EMAIL_IMS_CLIENT_ID,
-        IMS_CLIENT_SECRET: env.EMAIL_IMS_CLIENT_SECRET,
-        IMS_CLIENT_CODE: env.EMAIL_IMS_CLIENT_CODE,
-        IMS_SCOPE: env.EMAIL_IMS_SCOPE,
-      };
-      const imsClient = ImsClient.createFrom({ ...context, env: emailEnv });
-      const imsTokenPayload = await imsClient.getServiceAccessToken();
-      if (!imsTokenPayload?.access_token) {
-        context.log.error('[trial-users] IMS returned no access token');
-        return internalServerError('Email service is not configured');
-      }
-
-      const postOfficeEndpoint = env.ADOBE_POSTOFFICE_ENDPOINT;
-      if (!postOfficeEndpoint?.startsWith('https://')) {
-        context.log.error('[trial-users] ADOBE_POSTOFFICE_ENDPOINT is missing or does not use HTTPS');
-        return internalServerError('Email service is not configured');
-      }
-
-      const emailTemplateName = env.EMAIL_LLMO_TEMPLATE;
-      const emailPayload = buildEmailPayload(emailId);
-      // Send email using Adobe Post Office API
-      const emailSentResponse = await fetch(`${postOfficeEndpoint}/po-server/message?templateName=${emailTemplateName}&locale=en-us`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/xml',
-          Authorization: `Bearer ${imsTokenPayload.access_token}`,
-          'x-api-key': env.EMAIL_IMS_CLIENT_ID,
-          'Content-Type': 'application/xml',
-        },
-        body: emailPayload,
-      });
-
-      // create user only when email is sent successfully
-      if (emailSentResponse.status === 200) {
-        const trialUser = await TrialUser.create({
-          emailId,
-          organizationId,
-          status: TrialUserModel.STATUSES.INVITED,
-          metadata: { origin: TrialUserModel.STATUSES.INVITED },
-        });
-        return created(TrialUserDto.toJSON(trialUser));
-      } else {
-        const responseText = await emailSentResponse.text?.().catch(() => '(unable to read response body)') ?? '';
-        const truncated = responseText.length > 200 ? `${responseText.slice(0, 200)}…` : responseText;
-        context.log.error(`[trial-users] Post Office returned ${emailSentResponse.status} for template ${emailTemplateName}: ${truncated}`);
-        return badRequest('Some Error Occured while sending email to the user');
-      }
-    } catch (e) {
-      context.log.error(`Error creating trial user invite for organization ${organizationId}: ${e.message}`);
-      return internalServerError(e.message);
-    }
-  };
-
-  /**
    * Deletes a pending trial user invite (status INVITED) from an organization.
    *
    * FACS/RBAC: when `facsWrapper` defers to the controller (`context.attributes.facs.enabled`),
@@ -261,7 +144,8 @@ function TrialUsersController(ctx) {
       }
 
       // Status check and remove are not atomic; a concurrent accept could slip in between.
-      // The window is small and the outcome (a revoked invite) is recoverable by re-inviting.
+      // The window is small; the record holds no access grant, so the person keeps their access
+      // (FREE_TRIAL rows are recreated on their next access check).
       await trialUser.remove();
       context.log.info(`Deleted INVITED trial user ${trialUserId} for organization ${organizationId}`);
       return noContent();
@@ -373,7 +257,6 @@ function TrialUsersController(ctx) {
 
   return {
     getByOrganizationID,
-    createTrialUserForEmailInvite,
     deleteTrialUser,
     getEmailPreferences,
     updateEmailPreferences,

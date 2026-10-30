@@ -154,7 +154,6 @@ export const INTERNAL_ROUTES = [
   'GET /admin/users/:userId',
   'GET /organizations/:organizationId/userDetails/:externalUserId',
   'POST /organizations/:organizationId/userDetails',
-  'POST /organizations/:organizationId/trial-user-invite',
   'DELETE /organizations/:organizationId/trial-users/:trialUserId',
   'GET /trial-users/email-preferences',
   'PATCH /trial-users/email-preferences',

@@ -355,9 +355,6 @@ paths:
   /organizations/{organizationId}/trial-users:
     $ref: './trial-users-api.yaml#/trial-users-by-organization'
 
-  /organizations/{organizationId}/trial-user-invite:
-    $ref: './trial-users-api.yaml#/trial-user-invite'
-
   /organizations/{organizationId}/trial-users/{trialUserId}:
     $ref: './trial-users-api.yaml#/trial-user-by-id'
 
