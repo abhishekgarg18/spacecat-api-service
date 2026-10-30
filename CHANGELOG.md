@@ -1,3 +1,10 @@
+## [1.905.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.905.0...v1.905.1) (2026-10-30)
+
+
+### Bug Fixes
+
+* **brands:** remove ignored competitors from Semrush and mark edited generated competitors customer-owned | LLMO-8842 ([#320](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/320)) ([58c9d5e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/58c9d5eaffcc585d9aefedfaea7a43c379a884b9))
+
 # [1.905.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.904.1...v1.905.0) (2026-10-30)
 
 
