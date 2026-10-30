@@ -1,3 +1,10 @@
+# [1.907.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.906.0...v1.907.0) (2026-10-30)
+
+
+### Features
+
+* remove POST /organizations/:organizationId/trial-user-invite (LLMO-8895) ([#323](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/323)) ([1f10f12](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1f10f125bb728790beb246b783dd8501ced5f95d))
+
 # [1.906.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.905.1...v1.906.0) (2026-10-30)
 
 
