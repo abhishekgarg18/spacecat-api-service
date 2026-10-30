@@ -735,6 +735,20 @@ For this repo:
     listing a field in an update allowlist is not a permission check. Add a test proving an
     unprivileged caller is rejected and nothing is persisted. See the `imsOrgId` guard in
     `updateOrganization` (`src/controllers/organizations.js`) for the pattern.
+12. **Authorize every handler against the object it touches, not the controller around it.**
+    Any handler that accepts a caller-selected tenant resource (`:siteId`, `:organizationId`,
+    `:brandId`, a body field such as `domain` that resolves to one, or any S3/storage key derived
+    from one) MUST authorize it against its server-resolved owner, using the established
+    access-control helper (`getSiteAndValidateLlmo` / `hasAccess(entity, …)`, plus the route's
+    capability check for writes), before any read (including historical-version reads), write or
+    derived side effect (notification, queue message). Authentication, a role or capability flag
+    (`isLLMOAdministrator()`, `hasLlmoAdminCapability()`, an admin claim minted for the caller's
+    own org), identifier syntax (`isValidUUIDV4`), client-side filtering, and `hasAccess` calls in
+    sibling handlers of the same controller are not substitutes. Any temporary exception MUST name
+    its routes, owner, review date and removal gate. Add a foreign-tenant test that keeps the
+    caller's role/permission true and proves zero storage I/O (reader, writer, notifier and the
+    storage client asserted not called). See `getStrategy` / `saveStrategy` in
+    `src/controllers/llmo/llmo.js` (VULN-40061).
 
 ## Troubleshooting
 

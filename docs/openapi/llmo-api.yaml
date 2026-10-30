@@ -3567,6 +3567,12 @@ llmo-strategy:
 
       If a version parameter is provided, the specific version of the strategy will be
       retrieved. If the strategy does not exist, a 404 error will be returned.
+
+      The caller must belong to the organization that owns the site (or hold delegated
+      access to it); otherwise 403 is returned before the strategy is read. A wrong
+      `x-product` header also returns 403. For a caller with access, a missing LLMO
+      entitlement or site enrollment returns 400. A site without LLM Optimizer enabled
+      (no LLMO data folder) returns 400, even if a strategy object exists for it.
     operationId: getStrategy
     responses:
       '200':
@@ -3591,6 +3597,8 @@ llmo-strategy:
         $ref: './responses.yaml#/400'
       '401':
         $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
       '404':
         $ref: './responses.yaml#/404'
       '500':
@@ -3614,6 +3622,14 @@ llmo-strategy:
       delivery is awaited, and a summary of sent/failed/skipped counts is included
       in the response. Notification failures do not cause the endpoint to return
       an error.
+
+      The caller must belong to the organization that owns the site and hold the LLMO
+      administrator role; otherwise 403 is returned before the strategy is read or
+      written. Delegated (agency) callers can read the strategy but cannot save it: the
+      LLMO administrator role does not carry over to a delegated site. FACS capabilities
+      such as `llmo/can_configure` do not replace the LLMO administrator role on this
+      endpoint. For a caller with access, a missing LLMO entitlement or site enrollment
+      returns 400. A site without LLM Optimizer enabled (no LLMO data folder) returns 400.
     operationId: saveStrategy
     requestBody:
       required: true
@@ -3658,6 +3674,10 @@ llmo-strategy:
         $ref: './responses.yaml#/400'
       '401':
         $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
     security:

@@ -15,6 +15,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { S3Client } from '@aws-sdk/client-s3';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { llmoConfig, schemas } from '@adobe-aem-sites/spacecat-shared-utils';
 import { updateModifiedByDetails } from '../../../src/controllers/llmo/llmo-config-metadata.js';
 import { CDN_TYPES as LOG_SOURCES } from '../../../src/controllers/llmo/llmo-utils.js';
@@ -197,6 +198,22 @@ describe('LlmoController', () => {
       },
       getEffectiveBaseURL: mockTokowakaGetEffectiveBaseURL,
       // eslint-disable-next-line no-use-before-define
+    },
+  });
+
+  // Forwards strategy storage and the notifier to the per-test stubs, so an esmock graph
+  // built for an authorization test can assert "nothing read/written/notified" (VULN-40061).
+  // The forwarders read the current stub at call time, so one graph serves every test.
+  const getStrategyForwardingMocks = (sharedUtils = {}) => ({
+    '@adobe-aem-sites/spacecat-shared-utils': {
+      ...sharedUtils,
+      llmoStrategy: {
+        readStrategy: (...args) => readStrategyStub(...args),
+        writeStrategy: (...args) => writeStrategyStub(...args),
+      },
+    },
+    '../../../src/support/opportunity-workspace-notifications.js': {
+      notifyStrategyChanges: (...args) => notifyStrategyChangesStub(...args),
     },
   });
 
@@ -384,6 +401,7 @@ describe('LlmoController', () => {
       },
       '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
       '../../../src/support/cached-response.js': mockCachedResponse,
+      ...getStrategyForwardingMocks(),
       '../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
@@ -431,6 +449,7 @@ describe('LlmoController', () => {
       },
       '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
       '../../../src/support/cached-response.js': mockCachedResponse,
+      ...getStrategyForwardingMocks(),
       '../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
@@ -8323,6 +8342,64 @@ describe('LlmoController', () => {
       const responseBody = await result.json();
       expect(responseBody.message).to.include('S3 connection failed');
     });
+
+    it('should return 403 and not read strategy when caller has no access to the site org (VULN-40061)', async () => {
+      const deniedController = controllerWithAccessDenied(mockContext);
+
+      const result = await deniedController.getStrategy(mockContext);
+
+      expect(result.status).to.equal(403);
+      const responseBody = await result.json();
+      expect(responseBody.message).to.equal('Only users belonging to the organization can view its sites');
+      expect(readStrategyStub).to.not.have.been.called;
+      expect(s3Client.send).to.not.have.been.called;
+      expect(mockLog.warn).to.have.been.calledWith(
+        sinon.match(/\[llmo-strategy\] GET rejected siteId=\S+ status=403/),
+      );
+    });
+
+    it('should return 404 and not read strategy when site is not found', async () => {
+      mockDataAccess.Site.findById.resolves(null);
+
+      const result = await controller.getStrategy(mockContext);
+
+      expect(result.status).to.equal(404);
+      expect(readStrategyStub).to.not.have.been.called;
+    });
+
+    it('should return 400 and not read strategy when LLMO is not enabled for the site', async () => {
+      mockConfig.getLlmoConfig.returns(null);
+
+      const result = await controller.getStrategy(mockContext);
+
+      expect(result.status).to.equal(400);
+      const responseBody = await result.json();
+      expect(responseBody.message).to.include('LLM Optimizer is not enabled for this site');
+      expect(readStrategyStub).to.not.have.been.called;
+    });
+
+    it('should return 403 and not read strategy when the x-product check rejects the caller', async () => {
+      const ctrl = controllerWithThrowingAccess(mockContext);
+
+      const result = await ctrl.getStrategy(mockContext);
+
+      expect(result.status).to.equal(403);
+      expect(readStrategyStub).to.not.have.been.called;
+      expect(s3Client.send).to.not.have.been.called;
+    });
+
+    it('should return 403 (not reveal LLMO status) when an unauthorized caller targets a non-LLMO site', async () => {
+      mockConfig.getLlmoConfig.returns(null);
+      const deniedController = controllerWithAccessDenied(mockContext);
+
+      const result = await deniedController.getStrategy(mockContext);
+
+      expect(result.status).to.equal(403);
+      const responseBody = await result.json();
+      expect(responseBody.message).to.not.include('LLM Optimizer is not enabled');
+      expect(readStrategyStub).to.not.have.been.called;
+      expect(s3Client.send).to.not.have.been.called;
+    });
   });
 
   describe('saveStrategy', () => {
@@ -8471,14 +8548,56 @@ describe('LlmoController', () => {
       });
     });
 
-    it('should use empty siteBaseUrl when site is not found', async () => {
+    it('should return 404 and not write when site is not found', async () => {
       mockDataAccess.Site.findById.resolves(null);
-      readStrategyStub.resolves({ data: prevStrategyData, exists: true });
 
-      await controller.saveStrategy(mockContext);
+      const result = await controller.saveStrategy(mockContext);
 
-      const [, params] = notifyStrategyChangesStub.firstCall.args;
-      expect(params.siteBaseUrl).to.equal('');
+      expect(result.status).to.equal(404);
+      expect(readStrategyStub).to.not.have.been.called;
+      expect(writeStrategyStub).to.not.have.been.called;
+      expect(notifyStrategyChangesStub).to.not.have.been.called;
+    });
+
+    it('should return 403 and not read or write when caller has no access to the site org (VULN-40061)', async () => {
+      const deniedController = controllerWithAccessDenied(mockContext);
+
+      const result = await deniedController.saveStrategy(mockContext);
+
+      expect(result.status).to.equal(403);
+      const responseBody = await result.json();
+      expect(responseBody.message).to.equal('Only users belonging to the organization can view its sites');
+      expect(readStrategyStub).to.not.have.been.called;
+      expect(writeStrategyStub).to.not.have.been.called;
+      expect(notifyStrategyChangesStub).to.not.have.been.called;
+      expect(s3Client.send).to.not.have.been.called;
+      expect(mockLog.warn).to.have.been.calledWith(
+        sinon.match(/\[llmo-strategy\] PUT rejected siteId=\S+ status=403/),
+      );
+    });
+
+    it('should return 403 and not write when the x-product check rejects the caller', async () => {
+      const ctrl = controllerWithThrowingAccess(mockContext);
+
+      const result = await ctrl.saveStrategy(mockContext);
+
+      expect(result.status).to.equal(403);
+      expect(readStrategyStub).to.not.have.been.called;
+      expect(writeStrategyStub).to.not.have.been.called;
+      expect(notifyStrategyChangesStub).to.not.have.been.called;
+      expect(s3Client.send).to.not.have.been.called;
+    });
+
+    it('should return 400 and not write when LLMO is not enabled for the site', async () => {
+      mockConfig.getLlmoConfig.returns(null);
+
+      const result = await controller.saveStrategy(mockContext);
+
+      expect(result.status).to.equal(400);
+      const responseBody = await result.json();
+      expect(responseBody.message).to.include('LLM Optimizer is not enabled for this site');
+      expect(readStrategyStub).to.not.have.been.called;
+      expect(writeStrategyStub).to.not.have.been.called;
     });
 
     it('should return bad request when payload is not an object', async () => {
@@ -8557,13 +8676,30 @@ describe('LlmoController', () => {
     });
 
     it('should return 403 when user is not LLMO administrator', async () => {
+      const hasAccessStub = sinon.stub().resolves(true);
+      const isLlmoAdminStub = sinon.stub().returns(false);
+      // A true FACS capability must not be enough: PUT keeps the legacy gate (LLMO-8807).
+      const hasCapStub = sinon.stub().resolves(true);
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
-        '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
+        '../../../src/support/access-control-util.js': {
+          default: {
+            fromContext: (context) => ({
+              log: context.log,
+              hasAccess: hasAccessStub,
+              hasAdminAccess: () => true,
+              isLLMOAdministrator: isLlmoAdminStub,
+              hasLlmoCapabilityForSite: hasCapStub,
+              llmoForbiddenMessage: (msg) => msg,
+              hasLlmoAdminCapability: () => true,
+              isOwnerOfSite: async () => true,
+            }),
+          },
+        },
         '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
-        '@adobe-aem-sites/spacecat-shared-utils': {
+        ...getStrategyForwardingMocks({
           isObject: (obj) => obj !== null && typeof obj === 'object' && !Array.isArray(obj),
-        },
+        }),
         ...getCommonMocks(),
       });
 
@@ -8573,6 +8709,24 @@ describe('LlmoController', () => {
       expect(result.status).to.equal(403);
       const responseBody = await result.json();
       expect(responseBody.message).to.equal('Only LLMO administrators can save the LLMO strategy');
+      // The tenant check must use the LLMO product code against the requested site, and the
+      // admin gate must run afterwards (delegation-aware ordering contract of
+      // isLLMOAdministrator). The broader FACS capability helper is not consulted.
+      expect(hasAccessStub).to.have.been.calledOnceWithExactly(
+        mockSite,
+        '',
+        EntitlementModel.PRODUCT_CODES.LLMO,
+      );
+      expect(isLlmoAdminStub).to.have.been.calledOnce;
+      expect(hasAccessStub).to.have.been.calledBefore(isLlmoAdminStub);
+      expect(hasCapStub).to.not.have.been.called;
+      expect(mockLog.warn).to.have.been.calledWith(
+        sinon.match(/\[llmo-strategy\] PUT rejected .*reason=not-llmo-administrator/),
+      );
+      expect(readStrategyStub).to.not.have.been.called;
+      expect(writeStrategyStub).to.not.have.been.called;
+      expect(notifyStrategyChangesStub).to.not.have.been.called;
+      expect(s3Client.send).to.not.have.been.called;
     });
   });
 

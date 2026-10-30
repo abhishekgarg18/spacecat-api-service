@@ -95,14 +95,19 @@ export async function createUserToken({ facsPermissions = [] } = {}) {
  * instead of sharing the one subject of the `user` persona. `facsPermissions` is the org-wide JWT
  * claim (empty by default: the subject then holds only what its bindings grant). `trialEmail`
  * resolves the subject to a seeded TrialUser, which the LLMO FREE_TRIAL entitlement check needs.
+ * `facsEnabled` sets the `facs_enabled` login claim, which controller-side FACS gates such as
+ * `hasLlmoCapabilityForSite` read to choose the FACS path over the legacy admin claim.
  */
-export async function createFacsSubjectToken({ sub, facsPermissions = [], trialEmail } = {}) {
+export async function createFacsSubjectToken({
+  sub, facsPermissions = [], trialEmail, facsEnabled = false,
+} = {}) {
   return signToken({
     sub,
     email: sub,
     is_admin: false,
     is_llmo_administrator: false,
     facs_permissions: facsPermissions,
+    ...(facsEnabled && { facs_enabled: true }),
     ...(trialEmail && { trial_email: trialEmail }),
     tenants: [{
       id: IMS_ORG_IDENT,
@@ -230,8 +235,10 @@ export async function createTrialUserToken() {
  * back to ORG_1 (Path A: delegated_tenants_complete=true).
  * Includes trial_email so the FREE_TRIAL validateEntitlement branch finds TRIAL_USER_2
  * instead of attempting to create a new trial user.
+ * `llmoAdministrator` sets the caller's own-org LLMO administrator claim, which must NOT
+ * carry over to a delegated site (`isLLMOAdministrator()` is false after delegated access).
  */
-export async function createDelegatedUserToken() {
+export async function createDelegatedUserToken({ llmoAdministrator = false } = {}) {
   return signToken({
     sub: 'test-delegate@example.com',
     email: 'test-delegate@example.com',
@@ -239,7 +246,7 @@ export async function createDelegatedUserToken() {
     first_name: 'Test',
     last_name: 'Delegate',
     is_admin: false,
-    is_llmo_administrator: false,
+    is_llmo_administrator: llmoAdministrator,
     tenants: [{ id: ORG_3_IMS_ORG_IDENT, subServices: [], entitlement: {} }],
     delegated_tenants: [{
       id: IMS_ORG_IDENT,

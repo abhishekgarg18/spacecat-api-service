@@ -148,12 +148,8 @@ function LlmoController(ctx) {
     if (!site) {
       return notFound(`Site not found: ${siteId}`);
     }
-    const config = site.getConfig();
-    const llmoConfig = config.getLlmoConfig();
-
-    if (!llmoConfig?.dataFolder) {
-      throw new Error('LLM Optimizer is not enabled for this site, add llmo config to the site');
-    }
+    // Authorize before inspecting the site's LLMO config, so a caller without access
+    // cannot learn whether another tenant's site has LLMO enabled (VULN-40061).
     let hasAccessToElmo;
     try {
       hasAccessToElmo = await accessControlUtil.hasAccess(
@@ -172,6 +168,12 @@ function LlmoController(ctx) {
     }
     if (!hasAccessToElmo) {
       return forbidden('Only users belonging to the organization can view its sites');
+    }
+
+    const config = site.getConfig();
+    const llmoConfig = config.getLlmoConfig();
+    if (!llmoConfig?.dataFolder) {
+      throw new Error('LLM Optimizer is not enabled for this site, add llmo config to the site');
     }
     return { site, config, llmoConfig };
   };
@@ -2265,6 +2267,13 @@ function LlmoController(ctx) {
     const version = context.data?.version;
 
     try {
+      // Tenant authorization must run before the strategy is read (VULN-40061).
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        log.warn(`[llmo-strategy] GET rejected siteId=${siteId} status=${siteValidation.status}`);
+        return siteValidation;
+      }
+
       if (!s3 || !s3.s3Client) {
         return badRequest('LLMO strategy storage is not configured for this environment');
       }
@@ -2296,13 +2305,22 @@ function LlmoController(ctx) {
    * @returns {Promise<Response>} Version of the saved strategy
    */
   const saveStrategy = async (context) => {
-    const {
-      log, s3, data, dataAccess,
-    } = context;
+    const { log, s3, data } = context;
     const { siteId } = context.params;
 
     try {
+      // Tenant authorization must run before the strategy is read or written (VULN-40061).
+      // hasAccess() (inside getSiteAndValidateLlmo) must precede isLLMOAdministrator(), which
+      // is false for delegated access. The legacy LLMO administrator gate is kept on purpose:
+      // hasLlmoCapabilityForSite() admits FACS sessions without a wrapper decision (LLMO-8807).
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        log.warn(`[llmo-strategy] PUT rejected siteId=${siteId} status=${siteValidation.status}`);
+        return siteValidation;
+      }
+
       if (!accessControlUtil.isLLMOAdministrator()) {
+        log.warn(`[llmo-strategy] PUT rejected siteId=${siteId} orgId=${siteValidation.site.getOrganizationId()} status=403 reason=not-llmo-administrator`);
         return forbidden('Only LLMO administrators can save the LLMO strategy');
       }
 
@@ -2335,11 +2353,7 @@ function LlmoController(ctx) {
       log.info(`Successfully saved LLMO strategy for siteId: ${siteId}, version: ${version}`);
 
       // Await notifications and include summary in response for debugging
-      let siteBaseUrl = '';
-      if (dataAccess?.Site) {
-        const site = await dataAccess.Site.findById(siteId);
-        siteBaseUrl = site?.getBaseURL?.() || '';
-      }
+      const siteBaseUrl = siteValidation.site.getBaseURL();
       let notificationSummary = {
         sent: 0, failed: 0, skipped: 0, changes: 0,
       };

@@ -85,6 +85,17 @@ Additionally:
   setter or `save()`, and (c) a test proving an unprivileged caller is rejected with nothing
   persisted. Also flag the reverse: a new authorization check that reads a field ordinary members
   can already write.
+* **Per-handler object authorization (Critical, Security):** check each changed or added handler on
+  its own, not the controller as a whole. Flag any handler that accepts a resource identifier
+  (`:siteId`, `:organizationId`, `:brandId`, a body `domain`, or a storage key derived from one)
+  and reaches tenant data or a side effect without an authorization check on that resolved
+  resource (`getSiteAndValidateLlmo` / `hasAccess(entity, …)`, plus the route's capability check
+  for writes) before the first read, write or side effect. Check GET, historical-version reads
+  (`?version=`) and writes. A role or capability check alone (`isLLMOAdministrator()`,
+  `hasLlmoAdminCapability()`, an admin claim for the caller's own org), UUID validation, or other
+  handlers in the same file calling `hasAccess` does not satisfy this. Require a foreign-tenant
+  regression test with the operation permission kept true that gets 403 and asserts zero
+  unauthorized I/O (storage client, reader, writer and notifier not called).
 
 ---
 
