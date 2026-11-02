@@ -61,6 +61,19 @@ describe('routeRequiredCapabilities', () => {
     expect(entries.length).to.be.greaterThan(0);
   });
 
+  it('allows agentic hits lookup with site:read but keeps the export trigger internal', () => {
+    const lookup = 'POST /sites/:siteId/agentic-traffic/hits-by-urls';
+    const request = {
+      pathInfo: { method: 'POST', suffix: '/sites/790ac821-8c34-4e5f-b411-7867cfe8a302/agentic-traffic/hits-by-urls' },
+    };
+    expect(findMatchedRouteKey(request, routeRequiredCapabilities)).to.equal(lookup);
+    expect(routeRequiredCapabilities[lookup]).to.equal('site:read');
+    expect(INTERNAL_ROUTES).not.to.include(lookup);
+    const exportRoute = 'POST /sites/:siteId/agentic-traffic/urls/export';
+    expect(INTERNAL_ROUTES).to.include(exportRoute);
+    expect(routeRequiredCapabilities).not.to.have.property(exportRoute);
+  });
+
   entries.forEach(([key, value]) => {
     describe(`"${key}"`, () => {
       const parts = key.split(' ');

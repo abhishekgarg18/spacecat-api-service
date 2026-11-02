@@ -13,6 +13,10 @@
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
+import { createRequire } from 'node:module';
+import { readOnlyAdminWrapper } from '@adobe-aem-sites/spacecat-shared-http-utils';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import routeRequiredCapabilities, { INTERNAL_ROUTES } from '../../../src/routes/required-capabilities.js';
 import { UnauthorizedProductError } from '../../../src/support/errors.js';
 import { EntitlementDenialError } from '../../../src/support/entitlement-denial-error.js';
 import {
@@ -36,6 +40,9 @@ import {
 } from '../../../src/controllers/llmo/llmo-agentic-traffic.js';
 
 use(sinonChai);
+
+const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
+const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client'));
 
 const SITE_ID = '11111111-1111-1111-1111-111111111111';
 const EXPORT_ID = 'a'.repeat(64);
@@ -2360,6 +2367,70 @@ describe('llmo-agentic-traffic', () => {
       { host: 'www.example.com', urlPath: '/a' },
       { host: 'www.example.com', urlPath: '/b' },
     ];
+
+    describe('read-only admin route authorization', () => {
+      let ctx;
+      let client;
+      let flag;
+      let handler;
+
+      beforeEach(() => {
+        client = createMockClient();
+        ctx = makeContext({ client, data: { urls: urlsBody } });
+        ctx.pathInfo = { method: 'POST', suffix: `/sites/${SITE_ID}/agentic-traffic/hits-by-urls` };
+        ctx.attributes = {
+          authInfo: new AuthInfo().withProfile({
+            is_read_only_admin: true,
+            tenants: [{ id: 'readonly-org' }],
+          }),
+        };
+        flag = sandbox.stub().resolves(true);
+        sandbox.stub(LaunchDarklyClient, 'createFrom').returns({
+          isFlagEnabledForIMSOrg: flag,
+        });
+        handler = readOnlyAdminWrapper(
+          (_request, context) => (
+            createAgenticTrafficHitsByUrlsHandler(stubbedValidateAccess)(context)
+          ),
+          { routeCapabilities: routeRequiredCapabilities, internalRoutes: INTERNAL_ROUTES },
+        );
+      });
+
+      it('allows the POST lookup as a read without the write ownership lookup', async () => {
+        const res = await handler({}, ctx);
+        expect(res.status).to.equal(200);
+        expect(await res.json()).to.deep.equal({ rows: [] });
+        expect(flag).to.have.been.calledOnce;
+        expect(ctx.dataAccess.Site.findById).not.to.have.been.called;
+        expect(stubbedValidateAccess).to.have.been.calledOnceWithExactly(ctx);
+        expect(client.rpc).to.have.been.calledOnce;
+        expect(client.rpc).to.have.been.calledWithMatch('rpc_agentic_hits_for_urls', {
+          p_site_id: SITE_ID,
+        });
+      });
+
+      it('still denies read-only admins when their feature flag is disabled', async () => {
+        flag.resolves(false);
+        expect((await handler({}, ctx)).status).to.equal(403);
+        expect(stubbedValidateAccess).not.to.have.been.called;
+        expect(client.rpc).not.to.have.been.called;
+      });
+
+      it('preserves site authorization before reading traffic', async () => {
+        stubbedValidateAccess.rejects(new Error('Only users belonging to the organization can view agentic traffic data'));
+        expect((await handler({}, ctx)).status).to.equal(403);
+        expect(stubbedValidateAccess).to.have.been.calledOnceWithExactly(ctx);
+        expect(client.rpc).not.to.have.been.called;
+        expect(client.from).not.to.have.been.called;
+      });
+
+      it('preserves LLMO entitlement denial before reading traffic', async () => {
+        stubbedValidateAccess.rejects(new UnauthorizedProductError('Wrong product'));
+        expect((await handler({}, ctx)).status).to.equal(403);
+        expect(client.rpc).not.to.have.been.called;
+        expect(client.from).not.to.have.been.called;
+      });
+    });
 
     it('maps urls to p_urls and returns mapped rows', async () => {
       const client = createMockClient({

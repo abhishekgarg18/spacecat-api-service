@@ -82,9 +82,7 @@ export const INTERNAL_ROUTES = [
   'POST /slack/events',
   'POST /slack/channels/invite-by-user-id',
 
-  // Agentic traffic PG dashboard endpoints (site-scoped) - non-mutating POST queries
-  // (complex payloads / export trigger); UI only, not yet required by S2S
-  'POST /sites/:siteId/agentic-traffic/hits-by-urls',
+  // Agentic traffic export trigger; UI only, not yet required by S2S
   'POST /sites/:siteId/agentic-traffic/urls/export',
 
   // LLMO operations not exposed to S2S - onboard, offboard, edge config, brand claims, etc.
@@ -600,6 +598,8 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/agentic-traffic/by-status': 'site:read',
   'GET /sites/:siteId/agentic-traffic/by-user-agent': 'site:read',
   'GET /sites/:siteId/agentic-traffic/by-url': 'site:read',
+  // Non-mutating POST lookup: read-only admins use the read fast-path (LLMO-8922).
+  'POST /sites/:siteId/agentic-traffic/hits-by-urls': 'site:read',
   'GET /sites/:siteId/agentic-traffic/filter-dimensions': 'site:read',
   'GET /sites/:siteId/agentic-traffic/weeks': 'site:read',
   'GET /sites/:siteId/agentic-traffic/movers': 'site:read',

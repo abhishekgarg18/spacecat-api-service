@@ -5677,6 +5677,8 @@ llmo-agentic-traffic-hits-by-urls:
       At most 2000 URLs per request; a larger set returns `400`. Entries missing
       a host or path are ignored. The same date-range guardrail as the other
       agentic endpoints applies (start/end together, span <= 62 days).
+      This non-mutating POST requires `site:read` and supports read-only admins.
+      Site/organization access and LLMO entitlement checks still apply.
     operationId: getAgenticTrafficHitsByUrls
     requestBody:
       required: true
