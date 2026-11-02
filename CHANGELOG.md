@@ -1,3 +1,10 @@
+## [1.912.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.912.0...v1.912.1) (2026-11-02)
+
+
+### Bug Fixes
+
+* allow read-only agentic traffic lookups (LLMO-8922) ([#333](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/333)) ([b22db5e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b22db5e92b2738a75419b2fcf9e22cac3407e3fb))
+
 # [1.912.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.911.0...v1.912.0) (2026-11-02)
 
 
