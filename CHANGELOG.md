@@ -1,3 +1,10 @@
+## [1.910.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.910.0...v1.910.1) (2026-11-02)
+
+
+### Bug Fixes
+
+* **serenity:** opt-in 2xx publishPending for tag create (LLMO-8870) ([#331](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/331)) ([97d089d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/97d089d17d0c383d165ad92f7391c2de3f090fc2))
+
 # [1.910.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.909.0...v1.910.0) (2026-11-02)
 
 
