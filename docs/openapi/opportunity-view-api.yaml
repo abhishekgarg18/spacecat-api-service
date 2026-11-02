@@ -113,6 +113,36 @@ site-opportunity-view:
         type: string
         enum: ['true', 'false']
         default: 'false'
+    # Prerender only: a lighter body (LLMO-8464).
+    - name: mode
+      in: query
+      required: false
+      description: |
+        Prerender only. `full` (the default) returns the complete view. `summary` returns
+        the identity, `summary` and `warnings` only (`LeanOpportunityPrerenderSummaryOnly`)
+        and reads no live traffic: a list card's figures. `ai-summary-matches` returns the
+        ids of the page rows whose stored summary contains `aiSummaryContains`
+        (`LeanOpportunityPrerenderAiSummaryMatches`) and reads the suggestion feed only; it
+        still runs every stored source's authorization, so a caller the complete view refuses
+        receives the same 403.
+        Any other value, a blank or a repeated value returns 400, and so does the
+        parameter on any other type.
+      schema:
+        type: string
+        enum: [full, summary, ai-summary-matches]
+        default: full
+    - name: aiSummaryContains
+      in: query
+      required: false
+      description: |
+        Prerender only, and required with `mode=ai-summary-matches` (rejected without it).
+        The text the stored page summaries are searched for, matched as a
+        case-insensitive substring, as the app's free-text search matches it. 1 to 512
+        characters, not only whitespace; anything else returns 400.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
   get:
     operationId: getSiteOpportunityView
     summary: Retrieve the curated view of an opportunity
@@ -143,10 +173,13 @@ site-opportunity-view:
       scalars `platform`, `category`, `region`, `channel`, `citationWindow`. Prerender
       accepts the scalar `excludeAiSummary` (`true` or `false`), which omits the
       `aiSummary` key from page rows; this is an opt-out the client asks for, not a
-      truncation. No other type accepts server parameters: tabs, search, sort, selectors, the high-impact
-      view, and export are client-side over the returned body. There is no
-      `q`/`bucket`/`mode`/`sort`/`limit`/`cursor`/`representation` server control and
-      no pagination; every row of every family is returned.
+      truncation. Prerender also accepts `mode`: `summary` returns only the summary
+      figures, and `ai-summary-matches` with `aiSummaryContains` returns the ids of the
+      page rows whose stored summary contains that text (the app's free-text search over
+      the summaries a lean view leaves out). No other type accepts server parameters: tabs,
+      search, sort, selectors, the high-impact view, and export are client-side over the
+      returned body. There is no `q`/`bucket`/`sort`/`limit`/`cursor`/`representation`
+      server control and no pagination; every row of every family is returned.
 
       Service-to-service callers need more than the route's own capability, because the
       handler re-asserts each native route it reads behind the scenes: `opportunity:read`
@@ -213,11 +246,16 @@ site-opportunity-view:
       - opportunities
     responses:
       '200':
-        description: Complete authorized opportunity view
+        description: |
+          Complete authorized opportunity view, or for a Prerender request with a `mode`
+          other than `full`, the lighter body that mode selects.
         content:
           application/json:
             schema:
-              $ref: './schemas.yaml#/LeanOpportunityView'
+              oneOf:
+                - $ref: './schemas.yaml#/LeanOpportunityView'
+                - $ref: './schemas.yaml#/LeanOpportunityPrerenderSummaryOnly'
+                - $ref: './schemas.yaml#/LeanOpportunityPrerenderAiSummaryMatches'
             examples:
               narrativeContent:
                 $ref: './examples.yaml#/lean-opportunity-narrative-content'
@@ -235,6 +273,10 @@ site-opportunity-view:
                 $ref: './examples.yaml#/lean-opportunity-prerender'
               prerenderExcludeAiSummary:
                 $ref: './examples.yaml#/lean-opportunity-prerender-exclude-ai-summary'
+              prerenderSummaryOnly:
+                $ref: './examples.yaml#/opportunity-view-prerender-summary-only'
+              prerenderAiSummaryMatches:
+                $ref: './examples.yaml#/opportunity-view-prerender-ai-summary-matches'
               robotsBlocking:
                 $ref: './examples.yaml#/lean-opportunity-robots'
               citedV1:

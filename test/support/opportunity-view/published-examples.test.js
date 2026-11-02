@@ -69,6 +69,43 @@ describe('published lean opportunity-view examples', () => {
 });
 
 /*
+ * The Prerender `mode` bodies (LLMO-8464) are not views of the union, so their examples are named
+ * `opportunity-view-prerender-*` and validated here against their own schemas.
+ */
+describe('published prerender mode examples', () => {
+  const directory = new URL('../../../docs/openapi/', import.meta.url);
+  const load = (file) => yaml.load(readFileSync(new URL(file, directory), 'utf8'));
+  const SCHEMAS = {
+    'opportunity-view-prerender-summary-only': 'LeanOpportunityPrerenderSummaryOnly',
+    'opportunity-view-prerender-ai-summary-matches': 'LeanOpportunityPrerenderAiSummaryMatches',
+  };
+
+  let ajv;
+  let examples;
+
+  before(() => {
+    const schemas = load('schemas.yaml');
+    ajv = new Ajv({ strict: false, allErrors: true });
+    addFormats(ajv);
+    ajv.addSchema(Object.fromEntries(Object.entries(schemas)
+      .filter(([name]) => name.startsWith('LeanOpportunity'))), 'lean');
+    examples = load('examples.yaml');
+  });
+
+  it('ships one example per mode, each valid against its own schema and not the view union', () => {
+    const union = ajv.compile({ $ref: 'lean#/LeanOpportunityView' });
+    expect(Object.keys(examples).filter((name) => name.startsWith('opportunity-view-prerender-')))
+      .to.have.members(Object.keys(SCHEMAS));
+    Object.entries(SCHEMAS).forEach(([name, schema]) => {
+      const validate = ajv.compile({ $ref: `lean#/${schema}` });
+      const { value } = examples[name];
+      expect(validate(value), `${name}: ${JSON.stringify(validate.errors)}`).to.equal(true);
+      expect(union(value), name).to.equal(false);
+    });
+  });
+});
+
+/*
  * The opportunity index has its own examples and its own root schema. They are named
  * `opportunity-index-*`, not `lean-opportunity-*`, because the harness above validates every
  * `lean-opportunity*` example against the view union and a differently named example is never

@@ -308,6 +308,7 @@ describe('Opportunities Controller: lean view family dispatch', function () {
   let suggestionScope;
   let loadViewSources;
   let loadAgenticHits;
+  let authorizeSources;
   let prerenderCollector;
   let startScan;
   let controller;
@@ -331,6 +332,7 @@ describe('Opportunities Controller: lean view family dispatch', function () {
       '../../src/support/opportunity-view/sources.js': {
         loadViewSources: (...args) => loadViewSources(...args),
         loadAgenticHits: (...args) => loadAgenticHits(...args),
+        authorizeViewSources: (...args) => authorizeSources(...args),
         assertSuggestionFeedScope: (...args) => suggestionScope(...args),
         startEdgeDeployedScan: (...args) => startScan(...args),
         SOURCE_STATES: Object.freeze({ OK: 'ok', UNAVAILABLE: 'unavailable', NOT_AUTHORIZED: 'not-authorized' }),
@@ -350,6 +352,7 @@ describe('Opportunities Controller: lean view family dispatch', function () {
     suggestionScope = sandbox.stub().resolves();
     loadViewSources = sandbox.stub().resolves({ values: {}, states: {} });
     loadAgenticHits = sandbox.stub().resolves({ value: new Map(), state: 'ok' });
+    authorizeSources = sandbox.stub().resolves({});
     prerenderCollector = realPrerenderCollector;
     startScan = sandbox.stub().callsFake(() => Promise.resolve({ ok: true, value: new Map() }));
     record = {
@@ -664,6 +667,150 @@ describe('Opportunities Controller: lean view family dispatch', function () {
         expect(context.dataAccess.Suggestion.allByOpportunityId.called, type).to.equal(false);
         expect(context.dataAccess.Suggestion.allByOpportunityIdAndStatus.called, type)
           .to.equal(false);
+      }
+    });
+  });
+
+  describe('prerender modes (LLMO-8464)', () => {
+    let validateMode;
+    const feed = () => ({
+      suggestions: [
+        {
+          id: 's-a',
+          status: 'NEW',
+          data: { url: 'https://www.example.com/a', aiSummary: 'Restores the PRODUCT copy' },
+        },
+        {
+          id: 's-b',
+          status: 'NEW',
+          data: { url: 'https://www.example.com/b', aiSummary: 'Unrelated' },
+        },
+      ],
+    });
+    const sizeLine = () => context.log.info.getCalls().map(({ args }) => args[0])
+      .find((message) => String(message).startsWith('[opportunity-view] type='));
+
+    before(() => {
+      const schemas = yaml.load(readFileSync(new URL('../../docs/openapi/schemas.yaml', import.meta.url), 'utf8'));
+      const ajv = new Ajv({ strict: false, allErrors: true });
+      addFormats(ajv);
+      ajv.addSchema(Object.fromEntries(Object.entries(schemas)
+        .filter(([name]) => name.startsWith('Lean'))), 'lean');
+      validateMode = {
+        summary: ajv.compile({ $ref: 'lean#/LeanOpportunityPrerenderSummaryOnly' }),
+        'ai-summary-matches': ajv.compile({ $ref: 'lean#/LeanOpportunityPrerenderAiSummaryMatches' }),
+      };
+    });
+
+    const expectValid = (mode, body) => {
+      expect(validateMode[mode](body), JSON.stringify(validateMode[mode].errors)).to.equal(true);
+      expect(rootValidator(body)).to.equal(false);
+    };
+
+    it('answers the complete view for mode=full, as without a mode', async () => {
+      arrangeFamily('prerender', feed());
+      const plain = await (await get()).json();
+      context.data = { mode: 'full' };
+      const response = await get();
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal(plain);
+      expect(sizeLine()).to.match(/^\[opportunity-view\] type=prerender responseBytes=/);
+    });
+
+    it('mode=summary loads every stored source and the edge scan, but no traffic', async () => {
+      arrangeFamily('prerender', feed());
+      context.data = { mode: 'summary', excludeAiSummary: 'true' };
+      const response = await get();
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expectValid('summary', body);
+      expect(body.mode).to.equal('summary');
+      expect(body.summary.buckets.current).to.equal(2);
+      expect(body).to.not.have.property('warnings');
+      expect(suggestionScope.calledOnce).to.equal(true);
+      expect(startScan.calledOnce).to.equal(true);
+      expect(loadViewSources.calledOnce).to.equal(true);
+      expect(loadAgenticHits.called).to.equal(false);
+      // The loaders authorize their own sources; the separate pass is for a mode that reads none.
+      expect(authorizeSources.called).to.equal(false);
+      expect(sizeLine()).to.match(/^\[opportunity-view\] type=prerender mode=summary responseBytes=\d+ /);
+    });
+
+    it('mode=summary still fails closed on a denied stored source', async () => {
+      arrangeFamily('prerender', feed());
+      loadViewSources.resolves({ values: {}, states: { geoExperiments: 'not-authorized' } });
+      context.data = { mode: 'summary' };
+      expect((await get()).status).to.equal(403);
+    });
+
+    it('mode=ai-summary-matches reads the authorized feed, runs only the sources\' authorization, and returns the matching row ids', async () => {
+      arrangeFamily('prerender', feed());
+      context.data = { mode: 'ai-summary-matches', aiSummaryContains: 'product copy' };
+      const response = await get();
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expectValid('ai-summary-matches', body);
+      expect(body).to.deep.equal({
+        type: 'prerender',
+        mode: 'ai-summary-matches',
+        opportunityId: OPPORTUNITY_ID,
+        rowIds: ['page:https://www.example.com/a'],
+      });
+      const { allByOpportunityId } = context.dataAccess.Suggestion;
+      expect(suggestionScope.calledBefore(allByOpportunityId)).to.equal(true);
+      expect(authorizeSources.calledOnce).to.equal(true);
+      expect(authorizeSources.calledAfter(allByOpportunityId)).to.equal(true);
+      expect(authorizeSources.firstCall.args[1].opportunity.type).to.equal('prerender');
+      expect(startScan.called).to.equal(false);
+      expect(loadViewSources.called).to.equal(false);
+      expect(loadAgenticHits.called).to.equal(false);
+      expect(sizeLine()).to.match(/ mode=ai-summary-matches responseBytes=\d+ feedMs=\d+ sourcesMs=\d+ hitsMs=0 /);
+    });
+
+    it('answers 403 in every mode when a stored source denies the caller, and 200 on an outage', async () => {
+      const denied = { deployedPrerenderUrls: 'not-authorized' };
+      const modes = [
+        [{}, () => loadViewSources.resolves({ values: {}, states: denied })],
+        [{ mode: 'summary' }, () => loadViewSources.resolves({ values: {}, states: denied })],
+        [{ mode: 'ai-summary-matches', aiSummaryContains: 'copy' }, () => authorizeSources.resolves(denied)],
+      ];
+      for (const [data, deny] of modes) {
+        arrangeFamily('prerender', feed());
+        deny();
+        context.data = data;
+        // eslint-disable-next-line no-await-in-loop
+        const response = await get();
+        expect(response.status, JSON.stringify(data)).to.equal(403);
+      }
+      authorizeSources.resolves({ prerenderStatus: 'unavailable' });
+      context.data = { mode: 'ai-summary-matches', aiSummaryContains: 'copy' };
+      expect((await get()).status).to.equal(200);
+    });
+
+    it('mode=ai-summary-matches is denied when the feed scope is', async () => {
+      arrangeFamily('prerender', feed());
+      suggestionScope.rejects(Object.assign(new Error('denied'), { sourceState: 'not-authorized' }));
+      context.data = { mode: 'ai-summary-matches', aiSummaryContains: 'copy' };
+      expect((await get()).status).to.equal(403);
+      expect(context.dataAccess.Suggestion.allByOpportunityId.called).to.equal(false);
+    });
+
+    it('answers 400 for a mode on another type or a text without its mode, before any read', async () => {
+      const cases = [
+        ['summarization', { mode: 'summary' }],
+        ['faq', { mode: 'full' }],
+        ['prerender', { aiSummaryContains: 'copy' }],
+        ['prerender', { mode: 'ai-summary-matches' }],
+        ['prerender', { mode: 'cards' }],
+      ];
+      for (const [type, data] of cases) {
+        arrangeFamily(type);
+        context.data = data;
+        // eslint-disable-next-line no-await-in-loop
+        const response = await get();
+        expect(response.status, `${type} ${JSON.stringify(data)}`).to.equal(400);
+        expect(context.dataAccess.Suggestion.allByOpportunityId.called).to.equal(false);
+        expect(context.dataAccess.Suggestion.allByOpportunityIdAndStatus.called).to.equal(false);
       }
     });
   });

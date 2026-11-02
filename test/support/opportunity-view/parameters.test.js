@@ -12,7 +12,8 @@
 
 import { expect } from 'chai';
 import {
-  readViewQuery, readIndexQuery, queryForType, PAGE_URL_MAX_LENGTH,
+  readViewQuery, readIndexQuery, queryForType, PAGE_URL_MAX_LENGTH, VIEW_MODES,
+  AI_SUMMARY_CONTAINS_MAX_LENGTH,
 } from '../../../src/support/opportunity-view/parameters.js';
 import { pageKey } from '../../../src/support/opportunity-view/page-key.js';
 
@@ -110,6 +111,65 @@ describe('lean view parameters', () => {
       'commerce-product-page-enrichment'].forEach((type) => {
       ['true', 'false'].forEach((value) => {
         invalid(() => queryForType(type, readViewQuery({ excludeAiSummary: value })));
+      });
+    });
+  });
+
+  describe('mode and aiSummaryContains (LLMO-8464)', () => {
+    const rejected = (data, parameter) => {
+      let error;
+      try {
+        readViewQuery(data);
+      } catch (e) {
+        error = e;
+      }
+      expect(error, JSON.stringify(data)).to.be.an('error');
+      expect(error.status).to.equal(400);
+      expect(error.parameter).to.equal(parameter);
+    };
+
+    it('publishes the three modes and the search length limit', () => {
+      expect(VIEW_MODES).to.deep.equal(['full', 'summary', 'ai-summary-matches']);
+      expect(AI_SUMMARY_CONTAINS_MAX_LENGTH).to.equal(512);
+    });
+
+    it('accepts full and summary alone, and the matches mode with its text, for prerender', () => {
+      [{ mode: 'full' }, { mode: 'summary', excludeAiSummary: 'true' },
+        { mode: 'ai-summary-matches', aiSummaryContains: 'Product copy' },
+        { mode: 'ai-summary-matches', aiSummaryContains: 'x'.repeat(512), locale: 'fr_fr' },
+      ].forEach((data) => {
+        expect(queryForType('prerender', readViewQuery(data))).to.deep.equal(data);
+      });
+    });
+
+    it('rejects an unknown, blank or repeated mode before any lookup', () => {
+      ['FULL', 'cards', 'records', ' summary', '', '  ', ['summary'], ['full', 'summary']]
+        .forEach((mode) => rejected({ mode }, 'mode'));
+    });
+
+    it('keeps the text and the matches mode together, and bounds the text', () => {
+      rejected({ aiSummaryContains: 'copy' }, 'aiSummaryContains');
+      rejected({ mode: 'summary', aiSummaryContains: 'copy' }, 'aiSummaryContains');
+      rejected({ mode: 'ai-summary-matches' }, 'aiSummaryContains');
+      rejected({ mode: 'ai-summary-matches', aiSummaryContains: '   ' }, 'aiSummaryContains');
+      rejected({ mode: 'ai-summary-matches', aiSummaryContains: 'x'.repeat(513) }, 'aiSummaryContains');
+      rejected({ mode: 'ai-summary-matches', aiSummaryContains: ['a', 'b'] }, 'aiSummaryContains');
+    });
+
+    it('counts the text in characters (code points), not UTF-16 code units', () => {
+      // Each emoji is one character but two UTF-16 code units.
+      const text = '\u{1F600}'.repeat(512);
+      expect(text.length).to.equal(1024);
+      const data = { mode: 'ai-summary-matches', aiSummaryContains: text };
+      expect(queryForType('prerender', readViewQuery(data))).to.deep.equal(data);
+      rejected({ mode: 'ai-summary-matches', aiSummaryContains: `${text}x` }, 'aiSummaryContains');
+    });
+
+    it('rejects a mode on every type but prerender', () => {
+      ['info-gain', 'llm-blocked', 'toc', 'summarization', 'commerce-product-page-enrichment',
+        AGENTIC].forEach((type) => {
+        invalid(() => queryForType(type, readViewQuery({ mode: 'summary' })));
+        invalid(() => queryForType(type, readViewQuery({ mode: 'full' })));
       });
     });
   });

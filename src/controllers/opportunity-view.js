@@ -43,7 +43,7 @@ import {
   pageSuggestionStatuses,
 } from '../support/opportunity-view/page-suggestions.js';
 import {
-  PRERENDER_TYPE, buildPrerenderView, collectPrerenderTrafficUrls,
+  PRERENDER_TYPE, buildPrerenderAiSummaryMatches, buildPrerenderView, collectPrerenderTrafficUrls,
 } from '../support/opportunity-view/prerender.js';
 import { createIndexHandler } from './opportunity-view-index.js';
 import { readViewQuery, queryForType } from '../support/opportunity-view/parameters.js';
@@ -59,6 +59,7 @@ import {
   loadViewSources,
   loadAgenticHits,
   assertSuggestionFeedScope,
+  authorizeViewSources,
   startEdgeDeployedScan,
   SOURCE_STATES,
 } from '../support/opportunity-view/sources.js';
@@ -126,6 +127,17 @@ const VIEW_FAMILIES = [
     hits: collectPrerenderTrafficUrls,
     // The site-wide edge-deployed scan does not need the feed, so it runs while the feed is read.
     startsEdgeScan: true,
+    /*
+     * The lighter bodies a `mode` selects (LLMO-8464). Each still reads the authorized feed; it
+     * skips only the inputs its body does not use. `summary` (a list card's figures) needs every
+     * stored source but no traffic. `ai-summary-matches` (the summary search) needs the feed alone;
+     * a mode that skips the sources still runs their authorization (`readPlan`), so it denies
+     * exactly the callers the complete view denies.
+     */
+    modes: {
+      summary: { hits: false },
+      'ai-summary-matches': { sources: false, build: buildPrerenderAiSummaryMatches },
+    },
   },
   {
     types: PAGE_TYPES,
@@ -156,12 +168,41 @@ export function hasOpportunityView(type) {
   return VIEW_FAMILY_BY_TYPE.has(type);
 }
 
+/**
+ * The types with a `mode` that reads none of their stored sources, and so relies on
+ * `authorizeViewSources` having an access check for each of them (`hasSourceAccessChecks`, held by
+ * a unit test so a missing check fails CI rather than a request).
+ */
+export const SOURCE_SKIPPING_TYPES = Object.freeze(VIEW_FAMILIES
+  .filter((family) => Object.values(family.modes ?? {}).some((mode) => mode.sources === false))
+  .flatMap((family) => family.types));
+
 /** The suggestion statuses `type` loads, or null when the family reads no suggestions. */
 function viewStatuses(family, type) {
   if (family.read !== 'statuses') {
     return null;
   }
   return family.statuses ? family.statuses(type) : VIEW_DEFAULT_STATUSES;
+}
+
+/**
+ * What one request loads and which builder projects it. The complete view (`mode` absent or
+ * `full`) is the family as declared; a family's `modes` entry can drop the stored sources (and
+ * with them the edge scan), drop the traffic lookup, or name another builder. A mode that drops
+ * the stored sources always runs their authorization instead, so no mode can serve a caller the
+ * complete view refuses. `queryForType` has already rejected a `mode` the type does not declare.
+ */
+function readPlan(family, mode) {
+  const override = family.modes?.[mode] ?? {};
+  const readsFeed = family.read !== 'none';
+  const sources = readsFeed && override.sources !== false;
+  return {
+    build: override.build ?? family.build,
+    sources,
+    authorizesSources: readsFeed && !sources,
+    startsEdgeScan: sources && Boolean(family.startsEdgeScan),
+    hits: sources && override.hits !== false ? family.hits : undefined,
+  };
 }
 
 /**
@@ -307,6 +348,7 @@ function OpportunityViewController(ctx) {
         return notFound('Opportunity view not found');
       }
       query = queryForType(type, query);
+      const plan = readPlan(family, query.mode);
 
       // Stage timings for the size line at the end: where a slow view spends its time. The feed
       // stage is the suggestion route's authorization plus the suggestion reads.
@@ -329,7 +371,7 @@ function OpportunityViewController(ctx) {
 
       // The scan authorizes itself, and only starts once the feed scope is allowed. It is not
       // looked at until the sources are loaded, where a failure is classified as an inline scan's.
-      if (family.startsEdgeScan) {
+      if (plan.startsEdgeScan) {
         edgeScan = startEdgeDeployedScan(ctx, { siteEntity: site, site: { id: siteId } });
       }
 
@@ -406,19 +448,30 @@ function OpportunityViewController(ctx) {
       const lookupHits = async (from) => {
         const hitsStart = Date.now();
         try {
-          return await loadAgenticHits(ctx, from, family.hits(from));
+          return await loadAgenticHits(ctx, from, plan.hits(from));
         } finally {
           hitsMs = Date.now() - hitsStart;
         }
       };
-      if (family.read !== 'none') {
+      if (plan.authorizesSources) {
+        // No source is read, but each one's authorization still runs: a caller the complete view
+        // refuses (for example an organization without the LLMO entitlement) is refused here too.
+        // An outage of a check does not fail the request, as it only degrades the complete view.
+        const sourcesStart = Date.now();
+        const states = await authorizeViewSources(ctx, input);
+        sourcesMs = Date.now() - sourcesStart;
+        if (deniedSource(states)) {
+          return forbidden('Opportunity view source denied');
+        }
+      }
+      if (plan.sources) {
         // The hits lookup depends only on the feed when no scoping parameter was asked, so it can
         // run beside the sources. It starts only here, after the suggestion feed scope and the feed
         // read, and its outcome is not looked at until the sources have been checked below, so a
         // source denial, a rejected query or an unresolvable scope still answers exactly as it did
         // when the lookup came last. A request that asks for a scope (a commerce `storeView`) keeps
         // that order, because the scoped URL set depends on the commerce config the sources load.
-        if (family.hits && !scopeAsked(family, query)) {
+        if (plan.hits && !scopeAsked(family, query)) {
           earlyHits = startEarly(() => lookupHits(input));
         }
         const sourcesStart = Date.now();
@@ -437,7 +490,7 @@ function OpportunityViewController(ctx) {
           throw error;
         }
         input = { ...input, sourceInputs: values, sourceStates: states };
-        if (family.hits) {
+        if (plan.hits) {
           // Merged only now: the hits state is not a source state until the denial check has run,
           // or a denied traffic lookup would turn a degraded 200 into a 403.
           const hits = earlyHits ? await unwrapEarly(earlyHits) : await lookupHits(input);
@@ -456,7 +509,7 @@ function OpportunityViewController(ctx) {
       let buildMs = 0;
       try {
         const buildStart = Date.now();
-        view = family.build(family.extend
+        view = plan.build(family.extend
           ? family.extend(input, { opportunity })
           : input);
         buildMs = Date.now() - buildStart;
@@ -479,7 +532,9 @@ function OpportunityViewController(ctx) {
         const stages = Object.entries({
           feedMs, sourcesMs, hitsMs, buildMs,
         }).map(([stage, ms]) => `${stage}=${ms}`).join(' ');
-        ctx.log.info(`[opportunity-view] type=${view.type} responseBytes=${bytes} ${stages}`);
+        // A lighter body names its mode, so its timings are not read as a complete view's.
+        const mode = query.mode && query.mode !== 'full' ? ` mode=${query.mode}` : '';
+        ctx.log.info(`[opportunity-view] type=${view.type}${mode} responseBytes=${bytes} ${stages}`);
       }
       return ok(view, { 'cache-control': 'no-store' });
     } catch (error) {

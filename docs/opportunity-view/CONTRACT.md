@@ -58,7 +58,7 @@ pins that name and the route's LLMO-only gating.
   through, so a consumer never renders a `javascript:` value this view handed it. Raw internal
   data, localization maps, source versions, and telemetry do not escape through the body.
 
-No pagination in the first contract version: return the complete view dataset. Info Gain's terminal top-ten list is a domain slice, not pagination. Never silently truncate a response to satisfy transport size. Later opt-in pagination can be additive; changing the full-set default requires a consumer-contract decision. A field the client explicitly asks to leave out (Prerender's `excludeAiSummary`, see "Prerender: `excludeAiSummary`") is not truncation: every row is still returned, and the default response is unchanged.
+No pagination in the first contract version: return the complete view dataset. Info Gain's terminal top-ten list is a domain slice, not pagination. Never silently truncate a response to satisfy transport size. Later opt-in pagination can be additive; changing the full-set default requires a consumer-contract decision. A field the client explicitly asks to leave out (Prerender's `excludeAiSummary`, see "Prerender: `excludeAiSummary`") is not truncation: every row is still returned, and the default response is unchanged. Nor is a lighter body a client asks for by name (Prerender's `mode`, see "Prerender: modes"): it answers a different, complete question, and without the parameter the response is unchanged.
 
 ## Authorization and input loading
 
@@ -82,7 +82,7 @@ Stored opportunity content is independent of the suggestion feed. Suggestion-der
 
 Each family owns its domain calculations. The shell does not summarize returned rows or impose a universal project/filter/facet/sort pipeline.
 
-Clients own tabs, presentation sorting, free-text search, and CSV formatting when those operations are expressible from the emitted data. Server parameters remain only for domain arithmetic or input selection, such as Agentic period/agent attribution, Commerce store scope, and Summarization citation context. The one exception is Prerender's `excludeAiSummary`: it selects no rows and changes no arithmetic, it only leaves one heavy field out of the body (see "Prerender: `excludeAiSummary`").
+Clients own tabs, presentation sorting, free-text search, and CSV formatting when those operations are expressible from the emitted data. Server parameters remain only for domain arithmetic or input selection, such as Agentic period/agent attribution, Commerce store scope, and Summarization citation context. The one exception is Prerender's `excludeAiSummary`: it selects no rows and changes no arithmetic, it only leaves one heavy field out of the body (see "Prerender: `excludeAiSummary`"). Prerender's `mode` is the other: it selects a lighter body for a named consumer need, the list card's figures or the search over the summaries the lean body leaves out (see "Prerender: modes").
 
 ### Identity and grouped actions
 
@@ -94,7 +94,7 @@ Clients own tabs, presentation sorting, free-text search, and CSV formatting whe
 
 ### Ranking and exports
 
-Prerender uses a **global** traffic-normalization ceiling for a stable score across tabs. This is an intentional change from selected-bucket normalization, not a parity claim. Its high-impact display is uncapped; the 100-target deployment limit belongs to the deploy operation. TOC/Summarization retain their type-specific parent high-impact selection before tab narrowing and their documented top-100 display rule.
+Prerender uses a **global** traffic-normalization ceiling for a stable score across tabs. This is an intentional change from selected-bucket normalization, not a parity claim. Its high-impact display is uncapped; the 100-target deployment limit belongs to the deploy operation. Next to it, every page and path row carries `highImpactTabScores`, the app's own per-tab score, and the report carries `highImpactDeploySuggestionIds`, the app's domain-wide tracking list, so a client can reproduce the app's high-impact order and deploy payload exactly (see "Prerender: modes"). TOC/Summarization retain their type-specific parent high-impact selection before tab narrowing and their documented top-100 display rule.
 
 CSV generation is client-side. Each exportable type declares the dataset with client tabs cleared, relevant server input selectors retained, granularity, and exact columns. FAQ/TOC/Summarization/Readability/Freshness flatten nested suggestion content; Agentic/Prerender export rows. Curated raw export metrics are included when the selected export needs them. Commerce has no export. Exact definitions and content fields must be pinned by schemas and fixtures before cutover.
 
@@ -160,7 +160,8 @@ GET /sites/{siteId}/opportunities/{opportunityId}/suggestions/{suggestionId}
   summary available" for that row, not as a failure of the view.
 - No consumer needs the summary of every row at once: the UI expanded row needs one, the gated
   preview up to three, and the MCP only the rows it returns. UI free-text search over the summary
-  text is the one exception; it is decided with pagination (RFC #109, Leg 3, Phase 5).
+  text was the one exception; RFC #109, Leg 3, Phase 5 (LLMO-8464) answers it with
+  `mode=ai-summary-matches` rather than pagination (see "Prerender: modes").
 
 `PENDING_VALIDATION` is part of the default set: a suggestion awaiting validation is pending
 work, and it tiers directly after `NEW`. Families that read every status always included it.
@@ -183,6 +184,66 @@ every status.
 One consequence is customer-visible and intended. On `commerce-product-page-enrichment`, whose
 buckets are exclusive, a `PENDING_VALIDATION` suggestion appears under `current`, where that UI
 gives it no tab at all.
+
+### Prerender: modes
+
+`prerender` also declares `mode` (LLMO-8464, RFC #109, Leg 3, Phase 5). Every mode answers to the
+same authorization and reads the same authorized suggestion feed; a mode only skips the inputs its
+body does not use. `ai-summary-matches` reads no stored source, but it still runs the authorization
+each one re-asserts before its read (site access, the LLMO entitlement, the source route's FACS and
+S2S capability; `authorizeViewSources` in `sources.js`, through the same access functions the
+loaders call), so it answers 403 to exactly the callers the complete view refuses. An outage of one
+of those checks does not fail it, as an outage only degrades the complete view. Its body carries no
+`warnings`, by design: it reads no source data, so an access-check outage changes nothing it
+returns, and the check is logged (`source access check failed`).
+
+| `mode` | Body | Reads | For |
+|---|---|---|---|
+| `full` (default) | the complete view | feed, every stored source, live traffic | the detail page, the MCP |
+| `summary` | `LeanOpportunityPrerenderSummaryOnly`: identity, `summary`, `warnings` | feed, every stored source; no live traffic | a list card's figures, one request per site |
+| `ai-summary-matches` | `LeanOpportunityPrerenderAiSummaryMatches`: `rowIds` | feed; every stored source's authorization, no read | the page's free-text search |
+
+- Any other value, a blank or a repeated value is 400 `Invalid opportunity view parameter: mode`.
+  Any other type that receives it is 400. `excludeAiSummary` is accepted with every mode and only
+  changes the complete view.
+- `summary` is the complete view's `summary`, computed by the same code from the same inputs. The
+  summary never reads live traffic, so the request does not load it and `warnings` never carries a
+  `traffic-*` code. The stored-source rules are unchanged: a denial is 403, an outage a warning.
+- `ai-summary-matches` needs `aiSummaryContains` (1 to 512 characters, counted in code points, not
+  only whitespace), and that parameter is rejected with any other mode. `rowIds` are the `id`s of
+  the page rows whose stored summary contains the text, case-insensitively and untrimmed, as the
+  app's search matches it, sorted. The rows are the view's canonical rows, so a duplicated URL is
+  matched by the summary of the row the view keeps. Domain and path rows never carry a summary (0
+  of 6,975 domain and 0 of 26 path suggestions in prod on 2026-11-02 had one). The ids come from
+  the feed at request time: a client that matches them against a view it fetched at another time
+  ignores an id with no row there.
+
+Three fields serve a client that renders the app from the lean view:
+
+- `hasAiSummary` on every page row, present with and without `excludeAiSummary`: whether the page
+  has a non-empty stored summary. The app offers to expand exactly those rows.
+- `highImpactTabScores` on page and path rows (null on domain rows): the app's own high-impact score
+  for each tab its high-impact filter places the row in. It is `highImpactScore`'s formula with the
+  app's ceiling: the highest eligible traffic (live traffic >= 20, page and path rows) of that tab,
+  not of the whole view. The filter's tab rule differs from `buckets` in one term: a running
+  experiment does not make a row Fixed there, so such a row is scored for Current (reproduced, not
+  fixed). Null below the floor or when traffic failed; when a deployment source failed, Current and
+  Fixed are null too, because the rows of those tabs, and so their ceilings, are unknown.
+- `report.highImpactDeploySuggestionIds`: the suggestion ids the app attaches to a domain-wide
+  deploy so the experiment tracks those pages. The Current tab's eligible PAGE rows, scored against
+  their own highest traffic (path rows excluded, unlike the tab scores), best first, at most 100,
+  with a synthetic id dropped after the cut. The app breaks a tie in score by its table order, which
+  for an equal traffic is storage order; the view breaks it by traffic, then URL, then id, so it is
+  stable. Null when traffic or a deployment source failed.
+
+`highImpactScore`, the global score, is unchanged; the MCP sorts by it.
+
+What the modes cost, from the stage timings of the complete view in prod (CloudWatch, 2026-10-19
+to 2026-11-02, 84 prerender views, measured before the modes shipped): the feed read, which is
+about all an `ai-summary-matches` request does, was p50 132 ms, p95 1.2 s, max 1.8 s; the feed
+plus the stored sources, a `summary` request without the traffic lookup it skips (up to 4.5 s),
+was p50 390 ms, p95 3.2 s, max 3.6 s. The largest view in that window (7.5 MB uncompressed) read
+its feed in about 1.0 s and its sources in about 2.0 s.
 
 ### The opportunity's title travels in the report
 
@@ -548,10 +609,11 @@ The fix for now is `excludeAiSummary` plus the per-suggestion read path (see "Pr
 does not send it still gets 413 on the largest views; that is accepted, because the default response
 does not change.
 
-Pagination is the general fix. It is planned for RFC #109, Leg 3, Phase 5, together with server-side
-filter and sort, and it arrives as an opt-in parameter, because the full set is the current contract
-and a client that does not ask for pages must keep getting all of them. It is not a quick add-on,
-for three reasons:
+Pagination is the general fix, and it would arrive as an opt-in parameter, because the full set is
+the current contract and a client that does not ask for pages must keep getting all of them. Phase 5
+of RFC #109, Leg 3 (LLMO-8464) did not need it: `excludeAiSummary` keeps the largest views under the
+limit, and the one consumer need that read every summary, the UI's free-text search, is served by
+`mode=ai-summary-matches` (see "Prerender: modes"). It is not a quick add-on, for three reasons:
 
 - `summary.buckets`, the global high-impact ceiling, `report` and `segments` are computed over all
   rows, so each page request would still read every suggestion and source.

@@ -221,6 +221,7 @@ describe('lean Opportunity view native sources', () => {
   let loadAgenticHits;
   let startEdgeDeployedScan;
   let assertSuggestionFeedScope;
+  let authorizeViewSources;
   let hasAccess;
   let flag;
   let bindings;
@@ -278,6 +279,7 @@ describe('lean Opportunity view native sources', () => {
     loadAgenticHits = module.loadAgenticHits;
     startEdgeDeployedScan = module.startEdgeDeployedScan;
     assertSuggestionFeedScope = module.assertSuggestionFeedScope;
+    authorizeViewSources = module.authorizeViewSources;
   }
 
   /** Drive which extras load by the raw opportunity type, and the FACS product header. */
@@ -2369,6 +2371,79 @@ describe('lean Opportunity view native sources', () => {
    * `opportunity:read` alone must not read rows through the view. So this drives the real
    * function and asserts the capability by name.
    */
+  describe('authorizeViewSources (LLMO-8464)', () => {
+    const { OK, NOT_AUTHORIZED, UNAVAILABLE } = SOURCE_STATES;
+    const PRERENDER_SOURCES = [
+      'deployedPrerenderUrls', 'edgeDeployedUrls', 'geoExperiments', 'prerenderStatus',
+    ];
+    const sorted = (states) => Object.fromEntries(Object.entries(states).sort());
+
+    it('runs every prerender source\'s authorization and reads nothing', async () => {
+      asType('prerender');
+      const states = await authorizeViewSources(context, input);
+      expect(sorted(states))
+        .to.deep.equal(Object.fromEntries(PRERENDER_SOURCES.map((id) => [id, OK])));
+      // Site access once per source, the sheet's with the LLMO entitlement.
+      expect(hasAccess.callCount).to.equal(4);
+      expect(hasAccess.getCalls().filter((call) => call.args[2] === 'LLMO')).to.have.length(1);
+      expect(context.s3.s3Client.send.called).to.equal(false);
+      expect(query.called).to.equal(false);
+      expect(context.dataAccess.Opportunity.allBySiteId.called).to.equal(false);
+      expect(context.dataAccess.GeoExperiment.allBySiteId.called).to.equal(false);
+      expect(context.log.warn.called).to.equal(false);
+    });
+
+    it('reports a missing LLMO entitlement as a denial of the deployed-prerender sheet alone', async () => {
+      asType('prerender');
+      hasAccess.callsFake(async (_site, _scope, product) => {
+        if (product === 'LLMO') {
+          throw new EntitlementDenialError('Missing entitlement');
+        }
+        return true;
+      });
+      const states = await authorizeViewSources(context, input);
+      expect(states.deployedPrerenderUrls).to.equal(NOT_AUTHORIZED);
+      expect([states.edgeDeployedUrls, states.prerenderStatus, states.geoExperiments])
+        .to.deep.equal([OK, OK, OK]);
+      expect(context.log.warn.calledWithMatch(
+        '[opportunity-view] source access check failed source=deployedPrerenderUrls state=not-authorized',
+      )).to.equal(true);
+    });
+
+    it('denies every source on a site access or S2S capability denial, and reports a failed lookup as an outage', async () => {
+      asType('prerender');
+      hasAccess.resolves(false);
+      expect(Object.values(await authorizeViewSources(context, input)))
+        .to.deep.equal(Array(4).fill(NOT_AUTHORIZED));
+
+      hasAccess.resolves(true);
+      context.attributes.authInfo.isS2SConsumer = () => true;
+      hasS2SCapability.resolves({ allowed: false });
+      expect(Object.values(await authorizeViewSources(context, input)))
+        .to.deep.equal(Array(4).fill(NOT_AUTHORIZED));
+
+      delete context.attributes.authInfo.isS2SConsumer;
+      hasAccess.callsFake(async (_site, _scope, product) => {
+        if (product === 'LLMO') {
+          throw new Error('Missing entitlement lookup failed: connection reset');
+        }
+        return true;
+      });
+      const outage = await authorizeViewSources(context, input);
+      expect(outage.deployedPrerenderUrls).to.equal(UNAVAILABLE);
+    });
+
+    it('checks nothing for a type without stored sources and refuses a type it cannot check', async () => {
+      asType('generic-opportunity');
+      expect(await authorizeViewSources(context, input)).to.deep.equal({});
+      expect(await authorizeViewSources(context)).to.deep.equal({});
+      asType('summarization');
+      await expect(authorizeViewSources(context, input))
+        .to.be.rejectedWith('No access check for source: citationsSheet');
+      expect(hasAccess.called).to.equal(false);
+    });
+  });
+
   describe('assertSuggestionFeedScope', () => {
     const ids = { siteId: SITE_ID, opportunityId: 'opportunity-id' };
 

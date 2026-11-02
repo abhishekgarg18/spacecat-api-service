@@ -16,7 +16,9 @@ carries no product-tier filtering of any kind.
 **Large prerender views.** The largest prerender views exceed the 6 MB Lambda response limit and
 answer 413. Send `?excludeAiSummary=true` to leave the heavy `aiSummary` field out of the page rows,
 and read it per row from the native suggestion route when needed. See "Prerender:
-`excludeAiSummary`" and "Response size" in [`CONTRACT.md`](CONTRACT.md).
+`excludeAiSummary`" and "Response size" in [`CONTRACT.md`](CONTRACT.md). Prerender's `mode`
+selects a lighter body: `summary` (a list card's figures, no traffic read) or `ai-summary-matches`
+with `aiSummaryContains` (the page rows whose summary contains a text). See "Prerender: modes".
 
 Its collection sibling is the **opportunity index**, one row per eligible LLMO opportunity of an
 organization or brand, flagged with whether a view exists and with its active-suggestion count:
@@ -117,6 +119,10 @@ own and the synthetic one, as the app does. `activeSuggestions: null` means unkn
    `examples.yaml` use kebab-case `lean-opportunity-*` and are not filtered.
 4. **A total row comparator.** See "Ordering is part of the contract"; tie-breaking on arrival order
    is a defect, not a style choice.
+5. **A new stored source comes in three parts.** Its access function in `sources.js` (site access,
+   entitlement, source route scope), which its loader calls before the read; its `LOADERS` entry;
+   and its `SOURCE_ACCESS` entry. A `mode` that skips the sources (Prerender `ai-summary-matches`)
+   runs only the access functions, and a unit test fails when one is missing.
 
 The ordering around the table is fixed: query validation, site access, the opportunity, type-scoped
 query validation, the suggestion-feed scope check, the suggestion read with dedup, stored sources,

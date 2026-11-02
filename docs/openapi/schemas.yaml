@@ -22788,13 +22788,17 @@ LeanOpportunityPrerenderView:
     (traffic normalized against the global eligible maximum, blended with the
     valuable tier and content gain); it is a deliberate greenfield normalization,
     not the old per-bucket score, and the client's high-impact view is uncapped
-    for this family. buckets, deployed, and edgeDeployed are nullable where a
-    deployment source could not be evaluated. Rows are reconciled with
+    for this family. highImpactTabScores is the app's own per-tab score (traffic
+    normalized against the eligible maximum of the row's tab), so a client can
+    reproduce the app's high-impact order exactly; report.highImpactDeploySuggestionIds
+    is the app's domain-wide tracking list. buckets, deployed, and edgeDeployed are
+    nullable where a deployment source could not be evaluated. Rows are reconciled with
     the site's experiment records (in progress, then completed, then failed or
     cancelled, then the stored marker); when the records cannot be read, the rows
     reconcile by their stored markers alone and experiments-unavailable is warned.
-    No server-side query parameters;
-    tabs, search, sort, and the high-impact view are client-side.
+    Tabs, search, sort, and the high-impact view are client-side; the `mode`
+    parameter selects a lighter body instead (LeanOpportunityPrerenderSummaryOnly,
+    LeanOpportunityPrerenderAiSummaryMatches).
   properties:
     type:
       type: string
@@ -22897,7 +22901,7 @@ LeanOpportunityPrerenderSummary:
 LeanOpportunityPrerenderReport:
   type: object
   additionalProperties: false
-  required: [segments, optimizedUrls]
+  required: [segments, optimizedUrls, highImpactDeploySuggestionIds]
   properties:
     segments:
       type: array
@@ -22921,6 +22925,19 @@ LeanOpportunityPrerenderReport:
       description: |
         Plain count of pages already not needing prerender per status.json (count
         only, D13); null when status.json (prerenderStatus) is unavailable.
+    highImpactDeploySuggestionIds:
+      type: [array, 'null']
+      maxItems: 100
+      description: |
+        The suggestion ids the app attaches to a domain-wide deploy so the experiment
+        tracks those pages: the Current tab's page rows with live traffic >= 20, scored
+        against the highest traffic among them (path rows excluded), best first, at most
+        100. A tie in score is broken by traffic, then URL, then id. Null when the
+        traffic source or a deployment source failed, because the eligible set is then
+        unknown.
+      items:
+        type: string
+        minLength: 1
 
 LeanOpportunityPrerenderDomainRow:
   type: object
@@ -22940,6 +22957,7 @@ LeanOpportunityPrerenderDomainRow:
     - deployed
     - edgeStatus
     - highImpactScore
+    - highImpactTabScores
     - buckets
   properties:
     id:
@@ -22983,6 +23001,9 @@ LeanOpportunityPrerenderDomainRow:
     highImpactScore:
       type: 'null'
       description: Always null for domain rows (pinned, not ranked).
+    highImpactTabScores:
+      type: 'null'
+      description: Always null for domain rows (pinned, not ranked).
     buckets: &leanPrerenderRowBuckets
       type: array
       description: |
@@ -23011,6 +23032,7 @@ LeanOpportunityPrerenderPathRow:
     - deployed
     - edgeStatus
     - highImpactScore
+    - highImpactTabScores
     - buckets
     - pathPattern
     - urlCount
@@ -23053,6 +23075,25 @@ LeanOpportunityPrerenderPathRow:
     highImpactScore:
       type: [number, 'null']
       description: Global high-impact score for eligible rows (live traffic >= 20, global ceiling); null below the floor or when agenticHits failed.
+    highImpactTabScores: &leanPrerenderTabScores
+      type: [object, 'null']
+      additionalProperties: false
+      description: |
+        The app's own high-impact score, one per tab the row is in for the app's
+        high-impact filter: traffic normalized against the highest eligible traffic
+        (live traffic >= 20, page and path rows) of that tab, blended with the valuable
+        tier and content gain as in highImpactScore. That filter's tab rule differs from
+        `buckets` in one term: a running experiment does not make a row Fixed, so such a
+        row is scored for Current. Null below the floor, when agenticHits failed, and for
+        Current and Fixed when a deployment source failed (the row's tab, and so the
+        tab's ceiling, is then unknown; Ignored stays scored).
+      properties:
+        current:
+          type: number
+        fixed:
+          type: number
+        ignored:
+          type: number
     buckets: *leanPrerenderRowBuckets
     pathPattern:
       type: [string, 'null']
@@ -23081,8 +23122,10 @@ LeanOpportunityPrerenderPageRow:
     - deployed
     - edgeStatus
     - highImpactScore
+    - highImpactTabScores
     - wordCountBefore
     - wordCountAfter
+    - hasAiSummary
     - buckets
     - covered
     - valuable
@@ -23124,6 +23167,7 @@ LeanOpportunityPrerenderPageRow:
     highImpactScore:
       type: [number, 'null']
       description: Global high-impact score for eligible rows; null below the floor, for domain rows, and whenever agenticHits failed.
+    highImpactTabScores: *leanPrerenderTabScores
     wordCountBefore:
       type: [number, 'null']
     wordCountAfter:
@@ -23137,6 +23181,12 @@ LeanOpportunityPrerenderPageRow:
         rows then reads `data.aiSummary` from
         `GET /sites/{siteId}/opportunities/{opportunityId}/suggestions/{suggestionId}`,
         keyed by the row's `suggestionId`.
+    hasAiSummary:
+      type: boolean
+      description: |
+        Whether the page has a non-empty stored summary. Present whether or not the
+        request sends `excludeAiSummary=true`, so a client that leaves the summaries out
+        still knows which rows have one (the app offers to expand exactly those rows).
     buckets:
       oneOf:
         - type: array
@@ -23152,6 +23202,79 @@ LeanOpportunityPrerenderPageRow:
       type: [boolean, 'null']
     valuable:
       type: [boolean, 'null']
+
+LeanOpportunityPrerenderSummaryOnly:
+  type: object
+  additionalProperties: false
+  required: [type, mode, opportunityId, asOf, opportunityUpdatedAt, opportunityStatus, summary]
+  description: |
+    The Prerender view with `mode=summary`: the identity, the summary and the warnings of
+    the complete view, and nothing else. `summary` is computed by the same code from the
+    same inputs, so it equals the complete view's `summary` for the same feed. The
+    request reads no live traffic, which the summary does not use, so `warnings` never
+    carries a `traffic-*` code. Built for a list card's figures (one request per site).
+  properties:
+    type:
+      type: string
+      enum: [prerender]
+    mode:
+      type: string
+      enum: [summary]
+    opportunityId:
+      type: string
+      minLength: 1
+    asOf:
+      type: [string, 'null']
+      format: date-time
+      description: Maximum valid recorded timestamp among the opportunity and visible inputs; null when none is valid.
+    opportunityUpdatedAt: *leanOpportunityUpdatedAt
+    opportunityStatus: *leanOpportunityStatus
+    summary:
+      $ref: '#/LeanOpportunityPrerenderSummary'
+    warnings:
+      type: array
+      description: |
+        One code per degraded stored source, in the complete view's fixed order; omitted
+        when every source is healthy.
+      items:
+        type: string
+        enum:
+          - edge-deployment-unavailable
+          - prerender-deployment-unavailable
+          - scrape-status-unavailable
+          - experiments-unavailable
+
+LeanOpportunityPrerenderAiSummaryMatches:
+  type: object
+  additionalProperties: false
+  required: [type, mode, opportunityId, rowIds]
+  description: |
+    The Prerender view with `mode=ai-summary-matches&aiSummaryContains=<text>`: the ids of
+    the page rows whose stored summary contains the text, case-insensitively, as the app's
+    free-text search matches it. Each id is the `id` of a page row of the complete view.
+    The request reads the authorized suggestion feed only, after running every stored
+    source's authorization without reading it, so it answers 403 to the callers the complete
+    view refuses. Built for the page's search over
+    the summaries a view requested with `excludeAiSummary=true` leaves out.
+  properties:
+    type:
+      type: string
+      enum: [prerender]
+    mode:
+      type: string
+      enum: [ai-summary-matches]
+    opportunityId:
+      type: string
+      minLength: 1
+    rowIds:
+      type: array
+      description: |
+        Matching page row ids (`page:<url>`), sorted; empty when nothing matches. Computed
+        from the feed at request time: a client matching them against a view it fetched at
+        another time ignores an id with no row there.
+      items:
+        type: string
+        minLength: 1
 
 # ---------------------------------------------------------------------------
 # Lean Robots Blocking view (llm-blocked)

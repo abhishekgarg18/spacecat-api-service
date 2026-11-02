@@ -17,11 +17,20 @@ import { pageKey } from './page-key.js';
 const AGENTIC = ['period', 'agentType', 'userAgent', 'category', 'country'];
 const CITATIONS = ['platform', 'category', 'region', 'channel', 'citationWindow'];
 /*
- * Prerender only. An opt-out of the one heavy row field: the largest prerender views exceed the
- * 6 MB Lambda response limit with it (LLMO-8459). See "Response size" in CONTRACT.md.
+ * Prerender only. `excludeAiSummary` opts out of the one heavy row field: the largest prerender
+ * views exceed the 6 MB Lambda response limit with it (LLMO-8459). `mode` selects a lighter body
+ * (LLMO-8464): `summary` for the list cards, `ai-summary-matches` (with `aiSummaryContains`) for
+ * the page's free-text search over the summaries the lean view leaves out. See "Prerender: modes"
+ * in CONTRACT.md.
  */
-const PRERENDER = ['excludeAiSummary'];
+const PRERENDER = ['excludeAiSummary', 'mode', 'aiSummaryContains'];
 const PARAMETERS = new Set(['locale', 'storeView', ...AGENTIC, ...CITATIONS, ...PRERENDER]);
+
+/** `mode`: the complete view (the default), its summary only, or the summary-search matches. */
+export const VIEW_MODES = Object.freeze(['full', 'summary', 'ai-summary-matches']);
+
+/** The longest `aiSummaryContains` accepted (the longest stored summary in prod: 2,804). */
+export const AI_SUMMARY_CONTAINS_MAX_LENGTH = 512;
 const PLATFORMS = new Set([
   'all', 'openai', 'chatgpt', 'google-ai-overview', 'google-ai-mode',
   'gemini', 'perplexity', 'copilot',
@@ -29,6 +38,7 @@ const PLATFORMS = new Set([
 /** Parameters that are a single selection for every family that accepts them. */
 const SCALARS = new Set([
   'locale', 'storeView', 'platform', 'channel', 'citationWindow', 'excludeAiSummary',
+  'mode', 'aiSummaryContains',
 ]);
 const CITATION_WINDOW = 'last-4-weeks';
 /** The two literal values a boolean flag accepts; anything else is a 400, not a guess. */
@@ -78,8 +88,20 @@ export function readViewQuery(data) {
     if (key === 'excludeAiSummary' && !BOOLEANS.has(value)) {
       throw invalid(key);
     }
+    if (key === 'mode' && !VIEW_MODES.includes(value)) {
+      throw invalid(key);
+    }
+    // Counted in code points, as the OpenAPI `maxLength` counts them, not UTF-16 code units.
+    if (key === 'aiSummaryContains' && [...value].length > AI_SUMMARY_CONTAINS_MAX_LENGTH) {
+      throw invalid(key);
+    }
     query[key] = Array.isArray(value) ? [...value] : value;
   });
+  // The search text and its mode come together: a text without the mode would be ignored, and the
+  // mode without a text has nothing to match.
+  if ((query.aiSummaryContains !== undefined) !== (query.mode === 'ai-summary-matches')) {
+    throw invalid('aiSummaryContains');
+  }
   return query;
 }
 

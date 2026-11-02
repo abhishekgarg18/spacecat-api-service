@@ -263,6 +263,66 @@ export default function opportunityViewPageTests(getHttpClient, seeders) {
         }
       });
 
+      it('marks the rows that have a summary and carries the tab scores and the deploy list', async () => {
+        const full = await getHttpClient().admin.get(PRERENDER_PATH);
+        const lean = await getHttpClient().admin.get(`${PRERENDER_PATH}?excludeAiSummary=true`);
+        expect(full.status).to.equal(200);
+        const pages = full.body.rows.filter((row) => row.class === 'page');
+        pages.forEach((row) => expect(row.hasAiSummary, row.id)
+          .to.equal(typeof row.aiSummary === 'string' && row.aiSummary.length > 0));
+        expect(pages.some((row) => row.hasAiSummary)).to.equal(true);
+        // The flag survives the opt-out: it is how a lean client knows which rows expand.
+        expect(lean.body.rows.filter((row) => row.class === 'page').map((row) => row.hasAiSummary))
+          .to.deep.equal(pages.map((row) => row.hasAiSummary));
+        full.body.rows.forEach((row) => expect(row, row.id).to.have.property('highImpactTabScores'));
+        // Every source resolves for the admin, so the list is known rather than null. The fixture's
+        // domain-wide deployment covers every page, so no page row has a Current score and the
+        // list is empty; the unit tests hold a non-empty one.
+        expect(full.body.summary.isDomainWideDeployed).to.equal(true);
+        expect(pages.some((row) => typeof row.highImpactTabScores?.current === 'number'))
+          .to.equal(false);
+        expect(full.body.report.highImpactDeploySuggestionIds).to.deep.equal([]);
+      });
+
+      it('mode=summary answers the complete view\'s summary and nothing else', async () => {
+        const full = await getHttpClient().admin.get(PRERENDER_PATH);
+        const res = await getHttpClient().admin.get(`${PRERENDER_PATH}?mode=summary&excludeAiSummary=true`);
+        expect(res.status).to.equal(200);
+        expect(res.body).to.include({ type: 'prerender', mode: 'summary', opportunityId: PRERENDER_ID });
+        expect(res.body.summary).to.deep.equal(full.body.summary);
+        expect(res.body).to.not.have.any.keys('rows', 'report');
+        // It reads no traffic, so it never reports a traffic code.
+        (res.body.warnings ?? []).forEach((code) => expect(code).to.not.match(/^traffic-/));
+      });
+
+      it('mode=ai-summary-matches returns exactly the page rows whose summary contains the text', async () => {
+        const full = await getHttpClient().admin.get(PRERENDER_PATH);
+        const target = full.body.rows.find((row) => row.class === 'page' && row.hasAiSummary);
+        const word = target.aiSummary.split(/\s+/).find((part) => part.length > 5) ?? target.aiSummary;
+        const text = word.toUpperCase();
+        const res = await getHttpClient().admin.get(
+          `${PRERENDER_PATH}?mode=ai-summary-matches&aiSummaryContains=${encodeURIComponent(text)}`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.include({ type: 'prerender', mode: 'ai-summary-matches' });
+        const expected = full.body.rows
+          .filter((row) => row.class === 'page' && typeof row.aiSummary === 'string'
+            && row.aiSummary.toLowerCase().includes(text.toLowerCase()))
+          .map((row) => row.id)
+          .sort();
+        expect(res.body.rowIds).to.deep.equal(expected);
+        expect(res.body.rowIds).to.include(target.id);
+      });
+
+      it('rejects a search text without its mode, the mode without a text, and an unknown mode', async () => {
+        for (const query of ['aiSummaryContains=copy', 'mode=ai-summary-matches',
+          'mode=summary&aiSummaryContains=copy', 'mode=cards', 'mode=summary&mode=full']) {
+          // eslint-disable-next-line no-await-in-loop
+          const res = await getHttpClient().admin.get(`${PRERENDER_PATH}?${query}`);
+          expect(res.status, query).to.equal(400);
+        }
+      });
+
       it('nulls the score when the scrape has not run, rather than inventing a zero', async () => {
         await client.send(new DeleteObjectCommand({ Bucket: SCRAPER_BUCKET, Key: STATUS_KEY }));
         const res = await getHttpClient().admin.get(PRERENDER_PATH);
@@ -297,6 +357,23 @@ export default function opportunityViewPageTests(getHttpClient, seeders) {
           .forEach((row) => expect(row.buckets, row.id).to.be.an('array'));
         expect(res.body.summary.isDomainWideDeployed).to.equal(true);
         expect(res.body.rows).to.be.an('array').that.is.not.empty;
+      });
+
+      it('names the same degraded source, and nulls the same counts, in mode=summary', async () => {
+        const res = await getHttpClient().user.get(`${PRERENDER_PATH}?mode=summary`);
+        expect(res.status).to.equal(200);
+        expect(res.body.warnings).to.deep.equal(['prerender-deployment-unavailable']);
+        expect(res.body.summary.buckets.current).to.equal(null);
+        expect(res.body.summary.buckets.fixed).to.equal(null);
+      });
+
+      it('serves the summary search to the same user: the failed lookup is an outage, not a denial', async () => {
+        const res = await getHttpClient().user.get(
+          `${PRERENDER_PATH}?mode=ai-summary-matches&aiSummaryContains=a`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.include({ type: 'prerender', mode: 'ai-summary-matches' });
+        expect(res.body.rowIds).to.be.an('array').that.is.not.empty;
       });
 
       it('still answers 400 for a malformed query, decided before any source is read', async () => {

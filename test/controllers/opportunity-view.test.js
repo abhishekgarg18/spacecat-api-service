@@ -15,7 +15,8 @@ import sinon from 'sinon';
 import esmock from 'esmock';
 import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
-import { VIEW_FAILURES } from '../../src/controllers/opportunity-view.js';
+import { VIEW_FAILURES, SOURCE_SKIPPING_TYPES } from '../../src/controllers/opportunity-view.js';
+import { hasSourceAccessChecks } from '../../src/support/opportunity-view/sources.js';
 import { buildGenericNarrativeView as realNarrativeBuild } from '../../src/support/opportunity-view/generic-narrative.js';
 
 const SITE_ID = '33333333-3333-4333-b333-333333333333';
@@ -569,5 +570,17 @@ describe('Opportunity View Controller: lean narrative view', function () {
     expect(response.status).to.equal(503);
     expect(await response.text()).to.equal('');
     expect(context.dataAccess.Suggestion.allByOpportunityIdAndStatus.called).to.equal(false);
+  });
+});
+
+describe('Opportunity view: modes that skip the stored sources (LLMO-8464)', () => {
+  it('have an access check for every stored source of their types', () => {
+    expect(SOURCE_SKIPPING_TYPES).to.include('prerender');
+    SOURCE_SKIPPING_TYPES.forEach((type) => {
+      expect(hasSourceAccessChecks(type), type).to.equal(true);
+    });
+    // The guard is real: a type whose sources have no access check reads false.
+    expect(hasSourceAccessChecks('summarization')).to.equal(false);
+    expect(hasSourceAccessChecks('generic-opportunity')).to.equal(true);
   });
 });

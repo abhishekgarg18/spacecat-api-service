@@ -331,6 +331,18 @@ async function assertSiteAccess(context, siteEntity, product) {
 /* Prerender overlay sources.                                                                    */
 /* -------------------------------------------------------------------------------------------- */
 
+/*
+ * The authorization each stored source re-asserts before its read, on its own. Every loader below
+ * calls its access function first, and `authorizeViewSources` calls the same functions without
+ * reading, so a request that reads no source still denies exactly the callers a loader would.
+ */
+
+/** Site access, then the edge-deployed-urls route. Resolves with the authorized scope. */
+async function edgeDeployedAccess(context, { siteEntity, site }) {
+  await assertSiteAccess(context, siteEntity);
+  return sourceScope(context, site.id, ROUTE_EDGE_DEPLOYED_URLS);
+}
+
 /**
  * getEdgeDeployedUrls's two-query, raw-URL-deduplicated read, in a fresh collection scope: every
  * edge-deployed URL of the site's `isElmo` non-prerender suggestions, keyed by its normalized URL
@@ -338,8 +350,7 @@ async function assertSiteAccess(context, siteEntity, product) {
  * feed, which is what lets a caller start it before the feed has been read.
  */
 async function scanEdgeDeployedUrls(context, { siteEntity, site }) {
-  await assertSiteAccess(context, siteEntity);
-  const scope = await sourceScope(context, site.id, ROUTE_EDGE_DEPLOYED_URLS);
+  const scope = await edgeDeployedAccess(context, { siteEntity, site });
   const { Opportunity, Suggestion } = context.dataAccess;
   const entities = await Opportunity.allBySiteId(site.id);
   if (!Array.isArray(entities)) {
@@ -477,10 +488,16 @@ async function authorizeSheetRead(context, source, filePath) {
   return sourceScope(context, source.siteId, ROUTE_LLMO_DATA(filePath), params);
 }
 
-async function readSheet(context, source, filePath, query = {}) {
-  const scope = await authorizeSheetRead(context, source, filePath);
+/** Reads one sheet through a scope `authorizeSheetRead` has already authorized. */
+function queryAuthorizedSheet(scope, source, query = {}) {
+  // eslint-disable-next-line no-param-reassign
   scope.data = { limit: SHEET_LIMIT, offset: 0, ...query };
   return queryLlmoFiles(scope, { dataFolder: source.dataFolder });
+}
+
+async function readSheet(context, source, filePath, query = {}) {
+  const scope = await authorizeSheetRead(context, source, filePath);
+  return queryAuthorizedSheet(scope, source, query);
 }
 
 /**
@@ -527,12 +544,27 @@ function sheetRows(payload) {
   return payload.data;
 }
 
-async function deployedPrerenderUrls(context, input) {
+const DEPLOYED_PRERENDER_SHEET = 'deployed-prerender-opportunity-urls.json';
+
+/**
+ * Site access with the LLMO entitlement, then the data route of the deployed-prerender sheet.
+ * Resolves with the sheet source and its authorized scope, or null for a site with no LLMO config
+ * (no sheet, so nothing to authorize or read).
+ */
+async function deployedPrerenderAccess(context, input) {
   const source = await sheetContext(context, input);
   if (source === null) {
+    return null;
+  }
+  return { source, scope: await authorizeSheetRead(context, source, DEPLOYED_PRERENDER_SHEET) };
+}
+
+async function deployedPrerenderUrls(context, input) {
+  const access = await deployedPrerenderAccess(context, input);
+  if (access === null) {
     return new Map();
   }
-  const result = await readSheet(context, source, 'deployed-prerender-opportunity-urls.json');
+  const result = await queryAuthorizedSheet(access.scope, access.source);
   const external = new Map();
   if (!result.noData) {
     sheetRows(result.data).forEach((row) => {
@@ -547,9 +579,14 @@ async function deployedPrerenderUrls(context, input) {
   return joinVisibleUrls(external, input.suggestions);
 }
 
-async function prerenderStatus(context, { siteEntity, site }) {
+/** Site access, then the files route the scrape status is read through. */
+async function prerenderStatusAccess(context, { siteEntity, site }) {
   await assertSiteAccess(context, siteEntity);
   await sourceScope(context, site.id, ROUTE_FILES);
+}
+
+async function prerenderStatus(context, { siteEntity, site }) {
+  await prerenderStatusAccess(context, { siteEntity, site });
   const bucket = context.env?.S3_SCRAPER_BUCKET;
   if (!bucket || !context.s3?.s3Client?.send) {
     throw sourceError(SOURCE_STATES.UNAVAILABLE, 'Scrape storage unavailable');
@@ -1026,12 +1063,17 @@ async function summarizationGA(context, site, siteEntity) {
   return enabled;
 }
 
+/** Site access, then the geo-experiments route. */
+async function experimentAccess(context, { siteEntity, site }) {
+  await assertSiteAccess(context, siteEntity);
+  await sourceScope(context, site.id, ROUTE_GEO_EXPERIMENTS);
+}
+
 /** Reads and authorizes the site's experiment records for the opportunity's visible suggestions. */
 async function experimentRecords(context, {
   siteEntity, site, opportunity, suggestions = [],
 }) {
-  await assertSiteAccess(context, siteEntity);
-  await sourceScope(context, site.id, ROUTE_GEO_EXPERIMENTS);
+  await experimentAccess(context, { siteEntity, site });
   const result = await context.dataAccess.GeoExperiment.allBySiteId(site.id);
   if (!isPlainObject(result) || !Array.isArray(result.data)) {
     throw sourceError(SOURCE_STATES.UNAVAILABLE, 'Malformed experiment collection');
@@ -1142,6 +1184,57 @@ const LOADERS = Object.freeze({
   citationsSheet,
   geoExperiments,
 });
+
+/** The access function of each source `authorizeViewSources` can check (the prerender ones). */
+const SOURCE_ACCESS = Object.freeze({
+  edgeDeployedUrls: edgeDeployedAccess,
+  deployedPrerenderUrls: deployedPrerenderAccess,
+  prerenderStatus: prerenderStatusAccess,
+  geoExperiments: experimentAccess,
+});
+
+/** Whether `authorizeViewSources` has an access check for every stored source of `type`. */
+export function hasSourceAccessChecks(type) {
+  return (EXTRAS_BY_TYPE[type] ?? []).every((id) => Boolean(SOURCE_ACCESS[id]));
+}
+
+/**
+ * The denial half of `loadViewSources`, with no read: each stored source of the type runs only the
+ * authorization it re-asserts before its read (site access, the product entitlement, the source
+ * route's FACS and S2S capability) and reports its state. For a request that reads none of the
+ * sources (Prerender `mode=ai-summary-matches`, LLMO-8464) but must still deny every caller the
+ * complete view denies. The loaders call the same access functions, so the two cannot drift.
+ *
+ * An access check that fails without a denial (an entitlement lookup that times out, say) is an
+ * outage, as it is for the complete view, which then degrades; it is logged and reported, and the
+ * caller decides. Throws for a type with a source this function has no access check for.
+ *
+ * @param {object} context Request context.
+ * @param {object} input `{ siteEntity, site, opportunity }`, as for `loadViewSources`.
+ * @returns {Promise<Record<string, string>>} The state of each source of the type.
+ */
+export async function authorizeViewSources(context, input = {}) {
+  const type = input.opportunity?.type;
+  const ids = EXTRAS_BY_TYPE[type] ?? [];
+  if (!hasSourceAccessChecks(type)) {
+    const unchecked = ids.filter((id) => !SOURCE_ACCESS[id]);
+    throw new Error(`No access check for source: ${unchecked.join(', ')}`);
+  }
+  const states = {};
+  await Promise.all(ids.map(async (id) => {
+    try {
+      await SOURCE_ACCESS[id](context, input);
+      states[id] = SOURCE_STATES.OK;
+    } catch (error) {
+      states[id] = failureState(error);
+      context.log?.warn?.(
+        `[opportunity-view] source access check failed source=${id} state=${states[id]}`,
+        degradedLogFields(id, states[id], error, input),
+      );
+    }
+  }));
+  return states;
+}
 
 /**
  * Re-asserts the native authorization of the suggestion feed itself.

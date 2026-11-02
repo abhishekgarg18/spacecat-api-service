@@ -19,6 +19,12 @@ export const PRERENDER_TYPE = 'prerender';
 
 const ACTIVE_STATUSES = ['NEW', 'PENDING_VALIDATION', 'APPROVED', 'IN_PROGRESS', 'FIXED', 'SKIPPED'];
 const BUCKETS = ['current', 'fixed', 'ignored'];
+/** Live last-4-week traffic a row needs to be scored as high impact (the app's floor). */
+const HIGH_IMPACT_FLOOR = 20;
+/** The lowest traffic ceiling, twice the floor, so the log range of the score is never zero. */
+const HIGH_IMPACT_MIN_CEILING = 40;
+/** The most pages the app attaches to a domain-wide deploy for the experiment to track. */
+const HIGH_IMPACT_DEPLOY_MAX = 100;
 const EDGE_STATUSES = ['STALE', 'LAST_MOD_MISSING', 'LIVE_STALE', 'LIVE_LAST_MOD_MISSING'];
 const EDGE_STATUS_LABELS = ['stale', 'last-mod-missing', 'live-stale', 'live-last-mod-missing'];
 const SOURCE_IDS = [
@@ -86,6 +92,11 @@ function rowClass(row) {
     return 'domain';
   }
   return row.pathType ? 'path' : 'page';
+}
+
+/** A row's `id`, `class:url`: the one format the view's rows and the search's `rowIds` share. */
+function rowId(cls, url) {
+  return `${cls}:${url}`;
 }
 
 function canonicalSuggestions(suggestions) {
@@ -177,7 +188,7 @@ function experimentSets(geo) {
   };
 }
 
-function sourceState(input) {
+function sourceState(input, { withHits = true } = {}) {
   const values = object(input.sourceInputs) ? input.sourceInputs : {};
   const states = object(input.sourceStates) ? input.sourceStates : {};
   const status = (id) => states[id] ?? (values[id] == null ? 'unavailable' : 'ok');
@@ -204,9 +215,11 @@ function sourceState(input) {
      * Only traffic has a `-not-authorized` code. A denied STORED source fails the whole view
      * closed in the handler, so the published enum carries none for those, and this must not
      * invent a code the schema rejects if a denied state ever reaches a builder.
+     *
+     * A summary-only view does not read traffic at all, so it has no traffic code to report.
      */
     warnings: SOURCE_IDS
-      .filter((id) => status(id) !== 'ok')
+      .filter((id) => (withHits || id !== 'agenticHits') && status(id) !== 'ok')
       .map((id) => (id === 'agenticHits' && status(id) === 'not-authorized'
         ? `${WARNING_SUBJECTS[id]}-not-authorized` : `${WARNING_SUBJECTS[id]}-unavailable`)),
   };
@@ -253,6 +266,20 @@ function memberships(row) {
   const fixed = row.status === 'FIXED' || row.edgeDeployed || row.isDeployed || row.inExperiment;
   const ignored = row.status === 'SKIPPED';
   const covered = (row.coveredByDomainWide || row.coveredByPattern) && !row.edgeDeployed;
+  const flags = { current: !fixed && !ignored && !covered, fixed, ignored };
+  return BUCKETS.filter((bucket) => flags[bucket]);
+}
+
+/**
+ * The tabs the app's high-impact filter places a row in (`getTopHighImpactItems`). The same rule as
+ * `memberships` except one term: an experiment does not make a row Fixed here, because the filter
+ * reads the status and the deployment flags only. A row in a running experiment is therefore
+ * scored against the Current tab, where the table lists it under Fixed. Reproduced, not fixed.
+ */
+function highImpactTabs(row) {
+  const fixed = row.status === 'FIXED' || Boolean(row.edgeDeployed) || Boolean(row.isDeployed);
+  const ignored = row.status === 'SKIPPED';
+  const covered = Boolean(row.coveredByDomainWide || row.coveredByPattern) && !row.edgeDeployed;
   const flags = { current: !fixed && !ignored && !covered, fixed, ignored };
   return BUCKETS.filter((bucket) => flags[bucket]);
 }
@@ -361,7 +388,9 @@ function computeHighImpactScore(row, traffic, ceiling) {
   return tier + 0.5 * trafficTerm + 0.5 * gain;
 }
 
-function presentRow(enrichedRow, metrics, highImpactScore, { excludeAiSummary = false } = {}) {
+function presentRow(enrichedRow, metrics, highImpactScore, highImpactTabScores, {
+  excludeAiSummary = false,
+} = {}) {
   const cls = rowClass(enrichedRow);
   // Version-agnostic on purpose: persisted suggestion ids are UUID v7, and a version-restricted
   // check would null the mutation target of every real page row. Synthetic ids stay null.
@@ -371,7 +400,7 @@ function presentRow(enrichedRow, metrics, highImpactScore, { excludeAiSummary = 
   const bucketMemberships = enrichedRow.unknown ? null : memberships(enrichedRow);
   // Common superset carried by every row class; per-class additions below.
   const row = {
-    id: `${cls}:${rowUrl}`,
+    id: rowId(cls, rowUrl),
     class: cls,
     url: rowUrl,
     suggestionId,
@@ -385,6 +414,7 @@ function presentRow(enrichedRow, metrics, highImpactScore, { excludeAiSummary = 
     deployed: cls === 'page' && enrichedRow.unknown ? null : enrichedRow.isDeployed,
     edgeStatus: bucketMemberships?.includes('fixed') ? edgeStatus(enrichedRow) : null,
     highImpactScore: cls === 'domain' ? null : highImpactScore,
+    highImpactTabScores: cls === 'domain' ? null : highImpactTabScores,
     // Every class carries its own tab membership, the same predicate the table filters on, so the
     // summary tally below is the sum of what the rows say. Only a page row can be unknown (null):
     // the would-be-fixed rows of a failed deployment source.
@@ -403,13 +433,16 @@ function presentRow(enrichedRow, metrics, highImpactScore, { excludeAiSummary = 
     if (!excludeAiSummary) {
       row.aiSummary = enrichedRow.aiSummary;
     }
+    // Present either way, so a client that left the summaries out still knows which rows have one
+    // (the app offers the expand arrow on exactly those rows).
+    row.hasAiSummary = typeof enrichedRow.aiSummary === 'string' && enrichedRow.aiSummary.length > 0;
     row.covered = enrichedRow.unknown ? null : enrichedRow.covered;
     row.valuable = enrichedRow.valuable;
   }
   return row;
 }
 
-function buildReport(opportunity, enriched, sources, perUrls) {
+function buildReport(opportunity, enriched, sources, perUrls, { withSegments = true } = {}) {
   const { data, final, isDomainWideDeployed } = enriched;
   const status = sources.report;
   const pages = Array.isArray(status?.pages) ? status.pages : [];
@@ -438,7 +471,7 @@ function buildReport(opportunity, enriched, sources, perUrls) {
     ?? opportunity.data?.scrapeForbidden ?? false);
   const unique = [...new Map(perUrls.filter(({ pathname }) => pathname)
     .map((item) => [item.pathname, item])).values()];
-  const segments = (isDomainWideDeployed ? [] : final
+  const segments = (isDomainWideDeployed || !withSegments ? [] : final
     .filter((row) => row.pathType && row.pathPattern !== '/*')
     // Ends on the row id: the dedup key is `class:url`, so two path rows can share a pathPattern
     // while having different urls, and would otherwise tie back to feed order.
@@ -483,11 +516,48 @@ function buildReport(opportunity, enriched, sources, perUrls) {
   };
 }
 
-/** Pure two-plane projection of authorized prerender inputs and native deploy/traffic sources. */
+/** The highest traffic among `entries`, never below the minimum (`getHighImpactTrafficCeil`). */
+function trafficCeiling(entries) {
+  return entries.reduce(
+    (max, { metrics }) => Math.max(max, metrics.traffic),
+    HIGH_IMPACT_MIN_CEILING,
+  );
+}
+
+/**
+ * The pages the app attaches to a domain-wide deploy so the experiment tracks them
+ * (`highImpactDeploySuggestionIds` in project-elmo-ui): the Current tab's eligible PAGE rows,
+ * scored against their own highest traffic (path rows excluded, unlike the tab scores), best first,
+ * at most 100. The app breaks a tie in score by its table order, which for an equal traffic is the
+ * storage order; this breaks it by traffic, then URL, then id, so it is stable.
+ */
+function highImpactDeploySuggestionIds(entries) {
+  const ceiling = trafficCeiling(entries);
+  return entries
+    .map((entry) => ({
+      entry, score: computeHighImpactScore(entry.row, entry.metrics.traffic, ceiling),
+    }))
+    .sort((a, b) => b.score - a.score
+      || compareTrafficDesc(a.entry.metrics.traffic, b.entry.metrics.traffic)
+      || compareText(a.entry.row.url, b.entry.row.url)
+      || compareText(a.entry.row.id, b.entry.row.id))
+    .slice(0, HIGH_IMPACT_DEPLOY_MAX)
+    // Cut first, then drop a synthetic id, as the app does: the list can come out shorter.
+    .map(({ entry }) => (isValidUUID(entry.row.id) ? entry.row.id : null))
+    .filter((id) => id !== null);
+}
+
+/**
+ * Pure two-plane projection of authorized prerender inputs and native deploy/traffic sources.
+ *
+ * `query.mode` `summary` returns the identity, the summary and the warnings only: what a list card
+ * shows. The controller then loads no traffic, which the summary does not read.
+ */
 export function buildPrerenderView(input) {
   const { opportunity } = input;
   const suggestions = Array.isArray(input.suggestions) ? input.suggestions : [];
-  const sources = sourceState(input);
+  const summaryOnly = input.query?.mode === 'summary';
+  const sources = sourceState(input, { withHits: !summaryOnly });
   // The query carries validated strings (`parameters.js`), so only the literal 'true' opts out.
   const excludeAiSummary = input.query?.excludeAiSummary === 'true';
   const canonical = canonicalSuggestions(suggestions);
@@ -497,7 +567,51 @@ export function buildPrerenderView(input) {
   // reconciles. The path aggregates read it too, although the app builds its path rows from the
   // reconciled rows: a record that turns a page FIXED does not move the counts of its path row.
   const reconciled = enriched.final.map((row) => reconcileExperiment(row, sources.experiments));
-  const perUrls = perUrlData(enriched.final, sources.hits);
+  // The summary reads neither the per-URL data nor the segments, so a summary-only view skips them.
+  const perUrls = summaryOnly ? [] : perUrlData(enriched.final, sources.hits);
+  const { report, summaryExtras } = buildReport(opportunity, enriched, sources, perUrls, {
+    withSegments: !summaryOnly,
+  });
+
+  /*
+   * Tab badges count every row class (domain, path, page) of the visible set, which is the table's
+   * own count and equals the tally of `rows[].buckets`. There is no hide rule here: when the
+   * domain-wide deployment is live the app additionally shows only the domain row under Fixed, a
+   * client rule over `isDomainWideDeployed` and the row classes. Covered rows carry no membership
+   * and are counted separately, over page rows only (the table has no badge for them). When a
+   * deployment source failed the would-be-fixed page rows are unknown, so `current` and `fixed`
+   * are null, as those rows' `buckets` are.
+   */
+  const pageRows = reconciled.filter((row) => !row.isDomainWide && !row.pathType);
+  const bucketOf = (bucket) => reconciled
+    .filter((row) => memberships(row).includes(bucket)).length;
+  const summary = {
+    avgLlmVisibilityScore: summaryExtras.avgLlmVisibilityScore,
+    affectedPages: summaryExtras.affectedPages,
+    estimatedContentGain: summaryExtras.estimatedContentGain,
+    buckets: {
+      current: sources.bucketCriticalOk ? bucketOf('current') : null,
+      fixed: sources.bucketCriticalOk ? bucketOf('fixed') : null,
+      ignored: bucketOf('ignored'),
+    },
+    covered: pageRows.filter((row) => row.covered && memberships(row).length === 0).length,
+    isDomainWideDeployed: summaryExtras.isDomainWideDeployed,
+    scrapeForbidden: summaryExtras.scrapeForbidden,
+    scrapingErrorRateHigh: summaryExtras.scrapingErrorRateHigh,
+  };
+  const identity = {
+    opportunityId: opportunity.id,
+    asOf: recordedAsOf(opportunity, suggestions),
+    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
+    opportunityStatus: opportunityStatus(opportunity),
+  };
+  const warnings = sources.warnings.length ? { warnings: sources.warnings } : {};
+  if (summaryOnly) {
+    return {
+      type: PRERENDER_TYPE, mode: 'summary', ...identity, summary, ...warnings,
+    };
+  }
+
   const hit = (url) => (sources.hitsOk ? (sources.hits.get(trafficPath(url)) || 0) : null);
   // Live last-4-week traffic is NULL when the hits RPC failed/denied; stored agentic totals
   // (domain fallback, path aggregate) are known facts and survive a hits outage.
@@ -528,58 +642,70 @@ export function buildPrerenderView(input) {
     || compareText(a.row.pathPattern ?? a.row.url, b.row.pathPattern ?? b.row.url)
     || compareText(a.row.id, b.row.id));
 
-  // Global, uncapped high-impact norm: ceiling over the full eligible page/path set (live
-  // traffic >= 20); below-floor rows, pinned domain rows and a failed hits source score null.
-  const eligibleTraffic = withMetrics
-    .filter(({ row, metrics }) => sources.hitsOk && !row.isDomainWide
-      && metrics.traffic !== null && metrics.traffic >= 20)
-    .map(({ metrics }) => metrics.traffic);
-  const ceiling = eligibleTraffic.length ? Math.max(40, ...eligibleTraffic) : 40;
-  const rows = withMetrics.map(({ row, metrics }) => {
-    const scorable = sources.hitsOk && !row.isDomainWide
-      && metrics.traffic !== null && metrics.traffic >= 20;
-    const score = scorable ? computeHighImpactScore(row, metrics.traffic, ceiling) : null;
-    return presentRow(row, metrics, score, { excludeAiSummary });
-  });
-
-  const { report, summaryExtras } = buildReport(opportunity, enriched, sources, perUrls);
-
+  // Eligible for a high-impact score: a page or path row with live traffic >= 20. Below-floor
+  // rows, pinned domain rows and a failed hits source score null.
+  const eligible = withMetrics.filter(({ row, metrics }) => sources.hitsOk && !row.isDomainWide
+    && metrics.traffic !== null && metrics.traffic >= HIGH_IMPACT_FLOOR);
+  const tabsOf = new Map(eligible.map((entry) => [entry, highImpactTabs(entry.row)]));
+  // Global, uncapped high-impact norm: ceiling over the full eligible page/path set.
+  const ceiling = trafficCeiling(eligible);
   /*
-   * Tab badges count every row class (domain, path, page) of the visible set, which is the table's
-   * own count and equals the tally of `rows[].buckets`. There is no hide rule here: when the
-   * domain-wide deployment is live the app additionally shows only the domain row under Fixed, a
-   * client rule over `isDomainWideDeployed` and the row classes. Covered rows carry no membership
-   * and are counted separately, over page rows only (the table has no badge for them). When a
-   * deployment source failed the would-be-fixed page rows are unknown, so `current` and `fixed`
-   * are null, as those rows' `buckets` are.
+   * The app's own high-impact filter scores a row against the highest traffic of ITS TAB (path
+   * rows included), so the tab scores reproduce its order exactly (LLMO-8464). Ignored rows are
+   * always placeable. Current and Fixed need both deployment sources: when one failed, a page row
+   * may belong to either, so neither tab's ceiling is known and those scores are null.
    */
-  const pageRows = reconciled.filter((row) => !row.isDomainWide && !row.pathType);
-  const bucketOf = (bucket) => reconciled
-    .filter((row) => memberships(row).includes(bucket)).length;
-  const summary = {
-    avgLlmVisibilityScore: summaryExtras.avgLlmVisibilityScore,
-    affectedPages: summaryExtras.affectedPages,
-    estimatedContentGain: summaryExtras.estimatedContentGain,
-    buckets: {
-      current: sources.bucketCriticalOk ? bucketOf('current') : null,
-      fixed: sources.bucketCriticalOk ? bucketOf('fixed') : null,
-      ignored: bucketOf('ignored'),
-    },
-    covered: pageRows.filter((row) => row.covered && memberships(row).length === 0).length,
-    isDomainWideDeployed: summaryExtras.isDomainWideDeployed,
-    scrapeForbidden: summaryExtras.scrapeForbidden,
-    scrapingErrorRateHigh: summaryExtras.scrapingErrorRateHigh,
+  const placeable = sources.bucketCriticalOk ? BUCKETS : ['ignored'];
+  const tabCeilings = new Map(placeable.map((tab) => [
+    tab, trafficCeiling(eligible.filter((entry) => tabsOf.get(entry).includes(tab))),
+  ]));
+  const tabScoresOf = (entry) => {
+    const tabs = (tabsOf.get(entry) ?? []).filter((tab) => tabCeilings.has(tab));
+    return tabs.length ? Object.fromEntries(tabs.map((tab) => [
+      tab, computeHighImpactScore(entry.row, entry.metrics.traffic, tabCeilings.get(tab)),
+    ])) : null;
   };
+  const rows = withMetrics.map((entry) => {
+    const { row, metrics } = entry;
+    const score = tabsOf.has(entry) ? computeHighImpactScore(row, metrics.traffic, ceiling) : null;
+    return presentRow(row, metrics, score, tabScoresOf(entry), { excludeAiSummary });
+  });
+  const deployIds = sources.hitsOk && sources.bucketCriticalOk
+    ? highImpactDeploySuggestionIds(eligible.filter((entry) => rowClass(entry.row) === 'page'
+      && tabsOf.get(entry).includes('current')))
+    : null;
 
   return {
     type: PRERENDER_TYPE,
-    opportunityId: opportunity.id,
-    asOf: recordedAsOf(opportunity, suggestions),
-    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
-    opportunityStatus: opportunityStatus(opportunity),
+    ...identity,
     summary,
-    report,
+    report: { ...report, highImpactDeploySuggestionIds: deployIds },
     rows,
-    ...(sources.warnings.length ? { warnings: sources.warnings } : {}),
+    ...warnings,
+  };
+}
+
+/**
+ * The page rows whose stored summary contains `query.aiSummaryContains`, for the app's free-text
+ * search over the summaries a lean view leaves out (`mode=ai-summary-matches`, LLMO-8464).
+ *
+ * The match is the app's: a case-insensitive substring of the stored text. It runs over the same
+ * canonical rows the view builds, so every id is the `id` of a page row of the full view. Domain
+ * and path rows never carry a summary. Pure: it reads the feed only, so the controller loads no
+ * source.
+ */
+export function buildPrerenderAiSummaryMatches(input) {
+  const needle = String(input.query?.aiSummaryContains ?? '').toLowerCase();
+  const suggestions = Array.isArray(input.suggestions) ? input.suggestions : [];
+  const rowIds = needle ? canonicalSuggestions(suggestions)
+    .filter((row) => rowClass(row) === 'page' && typeof row.aiSummary === 'string'
+      && row.aiSummary.toLowerCase().includes(needle))
+    .map((row) => rowId('page', row.url))
+    .sort(compareText) : [];
+  return {
+    type: PRERENDER_TYPE,
+    mode: 'ai-summary-matches',
+    opportunityId: input.opportunity.id,
+    rowIds,
   };
 }

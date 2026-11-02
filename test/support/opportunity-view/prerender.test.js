@@ -16,7 +16,7 @@ import addFormats from 'ajv-formats';
 import { expect } from 'chai';
 import yaml from 'js-yaml';
 import {
-  buildPrerenderView, collectPrerenderTrafficUrls,
+  buildPrerenderAiSummaryMatches, buildPrerenderView, collectPrerenderTrafficUrls,
 } from '../../../src/support/opportunity-view/prerender.js';
 
 const UUID = '00000000-0000-4000-8000-000000000001';
@@ -940,6 +940,286 @@ describe('lean Prerender view', () => {
       query: { locale: 'fr_fr' },
       site: { id: 'other', baseUrl: 'https://elsewhere.test' },
     })).to.deep.equal(bare);
+  });
+
+  describe('LLMO-8464: hasAiSummary, the app\'s per-tab high-impact scores and its deploy list', () => {
+    /** The app's score (`getHighImpactScore`), written out so the tests pin the arithmetic. */
+    const appScore = ({ valuable, traffic, gain }, ceiling) => {
+      let tier = 1;
+      if (valuable !== undefined) {
+        tier = valuable ? 2 : 0;
+      }
+      const trafficTerm = traffic <= 20 ? 0
+        : Math.min(1, Math.log2(traffic / 20) / Math.log2(ceiling / 20));
+      return tier + 0.5 * trafficTerm + 0.5 * Math.min(1, Math.max(0, (gain - 1.1) / 8.9));
+    };
+    const hits = (entries) => new Map(entries.map(([id, traffic]) => [`/${id}`, traffic]));
+    const withHits = (suggestions, traffic, extra = {}) => withSources(
+      { agenticHits: hits(traffic), ...extra },
+      { suggestions },
+    );
+
+    it('says whether each page row has a non-empty summary, with and without excludeAiSummary', () => {
+      const feed = [
+        suggestion('a', { aiSummary: 'summary a' }),
+        suggestion('b', { aiSummary: '' }),
+        suggestion('c', { aiSummary: 42 }),
+        suggestion('d'),
+        suggestion('path', { url: 'https://www.example.com/blog', allowedRegexPatterns: ['/blog/*'] }),
+      ];
+      ['false', 'true'].forEach((excludeAiSummary) => {
+        const result = build(input({ suggestions: feed, query: { excludeAiSummary } }));
+        expect(['/a', '/b', '/c', '/d'].map((suffix) => pageRow(result, suffix).hasAiSummary))
+          .to.deep.equal([true, false, false, false]);
+        expect(result.rows.find((row) => row.class === 'path')).to.not.have.property('hasAiSummary');
+      });
+    });
+
+    it('scores each row against the highest traffic of its own tab, where the global score does not', () => {
+      const feed = [
+        suggestion('a', { valuable: true, contentGainRatio: 2 }),
+        suggestion('b', { contentGainRatio: 6 }),
+        suggestion('z', { contentGainRatio: 3 }, 'FIXED'),
+      ];
+      const result = build(withHits(feed, [['a', 100], ['b', 50], ['z', 1000]]));
+      const current = 100;
+      expect(pageRow(result, '/a').highImpactTabScores).to.deep.equal({
+        current: appScore({ valuable: true, traffic: 100, gain: 2 }, current),
+      });
+      expect(pageRow(result, '/b').highImpactTabScores.current)
+        .to.equal(appScore({ traffic: 50, gain: 6 }, current));
+      expect(pageRow(result, '/z').highImpactTabScores).to.deep.equal({
+        fixed: appScore({ traffic: 1000, gain: 3 }, 1000),
+      });
+      // The global score uses the 1000 ceiling for every row, so the Current order can differ.
+      expect(pageRow(result, '/a').highImpactScore)
+        .to.equal(appScore({ valuable: true, traffic: 100, gain: 2 }, 1000));
+    });
+
+    it('counts a path row in its tab ceiling and gives it a tab score of its own', () => {
+      const feed = [
+        suggestion('path', { url: 'https://www.example.com/blog', allowedRegexPatterns: ['/blog/*'] }),
+        suggestion('blog/a', { url: 'https://www.example.com/blog/a', contentGainRatio: 4 }),
+        suggestion('blog/b', { url: 'https://www.example.com/blog/b', contentGainRatio: 4 }),
+      ];
+      const result = build(withHits(feed, [['blog/a', 300], ['blog/b', 100]]));
+      const path = result.rows.find((row) => row.class === 'path');
+      expect(path.traffic).to.equal(400);
+      expect(path.highImpactTabScores).to.have.keys(['current']);
+      expect(pageRow(result, '/blog/a').highImpactTabScores.current)
+        .to.equal(appScore({ traffic: 300, gain: 4 }, 400));
+    });
+
+    it('follows the filter\'s tab rule: both tabs when fixed and skipped, Current in an experiment, none when covered', () => {
+      const feed = [
+        suggestion('both', { edgeDeployed: true }, 'SKIPPED'),
+        suggestion('lab', {}, 'NEW'),
+        suggestion('covered', { coveredByPattern: 'true' }),
+        suggestion('low'),
+      ];
+      const result = build(withHits(feed, [['both', 200], ['lab', 80], ['covered', 500], ['low', 19]], {
+        geoExperiments: { ...noExperiments(), inProgressSuggestionIds: ['lab'] },
+      }));
+      expect(pageRow(result, '/both').buckets).to.deep.equal(['fixed', 'ignored']);
+      expect(pageRow(result, '/both').highImpactTabScores).to.have.keys(['fixed', 'ignored']);
+      // The table lists a row in a running experiment under Fixed; the filter scores it Current.
+      expect(pageRow(result, '/lab').buckets).to.deep.equal(['fixed']);
+      expect(pageRow(result, '/lab').highImpactTabScores).to.have.keys(['current']);
+      // A covered row is in no tab, though it keeps its global score.
+      expect(pageRow(result, '/covered').highImpactTabScores).to.equal(null);
+      expect(pageRow(result, '/covered').highImpactScore).to.be.a('number');
+      expect(pageRow(result, '/low').highImpactTabScores).to.equal(null);
+    });
+
+    it('keeps only the Ignored score when a deployment source failed, and none when traffic failed', () => {
+      const feed = [suggestion('a'), suggestion('s', {}, 'SKIPPED')];
+      const traffic = [['a', 100], ['s', 100]];
+      const sourceInputs = { ...input().sourceInputs, agenticHits: hits(traffic) };
+      const degraded = build(withStates(
+        { edgeDeployedUrls: 'unavailable' },
+        { suggestions: feed, sourceInputs },
+      ));
+      expect(pageRow(degraded, '/a').highImpactTabScores).to.equal(null);
+      expect(pageRow(degraded, '/s').highImpactTabScores).to.have.keys(['ignored']);
+      expect(degraded.report.highImpactDeploySuggestionIds).to.equal(null);
+      const noTraffic = build(withStates({ agenticHits: 'unavailable' }, { suggestions: feed }));
+      noTraffic.rows.forEach((row) => expect(row.highImpactTabScores, row.id).to.equal(null));
+      expect(noTraffic.report.highImpactDeploySuggestionIds).to.equal(null);
+    });
+
+    it('lists the Current pages the app attaches to a domain-wide deploy, path rows left out of the ceiling', () => {
+      const id = (n) => `00000000-0000-4000-8000-00000000000${n}`;
+      const feed = [
+        suggestion('domain', { url: 'https://www.example.com', isDomainWide: true }),
+        // A Current path row whose stored total dwarfs every page.
+        suggestion('path', {
+          url: 'https://www.example.com/x', allowedRegexPatterns: ['/x/*'], totalAgenticTraffic: 100000,
+        }),
+        suggestion(id(1), { contentGainRatio: 1.1, valuable: true }),
+        suggestion(id(2), { contentGainRatio: 5.55, valuable: true }),
+        suggestion(id(3), { contentGainRatio: 5 }, 'FIXED'),
+        suggestion(id(4), { contentGainRatio: 5 }),
+        suggestion('synthetic', { contentGainRatio: 9.5, valuable: true }),
+      ];
+      const traffic = [[id(1), 400], [id(2), 40], [id(3), 900], [id(4), 19], ['synthetic', 60]];
+      const result = build(withHits(feed, traffic));
+      // Against the pages' own ceiling (400) the busier page wins; against the path's it would not.
+      expect(appScore({ valuable: true, traffic: 400, gain: 1.1 }, 400))
+        .to.be.greaterThan(appScore({ valuable: true, traffic: 40, gain: 5.55 }, 400));
+      expect(appScore({ valuable: true, traffic: 400, gain: 1.1 }, 100000))
+        .to.be.lessThan(appScore({ valuable: true, traffic: 40, gain: 5.55 }, 100000));
+      // id(3) is Fixed and id(4) below the floor; the synthetic id ranks first, then is dropped.
+      expect(result.report.highImpactDeploySuggestionIds).to.deep.equal([id(1), id(2)]);
+      // The tab score, by contrast, counts the path row in the Current ceiling, as the filter does.
+      expect(pageRow(result, `/${id(2)}`).highImpactTabScores.current)
+        .to.equal(appScore({ valuable: true, traffic: 40, gain: 5.55 }, 100000));
+    });
+
+    it('cuts the deploy list at 100 and breaks a tie in score and traffic by URL', () => {
+      const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+      // Every row valuable with the same gain at traffic 20: one score for all of them.
+      const feed = Array.from({ length: 105 }, (_, n) => suggestion(id(n + 1), {
+        url: `https://www.example.com/p${String(104 - n).padStart(3, '0')}`, valuable: true,
+      }));
+      const agenticHits = new Map(feed.map((s, n) => [
+        new URL(s.data.url).pathname, n === 0 ? 21 : 20,
+      ]));
+      const result = build(withSources({ agenticHits }, { suggestions: feed }));
+      const ids = result.report.highImpactDeploySuggestionIds;
+      expect(ids).to.have.length(100);
+      // The 21-visit row first, then the rest by URL ascending (p000 is the last suggestion).
+      expect(ids[0]).to.equal(id(1));
+      expect(ids[1]).to.equal(id(105));
+      expect(ids).to.not.include(id(2));
+    });
+
+    it('answers an empty deploy list when no Current page qualifies', () => {
+      const result = build(withHits([suggestion('a')], [['a', 5]]));
+      expect(result.report.highImpactDeploySuggestionIds).to.deep.equal([]);
+    });
+
+    it('breaks an exact tie in score by traffic before the URL', () => {
+      const busy = '00000000-0000-4000-8000-0000000000b1';
+      const quiet = '00000000-0000-4000-8000-0000000000a1';
+      // Both score exactly 2.5: one saturates the traffic term (it is the ceiling), the other the
+      // gain term (a ratio past the 10x cap). The busier row's URL sorts last, so only the traffic
+      // tie-break can put it first.
+      const feed = [
+        suggestion(busy, { url: 'https://www.example.com/z', valuable: true, contentGainRatio: 1.1 }),
+        suggestion(quiet, { url: 'https://www.example.com/a', valuable: true, contentGainRatio: 11 }),
+      ];
+      const agenticHits = new Map([['/z', 400], ['/a', 20]]);
+      const result = build(withSources({ agenticHits }, { suggestions: feed }));
+      expect(appScore({ valuable: true, traffic: 400, gain: 1.1 }, 400))
+        .to.equal(appScore({ valuable: true, traffic: 20, gain: 11 }, 400));
+      expect(result.report.highImpactDeploySuggestionIds).to.deep.equal([busy, quiet]);
+    });
+  });
+
+  describe('LLMO-8464: mode=summary', () => {
+    let validateSummaryOnly;
+
+    before(() => {
+      const schemas = yaml.load(readFileSync(new URL('../../../docs/openapi/schemas.yaml', import.meta.url), 'utf8'));
+      const ajv = new Ajv({ strict: false, allErrors: true });
+      addFormats(ajv);
+      ajv.addSchema(Object.fromEntries(Object.entries(schemas)
+        .filter(([name]) => name.startsWith('Lean'))), 'lean');
+      validateSummaryOnly = ajv.compile({ $ref: 'lean#/LeanOpportunityPrerenderSummaryOnly' });
+    });
+
+    const feed = () => [
+      suggestion('domain', { url: 'https://www.example.com', isDomainWide: true }),
+      suggestion('a', { contentGainRatio: 4 }),
+      suggestion('b', { contentGainRatio: 2 }, 'FIXED'),
+      suggestion('c', { contentGainRatio: 3 }, 'SKIPPED'),
+    ];
+
+    it('returns the identity, the full view\'s summary and the stored-source warnings only', () => {
+      const full = build(input({ suggestions: feed() }));
+      const { agenticHits: _, ...withoutTraffic } = input().sourceStates;
+      const result = buildPrerenderView(input({
+        suggestions: feed(), query: { mode: 'summary' }, sourceStates: withoutTraffic,
+      }));
+      expect(validateSummaryOnly(result), JSON.stringify(validateSummaryOnly.errors))
+        .to.equal(true);
+      expect(Object.keys(result)).to.deep.equal([
+        'type', 'mode', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus', 'summary',
+      ]);
+      expect(result.summary).to.deep.equal(full.summary);
+      expect(validate(result)).to.equal(false);
+    });
+
+    it('reads no traffic, so it never warns about it, and keeps the other codes', () => {
+      const result = buildPrerenderView(input({
+        suggestions: feed(),
+        query: { mode: 'summary' },
+        sourceInputs: { ...input().sourceInputs, agenticHits: undefined },
+        sourceStates: { ...input().sourceStates, agenticHits: undefined, prerenderStatus: 'unavailable' },
+      }));
+      expect(validateSummaryOnly(result), JSON.stringify(validateSummaryOnly.errors))
+        .to.equal(true);
+      expect(result.warnings).to.deep.equal(['scrape-status-unavailable']);
+      expect(result.summary.avgLlmVisibilityScore).to.equal(null);
+    });
+  });
+
+  describe('LLMO-8464: buildPrerenderAiSummaryMatches', () => {
+    let validateMatches;
+
+    before(() => {
+      const schemas = yaml.load(readFileSync(new URL('../../../docs/openapi/schemas.yaml', import.meta.url), 'utf8'));
+      const ajv = new Ajv({ strict: false, allErrors: true });
+      addFormats(ajv);
+      ajv.addSchema(Object.fromEntries(Object.entries(schemas)
+        .filter(([name]) => name.startsWith('Lean'))), 'lean');
+      validateMatches = ajv.compile({ $ref: 'lean#/LeanOpportunityPrerenderAiSummaryMatches' });
+    });
+
+    const match = (text, suggestions) => {
+      const result = buildPrerenderAiSummaryMatches({
+        opportunity: { id: 'opportunity' }, suggestions, query: { aiSummaryContains: text },
+      });
+      expect(validateMatches(result), JSON.stringify(validateMatches.errors)).to.equal(true);
+      return result;
+    };
+
+    it('matches a case-insensitive substring of page summaries and returns sorted view row ids', () => {
+      const result = match('PRODUCT copy', [
+        suggestion('b', { aiSummary: 'Restores the product copy.' }),
+        suggestion('a', { aiSummary: 'More PRODUCT COPY here' }),
+        suggestion('c', { aiSummary: 'Unrelated' }),
+        suggestion('d', { aiSummary: 7 }),
+        suggestion('e'),
+        suggestion('gone', { aiSummary: 'product copy' }, 'OUTDATED'),
+      ]);
+      expect(result).to.deep.equal({
+        type: 'prerender',
+        mode: 'ai-summary-matches',
+        opportunityId: 'opportunity',
+        rowIds: ['page:https://www.example.com/a', 'page:https://www.example.com/b'],
+      });
+      const view = build(input({ suggestions: [suggestion('a'), suggestion('b')] }));
+      result.rowIds.forEach((rowId) => expect(view.rows.map((row) => row.id)).to.include(rowId));
+    });
+
+    it('reads the summary of the row the view keeps for a duplicated URL, and ignores other classes', () => {
+      const kept = suggestion('kept', { aiSummary: 'old text', edgeDeployed: true });
+      const dropped = suggestion('dropped', { aiSummary: 'new text' });
+      dropped.data.url = kept.data.url;
+      const domain = suggestion('domain', {
+        url: 'https://www.example.com', isDomainWide: true, aiSummary: 'new text',
+      });
+      expect(match('new text', [kept, dropped, domain]).rowIds).to.deep.equal([]);
+      expect(match('old text', [kept, dropped, domain]).rowIds)
+        .to.deep.equal(['page:https://www.example.com/kept']);
+    });
+
+    it('answers no match for an empty text or no feed', () => {
+      expect(match('', [suggestion('a', { aiSummary: 'x' })]).rowIds).to.deep.equal([]);
+      expect(buildPrerenderAiSummaryMatches({ opportunity: { id: 'o' }, query: {} }).rowIds)
+        .to.deep.equal([]);
+    });
   });
 
   it('validates the committed prerender example through the shared root schema', () => {
