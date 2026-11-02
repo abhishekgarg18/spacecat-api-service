@@ -1,3 +1,10 @@
+# [1.910.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.909.0...v1.910.0) (2026-11-02)
+
+
+### Features
+
+* **geo-experiment:** allow extending a COMPLETED experiment via auto-extend enable ([#309](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/309)) ([e6fd527](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e6fd52775df979825b37719ba2b608bdf62b8946)), closes [#3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3) [#3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3)
+
 # [1.909.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.908.0...v1.909.0) (2026-11-02)
 
 
