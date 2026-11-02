@@ -1,3 +1,11 @@
+# [1.909.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.908.0...v1.909.0) (2026-11-02)
+
+
+### Features
+
+* **llmo-6110:** add prompts-by-topic-ids-export route ([#324](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/324)) ([d8ebe78](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d8ebe78843d48da02eb7e9a120bb5f935bc44707)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **serenity:** record durable prompt deletion counts ([#279](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/279)) ([5832a12](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5832a12a93e1092a9d2de303d507cb63519c35fe)), closes [#98](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/98)
+
 # [1.908.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.907.0...v1.908.0) (2026-11-02)
 
 
