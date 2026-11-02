@@ -19,8 +19,10 @@ import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 
 import { loadBundledSpec, operationsForTag } from './_lib/openapi-loader.js';
+import BrandsController from '../../src/controllers/brands.js';
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
 // Real class (not a mock) so the elements esmock block can pass it through without
 // adding a second class to this file (max-classes-per-file).
@@ -2377,5 +2379,102 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         expect(validateDenied(deniedBody), JSON.stringify(validateDenied.errors)).to.equal(true);
       }
     });
+  });
+});
+
+describe('OpenAPI contract — brand prompt-deletions summary', () => {
+  const PATH = '/v2/orgs/{spaceCatId}/brands/{brandId}/prompt-deletions';
+  const ORG_ID = '9033554c-de8a-44ac-a356-09b51af8cc28';
+  const BRAND_ID = 'd1111111-1111-4111-b111-111111111111';
+  const spec = loadBundledSpec();
+  const pathItem = spec.paths[PATH];
+  const summarySchema = spec.components.schemas.V2PromptDeletionSummary;
+  const summary = {
+    total: 3500, prompt: 3400, market: 50, deactivate: 50,
+  };
+  let validate;
+
+  before(() => {
+    expect(summarySchema, 'V2PromptDeletionSummary schema').to.be.an('object');
+    validate = makeAjv().compile(summarySchema);
+  });
+
+  it('documents one brand-scoped GET with UUID path parameters and its error statuses', () => {
+    expect(pathItem).to.exist;
+    expect(Object.keys(pathItem).filter((key) => key !== 'parameters')).to.deep.equal(['get']);
+    expect(pathItem.parameters.map(({ name, in: location, required }) => [location, name, required]))
+      .to.deep.equal([['path', 'spaceCatId', true], ['path', 'brandId', true]]);
+    pathItem.parameters.forEach(({ schema }) => expect(schema.format).to.equal('uuid'));
+    expect(pathItem.get.operationId).to.equal('getPromptDeletionSummaryByBrand');
+    expect(Object.keys(pathItem.get.responses).sort()).to.deep.equal([
+      '200', '400', '403', '404', '500', '503',
+    ]);
+    expect(pathItem.get.responses['200'].content['application/json'].schema)
+      .to.deep.equal(summarySchema);
+  });
+
+  it('requires all four counts as non-negative integers and nothing else', () => {
+    expect(summarySchema.required).to.have.members(['total', 'prompt', 'market', 'deactivate']);
+    expect(summarySchema.additionalProperties).to.equal(false);
+    ['total', 'prompt', 'market', 'deactivate'].forEach((field) => {
+      expect(summarySchema.properties[field]).to.include({ type: 'integer', minimum: 0 });
+    });
+    expect(validate(summary)).to.equal(true);
+    const { total, prompt, deactivate } = summary;
+    const missing = { total, prompt, deactivate };
+    [
+      missing,
+      { ...summary, total: '3500' },
+      { ...summary, prompt: 1.5 },
+      { ...summary, deactivate: -1 },
+      { ...summary, deletedBy: 'caller' },
+    ].forEach((body) => expect(validate(body), JSON.stringify(body)).to.equal(false));
+  });
+
+  it('validates the documented example', () => {
+    const { examples } = pathItem.get.responses['200'].content['application/json'];
+    const values = Object.values(examples).map(({ value }) => value);
+    expect(values).to.have.lengthOf.at.least(1);
+    values.forEach((value) => expect(validate(value), JSON.stringify(validate.errors)).to.equal(true));
+  });
+
+  it('the real controller response conforms to the 200 schema', async () => {
+    const postgrestClient = {
+      from: () => {
+        const query = {
+          select: () => query,
+          eq: () => query,
+          maybeSingle: async () => ({ data: { id: BRAND_ID }, error: null }),
+        };
+        return query;
+      },
+      rpc: sinon.stub().resolves({ data: { ...summary, extra: 1 }, error: null }),
+    };
+    const dataAccess = {
+      Organization: { findById: sinon.stub().resolves({ getId: () => ORG_ID }) },
+      services: { postgrestClient },
+    };
+    const context = {
+      dataAccess,
+      pathInfo: { headers: {} },
+      attributes: {
+        authInfo: new AuthInfo()
+          .withType('jwt')
+          .withScopes([{ name: 'admin' }])
+          .withProfile({ is_admin: true })
+          .withAuthenticated(true),
+      },
+    };
+    const controller = BrandsController(context, stableLog, { BRAND_IMS_HOST: 'https://ims-na1.adobelogin.com' });
+
+    const response = await controller.getPromptDeletionSummaryByBrand({
+      ...context,
+      params: { spaceCatId: ORG_ID, brandId: BRAND_ID },
+    });
+
+    expect(response.status).to.equal(200);
+    const body = await readJsonBody(response);
+    expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);
+    expect(body).to.deep.equal(summary);
   });
 });

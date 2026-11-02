@@ -134,6 +134,7 @@ import {
 } from '../support/serenity/provisioning-sentinel.js';
 import { recordProvisioningRequestRefused } from '../support/serenity/provisioning-metrics.js';
 import { resolveCallerId } from '../support/serenity/handlers/prompts.js';
+import { readPromptDeletionSummary } from '../support/serenity/prompt-deletion-records.js';
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
 import { ensureMarketSite } from '../support/serenity/site-linkage.js';
 import {
@@ -1594,6 +1595,53 @@ function BrandsController(ctx, log, env) {
       return createResponse(stats, 200);
     } catch (error) {
       log.error('Error fetching prompt stats', { brandId, error });
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  // hasAccess and org-scoped resolveBrandUuid still apply; Serenity/workspace checks
+  // would hide history for pending and deactivated brands.
+  const getPromptDeletionSummaryByBrand = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+
+    try {
+      if (!hasText(spaceCatId)) {
+        return badRequest('Organization ID required');
+      }
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!hasText(brandId)) {
+        return badRequest('Brand ID required');
+      }
+      if (!isValidUUID(brandId)) {
+        return badRequest('Brand ID must be a valid UUID');
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+
+      // The summary RPC filters by brand only, so this org-scoped lookup is the ownership check.
+      const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
+      if (!brandUuid) {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+
+      return createResponse(await readPromptDeletionSummary(postgrestClient, brandUuid), 200);
+    } catch (error) {
+      log.error('Error reading prompt deletion summary', { brandId, error });
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -4789,6 +4837,7 @@ function BrandsController(ctx, log, env) {
     listPromptsByBrand,
     getPromptByBrandAndId,
     getPromptStatsByBrand,
+    getPromptDeletionSummaryByBrand,
     createPromptsByBrand,
     updatePromptByBrandAndId,
     deletePromptByBrandAndId,

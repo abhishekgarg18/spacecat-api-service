@@ -33,6 +33,7 @@ import {
   TAG_TREE_PAGE_SIZE,
 } from '../tag-search-constants.js';
 
+import { countLivePrompts, RECORD_FAILED_MESSAGE } from '../prompt-deletion-records.js';
 import { startProjectPublish } from './publish-status.js';
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
@@ -569,7 +570,20 @@ export async function handleCreateMarket(
  * lookup returns 204. A pre-lock on the slice (advisory lock, conditional
  * delete) would tighten this further but is out of scope for the LLMO-5190
  * cut-over.
+ *
+ * Also reports what the deletion ledger needs: the project's live prompt count, read between
+ * project resolution and the delete. `promptCount` is null when the count was unavailable or the
+ * project was already gone; `alreadyGone` is true for a missing mapping or an upstream 404.
  * @param {SerenityTransport} transport
+ * @param {any} dataAccess
+ * @param {string|null|undefined} brandId
+ * @param {string} semrushWorkspaceId
+ * @param {number|null} geoTargetId
+ * @param {string|null} languageCode
+ * @param {any} log
+ * @param {object} [options]
+ * @param {string|null} [options.organizationId] - count-failure log context.
+ * @param {(projectId: string, promptCount: number) => Promise<unknown>} [options.afterDelete]
  */
 export async function handleDeleteMarket(
   transport,
@@ -579,6 +593,7 @@ export async function handleDeleteMarket(
   geoTargetId,
   languageCode,
   log,
+  { organizationId = null, afterDelete } = {},
 ) {
   if (normalizeGeoTargetId(geoTargetId) === null) {
     throw new ErrorWithStatusCode('geoTargetId must be a positive integer', 400);
@@ -597,7 +612,13 @@ export async function handleDeleteMarket(
   );
   if (!row) {
     // Idempotent: missing slice is treated as success. No site to clean up.
-    return { status: 204, deletedSiteId: null };
+    return {
+      status: 204,
+      deletedSiteId: null,
+      semrushProjectId: null,
+      promptCount: null,
+      alreadyGone: true,
+    };
   }
 
   const semrushProjectId = row.getSemrushProjectId();
@@ -606,10 +627,20 @@ export async function handleDeleteMarket(
   // brand_sites row afterwards. Flat mode does not link sites today, so this is
   // typically null; surfaced anyway for a uniform delete contract.
   const deletedSiteId = row.getSiteId?.() ?? null;
+  let promptCount = await countLivePrompts(
+    transport,
+    semrushWorkspaceId,
+    semrushProjectId,
+    log,
+    { organizationId, brandId },
+  );
+  let alreadyGone = false;
   try {
     await transport.deleteProject(semrushWorkspaceId, semrushProjectId);
   } catch (e) {
     if (isUpstreamGone(e)) {
+      promptCount = null;
+      alreadyGone = true;
       // Already gone upstream — proceed to DB cleanup.
       log?.info?.('handleDeleteMarket: upstream project already deleted (404 treated as success)', {
         brandId,
@@ -624,6 +655,21 @@ export async function handleDeleteMarket(
         error: e.message,
       });
       throw e;
+    }
+  }
+
+  // Cleanup can fail after the upstream delete, so persist the count first.
+  if (!alreadyGone && promptCount !== null && afterDelete) {
+    try {
+      await afterDelete(semrushProjectId, promptCount);
+    } catch {
+      log?.error?.(`${RECORD_FAILED_MESSAGE} ${JSON.stringify({
+        organizationId,
+        brandId,
+        reason: 'market',
+        projectId: semrushProjectId,
+        message: 'After-delete hook failed',
+      })}`);
     }
   }
 
@@ -650,7 +696,9 @@ export async function handleDeleteMarket(
     );
   }
 
-  return { status: 204, deletedSiteId };
+  return {
+    status: 204, deletedSiteId, semrushProjectId, promptCount, alreadyGone,
+  };
 }
 
 // 60s TTL bounds cross-Lambda-container staleness (multiple warm containers

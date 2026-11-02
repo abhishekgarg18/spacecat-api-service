@@ -188,6 +188,9 @@ export async function seedAliasReconciliationPlanFixture() {
  * suggestion_grants.token_id references tokens with ON DELETE RESTRICT, so the grants (written
  * by the opportunity fixtures) go first; the two agentic traffic tables are cleared
  * explicitly as well.
+ * serenity_prompt_deletion has no FKs at all, so it is cleared explicitly. The DO block skips it
+ * on a data-service image that predates the table; its single-quoted body keeps `$` out of the
+ * double-quoted shell command.
  */
 function clearData() {
   execSync(
@@ -207,6 +210,8 @@ function clearData() {
     + 'DELETE FROM agentic_traffic_weekly;'
     + 'DELETE FROM agentic_traffic;'
     + 'DELETE FROM offsite_brand_context;'
+    + "DO 'BEGIN IF to_regclass(''public.serenity_prompt_deletion'') IS NOT NULL THEN "
+    + "DELETE FROM serenity_prompt_deletion; END IF; END';"
     + 'DELETE FROM organizations;'
     + '"',
     { stdio: 'pipe', timeout: 10_000 },

@@ -468,6 +468,16 @@ async function adoptFromFamily(transport, parentWorkspaceId, title, log, claim) 
 }
 
 /**
+ * @typedef {object} DeleteProjectHooks
+ * @property {(projectId: string) => Promise<number|null>} [beforeDelete] - runs before each
+ *   delete; its result is handed to `afterDelete`.
+ * @property {(projectId: string, promptCount: number|null) => Promise<void>} [afterDelete] - runs
+ *   only after a successful delete, never after a 404.
+ * @property {(error: any, phase: 'beforeDelete'|'afterDelete', projectId: string)
+ *   => void|Promise<void>} [onHookError]
+ */
+
+/**
  * Deletes every project currently listed in `workspaceId` (404-as-success, convergent /
  * idempotent). Shared by `decommissionBrandWorkspace` and by every brand-provisioning
  * failure-cleanup path that must empty a sub-workspace it provisioned.
@@ -476,13 +486,30 @@ async function adoptFromFamily(transport, parentWorkspaceId, title, log, claim) 
  * PARENT workspace when the caller supplies one — emptying the parent would delete every brand's
  * markets across the whole org. Callers that can resolve the parent should always pass it.
  *
+ * Only user-initiated deactivation passes `hooks`; provisioning cleanup must stay hook-free so a
+ * rollback never records a customer deletion.
+ *
  * @param {SerenityTransport} transport
  * @param {string} workspaceId
  * @param {string} [parentWorkspaceId] - the org parent workspace; assertNotParent guard.
+ * @param {DeleteProjectHooks} [hooks]
  * @returns {Promise<number>} the number of projects the listing returned (i.e. attempted deletes).
  */
-export async function deleteAllProjects(transport, workspaceId, parentWorkspaceId) {
+export async function deleteAllProjects(transport, workspaceId, parentWorkspaceId, hooks = {}) {
   assertNotParent(workspaceId, parentWorkspaceId);
+  const { beforeDelete, afterDelete, onHookError } = hooks;
+  /**
+   * @param {any} error
+   * @param {'beforeDelete'|'afterDelete'} phase
+   * @param {string} projectId
+   */
+  const reportHookError = async (error, phase, projectId) => {
+    try {
+      await onHookError?.(error, phase, projectId);
+    } catch {
+      // Best effort: a failing reporter must not abort the delete loop either.
+    }
+  };
   let listing;
   try {
     listing = await transport.listProjects(workspaceId);
@@ -499,12 +526,34 @@ export async function deleteAllProjects(transport, workspaceId, parentWorkspaceI
       // eslint-disable-next-line no-continue
       continue;
     }
+    /** @type {number|null} */
+    let promptCount = null;
+    if (beforeDelete) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        promptCount = await beforeDelete(projectId);
+      } catch (e) {
+        // eslint-disable-next-line no-await-in-loop
+        await reportHookError(e, 'beforeDelete', projectId);
+      }
+    }
     try {
       // eslint-disable-next-line no-await-in-loop
       await transport.deleteProject(workspaceId, projectId);
     } catch (e) {
       if (!isUpstreamGone(e)) {
         throw e;
+      }
+      // eslint-disable-next-line no-continue
+      continue;
+    }
+    if (afterDelete) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await afterDelete(projectId, promptCount);
+      } catch (e) {
+        // eslint-disable-next-line no-await-in-loop
+        await reportHookError(e, 'afterDelete', projectId);
       }
     }
   }
@@ -832,13 +881,14 @@ export async function ensureSubworkspace(
  *   the dev gateway is probed, then flip the flag on
  *   (SERENITY_ENFORCE_LINKED_SUBWORKSPACE_GUARD=true). The parent-equality guard
  *   below is always on - that invariant is verified and safe.
+ * @param {DeleteProjectHooks} [options.hooks] - forwarded to `deleteAllProjects`.
  */
 export async function decommissionBrandWorkspace(
   transport,
   subworkspaceId,
   log,
   parentWorkspaceId,
-  { enforceLinkedGuard = false } = {},
+  { enforceLinkedGuard = false, hooks = undefined } = {},
 ) {
   if (!hasText(subworkspaceId)) {
     return;
@@ -872,7 +922,12 @@ export async function decommissionBrandWorkspace(
     }
   }
 
-  const deletedProjects = await deleteAllProjects(transport, subworkspaceId, parentWorkspaceId);
+  const deletedProjects = await deleteAllProjects(
+    transport,
+    subworkspaceId,
+    parentWorkspaceId,
+    hooks,
+  );
   log?.info?.(
     'decommissionBrandWorkspace: emptied projects — the workspace shell is left in place',
     { subworkspaceId, deletedProjects },

@@ -617,3 +617,58 @@ v2-prompts-by-brand-check:
         description: PostgREST unavailable
       '500':
         $ref: './responses.yaml#/500'
+
+v2-prompt-deletion-summary-by-brand:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID). The brand must belong to the organization.
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags:
+      - customer-config
+    summary: Get cumulative Semrush prompt deletion counts for a brand
+    description: |
+      Returns how many Semrush prompts have been deleted for the brand, by how they were deleted:
+      `prompt` for selected prompt deletes, `market` for prompts removed with a whole market, and
+      `deactivate` for prompts removed when the brand was deactivated. `total` is the sum of all three.
+
+      Counts are cumulative. A prompt deleted again in the same market is counted once, and a
+      market project is counted once. Deletes recorded while the brand belonged to another
+      organization are included. The read works for pending and deactivated brands and needs no
+      Semrush workspace. A count that cannot be read or validated fails the request with 500; it is
+      never estimated or reported as zero.
+    operationId: getPromptDeletionSummaryByBrand
+    security:
+      - session_token: [ ]
+      - api_key: [ ]
+    responses:
+      '200':
+        description: Deletion counts retrieved
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2PromptDeletionSummary'
+            examples:
+              summary:
+                $ref: './examples.yaml#/V2PromptDeletionSummary'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: Organization not found, or the brand is not in this organization
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+      '500':
+        $ref: './responses.yaml#/500'

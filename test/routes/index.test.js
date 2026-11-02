@@ -185,6 +185,7 @@ describe('getRouteHandlers', () => {
     deletePromptByBrandAndId: sinon.stub(),
     bulkDeletePromptsByBrand: sinon.stub(),
     checkPromptsByBrand: sinon.stub(),
+    getPromptDeletionSummaryByBrand: sinon.stub(),
   };
 
   const mockDemoController = {
@@ -1091,6 +1092,7 @@ describe('getRouteHandlers', () => {
       'POST /v2/orgs/:spaceCatId/brands/:brandId/activate',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/stats',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId',
@@ -1664,6 +1666,26 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes[seoPath].paramNames).to.deep.equal(['spaceCatId', 'brandId', 'operation']);
     expect(routeRequiredCapabilities[seoPath]).to.equal('brand:read');
     expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[seoPath]).to.equal('llmo/can_view');
+
+    const deletionsRoute = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions';
+    expect(dynamicRoutes[deletionsRoute].handler)
+      .to.equal(mockBrandsController.getPromptDeletionSummaryByBrand);
+    expect(dynamicRoutes[deletionsRoute].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    // Same gates as the v2 brand prompt list it sits beside.
+    const promptListRoute = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts';
+    expect(routeRequiredCapabilities[deletionsRoute]).to.equal('organization:read');
+    expect(routeRequiredCapabilities[deletionsRoute])
+      .to.equal(routeRequiredCapabilities[promptListRoute]);
+    expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[deletionsRoute]).to.equal('llmo/can_view');
+    expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[deletionsRoute])
+      .to.equal(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[promptListRoute]);
+    const ORG_ID = '9033554c-de8a-44ac-a356-09b51af8cc28';
+    const BRAND_ID = 'd1111111-1111-4111-b111-111111111111';
+    expect(matchPath('GET', `/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/prompt-deletions`, { staticRoutes, dynamicRoutes }))
+      .to.deep.equal({
+        handler: mockBrandsController.getPromptDeletionSummaryByBrand,
+        params: { spaceCatId: ORG_ID, brandId: BRAND_ID },
+      });
 
     const feedPath = '/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/responses';
     expect(dynamicRoutes[`GET ${feedPath}`].handler).to.equal(mockElementsController.listResponseFeed);

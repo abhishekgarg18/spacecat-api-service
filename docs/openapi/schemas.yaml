@@ -7530,6 +7530,33 @@ V2PromptBulkDeleteResponse:
           reason:
             type: string
 
+V2PromptDeletionSummary:
+  type: object
+  description: Cumulative Semrush prompt deletion counts for one brand.
+  additionalProperties: false
+  required:
+    - total
+    - prompt
+    - market
+    - deactivate
+  properties:
+    total:
+      type: integer
+      minimum: 0
+      description: Sum of `prompt`, `market` and `deactivate`.
+    prompt:
+      type: integer
+      minimum: 0
+      description: Prompts removed by selected prompt deletes.
+    market:
+      type: integer
+      minimum: 0
+      description: Prompts removed with a whole market.
+    deactivate:
+      type: integer
+      minimum: 0
+      description: Prompts removed when the brand was deactivated.
+
 CustomerConfigPrompt:
   type: object
   description: A search prompt with category and topic ID references

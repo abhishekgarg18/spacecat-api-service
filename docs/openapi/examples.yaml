@@ -3959,3 +3959,11 @@ V2BrandUpdateBrandContextResponse:
     competitors: []
     siteIds: [b2c3d4e5-6789-01ab-cdef-2345678901ab]
     updatedAt: '2026-03-15T10:30:00Z'
+
+V2PromptDeletionSummary:
+  summary: A brand with selected-prompt, market and deactivate deletions
+  value:
+    total: 3500
+    prompt: 3400
+    market: 50
+    deactivate: 50

@@ -51,6 +51,7 @@ import {
   BULK_PROMPTS_MAX_ITEMS,
   deleteProjectBatches,
   removedTargetsForFeedback,
+  removedDeletionTargets,
   publishAffectedWithinBudget,
 } from './prompts.js';
 import { ORIGIN_VALUE, PROXY_CREATE_SOURCE_VALUE } from '../prompt-tags.js';
@@ -789,6 +790,13 @@ export async function handleBulkDeletePromptsSubworkspace(
     projectsToPublish,
     alreadyGoneProjects,
   );
+  // Same targets, shaped for the deletion-ledger write (keeps semrushProjectId,
+  // drops text). The controller strips this internal field before responding.
+  const deletionTargets = removedDeletionTargets(
+    byProject,
+    projectsToPublish,
+    alreadyGoneProjects,
+  );
 
   for (const pid of projectsToPublish) {
     invalidateTagCacheForProject(workspaceId, pid);
@@ -817,11 +825,13 @@ export async function handleBulkDeletePromptsSubworkspace(
   });
 
   // `removedTargets` (prompts this request actually removed, once each) is for
-  // the caller's removal-feedback record; the controller strips it from the response.
+  // the caller's removal-feedback record; `removedDeletionTargets` is for the
+  // deletion-ledger write. The controller strips both from the response.
   return {
     deleted,
     failed,
     ...(publishPending ? { publishPending: true } : {}),
     removedTargets: deletedTargets,
+    removedDeletionTargets: deletionTargets,
   };
 }

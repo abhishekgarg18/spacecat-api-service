@@ -365,6 +365,7 @@ const routeRequiredCapabilities = {
   'POST /v2/orgs/:spaceCatId/brands/:brandId/activate': 'organization:write',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts': 'organization:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/stats': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions': 'organization:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': 'organization:read',
   // Mixed-mode route: legacy user arrays retain organization:write. Generation
   // envelopes add a controller-level promptGeneration:write S2S gate.

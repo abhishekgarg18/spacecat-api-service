@@ -1044,6 +1044,43 @@ export function removedTargetsForFeedback(byProject, projectsToPublish, alreadyG
 }
 
 /**
+ * The targets a bulk delete actually removed, for the deletion-ledger write
+ * (SITES-50099 follow-on, data-service Task 1's live writer). Same
+ * successful/already-gone filtering as {@link removedTargetsForFeedback} and
+ * the same prompt id + market dedup key, but a DIFFERENT output shape: it
+ * keeps the owning `semrushProjectId` (the `byProject` map key — needed by the
+ * ledger row) and drops `text` — no prompt text may ever reach the ledger or
+ * its write-failure logs. Shared by the flat and subworkspace bulk-delete
+ * handlers, same reasoning as {@link removedTargetsForFeedback}.
+ *
+ * @param {Map<string, { targets: Array<{ semrushPromptId: string,
+ *   geoTargetId: number, languageCode: string }> }>} byProject
+ * @param {Set<string>} projectsToPublish - Projects whose batch deleted or was gone.
+ * @param {Set<string>} alreadyGoneProjects - Projects whose prompts were already gone.
+ * @returns {Array<{ semrushProjectId: string, semrushPromptId: string,
+ *   geoTargetId: number, languageCode: string }>}
+ */
+export function removedDeletionTargets(byProject, projectsToPublish, alreadyGoneProjects) {
+  const seen = new Set();
+  return Array.from(projectsToPublish)
+    .filter((pid) => !alreadyGoneProjects.has(pid))
+    .flatMap((pid) => (byProject.get(pid)?.targets ?? []).map((t) => ({
+      semrushProjectId: pid,
+      semrushPromptId: t.semrushPromptId,
+      geoTargetId: t.geoTargetId,
+      languageCode: t.languageCode,
+    })))
+    .filter((t) => {
+      const key = `${t.semrushPromptId}|${t.geoTargetId}|${t.languageCode}`;
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+}
+
+/**
  * Deletes each project's prompt batch via `transport.deletePromptsByIds`, treating an
  * upstream 404 as idempotent success, and emits one structured, requester-attributed
  * `logPromptDeleteEvent` line per prompt (SITES-50099) — success or failure alike.
@@ -3289,6 +3326,13 @@ export async function handleBulkDeletePrompts(
     projectsToPublish,
     alreadyGoneProjects,
   );
+  // Same targets, shaped for the deletion-ledger write (keeps semrushProjectId,
+  // drops text). The controller strips this internal field before responding.
+  const deletionTargets = removedDeletionTargets(
+    byProject,
+    projectsToPublish,
+    alreadyGoneProjects,
+  );
 
   // Deleting prompts can remove the last carrier of a tag in the project,
   // so any project that lost prompts must drop its cached tag set on this
@@ -3327,11 +3371,13 @@ export async function handleBulkDeletePrompts(
   });
 
   // `removedTargets` (prompts this request actually removed, once each) is for
-  // the caller's removal-feedback record; the controller strips it from the response.
+  // the caller's removal-feedback record; `removedDeletionTargets` is for the
+  // deletion-ledger write. The controller strips both from the response.
   return {
     deleted,
     failed,
     ...(publishPending ? { publishPending: true } : {}),
     removedTargets: deletedTargets,
+    removedDeletionTargets: deletionTargets,
   };
 }

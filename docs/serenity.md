@@ -175,6 +175,75 @@ index=dx_aem_engineering sourcetype=dx_aem_sites_spacecat_backend_prod
 service=api-service "Serenity prompt delete"
 ```
 
+## Prompt deletion ledger
+
+Successful Semrush deletes on three paths are also recorded in the data-service table
+`serenity_prompt_deletion` through `wrpc_record_serenity_prompt_deletions`:
+
+| Delete path | `reason` | Rows |
+|---|---|---|
+| `POST /serenity/prompts/bulk-delete` | `prompt` | One per successful target, excluding already-gone projects, `prompt_count: 1` |
+| `DELETE /serenity/markets/:geo/:lang` | `market` | One per deleted project, with its live prompt count read just before the delete |
+| `POST /serenity/deactivate` | `deactivate` | One per deleted project, with its live prompt count read just before that delete |
+
+Recording is best effort. A failed count or write never changes the delete response.
+Provisioning cleanup never records rows. Rows hold ids, market, count and a nullable caller id,
+never prompt text.
+
+Market and deactivation counts use the published view, which can lag while a publish is pending.
+Selected-prompt recording follows the existing batch-success result, without reconciling prior
+per-prompt state. If Semrush accepts already-absent ids in a successful mixed batch, those targets
+can still be recorded. Deactivation market fields may be null when a mapping is unavailable;
+summaries aggregate by brand and reason, not market. Zero-count project rows are retained but add
+nothing to the summary. Deactivation awaits each project's count, delete and record before moving
+to the next project, so latency grows with project count.
+
+`GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions` returns
+`{ total, prompt, market, deactivate }` from `rpc_serenity_prompt_deletion_summary`. It checks org
+access and that the brand belongs to the org, then sums by brand id alone. Deletes recorded under a
+previous org therefore stay visible. It does not call Semrush and works for pending and deactivated
+brands. A summary field that is not a safe non-negative integer fails the request with 500 instead
+of being coerced.
+
+### Failure tokens and alert
+
+Each failure is one `error` line: an exact token followed by a JSON payload. Neither payload carries
+prompt text or the caller id.
+
+| Token | Emitted when | Payload |
+|---|---|---|
+| `Serenity prompt deletion record failed` | The ledger write is rejected, throws, or answers an unexpected shape; or a market/deactivate `afterDelete` hook throws | `organizationId`, `brandId`, `reason`, `rowCount`, `message` (flat-market hook: `projectId` instead of `rowCount`; deactivate hook also adds `phase`) |
+| `Serenity prompt deletion count failed` | The live prompt count before a market or deactivate delete is missing, invalid or fails; or a deactivate `beforeDelete` hook throws | `organizationId`, `brandId`, `workspaceId`, `projectId`, `message` (hook failures: `reason`, `phase`, `projectId`, no `workspaceId`) |
+
+These alerts indicate possible history gaps, not customer-facing delete failures. A count failure
+can be followed by a successful delete without a ledger row, or by a failed delete with no history
+to record.
+
+Production query (group by the fixed token, not each distinct JSON payload):
+
+```spl
+index=dx_aem_engineering sourcetype=dx_aem_sites_spacecat_backend_prod service=api-service
+("Serenity prompt deletion record failed" OR "Serenity prompt deletion count failed")
+earliest=-15m
+| rex field=message "(?<deletion_failure>Serenity prompt deletion (?:record|count) failed)"
+| stats count by deletion_failure
+```
+
+Alert: run this query every 15 minutes and trigger when `count > 0`. Route it to the Mysticat
+firefighting rotation. It must exist before the writer reaches prod. Gate G0 exported
+`Serenity prompt delete` lines from this same index, sourcetype and `service`, so api-service prod
+logs do reach Splunk.
+
+Response:
+
+- **`prompt` record failure:** repair from the `Serenity prompt delete` audit log while it is still
+  retained, using the data-service backfill loader. Ledger writes skip rows that already exist, so a
+  repair cannot double count.
+- **`market` or `deactivate` failure:** the project is gone upstream, so its count cannot be
+  reconstructed. Record the gap.
+- **Count failure followed by a failed delete for the same project:** benign. Nothing was deleted, so
+  no row was expected. A Semrush outage produces this pattern.
+
 ## Scoped prompt type repair
 
 For a preservation-only repair of existing branded/non-branded selections, use
@@ -761,9 +830,9 @@ entirely — see above):
 
 Both classes are logged either way, at `warn` with `permanent: true` for 401/403
 and at `error` otherwise, under `serenity: brand-edit Semrush re-sync failed
-after row commit`. api-service prod logs are effectively absent from Splunk, so
-enumerate drifted brands from CloudWatch Logs Insights on the api-service prod
-Lambda log group.
+after row commit`. Enumerate drifted brands in Splunk (`index=dx_aem_engineering
+sourcetype=dx_aem_sites_spacecat_backend_prod service=api-service`), or in CloudWatch
+Logs Insights on the api-service prod Lambda log group.
 
 Flip it with the same admin endpoint as the activation flag:
 

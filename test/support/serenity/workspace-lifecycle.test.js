@@ -1387,6 +1387,48 @@ describe('workspace-lifecycle', () => {
       expect(transport.deleteProject).to.have.been.calledOnceWithExactly(SUB_WS, 'p1');
       expect(transport.deleteWorkspace).to.not.have.been.called;
     });
+
+    it('forwards delete hooks to every project it empties', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [{ id: 'p1' }, { id: 'gone' }] }),
+        deleteProject: sinon.stub().callsFake(async (workspaceId, projectId) => {
+          if (projectId === 'gone') {
+            throw new SerenityTransportError(404, 'not found');
+          }
+          return null;
+        }),
+      });
+      const hooks = {
+        beforeDelete: sinon.stub().resolves(12),
+        afterDelete: sinon.stub().resolves(),
+        onHookError: sinon.stub(),
+      };
+
+      await decommissionBrandWorkspace(transport, SUB_WS, log, PARENT_WS, { hooks });
+
+      expect(hooks.beforeDelete).to.have.been.calledTwice;
+      expect(hooks.beforeDelete).to.have.been.calledWith('p1');
+      expect(hooks.beforeDelete).to.have.been.calledWith('gone');
+      expect(hooks.afterDelete).to.have.been.calledOnceWithExactly('p1', 12);
+    });
+
+    it('completes the decommission when every hook fails', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [{ id: 'p1' }, { id: 'p2' }] }),
+      });
+      const onHookError = sinon.stub();
+
+      await decommissionBrandWorkspace(transport, SUB_WS, log, PARENT_WS, {
+        hooks: {
+          beforeDelete: sinon.stub().rejects(new Error('count blew up')),
+          afterDelete: sinon.stub().rejects(new Error('write blew up')),
+          onHookError,
+        },
+      });
+
+      expect(transport.deleteProject).to.have.been.calledTwice;
+      expect(onHookError).to.have.callCount(4);
+    });
   });
   describe('defensive branch coverage', () => {
     describe('adoptFromFamily - listWorkspaceFamily resolves non-array', () => {
@@ -1570,6 +1612,130 @@ describe('workspace-lifecycle', () => {
         .to.be.rejectedWith(/must not be the organization parent workspace/);
       expect(transport.listProjects).to.not.have.been.called;
       expect(transport.deleteProject).to.not.have.been.called;
+    });
+
+    describe('delete hooks', () => {
+      function recordingHooks(events, counts = {}) {
+        return {
+          beforeDelete: sinon.stub().callsFake(async (projectId) => {
+            events.push(`before:${projectId}`);
+            return counts[projectId] ?? null;
+          }),
+          afterDelete: sinon.stub().callsFake(async (projectId, promptCount) => {
+            events.push(`after:${projectId}:${promptCount}`);
+          }),
+          onHookError: sinon.stub(),
+        };
+      }
+
+      function recordingTransport(events, items, deleteProject) {
+        return makeTransport({
+          listProjects: sinon.stub().resolves({ items }),
+          deleteProject: sinon.stub().callsFake(async (workspaceId, projectId) => {
+            events.push(`delete:${projectId}`);
+            return deleteProject ? deleteProject(projectId) : null;
+          }),
+        });
+      }
+
+      it('counts, deletes, then reports each project before moving to the next', async () => {
+        const events = [];
+        const transport = recordingTransport(events, [{ id: 'p1' }, { id: 'p2' }]);
+        const hooks = recordingHooks(events, { p1: 23, p2: 0 });
+
+        const count = await deleteAllProjects(transport, SUB_WS, PARENT_WS, hooks);
+
+        expect(count).to.equal(2);
+        expect(events).to.deep.equal([
+          'before:p1', 'delete:p1', 'after:p1:23',
+          'before:p2', 'delete:p2', 'after:p2:0',
+        ]);
+        expect(hooks.onHookError).to.not.have.been.called;
+      });
+
+      it('skips afterDelete for a project whose delete 404s', async () => {
+        const events = [];
+        const transport = recordingTransport(events, [{ id: 'gone' }, { id: 'p2' }], (projectId) => {
+          if (projectId === 'gone') {
+            throw new SerenityTransportError(404, 'not found');
+          }
+          return null;
+        });
+        const hooks = recordingHooks(events, { gone: 5, p2: 7 });
+
+        await deleteAllProjects(transport, SUB_WS, PARENT_WS, hooks);
+
+        expect(events).to.deep.equal([
+          'before:gone', 'delete:gone',
+          'before:p2', 'delete:p2', 'after:p2:7',
+        ]);
+      });
+
+      it('reports a beforeDelete failure, still deletes, and passes a null count', async () => {
+        const events = [];
+        const transport = recordingTransport(events, [{ id: 'p1' }]);
+        const hooks = recordingHooks(events);
+        const countError = new Error('count blew up');
+        hooks.beforeDelete.rejects(countError);
+
+        await deleteAllProjects(transport, SUB_WS, PARENT_WS, hooks);
+
+        expect(hooks.onHookError).to.have.been.calledOnceWithExactly(countError, 'beforeDelete', 'p1');
+        expect(events).to.deep.equal(['delete:p1', 'after:p1:null']);
+      });
+
+      it('reports an afterDelete failure and continues with the next project', async () => {
+        const events = [];
+        const transport = recordingTransport(events, [{ id: 'p1' }, { id: 'p2' }]);
+        const hooks = recordingHooks(events, { p1: 1, p2: 2 });
+        const writeError = new Error('write blew up');
+        hooks.afterDelete.onFirstCall().rejects(writeError);
+
+        const count = await deleteAllProjects(transport, SUB_WS, PARENT_WS, hooks);
+
+        expect(count).to.equal(2);
+        expect(hooks.onHookError).to.have.been.calledOnceWithExactly(writeError, 'afterDelete', 'p1');
+        expect(transport.deleteProject).to.have.been.calledWith(SUB_WS, 'p2');
+        expect(hooks.afterDelete).to.have.been.calledWith('p2', 2);
+      });
+
+      it('does not abort when onHookError itself fails or is absent', async () => {
+        const transport = makeTransport({
+          listProjects: sinon.stub().resolves({ items: [{ id: 'p1' }, { id: 'p2' }] }),
+        });
+        const throwingReporter = {
+          beforeDelete: sinon.stub().rejects(new Error('count blew up')),
+          afterDelete: sinon.stub().rejects(new Error('write blew up')),
+          onHookError: sinon.stub().rejects(new Error('reporter blew up')),
+        };
+
+        await deleteAllProjects(transport, SUB_WS, PARENT_WS, throwingReporter);
+        expect(transport.deleteProject).to.have.been.calledTwice;
+        expect(throwingReporter.onHookError).to.have.callCount(4);
+
+        const transport2 = makeTransport({
+          listProjects: sinon.stub().resolves({ items: [{ id: 'p1' }] }),
+        });
+        await deleteAllProjects(transport2, SUB_WS, PARENT_WS, {
+          beforeDelete: sinon.stub().rejects(new Error('count blew up')),
+          afterDelete: sinon.stub().rejects(new Error('write blew up')),
+        });
+        expect(transport2.deleteProject).to.have.been.calledOnceWithExactly(SUB_WS, 'p1');
+      });
+
+      it('keeps the non-404 delete failure fatal and never reports that project', async () => {
+        const events = [];
+        const transport = recordingTransport(events, [{ id: 'p1' }, { id: 'p2' }], () => {
+          throw new SerenityTransportError(500, 'boom');
+        });
+        const hooks = recordingHooks(events, { p1: 3 });
+
+        await expect(deleteAllProjects(transport, SUB_WS, PARENT_WS, hooks))
+          .to.be.rejectedWith(SerenityTransportError);
+
+        expect(events).to.deep.equal(['before:p1', 'delete:p1']);
+        expect(hooks.afterDelete).to.not.have.been.called;
+      });
     });
   });
 

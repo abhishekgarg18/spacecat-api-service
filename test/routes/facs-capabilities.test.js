@@ -349,6 +349,34 @@ describe('routeFacsCapabilities', () => {
     });
   });
 
+  describe('brand prompt-deletions summary route', () => {
+    const DELETIONS = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions';
+    const { LLMO, ASO, ACO } = routeFacsCapabilities.PRODUCTS_ROUTES;
+    const ORG = '019ee4aa-0000-7000-8000-000000000a01';
+    const BRAND = '019ee4aa-0000-7000-8000-000000000b01';
+    const request = { pathInfo: { method: 'GET', suffix: `/v2/orgs/${ORG}/brands/${BRAND}/prompt-deletions` } };
+
+    it('is gated for LLMO only, with the prompt list\'s llmo/can_view', () => {
+      expect(LLMO[DELETIONS]).to.equal('llmo/can_view');
+      expect(LLMO['GET /v2/orgs/:spaceCatId/brands/:brandId/prompts']).to.equal(LLMO[DELETIONS]);
+      expect(ASO[DELETIONS]).to.equal(undefined);
+      expect(ACO?.[DELETIONS]).to.equal(undefined);
+      expect(routeFacsCapabilities.INTERNAL_ROUTES).to.not.include(DELETIONS);
+    });
+
+    it('checks llmo/can_view on the brand', () => {
+      expect(findMatchedRouteKey(request, LLMO)).to.equal(DELETIONS);
+      expect(resolveFacsResource({
+        productCode: 'LLMO',
+        routePattern: DELETIONS,
+        params: extractRouteParams(request, LLMO),
+        aliasLookupsPerProduct: buildAliasLookupsPerProduct(
+          routeFacsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES,
+        ),
+      })).to.deep.equal({ resourceType: 'brand', resourceId: BRAND, source: 'param' });
+    });
+  });
+
   describe('FACS_ONBOARDED_PRODUCTS', () => {
     it('requires llmo/can_configure to report prompt CSV import outcomes', () => {
       const route = 'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports';

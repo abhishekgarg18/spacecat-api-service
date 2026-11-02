@@ -61,6 +61,7 @@ import {
 import { collectAliasNames } from '../brand-aliases.js';
 import { upsertMappingRow, tombstoneMappingRow } from '../mapping-rows.js';
 import { primaryUrlPatchBody } from '../project-provisioning.js';
+import { countLivePrompts } from '../prompt-deletion-records.js';
 
 import {
   startProjectPublish, publishAttemptBaseline, pollProjectPublished, PUBLISH_OUTCOME,
@@ -1011,6 +1012,10 @@ export async function handleCreateMarketSubworkspace(
  * already-vanished project is left un-tombstoned — accepted,
  * reconcile-recoverable drift (implementation plan §3.2/§11).
  *
+ * Same deletion-ledger contract as the flat `handleDeleteMarket`: the live prompt count is read
+ * between project resolution and the delete; `promptCount` is null when unavailable or already
+ * gone, and `alreadyGone` is true when no project resolves or the delete 404s.
+ *
  * @param {SerenityTransport} transport
  * @param {string|null} workspaceId - sub-workspace id the market's project lives in.
  * @param {string|number|null} geoTargetId - the market's Google Ads Geo Target id.
@@ -1018,6 +1023,8 @@ export async function handleCreateMarketSubworkspace(
  * @param {object} log - logger.
  * @param {object} [options]
  * @param {any} [options.dataAccess]
+ * @param {string|null} [options.organizationId] - count-failure log context.
+ * @param {string|null} [options.brandId] - count-failure log context.
  */
 export async function handleDeleteMarketSubworkspace(
   transport,
@@ -1025,7 +1032,7 @@ export async function handleDeleteMarketSubworkspace(
   geoTargetId,
   languageCode,
   log,
-  { dataAccess = null } = {},
+  { dataAccess = null, organizationId = null, brandId = null } = {},
 ) {
   validateSlice(geoTargetId, languageCode);
   const lang = normalizeLanguageCode(languageCode);
@@ -1046,18 +1053,34 @@ export async function handleDeleteMarketSubworkspace(
         languageCode: lang,
       });
     }
-    return { status: 204, deletedSiteId: null };
+    return {
+      status: 204,
+      deletedSiteId: null,
+      semrushProjectId: null,
+      promptCount: null,
+      alreadyGone: true,
+    };
   }
   // Reaching here means `resolveProject` matched a project from `listProjects(workspaceId)`,
   // so `workspaceId` is a real, non-blank id — narrow the (JSDoc-optional) `string|null` once
   // for tsc, which cannot infer that. The DELETE below relies on it.
   const resolvedWorkspaceId = /** @type {string} */ (workspaceId);
+  let promptCount = await countLivePrompts(
+    transport,
+    resolvedWorkspaceId,
+    projectId,
+    log,
+    { organizationId, brandId },
+  );
+  let alreadyGone = false;
   try {
     await transport.deleteProject(resolvedWorkspaceId, projectId);
   } catch (e) {
     if (!isUpstreamGone(e)) {
       throw e;
     }
+    promptCount = null;
+    alreadyGone = true;
   }
   // Tombstone the mapping row and capture the deleted market's linked Site
   // (LLMO-6405 R12) in one read, so the controller can reference-count and unlink
@@ -1067,7 +1090,9 @@ export async function handleDeleteMarketSubworkspace(
     const tombstoned = await tombstoneMappingRow(dataAccess, projectId, log);
     deletedSiteId = tombstoned?.siteId ?? null;
   }
-  return { status: 204, deletedSiteId };
+  return {
+    status: 204, deletedSiteId, semrushProjectId: projectId, promptCount, alreadyGone,
+  };
 }
 
 /**

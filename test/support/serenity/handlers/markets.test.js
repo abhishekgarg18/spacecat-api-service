@@ -1094,12 +1094,151 @@ describe('handlers/markets.js — handleDeleteMarket', () => {
     const transport = { deleteProject: sinon.stub().resolves() };
 
     const linked = await handleDeleteMarket(transport, dataAccess, BRAND, WORKSPACE, 2840, 'en', fakeLog());
-    expect(linked).to.deep.equal({ status: 204, deletedSiteId: 'site-77' });
+    expect(linked.deletedSiteId).to.equal('site-77');
 
     // Missing slice → idempotent 204 with no site to clean up.
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     const missing = await handleDeleteMarket(transport, dataAccess, BRAND, WORKSPACE, 2840, 'en', fakeLog());
-    expect(missing).to.deep.equal({ status: 204, deletedSiteId: null });
+    expect(missing.deletedSiteId).to.equal(null);
+  });
+
+  it('counts the live prompts between project resolution and delete, and returns the counted delete', async () => {
+    const row = makeProject({
+      semrushProjectId: 'project-1', geoTargetId: 2840, languageCode: 'en', siteId: 'site-42',
+    });
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(row);
+    const transport = {
+      listPromptsByTags: sinon.stub().resolves({ items: [{ id: 'p1' }], total: 23 }),
+      deleteProject: sinon.stub().resolves(),
+    };
+
+    const result = await handleDeleteMarket(transport, dataAccess, BRAND, WORKSPACE, 2840, 'en', fakeLog());
+
+    expect(result).to.deep.equal({
+      status: 204,
+      deletedSiteId: 'site-42',
+      semrushProjectId: 'project-1',
+      promptCount: 23,
+      alreadyGone: false,
+    });
+    expect(transport.listPromptsByTags).to.have.been.calledOnceWithExactly(
+      WORKSPACE,
+      'project-1',
+      { limit: 1 },
+    );
+    expect(dataAccess.BrandSemrushProject.findBySlice)
+      .to.have.been.calledBefore(transport.listPromptsByTags);
+    expect(transport.listPromptsByTags).to.have.been.calledBefore(transport.deleteProject);
+  });
+
+  [
+    ['missing', undefined],
+    ['string', '23'],
+    ['fractional', 2.5],
+    ['negative', -1],
+    ['unsafe', Number.MAX_SAFE_INTEGER + 2],
+  ].forEach(([label, total]) => {
+    it(`returns promptCount null for a ${label} total but still deletes the market`, async () => {
+      const remove = sinon.stub().resolves();
+      const row = makeProject({
+        semrushProjectId: 'project-1', geoTargetId: 2840, languageCode: 'en', remove,
+      });
+      const dataAccess = makeDataAccess([]);
+      dataAccess.BrandSemrushProject.findBySlice.resolves(row);
+      const transport = {
+        listPromptsByTags: sinon.stub().resolves({ items: [{ id: 'p1' }], total }),
+        deleteProject: sinon.stub().resolves(),
+      };
+      const log = fakeLog();
+
+      const result = await handleDeleteMarket(transport, dataAccess, BRAND, WORKSPACE, 2840, 'en', log);
+
+      expect(result).to.deep.equal({
+        status: 204,
+        deletedSiteId: null,
+        semrushProjectId: 'project-1',
+        promptCount: null,
+        alreadyGone: false,
+      });
+      expect(transport.deleteProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'project-1');
+      expect(remove).to.have.been.calledOnce;
+      expect(log.error.firstCall.args[0]).to.match(/^Serenity prompt deletion count failed /);
+    });
+  });
+
+  it('logs the count failure with the org and brand when the count read throws, and still deletes', async () => {
+    const row = makeProject({ semrushProjectId: 'project-1', geoTargetId: 2840, languageCode: 'en' });
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(row);
+    const transport = {
+      listPromptsByTags: sinon.stub().rejects(new SerenityTransportError(503, 'down')),
+      deleteProject: sinon.stub().resolves(),
+    };
+    const log = fakeLog();
+
+    const result = await handleDeleteMarket(
+      transport,
+      dataAccess,
+      BRAND,
+      WORKSPACE,
+      2840,
+      'en',
+      log,
+      { organizationId: 'org-1' },
+    );
+
+    expect(result.promptCount).to.equal(null);
+    expect(result.alreadyGone).to.equal(false);
+    expect(transport.deleteProject).to.have.been.calledOnce;
+    const [line] = log.error.firstCall.args;
+    expect(JSON.parse(line.slice('Serenity prompt deletion count failed '.length))).to.deep.equal({
+      organizationId: 'org-1',
+      brandId: BRAND,
+      workspaceId: WORKSPACE,
+      projectId: 'project-1',
+      message: 'Upstream request failed',
+    });
+  });
+
+  it('returns alreadyGone with no count when the upstream delete 404s', async () => {
+    const row = makeProject({
+      semrushProjectId: 'project-1', geoTargetId: 2840, languageCode: 'en', siteId: 'site-42',
+    });
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(row);
+    const transport = {
+      listPromptsByTags: sinon.stub().resolves({ items: [], total: 23 }),
+      deleteProject: sinon.stub().rejects(new SerenityTransportError(404, 'not found')),
+    };
+
+    const result = await handleDeleteMarket(transport, dataAccess, BRAND, WORKSPACE, 2840, 'en', fakeLog());
+
+    expect(result).to.deep.equal({
+      status: 204,
+      deletedSiteId: 'site-42',
+      semrushProjectId: 'project-1',
+      promptCount: null,
+      alreadyGone: true,
+    });
+  });
+
+  it('returns alreadyGone and makes no count call when the slice has no mapping', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    const transport = { listPromptsByTags: sinon.stub(), deleteProject: sinon.stub() };
+
+    const result = await handleDeleteMarket(transport, dataAccess, BRAND, WORKSPACE, 2840, 'en', fakeLog());
+
+    expect(result).to.deep.equal({
+      status: 204,
+      deletedSiteId: null,
+      semrushProjectId: null,
+      promptCount: null,
+      alreadyGone: true,
+    });
+    expect(transport.listPromptsByTags).to.not.have.been.called;
+    expect(transport.deleteProject).to.not.have.been.called;
   });
 
   it('treats upstream 404 as already-gone success', async () => {
@@ -1148,6 +1287,64 @@ describe('handlers/markets.js — handleDeleteMarket', () => {
       fakeLog(),
     )).to.be.rejectedWith(SerenityTransportError);
     expect(remove).not.to.have.been.called;
+  });
+
+  it('keeps deletion and mapping cleanup successful when the after-delete hook throws', async () => {
+    const remove = sinon.stub().resolves();
+    const row = makeProject({
+      semrushProjectId: 'project-1', geoTargetId: 2840, languageCode: 'en', remove,
+    });
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(row);
+    const transport = {
+      listPromptsByTags: sinon.stub().resolves({ items: [], total: 23 }),
+      deleteProject: sinon.stub().resolves(),
+    };
+    const afterDelete = sinon.stub().rejects(new Error('secret prompt text'));
+    const log = fakeLog();
+
+    const result = await handleDeleteMarket(
+      transport,
+      dataAccess,
+      BRAND,
+      WORKSPACE,
+      2840,
+      'en',
+      log,
+      { organizationId: 'org-1', afterDelete },
+    );
+
+    expect(result.status).to.equal(204);
+    expect(afterDelete).to.have.been.calledOnceWithExactly('project-1', 23);
+    expect(transport.deleteProject).to.have.been.calledBefore(afterDelete);
+    expect(afterDelete).to.have.been.calledBefore(remove);
+    expect(remove).to.have.been.calledOnce;
+    expect(log.error).to.have.been.calledOnceWithExactly(
+      `Serenity prompt deletion record failed ${JSON.stringify({
+        organizationId: 'org-1',
+        brandId: BRAND,
+        reason: 'market',
+        projectId: 'project-1',
+        message: 'After-delete hook failed',
+      })}`,
+    );
+  });
+
+  it('does not call the after-delete hook when the live count is unavailable', async () => {
+    const row = makeProject({ semrushProjectId: 'project-1', geoTargetId: 2840, languageCode: 'en' });
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(row);
+    const transport = {
+      listPromptsByTags: sinon.stub().resolves({ items: [] }),
+      deleteProject: sinon.stub().resolves(),
+    };
+    const afterDelete = sinon.stub().resolves();
+
+    const result = await handleDeleteMarket(transport, dataAccess, BRAND, WORKSPACE, 2840, 'en', fakeLog(), { afterDelete });
+
+    expect(result.status).to.equal(204);
+    expect(result.promptCount).to.equal(null);
+    expect(afterDelete).to.not.have.been.called;
   });
 
   it('half-delete state (upstream 204, DB remove fails) surfaces as 500', async () => {

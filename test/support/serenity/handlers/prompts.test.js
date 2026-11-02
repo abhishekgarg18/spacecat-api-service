@@ -21,6 +21,7 @@ import {
   handleCreatePrompts,
   handleUpdatePrompt,
   handleBulkDeletePrompts,
+  removedDeletionTargets,
   makePromptTagInjector,
   normalizePromptInput,
   makeIntentInjector,
@@ -2620,6 +2621,120 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
       );
       expect(result.removedTargets).to.deep.equal([
         { semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' },
+      ]);
+    });
+  });
+
+  // Deletion-ledger write targets (SITES-50099 follow-on): a separate internal
+  // field alongside removedTargets, carrying the project id and never text.
+  describe('removedDeletionTargets (input for the deletion ledger)', () => {
+    const usProject = () => makeProject({ semrushProjectId: 'proj-us-en', geoTargetId: 2840, languageCode: 'en' });
+    const transportWith = (deletePromptsByIds) => ({
+      listProjectTags: makeListProjectTagsStub(),
+      deletePromptsByIds,
+      publishProject: sinon.stub().resolves(),
+    });
+
+    it('is a pure function keyed off byProject/projectsToPublish/alreadyGoneProjects', () => {
+      const byProject = new Map([
+        ['proj-1', {
+          targets: [
+            {
+              semrushPromptId: 'p1', geoTargetId: 2840, languageCode: 'en', text: 'secret text',
+            },
+            {
+              semrushPromptId: 'p1', geoTargetId: 2840, languageCode: 'en', text: 'dup',
+            },
+          ],
+        }],
+        ['proj-2', { targets: [{ semrushPromptId: 'p2', geoTargetId: 2276, languageCode: 'de' }] }],
+        ['proj-3', { targets: [{ semrushPromptId: 'p3', geoTargetId: 2250, languageCode: 'fr' }] }],
+      ]);
+      const result = removedDeletionTargets(
+        byProject,
+        new Set(['proj-1', 'proj-2', 'proj-3']),
+        new Set(['proj-3']),
+      );
+      expect(result).to.deep.equal([
+        {
+          semrushProjectId: 'proj-1', semrushPromptId: 'p1', geoTargetId: 2840, languageCode: 'en',
+        },
+        {
+          semrushProjectId: 'proj-2', semrushPromptId: 'p2', geoTargetId: 2276, languageCode: 'de',
+        },
+      ]);
+      // No prompt text anywhere in the output, including the deduped entry.
+      result.forEach((t) => expect(t).to.not.have.property('text'));
+    });
+
+    it('returns removedDeletionTargets from handleBulkDeletePrompts, retaining semrushProjectId and never text', async () => {
+      const result = await handleBulkDeletePrompts(
+        transportWith(sinon.stub().resolves()),
+        makeDataAccess([usProject()]),
+        BRAND,
+        WORKSPACE,
+        {
+          prompts: [
+            {
+              semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en', text: 'do not leak this',
+            },
+            { semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' },
+          ],
+        },
+        fakeLog(),
+        { orgId: 'org-1' },
+      );
+      expect(result.removedDeletionTargets).to.deep.equal([
+        {
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en',
+        },
+      ]);
+    });
+
+    it('excludes already-gone projects from removedDeletionTargets', async () => {
+      const result = await handleBulkDeletePrompts(
+        transportWith(sinon.stub().rejects(new SerenityTransportError(404, 'not found'))),
+        makeDataAccess([usProject()]),
+        BRAND,
+        WORKSPACE,
+        { prompts: [{ semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' }] },
+        fakeLog(),
+        { orgId: 'org-1' },
+      );
+      expect(result.removedDeletionTargets).to.deep.equal([]);
+    });
+
+    // Important finding (fix round 1): a genuine (non-404) upstream delete failure
+    // must never surface a ledger row for the project that failed — only a
+    // project that actually deleted (or was already gone) belongs in
+    // removedDeletionTargets. Mixed with a succeeding project so the exclusion
+    // is proven alongside normal inclusion, not just in isolation.
+    it('excludes a project whose delete failed with a non-404 from removedDeletionTargets, keeping a succeeding project', async () => {
+      const de = makeProject({ semrushProjectId: 'proj-de-de', geoTargetId: 2276, languageCode: 'de' });
+      const result = await handleBulkDeletePrompts(
+        transportWith(sinon.stub().callsFake((ws, pid) => (
+          pid === 'proj-de-de'
+            ? Promise.reject(new SerenityTransportError(500, 'boom'))
+            : Promise.resolve()
+        ))),
+        makeDataAccess([usProject(), de]),
+        BRAND,
+        WORKSPACE,
+        {
+          prompts: [
+            { semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' },
+            { semrushPromptId: 'sem-2', geoTargetId: 2276, languageCode: 'de' },
+          ],
+        },
+        fakeLog(),
+        { orgId: 'org-1' },
+      );
+      expect(result.failed).to.have.lengthOf(1);
+      expect(result.failed[0]).to.include({ semrushPromptId: 'sem-2', status: 500 });
+      expect(result.removedDeletionTargets).to.deep.equal([
+        {
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en',
+        },
       ]);
     });
   });

@@ -520,6 +520,52 @@ describe('provisionBrandSubworkspace', () => {
     expect(transport.deleteWorkspace).to.not.have.been.called;
   });
 
+  describe('cleanup without deletion-recording hooks', () => {
+    let transport;
+    let emptyWorkspaceBestEffortStub;
+    let mod;
+
+    before(async () => {
+      mod = await esmock('../../../src/support/serenity/brand-provisioning.js', {
+        '../../../src/support/serenity/workspace-resolver.js': {
+          resolveWorkspaceId: (...args) => resolveWorkspaceId(...args),
+        },
+        '../../../src/support/serenity/rest-transport.js': {
+          createSerenityTransport: () => transport,
+          SerenityTransportError,
+        },
+        '../../../src/support/serenity/handlers/markets-subworkspace.js': {
+          handleCreateMarketSubworkspace: (...args) => handleCreateMarketSubworkspace(...args),
+        },
+        '../../../src/support/serenity/workspace-lifecycle.js': {
+          emptyWorkspaceBestEffort: (...args) => emptyWorkspaceBestEffortStub(...args),
+        },
+      });
+    });
+
+    beforeEach(() => {
+      transport = makeCleanupTransport();
+      emptyWorkspaceBestEffortStub = sinon.stub().resolves();
+      handleCreateMarketSubworkspace.callsFake(async (t, brand, ...rest) => {
+        brand.setSemrushSubWorkspaceId(NEW_WS);
+        notifyCreated(rest, NEW_WS);
+        return { status: 502, body: { message: 'upstream blew up' } };
+      });
+    });
+
+    it('cleans up a failed provisioning without deletion-recording hooks', async () => {
+      await mod.provisionBrandSubworkspace(buildContext(), baseParams).catch(() => {});
+
+      expect(emptyWorkspaceBestEffortStub).to.have.been.calledOnceWithExactly(
+        transport,
+        NEW_WS,
+        PARENT_WS,
+        sinon.match.any,
+        'brand-create',
+      );
+    });
+  });
+
   it('does NOT attempt a cleanup when provisioning fails before the workspace is created', async () => {
     // ensureSubworkspace never set the workspace id (e.g. parent-workspace
     // lookup failed inside the handler) → nothing to empty.
@@ -725,6 +771,43 @@ describe('emptyProvisionedWorkspace', () => {
     const { emptyProvisionedWorkspace } = await loadWithTransport(transport);
     await emptyProvisionedWorkspace(buildAuthedContext(), '', 'org-1', { error: sinon.stub() });
     expect(transport.deleteWorkspace.called).to.equal(false);
+  });
+
+  describe('cleanup without deletion-recording hooks', () => {
+    let transport;
+    let deleteAllProjectsStub;
+    let resolveWorkspaceIdStub;
+    let mod;
+
+    before(async () => {
+      mod = await esmock('../../../src/support/serenity/brand-provisioning.js', {
+        '../../../src/support/serenity/rest-transport.js': {
+          createSerenityTransport: () => transport,
+          SerenityTransportError,
+        },
+        '../../../src/support/serenity/workspace-resolver.js': {
+          resolveWorkspaceId: (...args) => resolveWorkspaceIdStub(...args),
+        },
+        '../../../src/support/serenity/workspace-lifecycle.js': {
+          deleteAllProjects: (...args) => deleteAllProjectsStub(...args),
+        },
+      });
+    });
+
+    beforeEach(() => {
+      transport = makeTransport();
+      deleteAllProjectsStub = sinon.stub().resolves(1);
+      resolveWorkspaceIdStub = sinon.stub().resolves(PARENT_WS);
+    });
+
+    it('empties through the three-argument deleteAllProjects form, without deletion-recording hooks', async () => {
+      const log = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
+
+      await mod.emptyProvisionedWorkspace(buildAuthedContext(), NEW_WS, 'org-1', log);
+
+      expect(deleteAllProjectsStub)
+        .to.have.been.calledOnceWithExactly(transport, NEW_WS, PARENT_WS);
+    });
   });
 
   it('swallows a release failure and logs it at error with the workspace id', async () => {

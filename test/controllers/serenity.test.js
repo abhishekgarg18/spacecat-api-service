@@ -35,6 +35,7 @@ import {
 import { SerenityTransportError as RealSerenityTransportError } from '../../src/support/serenity/serenity-transport-error.js';
 import RealAccessControlUtil from '../../src/support/access-control-util.js';
 import { assertCreatePromptTagLimits } from '../../src/support/serenity/handlers/prompts.js';
+import { handleDeleteMarket as realHandleDeleteMarket } from '../../src/support/serenity/handlers/markets.js';
 import { claimClientCsvImportAlert } from '../../src/support/serenity/csv-import-alert-claim.js';
 import { createAlertStore } from '../support/serenity/csv-import-alert-store.js';
 
@@ -239,6 +240,8 @@ describe('SerenityController', () => {
   let createAndEnqueueJobStub;
   let maybeEnqueueMarketGenerationStub;
   let recordRemovalFeedbackStub;
+  let recordPromptDeletionsStub;
+  let countLivePromptsStub;
   let readFeatureFlagStub;
   let SerenityController;
 
@@ -411,6 +414,10 @@ describe('SerenityController', () => {
       recordPromptRemovalFeedback: callCurrent(() => recordRemovalFeedbackStub),
       PROMPT_REMOVAL_STORES: { SERENITY: 'serenity', POSTGRES: 'postgres' },
     },
+    '../../src/support/serenity/prompt-deletion-records.js': {
+      recordPromptDeletions: callCurrent(() => recordPromptDeletionsStub),
+      countLivePrompts: callCurrent(() => countLivePromptsStub),
+    },
     '../../src/support/feature-flags-storage.js': {
       readFeatureFlag: callCurrent(() => readFeatureFlagStub),
     },
@@ -509,6 +516,8 @@ describe('SerenityController', () => {
     // async-prompt-gen (isAsyncPromptGenEnabled etc.) stays real via esmock merge.
     maybeEnqueueMarketGenerationStub = sinon.stub().resolves(null);
     recordRemovalFeedbackStub = sinon.stub().resolves(false);
+    recordPromptDeletionsStub = sinon.stub().resolves(null);
+    countLivePromptsStub = sinon.stub().resolves(null);
     readFeatureFlagStub = sinon.stub().resolves(true);
   });
 
@@ -1284,6 +1293,128 @@ describe('SerenityController', () => {
       const { args } = handlers.handleDeleteMarket.firstCall;
       expect(args[4]).to.equal(2840);
       expect(args[5]).to.equal('en');
+    });
+
+    it('deleteMarket records one market deletion row for a counted delete and keeps the empty 204', async () => {
+      handlers.handleDeleteMarket.callsFake(async (...args) => {
+        await args[7].afterDelete('project-1', 23);
+        return {
+          status: 204,
+          deletedSiteId: null,
+          semrushProjectId: 'project-1',
+          promptCount: 23,
+          alreadyGone: false,
+        };
+      });
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext({ params: { geoTargetId: '2840', languageCode: 'EN' } });
+
+      const response = await controller.deleteMarket(ctx);
+
+      expect(response.status).to.equal(204);
+      expect(await readBody(response)).to.equal(null);
+      expect(handlers.handleDeleteMarket.firstCall.args[7]).to.include({ organizationId: ORG });
+      expect(handlers.handleDeleteMarket.firstCall.args[7].afterDelete).to.be.a('function');
+      expect(recordPromptDeletionsStub).to.have.been.calledOnceWithExactly(
+        ctx.dataAccess.services.postgrestClient,
+        [{
+          organization_id: ORG,
+          brand_id: BRAND,
+          reason: 'market',
+          semrush_workspace_id: WORKSPACE,
+          semrush_project_id: 'project-1',
+          geo_target_id: 2840,
+          language_code: 'en',
+          prompt_count: 23,
+          deleted_by: null,
+        }],
+        log,
+        { organizationId: ORG, brandId: BRAND, reason: 'market' },
+      );
+    });
+
+    it('deleteMarket maps a resolved callerId onto deleted_by', async () => {
+      handlers.handleDeleteMarket.callsFake(async (...args) => {
+        await args[7].afterDelete('project-1', 0);
+        return {
+          status: 204, deletedSiteId: null, semrushProjectId: 'project-1', promptCount: 0, alreadyGone: false,
+        };
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const ctx = fakeContext({ params: { geoTargetId: '2840', languageCode: 'en' } });
+      ctx.attributes.authInfo.getProfile = () => ({ user_id: 'caller-a' });
+
+      await controller.deleteMarket(ctx);
+
+      expect(recordPromptDeletionsStub.firstCall.args[1][0]).to.include({
+        prompt_count: 0, deleted_by: 'caller-a',
+      });
+    });
+
+    [
+      ['an already-gone market', { semrushProjectId: 'project-1', promptCount: null, alreadyGone: true }],
+      ['a missing mapping', { semrushProjectId: null, promptCount: null, alreadyGone: true }],
+      ['an uncounted delete', { semrushProjectId: 'project-1', promptCount: null, alreadyGone: false }],
+    ].forEach(([label, fields]) => {
+      it(`deleteMarket writes no deletion row for ${label}`, async () => {
+        handlers.handleDeleteMarket.resolves({ status: 204, deletedSiteId: null, ...fields });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.deleteMarket(fakeContext({
+          params: { geoTargetId: '2840', languageCode: 'en' },
+        }));
+        expect(response.status).to.equal(204);
+        expect(recordPromptDeletionsStub).to.not.have.been.called;
+      });
+    });
+
+    it('deleteMarket records before mapping cleanup fails and skips a retry that finds upstream gone', async () => {
+      handlers.handleDeleteMarket.callsFake(realHandleDeleteMarket);
+      const remove = sinon.stub();
+      remove.onFirstCall().rejects(new Error('db down'));
+      remove.onSecondCall().resolves();
+      const row = { getSemrushProjectId: () => 'project-1', remove };
+      const transport = {
+        listPromptsByTags: sinon.stub().resolves({ items: [], total: 23 }),
+        deleteProject: sinon.stub(),
+      };
+      transport.deleteProject.onFirstCall().resolves();
+      transport.deleteProject.onSecondCall().rejects(new RealSerenityTransportError(404, 'gone'));
+      createTransportStub.returns(transport);
+      const ctx = fakeContext({ params: { geoTargetId: '2840', languageCode: 'en' } });
+      ctx.dataAccess.BrandSemrushProject = { findBySlice: sinon.stub().resolves(row) };
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+      const first = await controller.deleteMarket(ctx);
+
+      expect(first.status).to.equal(500);
+      expect(recordPromptDeletionsStub).to.have.been.calledOnce;
+      expect(recordPromptDeletionsStub.firstCall.args[1][0]).to.include({
+        semrush_project_id: 'project-1', prompt_count: 23, reason: 'market',
+      });
+      expect(recordPromptDeletionsStub).to.have.been.calledBefore(remove);
+
+      const retry = await controller.deleteMarket(ctx);
+
+      expect(retry.status).to.equal(204);
+      expect(remove).to.have.been.calledTwice;
+      expect(recordPromptDeletionsStub).to.have.been.calledOnce;
+    });
+
+    it('deleteMarket keeps the 204 when the deletion-ledger write fails', async () => {
+      recordPromptDeletionsStub.resolves(null);
+      handlers.handleDeleteMarket.callsFake(async (...args) => {
+        await args[7].afterDelete('project-1', 3);
+        return {
+          status: 204, deletedSiteId: null, semrushProjectId: 'project-1', promptCount: 3, alreadyGone: false,
+        };
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.deleteMarket(fakeContext({
+        params: { geoTargetId: '2840', languageCode: 'en' },
+      }));
+      expect(response.status).to.equal(204);
+      expect(recordPromptDeletionsStub).to.have.been.calledOnce;
     });
 
     // Minor #1 from review: parseInt('2840abc', 10) === 2840 would silently
@@ -2338,6 +2469,78 @@ describe('SerenityController', () => {
       expect(recordRemovalFeedbackStub.firstCall.args[1].prompts).to.deep.equal([]);
     });
 
+    it('bulkDeletePrompts writes deletion-ledger rows for removedDeletionTargets and strips the field from the response', async () => {
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: { prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }] },
+      }));
+      expect(await response.json()).to.not.have.property('removedDeletionTargets');
+      expect(recordPromptDeletionsStub).to.have.been.calledOnce;
+      const [postgrestClient, rows] = recordPromptDeletionsStub.firstCall.args;
+      expect(postgrestClient).to.be.an('object');
+      expect(rows).to.deep.equal([{
+        organization_id: ORG,
+        brand_id: BRAND,
+        reason: 'prompt',
+        semrush_workspace_id: WORKSPACE,
+        semrush_project_id: 'proj-us-en',
+        semrush_prompt_id: 'q1',
+        geo_target_id: 2840,
+        language_code: 'en',
+        prompt_count: 1,
+        deleted_by: null,
+      }]);
+    });
+
+    it('bulkDeletePrompts maps a resolved callerId onto deleted_by instead of null', async () => {
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const ctx = fakeContext({
+        data: { prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }] },
+      });
+      ctx.attributes.authInfo.getProfile = () => ({ user_id: 'caller-a' });
+      await controller.bulkDeletePrompts(ctx);
+      expect(recordPromptDeletionsStub.firstCall.args[1][0].deleted_by).to.equal('caller-a');
+    });
+
+    it('bulkDeletePrompts writes no deletion-ledger rows when none were removed', async () => {
+      handlers.handleBulkDeletePrompts.resolves({ deleted: 0, failed: [] });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      await controller.bulkDeletePrompts(fakeContext({ data: { prompts: [] } }));
+      expect(recordPromptDeletionsStub.firstCall.args[1]).to.deep.equal([]);
+    });
+
+    it('bulkDeletePrompts keeps the 200 response when the deletion-ledger write fails', async () => {
+      recordPromptDeletionsStub.resolves(null);
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.bulkDeletePrompts(fakeContext({
+        data: { prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }] },
+      }));
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({ deleted: 1, failed: [] });
+    });
+
     it('bulkTagPrompts exchanges once and forwards the rotated token and SEMRUSH pair in flat mode', async () => {
       const data = {
         geoTargetId: 2840,
@@ -3347,6 +3550,49 @@ describe('SerenityController', () => {
       expect(args).to.deep.equal({ brandId: BRAND, siteId: 'site-x', primarySiteId: 'primary-site' });
     });
 
+    it('deleteMarket records the market deletion against the sub-workspace and still unlinks the site', async () => {
+      handlers.handleDeleteMarketSubworkspace.resolves({
+        status: 204,
+        deletedSiteId: 'site-x',
+        semrushProjectId: 'project-1',
+        promptCount: 4,
+        alreadyGone: false,
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const ctx = fakeContext({ params: { geoTargetId: '2840', languageCode: 'en' } });
+      ctx.attributes.authInfo.getProfile = () => ({ user_id: 'caller-a' });
+
+      const response = await controller.deleteMarket(ctx);
+
+      expect(response.status).to.equal(204);
+      expect(handlers.handleDeleteMarketSubworkspace.firstCall.args[5]).to.deep.include({
+        organizationId: ORG, brandId: BRAND,
+      });
+      expect(recordPromptDeletionsStub).to.have.been.calledOnce;
+      expect(recordPromptDeletionsStub.firstCall.args[1]).to.deep.equal([{
+        organization_id: ORG,
+        brand_id: BRAND,
+        reason: 'market',
+        semrush_workspace_id: 'subworkspace-ws-1',
+        semrush_project_id: 'project-1',
+        geo_target_id: 2840,
+        language_code: 'en',
+        prompt_count: 4,
+        deleted_by: 'caller-a',
+      }]);
+      expect(unlinkMarketSiteIfOrphanedStub).to.have.been.calledOnce;
+    });
+
+    it('deleteMarket writes no deletion row for an already-gone sub-workspace market', async () => {
+      handlers.handleDeleteMarketSubworkspace.resolves({
+        status: 204, deletedSiteId: null, semrushProjectId: 'project-1', promptCount: null, alreadyGone: true,
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.deleteMarket(fakeContext({ params: { geoTargetId: '2840', languageCode: 'en' } }));
+      expect(response.status).to.equal(204);
+      expect(recordPromptDeletionsStub).to.not.have.been.called;
+    });
+
     it('deleteMarket does NOT attempt an unlink when the handler reports no deletedSiteId', async () => {
       handlers.handleDeleteMarketSubworkspace.resolves({ status: 204, deletedSiteId: null });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -3595,6 +3841,35 @@ describe('SerenityController', () => {
         reason: 'REDUNDANT',
         note: null,
       });
+    });
+
+    it('bulkDeletePrompts writes deletion-ledger rows in subworkspace mode and strips removedDeletionTargets', async () => {
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
+        deleted: 1,
+        failed: [],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-de-de', semrushPromptId: 'q9', geoTargetId: 2276, languageCode: 'de',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: { prompts: [] },
+      }));
+      expect(await response.json()).to.not.have.property('removedDeletionTargets');
+      expect(recordPromptDeletionsStub).to.have.been.calledOnce;
+      expect(recordPromptDeletionsStub.firstCall.args[1]).to.deep.equal([{
+        organization_id: ORG,
+        brand_id: BRAND,
+        reason: 'prompt',
+        semrush_workspace_id: 'subworkspace-ws-1',
+        semrush_project_id: 'proj-de-de',
+        semrush_prompt_id: 'q9',
+        geo_target_id: 2276,
+        language_code: 'de',
+        prompt_count: 1,
+        deleted_by: null,
+      }]);
     });
 
     it('bulkTagPrompts forwards the rotated token in subworkspace mode', async () => {
@@ -5290,7 +5565,7 @@ describe('SerenityController', () => {
         'subworkspace-ws-1',
         sinon.match.any,
         WORKSPACE,
-        { enforceLinkedGuard: false },
+        { enforceLinkedGuard: false, hooks: sinon.match.object },
       );
       // The pointer is cleared (disconnect) — the workspace itself is never deleted.
       expect(brand.setSemrushSubWorkspaceId).to.have.been.calledWith(null);
@@ -5328,7 +5603,7 @@ describe('SerenityController', () => {
         'subworkspace-ws-1',
         sinon.match.any,
         WORKSPACE,
-        { enforceLinkedGuard: true },
+        { enforceLinkedGuard: true, hooks: sinon.match.object },
       );
     });
 
@@ -5392,6 +5667,172 @@ describe('SerenityController', () => {
       expect(brand.setSemrushSubWorkspaceId).to.not.have.been.called;
       expect(brand.setStatus).to.not.have.been.called;
       expect(brand.save).to.not.have.been.called;
+    });
+
+    describe('deactivate deletion recording', () => {
+      function mappingRow({
+        projectId, geo, lang, deletedAt = null,
+      }) {
+        return {
+          getSemrushProjectId: () => projectId,
+          getGeoTargetId: () => geo,
+          getLanguageCode: () => lang,
+          getDeletedAt: () => deletedAt,
+        };
+      }
+
+      function deactivateContext(allByBrandId) {
+        const brand = makeBrandModel({ getSemrushSubWorkspaceId: () => 'subworkspace-ws-1' });
+        const ctx = fakeContext({ brand });
+        ctx.dataAccess.BrandSemrushProject = { allByBrandId };
+        return ctx;
+      }
+
+      // Drives the hooks the way deleteAllProjects does for two successfully deleted projects.
+      function decommissionDeleting(projectIds, onEachWrite = () => {}) {
+        decommissionStub.callsFake(async (transport, workspaceId, log, parent, { hooks }) => {
+          for (const projectId of projectIds) {
+            // eslint-disable-next-line no-await-in-loop
+            const promptCount = await hooks.beforeDelete(projectId);
+            // eslint-disable-next-line no-await-in-loop
+            await hooks.afterDelete(projectId, promptCount);
+            onEachWrite(projectId);
+          }
+        });
+      }
+
+      it('records one deactivate row right after each counted project delete', async () => {
+        const allByBrandId = sinon.stub().resolves([
+          mappingRow({ projectId: 'p1', geo: 2840, lang: 'en' }),
+          mappingRow({
+            projectId: 'p2', geo: 276, lang: 'de', deletedAt: '2026-10-01T00:00:00Z',
+          }),
+        ]);
+        countLivePromptsStub.callsFake(async (t, ws, projectId) => ({ p1: 23, p2: 5 }[projectId]));
+        const writesAfterEachDelete = [];
+        decommissionDeleting(['p1', 'p2'], () => {
+          writesAfterEachDelete.push(recordPromptDeletionsStub.callCount);
+        });
+        const log = fakeLog();
+        const controller = SerenityController({ env: {} }, log, {});
+        const ctx = deactivateContext(allByBrandId);
+        ctx.attributes.authInfo.getProfile = () => ({ user_id: 'caller-a' });
+
+        const response = await controller.deactivate(ctx);
+
+        expect(response.status).to.equal(200);
+        expect(allByBrandId).to.have.been.calledOnceWithExactly(BRAND);
+        expect(allByBrandId).to.have.been.calledBefore(decommissionStub);
+        expect(allByBrandId).to.have.been.calledBefore(tombstoneAllForBrandStub);
+        expect(countLivePromptsStub.firstCall.args).to.deep.equal([
+          { name: 'transport' }, 'subworkspace-ws-1', 'p1', log, { organizationId: ORG, brandId: BRAND },
+        ]);
+        expect(writesAfterEachDelete).to.deep.equal([1, 2]);
+        const base = {
+          organization_id: ORG,
+          brand_id: BRAND,
+          reason: 'deactivate',
+          semrush_workspace_id: 'subworkspace-ws-1',
+          deleted_by: 'caller-a',
+        };
+        expect(recordPromptDeletionsStub.firstCall.args).to.deep.equal([
+          ctx.dataAccess.services.postgrestClient,
+          [{
+            ...base, semrush_project_id: 'p1', geo_target_id: 2840, language_code: 'en', prompt_count: 23,
+          }],
+          log,
+          { organizationId: ORG, brandId: BRAND, reason: 'deactivate' },
+        ]);
+        // A tombstoned mapping is not an active market, so its fields are not used.
+        expect(recordPromptDeletionsStub.secondCall.args[1]).to.deep.equal([{
+          ...base, semrush_project_id: 'p2', geo_target_id: null, language_code: null, prompt_count: 5,
+        }]);
+      });
+
+      it('writes no row for a project whose live count was unavailable', async () => {
+        countLivePromptsStub.resolves(null);
+        decommissionDeleting(['p1']);
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+        const response = await controller.deactivate(deactivateContext(sinon.stub().resolves([])));
+
+        expect(response.status).to.equal(200);
+        expect(countLivePromptsStub).to.have.been.calledOnce;
+        expect(recordPromptDeletionsStub).to.not.have.been.called;
+      });
+
+      it('records null market fields and an unknown caller as null when the mapping read fails', async () => {
+        countLivePromptsStub.resolves(9);
+        decommissionDeleting(['p1']);
+        const log = fakeLog();
+        const controller = SerenityController({ env: {} }, log, {});
+
+        const response = await controller.deactivate(deactivateContext(
+          sinon.stub().rejects(new Error('postgrest unavailable')),
+        ));
+
+        expect(response.status).to.equal(200);
+        expect(decommissionStub).to.have.been.calledOnce;
+        expect(log.warn).to.have.been.calledWithMatch('serenity deactivate: market mapping read failed');
+        expect(recordPromptDeletionsStub.firstCall.args[1]).to.deep.equal([{
+          organization_id: ORG,
+          brand_id: BRAND,
+          reason: 'deactivate',
+          semrush_workspace_id: 'subworkspace-ws-1',
+          semrush_project_id: 'p1',
+          geo_target_id: null,
+          language_code: null,
+          prompt_count: 9,
+          deleted_by: null,
+        }]);
+      });
+
+      it('reports hook failures under the fixed alertable tokens with a redacted message', async () => {
+        decommissionStub.callsFake(async (transport, workspaceId, l, parent, { hooks }) => {
+          const upstream = new MockTransportError(500, 'GET https://gw.internal/p1?q=secret+prompt');
+          hooks.onHookError(upstream, 'beforeDelete', 'p1');
+          hooks.onHookError(new Error('write exploded'), 'afterDelete', 'p2');
+          hooks.onHookError('secret prompt text', 'afterDelete', 'p3');
+        });
+        const log = fakeLog();
+        const controller = SerenityController({ env: {} }, log, {});
+
+        const response = await controller.deactivate(deactivateContext(sinon.stub().resolves([])));
+
+        expect(response.status).to.equal(200);
+        const lines = log.error.getCalls().map((c) => c.args[0]);
+        const countLine = lines.find((l) => l.startsWith('Serenity prompt deletion count failed '));
+        const recordLine = lines.find((l) => l.startsWith('Serenity prompt deletion record failed '));
+        expect(countLine).to.not.include('secret');
+        expect(JSON.parse(countLine.slice('Serenity prompt deletion count failed '.length))).to.deep.equal({
+          organizationId: ORG,
+          brandId: BRAND,
+          reason: 'deactivate',
+          phase: 'beforeDelete',
+          projectId: 'p1',
+          message: 'Upstream request failed',
+        });
+        expect(JSON.parse(recordLine.slice('Serenity prompt deletion record failed '.length)))
+          .to.include({ phase: 'afterDelete', projectId: 'p2', message: 'write exploded' });
+        const nonErrorLine = lines.find((l) => l.includes('"projectId":"p3"'));
+        expect(nonErrorLine).to.not.include('secret');
+        expect(nonErrorLine).to.include('"message":"unknown error"');
+      });
+
+      it('reads no mappings and records nothing for a flat brand', async () => {
+        const allByBrandId = sinon.stub().resolves([]);
+        const brand = makeBrandModel({ getSemrushSubWorkspaceId: () => null });
+        const ctx = fakeContext({ brand });
+        ctx.dataAccess.BrandSemrushProject = { allByBrandId };
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+        const response = await controller.deactivate(ctx);
+
+        expect(response.status).to.equal(200);
+        expect(allByBrandId).to.not.have.been.called;
+        expect(countLivePromptsStub).to.not.have.been.called;
+        expect(recordPromptDeletionsStub).to.not.have.been.called;
+      });
     });
   });
 

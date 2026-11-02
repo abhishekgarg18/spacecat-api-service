@@ -1293,8 +1293,15 @@ describe('markets-subworkspace handlers', () => {
       const warn = sinon.stub();
       const opts = { dataAccess };
       const res = await handleDeleteMarketSubworkspace(transport, WS, 2840, 'en', { ...log, warn }, opts);
-      expect(res).to.deep.equal({ status: 204, deletedSiteId: null });
+      expect(res).to.deep.equal({
+        status: 204,
+        deletedSiteId: null,
+        semrushProjectId: null,
+        promptCount: null,
+        alreadyGone: true,
+      });
       expect(transport.deleteProject).to.not.have.been.called;
+      expect(transport.listPromptsByTags).to.not.have.been.called;
       expect(findBySemrushProjectId).to.not.have.been.called;
       // The upstream contract break must not be reported as a silent 204.
       expect(warn).to.have.been.calledOnce;
@@ -1324,7 +1331,131 @@ describe('markets-subworkspace handlers', () => {
       const findBySemrushProjectId = sinon.stub().resolves(row);
       const dataAccess = { BrandSemrushProject: { findBySemrushProjectId } };
       const res = await handleDeleteMarketSubworkspace(transport, WS, 2840, 'en', log, { dataAccess });
-      expect(res).to.deep.equal({ status: 204, deletedSiteId: 'site-42' });
+      expect(res.deletedSiteId).to.equal('site-42');
+    });
+
+    it('counts the live prompts between project resolution and delete, and returns the counted delete', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj({ id: 'project-1' })] }),
+        listPromptsByTags: sinon.stub().resolves({ items: [{ id: 'p1' }], total: 23 }),
+      });
+      const row = {
+        getSiteId: () => 'site-42', setDeletedAt: sinon.stub(), save: sinon.stub().resolves(),
+      };
+      const findBySemrushProjectId = sinon.stub().resolves(row);
+      const dataAccess = { BrandSemrushProject: { findBySemrushProjectId } };
+
+      const res = await handleDeleteMarketSubworkspace(transport, WS, 2840, 'en', log, { dataAccess });
+
+      expect(res).to.deep.equal({
+        status: 204,
+        deletedSiteId: 'site-42',
+        semrushProjectId: 'project-1',
+        promptCount: 23,
+        alreadyGone: false,
+      });
+      expect(transport.listPromptsByTags).to.have.been.calledOnceWithExactly(
+        WS,
+        'project-1',
+        { limit: 1 },
+      );
+      expect(transport.listProjects).to.have.been.calledBefore(transport.listPromptsByTags);
+      expect(transport.listPromptsByTags).to.have.been.calledBefore(transport.deleteProject);
+    });
+
+    [
+      ['missing', undefined],
+      ['string', '23'],
+      ['fractional', 2.5],
+      ['negative', -1],
+      ['unsafe', Number.MAX_SAFE_INTEGER + 2],
+    ].forEach(([label, total]) => {
+      it(`returns promptCount null for a ${label} total but still deletes the market`, async () => {
+        const transport = makeTransport({
+          listProjects: sinon.stub().resolves({ items: [proj({ id: 'project-1' })] }),
+          listPromptsByTags: sinon.stub().resolves({ items: [{ id: 'p1' }], total }),
+        });
+        const error = sinon.stub();
+
+        const res = await handleDeleteMarketSubworkspace(transport, WS, 2840, 'en', { ...log, error });
+
+        expect(res).to.deep.equal({
+          status: 204,
+          deletedSiteId: null,
+          semrushProjectId: 'project-1',
+          promptCount: null,
+          alreadyGone: false,
+        });
+        expect(transport.deleteProject).to.have.been.calledOnceWithExactly(WS, 'project-1');
+        expect(error.firstCall.args[0]).to.match(/^Serenity prompt deletion count failed /);
+      });
+    });
+
+    it('logs the count failure with the org and brand when the count read throws, and still deletes', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj({ id: 'project-1' })] }),
+        listPromptsByTags: sinon.stub().rejects(new SerenityTransportError(503, 'down')),
+      });
+      const error = sinon.stub();
+
+      const res = await handleDeleteMarketSubworkspace(
+        transport,
+        WS,
+        2840,
+        'en',
+        { ...log, error },
+        { organizationId: 'org-1', brandId: BRAND },
+      );
+
+      expect(res.promptCount).to.equal(null);
+      expect(res.alreadyGone).to.equal(false);
+      expect(transport.deleteProject).to.have.been.calledOnce;
+      const [line] = error.firstCall.args;
+      expect(JSON.parse(line.slice('Serenity prompt deletion count failed '.length))).to.deep.equal({
+        organizationId: 'org-1',
+        brandId: BRAND,
+        workspaceId: WS,
+        projectId: 'project-1',
+        message: 'Upstream request failed',
+      });
+    });
+
+    it('returns alreadyGone with no count when the upstream delete 404s', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj({ id: 'project-1' })] }),
+        listPromptsByTags: sinon.stub().resolves({ items: [], total: 23 }),
+        deleteProject: sinon.stub().rejects(new SerenityTransportError(404, 'not found')),
+      });
+      const row = {
+        getSiteId: () => 'site-42', setDeletedAt: sinon.stub(), save: sinon.stub().resolves(),
+      };
+      const findBySemrushProjectId = sinon.stub().resolves(row);
+      const dataAccess = { BrandSemrushProject: { findBySemrushProjectId } };
+
+      const res = await handleDeleteMarketSubworkspace(transport, WS, 2840, 'en', log, { dataAccess });
+
+      expect(res).to.deep.equal({
+        status: 204,
+        deletedSiteId: 'site-42',
+        semrushProjectId: 'project-1',
+        promptCount: null,
+        alreadyGone: true,
+      });
+      expect(row.setDeletedAt).to.have.been.calledOnce;
+    });
+
+    it('returns alreadyGone and makes no count call when no slice matches', async () => {
+      const transport = makeTransport();
+      const res = await handleDeleteMarketSubworkspace(transport, WS, 2840, 'en', log);
+      expect(res).to.deep.equal({
+        status: 204,
+        deletedSiteId: null,
+        semrushProjectId: null,
+        promptCount: null,
+        alreadyGone: true,
+      });
+      expect(transport.listPromptsByTags).to.not.have.been.called;
+      expect(transport.deleteProject).to.not.have.been.called;
     });
 
     it('returns deletedSiteId null when no dataAccess is supplied', async () => {

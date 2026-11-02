@@ -3995,6 +3995,290 @@ describe('Brands Controller', () => {
     });
   });
 
+  describe('getPromptDeletionSummaryByBrand', () => {
+    const BRAND_UUID = 'd1111111-1111-4111-b111-111111111111';
+    // The org the brand belonged to when its earlier deletions were recorded.
+    const EVENT_ORG_ID = 'e2222222-2222-4222-a222-222222222222';
+    const SUMMARY_RPC = 'rpc_serenity_prompt_deletion_summary';
+    let brandRows;
+    let deletionRows;
+    let brandLookups;
+    let brandLookupError;
+
+    // Brands resolve only inside the filtered org; deletion rows are summed by brand alone,
+    // the same way the data-service summary function reads them.
+    const sumFor = (brandId, reason) => deletionRows
+      .filter((row) => row.brand_id === brandId && (!reason || row.reason === reason))
+      .reduce((sum, row) => sum + row.prompt_count, 0);
+
+    beforeEach(() => {
+      brandRows = [{
+        id: BRAND_UUID, organization_id: ORGANIZATION_ID, status: 'active', semrush_sub_workspace_id: 'ws-sub',
+      }];
+      deletionRows = [];
+      brandLookups = [];
+      brandLookupError = null;
+      mockDataAccess.services.postgrestClient = {
+        from: sandbox.stub().callsFake((table) => {
+          const filters = {};
+          const query = {
+            select: sandbox.stub().callsFake(() => query),
+            eq: sandbox.stub().callsFake((column, value) => {
+              filters[column] = value;
+              return query;
+            }),
+            maybeSingle: sandbox.stub().callsFake(async () => {
+              brandLookups.push({ table, ...filters });
+              const row = table === 'brands'
+                ? brandRows.find((b) => Object.entries(filters).every(([k, v]) => b[k] === v))
+                : undefined;
+              return { data: row ? { id: row.id } : null, error: brandLookupError };
+            }),
+          };
+          return query;
+        }),
+        rpc: sandbox.stub().callsFake(async (fn, args) => ({
+          data: {
+            total: sumFor(args.p_brand_id),
+            prompt: sumFor(args.p_brand_id, 'prompt'),
+            market: sumFor(args.p_brand_id, 'market'),
+            deactivate: sumFor(args.p_brand_id, 'deactivate'),
+          },
+          error: null,
+        })),
+      };
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+    });
+
+    const request = (params) => brandsController.getPromptDeletionSummaryByBrand({
+      ...context,
+      params,
+      dataAccess: mockDataAccess,
+    });
+
+    const expectNoSummaryRead = () => {
+      expect(mockDataAccess.services.postgrestClient.rpc).to.not.have.been.called;
+    };
+
+    it('returns 400 when params are absent', async () => {
+      const response = await brandsController.getPromptDeletionSummaryByBrand({
+        ...context,
+        params: undefined,
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(400);
+      expectNoSummaryRead();
+    });
+
+    it('returns 400 when spaceCatId is missing', async () => {
+      const response = await request({ brandId: BRAND_UUID });
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('Organization ID required');
+    });
+
+    it('returns 400 when spaceCatId is not a valid UUID', async () => {
+      const response = await request({ spaceCatId: 'not-a-uuid', brandId: BRAND_UUID });
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('Organization ID must be a valid UUID');
+    });
+
+    it('returns 400 when brandId is missing', async () => {
+      const response = await request({ spaceCatId: ORGANIZATION_ID });
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('Brand ID required');
+    });
+
+    ['all', 'Lexus'].forEach((brandId) => {
+      it(`returns 400 for the non-UUID brandId "${brandId}" without resolving a brand`, async () => {
+        const response = await request({ spaceCatId: ORGANIZATION_ID, brandId });
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.equal('Brand ID must be a valid UUID');
+        expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
+        expectNoSummaryRead();
+      });
+    });
+
+    it('returns 404 when the organization is not found', async () => {
+      mockDataAccess.Organization.findById = sinon.stub().resolves(null);
+      const response = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+      expect(response.status).to.equal(404);
+      expectNoSummaryRead();
+    });
+
+    it('returns 403 when the caller lacks access to the organization', async () => {
+      const unauthorizedController = BrandsController({
+        dataAccess: mockDataAccess,
+        pathInfo: { headers: { 'x-product': 'llmo' } },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'user' }])
+            .withProfile({ is_admin: false })
+            .withAuthenticated(true),
+        },
+      }, loggerStub, mockEnv);
+      const response = await unauthorizedController.getPromptDeletionSummaryByBrand({
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(403);
+      expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
+      expectNoSummaryRead();
+    });
+
+    it('returns 503 when PostgREST is not available', async () => {
+      mockDataAccess.services.postgrestClient = null;
+      const response = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+      expect(response.status).to.equal(503);
+    });
+
+    it('returns 404 for a brand that belongs to another organization', async () => {
+      brandRows = [{ id: BRAND_UUID, organization_id: EVENT_ORG_ID, status: 'active' }];
+      deletionRows = [{ brand_id: BRAND_UUID, reason: 'prompt', prompt_count: 1 }];
+
+      const response = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+
+      expect(response.status).to.equal(404);
+      expect(brandLookups).to.deep.equal([
+        { table: 'brands', organization_id: ORGANIZATION_ID, id: BRAND_UUID },
+      ]);
+      expectNoSummaryRead();
+    });
+
+    it('returns 404 and skips the summary RPC when the brand lookup returns a database error', async () => {
+      brandLookupError = { message: 'private database diagnostic' };
+
+      const response = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+
+      expect(response.status).to.equal(404);
+      expect(await response.json()).to.deep.equal({ message: `Brand not found: ${BRAND_UUID}` });
+      expect(brandLookups).to.deep.equal([
+        { table: 'brands', organization_id: ORGANIZATION_ID, id: BRAND_UUID },
+      ]);
+      expectNoSummaryRead();
+    });
+
+    it('returns 500 without echoing the database error when the summary RPC fails', async () => {
+      mockDataAccess.services.postgrestClient.rpc = sandbox.stub().resolves({
+        data: null, error: { message: 'permission denied for function' },
+      });
+
+      const response = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+
+      expect(response.status).to.equal(500);
+      expect(await response.json()).to.deep.equal({ message: 'Internal server error' });
+      expect(loggerStub.error).to.have.been.calledWith(
+        'Error reading prompt deletion summary',
+        sinon.match({ brandId: BRAND_UUID, error: sinon.match.instanceOf(Error) }),
+      );
+    });
+
+    it('returns 500 when the RPC call throws', async () => {
+      mockDataAccess.services.postgrestClient.rpc = sandbox.stub().rejects(new Error('socket hang up'));
+      const response = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+      expect(response.status).to.equal(500);
+    });
+
+    it('returns 500 rather than a coerced count when a summary field is malformed', async () => {
+      mockDataAccess.services.postgrestClient.rpc = sandbox.stub().resolves({
+        data: {
+          total: '3500', prompt: 3400, market: 50, deactivate: 50,
+        },
+        error: null,
+      });
+
+      const response = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+
+      expect(response.status).to.equal(500);
+      expect(await response.json()).to.deep.equal({ message: 'Internal server error' });
+    });
+
+    it('returns the four counts for an active brand from a brand-only RPC call', async () => {
+      deletionRows = [
+        { brand_id: BRAND_UUID, reason: 'prompt', prompt_count: 1 },
+        { brand_id: BRAND_UUID, reason: 'prompt', prompt_count: 1 },
+        { brand_id: BRAND_UUID, reason: 'market', prompt_count: 7 },
+        { brand_id: 'another-brand', reason: 'market', prompt_count: 99 },
+      ];
+
+      const response = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({
+        total: 9, prompt: 2, market: 7, deactivate: 0,
+      });
+      expect(mockDataAccess.services.postgrestClient.rpc).to.have.been.calledOnceWithExactly(
+        SUMMARY_RPC,
+        { p_brand_id: BRAND_UUID },
+      );
+    });
+
+    [
+      {
+        label: 'zeros for a pending brand that was never activated',
+        rows: [],
+        expected: {
+          total: 0, prompt: 0, market: 0, deactivate: 0,
+        },
+      },
+      {
+        label: 'history for a deactivated brand whose sub-workspace pointer was cleared',
+        rows: [
+          { brand_id: BRAND_UUID, reason: 'deactivate', prompt_count: 12 },
+          { brand_id: BRAND_UUID, reason: 'deactivate', prompt_count: 3 },
+        ],
+        expected: {
+          total: 15, prompt: 0, market: 0, deactivate: 15,
+        },
+      },
+    ].forEach(({ label, rows, expected }) => {
+      it(`returns ${label} without any Serenity lookup`, async () => {
+        brandRows = [{
+          id: BRAND_UUID, organization_id: ORGANIZATION_ID, status: 'pending', semrush_sub_workspace_id: null,
+        }];
+        deletionRows = rows;
+
+        const response = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal(expected);
+        // One org-scoped brand lookup with no status filter, then the summary: no workspace,
+        // Serenity flag or Semrush mapping read.
+        expect(brandLookups).to.deep.equal([
+          { table: 'brands', organization_id: ORGANIZATION_ID, id: BRAND_UUID },
+        ]);
+        expect(mockDataAccess.services.postgrestClient.from).to.have.been.calledOnceWithExactly('brands');
+        expect(mockDataAccess.services.postgrestClient.rpc).to.have.been.calledOnce;
+      });
+    });
+
+    it('keeps deletions recorded under the previous org after the brand is reparented', async () => {
+      deletionRows = [
+        {
+          brand_id: BRAND_UUID, organization_id: EVENT_ORG_ID, reason: 'prompt', prompt_count: 1,
+        },
+        {
+          brand_id: BRAND_UUID, organization_id: EVENT_ORG_ID, reason: 'market', prompt_count: 40,
+        },
+        {
+          brand_id: BRAND_UUID, organization_id: ORGANIZATION_ID, reason: 'prompt', prompt_count: 1,
+        },
+      ];
+
+      const current = await request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID });
+      expect(current.status).to.equal(200);
+      expect(await current.json()).to.deep.equal({
+        total: 42, prompt: 2, market: 40, deactivate: 0,
+      });
+      expect(mockDataAccess.services.postgrestClient.rpc.firstCall.args[1])
+        .to.deep.equal({ p_brand_id: BRAND_UUID });
+
+      const previous = await request({ spaceCatId: EVENT_ORG_ID, brandId: BRAND_UUID });
+      expect(previous.status).to.equal(404);
+      expect(mockDataAccess.services.postgrestClient.rpc).to.have.been.calledOnce;
+    });
+  });
+
   describe('listBrandsForOrg', () => {
     beforeEach(() => {
       mockDataAccess.services.postgrestClient = {

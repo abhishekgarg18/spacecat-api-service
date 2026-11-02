@@ -1133,6 +1133,66 @@ describe('prompts-subworkspace handlers', () => {
       });
     });
 
+    // Deletion-ledger write targets (SITES-50099 follow-on): a separate internal
+    // field alongside removedTargets, carrying the project id and never text.
+    describe('removedDeletionTargets (input for the deletion ledger)', () => {
+      it('retains semrushProjectId, drops text, and dedupes a repeated target', async () => {
+        const result = await handleBulkDeletePromptsSubworkspace(makeTransport(), WS, {
+          prompts: [
+            {
+              semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: 'do not leak this',
+            },
+            { semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' },
+          ],
+        }, log);
+        expect(result.removedDeletionTargets).to.deep.equal([
+          {
+            semrushProjectId: 'p-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+          },
+        ]);
+      });
+
+      it('excludes a prompt already gone upstream (404)', async () => {
+        const transport = makeTransport({
+          deletePromptsByIds: sinon.stub().rejects(new SerenityTransportError(404, 'gone')),
+        });
+        const result = await handleBulkDeletePromptsSubworkspace(transport, WS, {
+          prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        }, log);
+        expect(result.removedDeletionTargets).to.deep.equal([]);
+      });
+
+      // Important finding (fix round 1): a genuine (non-404) upstream delete
+      // failure must never surface a ledger row for the project that failed —
+      // mixed with a succeeding project so the exclusion is proven alongside
+      // normal inclusion, not just in isolation.
+      it('excludes a project whose delete failed with a non-404 from removedDeletionTargets, keeping a succeeding project', async () => {
+        const transport = makeTransport({
+          listProjects: sinon.stub().resolves({
+            items: [proj(), proj({ id: 'p-de-de', geo: 2276, lang: 'de' })],
+          }),
+          deletePromptsByIds: sinon.stub().callsFake((ws, pid) => (
+            pid === 'p-de-de'
+              ? Promise.reject(new SerenityTransportError(500, 'boom'))
+              : Promise.resolve(null)
+          )),
+        });
+        const result = await handleBulkDeletePromptsSubworkspace(transport, WS, {
+          prompts: [
+            { semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' },
+            { semrushPromptId: 'q2', geoTargetId: 2276, languageCode: 'de' },
+          ],
+        }, log);
+        expect(result.failed).to.have.lengthOf(1);
+        expect(result.failed[0]).to.include({ semrushPromptId: 'q2', status: 500 });
+        expect(result.removedDeletionTargets).to.deep.equal([
+          {
+            semrushProjectId: 'p-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+          },
+        ]);
+      });
+    });
+
     it('treats an upstream 404 as success', async () => {
       const transport = makeTransport({
         deletePromptsByIds: sinon.stub().rejects(new SerenityTransportError(404, 'gone')),

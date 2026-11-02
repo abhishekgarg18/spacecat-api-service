@@ -49,6 +49,14 @@ describe('routeRequiredCapabilities', () => {
     });
   });
 
+  it('gates the brand prompt-deletions summary like the brand prompt list', () => {
+    const route = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions';
+    expect(routeRequiredCapabilities[route]).to.equal('organization:read');
+    expect(routeRequiredCapabilities['GET /v2/orgs/:spaceCatId/brands/:brandId/prompts'])
+      .to.equal(routeRequiredCapabilities[route]);
+    expect(INTERNAL_ROUTES).not.to.include(route);
+  });
+
   it('should not be empty', () => {
     expect(entries.length).to.be.greaterThan(0);
   });

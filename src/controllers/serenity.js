@@ -20,7 +20,7 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 
-import { createSerenityTransport } from '../support/serenity/rest-transport.js';
+import { createSerenityTransport, redactUpstreamMessage } from '../support/serenity/rest-transport.js';
 import {
   ERROR_CODES, isSemrushTransportError, unwrapTransportCause,
 } from '../support/serenity/errors.js';
@@ -61,6 +61,12 @@ import {
 } from '../support/serenity/async-prompt-gen.js';
 import { loadJobScopedToCaller } from '../support/async-job-access.js';
 import { recordPromptRemovalFeedback, PROMPT_REMOVAL_STORES } from '../support/prompt-removal-feedback.js';
+import {
+  COUNT_FAILED_MESSAGE,
+  RECORD_FAILED_MESSAGE,
+  countLivePrompts,
+  recordPromptDeletions,
+} from '../support/serenity/prompt-deletion-records.js';
 import { claimJobForReauth } from '../support/serenity/job-lease.js';
 import { collectAliasNames } from '../support/serenity/brand-aliases.js';
 import { ORIGIN_VALUE } from '../support/serenity/prompt-tags.js';
@@ -721,6 +727,99 @@ export function brandPointerReloader(ctx, brandUuid) {
     }
     const fresh = await Brand.findById(brandUuid);
     return fresh?.getSemrushSubWorkspaceId?.() ?? null;
+  };
+}
+
+/**
+ * Indexes a brand's active market mappings by Semrush project id. A read failure only costs the
+ * deactivate rows their (nullable) market fields, so it is logged and treated as no mappings.
+ *
+ * @param {any} dataAccess
+ * @param {string|null|undefined} brandId
+ * @param {any} log
+ * @returns {Promise<Map<string, { geoTargetId: number, languageCode: string }>>}
+ */
+async function readActiveMarketsByProjectId(dataAccess, brandId, log) {
+  const markets = new Map();
+  try {
+    const rows = await dataAccess.BrandSemrushProject.allByBrandId(brandId);
+    for (const row of rows) {
+      const geoTargetId = normalizeGeoTargetId(row.getGeoTargetId());
+      const languageCode = normalizeLanguageCode(row.getLanguageCode());
+      if (!row.getDeletedAt() && geoTargetId !== null && languageCode !== null) {
+        markets.set(row.getSemrushProjectId(), { geoTargetId, languageCode });
+      }
+    }
+  } catch (e) {
+    log.warn('serenity deactivate: market mapping read failed; deletion rows omit market fields', {
+      brandId, error: e?.message,
+    });
+  }
+  return markets;
+}
+
+/**
+ * Deletion-ledger hooks for a user-initiated deactivate: count each project's live prompts before
+ * its delete, then write one `deactivate` row right after a successful delete.
+ *
+ * @param {object} args
+ * @param {import('../support/serenity/rest-transport.js').SerenityTransport} args.transport
+ * @param {any} args.postgrestClient
+ * @param {string} args.workspaceId
+ * @param {string} args.organizationId
+ * @param {string|null|undefined} args.brandId
+ * @param {string} args.callerId
+ * @param {Map<string, { geoTargetId: number, languageCode: string }>} args.marketsByProjectId
+ * @param {any} args.log
+ * @returns {import('../support/serenity/workspace-lifecycle.js').DeleteProjectHooks}
+ */
+function deactivateDeletionHooks({
+  transport,
+  postgrestClient,
+  workspaceId,
+  organizationId,
+  brandId,
+  callerId,
+  marketsByProjectId,
+  log,
+}) {
+  const recordContext = { organizationId, brandId, reason: 'deactivate' };
+  return {
+    beforeDelete: (projectId) => countLivePrompts(
+      transport,
+      workspaceId,
+      projectId,
+      log,
+      { organizationId, brandId },
+    ),
+    afterDelete: async (projectId, promptCount) => {
+      // An unavailable count was already logged under COUNT_FAILED_MESSAGE.
+      if (promptCount === null) {
+        return;
+      }
+      const market = marketsByProjectId.get(projectId);
+      await recordPromptDeletions(postgrestClient, [{
+        organization_id: organizationId,
+        brand_id: brandId,
+        reason: 'deactivate',
+        semrush_workspace_id: workspaceId,
+        semrush_project_id: projectId,
+        geo_target_id: market?.geoTargetId ?? null,
+        language_code: market?.languageCode ?? null,
+        prompt_count: promptCount,
+        deleted_by: callerId === 'unknown' ? null : callerId,
+      }], log, recordContext);
+    },
+    // A failed hook loses that project's row, so report it under the same alerted tokens.
+    onHookError: (error, phase, projectId) => {
+      const token = phase === 'beforeDelete' ? COUNT_FAILED_MESSAGE : RECORD_FAILED_MESSAGE;
+      log.error(`${token} ${JSON.stringify({
+        ...recordContext,
+        phase,
+        projectId,
+        message: redactUpstreamMessage(error) || 'unknown error',
+      })}`);
+    },
   };
 }
 
@@ -1475,7 +1574,7 @@ function SerenityController(context, log, env) {
           log,
           { orgId: ctx?.params?.spaceCatId, env: ctx.env || env, callerId },
         );
-      const { removedTargets = [], ...body } = result;
+      const { removedTargets = [], removedDeletionTargets = [], ...body } = result;
       // Best-effort removal feedback (optional reason / note) for the prompts this
       // request actually removed; never fails the delete.
       await recordPromptRemovalFeedback(ctx, {
@@ -1491,6 +1590,26 @@ function SerenityController(context, log, env) {
         reason: normalizeRemovalReason(ctx.data?.reason),
         note: normalizeRemovalDetail(ctx.data?.note),
       });
+      // Best-effort deletion-ledger write (SITES-50099 follow-on, data-service
+      // Task 1's live writer) for the prompts this request actually removed;
+      // never fails the delete — recordPromptDeletions never throws.
+      await recordPromptDeletions(
+        ctx.dataAccess.services.postgrestClient,
+        removedDeletionTargets.map((t) => ({
+          organization_id: ctx?.params?.spaceCatId,
+          brand_id: auth.brandUuid,
+          reason: 'prompt',
+          semrush_workspace_id: auth.workspaceId,
+          semrush_project_id: t.semrushProjectId,
+          semrush_prompt_id: t.semrushPromptId,
+          geo_target_id: t.geoTargetId,
+          language_code: t.languageCode,
+          prompt_count: 1,
+          deleted_by: callerId === 'unknown' ? null : callerId,
+        })),
+        log,
+        { organizationId: ctx?.params?.spaceCatId, brandId: auth.brandUuid, reason: 'prompt' },
+      );
       return createResponse(body, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -1687,9 +1806,30 @@ function SerenityController(context, log, env) {
       const geoTargetId = /^\d+$/.test(String(pGeo || '')) ? Number(pGeo) : null;
       const languageCode = pLang ? String(pLang).toLowerCase() : null;
       const transport = buildTransport(ctx, imsToken);
-      // Both delete handlers resolve to { status: 204, deletedSiteId } on success
-      // (errors throw → mapError). The response is an empty 204 either way; the
-      // deletedSiteId feeds the R12 orphan-link cleanup below.
+      const organizationId = ctx?.params?.spaceCatId;
+      const callerId = resolveCallerId(ctx);
+      /** @type {(projectId: string, promptCount: number) => Promise<void>} */
+      const recordMarketDeletion = async (projectId, promptCount) => {
+        await recordPromptDeletions(
+          ctx.dataAccess.services.postgrestClient,
+          [{
+            organization_id: organizationId,
+            brand_id: auth.brandUuid,
+            reason: 'market',
+            semrush_workspace_id: auth.workspaceId,
+            semrush_project_id: projectId,
+            geo_target_id: geoTargetId,
+            language_code: languageCode,
+            prompt_count: promptCount,
+            deleted_by: callerId === 'unknown' ? null : callerId,
+          }],
+          log,
+          { organizationId, brandId: auth.brandUuid, reason: 'market' },
+        );
+      };
+      // Both delete handlers resolve to { status: 204, deletedSiteId, semrushProjectId,
+      // promptCount, alreadyGone } on success (errors throw → mapError). The response is an
+      // empty 204 either way; the rest feeds the deletion ledger and the R12 cleanup below.
       const deleteResult = await (auth.mode === 'subworkspace'
         ? handleDeleteMarketSubworkspace(
           transport,
@@ -1701,17 +1841,25 @@ function SerenityController(context, log, env) {
           // create-market call site above for the same rationale.
           {
             dataAccess: { BrandSemrushProject: ctx.dataAccess.BrandSemrushProject },
+            organizationId,
+            brandId: auth.brandUuid,
           },
         )
         : handleDeleteMarket(
           transport,
           ctx.dataAccess,
           auth.brandUuid,
-          auth.workspaceId,
+          /** @type {string} */ (auth.workspaceId),
           geoTargetId,
           languageCode,
           log,
+          { organizationId, afterDelete: recordMarketDeletion },
         ));
+
+      const { semrushProjectId, promptCount, alreadyGone } = deleteResult;
+      if (auth.mode === 'subworkspace' && alreadyGone === false && promptCount !== null) {
+        await recordMarketDeletion(semrushProjectId, promptCount);
+      }
 
       // R12 (LLMO-6405): when the deleted market was the LAST live market on its
       // (non-primary) Site, remove the now-orphaned brand_sites 'serenity' link.
@@ -2377,6 +2525,12 @@ function SerenityController(context, log, env) {
       });
       const subworkspaceId = brand.getSemrushSubWorkspaceId?.();
       if (hasText(subworkspaceId)) {
+        // Read before decommission and tombstoning: the deletion rows need each project's market.
+        const marketsByProjectId = await readActiveMarketsByProjectId(
+          ctx.dataAccess,
+          auth.brandUuid,
+          log,
+        );
         await decommissionBrandWorkspace(
           transport,
           subworkspaceId,
@@ -2385,6 +2539,16 @@ function SerenityController(context, log, env) {
           {
             enforceLinkedGuard:
               (ctx.env || env)?.SERENITY_ENFORCE_LINKED_SUBWORKSPACE_GUARD === 'true',
+            hooks: deactivateDeletionHooks({
+              transport,
+              postgrestClient: ctx.dataAccess.services.postgrestClient,
+              workspaceId: subworkspaceId,
+              organizationId: ctx.params.spaceCatId,
+              brandId: auth.brandUuid,
+              callerId: resolveCallerId(ctx),
+              marketsByProjectId,
+              log,
+            }),
           },
         );
         // Disconnect the brand from the now-emptied, floor-lowered sub-workspace (never
