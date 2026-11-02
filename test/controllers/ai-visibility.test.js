@@ -82,6 +82,7 @@ describe('AiVisibilityController', () => {
   let mockHandleV1PromptPromptsByTopicFtsTotals;
   let mockHandleV1PromptPromptsByTopicIds;
   let mockHandleV1PromptPromptsByTopicIdsTotals;
+  let mockHandleV1PromptPromptsByTopicIdsExport;
   let mockHandleV1SourceSourceDomainsByTopicFts;
   let mockHandleV1SourceSourceDomainsByTopicFtsExport;
   let mockHandleV1SourceSourceDomainsByTopicFtsTotals;
@@ -248,6 +249,7 @@ describe('AiVisibilityController', () => {
     mockHandleV1PromptPromptsByTopicFtsTotals = sandbox.stub().resolves({ status: 200, body: {} });
     mockHandleV1PromptPromptsByTopicIds = sandbox.stub().resolves({ status: 200, body: {} });
     mockHandleV1PromptPromptsByTopicIdsTotals = sandbox.stub().resolves({ status: 200, body: {} });
+    mockHandleV1PromptPromptsByTopicIdsExport = sandbox.stub().resolves({ status: 200, body: {} });
     mockHandleV1SourceSourceDomainsByTopicFts = sandbox.stub().resolves({ status: 200, body: {} });
     mockHandleV1SourceSourceDomainsByTopicFtsExport = sandbox.stub().resolves({ status: 200, body: {} });
     mockHandleV1SourceSourceDomainsByTopicFtsTotals = sandbox.stub().resolves({ status: 200, body: {} });
@@ -417,6 +419,9 @@ describe('AiVisibilityController', () => {
       },
       '../../src/support/ai-visibility/handlers/v1/prompt/prompts-by-topic-ids-totals.js': {
         handlePromptsByTopicIdsTotals: mockHandleV1PromptPromptsByTopicIdsTotals,
+      },
+      '../../src/support/ai-visibility/handlers/v1/prompt/prompts-by-topic-ids-export.js': {
+        handlePromptsByTopicIdsExport: mockHandleV1PromptPromptsByTopicIdsExport,
       },
       '../../src/support/ai-visibility/handlers/v1/source/source-domains-by-topic-fts.js': {
         handleSourceDomainsByTopicFts: mockHandleV1SourceSourceDomainsByTopicFts,
@@ -783,6 +788,7 @@ describe('AiVisibilityController', () => {
       getV1PromptPromptsByTopicFtsTotals: mockHandleV1PromptPromptsByTopicFtsTotals,
       getV1PromptPromptsByTopicIds: mockHandleV1PromptPromptsByTopicIds,
       getV1PromptPromptsByTopicIdsTotals: mockHandleV1PromptPromptsByTopicIdsTotals,
+      getV1PromptPromptsByTopicIdsExport: mockHandleV1PromptPromptsByTopicIdsExport,
       getV1SourceSourceDomainsByTopicFts: mockHandleV1SourceSourceDomainsByTopicFts,
       getV1SourceSourceDomainsByTopicFtsExport: mockHandleV1SourceSourceDomainsByTopicFtsExport,
       getV1SourceSourceDomainsByTopicFtsTotals: mockHandleV1SourceSourceDomainsByTopicFtsTotals,

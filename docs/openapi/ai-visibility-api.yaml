@@ -2614,6 +2614,40 @@ ai-visibility-v1-prompt-prompts-by-topic-ids-totals:
     security:
       - api_key: []
 
+ai-visibility-v1-prompt-prompts-by-topic-ids-export:
+  get:
+    tags: [ai-visibility]
+    summary: Export prompts by topic IDs
+    description: |
+      Returns a CSV export from Semrush `PromptService.PromptsByTopicIDsExport` for the prompts
+      of the given topics. Takes the same query parameters as
+      `/llmo/ai-visibility/v1/prompt/prompts-by-topic-ids`; page through the export with
+      `limit` and `offset`. Returns 400 when `topicIds` is missing, not digits only, or has
+      more than 50 values.
+    operationId: getAiVisibilityV1PromptPromptsByTopicIdsExport
+    parameters:
+      - *topicIdsParam
+      - *countryParam
+      - *regionParam
+      - *engineParam
+      - *v1PromptsByTopicIdsSortByParam
+      - *ftsSortDirectionParam
+      - *limitParam
+      - *offsetParam
+    responses:
+      '200':
+        description: Prompts CSV export retrieved successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/AiVisibilityV1FtsExportResponse'
+            examples:
+              export:
+                $ref: './examples.yaml#/AiVisibilityV1PromptsByTopicIdsExport'
+      <<: *errorResponses
+    security:
+      - api_key: []
+
 ai-visibility-v1-prompt-prompts-by-topic-fts-export:
   get:
     tags: [ai-visibility]

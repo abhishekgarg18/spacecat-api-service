@@ -1592,6 +1592,18 @@ AiVisibilityV1PromptsByTopicIds:
       marketsCatalog: [WW, AE, AR, US]
       modelsCatalog: [all, chatgpt, gemini, googleAiMode, googleAiOverview]
 
+AiVisibilityV1PromptsByTopicIdsExport:
+  description: Native Semrush CSV export of the prompts of the requested topics
+  value:
+    fileContent: cHJvbXB0LGNvdW50cnksbGxtLGJyaWVmX3Jlc3BvbnNlLG1lbnRpb25lZF9icmFuZHNfY291bnQsc291cmNlc19jb3VudApiZXN0IGNhciBpbnN1cmFuY2UsdXMsY2hhdGdwdCxDb21wYXJlIHF1b3RlcyBmcm9tIHNldmVyYWwgaW5zdXJlcnMuLDUsMwo=
+    fileName: prompts_by_topic_ids__us.csv
+    contentType: text/csv
+    srFilters:
+      markets: [US]
+      models: [chatgpt]
+      marketsCatalog: [WW, AE, AR, US]
+      modelsCatalog: [all, chatgpt, gemini, googleAiMode, googleAiOverview]
+
 AiVisibilityV1BrandsByTopicFts:
   description: Native brand rows returned by BrandsByTopicFTS
   value:
