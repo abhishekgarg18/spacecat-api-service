@@ -1,3 +1,10 @@
+## [1.912.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.912.1...v1.912.2) (2026-11-02)
+
+
+### Bug Fixes
+
+* demote stale referral sources behind recent data ([#336](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/336)) ([4063ac2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4063ac2127871b0b2c1b88ade2f6e926929780ff)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.912.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.912.0...v1.912.1) (2026-11-02)
 
 
