@@ -66,7 +66,17 @@ site:
       `organizationId` or `projectId` returns 403. Both reference org-scoped
       records, so re-parenting must go through controlled flows (e.g.
       `PATCH /projects/{projectId}`) to keep a site and its project in the same
-      organization.
+      organization. To resolve or repair a site's project — including
+      backfilling one for a site that predates write-time project provisioning,
+      or repairing a `projectId` that no longer resolves or points at a
+      project outside the site's own organization — set `assignProject: true`
+      instead of supplying a `projectId` directly. This is admin-only (403 for
+      non-admin callers), cannot be combined with a `baseURL` change or an
+      explicit `projectId` (400), works even for a site still in the default
+      organization, and is a no-op if the site's current project is already
+      correct. It never reassigns a same-organization project merely because
+      its name doesn't match one derived from the site's baseURL — an
+      operator-named or multi-site project is left alone.
 
       Changing a site's `baseURL` is rejected with 409
       `shared_site_url_immutable` when multiple non-deleted brands use it as

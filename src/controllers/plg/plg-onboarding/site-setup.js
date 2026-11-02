@@ -66,9 +66,13 @@ export async function createOrFindProject(baseURL, organizationId, context) {
  * @param {object} site - The site being re-parented (already has its new orgId set).
  * @param {string} targetOrgId - The Spacecat org id the site is moving to.
  * @param {object} context - Lambda context (provides dataAccess + log).
+ * @param {object} [preFetchedProject] - Optional `Project` entity for `site.getProjectId()`,
+ *   when the caller already loaded it (e.g. to tell "dangling" from "resolvable" before
+ *   deciding whether to call this at all). Skips the internal `Project.findById` lookup so
+ *   a single repair request doesn't fetch the same project twice.
  * @returns {Promise<boolean>} `true` if `site` was mutated and needs a `save()`.
  */
-export async function reparentSiteProjectToOrg(site, targetOrgId, context) {
+export async function reparentSiteProjectToOrg(site, targetOrgId, context, preFetchedProject) {
   const { dataAccess, log } = context;
   const { Project, Site } = dataAccess;
 
@@ -77,7 +81,7 @@ export async function reparentSiteProjectToOrg(site, targetOrgId, context) {
     return false;
   }
 
-  const project = await Project.findById(projectId);
+  const project = preFetchedProject ?? await Project.findById(projectId);
   if (!project) {
     log.warn(`plg-onboarding: site ${site.getId()} references missing project ${projectId}; skipping project re-parent`);
     return false;

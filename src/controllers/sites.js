@@ -64,6 +64,7 @@ import {
   ensureSiteEntitlementAndEnrollment,
   logSiteOrphanedAfterCreate,
   resolveProductCode,
+  SITE_ORPHANED_AFTER_CREATE_EVENT,
 } from '../support/tier-provisioning.js';
 import {
   BRAND_SITE_AMBIGUOUS_CODE,
@@ -72,6 +73,7 @@ import {
   listPrimarySiteOwners,
 } from '../support/brands-storage.js';
 import { createBrandSiteAmbiguityResponse } from '../support/brand-site-ambiguity.js';
+import { createOrFindProject, reparentSiteProjectToOrg } from './plg/plg-onboarding/site-setup.js';
 import { normalizeHostCase } from '../support/url-utils.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
 import { propagateSiteUrlToSemrush } from '../support/serenity/site-url-propagation.js';
@@ -86,6 +88,12 @@ import { ASO_PRODUCT_CODE } from './plg/plg-onboarding/constants.js';
 import { guardProvisioningLlmoFields } from '../support/llmo-config-guards.js';
 
 const VALIDATION_ERROR_NAME = 'ValidationError';
+
+// Structured log marker for the PATCH /sites/:id assignProject repair path failing to
+// resolve/assign a project. Distinct from SITE_ORPHANED_AFTER_CREATE_EVENT, which is specific
+// to the POST /sites creation flow — no site is created here, it's an existing site being
+// repaired, so reusing the creation event name would mislead CloudWatch queries.
+const SITE_PROJECT_BACKFILL_FAILED_EVENT = 'site_project_backfill_failed';
 
 // Default / ceiling for the number of organic keywords the keyword-CPC endpoint pulls from Semrush.
 // The consumer (RoBV per-topic CPC clustering) wants a broad sample, but the ceiling bounds the
@@ -477,8 +485,17 @@ function SitesController(ctx, log, env) {
    *
    * Write-time tier provisioning: when a site is newly created, it ensures org entitlement and
    * site enrollment via TierClient using the existing tier when present, otherwise FREE_TRIAL.
-   * Idempotent re-POSTs do not run provisioning.
+   * Idempotent re-POSTs do not run tier provisioning (that only runs for a genuinely new site;
+   * see write-time *project* provisioning below for what does run on a re-POST).
    * Provisioning failures return 500 with `event=site_orphaned_after_create`.
+   *
+   * Write-time project provisioning: a site without a projectId is assigned one — an existing
+   * project in the org with a name derived from the baseURL (see `deriveProjectName`), or a new
+   * project when none matches. Same logic the Slack `/onboard` command and the PLG onboarding
+   * flow already use (`createOrFindProject`). Runs on every POST (including a re-POST of an
+   * existing site) so a retry after a prior project-step failure still repairs the gap; sites
+   * that already have a project are skipped. Skipped entirely while the site is still in the
+   * default org, since later flows re-parent such sites without moving their project too.
    *
    * @param {object} context - Request context containing site data
    * @returns {Promise<Response>} HTTP 200 with existing site or 201 with new site
@@ -537,6 +554,36 @@ function SitesController(ctx, log, env) {
       } catch (error) {
         logSiteOrphanedAfterCreate(log, site, productCode, error);
         return internalServerError('Failed to ensure entitlement/enrollment for site');
+      }
+    }
+
+    // Write-time project provisioning: mirrors the Slack `/onboard` command and
+    // the PLG onboarding flow's `createOrFindProject` (reuse an existing project
+    // in the org with a name derived from the baseURL, otherwise create one) so
+    // every creation path assigns a project the same way. Runs for any site
+    // without one already — including a re-POST of an existing (status === 200)
+    // site — so a retry after a prior project-step failure still repairs the
+    // gap; sites that already have a project are skipped, keeping this
+    // idempotent. `context.data.projectId` can pre-populate `site.getProjectId()`
+    // on create, in which case it's left untouched, same guard `onboarding-flow.js`
+    // uses before reparenting. Skipped for a site still in the default org
+    // (no `organizationId` was supplied) — several later flows (LLMO onboarding,
+    // Slack org-approval, PLG entitlement) move such a site into its real org
+    // without re-parenting its project, which would otherwise leave the site
+    // pointing at a project in the wrong (default) org. Once the site reaches
+    // its real org, `assignProject` on PATCH /sites/:id backfills the project.
+    if (!site.getProjectId() && site.getOrganizationId() !== env.DEFAULT_ORGANIZATION_ID) {
+      try {
+        const project = await createOrFindProject(
+          site.getBaseURL(),
+          site.getOrganizationId(),
+          { dataAccess, log },
+        );
+        site.setProjectId(project.getId());
+        await site.save();
+      } catch (error) {
+        log.error(`event=${SITE_ORPHANED_AFTER_CREATE_EVENT} siteId=${site.getId()} status=${status} message=${error.message}`, error);
+        return internalServerError('Failed to ensure project for site');
       }
     }
 
@@ -1206,6 +1253,17 @@ function SitesController(ctx, log, env) {
 
   /**
    * Updates a site
+   *
+   * `projectId` itself cannot be patched to an arbitrary value (SITES-46200 — a project is
+   * scoped to one org, so an ad-hoc value could re-parent a site into another org's project).
+   * Setting `assignProject: true` (admin-only) is the sanctioned repair path instead: it
+   * backfills a project for a site that has none or whose projectId is dangling, and repairs
+   * one whose current project is merely in the wrong org via `reparentSiteProjectToOrg` — the
+   * same org-mismatch staleness rule the PLG onboarding flow uses. It does NOT reassign merely
+   * because the project's name differs from what `deriveProjectName(baseURL)` would produce;
+   * an operator-named or reused project is left alone. A no-op when the site's current project
+   * is already correct.
+   *
    * @param {object} context - Context of the request.
    * @return {Promise<Response>} Site response.
    */
@@ -1244,6 +1302,40 @@ function SitesController(ctx, log, env) {
     const nextBaseURL = hasText(requestBody.baseURL)
       ? normalizeHostCase(requestBody.baseURL.replace(/\/$/, ''))
       : requestBody.baseURL;
+
+    // `assignProject` is a privileged repair action, not an ordinary field update: it can
+    // create a Project row and reassign a site's projectId, which the comment below says is
+    // forbidden via a direct `projectId` patch. The plain `hasAccess(site)` check above lets
+    // any org member with site access through — gate this on admin access instead, the same
+    // bar `POST /projects` uses. Checked here, before any Semrush propagation or `site.save()`
+    // below, so an unprivileged, malformed, or ambiguous request can't trigger a project
+    // write or a partial update.
+    if (requestBody.assignProject !== undefined) {
+      // Deliberately a strict `typeof` check, not the shared `isBoolean()` helper used
+      // elsewhere in this file — that helper also accepts the strings "true"/"false" as
+      // boolean-like, which would let a string slip past this guard and then silently no-op
+      // at the `=== true` checks below (resolved with no project assigned, no error).
+      if (typeof requestBody.assignProject !== 'boolean') {
+        return badRequest('assignProject must be a boolean');
+      }
+      if (requestBody.assignProject) {
+        if (!accessControlUtil.hasAdminAccess()) {
+          return forbidden('Only admins can assign a project to a site');
+        }
+        if (hasText(nextBaseURL) && nextBaseURL !== site.getBaseURL()) {
+          // Resolving a project reads site.getBaseURL() — if a baseURL change were applied
+          // first this could derive a project name from the NEW URL while Semrush is still
+          // mid-propagation on the OLD one. Reject the combination instead of ordering around it.
+          return badRequest('assignProject cannot be combined with a baseURL change');
+        }
+        if (hasText(requestBody.projectId)) {
+          // An explicit projectId is forbidden below regardless of assignProject, but when it
+          // happens to match the site's current one that check is a no-op and assignProject
+          // would silently win. Reject the combination outright so intent is never ambiguous.
+          return badRequest('assignProject cannot be combined with an explicit projectId');
+        }
+      }
+    }
 
     // A site's URL backing a Semrush-managed brand can be changed, but only for the
     // brand's OWN primary site with no non-deleted siblings — see serenity-docs#349.
@@ -1410,8 +1502,13 @@ function SitesController(ctx, log, env) {
     // A projectId references a project record that is itself scoped to an
     // organizationId. Allowing ad-hoc projectId patches here lets a site point
     // at a project in a different org, which hides the site from the org's site
-    // picker (SITES-46200). Re-parenting must go through controlled flows
-    // (e.g. PATCH /projects/:projectId), so reject it here like organizationId.
+    // picker (SITES-46200). Re-parenting a whole project to another org goes
+    // through PATCH /projects/:projectId; resolving/repairing *this* site's own
+    // org's project goes through `assignProject` (validated above, resolved
+    // below, after every other validation in this handler) — so reject any
+    // direct value here, same as organizationId. (The combination of an
+    // explicit projectId with `assignProject: true` is already rejected above,
+    // before either value reaches this point.)
     if (hasText(requestBody.projectId)
       && requestBody.projectId !== site.getProjectId()) {
       return forbidden('Updating project ID is not allowed');
@@ -1568,6 +1665,76 @@ function SitesController(ctx, log, env) {
       updates = true;
     }
 
+    // Repair tool, not backfill-only: `assignProject: true` resolves/repairs the project for
+    // the site's CURRENT organization. Resolved LAST — after every validation above that can
+    // still return 400 (config, pageTypes, language, region) and after the baseURL/Semrush
+    // block — so a request that ultimately fails validation never leaves a Project row (or a
+    // reassigned projectId with no matching site.save()) behind. Admin access, and rejection
+    // of the baseURL/projectId combinations, are already checked above, before any of this
+    // handler's other work runs.
+    //
+    // Only reassigns when the CURRENT project is actually stale — missing/dangling (the
+    // projectId points at a deleted project), or no longer in the site's own org — never
+    // merely because its name doesn't match `deriveProjectName(baseURL)`. A project can
+    // legitimately carry an operator-chosen name (`POST /projects`, `PATCH /projects/:id`),
+    // e.g. several same-org sites grouped under one named project; this must never scatter
+    // them back onto per-host derived-name projects. `reparentSiteProjectToOrg` is the same
+    // org-mismatch staleness rule the PLG onboarding flow already uses (no project, project
+    // already in this org (no-op), solo site (moves the whole project in place, keeping its
+    // ID), or project shared with sibling sites (splits off a new project for just this
+    // site)) — so both callers agree on what an org-mismatch repair looks like. A dangling
+    // projectId, or no projectId at all, falls back to the same `createOrFindProject`
+    // resolution `createSite` uses (see below).
+    //
+    // Deliberately runs even for a site still in `env.DEFAULT_ORGANIZATION_ID` (unlike
+    // `createSite`'s own provisioning step, which skips that case). This is the dedicated,
+    // on-demand repair tool operators use whenever a site's project needs fixing — including
+    // on default-org sites, which is a routine, not rare, state for a site awaiting org
+    // approval. Scoping it to non-default orgs would make the tool unusable for exactly the
+    // sites it's most often needed for.
+    //
+    // This does re-introduce the risk `createSite` was guarding against: if the site is later
+    // moved out of the default org by a path that doesn't also re-parent its project
+    // (`approve-org.js`, `llmo-onboarding.js`'s `createOrFindSite`, `onboard-llmo-modal.js` —
+    // unlike `move-plg-site.js` and the PLG onboarding flow, which already call
+    // `reparentSiteProjectToOrg`/`reparentSiteProject`), the project assigned here stays
+    // behind in the default org. That gap belongs to those org-move paths, not here — tracked
+    // separately for follow-up, not blocking this endpoint being usable on default-org sites.
+    if (requestBody.assignProject === true) {
+      try {
+        const currentProjectId = site.getProjectId();
+        // `reparentSiteProjectToOrg` itself no-ops on a dangling projectId (Project.findById
+        // returns null) — correct for its other caller (PLG onboarding), which treats that as
+        // "nothing to repair here". For this repair tool a dangling projectId IS something to
+        // repair, so resolve it the same way a missing projectId is: via createOrFindProject,
+        // same as createSite.
+        const currentProject = currentProjectId
+          ? await dataAccess.Project.findById(currentProjectId)
+          : null;
+        if (currentProjectId && currentProject) {
+          if (await reparentSiteProjectToOrg(
+            site,
+            site.getOrganizationId(),
+            { dataAccess, log },
+            currentProject,
+          )) {
+            updates = true;
+          }
+        } else {
+          const project = await createOrFindProject(
+            site.getBaseURL(),
+            site.getOrganizationId(),
+            { dataAccess, log },
+          );
+          site.setProjectId(project.getId());
+          updates = true;
+        }
+      } catch (error) {
+        log.error(`event=${SITE_PROJECT_BACKFILL_FAILED_EVENT} siteId=${site.getId()} message=${error.message}`, error);
+        return internalServerError('Failed to assign project for site');
+      }
+    }
+
     if (updates) {
       site.setUpdatedBy(profile.email || 'system');
       const updatedSite = await site.save();
@@ -1575,6 +1742,16 @@ function SitesController(ctx, log, env) {
         ...SiteDto.toJSON(updatedSite),
         ...(publishPending ? { publishPending: true } : {}),
       });
+    }
+
+    // `assignProject: true` resolved to a project the site already effectively has — either
+    // its current projectId was already correct, or `reparentSiteProjectToOrg` moved the solo
+    // project itself in place without changing the site's projectId — so there's nothing on
+    // the site to save. Return it as-is instead of a spurious 400, so a caller repairing many
+    // sites can send the same request to all of them without having to distinguish "already
+    // correct" from a real failure.
+    if (requestBody.assignProject === true) {
+      return ok(SiteDto.toJSON(site));
     }
 
     return badRequest('No updates provided');

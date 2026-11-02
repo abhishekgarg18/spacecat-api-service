@@ -851,6 +851,223 @@ export default function siteTests(getHttpClient, resetData) {
         expect(second.status).to.equal(200);
         expect(second.body.id).to.equal(first.body.id);
       });
+
+      it('admin: a non-default-org site is created with a projectId belonging to that org', async () => {
+        const http = getHttpClient();
+        const res = await http.admin.post('/sites', {
+          baseURL: 'https://it-project-auto-assign.example.com',
+          organizationId: ORG_2_ID,
+        });
+        expect(res.status).to.equal(201);
+        expect(res.body.organizationId).to.equal(ORG_2_ID);
+        expect(res.body.projectId).to.be.a('string').and.not.empty;
+
+        const projectRes = await http.admin.get(`/projects/${res.body.projectId}`);
+        expect(projectRes.status).to.equal(200);
+        expect(projectRes.body.organizationId).to.equal(ORG_2_ID);
+      });
+
+      it('admin: a second site with the same derived project name reuses the existing project', async () => {
+        const http = getHttpClient();
+        const first = await http.admin.post('/sites', {
+          baseURL: 'https://foo.it-shared-project.example.com',
+          organizationId: ORG_2_ID,
+        });
+        expect(first.status).to.equal(201);
+        expect(first.body.projectId).to.be.a('string').and.not.empty;
+
+        // A distinct hostname (different site, so `findByBaseURL` won't match it
+        // to the first and short-circuit to the idempotent 200 path) whose
+        // 2-3 letter subdomain `deriveProjectName` strips, collapsing to the
+        // same "it-shared-project.example.com" project name as the first site.
+        // NOTE: a leading "www." subdomain is NOT a valid choice here — SpaceCat's
+        // `composeBaseURL` strips "www." itself before `findByBaseURL` runs, so a
+        // "www." variant of the first site's baseURL IS treated as the same site
+        // (200, existing site), never reaching this project-reuse logic at all.
+        const second = await http.admin.post('/sites', {
+          baseURL: 'https://xy.it-shared-project.example.com',
+          organizationId: ORG_2_ID,
+        });
+        expect(second.status).to.equal(201);
+        expect(second.body.projectId).to.equal(first.body.projectId);
+      });
+    });
+
+    describe('PATCH /sites/:siteId assignProject', () => {
+      before(() => resetData());
+
+      it('admin: backfills a project for a site that has none, even while still in the default org', async () => {
+        const http = getHttpClient();
+        // Created without an organizationId, so it lands in the default org and
+        // write-time project provisioning is skipped (see createSite) — a site
+        // with no projectId, as required to exercise the backfill path. Unlike
+        // createSite's own provisioning, assignProject deliberately has no
+        // default-org guard — it's the dedicated on-demand repair tool, and a
+        // default-org site missing a project is the routine case it exists for.
+        const createRes = await http.admin.post('/sites', {
+          baseURL: 'https://it-assign-project-backfill.example.com',
+        });
+        expect(createRes.status).to.equal(201);
+        expect(createRes.body.organizationId).to.equal(ORG_1_ID);
+        expect(createRes.body.projectId).to.not.be.ok;
+
+        const patchRes = await http.admin.patch(`/sites/${createRes.body.id}`, {
+          assignProject: true,
+        });
+        expect(patchRes.status).to.equal(200);
+        expect(patchRes.body.projectId).to.be.a('string').and.not.empty;
+
+        const after = await http.admin.get(`/sites/${createRes.body.id}`);
+        expect(after.status).to.equal(200);
+        expect(after.body.projectId).to.equal(patchRes.body.projectId);
+      });
+
+      it('admin: assignProject is a real no-op (200, unchanged) once the site already has a project', async () => {
+        const http = getHttpClient();
+        const createRes = await http.admin.post('/sites', {
+          baseURL: 'https://it-assign-project-noop.example.com',
+        });
+        expect(createRes.status).to.equal(201);
+
+        const firstPatch = await http.admin.patch(`/sites/${createRes.body.id}`, {
+          assignProject: true,
+        });
+        expect(firstPatch.status).to.equal(200);
+        const { projectId } = firstPatch.body;
+        expect(projectId).to.be.a('string').and.not.empty;
+
+        const secondPatch = await http.admin.patch(`/sites/${createRes.body.id}`, {
+          assignProject: true,
+        });
+        expect(secondPatch.status).to.equal(200);
+        expect(secondPatch.body.projectId).to.equal(projectId);
+      });
+
+      it('admin: repairs a stale projectId by moving a solo-member project back in place (same ID)', async () => {
+        const http = getHttpClient();
+        // Create the site directly in ORG_2 so write-time provisioning assigns
+        // it a project in ORG_2 immediately (createSite skips this for default-org
+        // sites, so a non-default org is used to get a projectId to go stale).
+        const createRes = await http.admin.post('/sites', {
+          baseURL: 'https://it-assign-project-repair.example.com',
+          organizationId: ORG_2_ID,
+        });
+        expect(createRes.status).to.equal(201);
+        const { projectId } = createRes.body;
+        expect(projectId).to.be.a('string').and.not.empty;
+
+        // Re-parent the project itself (not the site) into ORG_1 via
+        // PATCH /projects/:projectId — this is the "whole project move" path the
+        // assignProject comment refers to, and it leaves the site's projectId
+        // pointing at a project that's no longer in the site's own org.
+        const projectMoveRes = await http.admin.patch(`/projects/${projectId}`, {
+          organizationId: ORG_1_ID,
+        });
+        expect(projectMoveRes.status).to.equal(200);
+        expect(projectMoveRes.body.organizationId).to.equal(ORG_1_ID);
+
+        const beforeRepair = await http.admin.get(`/sites/${createRes.body.id}`);
+        expect(beforeRepair.body.projectId).to.equal(projectId);
+
+        // The site is the project's only member, so the repair moves the whole
+        // project back to the site's org in place — same project ID, no
+        // orphaned project left behind in ORG_1.
+        const patchRes = await http.admin.patch(`/sites/${createRes.body.id}`, {
+          assignProject: true,
+        });
+        expect(patchRes.status).to.equal(200);
+        expect(patchRes.body.projectId).to.equal(projectId);
+
+        const movedBackProjectRes = await http.admin.get(`/projects/${projectId}`);
+        expect(movedBackProjectRes.status).to.equal(200);
+        expect(movedBackProjectRes.body.organizationId).to.equal(ORG_2_ID);
+      });
+
+      it('admin: repairs a stale projectId shared with sibling sites by splitting off a new project in its own org', async () => {
+        const http = getHttpClient();
+        // Two sites sharing one baseURL-derived project, both in ORG_2.
+        const first = await http.admin.post('/sites', {
+          baseURL: 'https://it-assign-project-split.example.com',
+          organizationId: ORG_2_ID,
+        });
+        expect(first.status).to.equal(201);
+        const { projectId: sharedProjectId } = first.body;
+        expect(sharedProjectId).to.be.a('string').and.not.empty;
+
+        const second = await http.admin.post('/sites', {
+          baseURL: 'https://it-assign-project-split-2.example.com',
+          organizationId: ORG_2_ID,
+          projectId: sharedProjectId,
+        });
+        expect(second.status).to.equal(201);
+        expect(second.body.projectId).to.equal(sharedProjectId);
+
+        // Move the shared project to ORG_1 so it's stale for both sites.
+        const projectMoveRes = await http.admin.patch(`/projects/${sharedProjectId}`, {
+          organizationId: ORG_1_ID,
+        });
+        expect(projectMoveRes.status).to.equal(200);
+
+        // Repairing the first site can't simply move the shared project — the
+        // second site still needs it — so it splits off a new project in ORG_2
+        // for just this site, leaving the shared project (and the sibling) alone.
+        const patchRes = await http.admin.patch(`/sites/${first.body.id}`, {
+          assignProject: true,
+        });
+        expect(patchRes.status).to.equal(200);
+        expect(patchRes.body.projectId).to.be.a('string').and.not.empty;
+        expect(patchRes.body.projectId).to.not.equal(sharedProjectId);
+
+        const newProjectRes = await http.admin.get(`/projects/${patchRes.body.projectId}`);
+        expect(newProjectRes.status).to.equal(200);
+        expect(newProjectRes.body.organizationId).to.equal(ORG_2_ID);
+
+        const siblingRes = await http.admin.get(`/sites/${second.body.id}`);
+        expect(siblingRes.status).to.equal(200);
+        expect(siblingRes.body.projectId).to.equal(sharedProjectId);
+      });
+
+      it('user (non-admin, has site access): assignProject:true is forbidden', async () => {
+        const http = getHttpClient();
+        const createRes = await http.admin.post('/sites', {
+          baseURL: 'https://it-assign-project-forbidden.example.com',
+          organizationId: ORG_1_ID,
+        });
+        expect(createRes.status).to.equal(201);
+
+        const patchRes = await http.user.patch(`/sites/${createRes.body.id}`, {
+          assignProject: true,
+        });
+        expect(patchRes.status).to.equal(403);
+      });
+
+      it('admin: rejects assignProject:true combined with a baseURL change', async () => {
+        const http = getHttpClient();
+        const createRes = await http.admin.post('/sites', {
+          baseURL: 'https://it-assign-project-combo-baseurl.example.com',
+        });
+        expect(createRes.status).to.equal(201);
+
+        const patchRes = await http.admin.patch(`/sites/${createRes.body.id}`, {
+          assignProject: true,
+          baseURL: 'https://it-assign-project-combo-baseurl-changed.example.com',
+        });
+        expect(patchRes.status).to.equal(400);
+      });
+
+      it('admin: rejects assignProject:true combined with an explicit projectId', async () => {
+        const http = getHttpClient();
+        const createRes = await http.admin.post('/sites', {
+          baseURL: 'https://it-assign-project-combo-projectid.example.com',
+        });
+        expect(createRes.status).to.equal(201);
+
+        const patchRes = await http.admin.patch(`/sites/${createRes.body.id}`, {
+          assignProject: true,
+          projectId: '650e8400-e29b-41d4-a716-446655440000',
+        });
+        expect(patchRes.status).to.equal(400);
+      });
     });
 
     describe('PATCH /sites/:siteId', () => {

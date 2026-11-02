@@ -28,6 +28,7 @@ import sinonChai from 'sinon-chai';
 import sinon, { stub } from 'sinon';
 
 import SitesController, { resolveOrgDefaultSite } from '../../src/controllers/sites.js';
+import { deriveProjectName } from '../../src/support/utils.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
 import {
   BRAND_SITE_AMBIGUOUS_CODE,
@@ -239,6 +240,7 @@ describe('Sites Controller', () => {
         // Tests calling createSite should override this with .resolves(null) to test site creation path.
         findByBaseURL: sandbox.stub().resolves(sites[0]),
         findById: sandbox.stub().resolves(sites[0]),
+        allByProjectId: sandbox.stub().resolves([]),
       },
       SiteTopPage: {
         allBySiteId: sandbox.stub().resolves([]),
@@ -259,6 +261,14 @@ describe('Sites Controller', () => {
         allByEntitlementId: sandbox.stub().resolves([]),
         allBySiteId: sandbox.stub().resolves([]),
         create: sandbox.stub().resolves({ getId: () => 'enrollment-created' }),
+      },
+      Project: {
+        allByOrganizationId: sandbox.stub().resolves([]),
+        create: sandbox.stub().resolves({
+          getId: () => 'project-created',
+          getProjectName: () => 'site1.com',
+        }),
+        findById: sandbox.stub().resolves(null),
       },
     };
 
@@ -715,6 +725,129 @@ describe('Sites Controller', () => {
       expect(response.status).to.equal(500);
       const body = await response.json();
       expect(body).to.have.property('message', 'Failed to ensure entitlement/enrollment for site');
+      expect(loggerStub.error).to.have.been.calledWithMatch(/event=site_orphaned_after_create/);
+    });
+  });
+
+  describe('createSite auto-project-assignment', () => {
+    beforeEach(() => {
+      mockDataAccess.Site.findByBaseURL.resolves(null);
+    });
+
+    it('attaches an existing org project matching the derived name to a newly created site', async () => {
+      const existingProject = {
+        getId: () => 'project-existing',
+        getProjectName: () => 'site1.com',
+      };
+      mockDataAccess.Project.allByOrganizationId.resolves([existingProject]);
+
+      const response = await sitesController.createSite({
+        data: { baseURL: 'https://site1.com' },
+        pathInfo: { headers: {} },
+      });
+
+      expect(response.status).to.equal(201);
+      expect(mockDataAccess.Project.create).to.have.not.been.called;
+      expect(sites[0].getProjectId()).to.equal('project-existing');
+    });
+
+    it('creates a new project and attaches it when the org has none matching', async () => {
+      const response = await sitesController.createSite({
+        data: { baseURL: 'https://site1.com' },
+        pathInfo: { headers: {} },
+      });
+
+      expect(response.status).to.equal(201);
+      expect(mockDataAccess.Project.create).to.have.been.calledOnceWith({
+        projectName: deriveProjectName('https://site1.com'),
+        organizationId: sites[0].getOrganizationId(),
+      });
+      expect(sites[0].getProjectId()).to.equal('project-created');
+    });
+
+    it('skips project assignment for an existing site that already has a projectId', async () => {
+      sites[0].setProjectId('project-already-assigned');
+      mockDataAccess.Site.findByBaseURL.resolves(sites[0]);
+
+      const response = await sitesController.createSite({
+        data: { baseURL: 'https://site1.com' },
+        pathInfo: { headers: {} },
+      });
+
+      expect(response.status).to.equal(200);
+      expect(mockDataAccess.Project.allByOrganizationId).to.have.not.been.called;
+      expect(mockDataAccess.Project.create).to.have.not.been.called;
+    });
+
+    it('repairs a prior project-step failure on re-POST of the same (now-existing) site', async () => {
+      // First POST: site creation succeeds, but the project step fails -> 500.
+      mockDataAccess.Project.allByOrganizationId.rejects(new Error('Database error'));
+      const firstResponse = await sitesController.createSite({
+        data: { baseURL: 'https://site1.com' },
+        pathInfo: { headers: {} },
+      });
+      expect(firstResponse.status).to.equal(500);
+      expect(sites[0].getProjectId()).to.be.undefined;
+
+      // Retry: findByBaseURL now finds the already-created site (status 200), but since it
+      // still has no projectId, project provisioning must run again and succeed this time.
+      mockDataAccess.Project.allByOrganizationId.resolves([]);
+      mockDataAccess.Site.findByBaseURL.resolves(sites[0]);
+      sites[0].save = sandbox.spy(sites[0].save);
+
+      const retryResponse = await sitesController.createSite({
+        data: { baseURL: 'https://site1.com' },
+        pathInfo: { headers: {} },
+      });
+
+      expect(retryResponse.status).to.equal(200);
+      expect(mockDataAccess.Project.create).to.have.been.calledOnceWith({
+        projectName: deriveProjectName('https://site1.com'),
+        organizationId: sites[0].getOrganizationId(),
+      });
+      expect(sites[0].getProjectId()).to.equal('project-created');
+      expect(sites[0].save).to.have.been.calledOnce;
+    });
+
+    it('skips project assignment while the site is still in the default organization', async () => {
+      sites[0].getOrganizationId = () => 'default';
+
+      const response = await sitesController.createSite({
+        data: { baseURL: 'https://site1.com' },
+        pathInfo: { headers: {} },
+      });
+
+      expect(response.status).to.equal(201);
+      expect(mockDataAccess.Project.allByOrganizationId).to.have.not.been.called;
+      expect(mockDataAccess.Project.create).to.have.not.been.called;
+      expect(sites[0].getProjectId()).to.be.undefined;
+    });
+
+    it('does not overwrite a projectId already present on the newly created site', async () => {
+      sites[0].setProjectId('project-from-payload');
+
+      const response = await sitesController.createSite({
+        data: { baseURL: 'https://site1.com', projectId: 'project-from-payload' },
+        pathInfo: { headers: {} },
+      });
+
+      expect(response.status).to.equal(201);
+      expect(mockDataAccess.Project.allByOrganizationId).to.have.not.been.called;
+      expect(mockDataAccess.Project.create).to.have.not.been.called;
+      expect(sites[0].getProjectId()).to.equal('project-from-payload');
+    });
+
+    it('returns 500 when project provisioning throws for a newly created site', async () => {
+      mockDataAccess.Project.allByOrganizationId.rejects(new Error('Database error'));
+
+      const response = await sitesController.createSite({
+        data: { baseURL: 'https://site1.com' },
+        pathInfo: { headers: {} },
+      });
+
+      expect(response.status).to.equal(500);
+      const body = await response.json();
+      expect(body).to.have.property('message', 'Failed to ensure project for site');
       expect(loggerStub.error).to.have.been.calledWithMatch(/event=site_orphaned_after_create/);
     });
   });
@@ -6827,6 +6960,315 @@ describe('Sites Controller', () => {
       expect(response.status).to.equal(200);
     });
 
+    it('backfills a project via assignProject:true when the site has none', async () => {
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns(undefined);
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.stub().resolves(site);
+      const existingProject = {
+        getId: () => 'project-existing',
+        getProjectName: () => site.getBaseURL().replace(/^https?:\/\//, ''),
+      };
+      mockDataAccess.Project.allByOrganizationId.resolves([existingProject]);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true },
+        ...defaultAuthAttributes,
+      });
+
+      expect(site.setProjectId).to.have.been.calledOnceWith('project-existing');
+      expect(site.save).to.have.been.calledOnce;
+      expect(response.status).to.equal(200);
+    });
+
+    it('assigns a project via assignProject:true even for a site still in the default organization', async () => {
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns(undefined);
+      site.getOrganizationId = sandbox.stub().returns('default');
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.stub().resolves(site);
+      mockDataAccess.Project.allByOrganizationId.resolves([]);
+      mockDataAccess.Project.create.resolves({ getId: () => 'project-new-default-org' });
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true },
+        ...defaultAuthAttributes,
+      });
+
+      expect(mockDataAccess.Project.allByOrganizationId).to.have.been.calledOnceWith('default');
+      expect(site.setProjectId).to.have.been.calledOnceWith('project-new-default-org');
+      expect(site.save).to.have.been.calledOnce;
+      expect(response.status).to.equal(200);
+    });
+
+    it('returns forbidden when a non-admin caller sends assignProject:true', async () => {
+      sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(true);
+      sandbox.stub(AccessControlUtil.prototype, 'hasAdminAccess').returns(false);
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns(undefined);
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.spy(site.save);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true },
+        ...defaultAuthAttributes,
+      });
+      const error = await response.json();
+
+      expect(mockDataAccess.Project.create).to.have.not.been.called;
+      expect(site.setProjectId).to.have.not.been.called;
+      expect(site.save).to.have.not.been.called;
+      expect(response.status).to.equal(403);
+      expect(error).to.have.property('message', 'Only admins can assign a project to a site');
+    });
+
+    it('rejects a non-boolean assignProject value', async () => {
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: 'true' },
+        ...defaultAuthAttributes,
+      });
+      const error = await response.json();
+
+      expect(response.status).to.equal(400);
+      expect(error).to.have.property('message', 'assignProject must be a boolean');
+    });
+
+    it('rejects assignProject:true combined with a baseURL change', async () => {
+      const site = sites[0];
+      site.getBaseURL = sandbox.stub().returns('https://site1.com');
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true, baseURL: 'https://changed.com' },
+        ...defaultAuthAttributes,
+      });
+      const error = await response.json();
+
+      expect(mockDataAccess.Project.create).to.have.not.been.called;
+      expect(response.status).to.equal(400);
+      expect(error).to.have.property('message', 'assignProject cannot be combined with a baseURL change');
+    });
+
+    it('rejects assignProject:true combined with an explicit projectId', async () => {
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true, projectId: '650e8400-e29b-41d4-a716-446655440000' },
+        ...defaultAuthAttributes,
+      });
+      const error = await response.json();
+
+      expect(mockDataAccess.Project.create).to.have.not.been.called;
+      expect(response.status).to.equal(400);
+      expect(error).to.have.property('message', 'assignProject cannot be combined with an explicit projectId');
+    });
+
+    it('is a real no-op (200, unchanged site) when the current project is already in the site\'s own org', async () => {
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns('project-existing');
+      site.getOrganizationId = sandbox.stub().returns('org-current');
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.spy(site.save);
+      const existingProject = {
+        getId: () => 'project-existing',
+        getOrganizationId: () => 'org-current',
+        getProjectName: () => 'Some Operator-Named Project',
+      };
+      mockDataAccess.Project.findById.resolves(existingProject);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true },
+        ...defaultAuthAttributes,
+      });
+
+      expect(mockDataAccess.Project.findById).to.have.been.calledOnceWith('project-existing');
+      expect(mockDataAccess.Site.allByProjectId).to.have.not.been.called;
+      expect(site.setProjectId).to.have.not.been.called;
+      expect(site.save).to.have.not.been.called;
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body).to.have.property('projectId', 'project-existing');
+    });
+
+    it('does not reassign a same-org project merely because its name differs from the derived name', async () => {
+      // Same scenario as the previous test, restated explicitly per review feedback: an
+      // operator-named (or renamed) project grouping multiple sites must never be scattered
+      // back onto per-host derived-name projects.
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns('project-brand-global');
+      site.getOrganizationId = sandbox.stub().returns('org-current');
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.spy(site.save);
+      const brandProject = {
+        getId: () => 'project-brand-global',
+        getOrganizationId: () => 'org-current',
+        getProjectName: () => 'Brand Global',
+      };
+      mockDataAccess.Project.findById.resolves(brandProject);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true },
+        ...defaultAuthAttributes,
+      });
+
+      expect(mockDataAccess.Project.create).to.have.not.been.called;
+      expect(site.setProjectId).to.have.not.been.called;
+      expect(site.save).to.have.not.been.called;
+      expect(response.status).to.equal(200);
+    });
+
+    it('is a real no-op (200) when assignProject:true is combined with an unchanged field', async () => {
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns('project-existing');
+      site.getOrganizationId = sandbox.stub().returns('org-current');
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.spy(site.save);
+      const existingProject = {
+        getId: () => 'project-existing',
+        getOrganizationId: () => 'org-current',
+        getProjectName: () => 'Some Operator-Named Project',
+      };
+      mockDataAccess.Project.findById.resolves(existingProject);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true, name: site.getName() },
+        ...defaultAuthAttributes,
+      });
+
+      expect(site.setProjectId).to.have.not.been.called;
+      expect(site.save).to.have.not.been.called;
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body).to.have.property('projectId', 'project-existing');
+    });
+
+    it('repairs a dangling projectId (Project.findById returns null) via createOrFindProject', async () => {
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns('project-deleted');
+      site.getOrganizationId = sandbox.stub().returns('org-current');
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.stub().resolves(site);
+      mockDataAccess.Project.findById.resolves(null);
+      const existingProject = {
+        getId: () => 'project-recreated',
+        getProjectName: () => site.getBaseURL().replace(/^https?:\/\//, ''),
+      };
+      mockDataAccess.Project.allByOrganizationId.resolves([existingProject]);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true },
+        ...defaultAuthAttributes,
+      });
+
+      expect(mockDataAccess.Project.findById).to.have.been.calledOnceWith('project-deleted');
+      expect(site.setProjectId).to.have.been.calledOnceWith('project-recreated');
+      expect(site.save).to.have.been.calledOnce;
+      expect(response.status).to.equal(200);
+    });
+
+    it('moves a stale solo-member project in place (keeps its ID, no site.save()) when the site is its only member', async () => {
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns('project-stale-old-org');
+      site.getOrganizationId = sandbox.stub().returns('org-current');
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.spy(site.save);
+      const staleProject = {
+        getId: () => 'project-stale-old-org',
+        getOrganizationId: sandbox.stub().returns('org-old'),
+        setOrganizationId: sandbox.stub(),
+        save: sandbox.stub().resolves(),
+      };
+      mockDataAccess.Project.findById.resolves(staleProject);
+      mockDataAccess.Site.allByProjectId.resolves([site]);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true },
+        ...defaultAuthAttributes,
+      });
+
+      expect(staleProject.setOrganizationId).to.have.been.calledOnceWith('org-current');
+      expect(staleProject.save).to.have.been.calledOnce;
+      expect(site.setProjectId).to.have.not.been.called;
+      expect(site.save).to.have.not.been.called;
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body).to.have.property('projectId', 'project-stale-old-org');
+    });
+
+    it('reassigns a stale projectId (from an org the site no longer belongs to, shared with siblings) to the project resolved for its current org', async () => {
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns('project-stale-old-org');
+      site.getOrganizationId = sandbox.stub().returns('org-current');
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.stub().resolves(site);
+      const staleProject = {
+        getId: () => 'project-stale-old-org',
+        getOrganizationId: sandbox.stub().returns('org-old'),
+      };
+      mockDataAccess.Project.findById.resolves(staleProject);
+      // Shared with a sibling site, so the project itself can't simply move.
+      mockDataAccess.Site.allByProjectId.resolves([site, sites[1]]);
+      const correctOrgProject = {
+        getId: () => 'project-current-org',
+        getProjectName: () => site.getBaseURL().replace(/^https?:\/\//, ''),
+      };
+      mockDataAccess.Project.allByOrganizationId.resolves([correctOrgProject]);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true },
+        ...defaultAuthAttributes,
+      });
+
+      expect(site.setProjectId).to.have.been.calledOnceWith('project-current-org');
+      expect(site.save).to.have.been.calledOnce;
+      expect(response.status).to.equal(200);
+    });
+
+    it('ignores assignProject when falsy', async () => {
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns(undefined);
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.spy(site.save);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: false },
+        ...defaultAuthAttributes,
+      });
+
+      expect(mockDataAccess.Project.allByOrganizationId).to.have.not.been.called;
+      expect(site.setProjectId).to.have.not.been.called;
+      expect(response.status).to.equal(400);
+    });
+
+    it('returns 500 when project backfill throws', async () => {
+      const site = sites[0];
+      site.getProjectId = sandbox.stub().returns(undefined);
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.spy(site.save);
+      mockDataAccess.Project.allByOrganizationId.rejects(new Error('Database error'));
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true },
+        ...defaultAuthAttributes,
+      });
+
+      expect(response.status).to.equal(500);
+      const body = await response.json();
+      expect(body).to.have.property('message', 'Failed to assign project for site');
+      expect(loggerStub.error).to.have.been.calledWithMatch(/event=site_project_backfill_failed/);
+    });
+
     it('updates site with isPrimaryLocale', async () => {
       const site = sites[0];
       site.getIsPrimaryLocale = sandbox.stub().returns(false);
@@ -6871,6 +7313,25 @@ describe('Sites Controller', () => {
       expect(response.status).to.equal(400);
       const error = await response.json();
       expect(error).to.have.property('message', 'Language must be in ISO 639-1 format (2 lowercase letters)');
+    });
+
+    it('rejects an invalid language even when combined with assignProject:true, without creating a project', async () => {
+      const site = sites[0];
+      site.setProjectId = sandbox.stub();
+      site.save = sandbox.spy(site.save);
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { assignProject: true, language: 'EN' }, // Should be lowercase
+        ...defaultAuthAttributes,
+      });
+
+      expect(response.status).to.equal(400);
+      const error = await response.json();
+      expect(error).to.have.property('message', 'Language must be in ISO 639-1 format (2 lowercase letters)');
+      expect(mockDataAccess.Project.create).to.have.not.been.called;
+      expect(site.setProjectId).to.have.not.been.called;
+      expect(site.save).to.have.not.been.called;
     });
 
     it('returns bad request for language with wrong length', async () => {

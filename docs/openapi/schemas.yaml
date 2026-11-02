@@ -1208,8 +1208,30 @@ SiteUpdate:
       description: The optional ID of the organization this site belongs to
       $ref: '#/Id'
     projectId:
-      description: The optional ID of the project this site belongs to
+      description: >-
+        The optional ID of the project this site belongs to. Cannot be set to
+        an arbitrary value via this endpoint (returns 403); use `assignProject`
+        to resolve or repair the project for a site, including one that already
+        has a stale projectId. Cannot be combined with `assignProject: true`
+        in the same request (returns 400).
       $ref: '#/Id'
+    assignProject:
+      description: >-
+        Admin-only repair action (returns 403 for non-admin callers). When
+        `true`, backfills a project for a site that has none, or repairs one
+        whose current project is stale - meaning its projectId no longer
+        resolves to a project (dangling), or that project is no longer in the
+        site's own organization. Resolution is scoped to the site's current
+        organization: reuses an existing project there matching a name derived
+        from the site's baseURL, or creates one. Does NOT reassign merely
+        because the current project's name differs from that derived name -
+        an operator-named or shared project (e.g. grouping several sites under
+        one name) is left alone as long as it is still in the site's own
+        organization. A no-op (200, site unchanged) once the site's current
+        project is already correct. Works even when the site is in the default
+        organization. Cannot be combined with a `baseURL` change or an explicit
+        `projectId` in the same request (returns 400).
+      type: boolean
     isPrimaryLocale:
       description: Whether this site is the primary locale for the project
       type: boolean

@@ -125,6 +125,11 @@ sites:
       - Schema prepended if missing
       
       This idempotent behavior allows clients to safely retry site creation requests without creating duplicates.
+
+      Note for S2S callers with `site:create`: when an existing site is returned on a re-POST (HTTP 200) and that
+      site has no project yet, this endpoint will also resolve or create a project for it (unless the site is still
+      in the default organization). A retry of a previously-failed request can therefore write a new Project record
+      as a side effect, even though it returns the same site.
     operationId: createSite
     requestBody:
       required: true
