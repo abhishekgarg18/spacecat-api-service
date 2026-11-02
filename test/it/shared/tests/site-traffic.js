@@ -173,6 +173,36 @@ export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraff
         expect(res.body.totals).to.include({ pageviews: 3, entries: 2, bounces: 1 });
       });
 
+      it('sums non-zero orders and revenue per page and in the paid totals', async () => {
+        seedSiteTraffic([
+          {
+            siteId: SITE_1_ID, date: '2099-01-10', urlPath: '/a', pageviews: 10, entries: 8, trafficType: 'paid', orders: 2, revenue: 120.5,
+          },
+          {
+            siteId: SITE_1_ID, date: '2099-01-11', urlPath: '/a', pageviews: 6, entries: 4, trafficType: 'paid', orders: 1, revenue: 30.25,
+          },
+          {
+            siteId: SITE_1_ID, date: '2099-01-11', urlPath: '/b', pageviews: 4, entries: 3, trafficType: 'paid', orders: 3, revenue: 99,
+          },
+          // The all cut must not leak into paid totals.
+          {
+            siteId: SITE_1_ID, date: '2099-01-10', urlPath: '/a', pageviews: 50, entries: 40, orders: 9, revenue: 900,
+          },
+        ]);
+        const res = await getHttpClient().admin.get(
+          path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31&trafficType=paid'),
+          LLMO,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.rows.map((r) => [r.urlPath, r.orders, r.revenue])).to.deep.equal([
+          ['/a', 3, 150.75],
+          ['/b', 3, 99],
+        ]);
+        expect(res.body.totals).to.include({
+          pageviews: 20, entries: 15, orders: 6, revenue: 249.75,
+        });
+      });
+
       it('accepts the traffic_type alias', async () => {
         seedBothCuts();
         const res = await getHttpClient().admin.get(

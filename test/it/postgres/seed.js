@@ -275,19 +275,27 @@ export function seedReferralPresence(siteId, sources = []) {
  * paths), never request-derived values: they are interpolated into SQL.
  *
  * @param {Array<{ siteId: string, date: string, host?: string, urlPath: string,
- *   pageviews: number, entries?: number, bounces?: number, visitors?: number }>} rows
+ *   pageviews: number, entries?: number, bounces?: number, visitors?: number,
+ *   trafficType?: string, orders?: number, revenue?: number }>} rows
  *   Rows to insert; pass [] to clear the table (test cleanup).
  */
 export function seedSiteTraffic(rows = []) {
   const statements = [
     'DELETE FROM site_traffic_adobe_analytics;',
     "CREATE TABLE IF NOT EXISTS site_traffic_adobe_analytics_itseed PARTITION OF site_traffic_adobe_analytics FOR VALUES FROM ('2099-01-01') TO ('2099-02-01');",
-    // traffic_type is only written when a row sets it, so seeding plain rows
-    // still works on an image that predates the column (data-service#48).
-    ...rows.map((r) => 'INSERT INTO site_traffic_adobe_analytics '
-      + `(site_id, traffic_date, host, url_path, pageviews, entries, bounces, visitors${r.trafficType ? ', traffic_type' : ''}) `
-      + `VALUES ('${r.siteId}', '${r.date}', '${r.host ?? ''}', '${r.urlPath}', `
-      + `${r.pageviews}, ${r.entries ?? 0}, ${r.bounces ?? 0}, ${r.visitors ?? 0}${r.trafficType ? `, '${r.trafficType}'` : ''});`),
+    // traffic_type, orders and revenue are only written when a row sets them,
+    // so seeding plain rows keeps the table defaults (data-service#48, #97).
+    ...rows.map((r) => {
+      const extra = [
+        ['traffic_type', r.trafficType && `'${r.trafficType}'`],
+        ['orders', r.orders],
+        ['revenue', r.revenue],
+      ].filter(([, v]) => v !== undefined && v !== null && v !== '');
+      return 'INSERT INTO site_traffic_adobe_analytics '
+        + `(site_id, traffic_date, host, url_path, pageviews, entries, bounces, visitors${extra.map(([c]) => `, ${c}`).join('')}) `
+        + `VALUES ('${r.siteId}', '${r.date}', '${r.host ?? ''}', '${r.urlPath}', `
+        + `${r.pageviews}, ${r.entries ?? 0}, ${r.bounces ?? 0}, ${r.visitors ?? 0}${extra.map(([, v]) => `, ${v}`).join('')});`;
+    }),
   ];
   execSync(
     `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -v ON_ERROR_STOP=1 -c "${statements.join(' ')}"`,
