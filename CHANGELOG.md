@@ -1,3 +1,10 @@
+# [1.912.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.911.0...v1.912.0) (2026-11-02)
+
+
+### Features
+
+* allow multiple platforms as filter in serenity apis ([#328](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/328)) ([fd39b43](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fd39b43a4ed5ab4cba24a77e151069be16e1e694))
+
 # [1.911.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.910.1...v1.911.0) (2026-11-02)
 
 
