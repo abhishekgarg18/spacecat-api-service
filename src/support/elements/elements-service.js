@@ -20,7 +20,7 @@ import { ElementsResponseTooLargeError } from './response-too-large-error.js';
 import { ElementsTimeoutError } from './timeout-error.js';
 import { createProductAnalysisService } from './product-analysis-service.js';
 import { ErrorWithStatusCode } from '../utils.js';
-import { SEP } from './constants.js';
+import { DEFAULT_ELEMENT_MODEL, SEP } from './constants.js';
 import { createConcurrencyLimiter, mapWithConcurrency } from './concurrency.js';
 import {
   fetchAllStatsPerUrlPages,
@@ -960,18 +960,20 @@ export function createElementsService(transport, log) {
      * @param {string} workspaceId - Semrush sub-workspace UUID (projects/prompts live here).
      * @param {object} params - Query params (topic, model/platform, startDate, endDate,
      *   projectId, brandName). `brandName` → `CBF_brand`; omit only to deliberately count
-     *   every tracked brand (see buildTopicPromptsPayload).
+     *   every tracked brand (see buildTopicPromptsPayload). Model/platform accepts CSV
+     *   or `all`; omission retains the legacy search-gpt default, unlike getTopics.
      * @returns {Promise<Array<object>>} Per-prompt rows (see transformTopicPromptsResponse).
      */
     /* c8 ignore start -- LLMO-6418 POC endpoint; unit tests intentionally deferred */
     async getTopicPrompts(workspaceId, params) {
+      const model = (params?.model || params?.platform)?.trim() || DEFAULT_ELEMENT_MODEL;
       const raw = await transport.fetchElement(
         workspaceId,
         ELEMENT_IDS.PROMPTS_BY_TOPIC,
-        buildTopicPromptsPayload(params),
+        buildTopicPromptsPayload({ ...params, model, multiModel: true }),
       );
-      // Sort by volume desc so the drill-down matches the order of the same topic's
-      // prompts embedded in getTopics (aggregateTopicsFromPrompts) — the element itself
+      // Sort by volume desc to match getTopics for the same explicit model selection
+      // (aggregateTopicsFromPrompts) — the element itself
       // returns rows in an unspecified order.
       return transformTopicPromptsResponse(raw)
         .sort((a, b) => (Number(b.volume) || 0) - (Number(a.volume) || 0));
@@ -1049,7 +1051,7 @@ export function createElementsService(transport, log) {
      */
     /* c8 ignore start -- LLMO-6418 POC endpoint; unit tests intentionally deferred */
     async getTopics(workspaceId, params) {
-      return fetchTopicsFromPromptElement(workspaceId, params);
+      return fetchTopicsFromPromptElement(workspaceId, { ...params, multiModel: true });
     },
     /* c8 ignore stop */
 

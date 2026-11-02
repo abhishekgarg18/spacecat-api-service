@@ -137,9 +137,7 @@ function buildMarketTrendPayload({
   categories, origin, source, type, intent, topic,
   granularity = 'week',
 }) {
-  // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
-  // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
-  const modelFilter = buildModelFilter(model || platform);
+  const modelFilter = buildModelFilter(model || platform, { multiModel: true });
   const advancedFilters = [];
   if (modelFilter) {
     advancedFilters.push(modelFilter);

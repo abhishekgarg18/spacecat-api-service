@@ -95,6 +95,48 @@ describe('PromptExecutionsDto', () => {
     }
   });
 
+  it('accepts any resolved requested model but still rejects rows outside a CSV subset', () => {
+    const inputs = ['search-gpt', 'gemini-2.5-flash'].map((model) => row({
+      date_model_cbf: selector(model),
+    }));
+    const result = PromptExecutionsDto.toJSON(raw(...inputs), scope({ model: 'chatgpt,gemini,search-gpt' }));
+    expect(result.executions.map((execution) => execution.model))
+      .to.deep.equal(['search-gpt', 'gemini-2.5-flash']);
+    expect(() => PromptExecutionsDto.toJSON(
+      raw(row({ date_model_cbf: selector('deepseek') })),
+      scope({ model: 'chatgpt,gemini' }),
+    )).to.throw('row 0: invalid model');
+  });
+
+  it('accepts exact unlisted model codes and rejects substituted search-gpt responses', () => {
+    for (const model of ['new-semrush-model-1', 'gemini-2.5-flsh']) {
+      const input = row({ date_model_cbf: selector(model) });
+      expect(PromptExecutionsDto.toJSON(raw(input), scope({ model })).executions[0].model)
+        .to.equal(model);
+      expect(() => PromptExecutionsDto.toJSON(raw(row()), scope({ model })))
+        .to.throw(ElementsTransportError, 'row 0: invalid model').with.property('status', 502);
+    }
+  });
+
+  it('enforces CSV subsets containing both aliases and unlisted canonical models', () => {
+    const models = ['new-semrush-model-1', 'search-gpt'];
+    const inputs = models.map((model) => row({ date_model_cbf: selector(model) }));
+    const selection = scope({ model: ' new-semrush-model-1,chatgpt,search-gpt ' });
+    expect(PromptExecutionsDto.toJSON(raw(...inputs), selection).executions
+      .map((execution) => execution.model)).to.deep.equal(models);
+    const outsideSubset = row({ date_model_cbf: selector('other-semrush-model') });
+    expect(() => PromptExecutionsDto.toJSON(raw(outsideSubset), selection))
+      .to.throw('row 0: invalid model');
+  });
+
+  it('accepts all upstream models for an explicit all token, including mixed CSV', () => {
+    const inputs = ELEMENT_MODELS.map((model) => row({ date_model_cbf: selector(model) }));
+    for (const model of ['all', 'deepseek,all']) {
+      expect(PromptExecutionsDto.toJSON(raw(...inputs), scope({ model })).executions)
+        .to.have.length(ELEMENT_MODELS.length);
+    }
+  });
+
   it('rejects missing, malformed or ambiguous selectors instead of guessing from the display name', () => {
     for (const value of [
       undefined,

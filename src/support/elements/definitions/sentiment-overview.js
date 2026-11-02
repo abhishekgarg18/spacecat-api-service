@@ -114,9 +114,7 @@ export function buildSentimentOverviewPayload({
   model, platform, startDate, endDate, category, tagPaths, projectId, projectIds, brandName, topic,
   intent, type, origin, source, tag, granularity = 'week',
 } = {}) {
-  // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
-  // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
-  const modelFilter = buildModelFilter(model || platform);
+  const modelFilter = buildModelFilter(model || platform, { multiModel: true });
   const defaults = defaultDateRange();
   const start = startDate || defaults.startDate;
   const end = endDate || defaults.endDate;

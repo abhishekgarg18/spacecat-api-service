@@ -2333,7 +2333,7 @@ export default function ElementsController(context, log, env) {
    * brand's markets.
    * Returns the full topic list (`{ topics, totalCount }`); the table paginates client-side.
    *
-   * Query params (all optional): `model`/`platform` (default search-gpt), `projectId`
+   * Query params (all optional): `model`/`platform` (CSV; default all models), `projectId`
    * (CSV of Semrush project UUIDs), `startDate`/`endDate` (YYYY-MM-DD), repeated
    * `topic` names (OR semantics; omitted selects all topics).
    */
@@ -2418,7 +2418,7 @@ export default function ElementsController(context, log, env) {
    * to `CBF_project`; absent → all of the brand's markets. Pagination is
    * client-side (Semrush has no server-side paging); `totalCount` is the full count.
    *
-   * Query params (all optional): `model`/`platform` (default search-gpt), `projectId`
+   * Query params (all optional): `model`/`platform` (CSV or all; default search-gpt), `projectId`
    * (CSV of Semrush project UUIDs), `startDate`/`endDate` (YYYY-MM-DD), `page` (0-based),
    * `pageSize` (1..1000, default 50).
    */

@@ -80,8 +80,8 @@ describe('prompt-executions definitions', () => {
     });
 
     it('rejects unsupported parameters and repeated or non-string scalar values', () => {
-      expect(() => parsePromptExecutionsQuery(query({ platform: 'gemini' })))
-        .to.throw('Unsupported query parameter: platform');
+      expect(() => parsePromptExecutionsQuery(query({ unsupported: 'gemini' })))
+        .to.throw('Unsupported query parameter: unsupported');
       for (const key of PROMPT_EXECUTIONS_QUERY_KEYS) {
         expect(() => parsePromptExecutionsQuery(query({ [key]: ['first', 'second'] })))
           .to.throw(`${key} must be supplied exactly once`);
@@ -96,15 +96,83 @@ describe('prompt-executions definitions', () => {
       }
     });
 
-    it('rejects model display names, lists, blank values and the all sentinel', () => {
-      for (const model of ['', 'all', 'Chat GPT', 'search-gpt,perplexity', 'gemini..flash']) {
-        expect(() => parsePromptExecutionsQuery(query({ model })))
-          .to.throw(ErrorWithStatusCode).with.property('status', 400);
+    it('accepts CSV model/platform selections, all and model precedence', () => {
+      for (const parse of [parsePromptExecutionsQuery, parsePromptCitationsQuery]) {
+        for (const key of ['model', 'platform']) {
+          for (const value of ['search-gpt,perplexity', ' chatgpt , gemini ', 'all', 'all,deepseek']) {
+            expect(parse(query({ [key]: value })).model).to.equal(value);
+          }
+        }
+        expect(parse(query({ model: 'deepseek', platform: 'gemini' })).model).to.equal('deepseek');
+      }
+    });
+
+    it('rejects display names, malformed lists and blank model/platform values', () => {
+      for (const key of ['model', 'platform']) {
+        for (const model of ['', ' ', 'Chat GPT', 'search-gpt,', 'gemini..flash']) {
+          expect(() => parsePromptExecutionsQuery(query({ [key]: model })))
+            .to.throw(ErrorWithStatusCode).with.property('status', 400);
+        }
       }
     });
   });
 
   describe('buildPromptExecutionsPayload', () => {
+    it('ORs translated CSV models independently of the required project', () => {
+      for (const key of ['model', 'platform']) {
+        const payload = buildPromptExecutionsPayload(query({ [key]: ' chatgpt , deepseek,search-gpt ' }));
+        expect(payload.filters.advanced).to.deep.equal({
+          op: 'and',
+          filters: [
+            {
+              op: 'or',
+              filters: ['search-gpt', 'deepseek'].map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
+            },
+            { op: 'eq', val: query().projectId, col: 'CBF_project' },
+          ],
+        });
+      }
+    });
+
+    it('omits model filters for all anywhere in either parameter', () => {
+      for (const key of ['model', 'platform']) {
+        for (const value of ['all', 'deepseek,all']) {
+          expect(buildPromptExecutionsPayload(query({ [key]: value })).filters.advanced.filters)
+            .to.deep.equal([{ op: 'eq', val: query().projectId, col: 'CBF_project' }]);
+        }
+      }
+    });
+
+    it('preserves unlisted model codes through parsing and payload construction', () => {
+      for (const parse of [parsePromptExecutionsQuery, parsePromptCitationsQuery]) {
+        for (const key of ['model', 'platform']) {
+          for (const model of ['gemini-2.5-flsh', 'new-semrush-model-1', 'constructor']) {
+            const params = parse(query({ [key]: model }));
+            expect(buildPromptExecutionsPayload(params).filters.advanced.filters).to.deep.equal([
+              { op: 'eq', val: model, col: 'CBF_model' },
+              { op: 'eq', val: query().projectId, col: 'CBF_project' },
+            ]);
+          }
+        }
+      }
+    });
+
+    it('retains unlisted CSV members while translating and deduplicating known aliases', () => {
+      for (const key of ['model', 'platform']) {
+        const params = parsePromptExecutionsQuery(query({
+          [key]: ' new-semrush-model-1,chatgpt,search-gpt,new-semrush-model-1 ',
+        }));
+        expect(buildPromptExecutionsPayload(params).filters.advanced.filters).to.deep.equal([
+          {
+            op: 'or',
+            filters: ['new-semrush-model-1', 'search-gpt']
+              .map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
+          },
+          { op: 'eq', val: query().projectId, col: 'CBF_project' },
+        ]);
+      }
+    });
+
     it('combines optional topic and prompt filters independently', () => {
       for (const promptText of [undefined, query().promptText]) {
         for (const topic of [undefined, 'Black Friday and Holiday Furniture Deals']) {

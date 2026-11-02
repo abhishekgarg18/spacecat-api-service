@@ -16088,10 +16088,11 @@ SerenityBrandPresenceTopics:
           promptCount:
             type: integer
             description: |
-              Number of prompts in the topic, from grouping the (unfiltered) prompts
-              element by topic. Reflects the returned population; it can lag the
-              per-topic drill-down's `totalCount` only if the workspace exceeds the
-              element's row cap (not observed at current data volumes).
+              Number of distinct prompt text/market (region) pairs in the topic.
+              The same prompt in different markets counts separately; rows for
+              different models in the same market count once. Reflects the returned
+              population and can be limited by the upstream element's row cap.
+              May be smaller than `prompts.length`, which retains model-specific rows.
           brandMentions:
             type: integer
             description: Sum of brand mentions across the topic's prompts.
@@ -16100,23 +16101,24 @@ SerenityBrandPresenceTopics:
             description: Sum of citations across the topic's prompts.
           volume:
             type: integer
-            description: Sum of search volume across the topic's prompts (feeds UI popularity bucketing).
+            description: Sum of search volume across all prompt/model/market rows (feeds UI popularity bucketing).
           averageVisibilityScore:
             type: number
-            description: Mean visibility (0-100) over all prompts in the topic.
+            description: Mean visibility (0-100) over all prompt/model/market rows, including zero visibility.
           averagePosition:
             type: [number, 'null']
             description: |
-              Mean rank position over prompts that are ranked, or `null` when the topic
-              has no ranked prompt (the element's `-1` sentinel is excluded, not averaged).
+              Mean rank position over ranked prompt/model/market rows, or `null`
+              when none are ranked (the element's `-1` sentinel is excluded, not averaged).
           averageSentiment:
             type: [number, 'null']
             description: |
-              Mean sentiment (0-1) over prompts that have sentiment, or `null` when none do.
+              Mean sentiment (0-1) over prompt/model/market rows that have sentiment,
+              or `null` when none do.
           prompts:
             type: array
             description: |
-              The topic's own per-prompt rows (sorted by volume desc), embedded so the
+              The topic's own prompt/model/market rows (sorted by volume desc), embedded so the
               eager Data Insights table renders rows + drill-down from a single call.
             items: { $ref: '#/SerenityBrandPresenceTopicPromptRow' }
 
@@ -16139,7 +16141,7 @@ SerenityBrandPresenceTopicPrompts:
   description: |
     Per-prompt drill-down for a single Data Insights topic, sourced from the
     Semrush "Prompts by Topic" element (78864493). One `prompts[]` entry per
-    prompt in the topic; `totalCount` is the full pre-pagination count and
+    prompt/model/market row in the topic; `totalCount` is the full pre-pagination row count and
     `page`/`pageSize` echo the applied server-side slice.
   required: [topicId, prompts, totalCount]
   properties:
@@ -16148,7 +16150,9 @@ SerenityBrandPresenceTopicPrompts:
       description: The topic name this drill-down is scoped to (echoes the decoded `:topicId`).
     totalCount:
       type: integer
-      description: Total prompts for the topic before pagination.
+      description: |
+        Total prompt/model/market rows for the topic before pagination.
+        May exceed the topics list's distinct prompt/market `promptCount`.
     page:
       type: integer
       description: Zero-based page index applied.
@@ -16157,12 +16161,12 @@ SerenityBrandPresenceTopicPrompts:
       description: Page size applied.
     prompts:
       type: array
-      description: One entry per prompt in this topic (for the current page).
+      description: One entry per prompt/model/market row in this topic (for the current page).
       items: { $ref: '#/SerenityBrandPresenceTopicPromptRow' }
 
 SerenityBrandPresenceTopicPromptRow:
   type: object
-  description: A single prompt row within a Data Insights topic.
+  description: A single prompt/model/project row within a Data Insights topic.
   required:
     - prompt
     - topic
@@ -16184,6 +16188,14 @@ SerenityBrandPresenceTopicPromptRow:
     region:
       type: string
       description: Semrush project title for the prompt's market (e.g. `US-en`).
+    model:
+      type: string
+      description: |
+        Canonical model key (e.g. `google-ai-overview`), extracted from the upstream
+        `model_project_cbf` selector (`id:eq:model-key;id:eq:project-id`) rather than
+        the model display label. The project UUID is excluded when decoding the model.
+        Distinguishes the same prompt across models; use region to distinguish markets.
+        Empty when the upstream row has no valid model key in its selector.
     mentions:
       type: integer
       description: >-
@@ -16220,8 +16232,8 @@ SerenityBrandPresenceTopicPromptRow:
         the denominator for a per-execution citation rate (`citations / executions`).
         Semrush runs a prompt at most once per model/date/project, so this equals
         the count of days the prompt ran (days-with-data). Scoped to this element's
-        single model (default `search-gpt`), topic, and any requested project(s)
-        (`CBF_project`) — it is NOT an all-model aggregate and is not comparable to
+        row's model, topic and project, including when multiple models are requested.
+        It is NOT an all-model aggregate and is not comparable to
         `stats.total_executions` (which OMITS `CBF_model` on the default view, so it
         is an all-model figure — see `buildModelFilter`, LLMO-7093).
 

@@ -215,6 +215,81 @@ export default function promptExecutionsTests(
       expect(exchangeToken).to.have.been.calledOnceWithExactly('it promise/token', false);
     });
 
+    [
+      [{ model: 'chatgpt,gemini,search-gpt' }, ['search-gpt', 'gemini-2.5-flash']],
+      [{ platform: 'chatgpt,gemini' }, ['search-gpt', 'gemini-2.5-flash']],
+      [{ model: 'all' }, []],
+      [{ platform: 'gemini,all' }, []],
+    ].forEach(([selection, models]) => {
+      it(`forwards ${JSON.stringify(selection)} and returns every selected row`, async () => {
+        const response = await clients.s2sSentimentRead.get(requestPath(selection));
+        expect(response.status).to.equal(200);
+        expect(response.body).to.deep.equal({ prompt: query.promptText, [endpoint]: expectedRows });
+        const payload = expectedPayload();
+        if (models.length) {
+          payload.filters.advanced.filters.unshift({
+            op: 'or', filters: models.map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
+          });
+        }
+        expect(calls).to.deep.equal([{ url: s2sUrl, payload: { render_data: payload } }]);
+      });
+    });
+
+    [
+      [{ model: 'new-semrush-model-1' }, ['new-semrush-model-1']],
+      [
+        { platform: 'new-semrush-model-1,chatgpt,new-semrush-model-1' },
+        ['new-semrush-model-1', 'search-gpt'],
+      ],
+    ].forEach(([selection, models]) => {
+      it(`preserves unlisted model codes for ${JSON.stringify(selection)}`, async () => {
+        if (endpoint === 'executions') {
+          rows = models.map((model) => ({
+            ...rows[0], date_model_cbf: `model-selector:eq:${model}`,
+          }));
+        }
+        const response = await clients.s2sSentimentRead.get(requestPath(selection));
+        expect(response.status).to.equal(200);
+        expect(response.body).to.deep.equal({
+          prompt: query.promptText,
+          [endpoint]: endpoint === 'executions'
+            ? models.map((model) => ({ ...execution, model })) : expectedRows,
+        });
+        const payload = expectedPayload(models.length === 1 ? models[0] : undefined);
+        if (models.length > 1) {
+          payload.filters.advanced.filters.unshift({
+            op: 'or', filters: models.map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
+          });
+        }
+        expect(calls).to.deep.equal([{ url: s2sUrl, payload: { render_data: payload } }]);
+      });
+    });
+
+    it('does not replace a well-formed typo when upstream returns no matching rows', async () => {
+      rows = [];
+      const model = 'gemini-2.5-flsh';
+      const response = await clients.s2sSentimentRead.get(requestPath({ model }));
+      expect(response.status).to.equal(200);
+      expect(response.body).to.deep.equal({ prompt: query.promptText, [endpoint]: [] });
+      expect(calls).to.deep.equal([{
+        url: s2sUrl, payload: { render_data: expectedPayload(model) },
+      }]);
+    });
+
+    if (endpoint === 'executions') {
+      it('rejects a substituted model when an unlisted canonical model was requested', async () => {
+        const model = 'new-semrush-model-1';
+        const response = await clients.s2sSentimentRead.get(requestPath({ model }));
+        expect(response.status).to.equal(502);
+        expect(response.body).to.deep.equal({
+          error: 'elementsUpstreamError', message: 'Upstream request failed',
+        });
+        expect(calls).to.deep.equal([{
+          url: s2sUrl, payload: { render_data: expectedPayload(model) },
+        }]);
+      });
+    }
+
     it('denies an interactive user without can_view before requesting Elements', async () => {
       const response = await getContext().httpClient.user.get(requestPath(), promiseHeaders);
       expect(response.status).to.equal(403);

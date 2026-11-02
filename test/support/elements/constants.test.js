@@ -97,6 +97,22 @@ describe('elements constants', () => {
   });
 
   describe('buildModelFilter', () => {
+    it('supports opt-in CSV subsets without changing legacy callers', () => {
+      expect(buildModelFilter('chatgpt,deepseek')).to.deep.equal({
+        op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }],
+      });
+      for (const wrap of [true, false]) {
+        expect(buildModelFilter(' chatgpt,deepseek,search-gpt ', { wrap, multiModel: true }))
+          .to.deep.equal({
+            op: 'or',
+            filters: ['search-gpt', 'deepseek'].map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
+          });
+        expect(buildModelFilter('deepseek,all', { wrap, multiModel: true })).to.equal(null);
+      }
+      expect(buildModelFilter(' gemini ', { wrap: false, multiModel: true }))
+        .to.deep.equal({ op: 'eq', val: 'gemini-2.5-flash', col: 'CBF_model' });
+    });
+
     it('returns null for the all-models aggregate (absent or the "all" sentinel)', () => {
       expect(buildModelFilter(undefined)).to.equal(null);
       expect(buildModelFilter('')).to.equal(null);

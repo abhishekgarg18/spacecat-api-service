@@ -82,9 +82,7 @@ export function buildKpiHeadlinePayload({
   brandName, model, platform, startDate, endDate, projectIds = [], category, tagPaths, topic,
   intent, type, origin, source, tag, granularity = 'day',
 }) {
-  // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
-  // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
-  const modelFilter = buildModelFilter(model || platform);
+  const modelFilter = buildModelFilter(model || platform, { multiModel: true });
   const { comparisonStartDate, comparisonEndDate } = derivePreviousPeriod(startDate, endDate);
   const filters = [
     { op: 'eq', val: brandName, col: 'CBF_ws_brand' },
@@ -173,9 +171,7 @@ export function buildSourceVisibilityPayload({
   brandUrls, model, platform, startDate, endDate, projectIds = [], category, tagPaths, topic,
   intent, type, origin, source, tag, granularity = 'day',
 }) {
-  // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
-  // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
-  const modelFilter = buildModelFilter(model || platform);
+  const modelFilter = buildModelFilter(model || platform, { multiModel: true });
   const { comparisonStartDate, comparisonEndDate } = derivePreviousPeriod(startDate, endDate);
   const filters = [
     {

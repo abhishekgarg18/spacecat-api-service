@@ -73,7 +73,7 @@ describe('topics-insights aggregation', () => {
           topic: 'A', mentions: 10, citations: 5, volume: 100,
         }),
         row({
-          topic: 'A', mentions: 20, citations: 7, volume: 200,
+          topic: 'A', prompt: 'p2', mentions: 20, citations: 7, volume: 200,
         }),
         row({
           topic: 'B', mentions: 1, citations: 1, volume: 5,
@@ -84,6 +84,35 @@ describe('topics-insights aggregation', () => {
       expect(a.brandMentions).to.equal(30);
       expect(a.brandCitations).to.equal(12);
       expect(a.volume).to.equal(300);
+    });
+
+    it('counts prompt/market pairs once across models while retaining all rows and metrics', () => {
+      const inputs = [
+        row({
+          topic: 'A', model: 'search-gpt', volume: 100, visibility: 100, mentions: 2, citations: 1,
+        }),
+        row({
+          topic: 'A', model: 'gemini-2.5-flash', volume: 200, mentions: 3, citations: 2,
+        }),
+        row({
+          topic: 'A', region: 'US-es', volume: 300, visibility: 50, mentions: 4, citations: 3,
+        }),
+        row({
+          topic: 'A', prompt: 'another', volume: 400, visibility: 50, mentions: 5, citations: 4,
+        }),
+        row({ topic: 'B', volume: 5 }),
+      ];
+      const [a, b] = aggregateTopicsFromPrompts(inputs);
+      expect(a).to.include({
+        topic: 'A',
+        promptCount: 3,
+        volume: 1000,
+        averageVisibilityScore: 50,
+        brandMentions: 14,
+        brandCitations: 10,
+      });
+      expect(a.prompts).to.have.deep.members(inputs.slice(0, 4));
+      expect(b).to.include({ topic: 'B', promptCount: 1 });
     });
 
     it('averages visibility over ALL prompts (unanswered 0 counts in the denominator)', () => {

@@ -782,7 +782,7 @@ describe('ElementsController', () => {
       const responses = await Promise.all([
         { startDate: '2026-08-25' },
         { promptText: ' ' },
-        { platform: 'gemini' },
+        { unsupported: 'gemini' },
       ].map((invalid) => invoke(executionContext(invalid))));
       responses.forEach((response) => expect(response.status).to.equal(400));
       expect(createElementsServiceStub).to.not.have.been.called;
@@ -881,13 +881,31 @@ describe('ElementsController', () => {
       { startDate: '2026-10-22' },
       { projectId: 'invalid' },
       { projectId: `${projectId},${projectId}` },
-      { model: 'all' },
       { model: '' },
-      { model: 'search-gpt,gemini-2.5-flash' },
+      { model: 'search-gpt,' },
     ].forEach((invalid) => {
       it(`rejects invalid query ${JSON.stringify(invalid)} before upstream work`, async () => {
         expect((await invoke(executionContext(invalid))).status).to.equal(400);
         expect(createElementsServiceStub).to.not.have.been.called;
+      });
+    });
+
+    [
+      { model: 'search-gpt,gemini-2.5-flash' },
+      { platform: 'chatgpt,gemini' },
+      { model: 'all' },
+      { platform: 'all,deepseek' },
+      { model: 'deepseek', platform: 'gemini' },
+    ].forEach((selection) => {
+      it(`forwards model selection ${JSON.stringify(selection)} in the authorized scope`, async () => {
+        const ctx = executionContext(selection);
+        expect((await invoke(ctx)).status).to.equal(200);
+        expect(serviceStub[serviceMethod]).to.have.been.calledOnceWithExactly(
+          SUB_WORKSPACE_ID,
+          { ...query, model: selection.model || selection.platform },
+        );
+        expect(ctx.dataAccess.BrandSemrushProject.allByBrandId)
+          .to.have.been.calledOnceWithExactly(BRAND_ID);
       });
     });
 
@@ -3180,6 +3198,29 @@ describe('ElementsController', () => {
       const [, params] = serviceStub.getTopicPrompts.firstCall.args;
       expect(params.brandName).to.equal('Adobe Brand');
       expect(params.tagPaths).to.deep.equal(['category__Furniture']);
+    });
+
+    ['model', 'platform'].forEach((parameter) => {
+      it(`forwards ${parameter} CSV and paginates model-specific rows without deduplication`, async () => {
+        const rows = ['search-gpt', 'gemini-2.5-flash'].map((model) => ({
+          prompt: 'Best sofas?', region: 'US-en', model,
+        }));
+        serviceStub.getTopicPrompts.resolves(rows);
+        const ctx = topicsCtx({
+          url: promptsUrlForTopic(`?${parameter}=chatgpt,gemini&page=1&pageSize=1`),
+          params: { topicId: encodeURIComponent(TOPIC) },
+        });
+        const ctrl = ElementsController(ctx, fakeLog(), ENV);
+        const response = await ctrl.listTopicPrompts(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getTopicPrompts).to.have.been.calledOnce;
+        expect(serviceStub.getTopicPrompts.firstCall.args[1]).to.include({
+          topic: TOPIC, model: 'chatgpt,gemini', brandName: 'Adobe Brand',
+        });
+        expect(await response.json()).to.deep.equal({
+          topicId: TOPIC, prompts: [rows[1]], totalCount: 2, page: 1, pageSize: 1,
+        });
+      });
     });
 
     // Fail-open: a brand with no usable display name must degrade to brand-agnostic

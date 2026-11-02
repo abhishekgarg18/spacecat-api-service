@@ -13,9 +13,10 @@
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { isYmdDate } from '../../../utils/date-utils.js';
 import { ErrorWithStatusCode } from '../../utils.js';
+import { buildModelOrFilter, resolvePromptModels } from '../constants.js';
 
 export const PROMPT_EXECUTIONS_QUERY_KEYS = Object.freeze([
-  'startDate', 'endDate', 'promptText', 'projectId', 'model',
+  'startDate', 'endDate', 'promptText', 'projectId', 'model', 'platform',
 ]);
 
 export const PROMPT_CITATIONS_QUERY_KEYS = Object.freeze([
@@ -32,7 +33,7 @@ function parsePromptQuery(query, allowedKeys, promptRequired) {
     }
   }
   const {
-    startDate, endDate, promptText, projectId, model,
+    startDate, endDate, promptText, projectId, model, platform,
   } = query;
   if (!isYmdDate(startDate) || !isYmdDate(endDate)) {
     throw new ErrorWithStatusCode('startDate and endDate are required valid YYYY-MM-DD dates', 400);
@@ -52,15 +53,18 @@ function parsePromptQuery(query, allowedKeys, promptRequired) {
   if (!isValidUUID(projectId) || projectId.charAt(14) !== '4') {
     throw new ErrorWithStatusCode('projectId is required and must be a single UUIDv4', 400);
   }
-  if (model !== undefined && (model === 'all' || !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(model))) {
-    throw new ErrorWithStatusCode('model must be a single canonical model code; omit it for all models', 400);
+  const requestedModel = model || platform;
+  if ((model !== undefined || platform !== undefined)
+    && (!requestedModel
+      || requestedModel.split(',').some((value) => !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(value.trim())))) {
+    throw new ErrorWithStatusCode('model/platform must contain comma-separated model codes or platform aliases, or all', 400);
   }
   return {
     startDate,
     endDate,
     promptText,
     projectId,
-    model,
+    model: requestedModel,
     ...(query.topic !== undefined ? { topic: query.topic } : {}),
   };
 }
@@ -74,11 +78,15 @@ export function parsePromptCitationsQuery(query) {
 }
 
 export function buildPromptExecutionsPayload({
-  startDate, endDate, promptText, projectId, model, topic,
+  startDate, endDate, promptText, projectId, model, platform, topic,
 }) {
+  const models = resolvePromptModels(model || platform);
+  const modelFilter = models && (models.length > 1
+    ? buildModelOrFilter(models)
+    : { op: 'eq', val: models[0], col: 'CBF_model' });
   const filters = [
     ...(topic !== undefined ? [{ op: 'eq', val: topic, col: 'CBF_topic' }] : []),
-    ...(model ? [{ op: 'eq', val: model, col: 'CBF_model' }] : []),
+    ...(modelFilter ? [modelFilter] : []),
     { op: 'eq', val: projectId, col: 'CBF_project' },
   ];
   return {

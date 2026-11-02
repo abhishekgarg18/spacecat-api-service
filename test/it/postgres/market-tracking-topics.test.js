@@ -21,10 +21,12 @@ import {
 describe('Brand Presence topic, intent, category and branding query parameters', () => {
   let originalFetch;
   let elementCalls;
+  let topicRows;
 
   beforeEach(async () => {
     originalFetch = globalThis.fetch;
     elementCalls = [];
+    topicRows = [];
     await resetPostgres();
     await seedSentimentAnalysisProjectFixture();
     const origin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
@@ -47,7 +49,7 @@ describe('Brand Presence topic, intent, category and branding query parameters',
       elementCalls.push({ elementId, payload });
       const blocks = elementId === ELEMENT_IDS.BRAND_URLS
         ? { value: [{ value: 'example.com' }] }
-        : { lines: [], data: [] };
+        : { lines: [], data: elementId === ELEMENT_IDS.PROMPTS_BY_TOPIC ? topicRows : [] };
       return new Response(JSON.stringify({ blocks }), {
         status: 200, headers: { 'Content-Type': 'application/json' },
       });
@@ -58,6 +60,87 @@ describe('Brand Presence topic, intent, category and branding query parameters',
     globalThis.fetch = originalFetch;
   });
 
+  [undefined, 'search-gpt,gemini-2.5-flash,google-ai-overview'].forEach((model) => {
+    it(`counts distinct topic prompts without reducing model-specific metrics (${model || 'default'})`, async () => {
+      const models = ['search-gpt', 'gemini-2.5-flash', 'google-ai-overview'];
+      topicRows = models.map((value, index) => ({
+        prompt: 'Best sofas?',
+        prompt_topic: 'Sofas',
+        project_title: 'US-en',
+        model_project_cbf: `model-column:eq:${value};project-column:eq:${SERENITY_MOCK_PROJECT_ID}`,
+        volume: (index + 1) * 100,
+        visibility: [80, 40, 60][index],
+        mentions: index + 2,
+        citations: index + 1,
+      }));
+      const query = new URLSearchParams({
+        startDate: '2026-09-01',
+        endDate: '2026-09-07',
+        projectId: SERENITY_MOCK_PROJECT_ID,
+        ...(model ? { model } : {}),
+      });
+      const response = await ctx.httpClient.s2sSentimentRead.get(
+        `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/topics?${query}`,
+      );
+      expect(response.status).to.equal(200);
+      expect(response.body.topics).to.have.length(1);
+      expect(response.body.topics[0]).to.include({
+        promptCount: 1,
+        volume: 600,
+        averageVisibilityScore: 60,
+        brandMentions: 9,
+        brandCitations: 6,
+      });
+      expect(response.body.topics[0].prompts.map((prompt) => prompt.model))
+        .to.have.members(models);
+      expect(elementCalls.map((call) => call.elementId))
+        .to.deep.equal([ELEMENT_IDS.PROMPTS_BY_TOPIC]);
+    });
+  });
+
+  [
+    [{}, ['search-gpt']],
+    [{ platform: 'chatgpt,gemini' }, ['search-gpt', 'gemini-2.5-flash']],
+    [{ model: 'gemini,all' }, ['search-gpt', 'gemini-2.5-flash', 'google-ai-overview']],
+  ].forEach(([selection, models]) => {
+    it(`applies drill-down model scope and row pagination for ${JSON.stringify(selection)}`, async () => {
+      topicRows = models.map((model, index) => ({
+        prompt: 'Best sofas?',
+        prompt_topic: 'Sofas',
+        project_title: 'US-en',
+        model_project_cbf: `model-column:eq:${model};project-column:eq:${SERENITY_MOCK_PROJECT_ID}`,
+        volume: (index + 1) * 100,
+      }));
+      const query = new URLSearchParams({
+        ...selection,
+        startDate: '2026-09-01',
+        endDate: '2026-09-07',
+        projectId: SERENITY_MOCK_PROJECT_ID,
+      });
+      const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/topics`;
+      const list = await ctx.httpClient.s2sSentimentRead.get(`${base}?${query}`);
+      const drilldown = await ctx.httpClient.s2sSentimentRead.get(
+        `${base}/Sofas/prompts?${query}&pageSize=1`,
+      );
+      expect(list.status).to.equal(200);
+      expect(drilldown.status).to.equal(200);
+      expect(list.body.topics[0].promptCount).to.equal(1);
+      expect(drilldown.body).to.include({ totalCount: models.length, page: 0, pageSize: 1 });
+      expect(drilldown.body.prompts).to.deep.equal(list.body.topics[0].prompts.slice(0, 1));
+      expect(elementCalls.map((call) => call.elementId))
+        .to.deep.equal([ELEMENT_IDS.PROMPTS_BY_TOPIC, ELEMENT_IDS.PROMPTS_BY_TOPIC]);
+      const modelFilters = elementCalls.map(({ payload }) => payload.filters.advanced.filters
+        .filter((filter) => filter.filters?.some((child) => child.col === 'CBF_model')));
+      const explicitAll = selection.model === 'gemini,all';
+      expect(modelFilters[1]).to.deep.equal(explicitAll ? [] : [{
+        op: 'or', filters: models.map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
+      }]);
+      expect(modelFilters[0]).to.deep.equal(
+        Object.keys(selection).length ? modelFilters[1] : [],
+      );
+    });
+  });
+
   const endpoints = [
     ['market-tracking-trends', [ELEMENT_IDS.TRENDS_MV, ELEMENT_IDS.MARKET_CITATIONS_TREND]],
     ['kpi-headlines', [ELEMENT_IDS.KPI_SHARE_OF_VOICE, ELEMENT_IDS.KPI_BRAND_VISIBILITY]],
@@ -66,6 +149,42 @@ describe('Brand Presence topic, intent, category and branding query parameters',
     ['topics', [ELEMENT_IDS.PROMPTS_BY_TOPIC]],
   ];
   endpoints.forEach(([endpoint, expectedElements]) => {
+    [
+      [{}, []],
+      [{ model: 'chatgpt,gemini,search-gpt' }, ['search-gpt', 'gemini-2.5-flash']],
+      [{ platform: 'chatgpt,gemini' }, ['search-gpt', 'gemini-2.5-flash']],
+      [{ platform: 'all' }, []],
+      [{ model: 'gemini,all' }, []],
+    ].forEach(([selection, models]) => {
+      it(`${endpoint} applies ${JSON.stringify(selection)} without changing project authorization`, async () => {
+        const query = new URLSearchParams({
+          startDate: '2026-09-01',
+          endDate: '2026-09-07',
+          projectId: SERENITY_MOCK_PROJECT_ID,
+          ...selection,
+        });
+        const response = await ctx.httpClient.s2sSentimentRead.get(
+          `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/${endpoint}?${query}`,
+        );
+        expect(response.status).to.equal(200);
+        const metricCalls = elementCalls
+          .filter((call) => call.elementId !== ELEMENT_IDS.BRAND_URLS);
+        expect(metricCalls.map((call) => call.elementId)).to.have.members(expectedElements);
+        for (const { payload } of metricCalls) {
+          expect(payload.filters.advanced.op).to.equal('and');
+          const { filters } = payload.filters.advanced;
+          expect(filters.filter((filter) => filter.filters?.some((f) => f.col === 'CBF_model')))
+            .to.deep.equal(models.length ? [{
+              op: 'or', filters: models.map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
+            }] : []);
+          expect(filters).to.deep.include({
+            op: 'or',
+            filters: [{ op: 'eq', val: SERENITY_MOCK_PROJECT_ID, col: 'CBF_project' }],
+          });
+        }
+      });
+    });
+
     const granularities = endpoint === 'market-tracking-trends'
       ? [undefined, 'day', 'week', 'month'] : [undefined];
     granularities.forEach((granularity) => {

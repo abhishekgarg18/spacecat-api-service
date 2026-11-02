@@ -60,8 +60,12 @@ v2-serenity-prompt-executions:
       Interactive callers send an IMS-exchangeable x-promise-token.
       Dates are inclusive UTC calendar dates. Equal dates are allowed; endDate minus
       startDate must be between zero and 56 days, inclusive (up to 57 calendar dates).
-      Omitted model means all models; a supplied value is one canonical model code,
-      not a display name, comma-separated list, or the all sentinel.
+      Accepts comma-separated model codes or UI platform aliases through model or platform;
+      model takes precedence. Values are trimmed, translated and deduplicated.
+      Omission or all anywhere in the list removes the model filter.
+      Known platform aliases are translated; other syntactically valid model codes are
+      forwarded unchanged, including models absent from the local catalog. Codes are
+      never silently dropped or replaced with search-gpt; model availability is determined upstream.
       No response text truncation or execution deduplication is performed.
       Model codes are extracted from each row's date_model_cbf selector, never inferred
       from its display label. Unknown or repeated query parameters are rejected.
@@ -91,14 +95,23 @@ v2-serenity-prompt-executions:
         required: true
         schema: { type: string, format: uuid }
         description: Semrush project UUIDv4 owned by this brand, not a SpaceCat project ID.
-      - name: model
+      - &serenityPromptModelParameter
+        name: model
         in: query
         required: false
         schema:
           type: string
-          pattern: '^[a-z0-9]+([.-][a-z0-9]+)*$'
-          not: { const: all }
-        description: One canonical model code, such as search-gpt or gemini-2.5-flash. Omit for all models.
+        description: |
+          One model code or a comma-separated subset, such as search-gpt,deepseek.
+          Known UI platform aliases are translated; other syntactically valid codes
+          are forwarded unchanged. Duplicates are removed.
+          Omit or include all anywhere in the list to remove the model filter.
+      - &serenityPromptPlatformParameter
+        name: platform
+        in: query
+        required: false
+        schema: { type: string }
+        description: Alias for model, including CSV and all support. Model takes precedence when both are supplied.
     responses:
       '200':
         description: Executions with complete response text and canonical model codes.
@@ -141,8 +154,12 @@ v2-serenity-prompt-owned-citations:
       Dates are inclusive UTC calendar dates. Like prompt executions, equal dates
       are allowed and endDate minus startDate must be between zero and 56 days,
       inclusive (up to 57 calendar dates).
-      Omitted model means all models. A supplied model is one canonical code,
-      not a display name, comma-separated list, or the all sentinel.
+      Accepts comma-separated model codes or UI platform aliases through model or platform;
+      model takes precedence. Values are trimmed, translated and deduplicated.
+      Omission or all anywhere in the list removes the model filter.
+      Known platform aliases are translated; other syntactically valid model codes are
+      forwarded unchanged, including models absent from the local catalog. Codes are
+      never silently dropped or replaced with search-gpt; model availability is determined upstream.
       promptText and topic are independently optional exact-text filters, combined
       with AND when both are supplied. Omit both for all citations in the selected
       project, date range and model scope. The response omits prompt when promptText is omitted.
@@ -184,13 +201,8 @@ v2-serenity-prompt-owned-citations:
         required: true
         description: Semrush project UUIDv4 owned by this brand, not a SpaceCat project ID.
         schema: { type: string, format: uuid }
-      - name: model
-        in: query
-        description: One canonical model code, such as search-gpt. Omit for all models.
-        schema:
-          type: string
-          pattern: '^[a-z0-9]+([.-][a-z0-9]+)*$'
-          not: { const: all }
+      - *serenityPromptModelParameter
+      - *serenityPromptPlatformParameter
     responses: &promptCitationsResponses
       '200':
         description: Owned source URLs and citation counts for the selected scope.
@@ -223,8 +235,12 @@ v2-serenity-prompt-third-party-citations:
       Dates are inclusive UTC calendar dates. Like prompt executions, equal dates
       are allowed and endDate minus startDate must be between zero and 56 days,
       inclusive (up to 57 calendar dates).
-      Omitted model means all models. A supplied model is one canonical code,
-      not a display name, comma-separated list, or the all sentinel.
+      Accepts comma-separated model codes or UI platform aliases through model or platform;
+      model takes precedence. Values are trimmed, translated and deduplicated.
+      Omission or all anywhere in the list removes the model filter.
+      Known platform aliases are translated; other syntactically valid model codes are
+      forwarded unchanged, including models absent from the local catalog. Codes are
+      never silently dropped or replaced with search-gpt; model availability is determined upstream.
       promptText and topic are independently optional exact-text filters, combined
       with AND when both are supplied. Omit both for all citations in the selected
       project, date range and model scope. The response omits prompt when promptText is omitted.
@@ -2830,13 +2846,16 @@ v2-serenity-brand-presence-sentiment-overview:
         in: query
         required: false
         description: |
-          AI model to scope sentiment to. Accepts a Semrush Elements model name
-          directly, or a SpaceCat/UI platform code (translated server-side).
+          AI models to scope sentiment to. Accepts one value or a comma-separated
+          subset of Semrush Elements model names or SpaceCat/UI platform codes
+          (translated server-side). Values are trimmed and deduplicated.
           Omitted (the "All Platforms" default) or the `all` sentinel → the
           all-model aggregate across every model the brand has data for,
           computed upstream as a deduplicated cross-model union (not a
           client-side sum). An unrecognized value falls back to the single
-          default `search-gpt` (LLMO-7093).
+          default `search-gpt` (LLMO-7093). In a CSV, unknown values are ignored;
+          if none are recognized, `search-gpt` is used. An `all` token anywhere
+          in the CSV removes the model filter completely.
         schema:
           type: string
           x-canonical-values:
@@ -3801,8 +3820,12 @@ v2-serenity-brand-presence-topics:
         in: query
         required: false
         description: |
-          AI model to scope to. Accepts a Semrush Elements model name directly, or a
-          SpaceCat/UI platform code (translated server-side). Defaults to `search-gpt`.
+          AI models to scope to. Accepts one value or a comma-separated subset of
+          Semrush Elements model names or SpaceCat/UI platform codes (translated
+          server-side). Values are trimmed and deduplicated. Omitted model/platform
+          selects all models by removing the model filter.
+          Unknown values are ignored; if none are recognized, `search-gpt` is used.
+          An `all` token anywhere in the CSV removes the model filter completely.
         schema: { type: string }
       - name: platform
         in: query
@@ -3890,8 +3913,13 @@ v2-serenity-brand-presence-topic-prompts:
       Brand-scoped via the brand's Semrush sub-workspace (resolved from `:brandId`);
       `projectId` (CSV of Semrush project UUIDs) scopes directly to those
       projects via a `CBF_project` filter, and `model`/`platform` translate to
-      a Semrush model server-side. Pagination is applied server-side over the
-      full result (Semrush has no native paging).
+      Semrush models server-side. Omitted or blank model/platform retains the
+      `search-gpt` default for compatibility, unlike the topics list's all-model
+      default. Pass the same explicit model/platform selection to both endpoints
+      (or `all` for an unfiltered list) to retrieve the same model scope.
+      Pagination is applied server-side over the full result (Semrush has no native paging).
+      `totalCount` counts prompt/model/market rows, not distinct prompt/market pairs;
+      it may exceed the topics list's `promptCount`.
     operationId: listSerenityBrandPresenceTopicPrompts
     security:
       - session_token: []
@@ -3912,8 +3940,11 @@ v2-serenity-brand-presence-topic-prompts:
         in: query
         required: false
         description: |
-          AI model to scope to. Accepts a Semrush Elements model name directly, or a
-          SpaceCat/UI platform code (translated server-side). Defaults to `search-gpt`.
+          AI models to scope to. Accepts one value or a comma-separated subset of
+          Semrush model names or SpaceCat/UI platform codes (translated server-side).
+          Values are trimmed and deduplicated. Omitted or blank defaults to `search-gpt`.
+          Unknown values are ignored; if none are recognized, `search-gpt` is used.
+          An `all` token anywhere in the CSV removes the model filter.
         schema: { type: string }
       - name: platform
         in: query
@@ -5418,13 +5449,16 @@ v2-serenity-market-tracking-trends:
         in: query
         required: false
         description: |
-          AI model to scope the trends to. Accepts a Semrush Elements model name
-          directly, or a SpaceCat/UI platform code (translated server-side).
+          AI models to scope the trends to. Accepts one value or a comma-separated
+          subset of Semrush Elements model names or SpaceCat/UI platform codes
+          (translated server-side). Values are trimmed and deduplicated.
           Omitted (the "All Platforms" default) or the `all` sentinel → the
           all-model aggregate across every model the brand has data for,
           computed upstream as a deduplicated cross-model union (not a
           client-side sum). An unrecognized value falls back to the single
-          default `search-gpt` (LLMO-7093).
+          default `search-gpt` (LLMO-7093). In a CSV, unknown values are ignored;
+          if none are recognized, `search-gpt` is used. An `all` token anywhere
+          in the CSV removes the model filter completely.
         schema:
           type: string
           x-canonical-values:
@@ -5692,14 +5726,17 @@ v2-serenity-kpi-headlines:
         in: query
         required: false
         description: |
-          AI model to scope the headlines to. Accepts a Semrush Elements model
-          name directly, or a SpaceCat/UI platform code (translated
-          server-side). Omitted (the "All Platforms" default) or the `all`
+          AI models to scope the headlines to. Accepts one value or a comma-separated
+          subset of Semrush Elements model names or SpaceCat/UI platform codes
+          (translated server-side). Values are trimmed and deduplicated.
+          Omitted (the "All Platforms" default) or the `all`
           sentinel → the all-model aggregate across every model the brand has
           data for (aggregated upstream as a deduplicated cross-model union, not a
           client-side sum);
           an unrecognized value falls back to the single default `search-gpt`
-          (LLMO-7093).
+          (LLMO-7093). In a CSV, unknown values are ignored; if none are recognized,
+          `search-gpt` is used. An `all` token anywhere in the CSV removes the
+          model filter completely.
         schema:
           type: string
           x-canonical-values:
@@ -5893,14 +5930,17 @@ v2-serenity-source-visibility-headline:
         in: query
         required: false
         description: |
-          AI model to scope the headline to. Accepts a Semrush Elements model
-          name directly, or a SpaceCat/UI platform code (translated
-          server-side). Omitted (the "All Platforms" default) or the `all`
+          AI models to scope the headline to. Accepts one value or a comma-separated
+          subset of Semrush Elements model names or SpaceCat/UI platform codes
+          (translated server-side). Values are trimmed and deduplicated.
+          Omitted (the "All Platforms" default) or the `all`
           sentinel → the all-model aggregate across every model the brand has
           data for (aggregated upstream as a deduplicated cross-model union, not a
           client-side sum);
           an unrecognized value falls back to the single default `search-gpt`
-          (LLMO-7093).
+          (LLMO-7093). In a CSV, unknown values are ignored; if none are recognized,
+          `search-gpt` is used. An `all` token anywhere in the CSV removes the
+          model filter completely.
         schema:
           type: string
           x-canonical-values:

@@ -22,9 +22,9 @@
  * wants). Every metric the table needs is derivable from this one element.
  *
  * Aggregation rules (OURS — Semrush returns raw per-prompt rows):
- *  - promptCount        = number of prompts in the topic (sampled set the element returns).
+ *  - promptCount        = distinct prompt/market pairs in the topic, independent of model.
  *  - brandMentions      = Σ mentions; brandCitations = Σ citations; volume = Σ volume.
- *  - averageVisibilityScore = mean visibility over ALL prompts (an unanswered prompt has a
+ *  - averageVisibilityScore = mean visibility over ALL model rows (an unanswered row has a
  *    real 0 visibility, so it counts in the denominator).
  *  - averagePosition / averageSentiment = mean over prompts that HAVE a value — the
  *    per-prompt transform already normalized the element's `position: -1` sentinel and a
@@ -93,7 +93,7 @@ export function aggregateTopicsFromPrompts(promptRows) {
     if (!agg) {
       agg = {
         topic,
-        promptCount: 0,
+        promptKeys: new Set(),
         brandMentions: 0,
         brandCitations: 0,
         volume: 0,
@@ -107,7 +107,7 @@ export function aggregateTopicsFromPrompts(promptRows) {
       byTopic.set(topic, agg);
     }
     agg.prompts.push(r);
-    agg.promptCount += 1;
+    agg.promptKeys.add(JSON.stringify([r.prompt, r.region]));
     agg.brandMentions += Number(r.mentions) || 0;
     agg.brandCitations += Number(r.citations) || 0;
     agg.volume += Number(r.volume) || 0;
@@ -125,13 +125,12 @@ export function aggregateTopicsFromPrompts(promptRows) {
   return [...byTopic.values()]
     .map((a) => ({
       topic: a.topic,
-      promptCount: a.promptCount,
+      promptCount: a.promptKeys.size,
       brandMentions: a.brandMentions,
       brandCitations: a.brandCitations,
       volume: a.volume,
-      // promptCount is always >= 1 for a grouped topic (an entry is only created when a
-      // prompt is pushed), so the division is safe without a guard.
-      averageVisibilityScore: round2(a.visSum / a.promptCount),
+      // A topic is only created when a row is pushed, so the denominator is nonzero.
+      averageVisibilityScore: round2(a.visSum / a.prompts.length),
       averagePosition: a.posN ? round2(a.posSum / a.posN) : null,
       averageSentiment: a.sentN ? round2(a.sentSum / a.sentN) : null,
       prompts: [...a.prompts].sort((p, q) => (Number(q.volume) || 0) - (Number(p.volume) || 0)),

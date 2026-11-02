@@ -10,7 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { resolveElementModel } from '../constants.js';
+import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
+import { buildModelFilter, resolveElementModel } from '../constants.js';
 import {
   buildFacetedTagFilters, buildIntentFilters, buildTopicFilters, buildPromptTagFilters,
 } from './prompts.js';
@@ -74,6 +75,8 @@ function toNumberOrNull(value) {
  * @param {string} [params.model] - AI model filter (Semrush engine name or UI platform
  *   code). Translated + validated via {@link resolveElementModel}.
  * @param {string} [params.platform] - Legacy alias for `model`; `model` takes precedence.
+ * @param {boolean} [params.multiModel=false] - Enable CSV subsets for the topics list;
+ *   omitted model/platform or explicit `all` selects all models.
  * @param {string} [params.intent] - Raw intent value (e.g. `commercial`) on `CBF_intent`.
  * @param {string} [params.type] - Full branding tag path (e.g. `type__branded`) on `CBF_tags`.
  * @param {string} [params.origin] - Full authorship tag path (e.g. `origin__human`).
@@ -102,12 +105,13 @@ function toNumberOrNull(value) {
 export function buildTopicPromptsPayload({
   topic, model, platform, startDate, endDate, tagPaths, category, projectId, projectIds,
   brandName, intent, type, origin, source, tag,
+  multiModel = false,
 } = {}) {
-  const resolvedModel = resolveElementModel(model || platform);
-
-  const advancedFilters = [
-    { op: 'or', filters: [{ op: 'eq', val: resolvedModel, col: 'CBF_model' }] },
-  ];
+  const requestedModel = model || platform;
+  const modelFilter = multiModel
+    ? buildModelFilter(requestedModel, { multiModel: true })
+    : { op: 'or', filters: [{ op: 'eq', val: resolveElementModel(requestedModel), col: 'CBF_model' }] };
+  const advancedFilters = modelFilter ? [modelFilter] : [];
   // Brand scoping: restrict mentions/visibility/citations to THIS brand via CBF_brand.
   // Without it the element counts ANY tracked brand in the topic's responses, so a
   // competitor mentioned in an answer where the brand is absent inflates the numbers
@@ -171,11 +175,20 @@ export function transformTopicPromptsResponse(raw) {
   const rows = Array.isArray(raw?.blocks?.data) ? raw.blocks.data : [];
   return rows.map((row) => {
     const position = toNumberOrNull(row?.position);
+    const selectors = typeof row?.model_project_cbf === 'string'
+      ? row.model_project_cbf.split(';')
+      : [];
+    const models = selectors.flatMap((selector) => {
+      const match = /^[^:;]+:eq:([a-z0-9]+(?:[.-][a-z0-9]+)*)$/.exec(selector);
+      return match && match[1] !== 'all' && !isValidUUID(match[1]) ? [match[1]] : [];
+    });
+    const model = models.length === 1 ? models[0] : '';
     return {
       prompt: typeof row?.prompt === 'string' ? row.prompt : '',
       topic: typeof row?.prompt_topic === 'string' ? row.prompt_topic : '',
       primaryIntent: typeof row?.primary_intent === 'string' ? row.primary_intent : '',
       region: typeof row?.project_title === 'string' ? row.project_title : '',
+      model,
       mentions: Number(row?.mentions) || 0,
       citations: Number(row?.citations) || 0,
       visibility: Number(row?.visibility) || 0,

@@ -12,6 +12,7 @@
 
 import { ElementsTransportError } from '../support/elements/errors.js';
 import { isYmdDate } from '../utils/date-utils.js';
+import { resolvePromptModels } from '../support/elements/constants.js';
 
 function invalidResponse(reason) {
   // Do not attach the upstream row: it contains the customer's full response text.
@@ -27,6 +28,7 @@ export const PromptExecutionsDto = {
     }
     const startTimestamp = Date.parse(`${startDate}T00:00:00Z`);
     const endTimestampExclusive = Date.parse(`${endDate}T00:00:00Z`) + 86_400_000;
+    const requestedModels = resolvePromptModels(requestedModel);
     const executions = raw.blocks.data.map((row, index) => {
       // The display label is not a stable identifier. The selector carries the actual code.
       const selectors = typeof row?.date_model_cbf === 'string'
@@ -39,7 +41,7 @@ export const PromptExecutionsDto = {
       const day = typeof row?.date === 'string' ? row.date.slice(0, 10) : '';
       const timestamp = typeof row?.date === 'string' ? Date.parse(row.date) : Number.NaN;
       const validFields = {
-        model: Boolean(model) && model !== 'all' && (!requestedModel || model === requestedModel),
+        model: Boolean(model) && model !== 'all' && (!requestedModels || requestedModels.includes(model)),
         // The element's keyword filter matches exact prompt text (requester-verified).
         // Reject mismatches as upstream contract violations.
         prompt: row?.prompt === promptText,

@@ -49,6 +49,27 @@ describe('topic-prompts definitions', () => {
       expect(modelBlock.filters[0].val).to.equal(DEFAULT_ELEMENT_MODEL);
     });
 
+    it('omits the model filter for unfiltered or all-model topics lists, without dropping scope', () => {
+      for (const selection of [{}, { model: '' }, { platform: ' ' }, { model: 'all' }, { platform: 'deepseek,all' }]) {
+        const payload = buildTopicPromptsPayload({
+          ...selection, multiModel: true, brandName: 'Lovesac', projectId: 'project-a',
+        });
+        expect(findFilterVal(payload, 'CBF_model')).to.equal(undefined);
+        expect(findFilterVal(payload, 'CBF_brand')).to.equal('Lovesac');
+        expect(findFilterVal(payload, 'CBF_project')).to.equal('project-a');
+      }
+    });
+
+    it('preserves explicit translated CSV selections on topics lists', () => {
+      const payload = buildTopicPromptsPayload({
+        multiModel: true, platform: 'chatgpt,gemini,search-gpt',
+      });
+      expect(payload.filters.advanced.filters[0]).to.deep.equal({
+        op: 'or',
+        filters: ['search-gpt', 'gemini-2.5-flash'].map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
+      });
+    });
+
     it('translates a UI platform code to the Semrush model (openai -> chatgpt-paid)', () => {
       const modelBlock = buildTopicPromptsPayload({ model: 'openai' }).filters.advanced.filters[0];
       expect(modelBlock.filters[0].val).to.equal('chatgpt-paid');
@@ -170,6 +191,7 @@ describe('topic-prompts definitions', () => {
             volume: 5658,
             days: 42,
             model: 'Chat GPT',
+            model_project_cbf: 'model-column:eq:search-gpt;project-column:eq:cb4f6443-e01f-4075-a586-85511f136e31',
           }],
         },
       };
@@ -178,6 +200,7 @@ describe('topic-prompts definitions', () => {
         topic: 'Loveseats with Ottomans',
         primaryIntent: 'commercial',
         region: 'US-en',
+        model: 'search-gpt',
         mentions: 30,
         citations: 27,
         visibility: 100,
@@ -192,6 +215,31 @@ describe('topic-prompts definitions', () => {
     it('normalizes the position -1 sentinel to null', () => {
       const raw = { blocks: { data: [{ prompt: 'p', prompt_topic: 't', position: -1 }] } };
       expect(transformTopicPromptsResponse(raw)[0].position).to.equal(null);
+    });
+
+    it('extracts distinct canonical model keys from live selectors regardless of project order', () => {
+      const project = 'project-column:eq:cb4f6443-e01f-4075-a586-85511f136e31';
+      for (const reverse of [false, true]) {
+        const data = ['search-gpt', 'google-ai-overview', 'gemini-2.5-flash'].map((model) => ({
+          prompt: 'same prompt',
+          model: 'Display label is not a key',
+          model_project_cbf: (reverse ? [project, `model-column:eq:${model}`]
+            : [`model-column:eq:${model}`, project]).join(';'),
+        }));
+        expect(transformTopicPromptsResponse({ blocks: { data } }).map((row) => row.model))
+          .to.deep.equal(['search-gpt', 'google-ai-overview', 'gemini-2.5-flash']);
+      }
+    });
+
+    it('does not guess a model from missing, malformed, project-only or ambiguous selectors', () => {
+      for (const modelProjectCbf of [
+        undefined, 'search-gpt|project-a', 'model-column:eq:all',
+        'project-column:eq:cb4f6443-e01f-4075-a586-85511f136e31',
+        'model-column:eq:search-gpt;other-column:eq:deepseek',
+      ]) {
+        const raw = { blocks: { data: [{ model: 'Chat GPT', model_project_cbf: modelProjectCbf }] } };
+        expect(transformTopicPromptsResponse(raw)[0].model).to.equal('');
+      }
     });
 
     it('keeps a null sentiment as null (not 0)', () => {

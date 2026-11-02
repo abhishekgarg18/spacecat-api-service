@@ -197,7 +197,40 @@ export function resolveElementModels(value) {
 }
 
 /**
- * Builds the single-model `CBF_model` advanced filter for a brand-presence element, or
+ * Resolves validated prompt API selections without restricting Semrush codes to the local
+ * catalog. Unlike dashboard resolution, unlisted codes are never dropped or substituted.
+ *
+ * @param {string} [value] - Model/platform CSV, aliases, or all.
+ * @returns {string[]|null} Deduplicated codes, or null for an unfiltered request.
+ */
+export function resolvePromptModels(value) {
+  if (isAllModelsFilter(value) || containsAllModelsToken(value)) {
+    return null;
+  }
+  return [...new Set(value.split(',').map((part) => {
+    const code = part.trim();
+    return Object.hasOwn(PLATFORM_TO_ELEMENT_MODEL, code)
+      ? PLATFORM_TO_ELEMENT_MODEL[code] : code;
+  }))];
+}
+
+/**
+ * Builds an N-member `CBF_model` OR filter from resolved Semrush models.
+ * Callers must handle all-model requests by omitting the filter, not by passing an
+ * empty array, because Semrush rejects empty OR groups.
+ *
+ * @param {string[]} models - Resolved Semrush model names (non-empty).
+ * @returns {{op: 'or', filters: object[]}} The `CBF_model` OR node.
+ */
+export function buildModelOrFilter(models) {
+  return {
+    op: 'or',
+    filters: models.map((m) => ({ op: 'eq', val: m, col: 'CBF_model' })),
+  };
+}
+
+/**
+ * Builds a single-model (or opt-in CSV subset) `CBF_model` filter for a brand-presence element, or
  * returns `null` when the request is an all-models aggregate ({@link isAllModelsFilter} —
  * param absent or the `'all'` sentinel), so the caller simply omits the filter and Semrush
  * aggregates across every model the brand has data for (LLMO-7093). Centralises the
@@ -209,11 +242,11 @@ export function resolveElementModels(value) {
  *  - `buildModelFilter` (this one): absent/`'all'` → `null`, so the filter is OMITTED and
  *    the result is an all-model aggregate, with **absent also meaning all-models**
  *    ({@link isAllModelsFilter}). Use for the brand-presence family (stats, kpi-headlines,
- *    market-tracking-trends, sentiment-overview).
+ *    market-tracking-trends, sentiment-overview, topics).
  *  - {@link containsAllModelsToken} + {@link resolveElementModels}/{@link buildModelOrFilter}:
  *    the explicit `'all'` sentinel (anywhere in a CSV) → omit `CBF_model`, else a single-or-
  *    subset OR; **absent → {@link DEFAULT_ELEMENT_MODEL}** (`search-gpt`), NOT all-models. Use
- *    for url-prompts, topics, cited-domains, domain-urls, owned-urls and url-inspector/stats —
+ *    for url-prompts, cited-domains, domain-urls, owned-urls and url-inspector/stats —
  *    the URL-Inspector surfaces now expose an "All models" option via the `all` sentinel
  *    (LLMO-7549), but a *missing* param still defaults to a single model rather than aggregating.
  *
@@ -226,42 +259,23 @@ export function resolveElementModels(value) {
  * @param {object} [opts]
  * @param {boolean} [opts.wrap=true] - Wrap the `eq` in a one-member `or` block (the shape most
  *   elements use); pass `false` for the bare-`eq` elements (stats mentions/citations).
+ * @param {boolean} [opts.multiModel=false] - Accept CSV subsets and omit the filter when
+ *   any member is `all`. Multiple models always use an OR group.
  * @returns {object|null} The `CBF_model` filter node, or `null` for the aggregate case.
  */
-export function buildModelFilter(requestedModel, { wrap = true } = {}) {
-  if (isAllModelsFilter(requestedModel)) {
+export function buildModelFilter(requestedModel, { wrap = true, multiModel = false } = {}) {
+  if (isAllModelsFilter(requestedModel)
+    || (multiModel && containsAllModelsToken(requestedModel))) {
     return null;
+  }
+  if (multiModel) {
+    const models = resolveElementModels(requestedModel.trim());
+    return wrap || models.length > 1
+      ? buildModelOrFilter(models)
+      : { op: 'eq', val: models[0], col: 'CBF_model' };
   }
   const eq = { op: 'eq', val: resolveElementModel(requestedModel), col: 'CBF_model' };
   return wrap ? { op: 'or', filters: [eq] } : eq;
-}
-
-/**
- * Builds an N-member `CBF_model` OR filter from an array of resolved Semrush models
- * (see {@link resolveElementModels}), for the subset multi-model surfaces (LLMO-7553).
- *
- * A 1-element array yields the identical one-member
- * `{ op: 'or', filters: [{ op: 'eq', val, col: 'CBF_model' }] }` the single-model wrap
- * path (`resolveElementModel` + manual `or` wrap) produced before subset multi-model
- * support — the backward-compatibility guarantee. ≥2 models emit one `eq` per model under
- * the same `or`; Semrush dedupes such an OR server-side, so no caller-side dedup is needed.
- *
- * ⚠️ Only for the "single-or-subset, no all-models" surfaces (url-prompts, owned-urls). Do
- * NOT use for the brand-presence family (stats, kpi-headlines, market-tracking-trends,
- * sentiment-overview) — those need {@link buildModelFilter}, whose absent/`'all'` → `null`
- * (omit) all-models aggregate semantics this helper does not have. `models` MUST be
- * non-empty — {@link resolveElementModels} guarantees that (always ≥1 member), so an
- * all-models request is handled by OMITTING this filter at the call site, never by passing
- * `[]` here (an empty `or` would emit `{op:'or',filters:[]}`, which Semrush rejects).
- *
- * @param {string[]} models - Resolved Semrush model names (non-empty; see above).
- * @returns {{op: 'or', filters: object[]}} The `CBF_model` OR node.
- */
-export function buildModelOrFilter(models) {
-  return {
-    op: 'or',
-    filters: models.map((m) => ({ op: 'eq', val: m, col: 'CBF_model' })),
-  };
 }
 
 /**

@@ -1108,6 +1108,179 @@ describe('createElementsService', () => {
     },
   });
 
+  describe('model selections across the eight dashboard APIs', () => {
+    const projectId = 'cb4f6443-e01f-4075-a586-85511f136e31';
+    const endpoints = [
+      ['getKpiHeadlines', [ELEMENT_IDS.KPI_SHARE_OF_VOICE, ELEMENT_IDS.KPI_BRAND_VISIBILITY]],
+      ['getSourceVisibilityHeadline', [ELEMENT_IDS.KPI_SOURCE_VISIBILITY]],
+      ['getMarketTrackingTrends', [ELEMENT_IDS.TRENDS_MV, ELEMENT_IDS.MARKET_CITATIONS_TREND]],
+      ['getSentimentOverview', [ELEMENT_IDS.SENTIMENT]],
+      ['getTopics', [ELEMENT_IDS.PROMPTS_BY_TOPIC]],
+      ['getPromptExecutions', [ELEMENT_IDS.PROMPT_EXECUTIONS]],
+      ['getPromptOwnedCitations', [ELEMENT_IDS.PROMPT_OWNED_CITATIONS]],
+      ['getPromptThirdPartyCitations', [ELEMENT_IDS.PROMPT_THIRD_PARTY_CITATIONS]],
+    ];
+    const selections = [
+      [{}, []],
+      [{ platform: 'gemini' }, ['gemini-2.5-flash']],
+      [{ model: ' chatgpt,deepseek,search-gpt ' }, ['search-gpt', 'deepseek']],
+      [{ platform: 'chatgpt,gemini' }, ['search-gpt', 'gemini-2.5-flash']],
+      [{ model: 'chatgpt,gemini,deepseek' }, ['search-gpt', 'gemini-2.5-flash', 'deepseek']],
+      [{ model: 'all' }, []],
+      [{ platform: 'deepseek,all' }, []],
+      [{ model: 'deepseek', platform: 'gemini' }, ['deepseek']],
+    ];
+    endpoints.forEach(([method, elementIds]) => {
+      selections.forEach(([selection, expectedModels]) => {
+        it(`${method} scopes ${JSON.stringify(selection)} independently of its project`, async () => {
+          transport.fetchElement.callsFake(async (workspaceId, elementId) => (
+            elementId === ELEMENT_IDS.BRAND_URLS
+              ? { blocks: { value: [{ value: 'lovesac.com' }] } }
+              : { blocks: { lines: [], data: [] } }
+          ));
+          await service[method]('ws-1', {
+            ...selection,
+            projectId,
+            projectIds: [projectId],
+            brandName: 'Lovesac',
+            promptText: 'Best modular furniture?',
+            startDate: '2026-10-20',
+            endDate: '2026-10-21',
+          });
+          const calls = transport.fetchElement.getCalls()
+            .filter((call) => elementIds.includes(call.args[1]));
+          expect(calls.map((call) => call.args[1])).to.have.members(elementIds);
+          for (const call of calls) {
+            const { advanced } = call.args[2].filters;
+            expect(advanced.op).to.equal('and');
+            const modelGroups = advanced.filters.filter((filter) => (
+              filter.col === 'CBF_model'
+              || filter.filters?.some((child) => child.col === 'CBF_model')
+            ));
+            const modelFilters = modelGroups.flatMap((filter) => filter.filters ?? [filter]);
+            expect(modelFilters).to.deep.equal(expectedModels.map((val) => ({
+              op: 'eq', val, col: 'CBF_model',
+            })));
+            if (expectedModels.length > 1) {
+              expect(modelGroups).to.have.length(1);
+              expect(modelGroups[0].op).to.equal('or');
+            }
+            const projectFilters = advanced.filters.flatMap((filter) => filter.filters ?? [filter])
+              .filter((filter) => filter.col === 'CBF_project');
+            expect(projectFilters).to.deep.equal([{ op: 'eq', val: projectId, col: 'CBF_project' }]);
+          }
+          const lookup = transport.fetchElement.getCalls()
+            .find((call) => call.args[1] === ELEMENT_IDS.BRAND_URLS);
+          if (lookup) {
+            expect(JSON.stringify(lookup.args[2])).to.not.include('CBF_model');
+          }
+        });
+      });
+    });
+
+    [
+      { model: 'search-gpt,google-ai-overview' },
+      { platform: 'all' },
+    ].forEach((selection) => it(`keeps model keys through topics aggregation for ${JSON.stringify(selection)}`, async () => {
+      const models = ['search-gpt', 'google-ai-overview'];
+      transport.fetchElement.resolves({
+        blocks: {
+          data: models.map((model, index) => ({
+            prompt: 'Same prompt',
+            prompt_topic: 'Sofas',
+            model: 'Display label',
+            model_project_cbf: `model-column:eq:${model};project-column:eq:${projectId}`,
+            project_title: 'US-en',
+            volume: (models.length - index) * 100,
+            visibility: index ? 40 : 80,
+          })),
+        },
+      });
+      const topics = await service.getTopics('ws-1', selection);
+      expect(topics).to.have.length(1);
+      expect(topics[0]).to.include({
+        promptCount: 1, volume: 300, averageVisibilityScore: 60,
+      });
+      expect(topics[0].prompts.map((prompt) => prompt.model)).to.deep.equal(models);
+      expect(topics[0].prompts.map((prompt) => prompt.prompt))
+        .to.deep.equal(['Same prompt', 'Same prompt']);
+    }));
+  });
+
+  describe('getTopicPrompts model selections', () => {
+    const modelFilters = (payload) => payload.filters.advanced.filters
+      .filter((filter) => filter.filters?.some((child) => child.col === 'CBF_model'));
+    const projectId = 'cb4f6443-e01f-4075-a586-85511f136e31';
+    const params = {
+      topic: 'Sofas', brandName: 'Lovesac', projectIds: [projectId],
+    };
+
+    [{}, { model: '' }, { platform: ' ' }].forEach((selection) => {
+      it(`retains search-gpt for omitted or blank selections ${JSON.stringify(selection)}`, async () => {
+        transport.fetchElement.resolves({ blocks: { data: [] } });
+        await service.getTopicPrompts('ws-1', { ...params, ...selection });
+        expect(transport.fetchElement).to.have.been.calledOnce;
+        expect(modelFilters(transport.fetchElement.firstCall.args[2])).to.deep.equal([{
+          op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }],
+        }]);
+      });
+    });
+
+    [
+      [{ model: 'gemini' }, ['gemini-2.5-flash']],
+      [{ model: ' chatgpt,gemini,search-gpt ' }, ['search-gpt', 'gemini-2.5-flash']],
+      [{ platform: 'chatgpt,gemini' }, ['search-gpt', 'gemini-2.5-flash']],
+      [{ model: 'all' }, []],
+      [{ model: 'gemini,all' }, []],
+      [{ platform: 'gemini,all' }, []],
+      [{ model: 'deepseek', platform: 'gemini' }, ['deepseek']],
+    ].forEach(([selection, models]) => {
+      it(`matches the list model filter for explicit selections ${JSON.stringify(selection)}`, async () => {
+        transport.fetchElement.resolves({ blocks: { data: [] } });
+        await service.getTopics('ws-1', { ...params, ...selection });
+        await service.getTopicPrompts('ws-1', { ...params, ...selection });
+        expect(transport.fetchElement).to.have.been.calledTwice;
+        const [listCall, drilldownCall] = transport.fetchElement.getCalls();
+        const expected = models.length ? [{
+          op: 'or', filters: models.map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
+        }] : [];
+        expect(modelFilters(listCall.args[2])).to.deep.equal(expected);
+        expect(modelFilters(drilldownCall.args[2])).to.deep.equal(expected);
+        expect(drilldownCall.args.slice(0, 2)).to.deep.equal(['ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC]);
+        expect(drilldownCall.args[2].filters.advanced.filters).to.deep.include({
+          op: 'or', filters: [{ op: 'eq', val: projectId, col: 'CBF_project' }],
+        });
+        expect(drilldownCall.args[2].filters.advanced.filters).to.deep.include({
+          op: 'or', filters: [{ op: 'eq', val: 'Lovesac', col: 'CBF_brand' }],
+        });
+        expect(drilldownCall.args[2].filters.advanced.filters).to.deep.include({
+          op: 'or', filters: [{ op: 'eq', val: 'Sofas', col: 'CBF_topic' }],
+        });
+      });
+    });
+
+    it('returns the same model-specific rows as the list without deduplicating the drill-down', async () => {
+      transport.fetchElement.resolves({
+        blocks: {
+          data: ['search-gpt', 'gemini-2.5-flash'].map((model, index) => ({
+            prompt: 'Best sofas?',
+            prompt_topic: params.topic,
+            project_title: 'US-en',
+            model_project_cbf: `model-column:eq:${model};project-column:eq:${projectId}`,
+            volume: (index + 1) * 100,
+          })),
+        },
+      });
+      const selection = { ...params, model: 'chatgpt,gemini' };
+      const [topic] = await service.getTopics('ws-1', selection);
+      const prompts = await service.getTopicPrompts('ws-1', selection);
+      expect(prompts).to.deep.equal(topic.prompts);
+      expect(prompts.map((prompt) => prompt.model)).to.deep.equal(['gemini-2.5-flash', 'search-gpt']);
+      expect(prompts).to.have.length(2);
+      expect(topic.promptCount).to.equal(1);
+    });
+  });
+
   describe('brand-presence topic and intent propagation', () => {
     [
       ['getKpiHeadlines', [ELEMENT_IDS.KPI_SHARE_OF_VOICE, ELEMENT_IDS.KPI_BRAND_VISIBILITY]],
