@@ -491,6 +491,27 @@ export const checkGeoExperimentImpactMeasurement = async (
   ...(measurementType && { measurementType }),
 });
 
+/**
+ * Asks the llmo-experimentation-engine to reopen a COMPLETED GeoExperiment for an auto-extend
+ * window (see llmo-experimentation-engine's EXTEND_COMPLETED_EXPERIMENT handler). Sent after
+ * updateAutoExtend returns `reopen_requested`; the engine re-validates the experiment, checks its
+ * suggestions are still deployed, and no-ops otherwise.
+ *
+ * @param {string} geoExperimentId - The GeoExperiment ID to extend.
+ * @param {string} triggeredBy - Identity of the caller, for the engine's log line and metadata.
+ * @param {Object} lambdaContext - The Lambda context object (sqs, env).
+ * @return {Promise} - A promise representing the SQS send operation.
+ */
+export const triggerGeoExperimentExtension = async (
+  geoExperimentId,
+  triggeredBy,
+  lambdaContext,
+) => lambdaContext.sqs.sendMessage(lambdaContext.env.LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL, {
+  type: 'EXTEND_COMPLETED_EXPERIMENT',
+  geoExperimentId,
+  triggeredBy: triggeredBy || 'unknown',
+});
+
 // todo: prototype - untested
 /* c8 ignore start */
 export const triggerExperimentationCandidates = async (

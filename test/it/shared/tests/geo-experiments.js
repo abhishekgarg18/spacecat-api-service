@@ -11,6 +11,7 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
 import {
   DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client,
 } from '@aws-sdk/client-s3';
@@ -19,6 +20,8 @@ import {
   GEO_EXP_3_ID,
   GEO_EXP_AUTO_EXTEND_IDLE_ID,
   GEO_EXP_AUTO_EXTEND_RUNNING_ID,
+  GEO_EXP_AUTO_EXTEND_FINISHED_ID,
+  GEO_EXP_AUTO_EXTEND_COMPLETED_ID,
   OPPTY_1_ID,
   OPPTY_6_ID,
   SITE_1_ID,
@@ -26,6 +29,7 @@ import {
   SITE_3_ID,
   SUGG_1_ID,
 } from '../seed-ids.js';
+import { stubProvisioningEnqueue } from '../helpers/provisioning-enqueue-stub.js';
 
 const BUCKET = 'spacecat-it-test';
 const PREFIX = `geo-experiments/${GEO_EXP_1_ID}`;
@@ -377,8 +381,8 @@ export default function geoExperimentTests(getHttpClient, resetData) {
     const RUNNING = GEO_EXP_AUTO_EXTEND_RUNNING_ID;
     // The harness sends Content-Type: application/json, and an empty body is not valid JSON, so
     // body-less calls send `{}`.
-    const autoExtend = (action, id = IDLE, body = {}, siteId = SITE_1_ID) => (
-      getHttpClient().user.post(`${PATH(siteId, id)}/auto-extend/${action}`, body)
+    const autoExtend = (action, id = IDLE, body = {}, siteId = SITE_1_ID, client = 'user') => (
+      getHttpClient()[client].post(`${PATH(siteId, id)}/auto-extend/${action}`, body)
     );
     const listedMetadata = async (id) => {
       const response = await getHttpClient().user.get(`/sites/${SITE_1_ID}/geo-experiments`);
@@ -468,14 +472,79 @@ export default function geoExperimentTests(getHttpClient, resetData) {
       });
     });
 
-    for (const action of ['enable', 'disable']) {
-      it(`${action} is rejected for a completed experiment`, async () => {
-        const response = await autoExtend(action, GEO_EXP_1_ID);
+    it('disable is rejected for a completed experiment', async () => {
+      const response = await autoExtend('disable', GEO_EXP_1_ID);
 
-        expect(response.status).to.equal(400);
-        expect(response.body.message).to.match(/GENERATING_BASELINE or IN_PROGRESS/);
+      expect(response.status).to.equal(400);
+      expect(response.body.message).to.match(/GENERATING_BASELINE or IN_PROGRESS/);
+    });
+
+    it('enable is admin-only for a completed experiment', async () => {
+      const response = await autoExtend('enable', GEO_EXP_AUTO_EXTEND_COMPLETED_ID);
+
+      expect(response.status).to.equal(403);
+      expect(response.body.message).to.equal('Only admins can extend a COMPLETED geo-experiment');
+    });
+
+    describe('extending a completed experiment', () => {
+      let sandbox;
+      afterEach(() => sandbox?.restore());
+
+      it('admin enable grants the next window after Extension 1 completed and preserves its results', async () => {
+        sandbox = sinon.createSandbox();
+        const { sendMessage } = stubProvisioningEnqueue(sandbox);
+        const response = await autoExtend('enable', GEO_EXP_AUTO_EXTEND_FINISHED_ID, {}, SITE_1_ID, 'admin');
+
+        expect(response.status).to.equal(202);
+        expect(response.body.metadata.extension).to.include({ enabled: true, maxWindows: 3 });
+        expect(response.body.metadata.extension.reopenRequestedAt).to.be.a('string');
+        expect(response.body.metadata.extension).to.not.have.property('completionReason');
+        expect(response.body.insightsList.map((entry) => entry.window)).to.deep.equal([1, 2]);
+        const message = sendMessage.getCalls().map((call) => call.args[1])
+          .find((body) => body?.type === 'EXTEND_COMPLETED_EXPERIMENT');
+        expect(message).to.include({ geoExperimentId: GEO_EXP_AUTO_EXTEND_FINISHED_ID });
+
+        const stored = await getHttpClient().user
+          .get(PATH(SITE_1_ID, GEO_EXP_AUTO_EXTEND_FINISHED_ID));
+        expect(stored.body.metadata.extension.maxWindows).to.equal(3);
+        expect(stored.body.metadata.extension).to.not.have.property('completionReason');
+        expect(stored.body.metadata.extension.reopenRequestedAt)
+          .to.equal(response.body.metadata.extension.reopenRequestedAt);
+        expect(stored.body.metadata.extension.reopenRequestedBy)
+          .to.equal(response.body.metadata.extension.reopenRequestedBy);
+        expect(stored.body.metadata.extension.overriddenCompletionReasons).to.deep.equal([
+          {
+            completionReason: 'max_windows_reached',
+            overriddenAt: response.body.metadata.extension.reopenRequestedAt,
+            overriddenBy: response.body.metadata.extension.reopenRequestedBy,
+          },
+        ]);
+        expect(stored.body.insightsList).to.deep.equal(response.body.insightsList);
       });
 
+      it('admin enable saves one extension window, asks the engine to reopen it and returns 202', async () => {
+        sandbox = sinon.createSandbox();
+        const { sendMessage } = stubProvisioningEnqueue(sandbox);
+
+        const response = await autoExtend('enable', GEO_EXP_AUTO_EXTEND_COMPLETED_ID, {}, SITE_1_ID, 'admin');
+
+        expect(response.status).to.equal(202);
+        expect(response.body.status).to.equal('COMPLETED');
+        const extension = response.body.metadata?.extension;
+        expect(extension).to.include({ enabled: true, maxWindows: 2, windowSize: 14 });
+        expect(extension.reopenRequestedAt).to.be.a('string');
+        expect(response.body.metadata.urls).to.deep.equal(['https://site1.example.com/a']);
+        const message = sendMessage.getCalls().map((call) => call.args[1])
+          .find((body) => body?.type === 'EXTEND_COMPLETED_EXPERIMENT');
+        expect(message).to.include({ geoExperimentId: GEO_EXP_AUTO_EXTEND_COMPLETED_ID });
+
+        const stored = await getHttpClient().user
+          .get(PATH(SITE_1_ID, GEO_EXP_AUTO_EXTEND_COMPLETED_ID));
+        expect(stored.body.metadata.extension).to.include({ enabled: true, maxWindows: 2 });
+      });
+    });
+
+    for (const action of ['enable', 'disable']) {
       it(`${action} denies access to another tenant`, async () => {
         const response = await autoExtend(action, GEO_EXP_3_ID, undefined, SITE_3_ID);
 

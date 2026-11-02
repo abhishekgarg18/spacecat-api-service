@@ -17,6 +17,7 @@ import {
   updateAutoExtend,
 } from '../../geo-experiment-helper.js';
 import { resolveGeoExperiment } from './impact-measurement-helper.js';
+import { triggerGeoExperimentExtension } from '../../utils.js';
 import BaseCommand from './base.js';
 import { extractURLFromSlackInput, postErrorMessage, postSiteNotFoundMessage } from '../../../utils/slack/base.js';
 
@@ -54,7 +55,7 @@ export default function AutoExtendCommand(context) {
   const baseCommand = BaseCommand({
     id: 'auto-extend',
     name: 'Auto-extend',
-    description: 'Enables or disables auto-extend (extra post-deployment measurement windows) for a site\'s geo-experiment.',
+    description: 'Enables or disables auto-extend (extra post-deployment measurement windows) for a site\'s geo-experiment. Enabling a COMPLETED experiment (by geoExperimentId) requests one extension window; enable again after completion to request another, up to 3 extensions in total.',
     phrases: PHRASES,
     usageText: `${PHRASES[0]} {baseURL} {enable|disable} [geoExperimentId] [maxWindows 2-4]`,
   });
@@ -118,7 +119,8 @@ export default function AutoExtendCommand(context) {
         if (changeable.length === 0) {
           await say(`:warning: None of the ${experiments.length} geo-experiment(s) for '${baseURL}' `
             + 'can be changed — auto-extend can only be changed while an experiment is '
-            + `${AUTO_EXTEND_CHANGEABLE_STATUSES.map((s) => `'${s}'`).join(' or ')}.`);
+            + `${AUTO_EXTEND_CHANGEABLE_STATUSES.map((s) => `'${s}'`).join(' or ')}. To extend a `
+            + 'COMPLETED experiment, pass its geoExperimentId.');
           return;
         }
         if (changeable.length > 1) {
@@ -135,15 +137,18 @@ export default function AutoExtendCommand(context) {
       const geoExperimentId = geoExperiment.getId();
       const phase = geoExperiment.getPhase();
 
+      // One stable identity for the persisted updatedBy, the engine message and the log lines.
+      const actor = user ? `slack:${user}` : 'slack-auto-extend';
       const result = await updateAutoExtend(geoExperiment, enable, {
         ...options,
-        updatedBy: user || 'slack-auto-extend',
+        updatedBy: actor,
       });
 
       if (result.outcome === 'not_changeable') {
         await say(`:warning: GeoExperiment ${geoExperimentId} for '${baseURL}' is at phase `
           + `'${phase}' / status '${result.status}' — auto-extend can only be changed while the `
-          + `experiment is ${AUTO_EXTEND_CHANGEABLE_STATUSES.map((s) => `'${s}'`).join(' or ')}.`);
+          + `experiment is ${AUTO_EXTEND_CHANGEABLE_STATUSES.map((s) => `'${s}'`).join(' or ')}`
+          + `${enable ? ', or enabled on a COMPLETED experiment that can still be extended' : ''}.`);
         return;
       }
 
@@ -158,8 +163,28 @@ export default function AutoExtendCommand(context) {
         return;
       }
 
+      if (result.outcome === 'reopen_requested') {
+        try {
+          await triggerGeoExperimentExtension(
+            geoExperimentId,
+            actor,
+            { sqs: context.sqs, env: context.env },
+          );
+        } catch (sendError) {
+          log.error(`[geo-experiment-auto-extend] Saved the extension of COMPLETED GeoExperiment ${geoExperimentId} (siteId: ${site.getId()}) but could not notify the experimentation engine: ${sendError.message}`, sendError);
+          await say(`:x: Extension saved for GeoExperiment ${geoExperimentId} ('${baseURL}'), but the `
+            + 'experimentation engine could not be notified. Run the command again to retry.');
+          return;
+        }
+        log.info(`[geo-experiment-auto-extend] Requested extension of COMPLETED GeoExperiment ${geoExperimentId} (siteId: ${site.getId()}, baseURL: ${baseURL}, phase: ${phase}, by: ${actor})`);
+        await say(`:white_check_mark: Extension requested for COMPLETED GeoExperiment ${geoExperimentId} `
+          + `('${baseURL}'). The experimentation engine will reopen it for one more measurement `
+          + 'window if its suggestions are still deployed; it stays COMPLETED until then.');
+        return;
+      }
+
       const { metadata } = result;
-      log.info(`[geo-experiment-auto-extend] ${action}d for GeoExperiment ${geoExperimentId} (siteId: ${site.getId()}, baseURL: ${baseURL}, phase: ${phase}, by slack user: ${user || 'unknown'})`);
+      log.info(`[geo-experiment-auto-extend] ${action}d for GeoExperiment ${geoExperimentId} (siteId: ${site.getId()}, baseURL: ${baseURL}, phase: ${phase}, by: ${actor})`);
 
       if (enable) {
         const { maxWindows, windowSize } = metadata.extension;

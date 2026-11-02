@@ -46,6 +46,7 @@ import {
   triggerGlobalImportRun,
   triggerGeoExperimentImpactMeasurement,
   checkGeoExperimentImpactMeasurement,
+  triggerGeoExperimentExtension,
 } from '../../src/support/utils.js';
 
 use(chaiAsPromised);
@@ -2503,6 +2504,30 @@ describe('utils', () => {
         geoExperimentId: 'geo-exp-1',
         triggeredBy: 'unknown',
       });
+    });
+  });
+
+  describe('triggerGeoExperimentExtension', () => {
+    it('sends an EXTEND_COMPLETED_EXPERIMENT message with the given triggeredBy', async () => {
+      const sqs = { sendMessage: sinon.stub().resolves() };
+      const lambdaContext = { sqs, env: { LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'queue-url' } };
+
+      await triggerGeoExperimentExtension('geo-exp-1', 'user@example.com', lambdaContext);
+
+      expect(sqs.sendMessage).to.have.been.calledOnceWithExactly('queue-url', {
+        type: 'EXTEND_COMPLETED_EXPERIMENT',
+        geoExperimentId: 'geo-exp-1',
+        triggeredBy: 'user@example.com',
+      });
+    });
+
+    it('falls back to unknown when triggeredBy is missing', async () => {
+      const sqs = { sendMessage: sinon.stub().resolves() };
+      const lambdaContext = { sqs, env: { LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'queue-url' } };
+
+      await triggerGeoExperimentExtension('geo-exp-1', undefined, lambdaContext);
+
+      expect(sqs.sendMessage.firstCall.args[1].triggeredBy).to.equal('unknown');
     });
   });
 

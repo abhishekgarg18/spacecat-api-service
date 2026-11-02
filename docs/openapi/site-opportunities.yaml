@@ -1318,15 +1318,39 @@ site-geo-experiment-auto-extend-enable:
       metadata is kept. The experimentation engine reads it after the first post-analysis window
       and between extension windows, so enabling takes effect for the next window decision.
       `windowSize` keeps the experiment's own value (default 14) and cannot be set here.
-      Only `GENERATING_BASELINE` and `IN_PROGRESS` experiments can be changed; `COMPLETED`,
-      `FAILED` and `CANCELLED` ones return 400. Enabling an experiment that is already enabled
+      `GENERATING_BASELINE` and `IN_PROGRESS` experiments can be changed; `FAILED` and
+      `CANCELLED` ones return 400. **Admins only** (others get 403, nothing is saved): a
+      `COMPLETED` experiment can be extended when it completed at `impact_measurement_done`,
+      `post_analysis_done` or `post_extension_impact_measurement_done`, has a post-analysis
+      (window 1) entry in `insightsList`, and has not measured Extension 3 yet.
+      Each completed-experiment enable requests exactly one window, up to three extension windows
+      in total (four measurement windows including the initial measurement). A window is considered
+      measured when any `insightsList` entry has an integer `window` and a non-blank string `location`;
+      this checks artifact presence, not completeness of per-platform coverage. The requested window
+      is one greater than the highest measured window, at least 2. Gaps are not backfilled, and
+      duplicate entries for a window do not advance the count. An unmeasured stopped or failed
+      extension is therefore requested again with the same number; existing results are preserved.
+      Each overridden completion reason is appended to
+      `metadata.extension.overriddenCompletionReasons` with `completionReason`, `overriddenAt`
+      and `overriddenBy`. An engine `not_eligible` decision is also kept under the legacy
+      `metadata.extension.overriddenEligibility`. The config is saved with `maxWindows` set to
+      the next unmeasured window number (a requested `maxWindows` is ignored) and `reopenRequestedAt` /
+      `reopenRequestedBy`. A 202 response confirms the config was saved and the reopen message was
+      queued, not that the engine has reopened the experiment; the response still shows `COMPLETED`.
+      See the [engine extension contract](https://github.com/Adobe-AEM-Sites/llmo-experimentation-engine/blob/main/docs/decisions/011-geo-experiment-auto-extend.md#extending-a-completed-experiment)
+      for its deployment checks and subsequent processing. Each repeat request saves and notifies again. If the engine
+      cannot be notified after the save, 500 is returned and enabling again retries. Any other
+      `COMPLETED` experiment returns 400. Enabling a non-`COMPLETED` experiment that is already
+      enabled
       with `maxWindows` of at least 2 returns it unchanged. A stored `maxWindows` below 2 (valid
       in the env config, where it means "no extension") is replaced by the default, because an
       enabled extension needs at least one further window. Unknown body fields and
       a `windowSize` are rejected with 400 (query parameters are read together with the body, so
       unknown ones are rejected too), as is a `maxWindows` below the window the engine is
       already collecting (`metadata.extension.currentWindow`). Once the engine has recorded a
-      `metadata.extension.completionReason` the extension cannot be enabled again (400).
+      `metadata.extension.completionReason` a non-`COMPLETED` extension cannot be enabled again
+      (400); completed experiments may override `not_eligible`, `stopped`, `window_failed` and
+      `max_windows_reached` within the cap above. Automatic eligibility still grants Extension 1 only.
     tags:
       - geo-experiments
     requestBody:
@@ -1347,6 +1371,14 @@ site-geo-experiment-auto-extend-enable:
     responses:
       '200':
         description: The experiment with its updated `metadata.extension`
+        content:
+          application/json:
+            schema:
+              $ref: '#/GeoExperiment'
+      '202':
+        description: |
+          Extension of a `COMPLETED` experiment requested; the experiment with its updated
+          `metadata.extension`, still `COMPLETED` until the experimentation engine reopens it
         content:
           application/json:
             schema:

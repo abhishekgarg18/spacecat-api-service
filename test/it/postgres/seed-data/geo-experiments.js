@@ -15,6 +15,8 @@ import {
   GEO_EXP_3_ID,
   GEO_EXP_AUTO_EXTEND_IDLE_ID,
   GEO_EXP_AUTO_EXTEND_RUNNING_ID,
+  GEO_EXP_AUTO_EXTEND_FINISHED_ID,
+  GEO_EXP_AUTO_EXTEND_COMPLETED_ID,
   SITE_1_ID,
   SITE_3_ID,
   OPPTY_1_ID,
@@ -83,4 +85,50 @@ const autoExtendGeoExperiments = [
   insights_list: [],
 }));
 
-export const geoExperiments = [...completedGeoExperiments, ...autoExtendGeoExperiments];
+// A COMPLETED experiment with measured Extension 1: an admin can request Extension 2.
+const finishedAutoExtendGeoExperiment = {
+  id: GEO_EXP_AUTO_EXTEND_FINISHED_ID,
+  site_id: SITE_1_ID,
+  opportunity_id: OPPTY_1_ID,
+  name: 'Auto-extend finished integration fixture',
+  type: 'onsite_opportunity_deployment',
+  status: 'COMPLETED',
+  phase: 'post_extension_impact_measurement_done',
+  prompts_count: 0,
+  insights_list: [{
+    window: 1,
+    type: 'post_analysis',
+    location: `geo-experiments/${GEO_EXP_AUTO_EXTEND_FINISHED_ID}/insights/post_analysis/insights.json`,
+  }, {
+    window: 2,
+    type: 'post_extension_1',
+    location: `geo-experiments/${GEO_EXP_AUTO_EXTEND_FINISHED_ID}/insights/post_extension_1/insights.json`,
+  }],
+  metadata: {
+    ...autoExtendMetadata,
+    extension: {
+      enabled: true, maxWindows: 2, windowSize: 14, currentWindow: 2, completionReason: 'max_windows_reached',
+    },
+  },
+};
+
+// A COMPLETED experiment an admin can extend (its own row, so the 202 test changes no shared data).
+const extendableCompletedGeoExperiment = {
+  ...finishedAutoExtendGeoExperiment,
+  id: GEO_EXP_AUTO_EXTEND_COMPLETED_ID,
+  name: 'Auto-extend completed integration fixture',
+  phase: 'impact_measurement_done',
+  insights_list: [{
+    window: 1,
+    type: 'post_analysis',
+    location: `geo-experiments/${GEO_EXP_AUTO_EXTEND_COMPLETED_ID}/insights/post_analysis/insights.json`,
+  }],
+  metadata: autoExtendMetadata,
+};
+
+export const geoExperiments = [
+  ...completedGeoExperiments,
+  ...autoExtendGeoExperiments,
+  finishedAutoExtendGeoExperiment,
+  extendableCompletedGeoExperiment,
+];

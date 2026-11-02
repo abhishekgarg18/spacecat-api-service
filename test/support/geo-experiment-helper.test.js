@@ -1114,25 +1114,297 @@ describe('geo-experiment-helper', () => {
   });
 
   describe('updateAutoExtend', () => {
-    const experiment = ({ status = STATUSES.IN_PROGRESS, phase = PHASES.POST_ANALYSIS_STARTED, metadata = { urls: ['u'] } } = {}) => {
+    const experiment = ({
+      status = STATUSES.IN_PROGRESS,
+      phase = PHASES.POST_ANALYSIS_STARTED,
+      metadata = { urls: ['u'] },
+      insightsList,
+    } = {}) => {
       const geoExperiment = {
+        getId: () => 'exp-1',
         getStatus: () => status,
         getPhase: () => phase,
         getMetadata: () => metadata,
+        getInsightsList: () => insightsList,
+        setInsightsList: sandbox.stub(),
         setMetadata: sandbox.stub(),
         setUpdatedBy: sandbox.stub(),
       };
       geoExperiment.save = sandbox.stub().resolves(geoExperiment);
       return geoExperiment;
     };
+    const initialResults = [
+      { window: 0, location: 'baseline.json' },
+      { window: 1, location: 'post.json' },
+    ];
+    const completed = (overrides = {}) => experiment({
+      status: STATUSES.COMPLETED,
+      phase: PHASES.IMPACT_MEASUREMENT_DONE,
+      insightsList: initialResults,
+      ...overrides,
+    });
 
-    it('does nothing for a terminal experiment', async () => {
-      const geoExperiment = experiment({ status: STATUSES.COMPLETED });
+    it('does nothing for a failed or cancelled experiment', async () => {
+      for (const status of [STATUSES.FAILED, STATUSES.CANCELLED]) {
+        const geoExperiment = experiment({ status });
 
-      const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+        // eslint-disable-next-line no-await-in-loop
+        const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+
+        expect(result).to.deep.equal({ outcome: 'not_changeable', status });
+        expect(geoExperiment.save).to.not.have.been.called;
+      }
+    });
+
+    it('does not disable a completed experiment', async () => {
+      const geoExperiment = completed();
+
+      const result = await updateAutoExtend(geoExperiment, false, { updatedBy: 'me' });
 
       expect(result).to.deep.equal({ outcome: 'not_changeable', status: STATUSES.COMPLETED });
       expect(geoExperiment.save).to.not.have.been.called;
+    });
+
+    describe('enabling a completed experiment', () => {
+      const pending = (extension, updatedBy = 'me') => {
+        expect(extension.reopenRequestedAt).to.be.a('string');
+        expect(extension.reopenRequestedBy).to.equal(updatedBy);
+        const rest = { ...extension };
+        delete rest.reopenRequestedAt;
+        delete rest.reopenRequestedBy;
+        return rest;
+      };
+
+      it('saves one extension window with a pending marker and requests a reopen', async () => {
+        const geoExperiment = completed();
+
+        const result = await updateAutoExtend(geoExperiment, true, { maxWindows: 4, updatedBy: 'me' });
+
+        expect(result.outcome).to.equal('reopen_requested');
+        expect(result.geoExperiment).to.equal(geoExperiment);
+        expect(result.metadata.urls).to.deep.equal(['u']);
+        expect(pending(result.metadata.extension)).to.deep.equal({
+          enabled: true, maxWindows: 2, windowSize: 14,
+        });
+        expect(geoExperiment.setMetadata).to.have.been.calledOnceWith(result.metadata);
+        expect(geoExperiment.setUpdatedBy).to.have.been.calledOnceWith('me');
+        expect(geoExperiment.save).to.have.been.calledOnce;
+      });
+
+      it('accepts a re-triggered experiment completed at post_analysis_done', async () => {
+        const geoExperiment = completed({ phase: PHASES.POST_ANALYSIS_DONE, metadata: null });
+
+        const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+
+        expect(result.outcome).to.equal('reopen_requested');
+        expect(pending(result.metadata.extension)).to.deep.equal({
+          enabled: true, maxWindows: 2, windowSize: 14,
+        });
+      });
+
+      it('keeps an overridden engine not_eligible decision for audits', async () => {
+        const eligibility = { extend: false, reason: 'improved' };
+        const geoExperiment = completed({
+          metadata: {
+            extension: {
+              enabled: true,
+              maxWindows: 2,
+              windowSize: 14,
+              completionReason: 'not_eligible',
+              eligibility,
+            },
+          },
+        });
+
+        const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+
+        expect(result.outcome).to.equal('reopen_requested');
+        const { overriddenEligibility, overriddenCompletionReasons, ...extension } = pending(
+          result.metadata.extension,
+        );
+        expect(extension).to.deep.equal({ enabled: true, maxWindows: 2, windowSize: 14 });
+        expect(overriddenEligibility).to.include({ completionReason: 'not_eligible', overriddenBy: 'me' });
+        expect(overriddenEligibility.eligibility).to.deep.equal(eligibility);
+        expect(overriddenEligibility.overriddenAt).to.be.a('string');
+        expect(overriddenCompletionReasons).to.deep.equal([{
+          completionReason: 'not_eligible',
+          overriddenAt: result.metadata.extension.reopenRequestedAt,
+          overriddenBy: 'me',
+        }]);
+        expect(geoExperiment.save).to.have.been.calledOnce;
+      });
+
+      it('saves again (refreshing the pending marker) when the config is already enabled', async () => {
+        const geoExperiment = completed({
+          metadata: { extension: { enabled: true, maxWindows: 2, windowSize: 14 } },
+        });
+
+        const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'ops' });
+
+        expect(result.outcome).to.equal('reopen_requested');
+        expect(pending(result.metadata.extension, 'ops')).to.deep.equal({
+          enabled: true, maxWindows: 2, windowSize: 14,
+        });
+        expect(geoExperiment.save).to.have.been.calledOnce;
+      });
+
+      it('replaces a non-object extension value', async () => {
+        const geoExperiment = completed({ metadata: { extension: 'bad' } });
+
+        const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+
+        expect(pending(result.metadata.extension)).to.deep.equal({
+          enabled: true, maxWindows: 2, windowSize: 14,
+        });
+      });
+
+      const noWindow1 = 'no post-analysis (window 1) entry in insightsList';
+      const rejected = [
+        ['an unsupported phase', { phase: PHASES.POST_ANALYSIS_STARTED }, "GeoExperiment exp-1 completed at phase 'post_analysis_started'"],
+        ['no post-analysis entry', { insightsList: [{ window: 0, location: 'baseline.json' }, null] }, noWindow1],
+        ['a post-analysis entry without a location', { insightsList: [{ window: 1 }] }, noWindow1],
+        ['no insights list (legacy insightsLocation only)', { insightsList: undefined }, noWindow1],
+        ['all three extensions measured', { insightsList: [...initialResults, { window: 4, location: 'extension-3.json' }] }, 'GeoExperiment exp-1 has reached the maximum of 3 extension windows'],
+        ['an unknown completion reason', { metadata: { extension: { enabled: true, completionReason: 'unknown_reason' } } }, 'GeoExperiment exp-1: auto-extend already finished (unknown_reason)'],
+        ['inconsistent extension history', { metadata: { extension: { currentWindow: 3 } } }, 'GeoExperiment exp-1 has inconsistent extension history'],
+        ['invalid override history', { metadata: { extension: { completionReason: 'stopped', overriddenCompletionReasons: {} } } }, 'GeoExperiment exp-1 has invalid extension override history'],
+      ];
+      for (const [name, overrides, message] of rejected) {
+        it(`rejects ${name}`, async () => {
+          const geoExperiment = completed(overrides);
+
+          const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+
+          expect(result.outcome).to.equal('error');
+          expect(result.error).to.include(message);
+          expect(geoExperiment.setMetadata).to.not.have.been.called;
+          expect(geoExperiment.save).to.not.have.been.called;
+        });
+      }
+
+      const measuredHistoryCases = [
+        ['a gap without backfilling it', [
+          ...initialResults, { window: 3, location: 'extension-2.json' },
+        ], 4],
+        ['duplicate platform entries without counting them twice', [
+          ...initialResults,
+          { window: 2, platform: 'chatgpt', location: 'chatgpt.json' },
+          { window: 2, platform: 'perplexity', location: 'perplexity.json' },
+        ], 3],
+        ['one located entry even when another platform has no artifact', [
+          ...initialResults,
+          { window: 2, platform: 'chatgpt', location: 'chatgpt.json' },
+          { window: 2, platform: 'perplexity' },
+        ], 3],
+      ];
+      for (const [name, insightsList, nextWindow] of measuredHistoryCases) {
+        it(`handles ${name}`, async () => {
+          const geoExperiment = completed({ insightsList });
+
+          const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+
+          expect(result.outcome).to.equal('reopen_requested');
+          expect(result.metadata.extension.maxWindows).to.equal(nextWindow);
+          expect(geoExperiment.setInsightsList).to.not.have.been.called;
+        });
+      }
+
+      for (const completionReason of ['stopped', 'window_failed', 'max_windows_reached']) {
+        it(`appends an audit record when overriding ${completionReason}`, async () => {
+          const previous = {
+            completionReason: 'not_eligible',
+            overriddenAt: '2026-10-01T00:00:00.000Z',
+            overriddenBy: 'previous-operator',
+          };
+          const overriddenCompletionReasons = Object.freeze([previous]);
+          const geoExperiment = completed({
+            metadata: { extension: { completionReason, overriddenCompletionReasons } },
+          });
+
+          const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'ops' });
+
+          expect(result.outcome).to.equal('reopen_requested');
+          expect(result.metadata.extension.overriddenCompletionReasons).to.deep.equal([
+            previous,
+            {
+              completionReason,
+              overriddenAt: result.metadata.extension.reopenRequestedAt,
+              overriddenBy: 'ops',
+            },
+          ]);
+          expect(result.metadata.extension).to.not.have.property('completionReason');
+          expect(overriddenCompletionReasons).to.deep.equal([previous]);
+          expect(geoExperiment.save).to.have.been.calledOnce;
+        });
+      }
+
+      for (const lastWindow of [1, 2, 3]) {
+        it(`grants only window ${lastWindow + 1} after measured window ${lastWindow}`, async () => {
+          const insightsList = [...initialResults, ...Array.from(
+            { length: lastWindow - 1 },
+            (_, index) => ({ window: index + 2, location: `extension-${index + 1}.json` }),
+          )];
+          const geoExperiment = completed({
+            phase: 'post_extension_impact_measurement_done',
+            insightsList,
+            metadata: {
+              extension: {
+                enabled: false,
+                stopped: true,
+                currentWindow: lastWindow + 1,
+                completionReason: 'stopped',
+              },
+            },
+          });
+
+          const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+
+          expect(result.outcome).to.equal('reopen_requested');
+          expect(result.metadata.extension)
+            .to.include({ enabled: true, maxWindows: lastWindow + 1 });
+          expect(result.metadata.extension).to.not.have.any.keys('completionReason', 'stopped');
+          expect(result.metadata.extension.reopenRequestedAt).to.be.a('string');
+          expect(geoExperiment.setInsightsList).to.not.have.been.called;
+        });
+      }
+
+      it('allows another window after a measured extension completed normally', async () => {
+        const geoExperiment = completed({
+          phase: 'post_extension_impact_measurement_done',
+          insightsList: [...initialResults, { window: 2, location: 'extension-1.json' }],
+          metadata: {
+            extension: {
+              enabled: true,
+              currentWindow: 2,
+              maxWindows: 2,
+              completionReason: 'max_windows_reached',
+              reopenedAt: 'previous-reopen',
+            },
+          },
+        });
+
+        const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'ops' });
+
+        expect(result.outcome).to.equal('reopen_requested');
+        expect(result.metadata.extension).to.include({
+          maxWindows: 3, reopenedAt: 'previous-reopen', reopenRequestedBy: 'ops',
+        });
+      });
+
+      it('retries a failed unmeasured window without skipping its number', async () => {
+        const geoExperiment = completed({
+          phase: 'post_extension_impact_measurement_done',
+          insightsList: [...initialResults, null, { window: 2 }, { window: '3', location: 'bad.json' }],
+          metadata: {
+            extension: { enabled: true, currentWindow: 2, completionReason: 'window_failed' },
+          },
+        });
+
+        const result = await updateAutoExtend(geoExperiment, true, { updatedBy: 'me' });
+
+        expect(result.outcome).to.equal('reopen_requested');
+        expect(result.metadata.extension.maxWindows).to.equal(2);
+      });
     });
 
     it('returns the helper error without writing', async () => {

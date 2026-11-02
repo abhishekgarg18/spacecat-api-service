@@ -14166,12 +14166,164 @@ describe('Suggestions Controller', () => {
       });
 
       it('names the changeable statuses in the 400 for a terminal experiment', async () => {
-        mockGeoExperiment = createMockGeoExperiment({ status: STATUSES.COMPLETED });
+        mockGeoExperiment = createMockGeoExperiment({ status: STATUSES.FAILED });
         mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
 
         const response = await call('enableGeoExperimentAutoExtend');
 
-        expect((await response.json()).message).to.match(/GENERATING_BASELINE or IN_PROGRESS/);
+        const { message } = await response.json();
+        expect(message).to.match(/GENERATING_BASELINE or IN_PROGRESS/);
+        expect(message).to.include('enabled on a COMPLETED experiment that can still be extended');
+      });
+
+      describe('a COMPLETED experiment', () => {
+        const completedExperiment = (overrides = {}) => {
+          const geoExperiment = createMockGeoExperiment({
+            status: STATUSES.COMPLETED,
+            phase: PHASES.IMPACT_MEASUREMENT_DONE,
+            ...overrides,
+          });
+          geoExperiment.getInsightsList = () => [{ window: 1, location: 'post.json' }];
+          mockSuggestionDataAccess.GeoExperiment.findById.resolves(geoExperiment);
+          return geoExperiment;
+        };
+
+        it('saves the config, asks the engine to reopen it and returns 202', async () => {
+          mockGeoExperiment = completedExperiment();
+
+          const response = await call('enableGeoExperimentAutoExtend', {
+            data: { maxWindows: 4 },
+            attributes: {
+              authInfo: new AuthInfo()
+                .withType('jwt')
+                .withProfile({ email: 'ops@example.com' })
+                .withAuthenticated(true),
+            },
+          });
+
+          expect(response.status).to.equal(202);
+          const saved = mockGeoExperiment.setMetadata.firstCall.args[0];
+          expect(saved.urls).to.deep.equal(['https://a']);
+          expect(saved.extension).to.include({
+            enabled: true, maxWindows: 2, windowSize: 14, reopenRequestedBy: 'ops@example.com',
+          });
+          expect(saved.extension.reopenRequestedAt).to.be.a('string');
+          expect(mockGeoExperiment.setUpdatedBy).to.have.been.calledOnceWith('ops@example.com');
+          expect(mockGeoExperiment.save).to.have.been.calledOnce;
+          expect(mockSqs.sendMessage).to.have.been.calledOnceWithExactly(
+            'https://llmo-experimentation-engine-queue',
+            {
+              type: 'EXTEND_COMPLETED_EXPERIMENT',
+              geoExperimentId: GEO_EXP_ID,
+              triggeredBy: 'ops@example.com',
+            },
+          );
+          const body = await response.json();
+          expect(body.status).to.equal(STATUSES.COMPLETED);
+        });
+
+        it('uses the same fixed identity for updatedBy and the engine when the profile has no email', async () => {
+          mockGeoExperiment = completedExperiment();
+
+          await call('enableGeoExperimentAutoExtend', {
+            attributes: {
+              authInfo: new AuthInfo().withType('jwt').withProfile({ name: 'Ops' }).withAuthenticated(true),
+            },
+          });
+
+          expect(mockGeoExperiment.setUpdatedBy).to.have.been.calledOnceWith('geo-experiment-auto-extend');
+          expect(mockSqs.sendMessage.firstCall.args[1].triggeredBy).to.equal('geo-experiment-auto-extend');
+        });
+
+        it('returns 403 for a non-admin without saving or notifying the engine', async () => {
+          sandbox.stub(AccessControlUtil.prototype, 'hasAdminAccess').returns(false);
+          mockGeoExperiment = completedExperiment();
+
+          const response = await call('enableGeoExperimentAutoExtend');
+
+          expect(response.status).to.equal(403);
+          expect((await response.json()).message).to.equal('Only admins can extend a COMPLETED geo-experiment');
+          expect(mockGeoExperiment.setMetadata).to.not.have.been.called;
+          expect(mockGeoExperiment.save).to.not.have.been.called;
+          expect(mockSqs.sendMessage).to.not.have.been.called;
+        });
+
+        it('does not require admin to enable an experiment that is not COMPLETED', async () => {
+          sandbox.stub(AccessControlUtil.prototype, 'hasAdminAccess').returns(false);
+
+          const response = await call('enableGeoExperimentAutoExtend');
+
+          expect(response.status).to.equal(200);
+        });
+
+        it('returns 500 and logs when the engine cannot be notified after the save', async () => {
+          mockGeoExperiment = completedExperiment();
+          mockSqs.sendMessage.rejects(new Error('sqs down'));
+
+          const response = await call('enableGeoExperimentAutoExtend');
+
+          expect(response.status).to.equal(500);
+          expect((await response.json()).message).to.include('enable again to retry');
+          expect(mockGeoExperiment.save).to.have.been.calledOnce;
+          expect(context.log.error).to.have.been.calledWithMatch(
+            `Saved the extension of COMPLETED GeoExperiment ${GEO_EXP_ID}`,
+          );
+        });
+
+        it('grants the next window after Extension 1 completed, keeping the previous results', async () => {
+          mockGeoExperiment = completedExperiment({
+            phase: 'post_extension_impact_measurement_done',
+            metadata: {
+              extension: {
+                enabled: true, currentWindow: 2, maxWindows: 2,
+                completionReason: 'max_windows_reached',
+              },
+            },
+          });
+          const insightsList = [
+            { window: 1, location: 'post.json' }, { window: 2, location: 'extension-1.json' },
+          ];
+          mockGeoExperiment.getInsightsList = () => insightsList;
+          mockGeoExperiment.setInsightsList = sandbox.stub();
+
+          const response = await call('enableGeoExperimentAutoExtend');
+
+          expect(response.status).to.equal(202);
+          expect(mockGeoExperiment.setMetadata.firstCall.args[0].extension)
+            .to.include({ enabled: true, maxWindows: 3 });
+          expect(mockGeoExperiment.setInsightsList).to.not.have.been.called;
+          expect(mockSqs.sendMessage).to.have.been.calledOnce;
+        });
+
+        it('rejects inconsistent extension history without saving or notifying the engine', async () => {
+          mockGeoExperiment = completedExperiment({
+            metadata: { extension: { currentWindow: 3 } },
+          });
+
+          const response = await call('enableGeoExperimentAutoExtend');
+
+          expect(response.status).to.equal(400);
+          expect((await response.json()).message).to.include('inconsistent extension history');
+          expect(mockGeoExperiment.setMetadata).to.not.have.been.called;
+          expect(mockGeoExperiment.save).to.not.have.been.called;
+          expect(mockSqs.sendMessage).to.not.have.been.called;
+        });
+
+        it('returns 400 without notifying the engine after Extension 3 has been measured', async () => {
+          mockGeoExperiment = completedExperiment({
+            metadata: { extension: { enabled: true, currentWindow: 4 } },
+          });
+          mockGeoExperiment.getInsightsList = () => [
+            { window: 1, location: 'post.json' }, { window: 4, location: 'extension-3.json' },
+          ];
+
+          const response = await call('enableGeoExperimentAutoExtend');
+
+          expect(response.status).to.equal(400);
+          expect((await response.json()).message).to.include('maximum of 3 extension windows');
+          expect(mockGeoExperiment.save).to.not.have.been.called;
+          expect(mockSqs.sendMessage).to.not.have.been.called;
+        });
       });
 
       it('returns 400 for an unknown body field', async () => {
@@ -14302,6 +14454,16 @@ describe('Suggestions Controller', () => {
         expect(mockGeoExperiment.setMetadata.firstCall.args[0].extension).to.deep.equal({
           enabled: false, stopped: true, maxWindows: 4, windowSize: 14, currentWindow: 2,
         });
+      });
+
+      it('does not offer extension in the 400 for a COMPLETED experiment', async () => {
+        mockGeoExperiment = createMockGeoExperiment({ status: STATUSES.COMPLETED });
+        mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+
+        const response = await call('disableGeoExperimentAutoExtend');
+
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.not.include('COMPLETED experiment that can');
       });
 
       it('returns 200 without a write when auto-extend was never configured', async () => {

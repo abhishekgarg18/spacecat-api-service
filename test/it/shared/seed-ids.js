@@ -44,6 +44,10 @@ export const GEO_EXP_3_ID = 'ea333333-3333-4333-b333-333333333333';
 // extension starts, one inside an extension window.
 export const GEO_EXP_AUTO_EXTEND_IDLE_ID = 'ea444444-4444-4444-b444-444444444444';
 export const GEO_EXP_AUTO_EXTEND_RUNNING_ID = 'ea555555-5555-4555-b555-555555555555';
+// COMPLETED (SITE_1) after an extension already ran, so it cannot be extended again.
+export const GEO_EXP_AUTO_EXTEND_FINISHED_ID = 'ea666666-6666-4666-b666-666666666666';
+// COMPLETED (SITE_1) with window 1 results and no extension yet: an admin can extend it.
+export const GEO_EXP_AUTO_EXTEND_COMPLETED_ID = 'ea777777-7777-4777-b777-777777777777';
 
 // Serenity market-mirror Site (ORG_1): a Site that mirrors a Semrush market,
 // linked to BRAND_1 via a `brand_sites` row tagged type='serenity'. It is a

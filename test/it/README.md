@@ -84,7 +84,7 @@ test/it/
 | Sentiment Guidelines | `sentiment-guidelines.js` | GET/POST/PATCH/DELETE /sentiment/guidelines | ~10 |
 | Experiments | `experiments.js` | GET /experiments | ~5 |
 | Geo experiment insights | `geo-experiments.js` | GET /sites/:id/geo-experiments/:id?includeInsights=true, GET .../results | ~50 |
-| Geo experiment auto-extend | `geo-experiments.js` | POST /sites/:id/geo-experiments/:id/auto-extend/enable and /disable: `metadata.extension` set/stopped with the other metadata kept through a real save, body validation, terminal-status 400, tenant 403, other-site 404 | ~15 |
+| Geo experiment auto-extend | `geo-experiments.js` | POST /sites/:id/geo-experiments/:id/auto-extend/enable and /disable: `metadata.extension` set/stopped with the other metadata kept through a real save, body validation, FAILED/CANCELLED and disable-on-COMPLETED 400, extending a COMPLETED experiment (admin 202 with the engine message stubbed, persisted pending marker and override audit, non-admin 403, resume/advance through Extension 3), tenant 403, other-site 404 | ~15 |
 | Site Top Pages | `site-top-pages.js` | GET /top-pages, /by-source, /by-source/:geo | ~7 |
 | User Activities | `user-activities.js` | GET/POST /user-activities | ~6 |
 | Market Discovery | `market-discovery.js` | GET /v2/orgs/:id/brands/:id/market-discovery/{mentions,domains,sources,top-domains,daily-metrics,project-events,ai-summary,ai-insights} | ~20 |

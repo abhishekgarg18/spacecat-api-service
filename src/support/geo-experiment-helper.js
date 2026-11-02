@@ -524,6 +524,21 @@ export const AUTO_EXTEND_MIN_MAX_WINDOWS = 2;
 // Auto-extend can only change before the experiment reaches a terminal status.
 export const AUTO_EXTEND_CHANGEABLE_STATUSES = [STATUSES.GENERATING_BASELINE, STATUSES.IN_PROGRESS];
 
+// A COMPLETED experiment can still be extended (reopened by the engine) from these phases.
+export const EXTENDABLE_COMPLETED_PHASES = [
+  PHASES.IMPACT_MEASUREMENT_DONE,
+  PHASES.POST_ANALYSIS_DONE,
+  PHASES.POST_EXTENSION_IMPACT_MEASUREMENT_DONE,
+];
+
+const OVERRIDABLE_COMPLETION_REASONS = [
+  'not_eligible', 'stopped', 'window_failed', 'max_windows_reached',
+];
+
+const POST_ANALYSIS_INSIGHTS_WINDOW = 1;
+
+const FIRST_EXTENSION_WINDOW = POST_ANALYSIS_INSIGHTS_WINDOW + 1;
+
 // Experiment phases of the auto-extend loop, e.g. `post_extension_analysis_started`.
 const POST_EXTENSION_PHASE_PREFIX = 'post_extension_';
 
@@ -670,10 +685,125 @@ export function applyAutoExtend(metadata, enable, { maxWindows, phase } = {}) {
   };
 }
 
+// Match the engine: a located artifact marks a window measured; gaps are not backfilled and
+// multiple platform entries for the same window do not consume additional window numbers.
+function getNextExtensionWindow(insightsList) {
+  return insightsList.reduce((next, entry) => (
+    Number.isInteger(entry?.window) && hasText(entry.location)
+      ? Math.max(next, entry.window + 1)
+      : next
+  ), FIRST_EXTENSION_WINDOW);
+}
+
+/**
+ * Why a COMPLETED experiment cannot be extended, or `null` when it can. An operator may resume
+ * the next unmeasured window, up to three extension windows in total, overriding an engine
+ * "not eligible" decision if needed. The engine continues from the recorded per-platform runs
+ * in `insightsList`, so an older experiment that only has the legacy
+ * `insightsLocation` cannot be extended.
+ *
+ * @param {object} geoExperiment - a GeoExperiment model object.
+ * @returns {string|null}
+ */
+export function getCompletedExtendError(geoExperiment) {
+  const id = geoExperiment.getId();
+  const phase = geoExperiment.getPhase();
+  if (!EXTENDABLE_COMPLETED_PHASES.includes(phase)) {
+    return `GeoExperiment ${id} completed at phase '${phase}'; only an experiment completed at ${EXTENDABLE_COMPLETED_PHASES.map((p) => `'${p}'`).join(' or ')} can be extended`;
+  }
+  const insightsList = geoExperiment.getInsightsList();
+  const hasInitialResults = Array.isArray(insightsList) && insightsList.some((entry) => (
+    entry?.window === POST_ANALYSIS_INSIGHTS_WINDOW && hasText(entry?.location)));
+  if (!hasInitialResults) {
+    return `GeoExperiment ${id} has no post-analysis (window 1) entry in insightsList, which an extension continues from`;
+  }
+  const extension = geoExperiment.getMetadata()?.[EXTENSION_METADATA_KEY];
+  if (getNextExtensionWindow(insightsList) > EXTENSION_MAX_WINDOWS) {
+    return `GeoExperiment ${id} has reached the maximum of ${EXTENSION_MAX_WINDOWS - POST_ANALYSIS_INSIGHTS_WINDOW} extension windows`;
+  }
+  const reason = extension?.completionReason;
+  if (reason !== undefined && !OVERRIDABLE_COMPLETION_REASONS.includes(reason)) {
+    return `GeoExperiment ${id}: auto-extend already finished (${reason}) and cannot be enabled again`;
+  }
+  return null;
+}
+
+async function requestCompletedExtension(geoExperiment, { updatedBy }) {
+  const error = getCompletedExtendError(geoExperiment);
+  if (error) {
+    return { outcome: 'error', error };
+  }
+  const base = geoExperiment.getMetadata() ?? {};
+  const extension = isPlainObject(base[EXTENSION_METADATA_KEY])
+    ? { ...base[EXTENSION_METADATA_KEY] }
+    : {};
+  const now = new Date().toISOString();
+  if (extension.completionReason !== undefined) {
+    const history = extension.overriddenCompletionReasons ?? [];
+    if (!Array.isArray(history)) {
+      return {
+        outcome: 'error',
+        error: `GeoExperiment ${geoExperiment.getId()} has invalid extension override history`,
+      };
+    }
+    extension.overriddenCompletionReasons = [
+      ...history,
+      {
+        completionReason: extension.completionReason,
+        overriddenAt: now,
+        overriddenBy: updatedBy,
+      },
+    ];
+  }
+  // The engine's "not eligible" verdict is overridden: keep it for audits, then clear it so the
+  // extension can be enabled.
+  if (extension.completionReason === 'not_eligible') {
+    extension.overriddenEligibility = {
+      completionReason: extension.completionReason,
+      eligibility: extension.eligibility,
+      overriddenAt: now,
+      overriddenBy: updatedBy,
+    };
+  }
+  delete extension.completionReason;
+  delete extension.eligibility;
+  // A reopen is always exactly one extension window; the engine enforces the same.
+  const { metadata, error: applyError } = applyAutoExtend(
+    { ...base, [EXTENSION_METADATA_KEY]: extension },
+    true,
+    {
+      maxWindows: getNextExtensionWindow(geoExperiment.getInsightsList()),
+      phase: geoExperiment.getPhase(),
+    },
+  );
+  if (applyError) {
+    return {
+      outcome: 'error',
+      error: `GeoExperiment ${geoExperiment.getId()} has inconsistent extension history: ${applyError}`,
+    };
+  }
+  // Visible "pending" marker until the engine reopens it (the engine then sets reopenedAt).
+  metadata[EXTENSION_METADATA_KEY] = {
+    ...metadata[EXTENSION_METADATA_KEY],
+    reopenRequestedAt: now,
+    reopenRequestedBy: updatedBy,
+  };
+  geoExperiment.setMetadata(metadata);
+  geoExperiment.setUpdatedBy(updatedBy);
+  return { outcome: 'reopen_requested', geoExperiment: await geoExperiment.save(), metadata };
+}
+
 /**
  * The write path shared by the enable/disable endpoints and the Slack command: checks the
  * experiment can still change, applies the change and saves only when something changed.
  * Callers turn the outcome into their own response and log line.
+ *
+ * Enabling a COMPLETED experiment that can be extended (see getCompletedExtendError) saves the
+ * extension config (one extension window, `reopenRequestedAt/By`, overridden reasons under
+ * `overriddenCompletionReasons` and the legacy `overriddenEligibility` record) and returns
+ * `reopen_requested`: the caller must then ask the experimentation engine to reopen it
+ * (triggerGeoExperimentExtension). That bypasses the
+ * paid/trial rule, so callers must allow it for admins/operators only.
  *
  * @param {object} geoExperiment - a GeoExperiment model object.
  * @param {boolean} enable
@@ -682,10 +812,13 @@ export function applyAutoExtend(metadata, enable, { maxWindows, phase } = {}) {
  *   {outcome: 'not_changeable', status: string}
  *   | {outcome: 'error', error: string}
  *   | {outcome: 'unchanged'}
- *   | {outcome: 'updated', geoExperiment: object, metadata: object}>}
+ *   | {outcome: 'updated' | 'reopen_requested', geoExperiment: object, metadata: object}>}
  */
 export async function updateAutoExtend(geoExperiment, enable, { maxWindows, updatedBy } = {}) {
   const status = geoExperiment.getStatus();
+  if (enable && status === STATUSES.COMPLETED) {
+    return requestCompletedExtension(geoExperiment, { updatedBy });
+  }
   if (!isAutoExtendChangeable(status)) {
     return { outcome: 'not_changeable', status };
   }

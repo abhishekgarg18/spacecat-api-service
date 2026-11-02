@@ -105,6 +105,7 @@ import {
   getIsSummitPlgEnabled,
   isViewAsTrialRequest,
   triggerGeoExperimentImpactMeasurement,
+  triggerGeoExperimentExtension,
 } from '../support/utils.js';
 import AccessControlUtil, { X_PRODUCT_HEADER } from '../support/access-control-util.js';
 import { redactFeedbackContent } from '../support/feedback-redaction.js';
@@ -3604,9 +3605,13 @@ function SuggestionsController(ctx, sqs, env) {
   /**
    * Switches auto-extend on or off for one GeoExperiment by updating only `metadata.extension`
    * (the experimentation engine reads it at the end of window 1 and between extension windows).
-   * Only experiments that have not reached a terminal status can change: a COMPLETED, FAILED or
-   * CANCELLED experiment has nothing left to extend or stop. A no-op change is returned as is,
-   * without a write.
+   * Experiments that have not reached a terminal status can change either way. Admins can also
+   * enable a COMPLETED experiment with initial results and fewer than three measured extensions
+   * (see getCompletedExtendError; non-admins get 403). The config is saved and the engine is asked
+   * to reopen it for one extension window (202, the experiment stays COMPLETED until the engine
+   * picks it up). FAILED
+   * and CANCELLED experiments, and disabling a COMPLETED one, are rejected. A no-op change is
+   * returned as is, without a write.
    *
    * Read-modify-write on `metadata`: the engine also writes `metadata.extension` (e.g.
    * `currentWindow`) while a window runs, so the two writers can overwrite each other when they
@@ -3652,12 +3657,21 @@ function SuggestionsController(ctx, sqs, env) {
       return notFound('GeoExperiment not found');
     }
 
+    // Extending a COMPLETED experiment overrides the engine's paid/trial decision and buys more
+    // DRS runs, so only admins may do it; checked before anything is saved.
+    const isCompletedExtension = enable
+      && geoExperiment.getStatus() === GeoExperimentModel.STATUSES.COMPLETED;
+    if (isCompletedExtension && !accessControlUtil.hasAdminAccess()) {
+      return forbidden('Only admins can extend a COMPLETED geo-experiment');
+    }
+
+    const actor = profile?.email || 'geo-experiment-auto-extend';
     const result = await updateAutoExtend(geoExperiment, enable, {
       ...options,
-      updatedBy: profile?.email || 'geo-experiment-auto-extend',
+      updatedBy: actor,
     });
     if (result.outcome === 'not_changeable') {
-      return badRequest(`GeoExperiment ${geoExperimentId} is ${result.status}; auto-extend can only be changed while it is ${AUTO_EXTEND_CHANGEABLE_STATUSES.join(' or ')}.`);
+      return badRequest(`GeoExperiment ${geoExperimentId} is ${result.status}; auto-extend can only be changed while it is ${AUTO_EXTEND_CHANGEABLE_STATUSES.join(' or ')}${enable ? ', or enabled on a COMPLETED experiment that can still be extended' : ''}.`);
     }
     if (result.outcome === 'error') {
       return badRequest(result.error);
@@ -3665,8 +3679,18 @@ function SuggestionsController(ctx, sqs, env) {
     if (result.outcome === 'unchanged') {
       return ok(GeoExperimentDto.toJSON(geoExperiment));
     }
+    if (result.outcome === 'reopen_requested') {
+      try {
+        await triggerGeoExperimentExtension(geoExperimentId, actor, { sqs, env });
+      } catch (sendError) {
+        context.log.error(`[geo-experiment-auto-extend] Saved the extension of COMPLETED GeoExperiment ${geoExperimentId} (siteId: ${siteId}) but could not notify the experimentation engine; enabling again retries: ${sendError.message}`, sendError);
+        return internalServerError('Extension saved but the experimentation engine could not be notified; enable again to retry');
+      }
+      context.log.info(`[geo-experiment-auto-extend] Requested extension of COMPLETED GeoExperiment ${geoExperimentId} (siteId: ${siteId}, phase: ${geoExperiment.getPhase()}, by: ${actor})`);
+      return accepted(GeoExperimentDto.toJSON(result.geoExperiment));
+    }
 
-    context.log.info(`[geo-experiment-auto-extend] ${action}d for GeoExperiment ${geoExperimentId} (siteId: ${siteId}, phase: ${geoExperiment.getPhase()}, by: ${profile?.email || 'unknown'})`);
+    context.log.info(`[geo-experiment-auto-extend] ${action}d for GeoExperiment ${geoExperimentId} (siteId: ${siteId}, phase: ${geoExperiment.getPhase()}, by: ${actor})`);
     return ok(GeoExperimentDto.toJSON(result.geoExperiment));
   };
 

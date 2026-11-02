@@ -221,7 +221,7 @@ describe('AutoExtendCommand', () => {
       urls: ['https://a'],
       extension: { enabled: true, maxWindows: 4, windowSize: 14 },
     });
-    expect(experiment.setUpdatedBy).to.have.been.calledOnceWith('U01USER');
+    expect(experiment.setUpdatedBy).to.have.been.calledOnceWith('slack:U01USER');
     expect(experiment.save).to.have.been.calledOnce;
     expect(slackContext.say.firstCall.args[0])
       .to.match(/up to 4 measurement windows \(post-analysis plus 3 extensions\) of 14 runs/);
@@ -417,7 +417,112 @@ describe('AutoExtendCommand', () => {
     await command.handleExecution(['example.com', 'enable', GEO_EXP_ID], slackContext);
 
     expect(slackContext.say.firstCall.args[0]).to.match(/status 'FAILED' — auto-extend can only be changed/);
+    expect(slackContext.say.firstCall.args[0]).to.include('enabled on a COMPLETED experiment');
     expect(experiment.save).to.not.have.been.called;
+  });
+
+  it('tells the user to pass the id to extend a COMPLETED experiment', async () => {
+    setupExperiment(mockGeoExperiment({ status: 'COMPLETED' }));
+    const command = AutoExtendCommand(context);
+
+    await command.handleExecution(['example.com', 'enable'], slackContext);
+
+    expect(slackContext.say.firstCall.args[0]).to.include('To extend a COMPLETED experiment, pass its geoExperimentId.');
+  });
+
+  describe('a COMPLETED experiment named by id', () => {
+    const completedExperiment = (overrides = {}) => {
+      const experiment = mockGeoExperiment({
+        status: 'COMPLETED', phase: 'impact_measurement_done', ...overrides,
+      });
+      experiment.getInsightsList = () => [{ window: 1, location: 'post.json' }];
+      dataAccessStub.Site.findByBaseURL.resolves({ getId: () => 'site-1' });
+      dataAccessStub.GeoExperiment.findById.resolves(experiment);
+      return experiment;
+    };
+
+    beforeEach(() => {
+      context.sqs = { sendMessage: sinon.stub().resolves() };
+      context.env = { LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'queue-url' };
+    });
+
+    it('saves the next window after Extension 1 completed and asks the engine to reopen it', async () => {
+      const experiment = completedExperiment({
+        phase: 'post_extension_impact_measurement_done',
+        metadata: {
+          extension: {
+            enabled: true, currentWindow: 2, maxWindows: 2, completionReason: 'max_windows_reached',
+          },
+        },
+      });
+      experiment.getInsightsList = () => [
+        { window: 1, location: 'post.json' }, { window: 2, location: 'extension-1.json' },
+      ];
+      const command = AutoExtendCommand(context);
+
+      await command.handleExecution(['example.com', 'enable', GEO_EXP_ID], slackContext);
+
+      expect(experiment.save).to.have.been.calledOnce;
+      expect(experiment.setMetadata.firstCall.args[0].extension)
+        .to.include({ enabled: true, maxWindows: 3 });
+      expect(context.sqs.sendMessage).to.have.been.calledOnceWithExactly('queue-url', {
+        type: 'EXTEND_COMPLETED_EXPERIMENT',
+        geoExperimentId: GEO_EXP_ID,
+        triggeredBy: 'slack:U01USER',
+      });
+      expect(slackContext.say.firstCall.args[0]).to.match(/Extension requested for COMPLETED GeoExperiment/);
+      expect(context.log.info.firstCall.args[0]).to.include('by: slack:U01USER');
+    });
+
+    it('falls back to default identities when Slack gives no user', async () => {
+      completedExperiment();
+      slackContext.user = undefined;
+      const command = AutoExtendCommand(context);
+
+      await command.handleExecution(['example.com', 'enable', GEO_EXP_ID], slackContext);
+
+      expect(context.sqs.sendMessage.firstCall.args[1].triggeredBy).to.equal('slack-auto-extend');
+      expect(context.log.info.firstCall.args[0]).to.include('by: slack-auto-extend');
+    });
+
+    it('reports a failed engine notification after saving', async () => {
+      const experiment = completedExperiment();
+      context.sqs.sendMessage.rejects(new Error('sqs down'));
+      context.log.error = sinon.spy();
+      const command = AutoExtendCommand(context);
+
+      await command.handleExecution(['example.com', 'enable', GEO_EXP_ID], slackContext);
+
+      expect(experiment.save).to.have.been.calledOnce;
+      expect(context.log.error.firstCall.args[0]).to.include(`Saved the extension of COMPLETED GeoExperiment ${GEO_EXP_ID}`);
+      expect(slackContext.say.firstCall.args[0]).to.match(/could not be notified\. Run the command again to retry/);
+    });
+
+    it('reports why it cannot be extended', async () => {
+      const experiment = completedExperiment({
+        metadata: { extension: { enabled: true, currentWindow: 4 } },
+      });
+      experiment.getInsightsList = () => [
+        { window: 1, location: 'post.json' }, { window: 4, location: 'extension-3.json' },
+      ];
+      const command = AutoExtendCommand(context);
+
+      await command.handleExecution(['example.com', 'enable', GEO_EXP_ID], slackContext);
+
+      expect(slackContext.say.firstCall.args[0]).to.match(/maximum of 3 extension windows/);
+      expect(experiment.save).to.not.have.been.called;
+      expect(context.sqs.sendMessage).to.not.have.been.called;
+    });
+
+    it('does not offer extension when disabling', async () => {
+      completedExperiment();
+      const command = AutoExtendCommand(context);
+
+      await command.handleExecution(['example.com', 'disable', GEO_EXP_ID], slackContext);
+
+      expect(slackContext.say.firstCall.args[0]).to.match(/can only be changed while/);
+      expect(slackContext.say.firstCall.args[0]).to.not.include('enabled on a COMPLETED experiment');
+    });
   });
 
   it('refuses to enable an extension the engine has already finished', async () => {
