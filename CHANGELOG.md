@@ -1,3 +1,10 @@
+# [1.911.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.910.1...v1.911.0) (2026-11-02)
+
+
+### Features
+
+* **opportunity-view:** prerender modes, summary flag and the app's high-impact scores (LLMO-8464) ([#332](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/332)) ([2be1a44](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2be1a445a6f0fd135abf9bb023e6a84af4046249)), closes [hi#impact](https://github.com/hi/issues/impact) [#109](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/109) [Hi#level](https://github.com/Hi/issues/level) [#109](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/109) [hi#impact](https://github.com/hi/issues/impact)
+
 ## [1.910.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.910.0...v1.910.1) (2026-11-02)
 
 
