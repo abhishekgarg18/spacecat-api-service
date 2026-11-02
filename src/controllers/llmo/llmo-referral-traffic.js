@@ -27,8 +27,8 @@ import {
 
 // Read-time rotation of the two frozen demo sites' referral data lives entirely
 // in the wrapped PostgREST client injected by withReferralTrafficAuth; handlers
-// call client.rpc(...) unaware of rotation. The one exception is /weeks, whose
-// window is a pure function of now() (not a client fetch) — it still reads this.
+// call client.rpc(...) unaware of rotation. The direct table reads in /weeks and
+// /has-data also consult this so their existence checks include canned rows.
 const rotationCtx = (siteId) => rotationContext(siteId, 'referral');
 
 /**
@@ -906,9 +906,8 @@ export function createReferralTrafficBusinessImpactHandler(getSiteAndValidateAcc
  * All referral sources probed by has-data, in resolution-priority order.
  *
  * Business Impact sources (adobe_analytics, cja, ga4) rank ABOVE the Traffic
- * Insights sources (cdn, optel): a site connected to an analytics provider
- * should resolve to it first. The has-data response preserves this order in
- * availableSources so callers pick the first entry as the active source.
+ * Insights sources (cdn, optel) within each recency tier. availableSources
+ * lists recent sources first, then historical-only sources, in this order.
  *
  * NOTE: this list is intentionally broader than the Traffic Insights tab
  * (optel/cdn). Consumers that only care about Traffic Insights must filter
@@ -916,8 +915,9 @@ export function createReferralTrafficBusinessImpactHandler(getSiteAndValidateAcc
  */
 export const REFERRAL_HAS_DATA_SOURCES = ['adobe_analytics', 'cja', 'ga4', 'cdn', 'optel'];
 export const REFERRAL_HAS_DATA_TABLES = REFERRAL_HAS_DATA_SOURCES.map((s) => SOURCE_TO_TABLE[s]);
-// ~60 weeks; UI can only query the last 52 weeks, so this hides no visible data
-// while letting Postgres prune old traffic_date-RANGE referral traffic partitions.
+
+// UTC date arithmetic covers four complete local ISO weeks across timezones.
+const HAS_DATA_RECENT_DAYS = 35;
 const HAS_DATA_LOOKBACK_DAYS = 420;
 
 /**
@@ -931,12 +931,15 @@ const HAS_DATA_LOOKBACK_DAYS = 420;
  *     availableSources: Array<'adobe_analytics'|'cja'|'ga4'|'cdn'|'optel'>,
  *     activeSource: 'adobe_analytics'|'cja'|'ga4'|'cdn'|'optel'|null }
  *
- * availableSources lists whichever sources have at least one row for the site,
- * in resolution-priority order (adobe_analytics > cja > ga4 > cdn > optel).
- * activeSource mirrors the first entry. hasData is true iff
- * availableSources is non-empty.
+ * For normal sites, hasData is true when at least one source has a row from
+ * today UTC minus 420 days through today, inclusive. availableSources lists
+ * sources with a row from today UTC minus 35 days through today first, followed
+ * by historical-only sources. Each group uses adobe_analytics > cja > ga4 >
+ * cdn > optel priority.
+ * activeSource mirrors the first entry, or null when no source has data.
+ * Rotated demo sites continue to check their frozen rows without date bounds.
  *
- * All source tables are checked in parallel with limit(1) — no RPC required.
+ * All source tables are checked in parallel with order/limit(1) — no RPC required.
  * Fails closed: if any query errors, returns 500 rather than a partial result.
  */
 export function createReferralTrafficHasDataHandler(getSiteAndValidateAccess) {
@@ -946,22 +949,31 @@ export function createReferralTrafficHasDataHandler(getSiteAndValidateAccess) {
       getSiteAndValidateAccess,
       'has-data',
       async (ctx, client, siteId) => {
+        const rot = rotationCtx(siteId);
+        const today = new Date();
+        const endDate = today.toISOString().slice(0, 10);
+        const recentStart = new Date(today);
+        recentStart.setUTCDate(recentStart.getUTCDate() - HAS_DATA_RECENT_DAYS);
+        const recentDate = recentStart.toISOString().slice(0, 10);
+        const lookbackStart = new Date(today);
+        lookbackStart.setUTCDate(lookbackStart.getUTCDate() - HAS_DATA_LOOKBACK_DAYS);
+        const startDate = lookbackStart.toISOString().slice(0, 10);
         let results;
         try {
-          const lookback = new Date(Date.now() - HAS_DATA_LOOKBACK_DAYS * 86400000)
-            .toISOString()
-            .slice(0, 10);
           // LLMO-7315: has-data is deliberately NOT scoped by urlPathPrefix. The
           // UI calls has-data on the domain-ROOT siteId (no prefix) so a sub-path
           // view inherits the domain's "configured" verdict; keying this probe on
           // site_id only keeps that inheritance intact.
           results = await Promise.all(
-            REFERRAL_HAS_DATA_TABLES.map((table) => client
-              .from(table)
-              .select('traffic_date')
-              .eq('site_id', siteId)
-              .gte('traffic_date', lookback)
-              .limit(1)),
+            REFERRAL_HAS_DATA_TABLES.map((table) => {
+              let query = client.from(table).select('traffic_date').eq('site_id', siteId);
+              // Like /weeks, rotated demos probe canned rows without real-date bounds.
+              if (!rot.rotate) {
+                query = query.gte('traffic_date', startDate).lte('traffic_date', endDate);
+                query = query.order('traffic_date', { ascending: false });
+              }
+              return query.limit(1);
+            }),
           );
         } catch (err) {
           ctx.log.error(`Referral traffic has-data PostgREST error: ${err.message} (siteId=${siteId})`);
@@ -975,9 +987,19 @@ export function createReferralTrafficHasDataHandler(getSiteAndValidateAccess) {
           }
         }
 
-        const availableSources = REFERRAL_HAS_DATA_SOURCES.filter(
-          (_, i) => (results[i].data || []).length > 0,
-        );
+        const recentSources = [];
+        const historicalSources = [];
+        REFERRAL_HAS_DATA_SOURCES.forEach((source, i) => {
+          const row = results[i].data?.[0];
+          if (row) {
+            if (rot.rotate || row.traffic_date >= recentDate) {
+              recentSources.push(source);
+            } else {
+              historicalSources.push(source);
+            }
+          }
+        });
+        const availableSources = [...recentSources, ...historicalSources];
         const activeSource = availableSources[0] ?? null;
         return cachedOk({
           hasData: availableSources.length > 0,

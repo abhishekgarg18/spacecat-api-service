@@ -14,19 +14,22 @@ import { expect } from 'chai';
 
 import { SITE_1_ID, SITE_2_ID, SITE_3_ID } from '../seed-ids.js';
 
+function utcDateOffset(days) {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
 /**
  * Shared LLMO Referral Traffic endpoint tests.
  *
  * Covers the has-data handler widened in LLMO-5599:
  *   GET /sites/:siteId/referral-traffic/has-data
  *
- * The handler now probes ALL five referral source tables
- * (referral_traffic_{adobe_analytics,cja,ga4,cdn,optel}) via a direct
- * PostgREST table existence check (LIMIT 1) and returns `availableSources`
- * in resolution-priority order (adobe_analytics > cja > ga4 > cdn > optel),
- * with hasData true iff any source has rows. Because this is a plain table
- * read (not an RPC), it does not depend on the RPC-signature migrations the
- * url-inspector IT is waiting on.
+ * The handler probes all five referral source tables for the latest row within
+ * the last 420 UTC days. Available sources with rows in the last 35 UTC days
+ * precede historical-only sources; each tier uses resolution priority
+ * (adobe_analytics > cja > ga4 > cdn > optel).
  *
  * NOTE on referral seeding:
  *   The baseline IT seed does not populate the partitioned referral_traffic_*
@@ -36,8 +39,8 @@ import { SITE_1_ID, SITE_2_ID, SITE_3_ID } from '../seed-ids.js';
  *
  * @param {() => object} getHttpClient - Getter returning the initialized HTTP client
  * @param {() => Promise<void>} resetData - Truncates all data and re-seeds baseline
- * @param {(siteId: string, sources: string[]) => void} seedReferralPresence -
- *   Seeds referral source presence for a site (see seed.js).
+ * @param {(siteId: string, sources: string[], datesBySource?: Object<string, string>) => void}
+ *   seedReferralPresence - Seeds referral presence, optionally with UTC dates (see seed.js).
  */
 export default function llmoReferralTrafficTests(getHttpClient, resetData, seedReferralPresence) {
   describe('LLMO Referral Traffic — has-data handler (LLMO-5599)', () => {
@@ -73,6 +76,15 @@ export default function llmoReferralTrafficTests(getHttpClient, resetData, seedR
       // Clear the referral tables after each case so presence rows don't leak.
       afterEach(() => seedReferralPresence(SITE_1_ID, []));
 
+      it('rejects unknown seed sources without deleting existing rows', async () => {
+        seedReferralPresence(SITE_1_ID, ['cdn']);
+        expect(() => seedReferralPresence(SITE_1_ID, ['cdn', 'unknown']))
+          .to.throw('Unknown referral source: unknown');
+        const res = await getHttpClient().admin.get(hasDataPath(SITE_1_ID));
+        expect(res.status).to.equal(200);
+        expect(res.body.availableSources).to.deep.equal(['cdn']);
+      });
+
       it('returns only sources that have rows, in backend priority order (excludes absent sources)', async () => {
         // Seed a 2-source subset (cdn written first) with the other three
         // absent: the response must drop the absent sources and order the
@@ -105,6 +117,55 @@ export default function llmoReferralTrafficTests(getHttpClient, resetData, seedR
         expect(res.body.hasData).to.equal(true);
         expect(res.body.availableSources).to.deep.equal(['adobe_analytics', 'cja', 'ga4', 'cdn', 'optel']);
         expect(res.body.activeSource).to.equal('adobe_analytics');
+      });
+
+      it('prefers fresh CDN over historical Adobe Analytics', async () => {
+        seedReferralPresence(SITE_1_ID, ['adobe_analytics', 'cdn'], {
+          adobe_analytics: utcDateOffset(-40),
+          cdn: utcDateOffset(0),
+        });
+        const res = await getHttpClient().admin.get(hasDataPath(SITE_1_ID));
+        expect(res.status).to.equal(200);
+        expect(res.body.hasData).to.equal(true);
+        expect(res.body.availableSources).to.deep.equal(['cdn', 'adobe_analytics']);
+        expect(res.body.activeSource).to.equal('cdn');
+      });
+
+      it('preserves priority among historical-only sources', async () => {
+        seedReferralPresence(SITE_1_ID, ['cdn', 'adobe_analytics'], {
+          adobe_analytics: utcDateOffset(-90),
+          cdn: utcDateOffset(-40),
+        });
+        const res = await getHttpClient().admin.get(hasDataPath(SITE_1_ID));
+        expect(res.status).to.equal(200);
+        expect(res.body.hasData).to.equal(true);
+        expect(res.body.availableSources).to.deep.equal(['adobe_analytics', 'cdn']);
+        expect(res.body.activeSource).to.equal('adobe_analytics');
+      });
+
+      it('excludes future-only rows', async () => {
+        seedReferralPresence(SITE_1_ID, ['adobe_analytics'], {
+          adobe_analytics: utcDateOffset(5),
+        });
+        const res = await getHttpClient().admin.get(hasDataPath(SITE_1_ID));
+        expect(res.status).to.equal(200);
+        expect(res.body.hasData).to.equal(false);
+        expect(res.body.availableSources).to.deep.equal([]);
+        expect(res.body.activeSource).to.equal(null);
+      });
+
+      it('includes the UTC recency and lookback boundaries but excludes older rows', async () => {
+        seedReferralPresence(SITE_1_ID, ['adobe_analytics', 'cja', 'ga4', 'cdn'], {
+          adobe_analytics: utcDateOffset(-36),
+          cja: utcDateOffset(-421),
+          ga4: utcDateOffset(-420),
+          cdn: utcDateOffset(-35),
+        });
+        const res = await getHttpClient().admin.get(hasDataPath(SITE_1_ID));
+        expect(res.status).to.equal(200);
+        expect(res.body.hasData).to.equal(true);
+        expect(res.body.availableSources).to.deep.equal(['cdn', 'adobe_analytics', 'ga4']);
+        expect(res.body.activeSource).to.equal('cdn');
       });
 
       it('keeps source presence isolated by site and denies out-of-org user access', async () => {

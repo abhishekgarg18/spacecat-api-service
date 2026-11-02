@@ -6604,13 +6604,27 @@ llmo-referral-traffic-has-data:
       - llmo
     summary: Whether the site has referral traffic data
     description: |
-      Returns whether the site has any referral traffic data and which sources
-      are available. Uses a direct table existence check (no RPC). Ignores the
-      `source` query param. Response is cacheable. `availableSources` lists all
-      sources with data in resolution-priority order
-      (`adobe_analytics` > `cja` > `ga4` > `cdn` > `optel`); callers use the
-      first entry as the active source. `activeSource` exposes that highest-priority
-      source directly, or null when no source has data.
+      Returns whether the site has referral traffic data and which sources are
+      available. Uses a direct table existence check (no RPC). Ignores the
+      `source` query param. Response is cacheable. For normal sites, availability
+      is evaluated from 420 days before today's UTC date through today (UTC,
+      inclusive), computed once per request. Future-dated rows are excluded.
+      `hasData` is true if any source has data within this window.
+      `availableSources` lists sources with data from 35 days before today's UTC
+      date through today first, followed by sources with only older data within
+      the 420-day window. Within each tier, sources follow resolution priority
+      (`adobe_analytics` > `cja` > `ga4` > `cdn` > `optel`). `activeSource`
+      is the first entry, or null when no source has data. The 35-day window
+      covers the four complete local ISO weeks shown by the UI across timezones
+      and week rollovers, including the timezone boundary, as well as default
+      rolling 28-day API queries.
+      This endpoint accepts no date range parameters; its query parameters and
+      response shape are unchanged. For configured demo sites whose canned
+      referral data is rotated to current periods, source availability uses an
+      existence check without real-date bounds, consistent with the rotated data
+      and the weeks endpoint.
+      The agentic-traffic/has-data endpoint is intentionally unchanged and
+      continues to check unbounded data existence, unlike this referral endpoint.
     operationId: getReferralTrafficHasData
     responses:
       '200':

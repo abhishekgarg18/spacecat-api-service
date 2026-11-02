@@ -230,13 +230,19 @@ const REFERRAL_SOURCE_TABLES = {
  * Seeds referral-traffic source *presence* for the has-data IT.
  *
  * Clears all five `referral_traffic_*` tables, then inserts one minimal row per
- * requested source so `GET /sites/:siteId/referral-traffic/has-data` reports
- * exactly those sources (in the backend's resolution-priority order).
+ * requested source. Dates default to today UTC and can be overridden per source
+ * via `datesBySource`. Unknown sources throw before any Docker call.
  *
- * Rows go into an on-demand far-future (2099) partition: the has-data lower
- * bound accepts them, and a 2099 range can't collide with the image's real
- * monthly partitions. Runs as the `postgres` superuser via psql to bypass
- * PostgREST role grants + partition routing.
+ * Partitions: each row is inserted per its date's month. The image is assumed
+ * to ship a partition for the CURRENT month; for any other month (or if the
+ * current-month partition is missing) only the "no partition of relation"
+ * check_violation is caught and a `<table>_itseed_YYYY_MM` partition for that
+ * calendar month is created, then the insert is retried. Any other
+ * check_violation is re-raised. If an existing partition (e.g. a default or
+ * differently-bounded one) overlaps the month, the CREATE fails and
+ * ON_ERROR_STOP surfaces it rather than hiding the overlap. Created
+ * partitions persist and are emptied (not dropped) by later calls.
+ * Runs as postgres via psql to bypass grants.
  *
  * Keep siteId/source inputs trusted constants only (canonical seed UUIDs and
  * the whitelisted source-to-table map), never request-derived values.
@@ -244,30 +250,43 @@ const REFERRAL_SOURCE_TABLES = {
  * @param {string} siteId  Site the rows belong to (a canonical seed UUID).
  * @param {Array<'optel'|'cdn'|'adobe_analytics'|'ga4'|'cja'>} sources Sources to
  *   mark present; pass [] to clear all five (test cleanup).
+ * @param {Object<string, string>} datesBySource UTC date (YYYY-MM-DD) per source.
  */
-export function seedReferralPresence(siteId, sources = []) {
+export function seedReferralPresence(siteId, sources = [], datesBySource = {}) {
+  sources.forEach((source) => {
+    if (!Object.hasOwn(REFERRAL_SOURCE_TABLES, source)) {
+      throw new Error(`Unknown referral source: ${source}`);
+    }
+  });
+  const today = new Date().toISOString().slice(0, 10);
   const statements = [
     ...Object.values(REFERRAL_SOURCE_TABLES).map((t) => `DELETE FROM ${t};`),
-    ...sources.flatMap((source) => {
+    ...sources.map((source) => {
       const table = REFERRAL_SOURCE_TABLES[source];
-      return [
-        `CREATE TABLE IF NOT EXISTS ${table}_itseed PARTITION OF ${table} FOR VALUES FROM ('2099-01-01') TO ('2099-02-01');`,
-        `INSERT INTO ${table} (site_id, traffic_date, url_path, pageviews) VALUES ('${siteId}', '2099-01-15', '/it-seed', 1);`,
-      ];
+      const date = datesBySource[source] ?? today;
+      const [year, month] = date.split('-').map(Number);
+      const monthStart = `${date.slice(0, 7)}-01`;
+      const nextMonth = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+      const insert = `INSERT INTO ${table} (site_id, traffic_date, url_path, pageviews) VALUES ('${siteId}', '${date}', '/it-seed', 1);`;
+      return `DO $$ BEGIN ${insert} EXCEPTION WHEN check_violation THEN `
+        + "IF SQLERRM LIKE 'no partition of relation%' THEN "
+        + `CREATE TABLE IF NOT EXISTS ${table}_itseed_${date.slice(0, 7).replace('-', '_')} `
+        + `PARTITION OF ${table} FOR VALUES FROM ('${monthStart}') TO ('${nextMonth}'); `
+        + `${insert} ELSE RAISE; END IF; END; $$;`;
     }),
   ];
-  execSync(
-    `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -v ON_ERROR_STOP=1 -c "${statements.join(' ')}"`,
-    { stdio: 'pipe', timeout: 10_000 },
-  );
+  execFileSync('docker', [
+    'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', POSTGRES_DB,
+    '-v', 'ON_ERROR_STOP=1', '-c', statements.join(' '),
+  ], { stdio: 'pipe', timeout: 10_000 });
 }
 
 /**
  * Seeds `site_traffic_adobe_analytics` rows for the site-traffic IT.
  *
  * Clears the table, then inserts the given rows. Rows go into an on-demand
- * far-future (2099) partition, like seedReferralPresence, so they cannot
- * collide with the image's real monthly partitions. Runs as the `postgres`
+ * far-future (2099) partition, so they cannot collide with the image's real
+ * monthly partitions. Runs as the `postgres`
  * superuser via psql: the table is written only by the import RPC in
  * production, and that RPC needs S3.
  *

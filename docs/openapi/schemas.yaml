@@ -16925,18 +16925,23 @@ ReferralTrafficBusinessImpactSource:
 
 ReferralTrafficHasData:
   type: object
-  description: Whether the site has referral traffic data and which sources are available
+  description: Whether the site has referral traffic data within 420 days through today (UTC, inclusive) and which sources are available. Configured rotated demo sites use an unbounded existence check.
   properties:
     hasData:
       type: boolean
+      description: True when any source has data within the 420-day window through today (UTC, inclusive), or when a configured rotated demo site has data.
       example: true
     availableSources:
       type: array
       description: >-
-        Sources that have data for the site, in resolution-priority order
-        (`adobe_analytics` > `cja` > `ga4` > `cdn` > `optel`). Callers use the
-        first entry as the active source. The ARRAY order — not the `enum`
-        order, which is an unordered set — is the priority contract.
+        For normal sites, sources with data from 35 days before today through
+        today (UTC, inclusive) are listed first, followed by sources with only
+        older data within 420 days of today. Future-dated rows are excluded.
+        Within each tier, sources follow resolution-priority order
+        (`adobe_analytics` > `cja` > `ga4` > `cdn` > `optel`). Configured rotated
+        demo sites use an unbounded existence check and resolution-priority order.
+        The ARRAY order — not the `enum` order, which is an unordered set — is
+        the contract.
       items:
         type: string
         enum: [adobe_analytics, cja, ga4, cdn, optel]
@@ -16944,7 +16949,7 @@ ReferralTrafficHasData:
     activeSource:
       type: [string, 'null']
       enum: [adobe_analytics, cja, ga4, cdn, optel, null]
-      description: The highest-priority available source (`availableSources[0]`) or null when none.
+      description: The first entry in `availableSources` (recent sources before historical-only sources, ordered by priority within each tier), or null when none.
       example: adobe_analytics
   required:
     - hasData

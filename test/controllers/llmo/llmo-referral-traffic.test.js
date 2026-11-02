@@ -31,6 +31,7 @@ import {
   REFERRAL_HAS_DATA_SOURCES,
   REFERRAL_HAS_DATA_TABLES,
 } from '../../../src/controllers/llmo/llmo-referral-traffic.js';
+import { ROTATION_CONFIG } from '../../../src/controllers/llmo/traffic-rotation.js';
 
 use(sinonChai);
 
@@ -79,23 +80,71 @@ const HAS_DATA_TABLES = [
 /**
  * Chain-based client for the /has-data handler.
  *
+ * @param {sinon.SinonSandbox} testSandbox - Per-test sandbox.
  * @param {Record<string, object>} resultsByTable  - Per-table PostgREST results.
  *   Defaults to { data: [], error: null } for any table not specified.
  */
-function makeHasDataChainClient(resultsByTable = {}) {
+function makeHasDataChainClient(testSandbox, resultsByTable = {}) {
   const makeChain = (result) => ({
-    select: sinon.stub().returnsThis(),
-    eq: sinon.stub().returnsThis(),
-    gte: sinon.stub().returnsThis(),
-    limit: sinon.stub().resolves(result),
+    select: testSandbox.stub().returnsThis(),
+    eq: testSandbox.stub().returnsThis(),
+    gte: testSandbox.stub().returnsThis(),
+    lte: testSandbox.stub().returnsThis(),
+    order: testSandbox.stub().returnsThis(),
+    limit: testSandbox.stub().resolves(result),
   });
   const chains = {};
-  const fromStub = sinon.stub();
+  const fromStub = testSandbox.stub();
   for (const table of HAS_DATA_TABLES) {
     chains[table] = makeChain(resultsByTable[table] ?? { data: [], error: null });
     fromStub.withArgs(table).returns(chains[table]);
   }
   return { from: fromStub, chains };
+}
+
+// Exercise the date and site filters rather than returning preselected results.
+function makeFilteringHasDataClient(rowsByTable, testSandbox) {
+  const chains = {};
+  const client = {
+    chains,
+    from: testSandbox.stub().callsFake((table) => {
+      const filters = [];
+      let ordering;
+      const chain = {
+        select: testSandbox.stub().returnsThis(),
+        eq: testSandbox.stub().callsFake((column, value) => {
+          filters.push((row) => row[column] === value);
+          return chain;
+        }),
+        gte: testSandbox.stub().callsFake((column, value) => {
+          filters.push((row) => row[column] >= value);
+          return chain;
+        }),
+        lte: testSandbox.stub().callsFake((column, value) => {
+          filters.push((row) => row[column] <= value);
+          return chain;
+        }),
+        order: testSandbox.stub().callsFake((column, { ascending }) => {
+          ordering = { column, ascending };
+          return chain;
+        }),
+        limit: testSandbox.stub().callsFake(async (count) => {
+          const rows = (rowsByTable[table] || [])
+            .filter((row) => filters.every((filter) => filter(row)));
+          if (ordering) {
+            rows.sort((a, b) => {
+              const { column, ascending } = ordering;
+              return a[column].localeCompare(b[column]) * (ascending ? 1 : -1);
+            });
+          }
+          return { data: rows.slice(0, count), error: null };
+        }),
+      };
+      chains[table] = chain;
+      return chain;
+    }),
+  };
+  return client;
 }
 
 function makeContext(overrides = {}) {
@@ -1220,8 +1269,8 @@ describe('llmo-referral-traffic', () => {
   });
 
   // ── /has-data ─────────────────────────────────────────────────────────────
-  // Checks ALL referral sources and returns availableSources in
-  // resolution-priority order (adobe_analytics > cja > ga4 > cdn > optel).
+  // Checks ALL referral sources, ordering recent sources before historical-only
+  // sources and using provider priority within each group.
 
   const ROW = { traffic_date: '2026-01-05' };
 
@@ -1238,7 +1287,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('returns hasData:true and availableSources:["optel"] when only optel has records', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_optel: { data: [ROW], error: null },
       });
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
@@ -1252,7 +1301,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('returns hasData:true and availableSources:["cdn"] when only cdn has records', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_cdn: { data: [ROW], error: null },
       });
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
@@ -1266,7 +1315,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('returns availableSources:["cdn","optel"] (cdn before optel) when both Traffic Insights sources have records', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_optel: { data: [ROW], error: null },
         referral_traffic_cdn: { data: [ROW], error: null },
       });
@@ -1281,7 +1330,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('returns hasData:true and availableSources:["adobe_analytics"] when only adobe_analytics has records', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_adobe_analytics: { data: [ROW], error: null },
       });
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
@@ -1295,7 +1344,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('ranks Business Impact sources above Traffic Insights (adobe_analytics before cdn)', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_adobe_analytics: { data: [ROW], error: null },
         referral_traffic_cdn: { data: [ROW], error: null },
       });
@@ -1309,6 +1358,7 @@ describe('llmo-referral-traffic', () => {
 
     it('preserves full priority order (adobe_analytics > cja > ga4 > cdn > optel) when all sources have records', async () => {
       const client = makeHasDataChainClient(
+        sandbox,
         Object.fromEntries(HAS_DATA_TABLES.map((t) => [t, { data: [ROW], error: null }])),
       );
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
@@ -1320,7 +1370,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('orders non-adjacent combos correctly (ga4 before optel)', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_ga4: { data: [ROW], error: null },
         referral_traffic_optel: { data: [ROW], error: null },
       });
@@ -1333,7 +1383,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('orders non-adjacent combos correctly (cja before cdn)', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_cja: { data: [ROW], error: null },
         referral_traffic_cdn: { data: [ROW], error: null },
       });
@@ -1346,7 +1396,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('returns availableSources:["cja"] when only cja has records', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_cja: { data: [ROW], error: null },
       });
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
@@ -1359,7 +1409,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('returns availableSources:["ga4"] when only ga4 has records', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_ga4: { data: [ROW], error: null },
       });
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
@@ -1372,7 +1422,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('returns hasData:false and availableSources:[] when all sources are empty', async () => {
-      const client = makeHasDataChainClient();
+      const client = makeHasDataChainClient(sandbox);
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
         makeContext({ client }),
       );
@@ -1387,7 +1437,7 @@ describe('llmo-referral-traffic', () => {
       const nullResults = Object.fromEntries(
         HAS_DATA_TABLES.map((t) => [t, { data: null, error: null }]),
       );
-      const client = makeHasDataChainClient(nullResults);
+      const client = makeHasDataChainClient(sandbox, nullResults);
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
         makeContext({ client }),
       );
@@ -1399,7 +1449,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('returns 500 and fails closed when one source errors (even if the other has data)', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_optel: { data: [ROW], error: null },
         referral_traffic_cdn: { data: null, error: { message: 'cdn-fail' } },
       });
@@ -1410,7 +1460,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('fails closed (500) and logs the table when a Business Impact source is the sole errorer', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_ga4: { data: null, error: { message: 'ga4-fail' } },
         referral_traffic_cdn: { data: [ROW], error: null },
       });
@@ -1424,7 +1474,7 @@ describe('llmo-referral-traffic', () => {
       const errorResults = Object.fromEntries(
         HAS_DATA_TABLES.map((t) => [t, { data: null, error: { message: `${t}-fail` } }]),
       );
-      const client = makeHasDataChainClient(errorResults);
+      const client = makeHasDataChainClient(sandbox, errorResults);
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
         makeContext({ client }),
       );
@@ -1432,7 +1482,7 @@ describe('llmo-referral-traffic', () => {
     });
 
     it('logs the erroring table name and siteId on PostgREST error', async () => {
-      const client = makeHasDataChainClient({
+      const client = makeHasDataChainClient(sandbox, {
         referral_traffic_cdn: { data: null, error: { message: 'cdn-pg-fail' } },
       });
       const ctx = makeContext({ client });
@@ -1444,43 +1494,236 @@ describe('llmo-referral-traffic', () => {
 
     it('returns 500 when limit() rejects (thrown error from PostgREST client)', async () => {
       const throwingChain = {
-        select: sinon.stub().returnsThis(),
-        eq: sinon.stub().returnsThis(),
-        gte: sinon.stub().returnsThis(),
-        limit: sinon.stub().rejects(new Error('network timeout')),
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        gte: sandbox.stub().returnsThis(),
+        lte: sandbox.stub().returnsThis(),
+        order: sandbox.stub().returnsThis(),
+        limit: sandbox.stub().rejects(new Error('network timeout')),
       };
-      const ctx = makeContext({ client: { from: sinon.stub().returns(throwingChain) } });
+      const ctx = makeContext({ client: { from: sandbox.stub().returns(throwingChain) } });
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(ctx);
       expect(res.status).to.equal(500);
     });
 
-    it('queries all five referral source tables with the site id and lookback bound, once each', async () => {
-      const client = makeHasDataChainClient();
-      const beforeProbe = Date.now();
+    it('queries all five tables once with the same inclusive UTC window', async () => {
+      sandbox.useFakeTimers({ now: Date.UTC(2026, 10, 2), toFake: ['Date'] });
+      const client = makeHasDataChainClient(sandbox);
       await createReferralTrafficHasDataHandler(stubbedValidateAccess)(makeContext({ client }));
-      const afterProbe = Date.now();
-      const minLookback = new Date(beforeProbe - 420 * 86400000).toISOString().slice(0, 10);
-      const maxLookback = new Date(afterProbe - 420 * 86400000).toISOString().slice(0, 10);
-      const lookbacks = new Set();
       for (const table of HAS_DATA_TABLES) {
         expect(client.from).to.have.been.calledWith(table);
         expect(client.chains[table].eq).to.have.been.calledWith('site_id', SITE_ID);
-        expect(client.chains[table].gte).to.have.been.calledWith(
-          'traffic_date',
-          sinon.match(/^\d{4}-\d{2}-\d{2}$/),
-        );
-        const lookback = client.chains[table].gte.firstCall.args[1];
-        expect(lookback >= minLookback && lookback <= maxLookback).to.equal(true);
-        lookbacks.add(lookback);
+        expect(client.chains[table].gte).to.have.been.calledWith('traffic_date', '2025-09-08');
+        expect(client.chains[table].lte).to.have.been.calledWith('traffic_date', '2026-11-02');
+        expect(client.chains[table].order).to.have.been.calledWith('traffic_date', { ascending: false });
         expect(client.chains[table].limit).to.have.been.calledWith(1);
       }
-      expect(lookbacks.size).to.equal(1);
-      // Exactly one probe per source — no extra or duplicate table reads.
       expect(client.from.callCount).to.equal(HAS_DATA_TABLES.length);
     });
 
+    it('uses the query returned by each builder method', async () => {
+      const limited = { limit: sandbox.stub().resolves({ data: [], error: null }) };
+      const ordered = { order: sandbox.stub().returns(limited) };
+      const bounded = { lte: sandbox.stub().returns(ordered) };
+      const initial = {
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        gte: sandbox.stub().returns(bounded),
+      };
+      const client = { from: sandbox.stub().returns(initial) };
+      const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
+        makeContext({ client }),
+      );
+      expect(res.status).to.equal(200);
+      expect(limited.limit.callCount).to.equal(HAS_DATA_TABLES.length);
+    });
+
+    describe('recent source selection', () => {
+      const row = (trafficDate, siteId = SITE_ID) => ({
+        site_id: siteId,
+        traffic_date: trafficDate,
+      });
+
+      async function probe(rows, now = '2026-11-02T00:00:00.000Z', siteId = SITE_ID) {
+        sandbox.useFakeTimers({ now: new Date(now), toFake: ['Date'] });
+        const client = makeFilteringHasDataClient(rows, sandbox);
+        const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(
+          makeContext({ client, params: { siteId } }),
+        );
+        expect(res.status).to.equal(200);
+        return { body: await res.json(), client };
+      }
+
+      const demoSiteIds = Object.keys(ROTATION_CONFIG)
+        .filter((siteId) => ROTATION_CONFIG[siteId].referral);
+      demoSiteIds.forEach((siteId) => {
+        it(`finds and prioritizes canned sources for rotated site ${siteId}`, async () => {
+          const { body, client } = await probe({
+            referral_traffic_adobe_analytics: [row('2026-06-08', siteId)],
+            referral_traffic_cdn: [row('2026-07-05', siteId)],
+            referral_traffic_optel: [row('2026-06-20', 'another-site')],
+          }, undefined, siteId);
+          expect(body).to.deep.equal({
+            hasData: true,
+            availableSources: ['adobe_analytics', 'cdn'],
+            activeSource: 'adobe_analytics',
+          });
+          expect(client.from.callCount).to.equal(HAS_DATA_TABLES.length);
+          for (const table of HAS_DATA_TABLES) {
+            expect(client.chains[table].eq).to.have.been.calledWith('site_id', siteId);
+            expect(client.chains[table].gte).not.to.have.been.called;
+            expect(client.chains[table].lte).not.to.have.been.called;
+            expect(client.chains[table].order).not.to.have.been.called;
+            expect(client.chains[table].limit).to.have.been.calledWith(1);
+          }
+        });
+
+        it(`reports no data when rotated site ${siteId} has no rows`, async () => {
+          const { body } = await probe({
+            referral_traffic_adobe_analytics: [row('2026-06-08', 'another-site')],
+          }, undefined, siteId);
+          expect(body).to.deep.equal({
+            hasData: false, availableSources: [], activeSource: null,
+          });
+        });
+      });
+
+      it('selects fresh CDN instead of stale Adobe Analytics', async () => {
+        const { body } = await probe({
+          referral_traffic_adobe_analytics: [row('2026-08-03')],
+          referral_traffic_cdn: [row('2026-10-30')],
+        });
+        expect(body).to.deep.equal({
+          hasData: true, availableSources: ['cdn', 'adobe_analytics'], activeSource: 'cdn',
+        });
+      });
+
+      it('keeps stale sources in priority order when no sources are recent', async () => {
+        const { body } = await probe({
+          referral_traffic_adobe_analytics: [row('2026-08-03')],
+          referral_traffic_cdn: [row('2026-09-27'), row('2026-10-30', 'another-site')],
+        });
+        expect(body).to.deep.equal({
+          hasData: true, availableSources: ['adobe_analytics', 'cdn'], activeSource: 'adobe_analytics',
+        });
+      });
+
+      it('keeps fresh Adobe Analytics ahead of fresh CDN', async () => {
+        const { body } = await probe({
+          referral_traffic_adobe_analytics: [row('2026-10-28')],
+          referral_traffic_cdn: [row('2026-10-30')],
+        });
+        expect(body).to.deep.equal({
+          hasData: true, availableSources: ['adobe_analytics', 'cdn'], activeSource: 'adobe_analytics',
+        });
+      });
+
+      it('ranks priority within each recency tier', async () => {
+        const { body } = await probe({
+          referral_traffic_adobe_analytics: [row('2026-09-27')],
+          referral_traffic_cja: [row('2026-10-01')],
+          referral_traffic_ga4: [row('2026-08-01')],
+          referral_traffic_cdn: [row('2026-09-28')],
+          referral_traffic_optel: [row('2026-10-30')],
+        });
+        expect(body).to.deep.equal({
+          hasData: true,
+          availableSources: ['cja', 'cdn', 'optel', 'adobe_analytics', 'ga4'],
+          activeSource: 'cja',
+        });
+      });
+
+      it('uses the latest row for each source even when an older row is first', async () => {
+        const { body } = await probe({
+          referral_traffic_adobe_analytics: [row('2026-08-03'), row('2026-10-30')],
+          referral_traffic_cdn: [row('2026-10-29')],
+        });
+        expect(body).to.deep.equal({
+          hasData: true, availableSources: ['adobe_analytics', 'cdn'], activeSource: 'adobe_analytics',
+        });
+      });
+
+      it('does not let a future row mask a stale in-window row', async () => {
+        const { body } = await probe({
+          referral_traffic_adobe_analytics: [row('2026-11-03'), row('2026-08-03')],
+          referral_traffic_cdn: [row('2026-10-30')],
+        });
+        expect(body).to.deep.equal({
+          hasData: true, availableSources: ['cdn', 'adobe_analytics'], activeSource: 'cdn',
+        });
+      });
+
+      it('returns no data for only out-of-window and future rows', async () => {
+        const { body } = await probe({
+          referral_traffic_adobe_analytics: [row('2025-09-07')],
+          referral_traffic_cdn: [row('2026-11-03')],
+        });
+        expect(body).to.deep.equal({
+          hasData: false, availableSources: [], activeSource: null,
+        });
+      });
+
+      [
+        ['before the 420-day bound', '2025-09-07', false],
+        ['the 420-day bound', '2025-09-08', true],
+        ['today', '2026-11-02', true],
+        ['tomorrow', '2026-11-03', false],
+      ].forEach(([label, date, present]) => {
+        it(`${present ? 'includes' : 'excludes'} ${label}`, async () => {
+          const { body } = await probe({ referral_traffic_cdn: [row(date)] });
+          expect(body).to.deep.equal({
+            hasData: present,
+            availableSources: present ? ['cdn'] : [],
+            activeSource: present ? 'cdn' : null,
+          });
+        });
+      });
+
+      [
+        ['day before the recent bound', '2026-09-27', ['cdn', 'adobe_analytics']],
+        ['the recent bound', '2026-09-28', ['adobe_analytics', 'cdn']],
+      ].forEach(([label, date, sources]) => {
+        it(`classifies ${label}`, async () => {
+          const { body } = await probe({
+            referral_traffic_adobe_analytics: [row(date)],
+            referral_traffic_cdn: [row('2026-10-30')],
+          });
+          expect(body.availableSources).to.deep.equal(sources);
+          expect(body.activeSource).to.equal(sources[0]);
+        });
+      });
+
+      [
+        ['Sunday at the end of the week', '2026-11-01T23:59:59.999Z', '2025-09-07', '2026-11-01'],
+        ['a year rollover', '2027-01-01T12:00:00.000Z', '2025-11-07', '2027-01-01'],
+      ].forEach(([label, now, start, end]) => {
+        it(`uses the correct inclusive UTC window across ${label}`, async () => {
+          const { body, client } = await probe({
+            referral_traffic_cdn: [row(start), row(end)],
+          }, now);
+          expect(body.availableSources).to.deep.equal(['cdn']);
+          for (const table of HAS_DATA_TABLES) {
+            expect(client.chains[table].gte).to.have.been.calledWith('traffic_date', start);
+            expect(client.chains[table].lte).to.have.been.calledWith('traffic_date', end);
+          }
+        });
+      });
+
+      it('keeps the 35-day recent width on Sunday evening in Los Angeles', async () => {
+        // 2026-11-02T03Z is Sunday 2026-11-01 evening in Los Angeles;
+        // the UI window starts 2026-09-28.
+        const { body } = await probe({
+          referral_traffic_adobe_analytics: [row('2026-09-28')],
+          referral_traffic_cdn: [row('2026-10-30')],
+        }, '2026-11-02T03:00:00.000Z');
+        expect(body).to.deep.equal({
+          hasData: true, availableSources: ['adobe_analytics', 'cdn'], activeSource: 'adobe_analytics',
+        });
+      });
+    });
+
     it('returns 400 when Site.postgrestService is missing', async () => {
-      const ctx = makeContext({ client: makeHasDataChainClient() });
+      const ctx = makeContext({ client: makeHasDataChainClient(sandbox) });
       ctx.dataAccess.Site.postgrestService = null;
       const res = await createReferralTrafficHasDataHandler(stubbedValidateAccess)(ctx);
       expect(res.status).to.equal(400);
@@ -1489,7 +1732,7 @@ describe('llmo-referral-traffic', () => {
     it('returns 403 when access validation denies the request', async () => {
       const deny = sinon.stub().rejects(new Error('Only users belonging to the organization'));
       const res = await createReferralTrafficHasDataHandler(deny)(
-        makeContext({ client: makeHasDataChainClient() }),
+        makeContext({ client: makeHasDataChainClient(sandbox) }),
       );
       expect(res.status).to.equal(403);
     });
@@ -1558,7 +1801,8 @@ describe('llmo-referral-traffic', () => {
 
 describe('llmo-referral-traffic — rotation (demo sites)', () => {
   // demoStrategy has referral:true in ROTATION_CONFIG. Canned block = Jun 8–Jul 5 2026.
-  const ROTATION_SITE_ID = '66b55446-4cc3-46f1-9cd4-9eb57601b3f1';
+  const ROTATION_SITE_ID = Object.entries(ROTATION_CONFIG)
+    .find(([, config]) => config.marker === 'demo-seed-frescopaadobe')[0];
   const CANNED_START = '2026-06-08';
   const CANNED_END = '2026-07-05';
   // Freeze now=2026-07-06 (Monday) → phase 0, P0 = anchor ⇒ window = block [Jun 8, Jul 5].
