@@ -1083,6 +1083,10 @@ without attempt identity, completion remains 409 `publishPending`. `failed` and 
 but 409 pending if the baseline was also unreadable. A conflict, running attempt (including
 a later read error), or indistinguishable stale completion returns 409 `publishPending`.
 Draft changes are not rolled back.
+`POST /serenity/tags` accepts an opt-in `acceptPublishPending=true` query parameter: a pending
+publish then returns the usual 201/200 with `publishPending: true` instead of 409 (502 and other
+errors are unchanged). Such callers must confirm publication themselves, e.g. via prompt finalize,
+since no follow-up job exists for tag-only creates.
 Alias, competitor, brand-URL, and site-URL edit paths retain their existing start-only contract:
 an accepted start completes the edit response, while a conflict is surfaced as pending.
 Multi-market edits finish staging every market before reporting one aggregate conflict. Brand edits

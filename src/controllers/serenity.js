@@ -2025,6 +2025,7 @@ function SerenityController(context, log, env) {
         /** @type {string} */ (auth.brandUuid),
         log,
       );
+      const tagOptions = { acceptPublishPending: ctx.data?.acceptPublishPending === 'true' };
       // authorize() guarantees brandUuid (404s a missing brand) and, in flat
       // mode, a non-null workspaceId (404s 'no semrush_workspace_id'); assert
       // the invariant for the typed handler, mirroring activate().
@@ -2035,6 +2036,7 @@ function SerenityController(context, log, env) {
           ctx.data || {},
           log,
           unboundedTagAuthoring,
+          tagOptions,
         )
         : await handleCreateTag(
           transport,
@@ -2044,6 +2046,7 @@ function SerenityController(context, log, env) {
           ctx.data || {},
           log,
           unboundedTagAuthoring,
+          tagOptions,
         );
       const response = createResponse(result.body, result.status);
       if (result.status === 201 && result.body?.created === true) {

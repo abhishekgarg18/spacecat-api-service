@@ -2653,6 +2653,25 @@ describe('SerenityController', () => {
       expect(handlers.handleCreateTagSubworkspace).to.not.have.been.called;
     });
 
+    it('createTag passes acceptPublishPending only for the exact string "true"', async () => {
+      handlers.handleCreateTag.resolves({ status: 201, body: { created: false } });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const optionsFor = async (value) => {
+        handlers.handleCreateTag.resetHistory();
+        await controller.createTag(fakeContext({ data: { acceptPublishPending: value } }));
+        return handlers.handleCreateTag.firstCall.args[7];
+      };
+      expect(await optionsFor('true')).to.deep.equal({ acceptPublishPending: true });
+      expect(await optionsFor('false')).to.deep.equal({ acceptPublishPending: false });
+      expect(await optionsFor('TRUE')).to.deep.equal({ acceptPublishPending: false });
+      expect(await optionsFor('1')).to.deep.equal({ acceptPublishPending: false });
+      expect(await optionsFor(true)).to.deep.equal({ acceptPublishPending: false });
+      handlers.handleCreateTag.resetHistory();
+      await controller.createTag(fakeContext());
+      expect(handlers.handleCreateTag.firstCall.args[7])
+        .to.deep.equal({ acceptPublishPending: false });
+    });
+
     it('createTag counts a newly created customer-authored tag exactly once without sensitive data', async () => {
       handlers.handleCreateTag.resolves({
         status: 201,

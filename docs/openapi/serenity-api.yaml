@@ -1457,9 +1457,25 @@ v2-serenity-tags:
       baseline); `failed` and `timed_out` return 502 `serenityUpstreamError`.
       Entirely unreadable post-start status is 502 with a known baseline, but
       409 pending with an unknown baseline. The draft write remains staged on error.
+
+      Callers may opt in to `acceptPublishPending=true`. A conflicting,
+      still-running, or indistinguishable publish then returns 2xx (the usual
+      201/200 status) with `publishPending: true` instead of 409; `failed`,
+      `timed_out`, and every other error are unchanged. The tag is staged but
+      not confirmed live, and no follow-up job exists for tag-only creates, so
+      such callers must confirm publication themselves (e.g. via
+      `/serenity/prompts/finalize`).
     operationId: createSerenityTag
     security:
       - session_token: []
+    parameters:
+      - name: acceptPublishPending
+        in: query
+        required: false
+        schema: { type: string, enum: ['true'] }
+        description: |
+          Only the exact value `true` opts in; any other value is ignored and
+          the default behavior (409 `publishPending`) applies.
     requestBody:
       required: true
       content:
@@ -1531,6 +1547,9 @@ v2-serenity-tags:
                 created:
                   type: boolean
                   description: False when an existing value was resolved; true when a server-owned value was created.
+                publishPending:
+                  type: boolean
+                  description: Present and true only when `acceptPublishPending=true` was requested and the tag is staged but publication is not yet confirmed.
       '201':
         description: OPEN-dimension value registered on the market's project.
         content:
@@ -1554,10 +1573,13 @@ v2-serenity-tags:
                 created:
                   type: boolean
                   enum: [true]
+                publishPending:
+                  type: boolean
+                  description: Present and true only when `acceptPublishPending=true` was requested and the tag is staged but publication is not yet confirmed.
                 compatibility:
                   $ref: './schemas.yaml#/SerenityTagCompatibility'
       '409':
-        description: Multiple canonical-equivalent siblings, or a conflicting/unconfirmed publish (`publishPending`). Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
+        description: Multiple canonical-equivalent siblings, or a conflicting/unconfirmed publish (`publishPending`; only when `acceptPublishPending` is not `true`). Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

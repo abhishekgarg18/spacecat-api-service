@@ -49,6 +49,9 @@ import {
 
 // Direct tag mutations return their existing success payload only after their own publish
 // completes. Unlike prompt finalize or durable workers, there is no follow-up job for this path.
+// Create callers may opt in (`acceptPublishPending`) to a 2xx `publishPending: true` instead of a
+// 409 when publication is still running; they then take responsibility for confirming publication
+// via the prompts finalize step, because no follow-up job exists for tag-only creates.
 const TAG_PUBLISH_POLL_ATTEMPTS = 4;
 const TAG_PUBLISH_POLL_INTERVAL_MS = 250;
 
@@ -127,6 +130,25 @@ async function publishStagedTagIfNeeded(transport, workspaceId, projectId, tagId
   const liveSiblings = await listProjectTagTree(transport, workspaceId, projectId, parentId, log, undefined, { draft: false });
   if (!liveSiblings.items.some((item) => item.id === tagId)) {
     await publishTagMutation(transport, workspaceId, projectId, log);
+  }
+}
+
+/**
+ * Run a create-path publish step. With `acceptPublishPending`, only a still-running publication
+ * (PUBLISH_PENDING) is tolerated and reported as `true`; every other error propagates unchanged.
+ * @param {() => Promise<void>} publish
+ * @param {boolean} acceptPublishPending
+ * @returns {Promise<boolean>} true when publication is accepted but not yet confirmed.
+ */
+async function publishCreateTolerant(publish, acceptPublishPending) {
+  try {
+    await publish();
+    return false;
+  } catch (error) {
+    if (acceptPublishPending && error?.code === ERROR_CODES.PUBLISH_PENDING) {
+      return true;
+    }
+    throw error;
   }
 }
 
@@ -579,6 +601,7 @@ function marketNotFound() {
  * @param {object} body - request body ({ type, name, geoTargetId, languageCode, parentId? }).
  * @param {object} log - logger.
  * @param {boolean} [allowUnboundedTagAuthoring=false]
+ * @param {{acceptPublishPending?: boolean}} [options] - opt in to 2xx `publishPending: true`.
  * @returns {Promise<{status: number, body: object}>}
  */
 export async function handleCreateTag(
@@ -589,6 +612,7 @@ export async function handleCreateTag(
   body,
   log,
   allowUnboundedTagAuthoring = false,
+  { acceptPublishPending = false } = {},
 ) {
   const {
     type, name, geoTargetId, languageCode, parentId, isServerOwned,
@@ -616,11 +640,12 @@ export async function handleCreateTag(
       brandId, geoTargetId, languageCode, type, created,
     });
     // A previously staged value is absent in the live tree until publication succeeds.
-    if (created) {
-      await publishTagMutation(transport, semrushWorkspaceId, projectId, log);
-    } else {
-      await publishStagedTagIfNeeded(transport, semrushWorkspaceId, projectId, id, rootId, log);
-    }
+    const publishPending = await publishCreateTolerant(
+      () => (created
+        ? publishTagMutation(transport, semrushWorkspaceId, projectId, log)
+        : publishStagedTagIfNeeded(transport, semrushWorkspaceId, projectId, id, rootId, log)),
+      acceptPublishPending,
+    );
     const tag = await readTagDto(
       transport,
       semrushWorkspaceId,
@@ -646,6 +671,7 @@ export async function handleCreateTag(
         type,
         ...tag,
         created,
+        ...(publishPending && { publishPending: true }),
       },
     };
   }
@@ -693,12 +719,19 @@ export async function handleCreateTag(
     log,
     !wasCreated,
   );
-  if (wasCreated) {
-    await publishTagMutation(transport, semrushWorkspaceId, projectId, log);
-  } else {
-    // eslint-disable-next-line max-len
-    await publishStagedTagIfNeeded(transport, semrushWorkspaceId, projectId, persisted.id, persisted.parentId, log);
-  }
+  const publishPending = await publishCreateTolerant(
+    () => (wasCreated
+      ? publishTagMutation(transport, semrushWorkspaceId, projectId, log)
+      : publishStagedTagIfNeeded(
+        transport,
+        semrushWorkspaceId,
+        projectId,
+        persisted.id,
+        persisted.parentId,
+        log,
+      )),
+    acceptPublishPending,
+  );
   const tag = {
     id: persisted.id,
     name: persisted.name,
@@ -717,6 +750,7 @@ export async function handleCreateTag(
       type,
       ...tag,
       created: wasCreated,
+      ...(publishPending && { publishPending: true }),
     },
   };
 }
@@ -730,6 +764,7 @@ export async function handleCreateTag(
  * @param {object} body - request body ({ type, name, geoTargetId, languageCode, parentId? }).
  * @param {object} log - logger.
  * @param {boolean} [allowUnboundedTagAuthoring=false]
+ * @param {{acceptPublishPending?: boolean}} [options] - opt in to 2xx `publishPending: true`.
  * @returns {Promise<{status: number, body: object}>}
  */
 export async function handleCreateTagSubworkspace(
@@ -738,6 +773,7 @@ export async function handleCreateTagSubworkspace(
   body,
   log,
   allowUnboundedTagAuthoring = false,
+  { acceptPublishPending = false } = {},
 ) {
   const {
     type, name, geoTargetId, languageCode, parentId, isServerOwned,
@@ -760,11 +796,12 @@ export async function handleCreateTagSubworkspace(
     log?.info?.('handleCreateTagSubworkspace: resolved server-owned-dimension value', {
       geoTargetId, languageCode, type, created,
     });
-    if (created) {
-      await publishTagMutation(transport, workspaceId, projectId, log);
-    } else {
-      await publishStagedTagIfNeeded(transport, workspaceId, projectId, id, rootId, log);
-    }
+    const publishPending = await publishCreateTolerant(
+      () => (created
+        ? publishTagMutation(transport, workspaceId, projectId, log)
+        : publishStagedTagIfNeeded(transport, workspaceId, projectId, id, rootId, log)),
+      acceptPublishPending,
+    );
     const tag = await readTagDto(
       transport,
       workspaceId,
@@ -789,6 +826,7 @@ export async function handleCreateTagSubworkspace(
         type,
         ...tag,
         created,
+        ...(publishPending && { publishPending: true }),
       },
     };
   }
@@ -830,12 +868,19 @@ export async function handleCreateTagSubworkspace(
     log,
     !wasCreated,
   );
-  if (wasCreated) {
-    await publishTagMutation(transport, workspaceId, projectId, log);
-  } else {
-    // eslint-disable-next-line max-len
-    await publishStagedTagIfNeeded(transport, workspaceId, projectId, persisted.id, persisted.parentId, log);
-  }
+  const publishPending = await publishCreateTolerant(
+    () => (wasCreated
+      ? publishTagMutation(transport, workspaceId, projectId, log)
+      : publishStagedTagIfNeeded(
+        transport,
+        workspaceId,
+        projectId,
+        persisted.id,
+        persisted.parentId,
+        log,
+      )),
+    acceptPublishPending,
+  );
   const tag = {
     id: persisted.id,
     name: persisted.name,
@@ -853,6 +898,7 @@ export async function handleCreateTagSubworkspace(
       type,
       ...tag,
       created: wasCreated,
+      ...(publishPending && { publishPending: true }),
     },
   };
 }

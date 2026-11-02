@@ -1108,6 +1108,147 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     });
   });
 
+  describe('handleCreateTag — acceptPublishPending (LLMO-8870)', () => {
+    let handler;
+    beforeEach(async () => {
+      handler = await import('../../../../src/support/serenity/handlers/tags.js');
+    });
+
+    const runningStatus = (finalStatus = 'running') => {
+      const getPublishStatus = sinon.stub().resolves({
+        status: finalStatus, started_at: '2026-10-02T00:00:01Z',
+      });
+      getPublishStatus.onFirstCall().rejects(new SerenityTransportError(404, 'no prior publication'));
+      return getPublishStatus;
+    };
+    const create = (transport, body, options) => handler.handleCreateTag(
+      transport,
+      makeDataAccess({ getSemrushProjectId: () => 'proj-1' }),
+      BRAND,
+      WORKSPACE,
+      body,
+      fakeLog(),
+      false,
+      options,
+    );
+
+    it('returns 201 with publishPending when the flag is set and publish stays running', async () => {
+      const transport = makeTransport({ getPublishStatus: runningStatus() });
+      const res = await create(transport, validBody, { acceptPublishPending: true });
+      expect(res.status).to.equal(201);
+      expect(res.body).to.include({ publishPending: true, created: true, name: 'Footwear' });
+      expect(res.body.id).to.be.a('string');
+    });
+
+    it('still returns 409 publishPending without the flag', async () => {
+      const transport = makeTransport({ getPublishStatus: runningStatus() });
+      const error = await create(transport, validBody).catch((e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      const falseFlag = await create(
+        makeTransport({ getPublishStatus: runningStatus() }),
+        validBody,
+        { acceptPublishPending: false },
+      ).catch((e) => e);
+      expect(falseFlag).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+    });
+
+    it('omits publishPending when the flag is set and publish completes', async () => {
+      const transport = makeTransport({ getPublishStatus: acceptedPublishStatus() });
+      const res = await create(transport, validBody, { acceptPublishPending: true });
+      expect(res.status).to.equal(201);
+      expect(res.body).to.not.have.property('publishPending');
+    });
+
+    it('still maps a failed publish to 502 with the flag set', async () => {
+      const transport = makeTransport({ getPublishStatus: acceptedPublishStatus('failed') });
+      const error = await create(transport, validBody, { acceptPublishPending: true })
+        .catch((e) => e);
+      expect(error).to.include({ status: 502, code: ERROR_CODES.SERENITY_UPSTREAM_ERROR });
+    });
+
+    it('returns 200 with publishPending for a staged tag that is not yet live', async () => {
+      const transport = makeTransport({
+        getPublishStatus: runningStatus(),
+        listProjectTags: makeLayeredTagTree(),
+      });
+      const first = await create(transport, validBody, { acceptPublishPending: true });
+      expect(first.status).to.equal(201);
+      const second = await create(transport, validBody, { acceptPublishPending: true });
+      expect(second.status).to.equal(200);
+      expect(second.body).to.include({ created: false, publishPending: true, id: first.body.id });
+      const strict = await create(transport, validBody).catch((e) => e);
+      expect(strict).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+    });
+
+    it('applies the flag on the server-owned branch', async () => {
+      const transport = makeTransport({
+        getPublishStatus: runningStatus(),
+        createProjectTags: sinon.stub().resolves([
+          { id: 'tag-source-drs', name: 'drs', parent_id: TAG_IDS.sourceRoot },
+        ]),
+      });
+      const body = {
+        type: 'source', name: 'drs', geoTargetId: 2840, languageCode: 'en',
+      };
+      const res = await create(transport, body, { acceptPublishPending: true });
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({ created: true, publishPending: true, id: 'tag-source-drs' });
+      const strict = await create(
+        makeTransport({
+          getPublishStatus: runningStatus(),
+          createProjectTags: sinon.stub().resolves([
+            { id: 'tag-source-drs', name: 'drs', parent_id: TAG_IDS.sourceRoot },
+          ]),
+        }),
+        body,
+      ).catch((e) => e);
+      expect(strict).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+    });
+
+    it('applies the flag in subworkspace mode (open, staged, and server-owned)', async () => {
+      const subHandler = await esmock('../../../../src/support/serenity/handlers/tags.js', {
+        '../../../../src/support/serenity/subworkspace-projects.js': {
+          resolveProject: sinon.stub().resolves({ id: 'proj-1' }),
+        },
+      });
+      const sub = (transport, body, options) => subHandler.handleCreateTagSubworkspace(
+        transport,
+        WORKSPACE,
+        body,
+        fakeLog(),
+        false,
+        options,
+      );
+      const makeSub = () => makeTransport({
+        getPublishStatus: runningStatus(),
+        listProjectTags: makeLayeredTagTree(),
+        createProjectTags: sinon.stub().resolves([
+          { id: 'tag-source-drs', name: 'drs', parent_id: TAG_IDS.sourceRoot },
+        ]),
+      });
+      const srcBody = {
+        type: 'source', name: 'drs', geoTargetId: 2840, languageCode: 'en',
+      };
+      const owned = await sub(makeSub(), srcBody, { acceptPublishPending: true });
+      expect(owned.body).to.include({ publishPending: true, created: true });
+      const ownedStrict = await sub(makeSub(), srcBody).catch((e) => e);
+      expect(ownedStrict).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+
+      const openTransport = makeTransport({
+        getPublishStatus: runningStatus(),
+        listProjectTags: makeLayeredTagTree(),
+      });
+      const first = await sub(openTransport, validBody, { acceptPublishPending: true });
+      expect(first.status).to.equal(201);
+      expect(first.body.publishPending).to.equal(true);
+      const second = await sub(openTransport, validBody, { acceptPublishPending: true });
+      expect(second.status).to.equal(200);
+      expect(second.body).to.include({ created: false, publishPending: true });
+      const strict = await sub(openTransport, validBody).catch((e) => e);
+      expect(strict).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+    });
+  });
+
   describe('handleCreateTag — source dimension (open + server-owned, resolve-or-create)', () => {
     let handler;
     beforeEach(async () => {
