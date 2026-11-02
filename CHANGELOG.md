@@ -1,3 +1,10 @@
+# [1.908.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.907.0...v1.908.0) (2026-11-02)
+
+
+### Features
+
+* **sites:** auto-assign projectId on site creation ([#129](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/129)) ([c44f231](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c44f2312777693705132b142291f3810a420b785))
+
 # [1.907.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.906.0...v1.907.0) (2026-10-30)
 
 
