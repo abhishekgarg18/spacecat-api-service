@@ -1,3 +1,10 @@
+# [1.918.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.917.0...v1.918.0) (2026-11-03)
+
+
+### Features
+
+* **brands:** return brand-profile fields with provenance on GET brand, list and brand-context ([#352](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/352)) ([56e0044](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/56e004472684fdadea4813b7377e4ce010a02016)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 # [1.917.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.916.0...v1.917.0) (2026-11-03)
 
 
