@@ -24,6 +24,7 @@ import sinon, { stub } from 'sinon';
 import esmock from 'esmock';
 
 import BrandsController from '../../src/controllers/brands.js';
+import AccessControlUtil from '../../src/support/access-control-util.js';
 import { deriveIdempotentBrandId } from '../../src/support/brand-idempotency.js';
 import { BRAND_SITE_AMBIGUOUS_MESSAGE, updateBrand as persistBrand } from '../../src/support/brands-storage.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
@@ -4320,10 +4321,10 @@ describe('Brands Controller', () => {
 
       expect((await list('status=active')).status).to.equal(200);
       expect(listBrandsStub.firstCall.args[2])
-        .to.deep.equal({ status: 'active', includeCandidates: false });
+        .to.deep.equal({ status: 'active', includeCandidates: false, includeProfile: true });
       expect((await list('include=candidates')).status).to.equal(200);
       expect(listBrandsStub.secondCall.args[2])
-        .to.deep.equal({ status: undefined, includeCandidates: true });
+        .to.deep.equal({ status: undefined, includeCandidates: true, includeProfile: true });
     });
 
     it('filters brands to the ReBAC-viewable set when facs flag is set', async () => {
@@ -5246,6 +5247,161 @@ describe('Brands Controller', () => {
           expect((await call()).status).to.equal(500);
         });
       });
+    });
+  });
+
+  describe('brand-profile access (LLMO product)', () => {
+    const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    const memberAuth = (overrides = {}) => ({
+      getType: () => 'jwt',
+      getScopes: () => [],
+      isAdmin: () => false,
+      isReadOnlyAdmin: () => false,
+      isS2SConsumer: () => false,
+      isS2SAdmin: () => false,
+      hasOrganization: () => true,
+      hasScope: () => true,
+      profile: { email: 'member@test.com' },
+      ...overrides,
+    });
+    const brandRow = {
+      id: BRAND_UUID,
+      name: 'Test Brand',
+      status: 'active',
+      origin: 'human',
+      organization_id: ORGANIZATION_ID,
+      updated_at: '2026-01-01T00:00:00Z',
+      brand_aliases: [],
+      competitors: [],
+      brand_sites: [],
+      offsite_brand_context: [{
+        status: 'active',
+        organization_id: ORGANIZATION_ID,
+        brand_tagline: 'Sit better',
+        brand_tagline_label: 'Customer-Configured',
+      }],
+    };
+    const contextRow = {
+      brand_id: BRAND_UUID,
+      organization_id: ORGANIZATION_ID,
+      company_name: 'Acme',
+      company_website: 'https://acme.example',
+      identity: { brand_tagline: 'Sit better' },
+      field_provenance: {},
+      status: 'active',
+    };
+    let selects;
+
+    beforeEach(() => {
+      selects = [];
+      mockDataAccess.services.postgrestClient = {
+        from: sandbox.stub().callsFake((table) => {
+          const query = {
+            select: sandbox.stub().callsFake((columns) => {
+              selects.push([table, columns]);
+              return query;
+            }),
+            eq: sandbox.stub().returnsThis(),
+            neq: sandbox.stub().returnsThis(),
+            order: sandbox.stub().returnsThis(),
+            ilike: sandbox.stub().returnsThis(),
+            maybeSingle: sandbox.stub().resolves({
+              data: table === 'offsite_brand_context' ? contextRow : brandRow,
+              error: null,
+            }),
+            then: (resolve) => resolve({ data: [brandRow], error: null }),
+          };
+          return query;
+        }),
+      };
+    });
+
+    const controllerFor = (product, authInfo = memberAuth()) => {
+      const ctx = {
+        pathInfo: { headers: { 'x-product': product } },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo },
+      };
+      return { ctx, controller: BrandsController(ctx, loggerStub, mockEnv) };
+    };
+    const call = (handler, ctx) => handler({
+      ...ctx,
+      params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+      invocation: {},
+    });
+    const profileReads = () => selects.filter(([, columns]) => columns.includes('offsite_brand_context'));
+
+    it('does not return or read the profile for a member who selects another product', async () => {
+      const { ctx, controller } = controllerFor('ACO');
+
+      const one = await call(controller.getBrandForOrg, ctx);
+      expect(one.status).to.equal(200);
+      expect(await one.json()).to.not.have.property('brandTagline');
+
+      const list = await call(controller.listBrandsForOrg, ctx);
+      expect(list.status).to.equal(200);
+      expect((await list.json()).brands[0]).to.not.have.property('brandTagline');
+
+      expect(profileReads()).to.deep.equal([]);
+    });
+
+    it('rejects brand-context for a member who selects another product, before any read', async () => {
+      const { ctx, controller } = controllerFor('ACO');
+
+      const response = await call(controller.getBrandContextForOrg, ctx);
+
+      expect(response.status).to.equal(403);
+      expect(selects.map(([table]) => table)).to.not.include('offsite_brand_context');
+    });
+
+    it('serves the profile to an entitled member who selects LLMO', async () => {
+      sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
+      const { ctx, controller } = controllerFor('LLMO');
+
+      const one = await call(controller.getBrandForOrg, ctx);
+      expect((await one.json()).brandTagline).to.deep.equal({ value: 'Sit better', source: 'customer' });
+      const list = await call(controller.listBrandsForOrg, ctx);
+      expect((await list.json()).brands[0].brandTagline.value).to.equal('Sit better');
+      const brandContext = await call(controller.getBrandContextForOrg, ctx);
+      expect(brandContext.status).to.equal(200);
+    });
+
+    it('withholds the profile from a member without an LLMO entitlement', async () => {
+      const denial = Object.assign(new Error('Missing entitlement'), { name: 'EntitlementDenialError' });
+      sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').rejects(denial);
+      const { ctx, controller } = controllerFor('LLMO');
+
+      const one = await call(controller.getBrandForOrg, ctx);
+      expect(await one.json()).to.not.have.property('brandTagline');
+      expect((await call(controller.getBrandContextForOrg, ctx)).status).to.equal(403);
+      expect(profileReads()).to.deep.equal([]);
+    });
+
+    it('fails closed when the product check itself errors', async () => {
+      sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').rejects(new Error('boom'));
+      const { ctx, controller } = controllerFor('LLMO');
+
+      expect((await call(controller.getBrandContextForOrg, ctx)).status).to.equal(403);
+      expect(loggerStub.warn).to.have.been.calledWithMatch('could not verify LLMO access');
+    });
+
+    it('keeps serving verified admins and S2S consumers whatever product they select', async () => {
+      const adminAuth = new AuthInfo()
+        .withType('jwt')
+        .withScopes([{ name: 'admin' }])
+        .withProfile({ is_admin: true })
+        .withAuthenticated(true);
+      const s2sConsumer = memberAuth({ isS2SConsumer: () => true });
+      const s2sAdmin = memberAuth({ isS2SAdmin: () => true });
+      for (const authInfo of [adminAuth, s2sConsumer, s2sAdmin]) {
+        const { ctx, controller } = controllerFor('ACO', authInfo);
+        // eslint-disable-next-line no-await-in-loop
+        const one = await call(controller.getBrandForOrg, ctx);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await one.json()).brandTagline.value).to.equal('Sit better');
+        // eslint-disable-next-line no-await-in-loop
+        expect((await call(controller.getBrandContextForOrg, ctx)).status).to.equal(200);
+      }
     });
   });
 
@@ -11601,6 +11757,23 @@ describe('Brands Controller', () => {
         data,
         dataAccess: mockDataAccess,
         attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+
+      it('ignores brand-profile fields in the body (read-only until the profile PATCH ships)', async () => {
+        const updates = captureBrandUpdates();
+        const response = await update({
+          name: 'Updated Brand',
+          keyProducts: { value: ['Sofa'], source: 'customer' },
+          brandTagline: 'Hi',
+        });
+        expect(response.status).to.equal(200);
+        expect(updates).to.have.length.greaterThan(0);
+        expect(updates[0].name).to.equal('Updated Brand');
+        expect(JSON.stringify(updates)).to.not.match(/key_?products|brand_?tagline/i);
+        // A write response never carries the profile (it needs view access, see GET brand).
+        const body = await response.json();
+        expect(body).to.not.have.property('keyProducts');
+        expect(body).to.not.have.property('brandTagline');
       });
 
       it('accepts an echoed pending alongside an unrelated edit and leaves the status untouched', async () => {

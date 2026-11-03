@@ -462,9 +462,10 @@ describe('brands-storage', () => {
         identity: {
           aliases: ['Lovesac'],
           headquarters: 'Stamford, CT',
+          support_channels: [' help center ', ''],
+          certifications: ['B Corp'],
+          sustainability_posture: ' Net zero by 2030 ',
           product_line_categories: ['Sactionals'],
-          support_channels: ['chat', 'phone'],
-          sustainability_posture: 'Carbon neutral by 2030',
           buyer_personas: [
             {
               name: 'Home Furnishing Shopper',
@@ -507,14 +508,18 @@ describe('brands-storage', () => {
       expect(result.marketSegment).to.deep.equal(['Modular Sofas']);
       expect(result.identity.headquarters).to.equal('Stamford, CT');
       expect(result.identity.productLineCategories).to.deep.equal(['Sactionals']);
+      expect(result.identity.supportChannels).to.deep.equal(['help center']);
+      expect(result.identity.certifications).to.deep.equal(['B Corp']);
+      expect(result.identity.sustainabilityPosture).to.equal('Net zero by 2030');
       // per-item competitor Origin surfaced (LLMO-7617)
       expect(result.identity.topCompetitors).to.deep.equal([
         { name: 'Burrow', origin: 'Found Through Web Search' },
         { name: 'Sactionals Sub-brand', origin: 'Customer Configured' },
       ]);
       expect(result.extended).to.deep.equal({
-        supportChannels: ['chat', 'phone'],
-        sustainabilityPosture: 'Carbon neutral by 2030',
+        // Raw, uncleaned values (identity above serves the trimmed ones).
+        supportChannels: [' help center ', ''],
+        sustainabilityPosture: ' Net zero by 2030 ',
         buyerPersonas: [
           {
             name: 'Home Furnishing Shopper',
@@ -1132,12 +1137,201 @@ describe('brands-storage', () => {
   });
 
   describe('getBrandById', () => {
+    const profileClientFor = (row) => ({
+      from: sinon.stub().returns(createChainableQuery({ data: row, error: null })),
+    });
+
     it('returns null when postgrestClient is missing', async () => {
       expect(await getBrandById(ORG_ID, BRAND_ID, null)).to.be.null;
     });
 
     it('returns null when brandId is empty', async () => {
       expect(await getBrandById(ORG_ID, '', { from: () => {} })).to.be.null;
+    });
+
+    describe('brand-profile fields', () => {
+      const EMPTY = {
+        keyProducts: { value: [], source: null },
+        brandVoiceAttributes: { value: [], source: null },
+        certifications: { value: [], source: null },
+        supportChannels: { value: [], source: null },
+        brandTagline: { value: null, source: null },
+        missionStatement: { value: null, source: null },
+        sustainabilityPosture: { value: null, source: null },
+      };
+      // One embedded row as BRAND_PROFILE_EMBED projects it: identity values and `<key>_label`s.
+      const record = ({ identity = {}, field_provenance: labels = {}, ...rest } = {}) => ({
+        status: 'active',
+        organization_id: ORG_ID,
+        ...identity,
+        ...Object.fromEntries(Object.entries(labels).map(([k, v]) => [`${k}_label`, v])),
+        ...rest,
+      });
+      const profileOf = async (embed) => getBrandById(
+        ORG_ID,
+        BRAND_ID,
+        profileClientFor(makeBrandRow({ organization_id: ORG_ID, offsite_brand_context: embed })),
+        { includeProfile: true },
+      );
+
+      // Records the select string and filters of one brand read.
+      const recordingClient = (data) => {
+        const calls = { select: [], eq: [] };
+        const query = {
+          select: (columns) => {
+            calls.select.push(columns);
+            return query;
+          },
+          eq: (column, value) => {
+            calls.eq.push([column, value]);
+            return query;
+          },
+          neq: () => query,
+          order: () => query,
+          maybeSingle: async () => ({ data, error: null }),
+          then: (resolve) => resolve({ data: [data], error: null }),
+        };
+        return { calls, client: { from: () => query } };
+      };
+
+      it('embeds, filters and projects the profile only for an includeProfile read', async () => {
+        const plain = recordingClient(makeBrandRow());
+        const brand = await getBrandById(ORG_ID, BRAND_ID, plain.client);
+
+        expect(plain.calls.select[0]).to.not.include('offsite_brand_context');
+        expect(plain.calls.eq.map(([c]) => c)).to.not.include('offsite_brand_context.status');
+        expect(brand).to.not.have.property('keyProducts');
+
+        const withProfile = recordingClient(
+          makeBrandRow({ organization_id: ORG_ID, offsite_brand_context: [] }),
+        );
+        const read = await getBrandById(
+          ORG_ID,
+          BRAND_ID,
+          withProfile.client,
+          { includeProfile: true },
+        );
+
+        expect(withProfile.calls.select[0]).to.include(
+          'offsite_brand_context(status, organization_id, key_products:identity->key_products, '
+          + 'key_products_label:field_provenance->>key_products',
+        );
+        // Only the projected keys, never the whole jsonb columns.
+        expect(withProfile.calls.select[0]).to.not.match(/[(,]\s*(identity|field_provenance)\s*[,)]/);
+        expect(withProfile.calls.eq).to.deep.include.members([
+          ['offsite_brand_context.status', 'active'],
+          ['offsite_brand_context.organization_id', ORG_ID],
+        ]);
+        expect(read).to.deep.include(EMPTY);
+      });
+
+      it('lists brands with the profile only for an includeProfile read', async () => {
+        const plain = recordingClient(makeBrandRow());
+        expect((await listBrands(ORG_ID, plain.client))[0]).to.not.have.property('keyProducts');
+        expect(plain.calls.select[0]).to.not.include('offsite_brand_context');
+
+        const withProfile = recordingClient(
+          makeBrandRow({ organization_id: ORG_ID, offsite_brand_context: [] }),
+        );
+        const [listed] = await listBrands(ORG_ID, withProfile.client, { includeProfile: true });
+
+        expect(withProfile.calls.select[0]).to.include('offsite_brand_context(');
+        expect(withProfile.calls.eq).to.deep.include(['offsite_brand_context.status', 'active']);
+        expect(listed).to.deep.include(EMPTY);
+      });
+
+      it('maps values and labels to { value, source }, trimming and dropping blanks', async () => {
+        const brand = await profileOf(record({
+          identity: {
+            key_products: [' Sactionals ', ' ', 42],
+            brand_voice: ['bold'],
+            certifications: ['B Corp'],
+            support_channels: ['help center'],
+            brand_tagline: ' Designed for Life ',
+            mission_statement: '  ',
+            sustainability_posture: 'Net zero',
+          },
+          field_provenance: {
+            key_products: 'Found Through Web Search',
+            brand_voice: 'Customer-Configured',
+            certifications: 'Found Through Web Search',
+            support_channels: 'AI-discovered',
+            brand_tagline: 'Unknown label',
+            mission_statement: 'Found Through Web Search',
+            sustainability_posture: 'AI-discovered',
+          },
+        }));
+
+        expect(brand).to.deep.include({
+          keyProducts: { value: ['Sactionals'], source: 'discovered' },
+          brandVoiceAttributes: { value: ['bold'], source: 'customer' },
+          certifications: { value: ['B Corp'], source: 'discovered' },
+          supportChannels: { value: ['help center'], source: 'ai_generated' },
+          // A filled value with an unrecognized label keeps its value.
+          brandTagline: { value: 'Designed for Life', source: null },
+          missionStatement: { value: null, source: null },
+          sustainabilityPosture: { value: 'Net zero', source: 'ai_generated' },
+        });
+      });
+
+      it('accepts the embed as an object or as an array', async () => {
+        const embed = record({ identity: { brand_tagline: 'Hi' }, field_provenance: { brand_tagline: 'AI-discovered' } });
+
+        expect((await profileOf(embed)).brandTagline).to.deep.equal({ value: 'Hi', source: 'ai_generated' });
+        expect((await profileOf([embed])).brandTagline).to.deep.equal({ value: 'Hi', source: 'ai_generated' });
+      });
+
+      it('returns empty fields without a record, with an empty array or with an empty record', async () => {
+        for (const embed of [null, [], {}, record()]) {
+          // eslint-disable-next-line no-await-in-loop
+          expect(await profileOf(embed)).to.deep.include(EMPTY);
+        }
+      });
+
+      it('ignores a record that is not active', async () => {
+        for (const status of ['expired', 'ignored', 'deleted']) {
+          // eslint-disable-next-line no-await-in-loop
+          const brand = await profileOf(record({ status, identity: { brand_tagline: 'Old' } }));
+          expect(brand.brandTagline).to.deep.equal({ value: null, source: null });
+        }
+      });
+
+      it('picks the active record out of several', async () => {
+        const brand = await profileOf([
+          record({ status: 'expired', identity: { brand_tagline: 'Old' } }),
+          record({ identity: { brand_tagline: 'Current' } }),
+        ]);
+
+        expect(brand.brandTagline.value).to.equal('Current');
+      });
+
+      it('ignores a record of another organization', async () => {
+        const brand = await profileOf(record({
+          organization_id: 'other-org',
+          identity: { brand_tagline: 'Elsewhere' },
+        }));
+
+        expect(brand.brandTagline).to.deep.equal({ value: null, source: null });
+      });
+
+      it('returns a null source for labels that only exist on Object.prototype', async () => {
+        const brand = await profileOf(record({
+          identity: { brand_tagline: 'Hi', key_products: ['A'] },
+          field_provenance: { brand_tagline: 'constructor', key_products: 'toString' },
+        }));
+
+        expect(brand.brandTagline.source).to.equal(null);
+        expect(brand.keyProducts.source).to.equal(null);
+      });
+
+      it('tolerates values and labels of the wrong type', async () => {
+        const brand = await profileOf(record({
+          identity: { key_products: 'Sofa', brand_tagline: ['Hi'] },
+          field_provenance: { key_products: ['Found Through Web Search'] },
+        }));
+
+        expect(brand).to.deep.include(EMPTY);
+      });
     });
 
     it('returns mapped brand with all normalized child fields', async () => {

@@ -915,7 +915,17 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
         { name: 'Rival', origin: null },
         { name: 'Other Rival', origin: 'web_search' },
       ]);
-      expect(res.body.fieldProvenance).to.deep.equal({ 'identity.aliases': 'web_search' });
+      expect(res.body.fieldProvenance).to.deep.equal({
+        key_products: 'Found Through Web Search',
+        brand_voice: 'Customer-Configured',
+        support_channels: 'AI-discovered',
+        brand_tagline: 'Found Through Web Search',
+        certifications: 'Found Through Web Search',
+        sustainability_posture: 'AI-discovered',
+      });
+      expect(res.body.identity.supportChannels).to.deep.equal(['help center']);
+      expect(res.body.identity.certifications).to.deep.equal(['B Corp']);
+      expect(res.body.identity.sustainabilityPosture).to.equal('Net zero by 2030');
       expect(res.body.references).to.deep.equal([
         { url: 'https://context-brand.example.com/about', via: 'web_search', title: 'About' },
       ]);
@@ -923,8 +933,8 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       // Focus areas are an Offsite-pipeline output, not part of the Brand Foundation contract.
       expect(res.body).to.not.have.property('focusAreas');
       expect(res.body.extended).to.deep.equal({
-        supportChannels: ['chat', 'phone'],
-        sustainabilityPosture: 'Carbon neutral by 2030',
+        supportChannels: ['help center'],
+        sustainabilityPosture: 'Net zero by 2030',
         buyerPersonas: [{
           name: 'Home Furnishing Shopper',
           description: 'Buys modular furniture for a growing family',
@@ -939,6 +949,54 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       const expiredId = await createBrand('Expired Context Brand');
       await fixtures.brandContext(expiredId, { status: 'expired' });
       expect((await http.admin.get(contextUrl(expiredId))).status).to.equal(404);
+
+      // The same record feeds the brand-profile fields on GET brand and on the list; a brand
+      // with no record, or only a non-active one, still lists with empty fields.
+      const emptyProfile = {
+        keyProducts: { value: [], source: null },
+        brandTagline: { value: null, source: null },
+      };
+      const expected = {
+        keyProducts: { value: ['Sofa'], source: 'discovered' },
+        brandVoiceAttributes: { value: ['warm'], source: 'customer' },
+        certifications: { value: ['B Corp'], source: 'discovered' },
+        supportChannels: { value: ['help center'], source: 'ai_generated' },
+        brandTagline: { value: 'Sit better', source: 'discovered' },
+        missionStatement: { value: 'Make sitting better', source: null },
+        sustainabilityPosture: { value: 'Net zero by 2030', source: 'ai_generated' },
+      };
+      const brandUrl = (id) => `/v2/orgs/${ORG_1_ID}/brands/${id}`;
+      const got = await http.admin.get(brandUrl(brandId));
+      expect(got.status).to.equal(200);
+      expect(got.body).to.deep.include(expected);
+
+      const listRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands`);
+      expect(listRes.status).to.equal(200);
+      const byId = (id) => listRes.body.brands.find((b) => b.id === id);
+      expect(byId(brandId)).to.deep.include(expected);
+      expect(byId(noRecordId)).to.deep.include(emptyProfile);
+      expect(byId(expiredId)).to.deep.include(emptyProfile);
+      expect((await http.admin.get(brandUrl(expiredId))).body).to.deep.include(emptyProfile);
+
+      // Write responses never carry the profile (it needs view access, which GET checks), and
+      // profile fields in a write body change nothing.
+      const patched = await http.admin.patch(brandUrl(brandId), {
+        description: 'Edited',
+        keyProducts: { value: ['Planted'], source: 'customer' },
+        brandTagline: 'Planted',
+      });
+      expect(patched.status).to.equal(200);
+      expect(patched.body).to.not.have.any.keys('keyProducts', 'brandTagline', 'supportChannels');
+      const upserted = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Brand Context Brand', status: 'pending', region: ['us'],
+      });
+      expect(upserted.status).to.equal(201);
+      expect(upserted.body.id).to.equal(brandId);
+      expect(upserted.body).to.not.have.any.keys('keyProducts', 'brandTagline', 'supportChannels');
+      expect((await http.admin.get(brandUrl(brandId))).body).to.deep.include(expected);
+      const after = await http.admin.get(contextUrl(brandId));
+      expect(after.body.identity.keyProducts).to.deep.equal(['Sofa']);
+      expect(after.body.identity.brandTagline).to.equal('Sit better');
     });
   });
 

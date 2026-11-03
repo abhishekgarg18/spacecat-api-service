@@ -384,11 +384,17 @@ v2-brand-for-org:
       - api_key: []
     responses:
       '200':
-        description: Brand retrieved successfully
+        description: >-
+          Brand retrieved successfully. The brand-profile fields (`keyProducts`, `brandTagline`,
+          ...) are included only for callers with LLMO access (`x-product: LLMO`, admin or S2S)
+          and are omitted otherwise.
         content:
           application/json:
             schema:
               $ref: './schemas.yaml#/V2Brand'
+            examples:
+              withProfile:
+                $ref: './examples.yaml#/V2BrandWithProfileResponse'
       '400':
         $ref: './responses.yaml#/400'
       '403':
@@ -754,7 +760,9 @@ v2-brand-context-for-org:
       '400':
         $ref: './responses.yaml#/400'
       '403':
-        description: User does not have access to this organization
+        description: >-
+          User does not have access to this organization, or lacks LLMO product access
+          (`x-product: LLMO`, admin or S2S)
       '404':
         description: Organization or brand not found, or the brand has no context
       '500':

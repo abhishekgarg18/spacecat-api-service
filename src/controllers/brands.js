@@ -1648,6 +1648,33 @@ function BrandsController(ctx, log, env) {
 
   // ── Brand list (v2, reads from normalized tables) ──
 
+  /**
+   * Brand-profile data (GET brand / list profile fields, GET brand-context) needs LLMO view
+   * access. FACS enforces `llmo/can_view` only when `x-product` selects LLMO; another product
+   * (or none) falls back to organization membership, so a member could read it by selecting
+   * another product. This applies the LLMO product check the other LLMO controllers use
+   * (`hasAccess(org, '', 'LLMO')`). Verified admins and S2S consumers, gated by their route
+   * capability, are exempt. Fails closed on any error.
+   *
+   * @returns {Promise<boolean>} true when the caller may read brand-profile data.
+   */
+  const canReadBrandProfile = async (context, organization) => {
+    const { authInfo } = context.attributes ?? {};
+    if (accessControlUtil.hasAdminReadAccess()
+      || authInfo?.isS2SAdmin?.() === true
+      || authInfo?.isS2SConsumer?.() === true) {
+      return true;
+    }
+    try {
+      return await accessControlUtil.hasAccess(organization, '', 'LLMO');
+    } catch (error) {
+      if (!['UnauthorizedProductError', 'EntitlementDenialError'].includes(error?.name)) {
+        log.warn('brands: could not verify LLMO access for brand-profile data', errorDiagnosticFields(error));
+      }
+      return false;
+    }
+  };
+
   const getBrandForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
 
@@ -1684,6 +1711,7 @@ function BrandsController(ctx, log, env) {
 
       const brand = await getBrandById(spaceCatId, brandUuid, postgrestClient, {
         includeCandidates: wantsReviewCandidates(context),
+        includeProfile: await canReadBrandProfile(context, organization),
       });
       if (!brand) {
         return notFound(`Brand not found: ${brandId}`);
@@ -1855,6 +1883,10 @@ function BrandsController(ctx, log, env) {
       }
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
+      }
+
+      if (!await canReadBrandProfile(context, organization)) {
+        return forbidden('LLMO product access is required to read the brand context');
       }
 
       const unavailable = requirePostgrestForV2Config(context);
@@ -2235,6 +2267,7 @@ function BrandsController(ctx, log, env) {
       const rows = await listBrands(spaceCatId, postgrestClient, {
         status,
         includeCandidates: wantsReviewCandidates(context),
+        includeProfile: await canReadBrandProfile(context, organization),
       });
       let brands = rows;
       if (rows.length > 0) {

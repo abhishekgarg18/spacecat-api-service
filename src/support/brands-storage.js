@@ -71,6 +71,49 @@ const BRAND_SELECT = [
   'brand_urls(url, source, status)',
 ].join(', ');
 
+// Brand-profile fields held in offsite_brand_context.identity (stored key -> response key),
+// each with its label in field_provenance under the same stored key.
+const BRAND_PROFILE_ARRAY_FIELDS = {
+  key_products: 'keyProducts',
+  brand_voice: 'brandVoiceAttributes',
+  certifications: 'certifications',
+  support_channels: 'supportChannels',
+};
+const BRAND_PROFILE_TEXT_FIELDS = {
+  brand_tagline: 'brandTagline',
+  mission_statement: 'missionStatement',
+  sustainability_posture: 'sustainabilityPosture',
+};
+
+const BRAND_PROFILE_KEYS = [
+  ...Object.keys(BRAND_PROFILE_ARRAY_FIELDS),
+  ...Object.keys(BRAND_PROFILE_TEXT_FIELDS),
+];
+
+/**
+ * Embed for the brand-profile fields, added only by the GET brand and list reads (which require
+ * `llmo/can_view`), never by write responses. Projects the seven `identity` values and their
+ * `field_provenance` labels (`<key>_label`) instead of the whole jsonb columns.
+ */
+const BRAND_PROFILE_EMBED = `offsite_brand_context(status, organization_id, ${
+  BRAND_PROFILE_KEYS.map((k) => `${k}:identity->${k}, ${k}_label:field_provenance->>${k}`).join(', ')
+})`;
+
+/**
+ * Select string and embed filters for a brand read: with `includeProfile`, the brand-profile
+ * embed limited to the active record of the brand's organization (the mapper checks both again).
+ */
+function brandReadQuery(postgrestClient, organizationId, includeProfile) {
+  const query = postgrestClient
+    .from('brands')
+    .select(includeProfile ? `${BRAND_SELECT}, ${BRAND_PROFILE_EMBED}` : BRAND_SELECT);
+  return includeProfile
+    ? query
+      .eq('offsite_brand_context.status', 'active')
+      .eq('offsite_brand_context.organization_id', organizationId)
+    : query;
+}
+
 // LLMO-7617: an entry belongs to the brand's ACTUAL configuration only when its review
 // lifecycle says so. 'pending' is an unreviewed discovery (AI/web-search found it, the
 // customer has not accepted it), 'ignored' is one the customer explicitly REJECTED, and
@@ -449,6 +492,40 @@ const mapAssociatedBrandsToV2 = (rows, includeCandidates = false) => (rows || []
     status: r.status || 'active',
   }));
 
+const PROVENANCE_TO_SOURCE = new Map([
+  ['Customer-Configured', 'customer'],
+  ['Found Through Web Search', 'discovered'],
+  ['AI-discovered', 'ai_generated'],
+]);
+
+const isFilled = (v) => typeof v === 'string' && v.trim() !== '';
+
+/** Trimmed, non-blank strings of a stored list; `[]` for anything else. */
+const cleanList = (v) => (Array.isArray(v) ? v.filter(isFilled).map((s) => s.trim()) : []);
+
+/**
+ * Builds the `{ value, source }` brand-profile fields from the {@link BRAND_PROFILE_EMBED} rows.
+ * PostgREST returns the embed as an object or an array. Only an active record of the brand's
+ * own organization counts, like `getBrandContext`; otherwise every field is empty. A blank
+ * value is `[]` / `null` with a null source. A filled value with a missing or unrecognized
+ * label keeps its value and gets `source: null`.
+ */
+function mapBrandProfileToV2(embed, organizationId) {
+  const rows = Array.isArray(embed) ? embed : [embed];
+  const context = rows.find((r) => r?.status === 'active' && r.organization_id === organizationId) || {};
+  const sourceOf = (key) => PROVENANCE_TO_SOURCE.get(context[`${key}_label`]) ?? null;
+  const profile = {};
+  Object.entries(BRAND_PROFILE_ARRAY_FIELDS).forEach(([key, name]) => {
+    const value = cleanList(context[key]);
+    profile[name] = { value, source: value.length > 0 ? sourceOf(key) : null };
+  });
+  Object.entries(BRAND_PROFILE_TEXT_FIELDS).forEach(([key, name]) => {
+    const value = isFilled(context[key]) ? context[key].trim() : null;
+    profile[name] = { value, source: value !== null ? sourceOf(key) : null };
+  });
+  return profile;
+}
+
 /**
  * Maps a DB brand row (with all joined child tables) to the V2 config shape
  * the UI expects.
@@ -470,9 +547,11 @@ const mapAssociatedBrandsToV2 = (rows, includeCandidates = false) => (rows || []
  * @param {object} row - DB brand row with joined child tables.
  * @param {object} [options]
  * @param {boolean} [options.includeCandidates=false] - also list pending candidates.
+ * @param {boolean} [options.includeProfile=false] - add the brand-profile fields from the
+ *   row's {@link BRAND_PROFILE_EMBED}; only for an authorized GET read.
  * @returns {object} Brand in V2 config shape.
  */
-function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
+function mapDbBrandToV2(row, { includeCandidates = false, includeProfile = false } = {}) {
   const { urls, siteIds } = mapBrandUrlsToV2(row.brand_urls, row.brand_sites, includeCandidates);
   const isLive = row.status !== 'deleted' && row.status !== 'ignored';
   return {
@@ -530,6 +609,8 @@ function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
     competitors: mapCompetitorsToV2(row.competitors, includeCandidates),
     relatedBrands: mapAssociatedBrandsToV2(row.brand_associated_brands, includeCandidates),
     siteIds,
+    // Only an authorized GET read (`includeProfile`) carries the profile.
+    ...(includeProfile ? mapBrandProfileToV2(row.offsite_brand_context, row.organization_id) : {}),
     createdAt: row.created_at,
     createdBy: row.created_by,
     updatedAt: row.updated_at,
@@ -1606,6 +1687,8 @@ async function syncAssociatedBrands(brandId, organizationId, relatedBrands, post
  * @param {string} [options.status] - Filter by status (active, pending, deleted)
  * @param {boolean} [options.includeCandidates=false] - also list pending review candidates
  *   in each brand's reviewable collections (see {@link mapDbBrandToV2}).
+ * @param {boolean} [options.includeProfile=false] - add the brand-profile fields. Only for
+ *   callers that checked view access (GET list).
  * @returns {Promise<object[]>} Array of brands in V2 config shape
  */
 export async function listBrands(organizationId, postgrestClient, options = {}) {
@@ -1613,9 +1696,7 @@ export async function listBrands(organizationId, postgrestClient, options = {}) 
     return [];
   }
 
-  let query = postgrestClient
-    .from('brands')
-    .select(BRAND_SELECT)
+  let query = brandReadQuery(postgrestClient, organizationId, options.includeProfile === true)
     .eq('organization_id', organizationId)
     .order('name', { ascending: true });
 
@@ -1631,7 +1712,8 @@ export async function listBrands(organizationId, postgrestClient, options = {}) 
   }
 
   const includeCandidates = options.includeCandidates === true;
-  return (data || []).map((row) => mapDbBrandToV2(row, { includeCandidates }));
+  const includeProfile = options.includeProfile === true;
+  return (data || []).map((row) => mapDbBrandToV2(row, { includeCandidates, includeProfile }));
 }
 
 /**
@@ -1643,6 +1725,8 @@ export async function listBrands(organizationId, postgrestClient, options = {}) 
  * @param {object} [options]
  * @param {boolean} [options.includeCandidates=false] - also list pending review candidates
  *   (see {@link mapDbBrandToV2}).
+ * @param {boolean} [options.includeProfile=false] - add the brand-profile fields. Only for
+ *   callers that checked view access (GET brand).
  * @returns {Promise<object|null>} Brand in V2 config shape or null
  */
 export async function getBrandById(organizationId, brandId, postgrestClient, options = {}) {
@@ -1650,9 +1734,11 @@ export async function getBrandById(organizationId, brandId, postgrestClient, opt
     return null;
   }
 
-  const { data, error } = await postgrestClient
-    .from('brands')
-    .select(BRAND_SELECT)
+  const { data, error } = await brandReadQuery(
+    postgrestClient,
+    organizationId,
+    options.includeProfile === true,
+  )
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .maybeSingle();
@@ -1664,7 +1750,10 @@ export async function getBrandById(organizationId, brandId, postgrestClient, opt
     return null;
   }
 
-  return mapDbBrandToV2(data, { includeCandidates: options.includeCandidates === true });
+  return mapDbBrandToV2(data, {
+    includeCandidates: options.includeCandidates === true,
+    includeProfile: options.includeProfile === true,
+  });
 }
 
 /**
@@ -1704,6 +1793,10 @@ function mapDbBrandContextToV2(row) {
       brandTagline: identity.brand_tagline ?? null,
       missionStatement: identity.mission_statement ?? null,
       brandVoice: identity.brand_voice || [],
+      supportChannels: cleanList(identity.support_channels),
+      certifications: cleanList(identity.certifications),
+      sustainabilityPosture: isFilled(identity.sustainability_posture)
+        ? identity.sustainability_posture.trim() : null,
       topCompetitors: (identity.top_competitors || []).map((c) => (
         typeof c === 'string'
           ? { name: c, origin: null }

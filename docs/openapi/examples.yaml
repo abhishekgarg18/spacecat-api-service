@@ -4057,6 +4057,30 @@ V2BrandUpdateBrandContextRequest:
   value:
     brandContext: "Example Brand is a B2B analytics platform."
     brandContextStatus: active
+V2BrandWithProfileResponse:
+  summary: A brand with its brand-profile fields (GET brand, LLMO access)
+  value:
+    id: a1b2c3d4-5678-90ab-cdef-1234567890ab
+    name: Example Brand
+    status: active
+    origin: human
+    region: [US]
+    urls:
+      - value: https://www.example.com
+    socialAccounts: []
+    earnedContent: []
+    brandAliases: []
+    competitors: []
+    keyProducts: { value: [Analytics Cloud], source: discovered }
+    brandVoiceAttributes: { value: [bold, direct], source: customer }
+    certifications: { value: [], source: null }
+    supportChannels: { value: [help center], source: ai_generated }
+    brandTagline: { value: Insight for everyone, source: discovered }
+    missionStatement: { value: null, source: null }
+    sustainabilityPosture: { value: null, source: null }
+    siteIds: [b2c3d4e5-6789-01ab-cdef-2345678901ab]
+    updatedAt: '2026-03-15T10:30:00Z'
+
 V2BrandUpdateBrandContextResponse:
   summary: Brand context is now customer-owned
   value:

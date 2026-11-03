@@ -8717,6 +8717,43 @@ V2PendingSemrushProvisioning:
               type: string
             description: AI model (LLM) ids to attach to this market at activation.
 
+V2BrandProfileSource:
+  type:
+    - string
+    - 'null'
+  enum: [customer, discovered, ai_generated, null]
+  description: >-
+    Where the value came from: `customer` (customer-configured), `discovered` (found through
+    web search) or `ai_generated`. `null` when the value is empty, or its label is missing or not recognized.
+
+V2BrandProfileTextField:
+  type: object
+  description: >-
+    A brand-profile text value with its provenance. Read-only; returned by GET brand and GET
+    list only, not by write responses.
+  properties:
+    value:
+      type:
+        - string
+        - 'null'
+    source:
+      $ref: '#/V2BrandProfileSource'
+  required: [value, source]
+
+V2BrandProfileListField:
+  type: object
+  description: >-
+    A brand-profile list value with its provenance. Read-only; returned by GET brand and GET
+    list only, not by write responses.
+  properties:
+    value:
+      type: array
+      items:
+        type: string
+    source:
+      $ref: '#/V2BrandProfileSource'
+  required: [value, source]
+
 V2Brand:
   type: object
   description: >-
@@ -8842,6 +8879,34 @@ V2Brand:
         "Associated Brands" (LLMO-7617) — sub-brands distinct from
         competitors, same shape and review lifecycle. Pending review
         candidates are listed only with `?include=candidates`.
+    keyProducts:
+      allOf:
+        - $ref: '#/V2BrandProfileListField'
+      readOnly: true
+    brandVoiceAttributes:
+      allOf:
+        - $ref: '#/V2BrandProfileListField'
+      readOnly: true
+    certifications:
+      allOf:
+        - $ref: '#/V2BrandProfileListField'
+      readOnly: true
+    supportChannels:
+      allOf:
+        - $ref: '#/V2BrandProfileListField'
+      readOnly: true
+    brandTagline:
+      allOf:
+        - $ref: '#/V2BrandProfileTextField'
+      readOnly: true
+    missionStatement:
+      allOf:
+        - $ref: '#/V2BrandProfileTextField'
+      readOnly: true
+    sustainabilityPosture:
+      allOf:
+        - $ref: '#/V2BrandProfileTextField'
+      readOnly: true
     siteIds:
       type: array
       items:
@@ -9607,6 +9672,16 @@ BrandContextIdentity:
       type: array
       items:
         type: string
+    supportChannels:
+      type: array
+      items:
+        type: string
+    certifications:
+      type: array
+      items:
+        type: string
+    sustainabilityPosture:
+      type: [string, 'null']
     topCompetitors:
       type: array
       description: Competitors with per-item Origin (configured vs discovered).

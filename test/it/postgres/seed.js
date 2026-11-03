@@ -812,8 +812,13 @@ export async function seedBrandContextFixture(brandId, { status = 'active' } = {
       aliases: ['Context Co'],
       target_geographies: ['US'],
       brand_tagline: 'Sit better',
-      support_channels: ['chat', 'phone'],
-      sustainability_posture: 'Carbon neutral by 2030',
+      key_products: ['Sofa'],
+      brand_voice: ['warm'],
+      certifications: ['B Corp'],
+      support_channels: ['help center'],
+      sustainability_posture: 'Net zero by 2030',
+      // Filled but unlabelled: the value is served with a null source.
+      mission_statement: 'Make sitting better',
       buyer_personas: [{
         name: 'Home Furnishing Shopper',
         description: 'Buys modular furniture for a growing family',
@@ -825,7 +830,15 @@ export async function seedBrandContextFixture(brandId, { status = 'active' } = {
     focus_areas: [{ name: 'Offsite-only focus area' }],
     business_goals: 'Stale snapshot goals',
     business_goals_source: 'customer',
-    field_provenance: { 'identity.aliases': 'web_search' },
+    // The shape mystique writes: bare identity keys and display labels.
+    field_provenance: {
+      key_products: 'Found Through Web Search',
+      brand_voice: 'Customer-Configured',
+      support_channels: 'AI-discovered',
+      brand_tagline: 'Found Through Web Search',
+      certifications: 'Found Through Web Search',
+      sustainability_posture: 'AI-discovered',
+    },
     references: [{ url: 'https://context-brand.example.com/about', via: 'web_search', title: 'About' }],
     is_estimated: true,
     generated_at: '2026-10-01T00:00:00.000Z',
