@@ -1,3 +1,37 @@
+SerenityDefaultMarketSet:
+  summary: Set the default market
+  value: { geoTargetId: 2840, languageCode: en }
+
+SerenityDefaultMarketClear:
+  summary: Clear the default market
+  value: { geoTargetId: null, languageCode: null }
+
+SerenityMarketListWithDefault:
+  summary: Markets list where the US/English market is the brand's default
+  value:
+    items:
+      - brandId: 7a1c6f1e-3b2d-4c5e-9f0a-1b2c3d4e5f60
+        geoTargetId: 2276
+        languageCode: de
+        createdAt: '2026-10-01T09:30:00Z'
+        updatedAt: '2026-10-01T09:30:00Z'
+        siteId: 5e0b9f7a-2c41-4d8e-b6a3-0f1e2d3c4b5a
+        isDefault: false
+      - brandId: 7a1c6f1e-3b2d-4c5e-9f0a-1b2c3d4e5f60
+        geoTargetId: 2840
+        languageCode: en
+        createdAt: '2026-10-01T09:31:00Z'
+        updatedAt: '2026-10-01T09:31:00Z'
+        siteId: 5e0b9f7a-2c41-4d8e-b6a3-0f1e2d3c4b5a
+        isDefault: true
+      - brandId: 7a1c6f1e-3b2d-4c5e-9f0a-1b2c3d4e5f60
+        geoTargetId: 2826
+        languageCode: en
+        createdAt: '2026-10-02T08:00:00Z'
+        updatedAt: '2026-10-02T08:00:00Z'
+        siteId: null
+        isDefault: false
+
 SerenityBrandPresenceBrandResponseFeed:
   summary: Brand-wide page for ?date=2026-08-24&offset=0&pageSize=2
   value:

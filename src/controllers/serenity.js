@@ -140,6 +140,7 @@ import {
   normalizeGeoTargetId,
   normalizeLanguageCode,
 } from '../support/serenity/validation.js';
+import { resolveProject } from '../support/serenity/subworkspace-projects.js';
 import { ensureSubworkspace, decommissionBrandWorkspace } from '../support/serenity/workspace-lifecycle.js';
 import {
   isSerenityActiveForBrand,
@@ -180,6 +181,8 @@ import {
   updateBrand,
   getBrandBaseSiteId,
   getBrandIdentity,
+  setBrandDefaultMarket,
+  clearBrandDefaultMarketIfMatches,
   listBrands,
   persistSemrushBrandBinding,
   SLACK_ONBOARDING_CREATED_BY,
@@ -1023,6 +1026,8 @@ function SerenityController(context, log, env) {
       mode,
       workspaceId,
       parentWorkspaceId,
+      defaultMarketLocationId: brand.defaultMarketLocationId,
+      defaultMarketLanguage: brand.defaultMarketLanguage,
     };
   }
 
@@ -1709,14 +1714,71 @@ function SerenityController(context, log, env) {
           // from the brand's mapping rows (LLMO-6405 Phase 2); best-effort.
           ctx.dataAccess,
           log,
+          auth,
         )
         : await handleListMarkets(
           transport,
           ctx.dataAccess,
-          auth.brandUuid,
-          auth.workspaceId,
+          /** @type {string} */ (auth.brandUuid),
+          /** @type {string} */ (auth.workspaceId),
+          auth,
         );
       return createResponse(result, 200);
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
+
+  const setDefaultMarket = async (ctx) => {
+    let auth;
+    try {
+      const imsToken = await resolveSemrushImsToken(ctx);
+      auth = await authorize(ctx, { requireLlmoWrite: true });
+      if (auth.error) {
+        return auth.error;
+      }
+      const body = ctx.data;
+      const clearing = body?.geoTargetId === null && body?.languageCode === null;
+      const geoTargetId = normalizeGeoTargetId(body?.geoTargetId);
+      const languageCode = normalizeLanguageCode(body?.languageCode);
+      if (!clearing && (geoTargetId === null || languageCode === null)) {
+        return createResponse({
+          error: 'invalidRequest',
+          message: 'geoTargetId and languageCode must both be valid values or both null',
+        }, 400);
+      }
+      if (!clearing) {
+        const market = auth.mode === 'subworkspace'
+          ? await resolveProject(
+            buildTransport(ctx, imsToken),
+            auth.workspaceId,
+            geoTargetId,
+            languageCode,
+            log,
+          )
+          : await ctx.dataAccess.BrandSemrushProject.findBySlice(
+            auth.brandUuid,
+            geoTargetId,
+            languageCode,
+          );
+        if (!market) {
+          return createResponse({
+            error: ERROR_CODES.MARKET_NOT_FOUND,
+            message: 'No market for this brand and (geoTargetId, languageCode) slice',
+          }, 404);
+        }
+      }
+      const result = await setBrandDefaultMarket({
+        organizationId: ctx.params.spaceCatId,
+        brandId: /** @type {string} */ (auth.brandUuid),
+        geoTargetId,
+        languageCode,
+        postgrestClient: ctx.dataAccess.services.postgrestClient,
+      });
+      if (!result.matched) {
+        return notFound('Brand not found for organization');
+      }
+      return createResponse({ geoTargetId, languageCode }, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
     }
@@ -1856,6 +1918,22 @@ function SerenityController(context, log, env) {
           { organizationId, afterDelete: recordMarketDeletion },
         ));
 
+      try {
+        const result = await clearBrandDefaultMarketIfMatches({
+          organizationId,
+          brandId: /** @type {string} */ (auth.brandUuid),
+          geoTargetId,
+          languageCode,
+          postgrestClient: ctx.dataAccess.services.postgrestClient,
+        });
+        if (!result.matched) {
+          throw new Error('Brand not found for organization');
+        }
+      } catch (e) {
+        log.warn('serenity deleteMarket: clearing default market failed (non-fatal)', {
+          brandId: auth.brandUuid, error: e?.message,
+        });
+      }
       const { semrushProjectId, promptCount, alreadyGone } = deleteResult;
       if (auth.mode === 'subworkspace' && alreadyGone === false && promptCount !== null) {
         await recordMarketDeletion(semrushProjectId, promptCount);
@@ -2972,6 +3050,7 @@ function SerenityController(context, log, env) {
     bulkTagPrompts,
     bulkDeletePrompts,
     listMarkets,
+    setDefaultMarket,
     getMarket,
     createMarket,
     deleteMarket,

@@ -79,6 +79,9 @@ function fakeContext({
       },
       services: {
         postgrestClient: {
+          rpc: sinon.stub().resolves({
+            data: [{ matched: true, changed: true }], error: null,
+          }),
           from: () => ({
             select: () => ({
               eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
@@ -90,6 +93,7 @@ function fakeContext({
       // path — without at least one project, getStats 404s before ever
       // reaching the service call.
       BrandSemrushProject: {
+        findBySlice: sinon.stub().resolves({ getGeoTargetId: () => 2840 }),
         allByBrandId: () => Promise.resolve([{
           getBrandId: () => BRAND,
           getSemrushProjectId: () => projectId,
@@ -406,8 +410,14 @@ const FIXTURES = {
         semrushProjectId: 'proj-1',
         promptsCount: 24,
         modelsCount: 5,
+        isDefault: false,
       }],
     },
+  },
+  setSerenityDefaultMarket: {
+    expectedStatus: 200,
+    controllerMethod: 'setDefaultMarket',
+    data: { geoTargetId: 2840, languageCode: 'en' },
   },
   createSerenityMarket: {
     expectedStatus: 201,
@@ -2378,6 +2388,31 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         const validateDenied = responseValidator(operationId, 403, op.responseSchema(403));
         expect(validateDenied(deniedBody), JSON.stringify(validateDenied.errors)).to.equal(true);
       }
+    });
+  });
+
+  [
+    ['a half-filled pair', 400, (ctx) => { ctx.data = { geoTargetId: 2840 }; }],
+    ['an unknown slice', 404, (ctx) => {
+      ctx.dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    }],
+    ['a brand the scoped write no longer matches', 404, (ctx) => {
+      ctx.dataAccess.services.postgrestClient.rpc.resolves({
+        data: [{ matched: false, changed: false }], error: null,
+      });
+    }],
+  ].forEach(([name, status, arrange]) => {
+    it(`setSerenityDefaultMarket documents the ${status} body for ${name}`, async () => {
+      activateFixture(FIXTURES.setSerenityDefaultMarket);
+      const ctx = fakeContext({ data: { geoTargetId: 2840, languageCode: 'en' } });
+      arrange(ctx);
+      const response = await serenityController.setDefaultMarket(ctx);
+      expect(response.status).to.equal(status);
+      const schema = opsByOperationId.get('setSerenityDefaultMarket').responseSchema(status);
+      expect(schema, `no ${status} schema`).to.exist;
+      const validate = responseValidator('setSerenityDefaultMarket', status, schema);
+      expect(validate(await readJsonBody(response)), JSON.stringify(validate.errors))
+        .to.equal(true);
     });
   });
 });

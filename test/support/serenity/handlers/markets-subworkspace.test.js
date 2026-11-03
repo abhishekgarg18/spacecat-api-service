@@ -143,6 +143,35 @@ describe('markets-subworkspace handlers', () => {
   });
 
   describe('handleListMarketsSubworkspace', () => {
+    let sandbox;
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+    });
+    afterEach(() => sandbox.restore());
+
+    it('marks the exact default slice and preserves upstream order', async () => {
+      const transport = {
+        listProjects: sandbox.stub().resolves({
+          items: [
+            proj({ id: 'fr', geo: 2840, lang: 'fr' }),
+            proj({ id: 'de', geo: 2276, lang: 'en' }),
+            proj({ id: 'us', geo: 2840, lang: 'en' }),
+          ],
+        }),
+      };
+      const result = await handleListMarketsSubworkspace(transport, BRAND, WS, undefined, log, {
+        defaultMarketLocationId: 2840, defaultMarketLanguage: 'en',
+      });
+      expect(result.items.map((item) => [item.geoTargetId, item.languageCode, item.isDefault]))
+        .to.deep.equal([[2840, 'fr', false], [2276, 'en', false], [2840, 'en', true]]);
+    });
+
+    it('marks all markets non-default when no default is configured', async () => {
+      const transport = { listProjects: sandbox.stub().resolves({ items: [proj()] }) };
+      const result = await handleListMarketsSubworkspace(transport, BRAND, WS);
+      expect(result.items[0].isDefault).to.equal(false);
+    });
+
     it('maps the live listing to slice DTOs', async () => {
       const transport = makeTransport({ listProjects: sinon.stub().resolves({ items: [proj()] }) });
       const result = await handleListMarketsSubworkspace(transport, BRAND, WS);

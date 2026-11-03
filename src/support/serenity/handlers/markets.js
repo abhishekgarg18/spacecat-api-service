@@ -152,9 +152,20 @@ export async function resolveLanguageId(transport, languageCode, log) {
  * controller's parity with the other handlers; they are unused here.
  *
  * @param {SerenityTransport} transport
+ * @param {object} dataAccess
+ * @param {string} brandId
+ * @param {string} semrushWorkspaceId
+ * @param {{defaultMarketLocationId?: number|null,
+ *   defaultMarketLanguage?: string|null}} [defaultMarket]
  */
 // eslint-disable-next-line no-unused-vars
-export async function handleListMarkets(transport, dataAccess, brandId, semrushWorkspaceId) {
+export async function handleListMarkets(
+  transport,
+  dataAccess,
+  brandId,
+  semrushWorkspaceId,
+  defaultMarket = {},
+) {
   const rows = await dataAccess.BrandSemrushProject.allByBrandId(brandId);
   if (!rows || rows.length === 0) {
     return { items: [] };
@@ -164,6 +175,8 @@ export async function handleListMarkets(transport, dataAccess, brandId, semrushW
       brandId,
       geoTargetId: row.getGeoTargetId(),
       languageCode: row.getLanguageCode(),
+      isDefault: row.getGeoTargetId() === defaultMarket.defaultMarketLocationId
+        && row.getLanguageCode() === defaultMarket.defaultMarketLanguage,
       createdAt: row.getCreatedAt(),
       updatedAt: row.getUpdatedAt(),
       // The market's SpaceCat Site identity (LLMO-6405 Phase 2). Nullable — a

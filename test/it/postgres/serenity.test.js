@@ -14,6 +14,7 @@ import { ctx } from './harness.js';
 import {
   resetPostgres,
   seedFlatModeBrandFixture,
+  seedDefaultMarketFlatFixture,
   seedActivationDuplicateNameFixture,
   seedActivationSiteConflictFixture,
   seedSentimentAnalysisProjectFixture,
@@ -36,6 +37,7 @@ serenityTests(() => ctx.httpClient, resetPostgres, resetSemrushMocks, {
   // Brand Presence elements IT: BRAND_1's project mapping + a flat-mode ORG_1 brand.
   seedBrandPresenceProject: seedSentimentAnalysisProjectFixture,
   seedFlatModeBrand: seedFlatModeBrandFixture,
+  seedDefaultMarketFlat: seedDefaultMarketFlatFixture,
   seedActivationDuplicateName: seedActivationDuplicateNameFixture,
   seedActivationSiteConflict: seedActivationSiteConflictFixture,
   reviewCandidates: seedBrandReviewCandidatesFixture,

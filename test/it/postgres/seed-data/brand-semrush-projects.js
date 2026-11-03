@@ -13,6 +13,7 @@
 import {
   BRAND_1_ID,
   BRAND_CLAIMS_EMPTY_BRAND_ID,
+  FLAT_MODE_BRAND_ID,
   SERENITY_MOCK_PROJECT_ID,
 } from '../../shared/seed-ids.js';
 
@@ -66,6 +67,25 @@ export const sentimentAnalysisBrandSemrushProject = {
   deleted_at: null,
   updated_by: 'seed',
 };
+
+export const defaultMarketFlatProjects = [
+  {
+    brand_id: FLAT_MODE_BRAND_ID,
+    semrush_project_id: 'it-default-market-flat-fr',
+    semrush_location_id: 2840,
+    language: 'fr',
+    deleted_at: null,
+    updated_by: 'seed',
+  },
+  {
+    brand_id: FLAT_MODE_BRAND_ID,
+    semrush_project_id: 'it-default-market-flat-en',
+    semrush_location_id: 2840,
+    language: 'en',
+    deleted_at: null,
+    updated_by: 'seed',
+  },
+];
 
 export const brandClaimsEmptyProject = {
   brand_id: BRAND_CLAIMS_EMPTY_BRAND_ID,

@@ -113,6 +113,7 @@ import {
   brandSemrushProjects,
   brandClaimsEmptyProject,
   sentimentAnalysisBrandSemrushProject,
+  defaultMarketFlatProjects,
 } from './seed-data/brand-semrush-projects.js';
 import { taskManagementConnections } from './seed-data/task-management-connections.js';
 import { tickets } from './seed-data/tickets.js';
@@ -506,6 +507,11 @@ export async function seedFlatModeBrandFixture() {
     regions: ['us'],
     updated_by: 'seed',
   }]);
+}
+
+export async function seedDefaultMarketFlatFixture() {
+  await seedFlatModeBrandFixture();
+  await insertRows('brand_to_semrush_projects', defaultMarketFlatProjects, { asWriter: true });
 }
 
 export async function seedActivationDuplicateNameFixture() {

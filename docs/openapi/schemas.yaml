@@ -14520,13 +14520,41 @@ SerenityMarket:
           format: uuid
         - type: 'null'
 
+SerenityDefaultMarket:
+  description: |
+    Complete default-market setting. Both fields must be set or both null.
+    Language codes are case-insensitive on input and lowercase on output.
+  oneOf:
+    - type: object
+      required: [geoTargetId, languageCode]
+      properties:
+        geoTargetId:
+          type: integer
+          minimum: 1
+        languageCode:
+          type: string
+          pattern: '^[a-zA-Z]{2,3}(-[a-zA-Z]{2,4})?$'
+    - type: object
+      required: [geoTargetId, languageCode]
+      properties:
+        geoTargetId: { type: 'null' }
+        languageCode: { type: 'null' }
+
 SerenityMarketListResponse:
   type: object
   required: [items]
   properties:
     items:
       type: array
-      items: { $ref: '#/SerenityMarket' }
+      items:
+        allOf:
+          - $ref: '#/SerenityMarket'
+          - type: object
+            required: [isDefault]
+            properties:
+              isDefault:
+                type: boolean
+                description: True only for the brand's configured default market; false when unset.
 
 SerenityMarketDetail:
   description: |
@@ -15518,6 +15546,15 @@ SerenityErrorResponse:
     retryable: { type: boolean }
     fieldErrors: { type: object }
     details: { type: object }
+
+SerenityMessageResponse:
+  type: object
+  description: |
+    Shared HTTP-helper error body, used by /serenity/* authorization failures
+    such as organization or brand not found. The same text is in `x-error`.
+  required: [message]
+  properties:
+    message: { type: string }
 
 SerenityWorkspaceAccess:
   type: object

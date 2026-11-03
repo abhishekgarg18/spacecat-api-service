@@ -1190,7 +1190,10 @@ v2-serenity-markets:
     summary: List markets configured for a brand
     description: |
       Returns the brand's (geoTargetId, languageCode) slices. The presence
-      of a row is the contract that the market is active.
+      of a row is the contract that the market is active. Each item includes
+      `isDefault`, true only for the brand's configured default slice. When
+      no default is configured, all items have `isDefault: false`. Response
+      order is unchanged; clients may sort default-first.
     operationId: listSerenityMarkets
     security:
       - session_token: []
@@ -1200,6 +1203,8 @@ v2-serenity-markets:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityMarketListResponse' }
+            examples:
+              withDefault: { $ref: './examples.yaml#/SerenityMarketListWithDefault' }
       '400': { $ref: './responses.yaml#/400' }
       '404':
         description: Organization, brand, or workspace not found, or serenity is not active for the organization.
@@ -1247,6 +1252,84 @@ v2-serenity-markets:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '500': { $ref: './responses.yaml#/500' }
+
+v2-serenity-market-default:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID).
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID).
+      schema: { type: string, format: uuid }
+  put:
+    tags: [serenity]
+    summary: Set or clear the brand's default market
+    description: |
+      Replaces the brand-wide default market in both flat and sub-workspace
+      modes. Both fields are required: supply an existing market slice to set
+      it, or two nulls to clear it. Language codes are normalized to lowercase.
+      Requires organization access and LLMO prompt-write authority, with
+      `organization:write` for scoped callers and `llmo/can_configure` for
+      FACS-governed callers. Does not change the brand editor's optimistic-lock
+      timestamp. Repeating an unchanged setting succeeds without modifying it.
+    operationId: setSerenityDefaultMarket
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: './schemas.yaml#/SerenityDefaultMarket' }
+          examples:
+            set: { $ref: './examples.yaml#/SerenityDefaultMarketSet' }
+            clear: { $ref: './examples.yaml#/SerenityDefaultMarketClear' }
+    responses:
+      '200':
+        description: The normalized default market, or both fields null after clearing.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityDefaultMarket' }
+            examples:
+              set: { $ref: './examples.yaml#/SerenityDefaultMarketSet' }
+              clear: { $ref: './examples.yaml#/SerenityDefaultMarketClear' }
+      '400':
+        description: Missing, malformed, or half-filled market pair (`invalidRequest`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403' }
+      '404':
+        description: |
+          Unknown market slice (`SerenityErrorResponse` with `marketNotFound`), or
+          organization, brand or workspace not found or Serenity inactive
+          (`SerenityMessageResponse` with an `x-error` header).
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: './schemas.yaml#/SerenityErrorResponse'
+                - $ref: './schemas.yaml#/SerenityMessageResponse'
+      '409':
+        description: The brand sub-workspace is misconfigured (`workspaceMisconfigured`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '502':
+        description: Upstream market resolution failed.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '503':
+        description: PostgREST is not configured (`configurationError`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1316,7 +1399,11 @@ v2-serenity-market-by-slice:
       treated as already-gone success) → DB row delete → 204. Upstream
       non-404 failure → 502, row stays. **Caller responsibility:** confirm
       with the user before invoking — the linked upstream project (and all
-      its prompts) are permanently destroyed.
+      its prompts) are permanently destroyed. Deleting the configured default
+      market also clears the default only if the current pair still matches
+      the deleted market. The comparison and clear are atomic, preserving a
+      different concurrently selected default. Clearing is best-effort: a
+      failure is logged and does not fail the deletion.
     operationId: deleteSerenityMarket
     security:
       - session_token: []

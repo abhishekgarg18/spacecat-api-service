@@ -3092,6 +3092,262 @@ describe('SerenityController', () => {
     });
   });
 
+  describe('default market', () => {
+    let sandbox;
+    let ctx;
+    let rpc;
+    let findBySlice;
+    let listProjects;
+    let log;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      ctx = fakeContext({ data: { geoTargetId: 2840, languageCode: 'EN' } });
+      rpc = sandbox.stub().resolves({ data: [{ matched: true, changed: true }], error: null });
+      ctx.dataAccess.services.postgrestClient.rpc = rpc;
+      findBySlice = sandbox.stub().resolves({ getGeoTargetId: () => 2840 });
+      ctx.dataAccess.BrandSemrushProject = { findBySlice };
+      listProjects = sandbox.stub().resolves({
+        items: [{
+          id: 'project-us',
+          settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } },
+        }],
+      });
+      createTransportStub.returns({ listProjects });
+      log = fakeLog();
+    });
+
+    afterEach(() => sandbox.restore());
+
+    ['flat', 'subworkspace'].forEach((mode) => {
+      describe(mode, () => {
+        beforeEach(() => {
+          resolveBrandWorkspaceStub.resolves({
+            mode,
+            workspaceId: mode === 'flat' ? WORKSPACE : SUBWS,
+            parentWorkspaceId: WORKSPACE,
+          });
+        });
+
+        it('sets the normalized default using the organization-scoped RPC', async () => {
+          const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+          expect(response.status).to.equal(200);
+          expect(await readBody(response)).to.deep.equal({ geoTargetId: 2840, languageCode: 'en' });
+          expect(rpc).to.have.been.calledOnceWithExactly('wrpc_set_brand_default_market', {
+            p_organization_id: ORG, p_brand_id: BRAND, p_location_id: 2840, p_language: 'en',
+          });
+          if (mode === 'flat') {
+            expect(findBySlice).to.have.been.calledOnceWithExactly(BRAND, 2840, 'en');
+            expect(listProjects).not.to.have.been.called;
+          } else {
+            expect(listProjects).to.have.been.calledOnceWithExactly(SUBWS);
+            expect(findBySlice).not.to.have.been.called;
+          }
+          expect(resolveBrandWorkspaceStub.firstCall.args[3].allowFlat).to.equal(true);
+        });
+
+        it('clears the default without resolving a market or calling upstream', async () => {
+          ctx.data = { geoTargetId: null, languageCode: null };
+          const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+          expect(response.status).to.equal(200);
+          expect(await readBody(response)).to.deep.equal({ geoTargetId: null, languageCode: null });
+          expect(rpc).to.have.been.calledOnceWithExactly('wrpc_set_brand_default_market', {
+            p_organization_id: ORG, p_brand_id: BRAND, p_location_id: null, p_language: null,
+          });
+          expect(findBySlice).not.to.have.been.called;
+          expect(listProjects).not.to.have.been.called;
+        });
+
+        it('rejects an unknown slice without persisting', async () => {
+          findBySlice.resolves(null);
+          listProjects.resolves({ items: [] });
+          const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+          expect(response.status).to.equal(404);
+          expect((await readBody(response)).error).to.equal('marketNotFound');
+          expect(rpc).not.to.have.been.called;
+        });
+
+        it('passes the default from the authorized brand read to the list handler', async () => {
+          getBrandIdentityStub.resolves({
+            id: BRAND, defaultMarketLocationId: 2840, defaultMarketLanguage: 'en',
+          });
+          const handler = mode === 'flat'
+            ? handlers.handleListMarkets : handlers.handleListMarketsSubworkspace;
+          handler.resolves({ items: [] });
+          const response = await SerenityController(ctx, log, {}).listMarkets(ctx);
+          expect(response.status).to.equal(200);
+          expect(handler.firstCall.args.at(-1)).to.include({
+            defaultMarketLocationId: 2840, defaultMarketLanguage: 'en',
+          });
+          expect(getBrandIdentityStub).to.have.been.calledOnce;
+        });
+
+        it('clears the deleted default market but keeps the empty 204 on persistence failure', async () => {
+          getBrandIdentityStub.resolves({
+            id: BRAND, defaultMarketLocationId: 2840, defaultMarketLanguage: 'en',
+          });
+          ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
+          const handler = mode === 'flat'
+            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+          handler.resolves({ status: 204 });
+          rpc.resolves({ data: null, error: { message: 'database unavailable' } });
+          const response = await SerenityController(ctx, log, {}).deleteMarket(ctx);
+          expect(response.status).to.equal(204);
+          expect(await response.text()).to.equal('');
+          expect(rpc).to.have.been.calledOnceWithExactly('wrpc_clear_brand_default_market', {
+            p_organization_id: ORG, p_brand_id: BRAND, p_location_id: 2840, p_language: 'en',
+          });
+          expect(log.warn).to.have.been.calledWithMatch(
+            sinon.match.string,
+            sinon.match({ brandId: BRAND }),
+          );
+        });
+
+        it('persists clearing the deleted default market', async () => {
+          getBrandIdentityStub.resolves({
+            id: BRAND, defaultMarketLocationId: 2840, defaultMarketLanguage: 'en',
+          });
+          ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
+          const handler = mode === 'flat'
+            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+          handler.resolves({ status: 204 });
+          const response = await SerenityController(ctx, log, {}).deleteMarket(ctx);
+          expect(response.status).to.equal(204);
+          expect(rpc).to.have.been.calledOnceWithExactly('wrpc_clear_brand_default_market', {
+            p_organization_id: ORG, p_brand_id: BRAND, p_location_id: 2840, p_language: 'en',
+          });
+          expect(log.warn).not.to.have.been.called;
+        });
+
+        it('targets cleanup at the deleted pair after a newer default is selected', async () => {
+          getBrandIdentityStub.resolves({
+            id: BRAND, defaultMarketLocationId: 2840, defaultMarketLanguage: 'en',
+          });
+          listProjects.resolves({
+            items: [{
+              id: 'project-fr',
+              settings: { ai: { location: { id: 2840 }, language: { name: 'fr' } } },
+            }],
+          });
+          ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
+          const controller = SerenityController(ctx, log, {});
+          const handler = mode === 'flat'
+            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+          handler.callsFake(async () => {
+            const selected = await controller.setDefaultMarket({
+              ...ctx, data: { geoTargetId: 2840, languageCode: 'fr' },
+            });
+            expect(selected.status).to.equal(200);
+            return { status: 204 };
+          });
+          rpc.onSecondCall().resolves({
+            data: [{ matched: true, changed: false }], error: null,
+          });
+          const response = await controller.deleteMarket(ctx);
+          expect(response.status).to.equal(204);
+          expect(rpc.firstCall.args).to.deep.equal(['wrpc_set_brand_default_market', {
+            p_organization_id: ORG, p_brand_id: BRAND, p_location_id: 2840, p_language: 'fr',
+          }]);
+          expect(rpc.secondCall.args).to.deep.equal(['wrpc_clear_brand_default_market', {
+            p_organization_id: ORG, p_brand_id: BRAND, p_location_id: 2840, p_language: 'en',
+          }]);
+          expect(log.warn).not.to.have.been.called;
+        });
+
+        it('does not clear the default if deleting its market fails', async () => {
+          getBrandIdentityStub.resolves({
+            id: BRAND, defaultMarketLocationId: 2840, defaultMarketLanguage: 'en',
+          });
+          ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
+          const handler = mode === 'flat'
+            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+          handler.rejects(new Error('delete failed'));
+          const response = await SerenityController(ctx, log, {}).deleteMarket(ctx);
+          expect(response.status).to.equal(500);
+          expect(rpc).not.to.have.been.called;
+        });
+
+        it('checks the current default atomically even when the initial snapshot differs', async () => {
+          getBrandIdentityStub.resolves({
+            id: BRAND, defaultMarketLocationId: 2840, defaultMarketLanguage: 'fr',
+          });
+          ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
+          const handler = mode === 'flat'
+            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+          handler.resolves({ status: 204 });
+          rpc.resolves({ data: [{ matched: true, changed: false }], error: null });
+          const response = await SerenityController(ctx, log, {}).deleteMarket(ctx);
+          expect(response.status).to.equal(204);
+          expect(rpc).to.have.been.calledOnceWithExactly('wrpc_clear_brand_default_market', {
+            p_organization_id: ORG, p_brand_id: BRAND, p_location_id: 2840, p_language: 'en',
+          });
+          expect(log.warn).not.to.have.been.called;
+        });
+      });
+    });
+
+    [
+      undefined, null, [], {}, { geoTargetId: 2840 }, { languageCode: 'en' },
+      { geoTargetId: null, languageCode: 'en' },
+      { geoTargetId: 2840, languageCode: null },
+      { geoTargetId: '2840', languageCode: 'en' },
+      { geoTargetId: 0, languageCode: 'en' },
+      { geoTargetId: 1.5, languageCode: 'en' },
+      { geoTargetId: 2840, languageCode: 'english' },
+    ].forEach((data) => {
+      it(`rejects malformed or incomplete body ${JSON.stringify(data)} before I/O`, async () => {
+        ctx.data = data;
+        const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+        expect(response.status).to.equal(400);
+        expect(findBySlice).not.to.have.been.called;
+        expect(listProjects).not.to.have.been.called;
+        expect(rpc).not.to.have.been.called;
+      });
+    });
+
+    it('denies a read-only org member before market lookup or persistence', async () => {
+      accessControlCanWriteStub.returns(false);
+      const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+      expect(response.status).to.equal(403);
+      expect(getBrandIdentityStub).not.to.have.been.called;
+      expect(findBySlice).not.to.have.been.called;
+      expect(listProjects).not.to.have.been.called;
+      expect(rpc).not.to.have.been.called;
+    });
+
+    it('denies a foreign organization even when the caller has write permission', async () => {
+      accessControlHasAccessStub.resolves(false);
+      const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+      expect(response.status).to.equal(403);
+      expect(getBrandIdentityStub).not.to.have.been.called;
+      expect(createTransportStub).not.to.have.been.called;
+      expect(findBySlice).not.to.have.been.called;
+      expect(listProjects).not.to.have.been.called;
+      expect(rpc).not.to.have.been.called;
+    });
+
+    it('returns 404 if the scoped RPC no longer matches a brand', async () => {
+      rpc.resolves({ data: [{ matched: false, changed: false }], error: null });
+      const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+      expect(response.status).to.equal(404);
+    });
+
+    it('reports database failures without exposing provider details', async () => {
+      rpc.resolves({ data: null, error: { message: 'private database detail' } });
+      const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+      expect(response.status).to.equal(500);
+      expect(await response.text()).not.to.include('private database detail');
+      expect(log.error).to.have.been.called;
+    });
+
+    it('does not turn a malformed RPC result into a success or a missing brand', async () => {
+      rpc.resolves({ data: [], error: null });
+      const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+      expect(response.status).to.equal(500);
+      expect(log.error).to.have.been.called;
+    });
+  });
+
   describe('dual-mode dispatch (subworkspace)', () => {
     beforeEach(() => {
       resolveBrandWorkspaceStub.resolves({

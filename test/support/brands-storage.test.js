@@ -1457,6 +1457,37 @@ describe('brands-storage', () => {
   });
 
   describe('getBrandIdentity', () => {
+    let sandbox;
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+    });
+    afterEach(() => sandbox.restore());
+
+    it('projects the default market from the same organization-scoped identity read', async () => {
+      const query = {
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        maybeSingle: sandbox.stub().resolves({
+          data: {
+            id: BRAND_ID,
+            name: 'TestBrand',
+            default_market_location_id: 2840,
+            default_market_language: 'en',
+          },
+          error: null,
+        }),
+      };
+      const client = { from: sandbox.stub().returns(query) };
+      const identity = await getBrandIdentity(ORG_ID, BRAND_ID, client);
+      expect(identity).to.include({ defaultMarketLocationId: 2840, defaultMarketLanguage: 'en' });
+      expect(client.from).to.have.been.calledOnceWithExactly('brands');
+      expect(query.select.firstCall.args[0]).to.include('default_market_location_id')
+        .and.include('default_market_language');
+      expect(query.eq.getCalls().map((call) => call.args)).to.deep.equal([
+        ['organization_id', ORG_ID], ['id', BRAND_ID],
+      ]);
+    });
+
     it('returns null when postgrestClient is missing', async () => {
       expect(await getBrandIdentity(ORG_ID, BRAND_ID, null)).to.be.null;
     });
@@ -1490,9 +1521,13 @@ describe('brands-storage', () => {
         baseSiteId: 'site-1',
         createdBy: 'llmo-slack-onboarding',
         status: 'active',
+        defaultMarketLocationId: null,
+        defaultMarketLanguage: null,
       });
       expect(postgrestClient.from).to.have.been.calledOnceWithExactly('brands');
-      expect(query.select).to.have.been.calledOnceWithExactly('id, name, site_id, created_by, status');
+      expect(query.select).to.have.been.calledOnceWithExactly(
+        'id, name, site_id, created_by, status, default_market_location_id, default_market_language',
+      );
       expect(query.eq.getCalls().map((call) => call.args)).to.deep.equal([
         ['organization_id', ORG_ID], ['id', BRAND_ID],
       ]);
@@ -1510,6 +1545,8 @@ describe('brands-storage', () => {
         name: 'TestBrand',
         baseSiteId: null,
         status: null,
+        defaultMarketLocationId: null,
+        defaultMarketLanguage: null,
       });
     });
 
@@ -1527,6 +1564,8 @@ describe('brands-storage', () => {
         name: 'TestBrand_deleted',
         baseSiteId: 'site-1',
         status: 'deleted',
+        defaultMarketLocationId: null,
+        defaultMarketLanguage: null,
       });
     });
 

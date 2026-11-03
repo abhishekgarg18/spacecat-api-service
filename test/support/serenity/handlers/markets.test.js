@@ -99,7 +99,41 @@ describe('handlers/markets.js — resolveLocation', () => {
 });
 
 describe('handlers/markets.js — handleListMarkets', () => {
-  beforeEach(() => clearLanguageCache());
+  let sandbox;
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    clearLanguageCache();
+  });
+  afterEach(() => sandbox.restore());
+
+  it('marks only the exact default slice without reordering markets', async () => {
+    const dataAccess = {
+      BrandSemrushProject: {
+        allByBrandId: sandbox.stub().resolves([
+          makeProject({ geoTargetId: 2840, languageCode: 'fr', remove: sandbox.stub() }),
+          makeProject({ geoTargetId: 2276, languageCode: 'en', remove: sandbox.stub() }),
+          makeProject({ geoTargetId: 2840, languageCode: 'en', remove: sandbox.stub() }),
+        ]),
+      },
+    };
+    const result = await handleListMarkets({}, dataAccess, BRAND, WORKSPACE, {
+      defaultMarketLocationId: 2840, defaultMarketLanguage: 'en',
+    });
+    expect(result.items.map((item) => [item.geoTargetId, item.languageCode, item.isDefault]))
+      .to.deep.equal([[2840, 'fr', false], [2276, 'en', false], [2840, 'en', true]]);
+  });
+
+  it('marks every market non-default when the brand has no default', async () => {
+    const dataAccess = {
+      BrandSemrushProject: {
+        allByBrandId: sandbox.stub().resolves([
+          makeProject({ geoTargetId: 2840, languageCode: 'en', remove: sandbox.stub() }),
+        ]),
+      },
+    };
+    const result = await handleListMarkets({}, dataAccess, BRAND, WORKSPACE);
+    expect(result.items[0].isDefault).to.equal(false);
+  });
 
   it('returns empty when no rows', async () => {
     const transport = {};
@@ -125,6 +159,7 @@ describe('handlers/markets.js — handleListMarkets', () => {
       createdAt: '2026-05-28T10:00:00Z',
       updatedAt: '2026-05-28T10:00:00Z',
       siteId: null,
+      isDefault: false,
     });
     expect(result.items[0]).not.to.have.property('semrushProjectId');
     expect(result.items[0]).not.to.have.property('semrushLocationId');

@@ -148,6 +148,8 @@ function validateSlice(geoTargetId, languageCode) {
  * @param {string} workspaceId - the brand's sub-workspace id.
  * @param {any} [dataAccess] - `ctx.dataAccess`; when absent, siteId stays null.
  * @param {any} [log] - logger.
+ * @param {{defaultMarketLocationId?: number|null,
+ *   defaultMarketLanguage?: string|null}} [defaultMarket]
  */
 export async function handleListMarketsSubworkspace(
   transport,
@@ -155,12 +157,15 @@ export async function handleListMarketsSubworkspace(
   workspaceId,
   dataAccess,
   log,
+  defaultMarket = {},
 ) {
   const items = await listMarkets(transport, workspaceId, brandId);
   const siteIdIndex = await buildMarketSiteIdIndex(dataAccess, brandId, log);
   return {
     items: items.map((slice) => ({
       ...slice,
+      isDefault: slice.geoTargetId === defaultMarket.defaultMarketLocationId
+        && slice.languageCode === defaultMarket.defaultMarketLanguage,
       siteId: siteIdIndex.get(marketSiteIdKey(slice.geoTargetId, slice.languageCode)) ?? null,
     })),
   };

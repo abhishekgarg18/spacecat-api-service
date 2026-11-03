@@ -18,6 +18,19 @@ import { INTENT_ROOT_NAME } from '../../../../src/support/serenity/prompt-tags.j
 import { SERENITY_CLASSIFY_JOB_ID } from '../../postgres/seed-data/async-jobs.js';
 import { createSerenityTransport } from '../../../../src/support/serenity/rest-transport.js';
 import { pollProjectPublished, PUBLISH_OUTCOME } from '../../../../src/support/serenity/handlers/publish-status.js';
+import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
+
+async function readDefaultMarketState(brandId) {
+  const base = `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`;
+  const select = 'default_market_location_id,default_market_language,updated_at,updated_by';
+  const response = await fetch(`${base}/brands?id=eq.${brandId}&select=${select}`, {
+    headers: { Authorization: `Bearer ${POSTGREST_WRITER_JWT}` },
+  });
+  expect(response.status).to.equal(200);
+  const rows = await response.json();
+  expect(rows).to.have.lengthOf(1);
+  return rows[0];
+}
 
 async function waitForPublishedMarket(client, base, created) {
   // POST markets accepts async publication; dependent reads need its confirmed attempt.
@@ -469,6 +482,97 @@ export default function serenityTests(
     it('GET /serenity/prompts/jobs/:jobId 400s on a non-UUID jobId', async () => {
       const res = await getHttpClient().admin.get(`${base}/prompts/jobs/not-a-uuid`);
       expect(res.status).to.equal(400);
+    });
+  });
+
+  describe('Serenity API — default market', () => {
+    const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity`;
+    const flatBase = `/v2/orgs/${ORG_1_ID}/brands/${FLAT_MODE_BRAND_ID}/serenity`;
+    const slice = { geoTargetId: 2840, languageCode: 'en' };
+    const clear = { geoTargetId: null, languageCode: null };
+
+    before(async () => {
+      await resetData();
+      await resetMocks();
+      await mockControls.seedDefaultMarketFlat();
+      const created = await getHttpClient().admin.post(`${base}/markets`, {
+        market: 'US', languageCode: 'en', brandDomain: 'example.com', brandNames: ['Test Brand'],
+      });
+      expect(created.status).to.equal(201);
+      await waitForPublishedMarket(getHttpClient().admin, base, created);
+    });
+
+    [base, flatBase].forEach((marketBase) => {
+      it(`sets, repeats and clears the default without changing editor state: ${marketBase}`, async () => {
+        const client = getHttpClient().admin;
+        const brandId = marketBase === base ? BRAND_1_ID : FLAT_MODE_BRAND_ID;
+        const before = await readDefaultMarketState(brandId);
+        const initial = await client.get(`${marketBase}/markets`);
+        expect(initial.status).to.equal(200);
+        expect(initial.body.items).not.to.be.empty;
+        expect(initial.body.items.every((item) => item.isDefault === false)).to.equal(true);
+        const initialOrder = initial.body.items.map((item) => `${item.geoTargetId}/${item.languageCode}`);
+
+        const set = await client.put(`${marketBase}/markets/default`, slice);
+        expect(set.status).to.equal(200);
+        expect(set.body).to.deep.equal(slice);
+        const repeated = await client.put(`${marketBase}/markets/default`, slice);
+        expect(repeated.status).to.equal(200);
+        const state = await readDefaultMarketState(brandId);
+        expect(state).to.deep.equal({
+          ...before, default_market_location_id: 2840, default_market_language: 'en',
+        });
+        const listed = await client.get(`${marketBase}/markets`);
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items.map((item) => `${item.geoTargetId}/${item.languageCode}`))
+          .to.deep.equal(initialOrder);
+        expect(listed.body.items.filter((item) => item.isDefault))
+          .to.have.lengthOf(1);
+        expect(listed.body.items.find((item) => item.isDefault)).to.include(slice);
+
+        const cleared = await client.put(`${marketBase}/markets/default`, clear);
+        expect(cleared.status).to.equal(200);
+        expect(cleared.body).to.deep.equal(clear);
+        expect(await readDefaultMarketState(brandId)).to.deep.equal(before);
+        const afterClear = await client.get(`${marketBase}/markets`);
+        expect(afterClear.status).to.equal(200);
+        expect(afterClear.body.items.every((item) => item.isDefault === false)).to.equal(true);
+      });
+    });
+
+    it('rejects incomplete pairs and unknown slices without modifying the default', async () => {
+      const before = await readDefaultMarketState(BRAND_1_ID);
+      const half = await getHttpClient().admin.put(`${base}/markets/default`, { geoTargetId: 2840 });
+      expect(half.status).to.equal(400);
+      const unknown = await getHttpClient().admin.put(`${base}/markets/default`, {
+        geoTargetId: 999999, languageCode: 'en',
+      });
+      expect(unknown.status).to.equal(404);
+      expect(unknown.body.error).to.equal('marketNotFound');
+      expect(await readDefaultMarketState(BRAND_1_ID)).to.deep.equal(before);
+    });
+
+    it('rejects read-only and foreign-tenant writes with the stored default unchanged', async () => {
+      const before = await readDefaultMarketState(BRAND_1_ID);
+      const readOnly = await getHttpClient().user.put(`${base}/markets/default`, slice);
+      expect(readOnly.status).to.equal(403);
+      // LLMO admin has write authority in ORG_1, not ORG_3. Changing only the
+      // org scope must not grant access to BRAND_1 or reach its persistence.
+      const foreign = `/v2/orgs/${ORG_3_ID}/brands/${BRAND_1_ID}/serenity/markets/default`;
+      const denied = await getHttpClient().llmoAdmin.put(foreign, slice);
+      expect(denied.status).to.equal(403);
+      expect(await readDefaultMarketState(BRAND_1_ID)).to.deep.equal(before);
+    });
+
+    it('clears the stored default when its sub-workspace market is deleted', async () => {
+      const client = getHttpClient().admin;
+      const set = await client.put(`${base}/markets/default`, slice);
+      expect(set.status).to.equal(200);
+      const deleted = await client.delete(`${base}/markets/2840/en`);
+      expect(deleted.status).to.equal(204);
+      const state = await readDefaultMarketState(BRAND_1_ID);
+      expect(state.default_market_location_id).to.equal(null);
+      expect(state.default_market_language).to.equal(null);
     });
   });
 

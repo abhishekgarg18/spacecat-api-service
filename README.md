@@ -107,6 +107,18 @@ concurrent revisions, replay, and atomic stale-batch rejection.
 
 ### Semrush proxy (`/serenity/*`)
 
+Market lists include an `isDefault` flag in both flat and sub-workspace modes,
+without changing response order. LLMO prompt writers can replace the brand-wide
+default through `PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/default`:
+send `{ "geoTargetId": 2840, "languageCode": "en" }` to select an existing market,
+or both fields `null` to clear it. Missing or half-filled pairs return 400;
+unknown slices return 404. Deletion clears the default best-effort only if the
+current pair still matches the deleted market, preserving concurrent selections.
+Deploy the LLMO-8760 default-market migration and the LLMO-8762
+`20261102144114_brands_clear_default_market_if_matches.sql` migration first:
+the API requires both `wrpc_set_brand_default_market` and
+`wrpc_clear_brand_default_market`. No new environment configuration is needed.
+
 The Brand Claims response feed supports a brand-wide GET/HEAD by omitting both
 `geoTargetId` and `languageCode` and supplying the selected Monday as `date`.
 Paired market selectors retain the existing market response shape. Brand mode

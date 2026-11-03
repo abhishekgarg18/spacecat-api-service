@@ -1768,7 +1768,7 @@ export async function getBrandContext(organizationId, brandId, postgrestClient) 
 
 /**
  * Lightweight brand/org-membership + primary-site lookup. Selects only
- * `id, name, site_id, created_by, status`
+ * `id, name, site_id, created_by, status` and the default-market pair
  * — unlike {@link getBrandById}, which pays for a wide 8-table join
  * (`BRAND_SELECT`: aliases, social accounts, earned sources, competitors, sites,
  * urls) to build the full brand DTO. Callers that only need to confirm a brand
@@ -1780,7 +1780,8 @@ export async function getBrandContext(organizationId, brandId, postgrestClient) 
  * @param {object} postgrestClient - PostgREST client.
  * @returns {Promise<{
  *   id: string, name: string, baseSiteId: string | null,
- *   createdBy?: string, status: string | null
+ *   createdBy?: string, status: string | null,
+ *   defaultMarketLocationId: number | null, defaultMarketLanguage: string | null
  * } | null>}
  *   the brand's id, name, and primary Site id, or null if it doesn't exist /
  *   doesn't belong to the org.
@@ -1792,7 +1793,7 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
 
   const { data, error } = await postgrestClient
     .from('brands')
-    .select('id, name, site_id, created_by, status')
+    .select('id, name, site_id, created_by, status, default_market_location_id, default_market_language')
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .maybeSingle();
@@ -1810,6 +1811,8 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
     // brands may legitimately carry a null status; primary-site membership
     // below rejects null and all other non-active statuses.
     status: data.status ?? null,
+    defaultMarketLocationId: data.default_market_location_id ?? null,
+    defaultMarketLanguage: data.default_market_language ?? null,
   } : null;
 }
 
@@ -2290,6 +2293,57 @@ export async function setBrandPromptPreferences({
   }
   const row = Array.isArray(data) ? data[0] : data;
   return { matched: row?.matched === true, changed: row?.changed === true };
+}
+
+/**
+ * Writes the default-market pair without moving the brand editor's optimistic-lock token.
+ * @param {string} rpcName
+ * @param {object} params
+ * @param {string} params.organizationId
+ * @param {string} params.brandId
+ * @param {number|null} params.geoTargetId
+ * @param {string|null} params.languageCode
+ * @param {object} params.postgrestClient
+ * @returns {Promise<{matched: boolean, changed: boolean}>}
+ */
+async function writeBrandDefaultMarket(rpcName, {
+  organizationId, brandId, geoTargetId, languageCode, postgrestClient,
+}) {
+  if (!postgrestClient?.rpc) {
+    throw new Error('PostgREST client is required');
+  }
+  const { data, error } = await postgrestClient.rpc(rpcName, {
+    p_organization_id: organizationId,
+    p_brand_id: brandId,
+    p_location_id: geoTargetId,
+    p_language: languageCode,
+  });
+  if (error) {
+    throw new Error(`Failed to update brand default market: ${error.message}`);
+  }
+  const row = Array.isArray(data) ? data[0] : data;
+  if (typeof row?.matched !== 'boolean' || typeof row?.changed !== 'boolean') {
+    throw new Error('Invalid brand default market RPC response');
+  }
+  return { matched: row.matched, changed: row.changed };
+}
+
+/**
+ * Replaces the brand-wide default, including an explicit unconditional clear with nulls.
+ * @param {Parameters<typeof writeBrandDefaultMarket>[1]} params
+ * @returns {Promise<{matched: boolean, changed: boolean}>}
+ */
+export async function setBrandDefaultMarket(params) {
+  return writeBrandDefaultMarket('wrpc_set_brand_default_market', params);
+}
+
+/**
+ * Clears a deleted market only while the current default still matches that pair.
+ * @param {Parameters<typeof writeBrandDefaultMarket>[1]} params
+ * @returns {Promise<{matched: boolean, changed: boolean}>}
+ */
+export async function clearBrandDefaultMarketIfMatches(params) {
+  return writeBrandDefaultMarket('wrpc_clear_brand_default_market', params);
 }
 
 /** `updated_by` marker for a brand_context written by the prefill route (LLMO-8282). */
