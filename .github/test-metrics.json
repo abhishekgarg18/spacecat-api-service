@@ -1,4 +1,55 @@
 {
   "schema_version": 1,
-  "profiles": []
+  "profiles": [
+    {
+      "suite": "unit",
+      "environment": "ci",
+      "runner_profile": "gh-hosted-linux-ubuntu24-4core",
+      "node_version": "v24.15.0",
+      "platform": "linux",
+      "architecture": "x64",
+      "collector_version": "1",
+      "sample_interval_ms": 1000,
+      "configuration_sha256": "f8b64a4709a62cef71ab034a8018e5d1fbe44104d68fd9f723d064aac923dead",
+      "metrics": {
+        "duration_ms": {
+          "baseline": 186000,
+          "relative_tolerance": 0.15,
+          "absolute_tolerance": 5000,
+          "maximum": 213900
+        },
+        "peak_pss_bytes": {
+          "baseline": 10190000000,
+          "relative_tolerance": 0.1,
+          "absolute_tolerance": 200000000,
+          "maximum": 11200000000
+        }
+      }
+    },
+    {
+      "suite": "it",
+      "environment": "postgres",
+      "runner_profile": "gh-hosted",
+      "node_version": "v24.15.0",
+      "platform": "linux",
+      "architecture": "x64",
+      "collector_version": "1",
+      "sample_interval_ms": 1000,
+      "configuration_sha256": "f9b51d84fc0ca6f23b66d80a1ef40771ce1d29608a1e321ca57eb018edc12cee",
+      "metrics": {
+        "duration_ms": {
+          "baseline": 1008000,
+          "relative_tolerance": 0.2,
+          "absolute_tolerance": 10000,
+          "maximum": 1209600
+        },
+        "peak_pss_bytes": {
+          "baseline": 1490000000,
+          "relative_tolerance": 0.1,
+          "absolute_tolerance": 50000000,
+          "maximum": 1639000000
+        }
+      }
+    }
+  ]
 }

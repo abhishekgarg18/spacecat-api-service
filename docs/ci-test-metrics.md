@@ -45,12 +45,85 @@ Reporting is enabled, initially in **collect** mode:
 - Unset variables default to `collect`; supported modes are `collect`, `warn`,
   and `enforce`. Invalid values fail configuration validation.
 
-`.github/test-metrics.json` deliberately starts with no profiles. Gather ordinary
-successful comparable runs first; do not invent duration or PSS limits. Add
-approved profiles through a reviewed change, using their exact runner, Node,
-architecture, sampling, command/config fingerprint and suite/environment.
-The reporter fetches policy JSON from the committed default branch, not from
-the PR checkout. A PR cannot relax its own comparison by editing a local profile.
+`.github/test-metrics.json` holds two reviewed profiles, one for each lane the
+shared workflow expects: the unit lane (`unit` / `ci`) and the PostgreSQL
+integration lane (`it` / `postgres`). In `enforce` mode a lane without a matching
+profile fails, so both are required. The profiles are a **fixed ceiling**, not a
+ratchet: a faster run always passes, and neither a run nor a PR ever moves the
+numbers. They change only in a dedicated, reviewed change.
+
+| Lane | Metric | Baseline (median) | Tolerance (relative / absolute) | Ceiling | Hard `maximum` |
+| --- | --- | --- | --- | --- | --- |
+| unit | Runtime | 186 s | 15% / 5 s | 213.9 s | 213.9 s |
+| unit | Peak process-tree PSS | 10.19 GB (9.49 GiB) | 10% / 200 MB | 11.21 GB (10.4 GiB) | 11.2 GB |
+| integration | Runtime | 1008 s | 20% / 10 s | 1209.6 s | 1209.6 s |
+| integration | Peak process-tree PSS | 1.49 GB (1.39 GiB) | 10% / 50 MB | 1.64 GB (1.53 GiB) | 1.64 GB |
+
+The ceiling column is the formula value; the effective limit is the lower of it and the hard `maximum`.
+
+A breach is `observed > maximum`, or `observed > baseline + max(absolute, baseline x
+relative)`; see the [pinned shared guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/b9fd2e20757120c1e45fee9784eca921f2660df1/docs/test-metrics.md#reviewed-baselines-and-rollout).
+The integration lane's memory is the Mocha process tree only; the Docker-managed
+database and vendor containers are not included. Each profile's `runner_profile`
+comes from that lane's own result artifact (`gh-hosted` for the integration lane, which
+nothing here binds locally), so watch for an incompatible-baseline annotation on it
+during the warn period.
+
+### How the numbers were derived (and how to re-baseline)
+
+The baselines are the medians of the 19 successful `main` push runs of `ci.yaml`
+from run `40863016294` to `41456783282` (2026-10-29 to 2026-11-02, same runner,
+Node and configuration fingerprint). From each run's `test-metrics-unit-ci-1` and
+`test-metrics-it-postgres-1` artifact (`*.result.json`) take `duration_ms` and
+`memory.sampled_peak_pss_bytes`; round runtime to the second and memory to 10 MB.
+Each tolerance is chosen so the ceiling sits about 8-10% above the slowest or
+largest ordinary run: unit 10.4% (runtime) and 8.2% (memory), integration 8.6% and
+7.8%. Re-baseline the same way, only from runs with the same Node, runner and
+fingerprint. A regression smaller than the tolerance passes; that is the accepted
+blind spot of a fixed gate.
+
+### What makes a baseline incompatible
+
+A profile is bound to the suite, runner, **exact** Node version, collector version
+and the test-configuration fingerprint (test command, the `test` script and
+Mocha/c8/nyc settings in `package.json`, and Mocha/nyc config files; not
+dependencies). The shared Node setup reads `.nvmrc`, which pins an exact version.
+Changing any of these makes the baseline incompatible, and `enforce` then fails
+closed. Re-pinning the shared `mysticat-ci` refs can change the collector version, the
+fingerprint or a runner label, so treat a re-pin as a re-baseline trigger and check the
+warn-mode annotations on its PR. A unit test in this repo pins the Node version to `.nvmrc`, the unit runner to `ci.yaml`,
+the platform, collector version, sampling interval and fingerprint format, the profile
+set, and sane ceilings (including a noise-floor cap of 10% of the baseline on
+`absolute_tolerance` and at least 5% headroom for `maximum`). The architecture, the
+actual fingerprint value and the integration runner label are verified by the reporter.
+
+Because the reporter reads the policy from the default branch, a PR that changes
+one of them cannot pass `enforce` even when it updates the profile in the same PR.
+Procedure for a deliberate Node, runner or test-configuration change:
+
+1. A repository owner temporarily sets `TEST_METRICS_MODE=warn` (breaches and
+   incompatibilities are annotated, nothing fails).
+2. Merge the change together with provisional profiles taken from the change PR's own
+   `test-metrics-*` artifacts (the unit and integration runs on the new Node, runner or
+   configuration, never an edited version string), with generous tolerances: that is a
+   single sample per lane. Profiles are matched by their compatibility fields: add the
+   new profiles and remove the obsolete ones.
+3. After at least 10 successful `main` runs on the new configuration, a dedicated PR
+   replaces them with final numbers derived as in the previous section.
+4. Set `TEST_METRICS_MODE=enforce` again.
+
+The same switch is the break-glass if `main` itself breaches a ceiling and blocks
+release or deployment: fix or re-baseline in a dedicated change, restore `enforce`,
+and re-run the failed `main` run so release and deployment can proceed. Who owns the
+profiles and may flip the variable is tracked in
+[#341](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/341).
+
+The E2E lane has no profile and is never gated; scheduled runs always use `collect`.
+The reporter fetches policy JSON from the committed default branch, not from the
+PR checkout. A PR cannot relax its own comparison by editing a local profile. It can
+still edit the workflow, including the mode input, so the gate is only as strong as the
+trusted-workflow and CODEOWNERS prerequisite described below and in
+[#341](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/341).
 
 `warn` reports breaches/incomplete data without a performance failure. `enforce`
 fails for absolute runtime/PSS budget violations, increases beyond agreed noise
