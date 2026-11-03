@@ -42,14 +42,21 @@ describe('CI test measurement wiring', () => {
     expect(ci.jobs.ci.steps).to.equal(undefined);
   });
 
-  it('pins all metrics entry points to the same reviewed shared-main merge commit', () => {
-    const ref = '3c8f03f370f0ae3d6056606923d6f2da11c2f135';
+  it('pins all metrics entry points to the same reviewed shared-main merge commit', async () => {
+    const ref = 'b9fd2e20757120c1e45fee9784eca921f2660df1';
     const prefix = 'Adobe-AEM-Sites/mysticat-ci/.github/';
     const measurement = e2e.jobs['e2e-tests'].steps.find((step) => step.name === 'Run tests');
     const reporting = e2e.jobs['test-metrics'].steps.find((step) => step.with?.['results-directory']);
+    expect(measurement, 'E2E "Run tests" step').to.be.an('object');
+    expect(reporting, 'E2E report step with results-directory').to.be.an('object');
     expect(ci.jobs.ci.uses).to.equal(`${prefix}workflows/service-ci.yaml@${ref}`);
     expect(measurement.uses).to.equal(`${prefix}actions/test-metrics@${ref}`);
     expect(reporting.uses).to.equal(`${prefix}actions/test-metrics-report@${ref}`);
+    // The docs name the pin; a re-pin must not leave them stale.
+    const docs = await readFile(new URL('../../docs/ci-test-metrics.md', import.meta.url), 'utf8');
+    expect(docs, 'docs/ci-test-metrics.md names the pinned commit').to.include(`\`${ref}\``);
+    expect(docs, 'docs/ci-test-metrics.md links the pinned guide')
+      .to.include(`mysticat-ci/blob/${ref}/docs/test-metrics.md`);
   });
 
   it('replaces rather than duplicates the E2E command, keeping manual and scheduled flags', () => {

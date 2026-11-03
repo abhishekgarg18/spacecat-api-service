@@ -53,10 +53,14 @@ jobs:
   # it-postgres.
   ci:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    # Metrics pilot: merged shared foundation PR #11 and artifact-isolation follow-up #12.
-    # Pin their main-reachable merge commit until explicitly adopting a published release.
+    # Metrics pilot: shared foundation #11, artifact isolation #12, tolerance for unreadable PSS
+    # samples #15 and the main-reachable internal action pins #16 (mysticat-ci).
+    # Pin the merge commit of #16 until explicitly adopting a published release.
+    # This ref also drives build, it-postgres, semantic-release and the stage and branch deploys, so
+    # review a re-pin as a delivery-pipeline change. Between 3c8f03f and b9fd2e2 the workflow itself
+    # changed only in its three internal action pins.
     # No release/tag is published automatically by this consumer change.
-    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@3c8f03f370f0ae3d6056606923d6f2da11c2f135
+    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@b9fd2e20757120c1e45fee9784eca921f2660df1
     with:
       service-name: api-service
       # Four unit-test workers use 3072 MiB per-process heaps on this four-core runner.

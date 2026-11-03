@@ -62,11 +62,15 @@ including failure, rather than cherry-picking an older successful result.
 ## Activation and trust
 
 This pilot uses the same immutable, main-reachable merge commit
-`3c8f03f370f0ae3d6056606923d6f2da11c2f135` for the shared service workflow,
-E2E measurement action and E2E report action. Both
-[mysticat-ci PR #11](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/11)
-and [artifact-isolation follow-up #12](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/12)
-are merged. Moving to a published release requires
+`b9fd2e20757120c1e45fee9784eca921f2660df1` for the shared service workflow,
+E2E measurement action and E2E report action. It contains
+[mysticat-ci PR #11](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/11),
+[artifact isolation #12](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/12),
+[tolerance for a few unreadable PSS samples #15](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/15)
+and [#16](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/16), which moves the
+workflow's own internal action pins onto `main` so the unit and integration lanes run
+the same collector as the E2E lane (inside the pinned workflow those internal refs are
+`4a85788`, the merge of #15, which has the same code). Moving to a published release requires
 an explicit version change. No tag or release is published by this PR.
 
 After baseline/noise-policy review, move through warn to enforce. Maintainers
@@ -93,5 +97,5 @@ under the same job identity, so PR-controlled code could modify a result before 
 Protected workflow/policy ownership and trusted required checks are prerequisites
 before claiming anti-bypass protection.
 
-See the [pinned shared action guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/3c8f03f370f0ae3d6056606923d6f2da11c2f135/docs/test-metrics.md)
+See the [pinned shared action guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/b9fd2e20757120c1e45fee9784eca921f2660df1/docs/test-metrics.md)
 for the baseline schema, comparison formula, quality checks and limitations.
