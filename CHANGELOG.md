@@ -1,3 +1,15 @@
+# [1.913.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.912.2...v1.913.0) (2026-11-03)
+
+
+### Bug Fixes
+
+* **deps:** bump spacecat-shared-utils to 1.128.4 ([#343](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/343)) ([48c5057](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/48c5057ecf16af96d8358f4244ea85f0f4fe799f)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* **brand-claims:** llmo-8318 require brand editor to dismiss or restore claims ([#342](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/342)) ([a170545](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a17054581f9913c4ca3129e5890a4d3b24529e34))
+
 ## [1.912.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.912.1...v1.912.2) (2026-11-02)
 
 
