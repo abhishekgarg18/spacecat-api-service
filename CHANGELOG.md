@@ -1,3 +1,10 @@
+# [1.916.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.915.0...v1.916.0) (2026-11-03)
+
+
+### Features
+
+* **serenity:** expose default market and add PUT to set it (LLMO-8762) ([#337](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/337)) ([828b08f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/828b08f61e76de67a89525b14c51f301947a8fa7))
+
 # [1.915.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.914.0...v1.915.0) (2026-11-03)
 
 
