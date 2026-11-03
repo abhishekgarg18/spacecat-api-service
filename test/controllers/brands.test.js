@@ -4705,6 +4705,11 @@ describe('Brands Controller', () => {
       expect(body.businessGoals).to.equal('Win in the modular sofas market');
       expect(body.businessGoalsSource).to.equal('customer');
       expect(body).to.not.have.property('focusAreas');
+      expect(body.extended).to.deep.equal({
+        supportChannels: [],
+        sustainabilityPosture: null,
+        buyerPersonas: [],
+      });
       // The record read is org-scoped as well as brand-scoped.
       expect(contextEqCalls).to.deep.include(['organization_id', ORGANIZATION_ID]);
       expect(contextEqCalls).to.deep.include(['brand_id', BRAND_UUID]);

@@ -1712,6 +1712,16 @@ function mapDbBrandContextToV2(row) {
       productLineCategories: identity.product_line_categories || [],
       buyerPersonaNames: identity.buyer_persona_names || [],
     },
+    extended: {
+      supportChannels: identity.support_channels || [],
+      sustainabilityPosture: identity.sustainability_posture || null,
+      buyerPersonas: (identity.buyer_personas || []).map((p) => ({
+        name: p?.name,
+        description: p?.description ?? null,
+        primaryProductLines: p?.primary_product_lines || [],
+        topicPriorities: p?.topic_priorities || [],
+      })),
+    },
     // Canonical, customer-authored goals (brands.business_goals) — authoritative over the
     // generation-time snapshot in offsite_brand_context.business_goals.
     businessGoals: row.brand?.business_goals ?? null,

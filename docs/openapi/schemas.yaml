@@ -9529,6 +9529,8 @@ BrandContextResponse:
       description: Business/product segments (surfaced in the UI as "Business segments").
     identity:
       $ref: '#/BrandContextIdentity'
+    extended:
+      $ref: '#/BrandContextExtended'
     businessGoals:
       type: [string, 'null']
       description: |
@@ -9624,6 +9626,41 @@ BrandContextIdentity:
       type: array
       items:
         type: string
+
+BrandContextExtended:
+  type: object
+  description: |
+    Extended-profile fields from the record's identity roll-up (mystique
+    `d_brand_profile_extended` and `d_brand_buyer_personas`). Always present;
+    empty when absent.
+  properties:
+    supportChannels:
+      type: array
+      items:
+        type: string
+      description: Customer support channels. Empty when absent.
+    sustainabilityPosture:
+      type: [string, 'null']
+      description: Sustainability posture. Null when absent or empty.
+    buyerPersonas:
+      type: array
+      description: Full buyer personas. Empty when absent.
+      items:
+        type: object
+        required: [name]
+        properties:
+          name:
+            type: string
+          description:
+            type: [string, 'null']
+          primaryProductLines:
+            type: array
+            items:
+              type: string
+          topicPriorities:
+            type: array
+            items:
+              type: string
 
 BrandContextReference:
   type: object

@@ -463,6 +463,17 @@ describe('brands-storage', () => {
           aliases: ['Lovesac'],
           headquarters: 'Stamford, CT',
           product_line_categories: ['Sactionals'],
+          support_channels: ['chat', 'phone'],
+          sustainability_posture: 'Carbon neutral by 2030',
+          buyer_personas: [
+            {
+              name: 'Home Furnishing Shopper',
+              description: 'Buys modular furniture for a growing family',
+              primary_product_lines: ['Sactionals'],
+              topic_priorities: ['Durability', 'Modularity'],
+            },
+            { name: 'Minimal Persona' },
+          ],
           top_competitors: [
             { name: 'Burrow', origin: 'Found Through Web Search' },
             { name: 'Sactionals Sub-brand', origin: 'Customer Configured' },
@@ -501,6 +512,24 @@ describe('brands-storage', () => {
         { name: 'Burrow', origin: 'Found Through Web Search' },
         { name: 'Sactionals Sub-brand', origin: 'Customer Configured' },
       ]);
+      expect(result.extended).to.deep.equal({
+        supportChannels: ['chat', 'phone'],
+        sustainabilityPosture: 'Carbon neutral by 2030',
+        buyerPersonas: [
+          {
+            name: 'Home Furnishing Shopper',
+            description: 'Buys modular furniture for a growing family',
+            primaryProductLines: ['Sactionals'],
+            topicPriorities: ['Durability', 'Modularity'],
+          },
+          {
+            name: 'Minimal Persona',
+            description: null,
+            primaryProductLines: [],
+            topicPriorities: [],
+          },
+        ],
+      });
       // Focus areas are an Offsite-pipeline output, not part of the Brand Foundation DTO.
       expect(result).to.not.have.property('focusAreas');
       expect(result.references[0].url).to.equal('https://investor.lovesac.com');
@@ -544,6 +573,34 @@ describe('brands-storage', () => {
       expect(result.businessGoalsSource).to.equal('empty');
       expect(result.identity.topCompetitors).to.deep.equal([]);
       expect(result.isEstimated).to.equal(true);
+    });
+
+    [
+      ['identity keys are missing (legacy rows)', {}],
+      ['sustainability posture is an empty string', { support_channels: [], sustainability_posture: '' }],
+    ].forEach(([title, identity]) => {
+      it(`returns empty extended fields when ${title}`, async () => {
+        const query = {
+          select: sinon.stub().returnsThis(),
+          eq: sinon.stub().returnsThis(),
+          maybeSingle: sinon.stub().resolves({
+            data: {
+              brand_id: BRAND_ID,
+              organization_id: ORG_ID,
+              identity,
+              status: 'active',
+            },
+            error: null,
+          }),
+        };
+        const client = { from: sinon.stub().returns(query) };
+        const result = await getBrandContext(ORG_ID, BRAND_ID, client);
+        expect(result.extended).to.deep.equal({
+          supportChannels: [],
+          sustainabilityPosture: null,
+          buyerPersonas: [],
+        });
+      });
     });
 
     it('throws when PostgREST returns an error', async () => {

@@ -922,6 +922,16 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(new Date(res.body.generatedAt).toISOString()).to.equal('2026-10-01T00:00:00.000Z');
       // Focus areas are an Offsite-pipeline output, not part of the Brand Foundation contract.
       expect(res.body).to.not.have.property('focusAreas');
+      expect(res.body.extended).to.deep.equal({
+        supportChannels: ['chat', 'phone'],
+        sustainabilityPosture: 'Carbon neutral by 2030',
+        buyerPersonas: [{
+          name: 'Home Furnishing Shopper',
+          description: 'Buys modular furniture for a growing family',
+          primaryProductLines: ['Sactionals'],
+          topicPriorities: ['Durability', 'Modularity'],
+        }],
+      });
 
       const noRecordId = await createBrand('No Context Brand');
       expect((await http.admin.get(contextUrl(noRecordId))).status).to.equal(404);
