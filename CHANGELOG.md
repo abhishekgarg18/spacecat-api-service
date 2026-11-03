@@ -1,3 +1,10 @@
+## [1.913.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.913.0...v1.913.1) (2026-11-03)
+
+
+### Bug Fixes
+
+* **auth:** restrict scoped API keys to import routes and fail closed in hasAdminAccess | LLMO-8161 ([#300](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/300)) ([c3e3b2f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c3e3b2ffa3a516a66254048239a56b4d3fd50397)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.913.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.912.2...v1.913.0) (2026-11-03)
 
 
