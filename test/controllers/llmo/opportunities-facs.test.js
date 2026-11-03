@@ -783,11 +783,6 @@ describe('Org opportunity routes behind the installed FACS middleware', function
         expected: ALL_SITES,
       },
       {
-        name: 'a scoped API key',
-        prepare: () => authInfo.withType('scopedApiKey'),
-        expected: ALL_SITES,
-      },
-      {
         name: 'a JWT that carries llmo/can_view org-wide',
         prepare: () => {
           profile().facs_permissions = [VIEW];
@@ -853,6 +848,30 @@ describe('Org opportunity routes behind the installed FACS middleware', function
             .to.not.include('facs_access_mappings');
         }
       });
+    });
+
+    // SENTINEL (LLMO-8161 / VULN-40054): the shared facsWrapper still bypasses `scopedApiKey` on
+    // every route, while the API mirror never exempts a scoped key. The gap is unreachable in
+    // production (AllowlistedScopedApiKeyHandler and the post-routing guard in src/index.js keep
+    // scoped keys on the import routes), and the mirror errs on the narrow side. When the shared
+    // wrapper drops that bypass, brands/all narrows too and this fails: move the scoped key into
+    // the parity table above with `expected: NARROWED`.
+    it('SENTINEL: the mirror narrows a scoped API key that the shared wrapper still bypasses', async () => {
+      grantBrandsAAndC();
+      authInfo.withType('scopedApiKey');
+      const handler = wrapIndex({});
+
+      const all = await callIndexOn(handler, 'all');
+      const brand = await callIndexOn(handler, BRAND_C);
+
+      const todo = 'LLMO-8161: shared facsWrapper no longer bypasses scopedApiKey - move this case '
+        + 'into the parity table with expected: NARROWED and delete this sentinel';
+      expect(all.status, 'brands/all').to.equal(200);
+      expect(brand.status, 'the unmatched brand').to.equal(200);
+      expect(sorted((await all.json()).scope.siteIds), todo)
+        .to.deep.equal(sorted(ALL_SITES));
+      expect(sorted((await brand.json()).scope.siteIds), 'the API mirror narrows it')
+        .to.deep.equal(sorted(NARROWED));
     });
   });
 });

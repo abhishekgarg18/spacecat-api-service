@@ -11,37 +11,49 @@
  */
 
 import { ScopedApiKeyHandler } from '@adobe-aem-sites/spacecat-shared-http-utils';
-import { isScopedApiKeyOrgAllowed } from './scoped-api-key-allowlist.js';
-
-const ADMIN_SCOPE_NAME = 'admin';
-
-function routeKey(context) {
-  const { method, suffix } = context?.pathInfo || {};
-  return `${method} ${(suffix || '').split('?')[0]}`;
-}
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { isScopedApiKeyImportRoute, isScopedApiKeyOrgAllowed } from './scoped-api-key-allowlist.js';
+import { isLegacyApiKeyRoute } from './route-scoped-legacy-api-key-handler.js';
 
 /**
- * Phase 1 (SITES-52228) scoped API key handler. Per the decision doc
- * (mysticat-architecture
+ * Scoped API key handler for Import-as-a-Service (SITES-52228, LLMO-8161 /
+ * VULN-40054). Per the decision doc (mysticat-architecture
  * `platform/decisions/restrict-scoped-api-keys-to-allowlisted-orgs-and-import-routes.md`):
  *
- * - A key is accepted only if it is valid (not expired, revoked or deleted) AND
- *   its IMS org is listed in `SCOPED_API_KEY_ALLOWED_IMS_ORGS`. Every other key
- *   returns null, so the request falls through and ends in 401. Returning null
- *   (never an unauthenticated AuthInfo) matters: the shared AuthenticationManager
- *   admits any object a handler returns.
- * - Keys of allowlisted orgs get the `admin` scope added at request time so they
- *   keep their current access once `AccessControlUtil.hasAdminAccess()` requires
- *   that scope for scoped keys. The scope is never persisted on the key entity.
+ * - A key is accepted only if the request is one of the import routes
+ *   (`SCOPED_API_KEY_IMPORT_ROUTES`, exact method and path segments), the key is
+ *   valid (not expired, revoked or deleted), and its IMS org is listed in
+ *   `SCOPED_API_KEY_ALLOWED_IMS_ORGS`. Every other request returns null, so it
+ *   falls through and ends in 401. Returning null (never an unauthenticated
+ *   AuthInfo) matters: the shared AuthenticationManager admits any object a
+ *   handler returns.
+ * - The key keeps exactly the scopes it was issued with. The import controller
+ *   authorizes them with `checkScopes()` and the `imports.write` domain list;
+ *   no `admin` scope is ever added, and `AccessControlUtil.hasAdminAccess()`
+ *   never treats a scoped key as admin.
  *
- * Phase 2 removes the admin scope and limits scoped keys to the import routes,
- * once the consumers logged below have moved to S2S.
+ * The route check runs BEFORE the key lookup: `x-api-key` is also the header of
+ * the route-scoped legacy keys, and the shared parent logs an unknown key in
+ * clear text at debug level. Returning early keeps every non-import request
+ * (including legacy keys on their own routes) away from that lookup and log.
  *
  * No constructor override: the parent sets the handler name to 'scopedApiKey',
  * so authInfo.getType() is unchanged for controllers that branch on it.
  */
 export default class AllowlistedScopedApiKeyHandler extends ScopedApiKeyHandler {
   async checkAuth(request, context) {
+    const { method, suffix, headers = {} } = context?.pathInfo || {};
+    if (!isScopedApiKeyImportRoute(method, suffix)) {
+      // Key-free audit line for rollout triage: an x-api-key sent anywhere but the import routes
+      // ends in 401. The two legacy-key routes are skipped, their keys are expected there.
+      if (hasText(headers['x-api-key']) && !isLegacyApiKeyRoute(method, suffix)) {
+        this.log(`rejected: x-api-key outside the import routes [${method} ${suffix}]`, 'info');
+      }
+      return null;
+    }
+    // The gate guarantees a method and a query-free path from here on.
+    const route = `${method} ${suffix}`;
+
     const authInfo = await super.checkAuth(request, context);
     if (!authInfo) {
       return null;
@@ -51,23 +63,18 @@ export default class AllowlistedScopedApiKeyHandler extends ScopedApiKeyHandler 
     const keyId = apiKey?.getId?.();
 
     if (!authInfo.isAuthenticated() || apiKey?.isValid?.() !== true) {
-      this.log(`denied: API key is not valid (expired, revoked or deleted) [keyId=${keyId}] [${routeKey(context)}]`, 'warn');
+      this.log(`denied: API key is not valid (expired, revoked or deleted) [keyId=${keyId}] [${route}]`, 'warn');
       return null;
     }
 
     const imsOrgId = apiKey.getImsOrgId();
     if (!isScopedApiKeyOrgAllowed(imsOrgId, context?.env)) {
-      this.log(`denied: API key org is not allowlisted [keyId=${keyId}] [org=${imsOrgId}] [${routeKey(context)}]`, 'warn');
+      this.log(`denied: API key org is not allowlisted [keyId=${keyId}] [org=${imsOrgId}] [${route}]`, 'warn');
       return null;
     }
 
-    // This log line is the Phase 2 inventory of scoped-key consumers to move to S2S.
-    this.log(`admin-scoped API key used [keyId=${keyId}] [org=${imsOrgId}] [${routeKey(context)}]`, 'info');
-
-    const scopes = authInfo.getScopes() || [];
-    if (scopes.some((scope) => scope?.name === ADMIN_SCOPE_NAME)) {
-      return authInfo;
-    }
-    return authInfo.withScopes([...scopes, { name: ADMIN_SCOPE_NAME }]);
+    // Audit trail of scoped-key use (key id, org, route; never the key itself).
+    this.log(`accepted [keyId=${keyId}] [org=${imsOrgId}] [${route}]`, 'info');
+    return authInfo;
   }
 }

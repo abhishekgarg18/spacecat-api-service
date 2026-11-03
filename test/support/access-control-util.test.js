@@ -665,68 +665,112 @@ describe('Access Control Util', () => {
 
       it('is not admin and has no cross-tenant access with self-service import scopes', async () => {
         const util = makeUtil([{ name: 'imports.read' }, { name: 'imports.write', domains: ['https://example.com'] }]);
-        expect(util.hasAdminAccess()).to.be.false;
-        expect(util.hasAdminReadAccess()).to.not.equal(true);
+        expect(util.hasAdminAccess()).to.equal(false);
+        expect(util.hasAdminReadAccess()).to.equal(false);
 
         const victimOrg = { getImsOrgId: () => 'VICTIM000000000000000000@AdobeOrg' };
         victimOrg.constructor = { ENTITY_NAME: 'Organization' };
-        expect(await util.hasAccess(victimOrg)).to.not.equal(true);
+        expect(await util.hasAccess(victimOrg)).to.equal(false);
       });
 
-      it('is admin only when explicitly scoped admin', () => {
-        expect(makeUtil([{ name: 'admin' }]).hasAdminAccess()).to.be.true;
+      it('is never admin, even with a stored admin scope or is_admin claim', () => {
+        expect(makeUtil([{ name: 'admin' }]).hasAdminAccess()).to.equal(false);
+        const withClaim = new AuthInfo()
+          .withType('scopedApiKey')
+          .withAuthenticated(true)
+          .withProfile({ is_admin: true });
+        expect(AccessControlUtil.fromContext({
+          log: {
+            info: logSpy, error: logSpy, warn: logSpy, debug: logSpy,
+          },
+          pathInfo: { headers: {} },
+          attributes: { authInfo: withClaim },
+          dataAccess: {},
+        }).hasAdminAccess()).to.equal(false);
       });
     });
 
-    it('should return true for hasAdminAccess when auth type is foo', async () => {
-      const authInfo = new AuthInfo()
-        .withType('foo')
-        .withAuthenticated(true);
-
-      const contextForIMS = {
+    // LLMO-8161 / VULN-40054: admin is an explicit allowlist of identity types, each with
+    // its own verified admin claim. Any other type, including ones added later, is never admin.
+    describe('admin-capable identity types (fail closed)', () => {
+      const makeUtil = (authInfo) => AccessControlUtil.fromContext({
         log: {
           info: logSpy, error: logSpy, warn: logSpy, debug: logSpy,
         },
-        pathInfo: {
-          headers: { 'x-product': 'llmo' },
-        },
+        pathInfo: { headers: { 'x-product': 'llmo' } },
         attributes: { authInfo },
-        dataAccess: {
-          Entitlement: {
-            TIER: {
-              FREE_TRIAL: 'free_trial',
-              PAID: 'paid',
-            },
-            findByOrganizationIdAndProductCode: sinon.stub(),
+        dataAccess: {},
+      });
+      const identity = (type, { scopes = [], profile = {} } = {}) => new AuthInfo()
+        .withType(type)
+        .withAuthenticated(true)
+        .withScopes(scopes)
+        .withProfile(profile);
+      const ADMIN_SCOPE = { scopes: [{ name: 'admin' }] };
+      const ADMIN_CLAIM = { profile: { is_admin: true } };
+
+      [
+        ['jwt', ADMIN_CLAIM, true],
+        ['jwt', ADMIN_SCOPE, false],
+        ['jwt', {}, false],
+        ['ims', ADMIN_SCOPE, true],
+        ['ims', ADMIN_CLAIM, true],
+        ['ims', {}, false],
+        ['skipAuth', ADMIN_SCOPE, true],
+        ['skipAuth', ADMIN_CLAIM, true],
+        ['skipAuth', {}, false],
+      ].forEach(([type, grant, expected]) => {
+        it(`${type} with ${JSON.stringify(grant)} -> admin ${expected}`, () => {
+          expect(makeUtil(identity(type, grant)).hasAdminAccess()).to.equal(expected);
+        });
+      });
+
+      ['foo', 'api_key', 'legacyApiKey', 'aso_overlay_key', 'github_webhook', 'constructor', undefined].forEach((type) => {
+        it(`is never admin and has no cross-tenant access for auth type ${type}, even with admin scope and claim`, async () => {
+          const util = makeUtil(identity(type, {
+            scopes: [{ name: 'admin' }],
+            profile: { is_admin: true, is_read_only_admin: true },
+          }));
+
+          expect(util.hasAdminAccess()).to.equal(false);
+          expect(util.hasAdminReadAccess()).to.equal(false);
+
+          const otherOrg = { getImsOrgId: () => 'org-2' };
+          otherOrg.constructor = { ENTITY_NAME: 'Organization' };
+          expect(await util.hasAccess(otherOrg)).to.equal(false);
+        });
+      });
+
+      it('grants read-only admin only from the JWT read-only claim', () => {
+        const readOnly = { profile: { is_read_only_admin: true } };
+        expect(makeUtil(identity('jwt', readOnly)).hasAdminReadAccess()).to.equal(true);
+        expect(makeUtil(identity('ims', readOnly)).hasAdminReadAccess()).to.equal(false);
+        expect(makeUtil(identity('scopedApiKey', readOnly)).hasAdminReadAccess()).to.equal(false);
+      });
+
+      it('is not admin for an identity without getType or getScopes', () => {
+        const util = makeUtil({ isAuthenticated: () => true, isAdmin: () => true });
+        expect(util.hasAdminAccess()).to.equal(false);
+      });
+
+      it('reads the admin scope safely when scopes are missing or contain null entries', () => {
+        const noScopes = makeUtil({ getType: () => 'ims', isAdmin: () => false });
+        expect(noScopes.hasAdminAccess()).to.equal(false);
+        const nullEntry = makeUtil(identity('ims', { scopes: [null, { name: 'admin' }] }));
+        expect(nullEntry.hasAdminAccess()).to.equal(true);
+      });
+
+      it('is not admin for an anonymous request (no auth type), e.g. POST /slack/events', () => {
+        const util = AccessControlUtil.fromContext({
+          log: {
+            info: logSpy, error: logSpy, warn: logSpy, debug: logSpy,
           },
-          TrialUser: {
-            STATUS: {
-              REGISTERED: 'registered',
-            },
-          },
-          OrganizationIdentityProvider: {},
-        },
-      };
-
-      const accessControl = AccessControlUtil.fromContext(contextForIMS);
-
-      // Test Organization instance
-      const org = {
-        getImsOrgId: () => 'org-1',
-      };
-      org.constructor = { ENTITY_NAME: 'Organization' };
-
-      const hasAccess = await accessControl.hasAccess(org);
-      expect(hasAccess).to.be.true;
-
-      // Test Organization instance with different org
-      const differentOrg = {
-        getImsOrgId: () => 'org-2',
-      };
-      differentOrg.constructor = { ENTITY_NAME: 'Organization' };
-
-      const hasAccessToDifferentOrg = await accessControl.hasAccess(differentOrg);
-      expect(hasAccessToDifferentOrg).to.be.true;
+          pathInfo: { method: 'POST', suffix: '/slack/events', headers: {} },
+          attributes: {},
+        });
+        expect(util.hasAdminAccess()).to.equal(false);
+        expect(util.hasAdminReadAccess()).to.equal(false);
+      });
     });
 
     it('should return true when user is LLMO administrator', () => {

@@ -906,10 +906,10 @@ describe('Organizations Controller', () => {
     expect(error).to.have.property('message', 'Forbidden: admin access or organization:readAll capability required');
   });
 
-  it('gets all organizations for a legacy API-key caller (non-JWT/non-IMS)', async () => {
-    // Legacy API-key auth has type !== 'jwt' && !== 'ims', which makes hasAdminAccess() true.
+  it('denies getAll to a legacy API-key caller without an admin claim (fail closed)', async () => {
+    // LLMO-8161: a non-JWT/non-IMS auth type is no longer admin by itself.
     context.attributes.authInfo = new AuthInfo()
-      .withType('api_key')
+      .withType('legacyApiKey')
       .withScopes([])
       .withProfile({ user_id: 'api-key-svc' })
       .withAuthenticated(true);
@@ -917,10 +917,9 @@ describe('Organizations Controller', () => {
     organizationsController = OrganizationsController(context, env);
 
     const response = await organizationsController.getAll();
-    const body = await response.json();
 
-    expect(response.status).to.equal(200);
-    expect(body).to.be.an('array').with.lengthOf(4);
+    expect(response.status).to.equal(403);
+    expect(mockDataAccess.Organization.all).to.not.have.been.called;
   });
 
   describe('getByProductCode', () => {

@@ -63,7 +63,7 @@ describe('AllowlistedScopedApiKeyHandler', () => {
     apiKeyHeader = 'raw-api-key',
     env = { SCOPED_API_KEY_ALLOWED_IMS_ORGS: ALLOWED_ORG },
     method = 'GET',
-    suffix = '/sites/abc',
+    suffix = '/tools/import/jobs/job-1',
   } = {}) {
     const headers = apiKeyHeader ? { 'x-api-key': apiKeyHeader } : {};
     return {
@@ -90,26 +90,86 @@ describe('AllowlistedScopedApiKeyHandler', () => {
   });
 
   describe('allowlisted org, valid key', () => {
-    it('authenticates and adds the admin scope on a non-import route', async () => {
+    const IMPORT_ROUTE = { method: 'POST', suffix: '/tools/import/jobs' };
+
+    it('authenticates on an import route with exactly the issued scopes (no admin scope)', async () => {
       findByHashedApiKey.resolves(makeApiKey());
 
-      const authInfo = await handler.checkAuth({}, makeContext());
+      const authInfo = await handler.checkAuth({}, makeContext(IMPORT_ROUTE));
 
       expect(authInfo.isAuthenticated()).to.equal(true);
       expect(authInfo.getType()).to.equal('scopedApiKey');
-      expect(authInfo.getScopes().map((s) => s.name)).to.deep.equal([
-        'imports.read', 'imports.write', 'admin',
+      expect(authInfo.getScopes()).to.deep.equal([
+        { name: 'imports.read' },
+        { name: 'imports.write', domains: ['https://example.com'] },
       ]);
-      expect(authInfo.hasScope('admin')).to.equal(true);
+      expect(authInfo.hasScope('admin')).to.equal(false);
+      expect(log.warn).to.not.have.been.called;
+      expect(log.info).to.have.been.calledOnceWithExactly(
+        `[scopedApiKey] accepted [keyId=key-1] [org=${ALLOWED_ORG}] [POST /tools/import/jobs]`,
+      );
     });
 
-    it('authenticates on an import route and keeps the import scopes intact for checkScopes()', async () => {
-      findByHashedApiKey.resolves(makeApiKey());
+    [
+      ['GET', '/tools/import/jobs/job-1'],
+      ['DELETE', '/tools/import/jobs/job-1'],
+      ['PATCH', '/tools/import/jobs/job-1'],
+      ['GET', '/tools/import/jobs/job-1/progress'],
+      ['POST', '/tools/import/jobs/job-1/result'],
+      ['GET', '/tools/import/jobs/by-date-range/2026-01-01/2026-01-31/all-jobs'],
+      ['get', '/tools/import/jobs/job-1'],
+      ['GET', 'tools/import/jobs/job-1'],
+      ['POST', '/tools/import/jobs/'],
+      ['GET', '//tools/import/jobs/job-1'],
+    ].forEach(([method, suffix]) => {
+      it(`authenticates on import route ${method} ${suffix}`, async () => {
+        findByHashedApiKey.resolves(makeApiKey());
 
-      const authInfo = await handler.checkAuth({}, makeContext({ method: 'POST', suffix: '/tools/import/jobs' }));
+        const authInfo = await handler.checkAuth({}, makeContext({ method, suffix }));
 
-      expect(authInfo.isAuthenticated()).to.equal(true);
-      expect(authInfo.getScopes()).to.deep.include({ name: 'imports.write', domains: ['https://example.com'] });
+        expect(authInfo.isAuthenticated()).to.equal(true);
+      });
+    });
+
+    // LLMO-8161 / VULN-40054: an imports-only key reached admin-only routes. Admin sinks first,
+    // then import look-alikes: a wrong method, an extra or missing segment, or a similar prefix.
+    [
+      ['GET', '/projects'],
+      ['GET', '/sites.csv'],
+      ['GET', '/sites/abc'],
+      ['GET', '/organizations'],
+      ['POST', '/organizations'],
+      ['PUT', '/organizations/org-1/feature-flags/LLMO/some-flag'],
+      ['DELETE', '/organizations/org-1/feature-flags/LLMO/some-flag'],
+      ['POST', '/plg/onboard'],
+      ['PATCH', '/plg/records/record-1'],
+      ['PATCH', '/configurations/latest'],
+      ['POST', '/tools/api-keys'],
+      ['GET', '/tools/import/jobs'],
+      ['PUT', '/tools/import/jobs/job-1'],
+      ['POST', '/tools/import/jobs/job-1/progress'],
+      ['GET', '/tools/import/jobs/job-1/progress/extra'],
+      ['GET', '/tools/import/jobs/job-1?x=1'],
+      ['GET', '/tools/import/jobs-admin/job-1'],
+      ['GET', '/tools/importer/jobs/job-1'],
+      ['GET', '/'],
+    ].forEach(([method, suffix]) => {
+      it(`returns null outside the import routes, without a key lookup: ${method} ${suffix}`, async () => {
+        findByHashedApiKey.resolves(makeApiKey());
+
+        const result = await handler.checkAuth({}, makeContext({ method, suffix }));
+
+        expect(result).to.equal(null);
+        expect(findByHashedApiKey).to.not.have.been.called;
+      });
+    });
+
+    it('returns null outside the import routes even for a key stored with the admin scope', async () => {
+      findByHashedApiKey.resolves(makeApiKey({ scopes: [{ name: 'admin' }] }));
+
+      const result = await handler.checkAuth({}, makeContext({ suffix: '/projects' }));
+
+      expect(result).to.equal(null);
     });
 
     it('does not mutate the scopes stored on the API key entity', async () => {
@@ -117,46 +177,46 @@ describe('AllowlistedScopedApiKeyHandler', () => {
       const apiKey = makeApiKey({ scopes: storedScopes });
       findByHashedApiKey.resolves(apiKey);
 
-      await handler.checkAuth({}, makeContext());
+      await handler.checkAuth({}, makeContext(IMPORT_ROUTE));
 
       expect(storedScopes).to.deep.equal([{ name: 'imports.read' }]);
       expect(apiKey.getScopes()).to.deep.equal([{ name: 'imports.read' }]);
     });
 
-    it('does not duplicate the admin scope if it is already present', async () => {
-      findByHashedApiKey.resolves(makeApiKey({ scopes: [{ name: 'admin' }] }));
-
-      const authInfo = await handler.checkAuth({}, makeContext());
-
-      expect(authInfo.getScopes()).to.deep.equal([{ name: 'admin' }]);
-    });
-
-    it('adds the admin scope when the key has no stored scopes', async () => {
-      findByHashedApiKey.resolves(makeApiKey({ scopes: null }));
-
-      const authInfo = await handler.checkAuth({}, makeContext());
-
-      expect(authInfo.getScopes()).to.deep.equal([{ name: 'admin' }]);
-    });
-
     it('matches the org by ident regardless of the @AdobeOrg suffix', async () => {
       findByHashedApiKey.resolves(makeApiKey({ imsOrgId: 'ALLOWED123' }));
 
-      const authInfo = await handler.checkAuth({}, makeContext());
+      const authInfo = await handler.checkAuth({}, makeContext(IMPORT_ROUTE));
 
       expect(authInfo.isAuthenticated()).to.equal(true);
     });
 
-    it('logs the admin-scoped usage with key id, org and route (never the raw key)', async () => {
-      findByHashedApiKey.resolves(makeApiKey());
+    it('never looks up or logs an x-api-key sent to a legacy-key route', async () => {
+      const result = await handler.checkAuth({}, makeContext({ method: 'POST', suffix: '/event/fulfillment' }));
 
-      await handler.checkAuth({}, makeContext({ suffix: '/sites/abc?x=1' }));
+      expect(result).to.equal(null);
+      expect(findByHashedApiKey).to.not.have.been.called;
+      expect(log.info).to.not.have.been.called;
+      const allLogs = [...log.info.args, ...log.warn.args, ...log.debug.args].flat().join('\n');
+      expect(allLogs).to.not.include('raw-api-key');
+    });
 
+    it('logs a key-free line when an x-api-key is rejected off the import routes', async () => {
+      const result = await handler.checkAuth({}, makeContext({ method: 'GET', suffix: '/projects' }));
+
+      expect(result).to.equal(null);
       expect(log.info).to.have.been.calledOnceWithExactly(
-        `[scopedApiKey] admin-scoped API key used [keyId=key-1] [org=${ALLOWED_ORG}] [GET /sites/abc]`,
+        '[scopedApiKey] rejected: x-api-key outside the import routes [GET /projects]',
       );
       const allLogs = [...log.info.args, ...log.warn.args, ...log.debug.args].flat().join('\n');
       expect(allLogs).to.not.include('raw-api-key');
+    });
+
+    it('logs nothing off the import routes when no x-api-key is sent', async () => {
+      const result = await handler.checkAuth({}, makeContext({ apiKeyHeader: null, suffix: '/projects' }));
+
+      expect(result).to.equal(null);
+      expect(log.info).to.not.have.been.called;
     });
   });
 
@@ -168,11 +228,11 @@ describe('AllowlistedScopedApiKeyHandler', () => {
 
       expect(result).to.equal(null);
       expect(log.warn).to.have.been.calledOnceWithExactly(
-        `[scopedApiKey] denied: API key org is not allowlisted [keyId=key-1] [org=${OTHER_ORG}] [GET /sites/abc]`,
+        `[scopedApiKey] denied: API key org is not allowlisted [keyId=key-1] [org=${OTHER_ORG}] [GET /tools/import/jobs/job-1]`,
       );
     });
 
-    it('returns null on import routes too', async () => {
+    it('returns null on POST /tools/import/jobs too', async () => {
       findByHashedApiKey.resolves(makeApiKey({ imsOrgId: OTHER_ORG }));
 
       const result = await handler.checkAuth({}, makeContext({ method: 'POST', suffix: '/tools/import/jobs' }));
@@ -266,15 +326,32 @@ describe('AllowlistedScopedApiKeyHandler', () => {
       expect(result).to.equal(null);
     });
 
-    it('handles a missing pathInfo method/suffix in log lines', async () => {
-      findByHashedApiKey.resolves(makeApiKey({ imsOrgId: OTHER_ORG }));
+    it('returns null without a key lookup when pathInfo has no suffix', async () => {
       const context = makeContext();
       context.pathInfo = { headers: context.pathInfo.headers };
 
       const result = await handler.checkAuth({}, context);
 
       expect(result).to.equal(null);
-      expect(log.warn).to.have.been.calledWithMatch(/\[undefined \]$/);
+      expect(findByHashedApiKey).to.not.have.been.called;
+    });
+
+    it('returns null without a key lookup when pathInfo has no method', async () => {
+      const context = makeContext();
+      context.pathInfo = { suffix: '/tools/import/jobs/job-1', headers: context.pathInfo.headers };
+
+      const result = await handler.checkAuth({}, context);
+
+      expect(result).to.equal(null);
+      expect(findByHashedApiKey).to.not.have.been.called;
+    });
+
+    it('returns null without a key lookup when the context has no pathInfo', async () => {
+      const context = makeContext();
+      delete context.pathInfo;
+
+      expect(await handler.checkAuth({}, context)).to.equal(null);
+      expect(findByHashedApiKey).to.not.have.been.called;
     });
 
     it('propagates errors from the parent (e.g. missing dataAccess)', async () => {
@@ -285,7 +362,7 @@ describe('AllowlistedScopedApiKeyHandler', () => {
     });
   });
 
-  describe('with AccessControlUtil.hasAdminAccess() (phase 1 end to end)', () => {
+  describe('with AccessControlUtil.hasAdminAccess() (end to end)', () => {
     const toUtil = (authInfo) => AccessControlUtil.fromContext({
       log,
       pathInfo: { headers: {} },
@@ -293,12 +370,22 @@ describe('AllowlistedScopedApiKeyHandler', () => {
       dataAccess: {},
     });
 
-    it('keeps admin access for a valid key of an allowlisted org', async () => {
+    it('denies admin access to a valid key of an allowlisted org on an import route', async () => {
       findByHashedApiKey.resolves(makeApiKey());
 
-      const authInfo = await handler.checkAuth({}, makeContext());
+      const authInfo = await handler.checkAuth({}, makeContext({ method: 'POST', suffix: '/tools/import/jobs' }));
 
-      expect(toUtil(authInfo).hasAdminAccess()).to.equal(true);
+      const util = toUtil(authInfo);
+      expect(util.hasAdminAccess()).to.equal(false);
+      expect(util.hasAdminReadAccess()).to.equal(false);
+    });
+
+    it('denies admin access to a key stored with the admin scope', async () => {
+      findByHashedApiKey.resolves(makeApiKey({ scopes: [{ name: 'admin' }] }));
+
+      const authInfo = await handler.checkAuth({}, makeContext({ method: 'POST', suffix: '/tools/import/jobs' }));
+
+      expect(toUtil(authInfo).hasAdminAccess()).to.equal(false);
     });
 
     it('denies admin access to a key authenticated by the bare shared handler', async () => {

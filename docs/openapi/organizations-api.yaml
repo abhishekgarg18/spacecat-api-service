@@ -177,7 +177,6 @@ organization-projects:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 organization-project-by-id:
   get:
@@ -218,7 +217,6 @@ organization-project-by-id:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 organization-project-sites:
   get:
@@ -263,7 +261,6 @@ organization-project-sites:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 organization-project-sites-by-name:
   get:
@@ -308,4 +305,3 @@ organization-project-sites-by-name:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]

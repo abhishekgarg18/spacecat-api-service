@@ -164,9 +164,10 @@ describe('prompts-storage', () => {
       })).to.equal(true);
     });
 
-    it('classifies a scoped/legacy API key (non-jwt/ims authType) as a service principal', () => {
-      expect(isServicePrincipal({ getType: () => 'scopedApiKey' })).to.equal(true);
+    it('classifies a legacy API key as a service principal, and a scoped API key as a user (LLMO-8161)', () => {
       expect(isServicePrincipal({ getType: () => 'legacyApiKey' })).to.equal(true);
+      expect(isServicePrincipal({ getType: () => 'scopedApiKey' })).to.equal(false);
+      expect(isServicePrincipal({ getType: () => 'someFutureType' })).to.equal(false);
     });
 
     it('classifies an end-user JWT/IMS session (no S2S claim) as NOT a service principal', () => {

@@ -194,7 +194,6 @@ site-cdn-logs-config:
     operationId: updateSiteCdnLogsConfig
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]
     requestBody:
       required: true
       content:
@@ -235,7 +234,6 @@ site-scraper-config:
     operationId: getSiteScraperConfig
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]
     responses:
       '200':
         description: |
@@ -280,7 +278,6 @@ site-scraper-config:
     operationId: updateSiteScraperConfig
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]
     requestBody:
       required: true
       content:
@@ -468,7 +465,6 @@ site-reports:
                   example: "Failed to get reports: [specific error message]"
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]
   post:
     tags:
       - reports
@@ -654,7 +650,6 @@ site-reports:
                     - "Failed to create report job: [specific error message]"
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 site-report:
   parameters:
@@ -752,7 +747,6 @@ site-report:
                   example: "Failed to get report: [specific error message]"
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]
   patch:
     tags:
       - reports
@@ -850,7 +844,6 @@ site-report:
                     - "Failed to update report: [specific error message]"
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]
   delete:
     tags:
       - reports
@@ -916,7 +909,6 @@ site-report:
                   example: "Failed to delete report: [specific error message]"
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 site-graph:
   parameters:
@@ -1241,7 +1233,6 @@ site-graph:
                   example: "Failed to retrieve graph data"
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]
 site-identity:
   parameters:
     - $ref: './parameters.yaml#/siteId'

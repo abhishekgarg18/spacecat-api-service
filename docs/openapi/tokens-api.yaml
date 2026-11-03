@@ -73,4 +73,3 @@ site-token-by-type:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []

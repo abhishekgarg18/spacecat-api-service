@@ -17,7 +17,6 @@ import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
-import AccessControlUtil from '../src/support/access-control-util.js';
 import facsExemptRoutes from '../src/routes/facs-exempt-routes.js';
 import routeFacsCapabilities from '../src/routes/facs-capabilities.js';
 import { secondaryResolvers } from '../src/support/facs-secondary-resolvers.js';
@@ -107,8 +106,6 @@ describe('Index Tests', () => {
   };
 
   beforeEach('setup', () => {
-    // Mock AccessControlUtil's hasAdminAccess method
-    sinon.stub(AccessControlUtil.prototype, 'hasAdminAccess').returns(true);
     context = {
       boltApp: {
 
@@ -122,11 +119,11 @@ describe('Index Tests', () => {
       },
       attributes: {
         authInfo: new AuthInfo()
-          .withType('api-key')
+          .withType('jwt')
           .withAuthenticated(true)
-          // is_admin marks this shared test identity as an internal admin (the
-          // api-key here doubles as ADMIN_API_KEY and hasAdminAccess is stubbed
-          // true below), so facsWrapper bypasses it as an internal identity.
+          // A JWT admin session (is_admin): facsWrapper bypasses it as an internal identity,
+          // and hasAdminAccess() grants admin only to allowlisted identity types such as JWT
+          // (LLMO-8161).
           .withProfile({ user_id: 'test-user', is_admin: true }),
       },
       env: {
@@ -533,6 +530,39 @@ describe('Index Tests', () => {
 
     expect(resp.status).to.equal(400);
     expect(resp.headers.plain()['x-error']).to.equal('Job Id is invalid. Please provide a valid UUID.');
+  });
+
+  // LLMO-8161 / VULN-40054: after routing, a scoped API key may only run an importController
+  // handler, even if the auth-time route gate and the route table ever drift apart.
+  describe('post-routing scoped API key guard', () => {
+    beforeEach(() => {
+      context.attributes.authInfo = new AuthInfo()
+        .withType('scopedApiKey')
+        .withAuthenticated(true)
+        .withScopes([{ name: 'imports.read' }]);
+    });
+
+    it('answers 401 for a scoped API key that reached a non-import handler', async () => {
+      context.pathInfo.suffix = '/sites/with-latest-audit/lhs-mobile';
+      request = new Request(`${baseUrl}/sites/with-latest-audit/lhs-mobile`, { headers: { 'x-api-key': apiKey } });
+
+      const resp = await main(request, context);
+
+      expect(resp.status).to.equal(401);
+      expect(resp.headers.plain()['x-error']).to.equal('Scoped API keys are accepted only on the import routes');
+      expect(context.dataAccess.Site.allWithLatestAudit).to.not.have.been.called;
+    });
+
+    it('lets a scoped API key reach an importController handler', async () => {
+      context.pathInfo.suffix = '/tools/import/jobs/by-date-range';
+      request = new Request(`${baseUrl}/tools/import/jobs/by-date-range`, { headers: { 'x-api-key': apiKey } });
+
+      const resp = await main(request, context);
+
+      // Past the guard: the import route's own jobId validation answers.
+      expect(resp.status).to.equal(400);
+      expect(resp.headers.plain()['x-error']).to.equal('Job Id is invalid. Please provide a valid UUID.');
+    });
   });
 
   it('rejects task-management connection route with invalid connectionId', async () => {

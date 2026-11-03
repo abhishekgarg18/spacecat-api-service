@@ -1159,12 +1159,12 @@ components:
       type: apiKey
       in: header
       name: x-api-key
-      description: 'DEPRECATED, use scoped_api_key or session_token. (Used for read-only operations.)'
+      description: 'DEPRECATED, use session_token (scoped_api_key covers only the import endpoints). (Used for read-only operations.)'
     scoped_api_key:
       type: apiKey
       in: header
       name: x-api-key
-      description: 'For endpoints which authenticate with scoped API keys'
+      description: 'Scoped API key created with POST /tools/api-keys. Accepted ONLY on the Import-as-a-Service endpoints (/tools/import/jobs*), only for allowlisted IMS orgs, and authorized by the scopes the key was issued with. Never grants admin access; every other endpoint answers 401 — use session_token instead.'
     session_token:
       type: apiKey
       in: header
@@ -1179,7 +1179,7 @@ components:
       type: apiKey
       in: header
       name: x-api-key
-      description: 'DEPRECATED, use scoped_api_key or session_token. (Used for read and write operations.)'
+      description: 'DEPRECATED, use session_token (scoped_api_key covers only the import endpoints). (Used for read and write operations.)'
     cookie_auth:
       type: apiKey
       in: cookie

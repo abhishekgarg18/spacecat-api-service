@@ -96,6 +96,14 @@ Additionally:
   handlers in the same file calling `hasAccess` does not satisfy this. Require a foreign-tenant
   regression test with the operation permission kept true that gets 403 and asserts zero
   unauthorized I/O (storage client, reader, writer and notifier not called).
+* **Credential-type privilege:** flag as **Critical (Security)** a customer-mintable or
+  tenant-scoped credential that gains global authority through an auth-type fallback, an injected
+  admin scope or an "internal identity" bypass.
+* **Rejected results treated as authenticated:** flag as **Critical (Security)** an auth manager
+  that accepts an explicitly rejected result, or a lifecycle-invalid (expired, revoked, deleted)
+  key that returns a success-shaped value.
+* For both, require a composed negative test proving no cross-tenant or admin sink runs (see
+  `test/support/scoped-api-key-auth-chain.test.js` for the pattern).
 
 ---
 

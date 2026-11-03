@@ -153,7 +153,9 @@ describe('resolveViewableSiteIds', () => {
 
     afterEach(() => sandbox.restore());
 
-    function contextFor(profile = {}, { type = 'jwt', env = {}, postgrest = true } = {}) {
+    function contextFor(profile = {}, {
+      type = 'jwt', env = {}, postgrest = true, pathInfo,
+    } = {}) {
       const authInfo = new AuthInfo().withType(type).withAuthenticated(true).withProfile({
         sub: 'user@AdobeID',
         facs_enabled: true,
@@ -163,6 +165,7 @@ describe('resolveViewableSiteIds', () => {
       });
       return {
         env,
+        pathInfo,
         attributes: { authInfo },
         dataAccess: {
           services: postgrest ? { postgrestClient: fakeMultiTablePostgrest(rows) } : {},
@@ -220,7 +223,6 @@ describe('resolveViewableSiteIds', () => {
       ['a service-to-service consumer', { is_s2s_consumer: true }, {}],
       ['a read-only administrator', { is_read_only_admin: true }, {}],
       ['a legacy API key', {}, { type: 'legacyApiKey' }],
-      ['a scoped API key', {}, { type: 'scopedApiKey' }],
       ['a direct IMS session without FACS claims', {}, { type: 'ims' }],
       ['a caller of an internal Adobe org', {}, { env: { FACS_EXCEPTION_INTERNAL_ORGS: `OTHER@AdobeOrg, ${IMS_ORG}` } }],
     ].forEach(([name, profile, extra]) => {
@@ -230,6 +232,21 @@ describe('resolveViewableSiteIds', () => {
         expect(await resolveViewableSiteIds(context, orgWith('org1'), options)).to.equal(null);
         expect(flag, 'the flag is not evaluated').to.not.have.been.called;
         expect(from, 'the state layer is not read').to.not.have.been.called;
+      });
+    });
+
+    // LLMO-8161: no scoped-API-key exemption at all, on any route (import routes never call
+    // this module, so an exemption there could never run).
+    [
+      ['no route', undefined],
+      ['an LLMO route', { method: 'GET', suffix: '/org/org-uuid/brands/brand-A/opportunity-views' }],
+      ['an import route', { method: 'GET', suffix: '/tools/import/jobs/job-1' }],
+    ].forEach(([name, pathInfo]) => {
+      it(`evaluates and narrows a scoped API key on ${name}`, async () => {
+        const context = contextFor({}, { type: 'scopedApiKey', pathInfo });
+        const result = await resolveViewableSiteIds(context, orgWith('org1'), options);
+        expect([...result].sort()).to.deep.equal(['site1', 'site2']);
+        expect(flag).to.have.been.calledOnce;
       });
     });
 

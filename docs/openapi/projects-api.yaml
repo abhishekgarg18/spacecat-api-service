@@ -28,7 +28,6 @@ projects:
     security:
       - admin_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
   get:
     tags:
       - project
@@ -50,4 +49,3 @@ projects:
     security:
       - admin_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]

@@ -6029,7 +6029,8 @@ describe('SerenityController', () => {
       handlers.handleCreatePrompts.resolves({ created: 1, failed: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.createPrompts(fakeContext({
-        authType: 'api-key',
+        // An explicitly listed service-principal type (isServicePrincipal, LLMO-8161).
+        authType: 'legacyApiKey',
         promiseToken: 'promise-token',
         data: { prompts: [{ text: 'generated prompt', region: 'us' }] },
       }));
@@ -6215,7 +6216,8 @@ describe('SerenityController', () => {
       it('records ai origin in async job metadata for a service principal', async () => {
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         await controller.createPrompts(fakeContext({
-          authType: 'api-key',
+          // An explicitly listed service-principal type (isServicePrincipal, LLMO-8161).
+          authType: 'legacyApiKey',
           promiseToken: 'promise-token',
           promiseAudience: 'semrush',
           data: {

@@ -120,7 +120,7 @@ Request → AWS Lambda → Middleware Stack → Route Matcher → Controller →
 
 **Middleware Stack** (in order, defined in `src/index.js`):
 1. `s2sAuthWrapper` - S2S JWT bearer tokens; passes non-S2S through to `authWrapper`
-2. `authWrapper` - Authentication (JWT, IMS, API Keys, Scoped API Keys)
+2. `authWrapper` - Authentication (JWT, IMS, API Keys, Scoped API Keys on the import routes only)
 3. `logWrapper` - Structured logging
 4. `dataAccess` - Data access layer (`@adobe-aem-sites/spacecat-shared-data-access`)
 5. `bodyData` - Request body parsing
@@ -302,7 +302,7 @@ revalidation remain in the controller. See the
 **Authentication precedence** (checked in order):
 1. JWT with scopes
 2. Route-scoped IMS (`ApiKeyImsHandler`) — `/tools/api-keys/*` only, for IaaS-only orgs that cannot mint a JWT session token. The global direct-IMS-token handler has been removed; all other routes require a JWT session token.
-3. Scoped API Key (fine-grained permissions)
+3. Scoped API Key (Import-as-a-Service routes only, `/tools/import/jobs*`)
 4. Route-Scoped Legacy API Key (`POST /event/fulfillment` and `POST /slack/channels/invite-by-user-id` only — frozen list, SITES-34224)
 
 ### Queue-Based Async Pattern
@@ -747,7 +747,8 @@ For this repo:
 6. **Check body size limits** with `checkBodySize()`
 7. **Respect multipart limits** from environment configuration
 8. **Never log secrets** or sensitive user data
-9. **Use scoped API keys** for fine-grained access control
+9. **Scoped API keys are Import-as-a-Service credentials only** (`/tools/import/jobs*`); never accept
+   them on any other route
 10. **Validate product entitlements** for paid features
 11. **Authorize binding-field changes separately, before any setter.** A field that an
     authorization check later reads (`imsOrgId`, `organizationId`, `projectId`,
@@ -771,6 +772,14 @@ For this repo:
     caller's role/permission true and proves zero storage I/O (reader, writer, notifier and the
     storage client asserted not called). See `getStrategy` / `saveStrategy` in
     `src/controllers/llmo/llmo.js` (VULN-40061).
+13. **Derive authority from verified capabilities, never from a credential type.**
+    Authorization MUST derive authority from positively verified capabilities, tenant/resource
+    scope and credential validity. It MUST never derive it from a credential type being absent
+    from an ordinary-user list or labelled "internal". Any temporary exception MUST name its
+    permitted routes, owner, expiry/review date and removal gate. `hasAdminAccess()` grants admin
+    only to the identity types in `ADMIN_GRANT_BY_AUTH_TYPE` (`src/support/access-control-util.js`),
+    each with its own verified claim. Scoped API keys are confined to `SCOPED_API_KEY_IMPORT_ROUTES`
+    (`src/support/scoped-api-key-allowlist.js`) and are never admin (LLMO-8161).
 
 ## Troubleshooting
 

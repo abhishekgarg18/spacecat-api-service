@@ -16,6 +16,7 @@ import sinonChai from 'sinon-chai';
 import sinon, { stub } from 'sinon';
 
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { authWrapper } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 
@@ -24,6 +25,7 @@ import SiteSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/
 import ProjectSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/project/project.schema.js';
 import OrganizationSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/organization/organization.schema.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
+import AllowlistedScopedApiKeyHandler from '../../src/support/allowlisted-scoped-api-key-handler.js';
 import ProjectsController from '../../src/controllers/project.js';
 
 use(chaiAsPromised);
@@ -328,6 +330,70 @@ describe('Projects Controller', () => {
       const response = await projectsController.getAll(context);
 
       expect(response.status).to.equal(200);
+    });
+
+    // LLMO-8161 / VULN-40054: an imports-only key of an allowlisted org listed every project of
+    // every organization through GET /projects.
+    describe('with a self-service scoped API key (LLMO-8161)', () => {
+      const ALLOWED_ORG = 'ALLOWED123@AdobeOrg';
+      let findByHashedApiKey;
+      let handler;
+
+      const keyContext = (method, suffix) => ({
+        env: { SCOPED_API_KEY_ALLOWED_IMS_ORGS: ALLOWED_ORG },
+        dataAccess: { ...mockDataAccess, ApiKey: { findByHashedApiKey } },
+        pathInfo: { method, suffix, headers: { 'x-api-key': 'member-key' } },
+      });
+
+      beforeEach(() => {
+        findByHashedApiKey = sandbox.stub().resolves({
+          getId: () => 'key-1',
+          getName: () => 'imports',
+          getImsOrgId: () => ALLOWED_ORG,
+          getScopes: () => [
+            { name: 'imports.read' },
+            { name: 'imports.write', domains: ['https://example.com'] },
+          ],
+          getExpiresAt: () => '2099-01-01T00:00:00.000Z',
+          getRevokedAt: () => null,
+          isValid: () => true,
+        });
+        const noop = sandbox.stub();
+        handler = new AllowlistedScopedApiKeyHandler({
+          debug: noop, info: noop, warn: noop, error: noop,
+        });
+      });
+
+      it('is rejected on GET /projects before the key lookup, so Project.all never runs', async () => {
+        // The real shared authWrapper around the real controller: on main this reached getAll
+        // with an injected admin scope and listed every project.
+        const getAll = authWrapper(
+          (request, ctx) => ProjectsController(ctx, { TEST_ENV: 'true' }).getAll(ctx),
+          { authHandlers: [AllowlistedScopedApiKeyHandler] },
+        );
+        const quiet = {
+          debug() {}, info() {}, warn() {}, error() {},
+        };
+        const keyCtx = { ...keyContext('GET', '/projects'), log: quiet };
+
+        const response = await getAll({}, keyCtx);
+
+        expect(response.status).to.equal(401);
+        expect(findByHashedApiKey).to.not.have.been.called;
+        expect(mockDataAccess.Project.all).to.not.have.been.called;
+      });
+
+      it('gets no admin scope and is denied by getAll even if it reached the controller', async () => {
+        const keyCtx = keyContext('POST', '/tools/import/jobs');
+        const authInfo = await handler.checkAuth({}, keyCtx);
+        expect(authInfo.hasScope('admin')).to.equal(false);
+
+        const controllerCtx = { ...keyCtx, attributes: { authInfo } };
+        const response = await ProjectsController(controllerCtx, { TEST_ENV: 'true' }).getAll(controllerCtx);
+
+        expect(response.status).to.equal(403);
+        expect(mockDataAccess.Project.all).to.not.have.been.called;
+      });
     });
   });
 

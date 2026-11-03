@@ -152,9 +152,10 @@ function makeContext(overrides = {}) {
       error: sinon.stub(),
     },
     // AccessControlUtil.fromContext() requires pathInfo.headers and attributes.authInfo.
-    // Default to an admin identity so hasAccess() returns true without any DB lookups.
+    // Default to an admin identity so hasAccess() returns true without any DB lookups. Admin is
+    // granted only to allowlisted identity types with their claim (LLMO-8161): a JWT admin.
     pathInfo: { method: 'GET', suffix: '/', headers: {} },
-    attributes: { authInfo: { isAdmin: () => true, getType: () => 'api_key' } },
+    attributes: { authInfo: { isAdmin: () => true, getType: () => 'jwt' } },
     ...rest,
   };
 }

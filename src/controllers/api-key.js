@@ -23,6 +23,7 @@ import {
   STATUS_UNAUTHORIZED, STATUS_NOT_FOUND,
 } from '../utils/constants.js';
 import { ApiKeyDto } from '../dto/api-key.js';
+import AccessControlUtil from '../support/access-control-util.js';
 import { isScopedApiKeyOrgAllowed } from '../support/scoped-api-key-allowlist.js';
 
 /**
@@ -148,11 +149,17 @@ function ApiKeyController(context) {
     if (typeof authInfo.hasOrganization !== 'function') {
       throw new ErrorWithStatusCode('Unauthorized: authInfo missing hasOrganization', STATUS_INTERNAL_SERVER_ERROR);
     }
-    // Admins bypass the tenant-membership check (consistent with hasAdminAccess()
-    // policy elsewhere). For IMS admin users, AdobeImsHandler does not populate
-    // profile.tenants (it only sets the admin scope), so hasOrganization() would
-    // always return false for them even when the request is legitimate.
-    if (!authInfo.hasScope('admin') && !authInfo.hasOrganization(imsOrgId)) {
+    // Admins bypass the tenant-membership check. For IMS admin users, AdobeImsHandler does not
+    // populate profile.tenants (it only sets the admin scope), so hasOrganization() would always
+    // return false for them even when the request is legitimate. The admin decision is the one
+    // fail-closed rule in AccessControlUtil.hasAdminAccess() (LLMO-8161), not a local scope check.
+    const isAdmin = AccessControlUtil.fromContext({
+      log,
+      dataAccess,
+      pathInfo: { headers: {} },
+      attributes: { authInfo },
+    }).hasAdminAccess();
+    if (!isAdmin && !authInfo.hasOrganization(imsOrgId)) {
       throw new ErrorWithStatusCode('Invalid request: Unable to find a reference to the Organization provided.', STATUS_UNAUTHORIZED);
     }
 

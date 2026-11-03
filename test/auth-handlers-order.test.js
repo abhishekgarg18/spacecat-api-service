@@ -119,4 +119,18 @@ describe('src/index.js authHandlers order contract', () => {
     );
     expect(source).to.not.match(/import\s*\{[^}]*\bScopedApiKeyHandler\b[^}]*\}\s*from\s*'@adobe\/spacecat-shared-http-utils'/);
   });
+
+  // LLMO-8161: `skipAuth` is on the admin allowlist (ADMIN_GRANT_BY_AUTH_TYPE) only for the
+  // local-dev SkipAuthHandler. No other handler may emit that type, or it would inherit admin.
+  it('emits the skipAuth auth type only from the local-dev SkipAuthHandler', () => {
+    const srcDir = path.join(testDir, '..', 'src');
+    const files = fs.readdirSync(srcDir, { recursive: true })
+      .filter((file) => file.endsWith('.js'))
+      .filter((file) => /['"]skipAuth['"]/.test(fs.readFileSync(path.join(srcDir, file), 'utf8')))
+      .map((file) => file.split(path.sep).join('/'))
+      .sort();
+
+    expect(files).to.deep.equal(['index.js', 'support/access-control-util.js']);
+    expect(source).to.match(/class SkipAuthHandler extends AbstractHandler[\s\S]*?super\('skipAuth'/);
+  });
 });

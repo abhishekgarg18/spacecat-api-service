@@ -346,5 +346,5 @@ get-files:
         '500':
           $ref: './responses.yaml#/500'
       security:
-        - scoped_api_key: [ ]
         - cookie_auth: [ ]
+        - session_token: [ ]

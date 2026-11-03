@@ -1668,10 +1668,10 @@ describe('Sites Controller', () => {
     expect(error).to.have.property('message', 'Forbidden: admin access or site:readAll capability required');
   });
 
-  it('gets all sites for a legacy API-key caller (non-JWT/non-IMS)', async () => {
-    // Legacy API-key auth has type !== 'jwt' && !== 'ims', which makes hasAdminAccess() true.
+  it('denies getAll to a legacy API-key caller without an admin claim (fail closed)', async () => {
+    // LLMO-8161: a non-JWT/non-IMS auth type is no longer admin by itself.
     context.attributes.authInfo = new AuthInfo()
-      .withType('api_key')
+      .withType('legacyApiKey')
       .withScopes([])
       .withProfile({ user_id: 'api-key-svc' })
       .withAuthenticated(true);
@@ -1679,10 +1679,9 @@ describe('Sites Controller', () => {
     sitesController = SitesControllerMocked(context, loggerStub, context.env);
 
     const result = await sitesController.getAll();
-    const body = await result.json();
 
-    expect(result.status).to.equal(200);
-    expect(body.sites).to.be.an('array').with.lengthOf(2);
+    expect(result.status).to.equal(403);
+    expect(mockDataAccess.Site.all).to.have.not.been.called;
   });
 
   describe('GET /sites - cursor-based pagination', () => {

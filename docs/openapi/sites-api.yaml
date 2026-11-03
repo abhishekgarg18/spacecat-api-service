@@ -55,7 +55,6 @@ site-brand-profile:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
   post:
     tags:
       - site
@@ -522,7 +521,6 @@ sites-for-organization:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 sites-by-organization-and-project-name:
   parameters:
@@ -563,7 +561,6 @@ sites-by-organization-and-project-name:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 sites-resolve:
   get:
@@ -783,4 +780,3 @@ sites-resolve:
             $ref: './headers.yaml#/xError'
     security:
       - session_token: [ ]
-      - scoped_api_key: [ ]

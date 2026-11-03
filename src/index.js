@@ -20,6 +20,7 @@ import {
   internalServerError,
   noContent,
   notFound,
+  unauthorized,
   authWrapper,
   enrichPathInfo,
   JwtHandler,
@@ -216,7 +217,7 @@ class SkipAuthHandler extends AbstractHandler {
         is_admin: true,
         tenants: [],
       })
-      .withType('api_key')
+      .withType(this.name)
       .withScopes([{ name: 'admin' }]);
   }
 }
@@ -412,6 +413,15 @@ async function run(request, context) {
     if (routeMatch) {
       const { handler, params } = routeMatch;
 
+      // LLMO-8161 / VULN-40054: a scoped API key may only run an importController handler.
+      // AllowlistedScopedApiKeyHandler already confines it to SCOPED_API_KEY_IMPORT_ROUTES before
+      // the key lookup; this re-checks the handler the router actually picked, so a route added
+      // later under an import path (e.g. a static GET /tools/import/jobs/stats) stays unreachable.
+      if (context.attributes?.authInfo?.getType?.() === 'scopedApiKey'
+        && !Object.values(importController).includes(handler)) {
+        return unauthorized('Scoped API keys are accepted only on the import routes');
+      }
+
       if (params.siteId && !isValidUUIDAnyVersion(params.siteId)) {
         return badRequest('Site Id is invalid. Please provide a valid UUID.');
       }
@@ -500,11 +510,10 @@ const { WORKSPACE_EXTERNAL } = SLACK_TARGETS;
 //    announcement). Keeping this scoped handler does not re-introduce a global
 //    IMS backdoor; it stays until IaaS callers move to JWT (ASO-607).
 //  - AllowlistedScopedApiKeyHandler: scoped API-key auth for Import-as-a-Service
-//    (subclass of the shared ScopedApiKeyHandler, SITES-52228 phase 1). Accepts
-//    only valid keys whose IMS org is in SCOPED_API_KEY_ALLOWED_IMS_ORGS
-//    (fail-closed) and adds the `admin` scope to them so existing consumers keep
-//    their access; every other key returns null -> 401. Phase 2 drops the admin
-//    scope and limits keys to /tools/import/jobs* once consumers move to S2S.
+//    (subclass of the shared ScopedApiKeyHandler, SITES-52228 / LLMO-8161).
+//    Accepts only valid keys whose IMS org is in SCOPED_API_KEY_ALLOWED_IMS_ORGS
+//    (fail-closed), and only on /tools/import/jobs*. Keys keep their issued
+//    scopes (never admin); every other key or route returns null -> 401.
 //  - RouteScopedLegacyApiKeyHandler: the only remaining legacy-key surface. Owns
 //    exactly two routes whose external callers cannot be onboarded as IMS S2S
 //    consumers: POST /event/fulfillment (external fulfillment webhook) and

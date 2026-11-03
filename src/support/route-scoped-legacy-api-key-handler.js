@@ -22,7 +22,7 @@ const SCOPED_ROUTE_PREFIXES = [
   'POST /slack/channels/invite-by-user-id',
 ];
 
-function isScopedRoute(method, suffix) {
+export function isLegacyApiKeyRoute(method, suffix) {
   if (!method || !suffix) {
     return false;
   }
@@ -51,7 +51,7 @@ function isScopedRoute(method, suffix) {
 export default class RouteScopedLegacyApiKeyHandler extends LegacyApiKeyHandler {
   async checkAuth(request, context) {
     const { method, suffix } = context?.pathInfo || {};
-    if (!isScopedRoute(method, suffix)) {
+    if (!isLegacyApiKeyRoute(method, suffix)) {
       return null;
     }
     const routeKey = `${method} ${suffix.split('?')[0]}`;

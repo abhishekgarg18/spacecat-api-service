@@ -104,6 +104,9 @@ export function deriveV2PromptOrigin(bodyOrigin, isUserPrincipal) {
     : DEFAULT_ORIGIN;
 }
 
+/** Auth types that identify an operator-held service credential (see isServicePrincipal). */
+const SERVICE_PRINCIPAL_AUTH_TYPES = new Set(['legacyApiKey']);
+
 /**
  * Classifies a request PRINCIPAL as a SERVICE principal (vs. an end user), for the
  * purpose of the {@link deriveV2PromptOrigin} decision. A service principal is:
@@ -113,7 +116,9 @@ export function deriveV2PromptOrigin(bodyOrigin, isUserPrincipal) {
  *     identified only by the signature-validated `is_s2s_consumer` /
  *     `is_s2s_admin` claim (surfaced as `isS2SConsumer()` / `isS2SAdmin()`), never
  *     by caller-controlled body input; OR
- *   - a non-jwt/ims auth type (a scoped/legacy API key).
+ *   - an auth type listed in `SERVICE_PRINCIPAL_AUTH_TYPES` (the operator-held
+ *     legacy API key). The list is explicit (LLMO-8161): a customer-minted scoped
+ *     API key, or any type added later, is a user principal.
  *
  * Fails SAFE to the least-privileged (USER) principal: an ABSENT or indeterminate
  * auth type with no S2S signal, or a non-function `getType` / `isS2S*`, resolves to
@@ -133,7 +138,7 @@ export function isServicePrincipal(authInfo) {
     return true;
   }
   const authType = typeof authInfo?.getType === 'function' ? authInfo.getType() : undefined;
-  return !!authType && authType !== 'jwt' && authType !== 'ims';
+  return SERVICE_PRINCIPAL_AUTH_TYPES.has(authType);
 }
 
 /**

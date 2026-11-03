@@ -41,3 +41,47 @@ export function isScopedApiKeyOrgAllowed(imsOrgId, env) {
     .map(toOrgIdent)
     .includes(ident);
 }
+
+/**
+ * The only routes a scoped API key may reach: the Import-as-a-Service routes,
+ * as `METHOD /path` with `:param` segments (LLMO-8161 / VULN-40054). Must list
+ * exactly the `importController` routes in src/routes/index.js;
+ * test/support/scoped-api-key-allowlist.test.js fails if the two drift apart.
+ */
+export const SCOPED_API_KEY_IMPORT_ROUTES = Object.freeze([
+  'POST /tools/import/jobs',
+  'GET /tools/import/jobs/:jobId',
+  'DELETE /tools/import/jobs/:jobId',
+  'PATCH /tools/import/jobs/:jobId',
+  'GET /tools/import/jobs/:jobId/progress',
+  'POST /tools/import/jobs/:jobId/result',
+  'GET /tools/import/jobs/by-date-range/:startDate/:endDate/all-jobs',
+]);
+
+const IMPORT_ROUTE_PATTERNS = SCOPED_API_KEY_IMPORT_ROUTES.map((route) => {
+  const [method, path] = route.split(' ');
+  return { method, segments: path.split('/').filter(Boolean) };
+});
+
+/**
+ * Whether a request targets one of {@link SCOPED_API_KEY_IMPORT_ROUTES}.
+ * Splits the path exactly as the router does (`matchPath` in src/utils/route-utils.js) and
+ * matches the method and every segment (a `:param` matches one non-empty segment), so
+ * look-alikes such as `/tools/import/jobs-admin` or an extra segment never match. Fails closed
+ * on a missing method/path and on a `?` in the path: the router does not strip a query string,
+ * so gate and router must not read the same suffix differently.
+ *
+ * @param {string} method - HTTP method.
+ * @param {string} suffix - Request path (`pathInfo.suffix`).
+ * @returns {boolean}
+ */
+export function isScopedApiKeyImportRoute(method, suffix) {
+  if (!hasText(method) || !hasText(suffix) || suffix.includes('?')) {
+    return false;
+  }
+  const upperMethod = method.toUpperCase();
+  const segments = suffix.split('/').filter(Boolean);
+  return IMPORT_ROUTE_PATTERNS.some((pattern) => pattern.method === upperMethod
+    && pattern.segments.length === segments.length
+    && pattern.segments.every((part, i) => part.startsWith(':') || part === segments[i]));
+}

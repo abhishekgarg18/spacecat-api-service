@@ -43,6 +43,8 @@ function makeAuthInfo({
     getProfile: () => ({ email: profileEmail }),
     hasOrganization: (orgId) => orgs.includes(orgId),
     hasScope: (scope) => scope === 'admin' && isAdmin,
+    getScopes: () => (isAdmin ? [{ name: 'admin' }] : []),
+    isAdmin: () => isAdmin,
   };
 }
 
@@ -171,6 +173,17 @@ describe('ApiKeyController tests', () => {
       apiKeyController = ApiKeyController(context);
       const response = await apiKeyController.createApiKey({ ...requestContext });
       expect(response.status).to.equal(STATUS_CREATED);
+    });
+
+    it('applies the hasAdminAccess() rule: a JWT admin scope without is_admin does not bypass membership (LLMO-8161)', async () => {
+      context.attributes.authInfo = {
+        ...makeAuthInfo({ orgs: [], type: 'jwt' }),
+        hasScope: (scope) => scope === 'admin',
+        getScopes: () => [{ name: 'admin' }],
+      };
+      apiKeyController = ApiKeyController(context);
+      const response = await apiKeyController.createApiKey({ ...requestContext });
+      expect(response.status).to.equal(STATUS_UNAUTHORIZED);
     });
 
     it('should throw an error if authInfo is missing on attributes (no auth middleware)', async () => {

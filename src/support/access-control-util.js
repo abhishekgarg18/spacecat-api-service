@@ -43,6 +43,24 @@ function isAnonymous(endpoint) {
   return ANONYMOUS_ENDPOINTS.some((rgx) => rgx.test(endpoint));
 }
 
+const isProfileAdmin = (authInfo) => authInfo.isAdmin?.() === true;
+
+/**
+ * Identity types that may hold admin access, each with the verified claim it must present
+ * (LLMO-8161 / VULN-40054). A type missing here is never admin. Adding a type is a security
+ * change: it needs a positively verified admin claim, not just a credential type.
+ */
+const ADMIN_GRANT_BY_AUTH_TYPE = Object.freeze({
+  // SpaceCat session JWT: the signed `is_admin` claim. JWT scopes are not an admin grant.
+  jwt: (authInfo) => isProfileAdmin(authInfo),
+  // Route-scoped IMS (`/tools/api-keys` only): the `admin` scope AdobeImsHandler sets for
+  // platform admin groups, or `is_admin`.
+  ims: (authInfo, scopeAdmin) => scopeAdmin || isProfileAdmin(authInfo),
+  // Local-dev SkipAuthHandler only (src/index.js, type 'skipAuth'); it refuses to run in Lambda
+  // and no production handler emits this type (test/auth-handlers-order.test.js).
+  skipAuth: (authInfo, scopeAdmin) => scopeAdmin || isProfileAdmin(authInfo),
+});
+
 export default class AccessControlUtil {
   static fromContext(context) {
     if (!isNonEmptyObject(context)) {
@@ -96,37 +114,32 @@ export default class AccessControlUtil {
     return this.authInfo.getType() === 'jwt';
   }
 
-  isAccessTypeScopedApiKey() {
-    return this.authInfo.getType() === 'scopedApiKey';
-  }
-
   isAccessTypeIms() {
     return this.authInfo.getType() === 'ims';
   }
 
   isScopeAdmin() {
-    return this.authInfo.getScopes().some((scope) => scope.name === 'admin');
+    return (this.authInfo.getScopes?.() || []).some((scope) => scope?.name === 'admin');
   }
 
   hasAdminAccess() {
-    // Scoped API keys are minted self-service by any org member
-    // (POST /tools/api-keys) and carry only the scopes they were issued with.
-    // They are never admin unless explicitly scoped so; the routes they are
-    // for (imports) authorize them via checkScopes().
-    if (this.isAccessTypeScopedApiKey()) {
-      return this.isScopeAdmin();
+    // Fail closed (LLMO-8161 / VULN-40054): admin is granted only to an identity type on
+    // the explicit allowlist below that also presents that type's verified admin claim.
+    // Every other type is never admin: scoped API keys (minted self-service by any org
+    // member and confined to the import routes), legacy keys, webhook/overlay credentials,
+    // anonymous requests, and any type added later.
+    const type = this.authInfo.getType?.();
+    if (!Object.hasOwn(ADMIN_GRANT_BY_AUTH_TYPE, type)) {
+      return false;
     }
-    if (!this.isAccessTypeIms() && !this.isAccessTypeJWT()) {
-      return true;
-    }
-    if (!this.isAccessTypeJWT() && this.isScopeAdmin()) {
-      return true;
-    }
-    return this.authInfo.isAdmin();
+    return ADMIN_GRANT_BY_AUTH_TYPE[type](this.authInfo, this.isScopeAdmin());
   }
 
   hasAdminReadAccess() {
-    return this.hasAdminAccess() || this.authInfo.isReadOnlyAdmin?.() === true;
+    // The read-only admin claim is a signed JWT claim; like admin, it is never inferred from
+    // another identity type (LLMO-8161).
+    return this.hasAdminAccess()
+      || (this.authInfo.getType?.() === 'jwt' && this.authInfo.isReadOnlyAdmin?.() === true);
   }
 
   hasS2SAdminAccess() {
@@ -345,8 +358,9 @@ export default class AccessControlUtil {
    * The non-user arms are listed FIRST because these routes genuinely serve service
    * principals (see `isServicePrincipal` / `deriveV2PromptOrigin`), which hold no
    * LLMO claim and would otherwise 403:
-   *   - `hasAdminAccess()`      → non-IMS/non-JWT callers (scoped API keys), plus
-   *                               `authInfo.isAdmin()` for IMS/JWT.
+   *   - `hasAdminAccess()`      → the verified admin claim of an allowlisted identity type
+   *                               (`ADMIN_GRANT_BY_AUTH_TYPE`); scoped API keys are never admin
+   *                               and cannot reach these routes.
    *   - `hasS2SAdminAccess()` / `isS2SConsumer()` → S2S bearer tokens. These are
    *     NOT covered by `hasAdminAccess()`: `s2sAuthWrapper` hands the token to the
    *     JWT handler, so `getType()` is `'jwt'` and the check falls through to

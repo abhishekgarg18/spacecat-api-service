@@ -29,7 +29,6 @@ project:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
   patch:
     tags:
       - project
@@ -68,7 +67,6 @@ project:
     security:
       - admin_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
   delete:
     tags:
       - project
@@ -95,7 +93,6 @@ project:
     security:
       - admin_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 project-sites:
   get:
@@ -142,7 +139,6 @@ project-sites:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 project-primary-locale-sites:
   get:
@@ -181,7 +177,6 @@ project-primary-locale-sites:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 project-sites-by-name:
   get:
@@ -220,7 +215,6 @@ project-sites-by-name:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 project-by-org-and-id:
   get:
@@ -259,7 +253,6 @@ project-by-org-and-id:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 project-by-org-and-name:
   get:
@@ -298,7 +291,6 @@ project-by-org-and-name:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 project-by-name-global:
   get:
@@ -333,4 +325,3 @@ project-by-name-global:
     security:
       - admin_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]

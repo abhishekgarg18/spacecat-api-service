@@ -53,6 +53,14 @@ const LLMO_VIEW_CAPABILITY = 'llmo/can_view';
 async function isLlmoFacsEnforced(context) {
   const authInfo = context.attributes?.authInfo;
   const authType = authInfo?.getType?.();
+  // No scoped-API-key exemption (LLMO-8161 / VULN-40054): a scoped key is evaluated like any
+  // other caller. It can only reach the import routes, which never call this module.
+  //
+  // Temporary exception, mirroring the shared facsWrapper: `legacyApiKey` is exempt by type.
+  // Permitted routes: the two that RouteScopedLegacyApiKeyHandler accepts (POST /event/fulfillment,
+  // POST /slack/channels/invite-by-user-id), neither of which calls this module. Owner: SpaceCat
+  // platform auth (SITES-34224). Review by: 2026-12-31. Removal gate: the shared facsWrapper drops
+  // its legacyApiKey bypass (the parity tests in opportunities-facs.test.js then fail).
   if (
     !authInfo
     || authInfo.isAdmin?.()
@@ -60,7 +68,6 @@ async function isLlmoFacsEnforced(context) {
     || authInfo.isS2SConsumer?.()
     || authInfo.isReadOnlyAdmin?.()
     || authType === 'legacyApiKey'
-    || authType === 'scopedApiKey'
   ) {
     return false;
   }

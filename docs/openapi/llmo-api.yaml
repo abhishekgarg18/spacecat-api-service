@@ -995,7 +995,6 @@ llmo-agentic-traffic-global:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
   post:
     tags:
       - llmo
@@ -1033,7 +1032,6 @@ llmo-agentic-traffic-global:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 llmo-config:
   parameters:
@@ -5227,7 +5225,6 @@ llmo-probe-edge-optimize:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-url-brand-presence:
   parameters:
@@ -5302,7 +5299,6 @@ llmo-agentic-traffic-url-brand-presence:
     security:
       - api_key: [ ]
       - session_token: [ ]
-      - scoped_api_key: [ ]
 
 # ── Common parameter fragment (referenced inline below) ───────────────────────
 # All site-scoped agentic traffic endpoints share these optional query filters.
@@ -5343,7 +5339,6 @@ llmo-agentic-traffic-kpis:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-kpis-trend:
   parameters:
@@ -5388,7 +5383,6 @@ llmo-agentic-traffic-kpis-trend:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-by-region:
   parameters:
@@ -5423,7 +5417,6 @@ llmo-agentic-traffic-by-region:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-by-category:
   parameters:
@@ -5457,7 +5450,6 @@ llmo-agentic-traffic-by-category:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-by-page-type:
   parameters:
@@ -5492,7 +5484,6 @@ llmo-agentic-traffic-by-page-type:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-by-status:
   parameters:
@@ -5527,7 +5518,6 @@ llmo-agentic-traffic-by-status:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-by-user-agent:
   parameters:
@@ -5575,7 +5565,6 @@ llmo-agentic-traffic-by-user-agent:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-by-url:
   parameters:
@@ -5660,7 +5649,6 @@ llmo-agentic-traffic-by-url:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-hits-by-urls:
   parameters:
@@ -5758,7 +5746,6 @@ llmo-agentic-traffic-hits-by-urls:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-urls-export:
   parameters:
@@ -5810,7 +5797,6 @@ llmo-agentic-traffic-urls-export:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-urls-export-status:
   parameters:
@@ -5847,7 +5833,6 @@ llmo-agentic-traffic-urls-export-status:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-filter-dimensions:
   parameters:
@@ -5885,7 +5870,6 @@ llmo-agentic-traffic-filter-dimensions:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-agentic-traffic-weeks:
   parameters:
@@ -5914,7 +5898,6 @@ llmo-agentic-traffic-weeks:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 # ── URL Inspector endpoints ────────────────────────────────────────────────────
 # Org-scoped, site-filtered via query param. Queries mysticat PostgreSQL RPCs.
@@ -6486,7 +6469,6 @@ llmo-agentic-traffic-movers:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 brand-presence-filter-dimensions:
   parameters: *url-inspector-common-params
@@ -6533,7 +6515,6 @@ brand-presence-filter-dimensions:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 brand-presence-prompt-execution-status:
   parameters: *url-inspector-common-params
@@ -6586,7 +6567,6 @@ brand-presence-prompt-execution-status:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 # ============ Referral Traffic PG (mysticat PostgREST) ============
 # Site-scoped referral traffic read endpoints backed by the mysticat PostgREST
@@ -6644,7 +6624,6 @@ llmo-referral-traffic-has-data:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-filter-dimensions:
   parameters:
@@ -6679,7 +6658,6 @@ llmo-referral-traffic-filter-dimensions:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-kpis:
   parameters:
@@ -6720,7 +6698,6 @@ llmo-referral-traffic-kpis:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-trend:
   parameters:
@@ -6761,7 +6738,6 @@ llmo-referral-traffic-trend:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-by-platform:
   parameters:
@@ -6801,7 +6777,6 @@ llmo-referral-traffic-by-platform:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-by-region:
   parameters:
@@ -6838,7 +6813,6 @@ llmo-referral-traffic-by-region:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-by-page-intent:
   parameters:
@@ -6875,7 +6849,6 @@ llmo-referral-traffic-by-page-intent:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-by-url:
   parameters:
@@ -6952,7 +6925,6 @@ llmo-referral-traffic-by-url:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 site-traffic-by-url:
   parameters:
@@ -7060,7 +7032,6 @@ site-traffic-by-url:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-by-url-trend:
   parameters:
@@ -7115,7 +7086,6 @@ llmo-referral-traffic-by-url-trend:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-by-device:
   parameters:
@@ -7155,7 +7125,6 @@ llmo-referral-traffic-by-device:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-business-impact:
   parameters:
@@ -7208,7 +7177,6 @@ llmo-referral-traffic-business-impact:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 llmo-referral-traffic-weeks:
   parameters:
@@ -7239,7 +7207,6 @@ llmo-referral-traffic-weeks:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
 
 # ─────────────────────────────────────────────────────────────────────────────
 # LLMO Cloudflare onboarding (LLMO-admin self-service; uses a caller-supplied

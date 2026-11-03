@@ -75,7 +75,6 @@ fanout-report:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
   post:
     tags:
       - llmo
@@ -133,4 +132,3 @@ fanout-report:
     security:
       - api_key: []
       - session_token: []
-      - scoped_api_key: []
