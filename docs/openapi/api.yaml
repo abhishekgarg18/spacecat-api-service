@@ -835,6 +835,8 @@ paths:
     $ref: './market-discovery-api.yaml#/market-discovery-ai-summary'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/ai-insights:
     $ref: './market-discovery-api.yaml#/market-discovery-ai-insights'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/topics:
+    $ref: './market-discovery-api.yaml#/market-discovery-topics'
   /v2/orgs/{spaceCatId}/brands/{brandId}/semantic-index/search:
     $ref: './brand-semantic-index-api.yaml#/brand-semantic-index-search'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/filter-dimensions:

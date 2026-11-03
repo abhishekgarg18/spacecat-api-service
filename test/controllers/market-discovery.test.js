@@ -557,6 +557,116 @@ describe('Market Discovery Controller', () => {
     });
   });
 
+  describe('getTopics', () => {
+    const RAW_TOPICS = {
+      project_id: Number(PROJECT_ID),
+      status: 'ok',
+      topics: [{
+        topic_id: 1,
+        topic_name: 'Product Launch',
+        description: 'Discussions about new releases',
+        emoticon: null,
+        mentions: 542,
+        reach: 1250000.5,
+        sentiment: { positive: 45.2, negative: 12.8, neutral: 42 },
+        share_of_voice: 35.67,
+      }],
+    };
+    const MAPPED_TOPIC = {
+      id: 1,
+      name: 'Product Launch',
+      description: 'Discussions about new releases',
+      emoticon: null,
+      mentions: 542,
+      reach: 1250000.5,
+      sentiment: { positive: 45.2, neutral: 42, negative: 12.8 },
+      shareOfVoice: 35.67,
+    };
+
+    it('reads a window, forwarding its filters, and maps the response', async () => {
+      stubUpstream({ status: 'success', data: RAW_TOPICS });
+
+      const response = await controller.getTopics(requestFor(
+        'topics',
+        '?startDate=2026-01-01&endDate=2026-01-31&sentiment=negative&category=news&domains=example.com',
+      ));
+      expect(response.status).to.equal(200);
+      expect(response.headers.get('cache-control')).to.equal('private, max-age=300');
+      expect(await response.json()).to.deep.equal({
+        analysisStatus: 'ok', eventDate: null, topics: [MAPPED_TOPIC],
+      });
+      const sent = new URL(fetchStub.firstCall.args[0]);
+      expect(sent.pathname).to.equal(`/api-data/v1/project/${PROJECT_ID}/topics`);
+      expect(Object.fromEntries(sent.searchParams)).to.deep.equal({
+        sentiment: 'negative',
+        category: 'news',
+        domains: 'example.com',
+        date_from: '2026-01-01',
+        date_to: '2026-01-31',
+      });
+    });
+
+    it('reads one event day from eventDate, sending no range', async () => {
+      stubUpstream({ status: 'success', data: { ...RAW_TOPICS, event_date: '2026-01-14' } });
+
+      const response = await controller.getTopics(requestFor('topics', '?eventDate=2026-01-14&startDate=&endDate='));
+      expect(response.status).to.equal(200);
+      expect((await response.json()).eventDate).to.equal('2026-01-14');
+      const sent = new URL(fetchStub.firstCall.args[0]);
+      expect(Object.fromEntries(sent.searchParams)).to.deep.equal({ event_date: '2026-01-14' });
+    });
+
+    it('drops a raw event_date, which must not bypass the eventDate check', async () => {
+      stubUpstream({ status: 'success', data: RAW_TOPICS });
+
+      const response = await controller.getTopics(requestFor('topics', '?event_date=not-a-date'));
+      expect(response.status).to.equal(200);
+      expect(fetchStub.firstCall.args[0]).to.not.include('event_date');
+    });
+
+    it('returns an unavailable analysis as such, with no topics', async () => {
+      stubUpstream({ status: 'success', data: { project_id: 1, status: 'unavailable', topics: [] } });
+
+      const response = await controller.getTopics(requestFor('topics'));
+      expect(await response.json()).to.deep.equal({
+        analysisStatus: 'unavailable', eventDate: null, topics: [],
+      });
+    });
+
+    [
+      ['?eventDate=2026-01-14&startDate=2026-01-01&endDate=2026-01-31', 'eventDate cannot be combined with startDate or endDate.'],
+      ['?eventDate=2026-01-14&endDate=2026-01-31', 'eventDate cannot be combined with startDate or endDate.'],
+      ['?eventDate=14-01-2026', 'eventDate must be a valid date in YYYY-MM-DD format.'],
+      ['?eventDate=2026-02-30', 'eventDate must be a valid date in YYYY-MM-DD format.'],
+      ['?startDate=2026-01-01&endDate=2026-03-01', 'Date range must not exceed 31 days.'],
+      ['?startDate=2026-01-01', 'Provide both a start and end date, or neither.'],
+    ].forEach(([query, message]) => {
+      it(`returns 400 without calling upstream for "${query}"`, async () => {
+        fetchStub = sandbox.stub(globalThis, 'fetch');
+
+        const response = await controller.getTopics(requestFor('topics', query));
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.equal(message);
+        expect(fetchStub).to.not.have.been.called;
+      });
+    });
+
+    it('passes the vendor 400 for an event day with no event through as a 400', async () => {
+      stubUpstream({ status: 'fail', message: 'No event for this date.', code: 400 }, 400);
+
+      const response = await controller.getTopics(requestFor('topics', '?eventDate=2026-01-15'));
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('No event for this date.');
+    });
+
+    it('returns 502 when the provider sends a non-array topics', async () => {
+      stubUpstream({ status: 'success', data: { topics: 'oops' } });
+
+      const response = await controller.getTopics(requestFor('topics'));
+      expect(response.status).to.equal(502);
+    });
+  });
+
   describe('getDailyMetrics', () => {
     it('uses from/to (not date_from/date_to), matching daily-metrics\' own Brand24 range params', async () => {
       stubUpstream({ status: 'success', data: { days: [] } });

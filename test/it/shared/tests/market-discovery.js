@@ -291,6 +291,49 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
       });
     });
 
+    describe('topics', () => {
+      const mappedTopic = {
+        id: 1,
+        name: 'Product Launch',
+        description: 'Discussions about new product releases.',
+        emoticon: null,
+        mentions: 542,
+        reach: 1250000.5,
+        sentiment: { positive: 45.2, neutral: 42, negative: 12.8 },
+        shareOfVoice: 35.67,
+      };
+
+      it('reads a window as date_from/date_to and maps the topics', async () => {
+        const res = await getHttpClient().admin.get(`${base}/topics?${range}&sentiment=negative`);
+
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal({ analysisStatus: 'ok', eventDate: null, topics: [mappedTopic] });
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
+        expect(getBrand24Mock().lastRequest().path)
+          .to.equal(`/api-data/v1/project/${IT_BRAND24_PROJECT_ID}/topics`);
+        expect(getBrand24Mock().lastRequest().query).to.deep.equal({
+          sentiment: 'negative', date_from: '2026-01-01', date_to: '2026-01-31',
+        });
+      });
+
+      it('reads the topics behind a project event from its date', async () => {
+        const events = await getHttpClient().admin.get(`${base}/project-events?${range}`);
+        const eventDate = events.body.events[0].date;
+        getBrand24Mock().reset();
+
+        const res = await getHttpClient().admin.get(`${base}/topics?eventDate=${eventDate}`);
+        expect(res.status).to.equal(200);
+        expect(res.body.topics).to.deep.equal([mappedTopic]);
+        expect(getBrand24Mock().lastRequest().query).to.deep.equal({ event_date: eventDate });
+      });
+
+      it('rejects eventDate combined with a range before calling upstream', async () => {
+        const res = await getHttpClient().admin.get(`${base}/topics?${range}&eventDate=2026-01-14`);
+        expect(res.status).to.equal(400);
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
+    });
+
     describe('date-range validation', () => {
       it('rejects one date without the other, before calling upstream', async () => {
         const res = await getHttpClient().admin.get(`${base}/mentions?startDate=2026-01-01`);

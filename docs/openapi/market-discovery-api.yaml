@@ -548,3 +548,73 @@ market-discovery-ai-insights:
       <<: *errorResponses
     security:
       - session_token: []
+
+market-discovery-topics:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *startDateParam
+    - *endDateParam
+    - name: eventDate
+      in: query
+      required: false
+      description: >-
+        Day of a project event, `YYYY-MM-DD` — the `date` of an event returned
+        by `project-events`. Returns the topics of the mentions published on
+        that day instead of a window, so it cannot be combined with `startDate`
+        or `endDate` (`400`). A day with no event for the brand is rejected by
+        the provider with `400`.
+      schema:
+        type: string
+        format: date
+        example: '2026-01-14'
+    - name: sentiment
+      in: query
+      required: false
+      description: >-
+        Only count mentions with these sentiments, comma-separated:
+        `positive`, `negative`, `neutral`.
+      schema:
+        type: string
+        example: 'positive,neutral'
+    - name: category
+      in: query
+      required: false
+      description: >-
+        Only count mentions from these source categories, comma-separated
+        (e.g. `news,blogs,facebook`).
+      schema:
+        type: string
+    - name: domains
+      in: query
+      required: false
+      description: Only count mentions from this domain.
+      schema:
+        type: string
+  get:
+    tags:
+      - market-discovery
+    summary: Retrieve the topics of a brand's conversation, for a window or one event
+    description: >-
+      Returns the AI-detected themes of the brand's mentions, each with its
+      mention count, reach, sentiment breakdown and share of voice. Reads the
+      requested window (capped at **31 days**; the provider's default is the
+      last 30 days) or, with `eventDate`, the day of one project event.
+
+
+      `analysisStatus` is `unavailable` — with no topics — when topic analysis
+      is not ready or not enabled for the brand.
+    operationId: getMarketDiscoveryTopics
+    responses:
+      '200':
+        description: The detected topics.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoveryTopics'
+            examples:
+              topics:
+                $ref: './examples.yaml#/market-discovery-topics'
+      <<: *errorResponses
+    security:
+      - session_token: []

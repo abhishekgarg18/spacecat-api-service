@@ -339,6 +339,71 @@ describe('Market Discovery mapping', () => {
     });
   });
 
+  describe('topics', () => {
+    const noSentiment = { positive: null, neutral: null, negative: null };
+
+    it('maps each topic, stripping markup from its AI-generated text', () => {
+      expect(normalizeMarketDiscoveryData('topics', {
+        project_id: 7,
+        status: 'ok',
+        event_date: '2024-01-15',
+        topics: [{
+          topic_id: 1,
+          topic_name: 'Product <b>Launch</b>',
+          description: 'Discussions about <b>new</b> releases',
+          emoticon: '🚀',
+          mentions: 542,
+          reach: 1250000.5,
+          sentiment: { positive: 45.2, negative: 12.8, neutral: 42 },
+          share_of_voice: 35.67,
+        }],
+      })).to.deep.equal({
+        analysisStatus: 'ok',
+        eventDate: '2024-01-15',
+        topics: [{
+          id: 1,
+          name: 'Product Launch',
+          description: 'Discussions about new releases',
+          emoticon: '🚀',
+          mentions: 542,
+          reach: 1250000.5,
+          sentiment: { positive: 45.2, neutral: 42, negative: 12.8 },
+          shareOfVoice: 35.67,
+        }],
+      });
+    });
+
+    it('maps missing fields to null and skips non-object rows', () => {
+      expect(normalizeMarketDiscoveryData('topics', { topics: [{}, null, 'oops'] })).to.deep.equal({
+        analysisStatus: null,
+        eventDate: null,
+        topics: [{
+          id: null,
+          name: null,
+          description: null,
+          emoticon: null,
+          mentions: null,
+          reach: null,
+          sentiment: noSentiment,
+          shareOfVoice: null,
+        }],
+      });
+    });
+
+    it('keeps an unavailable analysis distinguishable from an empty one', () => {
+      expect(normalizeMarketDiscoveryData('topics', { project_id: 7, status: 'unavailable', topics: [] }))
+        .to.deep.equal({ analysisStatus: 'unavailable', eventDate: null, topics: [] });
+      expect(normalizeMarketDiscoveryData('topics', undefined))
+        .to.deep.equal({ analysisStatus: null, eventDate: null, topics: [] });
+    });
+
+    it('rejects a non-array topics', () => {
+      expect(validateMarketDiscoveryShape('topics', { topics: [] })).to.equal(null);
+      expect(validateMarketDiscoveryShape('topics', { topics: {} }))
+        .to.equal('topics payload has a non-array "topics"');
+    });
+  });
+
   describe('domain-metrics', () => {
     it('sums the days into sentiment counts, a missing count or day as none', () => {
       expect(normalizeMarketDiscoveryData('domain-metrics', {

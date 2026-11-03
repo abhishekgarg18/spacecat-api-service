@@ -84,6 +84,28 @@ function normalizeTopDomain(raw) {
   };
 }
 
+/**
+ * Maps a raw Brand24 topic to the Market Discovery `Topic` shape. Name and description are
+ * AI-generated from crawled mentions, so they get the same markup stripping as every other text
+ * field on the surface. `sentiment` and `shareOfVoice` are percentages (0-100).
+ */
+function normalizeTopic(raw) {
+  return {
+    id: raw.topic_id ?? null,
+    name: stripHtmlTags(raw.topic_name),
+    description: stripHtmlTags(raw.description),
+    emoticon: raw.emoticon ?? null,
+    mentions: raw.mentions ?? null,
+    reach: raw.reach ?? null,
+    sentiment: {
+      positive: raw.sentiment?.positive ?? null,
+      neutral: raw.sentiment?.neutral ?? null,
+      negative: raw.sentiment?.negative ?? null,
+    },
+    shareOfVoice: raw.share_of_voice ?? null,
+  };
+}
+
 /** Sums one domain's daily metrics into its sentiment counts. */
 function normalizeDomainMetrics(days) {
   const sentiment = { positive: 0, neutral: 0, negative: 0 };
@@ -137,6 +159,7 @@ function normalizeEventSentiment(raw) {
  */
 const COLLECTION_FIELD_BY_ENDPOINT = {
   mentions: 'results',
+  topics: 'topics',
   'daily-metrics': 'days',
   'domain-metrics': 'days',
   'project-events': 'anomalies',
@@ -213,6 +236,17 @@ export function normalizeMarketDiscoveryData(endpointKey, data) {
       // Never fewer distinct domains than were returned, should the vendor omit the total.
       return { domains, totalDomains: data?.total_domains ?? domains.length };
     }
+    case 'topics':
+      return {
+        // `ok` or `unavailable` (the vendor's analysis is not ready or not enabled for the
+        // project); null when the vendor did not say. `topics` is empty when unavailable.
+        analysisStatus: data?.status ?? null,
+        eventDate: data?.event_date ?? null,
+        // A row that isn't an object can't be mapped at all; skipped rather than failing the page.
+        topics: (Array.isArray(data?.topics) ? data.topics : [])
+          .filter((raw) => raw !== null && typeof raw === 'object')
+          .map(normalizeTopic),
+      };
     // `|| null` throughout, not `??`: the schema says these are null when the provider produced
     // nothing, and the vendor represents "nothing" as an empty string.
     case 'ai-summary':

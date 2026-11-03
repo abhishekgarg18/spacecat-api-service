@@ -16,10 +16,9 @@
  * range. Read through `getBrand24Endpoint` by `client.js`, the only module that talks to Brand24.
  *
  * Covers exactly what Market Discovery serves: ai-summary, ai-insights, daily-metrics,
- * domain-metrics, project-events, event-sentiment, mentions,
- * top-domains. Every entry is project-scoped and
- * read-only — the project id comes from configuration (`project-resolver.js`), so no
- * account-level or discovery call is needed.
+ * domain-metrics, project-events, event-sentiment, mentions, top-domains, topics. Every entry is
+ * project-scoped and read-only — the project id comes from configuration
+ * (`project-resolver.js`), so no account-level or discovery call is needed.
  */
 
 const DATE_QUERY = ['date_from', 'date_to'];
@@ -91,6 +90,16 @@ const BRAND24_ENDPOINTS = {
   // `category` ranks one category's domains (the values are `RANKING_CATEGORIES` in
   // `top-domain-sources.js`). The trailing slash is part of the vendor's documented path.
   'top-domains': projectEndpoint('top-domains', 'domains/', { extraQuery: ['category'], maxRangeDays: 31 }),
+  // The vendor's AI-detected themes of the conversation, with each theme's mentions, reach,
+  // sentiment and share of voice. Read either for a range or for one project event's day
+  // (`event_date`, an event's `anomaly_date` from `project_events`) — never both, which the vendor
+  // rejects; the controller enforces that and translates the public `eventDate`. The filters are
+  // the same open vendor vocabularies `mentions` forwards. No range cap is documented upstream
+  // (the default window is 30 days), so it takes the 31 days of the other aggregate endpoints.
+  topics: projectEndpoint('topics', 'topics', {
+    extraQuery: ['event_date', 'sentiment', 'category', 'domains'],
+    maxRangeDays: 31,
+  }),
   'project-events': {
     ...projectEndpoint('project-events', 'project_events', {
       extraQuery: ['sort_order', 'limit'],

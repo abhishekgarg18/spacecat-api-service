@@ -133,6 +133,23 @@ export const MOCK_AI_INSIGHTS = {
   recommendations: 'Set delivery-time expectations post-purchase.',
 };
 
+export const MOCK_TOPICS = {
+  project_id: 1,
+  status: 'ok',
+  topics: [
+    {
+      topic_id: 1,
+      topic_name: 'Product <b>Launch</b>',
+      description: 'Discussions about new product releases.',
+      emoticon: null,
+      mentions: 542,
+      reach: 1250000.5,
+      sentiment: { positive: 45.2, negative: 12.8, neutral: 42 },
+      share_of_voice: 35.67,
+    },
+  ],
+};
+
 const BODY_BY_TAIL = {
   mentions: MOCK_MENTIONS,
   'daily-metrics': MOCK_DAILY_METRICS,
@@ -142,6 +159,7 @@ const BODY_BY_TAIL = {
   'ai-insights': MOCK_AI_INSIGHTS,
   // `/domains/`: the trailing slash leaves `domains` as the last path segment.
   domains: MOCK_TOP_DOMAINS,
+  topics: MOCK_TOPICS,
 };
 
 /**

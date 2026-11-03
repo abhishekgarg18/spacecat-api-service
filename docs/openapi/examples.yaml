@@ -2220,6 +2220,35 @@ market-discovery-ai-insights:
     trends: Mention volume grew 36% week over week, concentrated in news and review sites.
     insights: Comfort and reconfigurability are the two attributes reviewers name most often.
     recommendations: Address delivery-time expectations directly in post-purchase messaging.
+
+market-discovery-topics:
+  summary: Two detected topics
+  value:
+    analysisStatus: ok
+    eventDate: null
+    topics:
+      - id: 1
+        name: Product Launch
+        description: Discussions about new product releases and announcements
+        emoticon: null
+        mentions: 542
+        reach: 1250000.5
+        sentiment:
+          positive: 45.2
+          neutral: 42.0
+          negative: 12.8
+        shareOfVoice: 35.67
+      - id: 2
+        name: Customer Support
+        description: Mentions related to customer service experiences
+        emoticon: null
+        mentions: 318
+        reach: 870000.0
+        sentiment:
+          positive: 28.5
+          neutral: 33.4
+          negative: 38.1
+        shareOfVoice: 22.15
 CustomPersonaCreate:
   value:
     persona: Small-business IT managers

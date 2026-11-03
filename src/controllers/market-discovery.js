@@ -46,6 +46,9 @@
  * `support/market-discovery/endpoints.js` dispatches on; those three serve the range's top
  * domains and their sources, cached (`support/market-discovery/top-domain-sources.js`).
  * Wired in src/index.js + src/routes/index.js.
+ *
+ * `topics` reads either the uniform range or, from the public `eventDate`, one project event's
+ * day — the themes behind that event.
  */
 
 import {
@@ -401,6 +404,31 @@ function MarketDiscoveryController(context, log, env) {
     },
   );
 
+  /**
+   * `topics` reads a range, or one project event's day when the caller passes `eventDate` (the
+   * `date` of an event from `project-events`) — the topics behind that event. The two are
+   * exclusive upstream, so combining them is a 400 here rather than a spent call. The vendor
+   * param is set only from a validated `eventDate`: a raw `event_date` is always dropped.
+   */
+  const prepareTopicsQuery = (query) => {
+    const upstreamQuery = { ...query };
+    delete upstreamQuery.event_date;
+    delete upstreamQuery.eventDate;
+    if (!hasText(query.eventDate)) {
+      return { query: upstreamQuery };
+    }
+    if (hasText(query.startDate) || hasText(query.endDate)) {
+      return { error: 'eventDate cannot be combined with startDate or endDate.' };
+    }
+    if (!isYmdDate(query.eventDate)) {
+      return { error: 'eventDate must be a valid date in YYYY-MM-DD format.' };
+    }
+    return { query: { ...upstreamQuery, event_date: query.eventDate } };
+  };
+  const getTopics = (reqContext) => fetchEndpoint('topics', reqContext, {
+    prepareQuery: prepareTopicsQuery,
+  });
+
   /** The range's ranking: the vendor's top domains (at most 50) and how many it has in all. */
   const getTopDomains = (reqContext) => serveRange('top-domains', reqContext, loadRanking);
 
@@ -465,6 +493,7 @@ function MarketDiscoveryController(context, log, env) {
     getDomains,
     getSources,
     getTopDomains,
+    getTopics,
   };
 }
 

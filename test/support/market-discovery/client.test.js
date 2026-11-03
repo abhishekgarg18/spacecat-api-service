@@ -245,6 +245,51 @@ describe('Brand24 client', () => {
       expect(fetchStub).to.not.have.been.called;
     });
 
+    it('sends topics its range as date_from/date_to, its filters and the API key', async () => {
+      stubFetch({
+        status: 'success',
+        message: { project_id: 7, status: 'ok', topics: [] },
+      });
+      const result = await callBrand24Endpoint({
+        endpointKey: 'topics',
+        pathValues: { project_id: 7 },
+        query: {
+          sentiment: 'positive,neutral', category: 'news', domains: 'example.com', topic_id: '3',
+        },
+        range: { from: '2026-01-01', to: '2026-01-31' },
+        env: ENV,
+        log,
+      });
+      const [url, init] = fetchStub.firstCall.args;
+      const sent = new URL(url);
+      expect(sent.pathname).to.equal('/api-data/v1/project/7/topics');
+      expect(Object.fromEntries(sent.searchParams)).to.deep.equal({
+        sentiment: 'positive,neutral',
+        category: 'news',
+        domains: 'example.com',
+        date_from: '2026-01-01',
+        date_to: '2026-01-31',
+      });
+      expect(init.headers['X-Api-Key']).to.equal('test-api-key');
+      // The vendor documents this payload under `message`; it is unwrapped the same as `data`.
+      expect(result).to.deep.equal({ ok: true, data: { project_id: 7, status: 'ok', topics: [] } });
+    });
+
+    it('returns 400 for a topics range over 31 days without calling upstream', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      const result = await callBrand24Endpoint({
+        endpointKey: 'topics',
+        pathValues: { project_id: 7 },
+        range: { from: '2026-01-01', to: '2026-02-15' },
+        env: ENV,
+        log,
+      });
+      expect(result).to.deep.equal({
+        ok: false, status: 400, message: 'Date range must not exceed 31 days.',
+      });
+      expect(fetchStub).to.not.have.been.called;
+    });
+
     it('returns 400 for an invalid range without calling upstream', async () => {
       fetchStub = sandbox.stub(globalThis, 'fetch');
       const result = await callBrand24Endpoint({

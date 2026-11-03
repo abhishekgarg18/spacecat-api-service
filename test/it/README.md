@@ -87,7 +87,7 @@ test/it/
 | Geo experiment auto-extend | `geo-experiments.js` | POST /sites/:id/geo-experiments/:id/auto-extend/enable and /disable: `metadata.extension` set/stopped with the other metadata kept through a real save, body validation, FAILED/CANCELLED and disable-on-COMPLETED 400, extending a COMPLETED experiment (admin 202 with the engine message stubbed, persisted pending marker and override audit, non-admin 403, resume/advance through Extension 3), tenant 403, other-site 404 | ~15 |
 | Site Top Pages | `site-top-pages.js` | GET /top-pages, /by-source, /by-source/:geo | ~7 |
 | User Activities | `user-activities.js` | GET/POST /user-activities | ~6 |
-| Market Discovery | `market-discovery.js` | GET /v2/orgs/:id/brands/:id/market-discovery/{mentions,domains,sources,top-domains,daily-metrics,project-events,event-sentiment,ai-summary,ai-insights} | ~20 |
+| Market Discovery | `market-discovery.js` | GET /v2/orgs/:id/brands/:id/market-discovery/{mentions,domains,sources,top-domains,daily-metrics,project-events,event-sentiment,ai-summary,ai-insights,topics} | ~20 |
 | Product feedback (Send feedback) | `product-feedback.js` | POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback (MinIO record + screenshot, brand scoping) | ~10 |
 | Custom Views | `custom-views.js` | All eight `/v2/orgs/:spaceCatId/custom-views` routes: opaque JSON in MinIO, ownership, full PUT visibility changes, shared reads, personal favorites, revisions, atomic batches, replay and RO-admin flag gating | 6 |
 | Analytics | `analytics.js` | Existing brand-scoped analytics metadata/query routes, independent of Custom Views storage | 1 |

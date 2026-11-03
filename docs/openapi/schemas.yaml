@@ -21891,6 +21891,105 @@ MarketDiscoveryAiInsights:
         - string
         - 'null'
 
+MarketDiscoveryTopic:
+  type: object
+  description: |
+    One AI-detected theme of the brand's conversation. `id` can be used to
+    correlate a topic across reads of the same analysis.
+  readOnly: true
+  required:
+    - id
+    - name
+    - description
+    - emoticon
+    - mentions
+    - reach
+    - sentiment
+    - shareOfVoice
+  properties:
+    id:
+      type:
+        - integer
+        - 'null'
+    name:
+      type:
+        - string
+        - 'null'
+      description: AI-generated topic name, with provider markup stripped.
+    description:
+      type:
+        - string
+        - 'null'
+      description: AI-generated topic description, with provider markup stripped.
+    emoticon:
+      type:
+        - string
+        - 'null'
+      description: Emoji the analysis assigned to the topic, or null.
+    mentions:
+      type:
+        - integer
+        - 'null'
+      description: Mentions assigned to the topic in the window.
+    reach:
+      type:
+        - number
+        - 'null'
+      description: Estimated reach of the topic's mentions.
+    sentiment:
+      type: object
+      description: Percentage (0-100) of the topic's mentions per sentiment.
+      required:
+        - positive
+        - neutral
+        - negative
+      properties:
+        positive:
+          type:
+            - number
+            - 'null'
+        neutral:
+          type:
+            - number
+            - 'null'
+        negative:
+          type:
+            - number
+            - 'null'
+    shareOfVoice:
+      type:
+        - number
+        - 'null'
+      description: The topic's share (0-100) of the reach across all topics.
+
+MarketDiscoveryTopics:
+  type: object
+  description: The topics of the brand's conversation for a window or one event day.
+  readOnly: true
+  required:
+    - analysisStatus
+    - eventDate
+    - topics
+  properties:
+    analysisStatus:
+      type:
+        - string
+        - 'null'
+      enum: [ok, unavailable, null]
+      description: >-
+        `ok` when topics are available; `unavailable` when topic analysis is
+        not ready or not enabled for the brand (`topics` is then empty).
+    eventDate:
+      type:
+        - string
+        - 'null'
+      format: date
+      description: The requested event day; null for a window read.
+    topics:
+      type: array
+      items:
+        $ref: '#/MarketDiscoveryTopic'
+
 LeanOpportunityView:
   description: Complete curated view discriminated by the raw opportunity type.
   oneOf:
