@@ -1,3 +1,10 @@
+# [1.917.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.916.0...v1.917.0) (2026-11-03)
+
+
+### Features
+
+* **brands:** return support channels, sustainability posture and buyer personas in brand context | LLMO-8964 ([#350](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/350)) ([2237ba0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2237ba09bb965b86600571ae9fdf1ad19314cdd2)), closes [project-elmo-ui#539](https://github.com/project-elmo-ui/issues/539) [#14](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/14)
+
 # [1.916.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.915.0...v1.916.0) (2026-11-03)
 
 
