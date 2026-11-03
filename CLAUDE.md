@@ -2,6 +2,28 @@
 
 This is the shared coding-agent guidance for this repository. `AGENTS.md` is a symlink to this file; update this file rather than maintaining separate instruction copies.
 
+## ASO API parity
+
+The scoped SpaceCat-to-[Mystique](https://github.com/Adobe-AEM-Sites/mystique)
+ASO end-user API migration is complete, not a retirement of all SpaceCat APIs.
+There is no dedicated migration team remaining: contributors changing ASO-facing
+behavior must proactively assess and maintain equivalent behavior in Mystique.
+
+- Compare validation and errors, request/response semantics, authentication and
+  authorization, organization boundaries, and product entitlement/profile and RBAC
+  behavior where relevant. Include regression evidence/tests for the affected behavior.
+- Preserve intentional implementation differences (JavaScript vs Python, session
+  vs IMS token authentication); parity means equivalent behavior, not blind copying.
+  Record the assessment in the PR with a counterpart PR/issue, evidence/tests, and
+  explicit rationale for any exception or N/A.
+- SpaceCat still serves auth-service calls, v1 autofix, and internal S2S/read-only
+  admin use cases; LLMO/ACO also continue using SpaceCat. Do not deprecate or remove
+  endpoints solely because ASO moved.
+
+The canonical [AuthN/AuthZ gap analysis in mysticat-architecture PR #140](https://github.com/Adobe-AEM-Sites/mysticat-architecture/pull/140)
+is a living, in-progress document pending architecture review, not evidence that
+all gaps are closed.
+
 ## Fastly
 
 This service runs behind Fastly CDN service `DlxppS2VoAizEqJ9bPasq6` (AEM Sites Optimizer [SpaceCat] Prod) at `spacecat.experiencecloud.live`. VCL snippets handle routing, CORS, HSTS, and API gateway auth. See [mysticat-architecture Fastly services reference](https://github.com/adobe/mysticat-architecture/blob/main/platform/reference/fastly-services.md) for full reference.

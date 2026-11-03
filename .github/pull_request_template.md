@@ -14,6 +14,13 @@ If the PR is changing the API implementation or an entity exposed through the AP
 If the PR is introducing a new audit type:
 - [ ] make sure you update the API specification with the type, schema of the audit result and an example
 
+## ASO API parity
+
+Follow the [ASO API parity rule](../CLAUDE.md#aso-api-parity) for ASO-facing changes.
+- [ ] Assess and maintain equivalent [Mystique](https://github.com/Adobe-AEM-Sites/mystique) behavior: validation/errors, request/response semantics, authN/authZ and org boundaries, product entitlement/profile and RBAC where relevant.
+- [ ] Link the counterpart PR/issue and evidence/tests; explain intentional differences, exceptions, or N/A with rationale (do not blindly copy implementations).
+- [ ] Preserve remaining SpaceCat uses (auth-service, v1 autofix, internal S2S/read-only admin, LLMO/ACO); migration alone is not a reason to remove endpoints. Treat the [AuthN/AuthZ gap analysis](https://github.com/Adobe-AEM-Sites/mysticat-architecture/pull/140) as in progress, not all gaps closed.
+
 ## Related Issues
 
 
