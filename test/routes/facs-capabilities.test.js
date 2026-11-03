@@ -106,9 +106,15 @@ describe('routeFacsCapabilities', () => {
       'GET /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
       'POST /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
     });
-    for (const route of claimsReads) {
+    for (const route of claimsReads.filter((r) => r.startsWith('GET '))) {
       expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');
     }
+  });
+
+  it('requires Brand Editor (llmo/can_configure) to dismiss or restore a claim, view to read', () => {
+    const { LLMO } = routeFacsCapabilities.PRODUCTS_ROUTES;
+    expect(LLMO['POST /sites/:siteId/llmo/brand-claims/dismissals']).to.equal('llmo/can_configure');
+    expect(LLMO['GET /sites/:siteId/llmo/brand-claims/dismissals']).to.equal('llmo/can_view');
   });
 
   it('classifies plural primary-brand discovery as LLMO view', () => {

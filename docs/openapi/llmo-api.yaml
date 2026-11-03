@@ -2945,6 +2945,10 @@ llmo-brand-claims-dismissals:
       never changes the report's findings, verdicts or measurements, and it is never a
       rating.
 
+      Because the decision is shared across the organization, in FACS-enrolled
+      organizations it requires Brand Editor (`llmo/can_configure`) on the selected brand;
+      a viewer can read dismissals but not change them.
+
       The service loads the report the requested `week` currently serves (the newest
       week when omitted) and only accepts a decision for that report and a claim it
       contains. The stored claim text and fingerprint come from the report, not the

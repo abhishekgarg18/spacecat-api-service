@@ -194,8 +194,9 @@ export const secondaryResolvers = {
       resourceId, capability, product, subjectId, subjectGroupIds,
     } = args;
     const { method, suffix } = context.pathInfo ?? {};
-    if (product === 'LLMO' && ['llmo/can_view', 'llmo/can_onboard'].includes(capability)
-      && hasText(method) && hasText(suffix)) {
+    // When a brand is selected, every capability on a brand-data route is checked on that
+    // brand, not on "any brand linked to the site", so a capability change cannot widen it.
+    if (product === 'LLMO' && hasText(method) && hasText(suffix)) {
       const route = matchPath(method, suffix, brandDataRoutes);
       if (route) {
         const policy = route.handler();

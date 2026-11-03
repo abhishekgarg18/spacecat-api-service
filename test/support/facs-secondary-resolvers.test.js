@@ -172,6 +172,31 @@ describe('facs-secondary-resolvers', () => {
       });
     });
 
+    it('checks a can_configure dismissal on the selected brand, not on any linked brand', async () => {
+      const brandA = '55555555-5555-4555-8555-555555555555';
+      const brandB = '66666666-6666-4666-8666-666666666666';
+      listBrandIdsForSiteStub.resolves(new Set([brandA, brandB]));
+      getBrandById.resolves({ status: 'active', baseSiteId: 's1' });
+      context.pathInfo = { method: 'POST', suffix: '/sites/s1/llmo/brand-claims/dismissals' };
+      context.data = { brandId: brandB };
+      const requestArgs = {
+        resourceId: 's1',
+        capability: 'llmo/can_configure',
+        product: 'LLMO',
+        subjectId: 'u@AdobeID',
+        orgId: 'IMS@AdobeOrg',
+      };
+
+      listResourceIdsWithCapabilityStub.resolves(new Set([brandA]));
+      expect(await mod.secondaryResolvers.llmoSiteToBrands(context, requestArgs)).to.equal(false);
+      expect(listResourceIdsWithCapabilityStub.firstCall.args[1])
+        .to.include({ resourceId: brandB, capability: 'llmo/can_configure' });
+
+      listResourceIdsWithCapabilityStub.resolves(new Set([brandB]));
+      expect(await mod.secondaryResolvers.llmoSiteToBrands(context, requestArgs)).to.equal(true);
+      expect(listBrandIdsForSiteStub).not.to.have.been.called;
+    });
+
     ['GET', 'POST'].forEach((method) => {
       it(`denies ${method} unbound profile authorization through linked Brands`, async () => {
         resolveTarget.resolves({ organizationId: 'org1', siteId: 's1' });

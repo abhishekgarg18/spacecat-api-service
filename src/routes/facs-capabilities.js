@@ -302,8 +302,8 @@ const routeFacsCapabilities = {
       'PATCH /sites/:siteId/llmo/config': 'llmo/can_configure',
       'POST /sites/:siteId/llmo/brand-claims/request': 'llmo/can_configure',
       'POST /sites/:siteId/llmo/brand-claims/feedback': 'llmo/can_view',
-      // Org-shared dismiss/restore; viewers may decide for the org (LLMO-8314 A6, provisional).
-      'POST /sites/:siteId/llmo/brand-claims/dismissals': 'llmo/can_view',
+      // Org-shared dismiss/restore needs Brand Editor; viewers only read (LLMO-8314 A6).
+      'POST /sites/:siteId/llmo/brand-claims/dismissals': 'llmo/can_configure',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback': 'llmo/can_view',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback': 'llmo/can_view',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback': 'llmo/can_view',
