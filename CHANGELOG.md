@@ -1,3 +1,10 @@
+# [1.914.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.913.1...v1.914.0) (2026-11-03)
+
+
+### Features
+
+* **market-signals:** expose Brand24 event sentiment via market-discovery/event-sentiment ([#339](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/339)) ([7a75c82](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7a75c82036c01c48787ef5fd5b45ef085d6914a4))
+
 ## [1.913.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.913.0...v1.913.1) (2026-11-03)
 
 
