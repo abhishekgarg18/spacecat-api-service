@@ -3,6 +3,16 @@
     "comments": "concise",
     "theme": "off"
   },
+  "ai-approval": {
+    "ineligible-paths": [
+      "!**/AGENTS.md",
+      "!**/CLAUDE.md",
+      "!.agents/**",
+      "!.github/**",
+      "**/CODEOWNERS",
+      "**/*.lock"
+    ]
+  },
   "jira": {
     "project": "SITES"
   }
