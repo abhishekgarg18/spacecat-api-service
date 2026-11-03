@@ -16,7 +16,8 @@
  * range. Read through `getBrand24Endpoint` by `client.js`, the only module that talks to Brand24.
  *
  * Covers exactly what Market Discovery serves: ai-summary, ai-insights, daily-metrics,
- * domain-metrics, project-events, mentions, top-domains. Every entry is project-scoped and
+ * domain-metrics, project-events, event-sentiment, mentions,
+ * top-domains. Every entry is project-scoped and
  * read-only — the project id comes from configuration (`project-resolver.js`), so no
  * account-level or discovery call is needed.
  */
@@ -97,6 +98,19 @@ const BRAND24_ENDPOINTS = {
       maxLimit: 500,
     }),
     enumQuery: { sort_order: ['asc', 'desc'] },
+  },
+  // The sentiment of each event on one day, computed by the vendor from the mentions behind the
+  // event. NOT a range read: it takes a single, required `event_date` (an event's `anomaly_date`
+  // from `project_events`), so it declares no range params. The controller validates that date
+  // and translates it from the public `eventDate`, so a missing or malformed one is a 400 here
+  // rather than a spent upstream call.
+  'event-sentiment': {
+    key: 'event-sentiment',
+    pathTemplate: '/api-data/v1/project/{project_id}/event-sentiment',
+    allowedQuery: ['event_date'],
+    maxRangeDays: null,
+    maxLimit: undefined,
+    rangeParamNames: [],
   },
 };
 

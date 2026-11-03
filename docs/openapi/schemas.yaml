@@ -21757,6 +21757,72 @@ MarketDiscoveryEvents:
         Number of anomalies in the window removed by the brand relevance
         filter. `0` when nothing was removed or the filter did not run.
 
+MarketDiscoveryEventSentiment:
+  type: object
+  description: |
+    The sentiment of one event, computed from the mentions that make up the
+    event. Matches its `MarketDiscoveryEvent` by `description`.
+  readOnly: true
+  required:
+    - description
+    - mentionsAnalyzed
+    - sentiment
+  properties:
+    description:
+      type:
+        - string
+        - 'null'
+      description: >-
+        The event's description, with provider markup stripped — identical to
+        `description` of the same event from `project-events`.
+    mentionsAnalyzed:
+      type:
+        - integer
+        - 'null'
+      description: Number of the event's mentions the sentiment was computed from.
+    sentiment:
+      type: object
+      description: >-
+        Percentage (0-100) of analyzed mentions per sentiment. Each value is
+        null when no mention of the event was analyzed.
+      required:
+        - positive
+        - neutral
+        - negative
+      properties:
+        positive:
+          type:
+            - number
+            - 'null'
+        neutral:
+          type:
+            - number
+            - 'null'
+        negative:
+          type:
+            - number
+            - 'null'
+
+MarketDiscoveryEventSentiments:
+  type: object
+  description: The sentiment of each of the brand's events on one day.
+  readOnly: true
+  required:
+    - eventDate
+    - events
+  properties:
+    eventDate:
+      type:
+        - string
+        - 'null'
+      format: date
+      description: The requested event day.
+    events:
+      type: array
+      description: One entry per event on the day.
+      items:
+        $ref: '#/MarketDiscoveryEventSentiment'
+
 MarketDiscoveryAiSummary:
   type: object
   description: AI-generated prose summary of the brand's mentions.

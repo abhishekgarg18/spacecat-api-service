@@ -238,6 +238,37 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
       });
     });
 
+    describe('event-sentiment', () => {
+      it('sends the event day as event_date and returns a breakdown matching its project event', async () => {
+        const res = await getHttpClient().admin.get(`${base}/event-sentiment?eventDate=2026-01-14`);
+
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal({
+          eventDate: '2026-01-14',
+          events: [{
+            description: 'Mention volume rose after major coverage.',
+            mentionsAnalyzed: 57,
+            sentiment: { positive: 42.1, neutral: 50.9, negative: 7 },
+          }],
+        });
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
+        expect(getBrand24Mock().lastRequest().path)
+          .to.equal(`/api-data/v1/project/${IT_BRAND24_PROJECT_ID}/event-sentiment`);
+        expect(getBrand24Mock().lastRequest().query).to.deep.equal({ event_date: '2026-01-14' });
+
+        // Market Signals pairs each event with its sentiment by description.
+        const events = await getHttpClient().admin.get(`${base}/project-events?${range}`);
+        expect(events.body.events.map((event) => event.description))
+          .to.include(res.body.events[0].description);
+      });
+
+      it('rejects a missing eventDate before calling upstream', async () => {
+        const res = await getHttpClient().admin.get(`${base}/event-sentiment`);
+        expect(res.status).to.equal(400);
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
+    });
+
     describe('ai-summary and ai-insights', () => {
       it('returns the summary', async () => {
         const res = await getHttpClient().admin.get(`${base}/ai-summary?${range}`);

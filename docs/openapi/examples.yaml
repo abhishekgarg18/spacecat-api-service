@@ -2193,6 +2193,18 @@ market-discovery-project-events:
     total: 1
     filteredCount: 0
 
+market-discovery-event-sentiment:
+  summary: The sentiment of one event
+  value:
+    eventDate: '2026-01-14'
+    events:
+      - description: Mention volume rose sharply following coverage on a major news site.
+        mentionsAnalyzed: 57
+        sentiment:
+          positive: 42.1
+          neutral: 50.9
+          negative: 7.0
+
 market-discovery-ai-summary:
   summary: A generated summary
   value:

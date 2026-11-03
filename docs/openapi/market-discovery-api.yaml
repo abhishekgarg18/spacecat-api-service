@@ -443,6 +443,53 @@ market-discovery-project-events:
     security:
       - session_token: []
 
+market-discovery-event-sentiment:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - name: eventDate
+      in: query
+      required: true
+      description: >-
+        Day of the event, `YYYY-MM-DD` — the `date` of an event returned by
+        `project-events`. Required, and cannot be combined with `startDate` or
+        `endDate` (`400`). A day with no event for the brand is rejected by the
+        provider with `400`.
+      schema:
+        type: string
+        format: date
+        example: '2026-01-14'
+  get:
+    tags:
+      - market-discovery
+    summary: Retrieve the sentiment breakdown of a brand's events on one day
+    description: >-
+      Returns one entry per event detected on `eventDate`, each with the
+      sentiment of the mentions that make up the event (the provider analyzes up
+      to 200 mentions per event). Match an entry to its event from
+      `project-events` by `description`; both have provider markup stripped the
+      same way. Each day is a separate event, also when several consecutive days
+      describe the same story.
+
+
+      Entries are not run through the `project-events` brand relevance filter,
+      so a day can carry an entry for an event `project-events` removed; it
+      simply has no event to match.
+    operationId: getMarketDiscoveryEventSentiment
+    responses:
+      '200':
+        description: Sentiment of each event on the day.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoveryEventSentiments'
+            examples:
+              eventSentiment:
+                $ref: './examples.yaml#/market-discovery-event-sentiment'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
 market-discovery-ai-summary:
   parameters:
     - *spaceCatIdParam

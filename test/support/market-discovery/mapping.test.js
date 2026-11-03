@@ -266,6 +266,60 @@ describe('Market Discovery mapping', () => {
     });
   });
 
+  describe('event-sentiment', () => {
+    it('maps each event, stripping its description the same way project-events does', () => {
+      const result = normalizeMarketDiscoveryData('event-sentiment', {
+        project_id: 7,
+        event_date: '2024-01-15',
+        events: [{
+          description: 'Fuel prices rise after the new <b>excise tax</b>',
+          mentions_analyzed: 180,
+          sentiment: { positive: 4.4, neutral: 41.7, negative: 53.9 },
+        }],
+      });
+      expect(result).to.deep.equal({
+        eventDate: '2024-01-15',
+        events: [{
+          description: 'Fuel prices rise after the new excise tax',
+          mentionsAnalyzed: 180,
+          sentiment: { positive: 4.4, neutral: 41.7, negative: 53.9 },
+        }],
+      });
+      // The description is the only key matching a row to its event from project-events.
+      expect(result.events[0].description).to.equal(
+        normalizeMarketDiscoveryData('project-events', {
+          anomalies: [{ description: 'Fuel prices rise after the new <b>excise tax</b>' }],
+        }).events[0].description,
+      );
+    });
+
+    it('keeps null percentages and missing fields as null, and skips non-object rows', () => {
+      const noSentiment = { positive: null, neutral: null, negative: null };
+      expect(normalizeMarketDiscoveryData('event-sentiment', {
+        events: [
+          { description: null, mentions_analyzed: 0, sentiment: noSentiment },
+          {},
+          null,
+          'oops',
+        ],
+      })).to.deep.equal({
+        eventDate: null,
+        events: [
+          { description: null, mentionsAnalyzed: 0, sentiment: noSentiment },
+          { description: null, mentionsAnalyzed: null, sentiment: noSentiment },
+        ],
+      });
+    });
+
+    it('maps an absent payload to an empty day, and rejects a non-array events', () => {
+      expect(normalizeMarketDiscoveryData('event-sentiment', undefined))
+        .to.deep.equal({ eventDate: null, events: [] });
+      expect(validateMarketDiscoveryShape('event-sentiment', { events: [] })).to.equal(null);
+      expect(validateMarketDiscoveryShape('event-sentiment', { events: 'oops' }))
+        .to.equal('event-sentiment payload has a non-array "events"');
+    });
+  });
+
   describe('top-domains', () => {
     it('maps the ranking and the distinct-domain total, dropping vendor-only fields', () => {
       expect(normalizeMarketDiscoveryData('top-domains', {

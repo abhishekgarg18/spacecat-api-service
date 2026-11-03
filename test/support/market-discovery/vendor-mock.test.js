@@ -12,7 +12,7 @@
 
 import { expect } from 'chai';
 import {
-  MOCK_MENTIONS, startBrand24Mock,
+  MOCK_EVENT_SENTIMENT, MOCK_MENTIONS, MOCK_PROJECT_EVENTS, startBrand24Mock,
 } from '../../it/shared/helpers/market-discovery-mock.js';
 
 describe('Market Discovery vendor mock', () => {
@@ -52,5 +52,18 @@ describe('Market Discovery vendor mock', () => {
 
   it('preserves the unfiltered mentions fixture', async () => {
     expect(await getMentions()).to.deep.equal(MOCK_MENTIONS);
+  });
+
+  it('serves event-sentiment for the project event, matchable by description', async () => {
+    const response = await fetch(`${mock.baseUrl}/api-data/v1/project/7/event-sentiment?event_date=2026-01-14`, {
+      headers: { 'X-Api-Key': 'test-key' },
+    });
+    expect(response.status).to.equal(200);
+    expect((await response.json()).data).to.deep.equal(MOCK_EVENT_SENTIMENT);
+    expect(mock.lastRequest().query).to.deep.equal({ event_date: '2026-01-14' });
+    // The IT suite pairs the two by description, so the fixtures must stay in step.
+    expect(MOCK_EVENT_SENTIMENT.event_date).to.equal(MOCK_PROJECT_EVENTS.anomalies[0].anomaly_date);
+    expect(MOCK_EVENT_SENTIMENT.events[0].description)
+      .to.equal(MOCK_PROJECT_EVENTS.anomalies[0].description);
   });
 });

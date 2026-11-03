@@ -829,6 +829,8 @@ paths:
     $ref: './market-discovery-api.yaml#/market-discovery-daily-metrics'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/project-events:
     $ref: './market-discovery-api.yaml#/market-discovery-project-events'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/event-sentiment:
+    $ref: './market-discovery-api.yaml#/market-discovery-event-sentiment'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/ai-summary:
     $ref: './market-discovery-api.yaml#/market-discovery-ai-summary'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/ai-insights:

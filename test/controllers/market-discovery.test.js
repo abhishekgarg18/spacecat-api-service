@@ -595,6 +595,81 @@ describe('Market Discovery Controller', () => {
       expect(fetchStub.getCall(2).args[0]).to.include(`/project/${PROJECT_ID}/project_events`);
     });
   });
+  describe('getEventSentiment', () => {
+    it('reads the event day from eventDate and maps the response', async () => {
+      stubUpstream({
+        status: 'success',
+        data: {
+          project_id: Number(PROJECT_ID),
+          event_date: '2026-01-14',
+          events: [{
+            description: 'Mention volume rose after <b>major</b> coverage.',
+            mentions_analyzed: 57,
+            sentiment: { positive: 42.1, neutral: 50.9, negative: 7 },
+          }],
+        },
+      });
+
+      const response = await controller.getEventSentiment(requestFor('event-sentiment', '?eventDate=2026-01-14'));
+      expect(response.status).to.equal(200);
+      expect(response.headers.get('cache-control')).to.equal('private, max-age=300');
+      expect(await response.json()).to.deep.equal({
+        eventDate: '2026-01-14',
+        events: [{
+          description: 'Mention volume rose after major coverage.',
+          mentionsAnalyzed: 57,
+          sentiment: { positive: 42.1, neutral: 50.9, negative: 7 },
+        }],
+      });
+      const [upstreamUrl] = fetchStub.firstCall.args;
+      expect(upstreamUrl).to.equal(`${ENV.BRAND24_BASE_URL}/api-data/v1/project/${PROJECT_ID}/event-sentiment?event_date=2026-01-14`);
+    });
+
+    [
+      ['', 'eventDate is required.'],
+      ['?eventDate=', 'eventDate is required.'],
+      // A raw vendor param must not bypass the date check.
+      ['?event_date=2026-01-14', 'eventDate is required.'],
+      ['?eventDate=14-01-2026', 'eventDate must be a valid date in YYYY-MM-DD format.'],
+      ['?eventDate=2026-02-30', 'eventDate must be a valid date in YYYY-MM-DD format.'],
+      ['?eventDate=2026-01-14&startDate=2026-01-01', 'eventDate cannot be combined with startDate or endDate.'],
+      ['?eventDate=2026-01-14&endDate=2026-01-31', 'eventDate cannot be combined with startDate or endDate.'],
+    ].forEach(([query, message]) => {
+      it(`returns 400 without calling upstream for "${query}"`, async () => {
+        fetchStub = sandbox.stub(globalThis, 'fetch');
+
+        const response = await controller.getEventSentiment(requestFor('event-sentiment', query));
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.equal(message);
+        expect(fetchStub).to.not.have.been.called;
+      });
+    });
+
+    it('ignores an empty startDate/endDate, the way a UI serializes an unset filter', async () => {
+      stubUpstream({ status: 'success', data: { event_date: '2026-01-14', events: [] } });
+
+      const response = await controller.getEventSentiment(
+        requestFor('event-sentiment', '?eventDate=2026-01-14&startDate=&endDate='),
+      );
+      expect(response.status).to.equal(200);
+    });
+
+    it('passes the vendor 400 for a day with no event through as a 400', async () => {
+      stubUpstream({ status: 'fail', message: 'No event for this date.', code: 400 }, 400);
+
+      const response = await controller.getEventSentiment(requestFor('event-sentiment', '?eventDate=2026-01-15'));
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('No event for this date.');
+    });
+
+    it('returns 502 when the provider sends a non-array events', async () => {
+      stubUpstream({ status: 'success', data: { events: 'oops' } });
+
+      const response = await controller.getEventSentiment(requestFor('event-sentiment', '?eventDate=2026-01-14'));
+      expect(response.status).to.equal(502);
+    });
+  });
+
   describe('getProjectEvents relevance filter', () => {
     const RAW_ANOMALIES = [
       { anomaly_date: '2026-09-01', description: 'Kellogg\'s named in <b>sugar-tax</b> petition' },

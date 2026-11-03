@@ -112,6 +112,25 @@ function normalizeEvent(raw) {
 }
 
 /**
+ * Maps a raw Brand24 event-sentiment row to the Market Discovery `EventSentiment` shape. The
+ * description is stripped exactly like `normalizeEvent`'s, because it is the key a consumer uses
+ * to match this row to its event from `project-events` (the vendor documents no other id).
+ * Percentages stay null when the vendor analyzed no mention of the event, rather than reading as
+ * a 0% breakdown.
+ */
+function normalizeEventSentiment(raw) {
+  return {
+    description: stripHtmlTags(raw.description),
+    mentionsAnalyzed: raw.mentions_analyzed ?? null,
+    sentiment: {
+      positive: raw.sentiment?.positive ?? null,
+      neutral: raw.sentiment?.neutral ?? null,
+      negative: raw.sentiment?.negative ?? null,
+    },
+  };
+}
+
+/**
  * The collection field each endpoint's payload carries, and whose type the mapping depends on.
  * Absent is fine — the vendor omits it for a window with nothing in it — but present-and-wrong
  * means the payload cannot be mapped at all.
@@ -121,6 +140,7 @@ const COLLECTION_FIELD_BY_ENDPOINT = {
   'daily-metrics': 'days',
   'domain-metrics': 'days',
   'project-events': 'anomalies',
+  'event-sentiment': 'events',
   'top-domains': 'domains',
 };
 
@@ -180,6 +200,14 @@ export function normalizeMarketDiscoveryData(endpointKey, data) {
       // `anomalies` is non-empty (a `total` of 0 alongside real events).
       return { events, total: data?.total ?? events.length };
     }
+    case 'event-sentiment':
+      return {
+        eventDate: data?.event_date ?? null,
+        // A row that isn't an object can't be mapped at all; skipped rather than failing the day.
+        events: (Array.isArray(data?.events) ? data.events : [])
+          .filter((raw) => raw !== null && typeof raw === 'object')
+          .map(normalizeEventSentiment),
+      };
     case 'top-domains': {
       const domains = (data?.domains ?? []).map(normalizeTopDomain);
       // Never fewer distinct domains than were returned, should the vendor omit the total.

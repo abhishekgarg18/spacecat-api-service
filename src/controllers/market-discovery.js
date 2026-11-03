@@ -37,6 +37,10 @@
  *     pass when Azure OpenAI is configured — best-effort, never fails the read (see
  *     `support/market-discovery/events-relevance-filter.js`).
  *
+ * `event-sentiment` reads one event day (`eventDate`), not a window, and is not run through the
+ * relevance filter: the consumer matches its rows to the already-filtered `project-events` by
+ * description, so a dropped event simply has no row to match.
+ *
  * Every action but `getTopDomains`, `getDomains` and `getSources` is a thin wrapper over
  * `fetchEndpoint`, each fixing the Brand24 endpoint key the registry in
  * `support/market-discovery/endpoints.js` dispatches on; those three serve the range's top
@@ -63,6 +67,7 @@ import {
   sourceSegments, SOURCES_BUDGET_MS,
 } from '../support/market-discovery/top-domain-sources.js';
 import { createEventsRelevanceFilter } from '../support/market-discovery/events-relevance-filter.js';
+import { isYmdDate } from '../utils/date-utils.js';
 
 // Mention data refreshes on a daily cadence upstream, so a short private cache spares the vendor
 // (and its shared rate limit) a full set of calls on every dashboard repaint. `private` means the
@@ -312,6 +317,28 @@ function MarketDiscoveryController(context, log, env) {
     prefetch: resolveBrandForFilter,
     transform: filterProjectEvents,
   });
+
+  /**
+   * `event-sentiment` takes one required day, the `date` of an event from `project-events`,
+   * instead of the uniform range: a range here would be silently dropped upstream, so it is
+   * rejected rather than ignored. Builds the upstream query from scratch so a raw `event_date`
+   * in the caller's query cannot bypass the date check.
+   */
+  const prepareEventSentimentQuery = (query) => {
+    if (hasText(query.startDate) || hasText(query.endDate)) {
+      return { error: 'eventDate cannot be combined with startDate or endDate.' };
+    }
+    if (!hasText(query.eventDate)) {
+      return { error: 'eventDate is required.' };
+    }
+    if (!isYmdDate(query.eventDate)) {
+      return { error: 'eventDate must be a valid date in YYYY-MM-DD format.' };
+    }
+    return { query: { event_date: query.eventDate } };
+  };
+  const getEventSentiment = (reqContext) => fetchEndpoint('event-sentiment', reqContext, {
+    prepareQuery: prepareEventSentimentQuery,
+  });
   const getMentions = (reqContext) => fetchEndpoint('mentions', reqContext);
 
   /**
@@ -433,6 +460,7 @@ function MarketDiscoveryController(context, log, env) {
     getAiInsights,
     getDailyMetrics,
     getProjectEvents,
+    getEventSentiment,
     getMentions,
     getDomains,
     getSources,

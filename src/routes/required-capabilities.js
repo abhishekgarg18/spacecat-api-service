@@ -202,6 +202,7 @@ export const INTERNAL_ROUTES = [
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sentiment',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/sources',

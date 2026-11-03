@@ -195,6 +195,41 @@ describe('Brand24 client', () => {
       expect(fetchStub.firstCall.args[0]).to.include('limit=10');
     });
 
+    it('sends event-sentiment its event_date and the API key, with no range params', async () => {
+      stubFetch({
+        status: 'success',
+        message: { project_id: 7, event_date: '2026-01-14', events: [] },
+      });
+      const result = await callBrand24Endpoint({
+        endpointKey: 'event-sentiment',
+        pathValues: { project_id: 7 },
+        query: { event_date: '2026-01-14', limit: '5' },
+        // A range has no param names to go under on this endpoint, so it is never sent.
+        range: { from: '2026-01-01', to: '2026-01-31' },
+        env: ENV,
+        log,
+      });
+      const [url, init] = fetchStub.firstCall.args;
+      expect(url).to.equal('https://brand24.example.test/api-data/v1/project/7/event-sentiment?event_date=2026-01-14');
+      expect(init.headers['X-Api-Key']).to.equal('test-api-key');
+      // The vendor documents this payload under `message`; it is unwrapped the same as `data`.
+      expect(result).to.deep.equal({
+        ok: true, data: { project_id: 7, event_date: '2026-01-14', events: [] },
+      });
+    });
+
+    it('echoes the vendor 400 for an event-sentiment day with no event, so the caller can act on it', async () => {
+      stubFetch({ status: 'fail', message: 'No event for this date.', code: 400 }, 400);
+      const result = await callBrand24Endpoint({
+        endpointKey: 'event-sentiment',
+        pathValues: { project_id: 7 },
+        query: { event_date: '2026-01-15' },
+        env: ENV,
+        log,
+      });
+      expect(result).to.deep.equal({ ok: false, status: 400, message: 'No event for this date.' });
+    });
+
     it('returns 400 for a sort_order outside its documented asc/desc enum, without calling upstream', async () => {
       fetchStub = sandbox.stub(globalThis, 'fetch');
       const result = await callBrand24Endpoint({

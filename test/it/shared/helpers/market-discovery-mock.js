@@ -102,6 +102,19 @@ export const MOCK_PROJECT_EVENTS = {
   total: 1,
 };
 
+// Same description as the project event, so the IT can assert the two match once mapped.
+export const MOCK_EVENT_SENTIMENT = {
+  project_id: 1,
+  event_date: '2026-01-14',
+  events: [
+    {
+      description: 'Mention volume rose after <b>major</b> coverage.',
+      mentions_analyzed: 57,
+      sentiment: { positive: 42.1, neutral: 50.9, negative: 7 },
+    },
+  ],
+};
+
 export const MOCK_AI_SUMMARY = { summary: 'Coverage was largely positive.' };
 
 export const MOCK_TOP_DOMAINS = {
@@ -124,6 +137,7 @@ const BODY_BY_TAIL = {
   mentions: MOCK_MENTIONS,
   'daily-metrics': MOCK_DAILY_METRICS,
   project_events: MOCK_PROJECT_EVENTS,
+  'event-sentiment': MOCK_EVENT_SENTIMENT,
   'ai-summary': MOCK_AI_SUMMARY,
   'ai-insights': MOCK_AI_INSIGHTS,
   // `/domains/`: the trailing slash leaves `domains` as the last path segment.

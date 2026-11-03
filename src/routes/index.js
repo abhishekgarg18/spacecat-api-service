@@ -311,6 +311,8 @@ export default function getRouteHandlers(
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': marketDiscoveryController.getProjectEvents,
     // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sentiment': marketDiscoveryController.getEventSentiment,
+    // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': marketDiscoveryController.getMentions,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains': marketDiscoveryController.getDomains,
