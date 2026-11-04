@@ -195,9 +195,9 @@ describe('prompt-executions definitions', () => {
       }
     });
 
-    it('builds the exact typed filters and omits both model and brand for all-model requests', () => {
+    it('retains brand attribution while omitting the model for all-model requests', () => {
       const input = query();
-      expect(buildPromptExecutionsPayload({ ...input, brandName: 'Unused brand' })).to.deep.equal({
+      expect(buildPromptExecutionsPayload({ ...input, brandName: ' Adobe ' })).to.deep.equal({
         filters: {
           typed_simple: {
             start_date: { type: 'date', val: input.startDate },
@@ -206,10 +206,30 @@ describe('prompt-executions definitions', () => {
           },
           advanced: {
             op: 'and',
-            filters: [{ op: 'eq', val: input.projectId, col: 'CBF_project' }],
+            filters: [
+              { op: 'eq', val: input.projectId, col: 'CBF_project' },
+              { op: 'eq', val: 'Adobe', col: 'CBF_brand' },
+            ],
           },
         },
       });
+    });
+
+    it('keeps brand attribution alongside a selected model', () => {
+      expect(buildPromptExecutionsPayload(query({
+        model: 'search-gpt', brandName: 'Adobe',
+      })).filters.advanced.filters).to.deep.equal([
+        { op: 'eq', val: 'search-gpt', col: 'CBF_model' },
+        { op: 'eq', val: query().projectId, col: 'CBF_project' },
+        { op: 'eq', val: 'Adobe', col: 'CBF_brand' },
+      ]);
+    });
+
+    it('omits unusable brand names instead of sending a blank attribution filter', () => {
+      for (const brandName of [undefined, null, '', '   ']) {
+        expect(buildPromptExecutionsPayload(query({ brandName })).filters.advanced.filters)
+          .to.deep.equal([{ op: 'eq', val: query().projectId, col: 'CBF_project' }]);
+      }
     });
 
     it('adds exactly one canonical model filter without a render_data wrapper', () => {

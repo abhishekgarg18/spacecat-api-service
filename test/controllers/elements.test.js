@@ -742,6 +742,7 @@ describe('ElementsController', () => {
     }
 
     it('returns the response in the authorized brand sub-workspace without defaulting a model', async () => {
+      getBrandIdentityStub.resolves({ id: BRAND_ID, name: ' Adobe Brand ' });
       const ctx = executionContext();
       const response = await invoke(ctx);
       expect(response.status).to.equal(200);
@@ -750,7 +751,11 @@ describe('ElementsController', () => {
       });
       expect(serviceStub[serviceMethod]).to.have.been.calledOnceWithExactly(
         SUB_WORKSPACE_ID,
-        { ...query, model: undefined },
+        {
+          ...query,
+          model: undefined,
+          ...(responseKey === 'executions' ? { brandName: 'Adobe Brand' } : {}),
+        },
       );
       expect(ctx.dataAccess.BrandSemrushProject.allByBrandId)
         .to.have.been.calledOnceWithExactly(BRAND_ID);
@@ -763,12 +768,22 @@ describe('ElementsController', () => {
 
     it('forwards one dotted model code and works without a brand display name', async () => {
       getBrandIdentityStub.resolves({ id: BRAND_ID });
-      const response = await invoke(executionContext({ model: 'gemini-2.5-flash' }));
+      const ctx = executionContext({ model: 'gemini-2.5-flash' });
+      const response = await invoke(ctx);
       expect(response.status).to.equal(200);
       expect(serviceStub[serviceMethod]).to.have.been.calledOnceWithExactly(
         SUB_WORKSPACE_ID,
-        { ...query, model: 'gemini-2.5-flash' },
+        {
+          ...query,
+          model: 'gemini-2.5-flash',
+          ...(responseKey === 'executions' ? { brandName: undefined } : {}),
+        },
       );
+      if (responseKey === 'executions') {
+        expect(ctx.log.warn).to.have.been.calledWithMatch(
+          'listPromptExecutions falls back to brand-agnostic counts',
+        );
+      }
     });
 
     it('rejects a repeated scalar query parameter before constructing the upstream service', async () => {
@@ -783,6 +798,8 @@ describe('ElementsController', () => {
         { startDate: '2026-08-25' },
         { promptText: ' ' },
         { unsupported: 'gemini' },
+        { brand: 'Other brand' },
+        { brandName: 'Other brand' },
       ].map((invalid) => invoke(executionContext(invalid))));
       responses.forEach((response) => expect(response.status).to.equal(400));
       expect(createElementsServiceStub).to.not.have.been.called;
@@ -902,7 +919,11 @@ describe('ElementsController', () => {
         expect((await invoke(ctx)).status).to.equal(200);
         expect(serviceStub[serviceMethod]).to.have.been.calledOnceWithExactly(
           SUB_WORKSPACE_ID,
-          { ...query, model: selection.model || selection.platform },
+          {
+            ...query,
+            model: selection.model || selection.platform,
+            ...(responseKey === 'executions' ? { brandName: 'Adobe Brand' } : {}),
+          },
         );
         expect(ctx.dataAccess.BrandSemrushProject.allByBrandId)
           .to.have.been.calledOnceWithExactly(BRAND_ID);

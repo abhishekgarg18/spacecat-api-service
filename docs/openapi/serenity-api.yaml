@@ -57,6 +57,9 @@ v2-serenity-prompt-executions:
       Fetches element 0977f004-479d-4c0d-acea-23394e2ff5c3 in the brand's
       server-resolved Semrush sub-workspace, scoped to one owned,
       non-deleted market project. Requires llmo/can_view (brand:read for S2S).
+      Automatically sends CBF_brand using the authorized brand's trimmed display name,
+      independently of model selection. Callers cannot override this name.
+      If the brand has no usable display name, the filter is omitted and a warning is logged.
       Interactive callers send an IMS-exchangeable x-promise-token.
       Dates are inclusive UTC calendar dates. Equal dates are allowed; endDate minus
       startDate must be between zero and 56 days, inclusive (up to 57 calendar dates).

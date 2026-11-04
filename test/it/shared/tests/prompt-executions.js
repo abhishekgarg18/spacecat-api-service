@@ -52,7 +52,7 @@ const path = (endpoint, overrides = {}, orgId = ORG_1_ID) => (
   `/v2/orgs/${orgId}/brands/${BRAND_1_ID}/serenity/prompts/${endpoint}`
     + `?${new URLSearchParams({ ...query, ...overrides })}`
 );
-const expectedPayload = (model) => ({
+const buildExpectedPayload = (model, brandName) => ({
   filters: {
     typed_simple: {
       start_date: { type: 'date', val: query.startDate },
@@ -64,6 +64,7 @@ const expectedPayload = (model) => ({
       filters: [
         ...(model ? [{ op: 'eq', val: model, col: 'CBF_model' }] : []),
         { op: 'eq', val: SERENITY_MOCK_PROJECT_ID, col: 'CBF_project' },
+        ...(brandName ? [{ op: 'eq', val: brandName, col: 'CBF_brand' }] : []),
       ],
     },
   },
@@ -87,6 +88,7 @@ export default function promptExecutionsTests(
     'third-party-citations': ELEMENT_IDS.PROMPT_THIRD_PARTY_CITATIONS,
   }[endpoint];
   const requestPath = (overrides = {}, orgId = ORG_1_ID) => path(endpoint, overrides, orgId);
+  const expectedPayload = (model) => buildExpectedPayload(model, endpoint === 'executions' ? 'Test Brand' : undefined);
   const citation = {
     category: null,
     domain: 'example.com',

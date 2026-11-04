@@ -78,7 +78,7 @@ export function parsePromptCitationsQuery(query) {
 }
 
 export function buildPromptExecutionsPayload({
-  startDate, endDate, promptText, projectId, model, platform, topic,
+  startDate, endDate, promptText, projectId, model, platform, topic, brandName,
 }) {
   const models = resolvePromptModels(model || platform);
   const modelFilter = models && (models.length > 1
@@ -89,6 +89,10 @@ export function buildPromptExecutionsPayload({
     ...(modelFilter ? [modelFilter] : []),
     { op: 'eq', val: projectId, col: 'CBF_project' },
   ];
+  const scopedBrand = typeof brandName === 'string' ? brandName.trim() : '';
+  if (scopedBrand) {
+    filters.push({ op: 'eq', val: scopedBrand, col: 'CBF_brand' });
+  }
   return {
     filters: {
       typed_simple: {

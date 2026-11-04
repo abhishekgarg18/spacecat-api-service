@@ -3581,7 +3581,12 @@ export default function ElementsController(context, log, env) {
         return projects.error;
       }
       const service = await buildService(ctx);
-      const result = await service[serviceMethod](auth.workspaceId, query);
+      const result = await service[serviceMethod](auth.workspaceId, {
+        ...query,
+        ...(serviceMethod === 'getPromptExecutions' ? {
+          brandName: resolveBrandFilterName(auth.brand, log, 'listPromptExecutions'),
+        } : {}),
+      });
       return ok(result);
     } catch (e) {
       return onError(e, log, reqCtxOf(ctx));
