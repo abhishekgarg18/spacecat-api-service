@@ -4,6 +4,21 @@
 ### Bug Fixes
 
 * **deps:** use released Tokowaka client 1.26.1 (LLMO-8631) ([#344](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/344)) ([b5b5d82](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b5b5d8205c1fdad66594d52fe5b586756f3c8b04)), closes [Adobe-AEM-Sites/spacecat-shared#32](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/32)
+* **serenity:** resolve case-only tag duplicates instead of locking them (LLMO-8979) ([#356](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/356)) ([1c07b24](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1c07b244ec71f79fd8343759e20545f07dff2195)), closes [Hi#level](https://github.com/Hi/issues/level)
+* validate Edge Live Preview hostname (VULN-40065) ([#362](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/362)) ([1200c90](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1200c90f071d828b87c26574c8d941c963912a3e)), closes [#217](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/217)
+
+
+### Features
+
+* **fulfillment:** queue IMS org-leave events for grant revocation (LLMO-8123) ([#289](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/289)) ([345056a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/345056a384e4b8f8ce866d5e3b428c884144d097)), closes [hi#volume](https://github.com/hi/issues/volume)
+* support per-site audit and import enablement opt-out (SITES-54983) ([#357](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/357)) ([e5095ca](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e5095ca55c5f5776066309806999c10ad9920823)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity) [Adobe-AEM-Sites/spacecat-shared#49](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/49)
+
+# [1.919.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.918.0...v1.919.0) (2026-11-04)
+
+
+### Bug Fixes
+
+* **deps:** use released Tokowaka client 1.26.1 (LLMO-8631) ([#344](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/344)) ([b5b5d82](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b5b5d8205c1fdad66594d52fe5b586756f3c8b04)), closes [Adobe-AEM-Sites/spacecat-shared#32](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/32)
 
 
 ### Features
