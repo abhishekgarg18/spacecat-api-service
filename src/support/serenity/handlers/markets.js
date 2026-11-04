@@ -948,7 +948,8 @@ export async function listTagsForProject(transport, semrushWorkspaceId, projectI
  *   this issues (same pages as `onBeforePage`) so an already-in-flight page
  *   request — not just the next one — is itself abortable; `onBeforePage`
  *   alone cannot cancel a request that has already gone out. Accumulated reads
- *   may restart once on cross-page overlap with consistent totals. `maxPages`
+ *   may restart once on cross-page overlap with consistent totals or more unique
+ *   items than the advertised total. A restart discards the entire sweep. `maxPages`
  *   caps all page requests, including the discarded sweep; `onBeforePage` and
  *   `signal` apply to restarted requests as well.
  * @returns {Promise<{ items: Array<{
@@ -1030,6 +1031,27 @@ export async function listProjectTagTree(
     error.code = ERROR_CODES.TAG_TREE_READ_INCOMPLETE;
     throw error;
   };
+  const restartLevel = (reason, message, details = {}) => {
+    if (restarted || pagesRead >= PAGE_LIMIT) {
+      failIncomplete(reason, details);
+    }
+    log?.warn?.(message, {
+      semrushWorkspaceId,
+      projectId,
+      parentId,
+      page,
+      reason,
+      pagesRead,
+      expectedTotal,
+      uniqueTags: seenIds.size,
+      ...details,
+    });
+    restarted = true;
+    page = 1;
+    expectedTotal = undefined;
+    items.length = 0;
+    seenIds.clear();
+  };
   while (pagesRead < PAGE_LIMIT) {
     onBeforePage?.();
     // eslint-disable-next-line no-await-in-loop
@@ -1066,26 +1088,9 @@ export async function listProjectTagTree(
     const overlap = batch.find((item) => seenIds.has(item.id));
     if (overlap) {
       const details = { tagId: overlap.id, pageItems: batch.length };
-      if (restarted || pagesRead >= PAGE_LIMIT) {
-        failIncomplete('repeatedTagId', details);
-      }
       // Recover overlap only with consistent pagination metadata. Changed totals
       // still fail closed above. Discard the partial level instead of deduping it.
-      log?.warn?.('listProjectTagTree: restarting overlapping tag level', {
-        semrushWorkspaceId,
-        projectId,
-        parentId,
-        page,
-        pagesRead,
-        expectedTotal,
-        uniqueTags: seenIds.size,
-        ...details,
-      });
-      restarted = true;
-      page = 1;
-      expectedTotal = undefined;
-      items.length = 0;
-      seenIds.clear();
+      restartLevel('repeatedTagId', 'listProjectTagTree: restarting overlapping tag level', details);
       // eslint-disable-next-line no-continue
       continue;
     }
@@ -1099,13 +1104,22 @@ export async function listProjectTagTree(
         matched = true;
       }
     }
+    if (expectedTotal !== undefined && items.length > expectedTotal) {
+      // Observed upstream even on page 1 (including total=0 with one item).
+      // Do not trust either the count or the items: only a fresh, complete sweep
+      // can resolve the inconsistency. Share the existing one-restart budget.
+      restartLevel('incompleteTotal', 'listProjectTagTree: restarting inconsistent tag level', {
+        countMismatch: 'excessItems', pageItems: batch.length,
+      });
+      // eslint-disable-next-line no-continue
+      continue;
+    }
     if (matched) {
       stoppedEarly = true;
       break;
     }
     if (expectedTotal !== undefined) {
-      if (items.length > expectedTotal
-        || (items.length < expectedTotal && batch.length < LIMIT)) {
+      if (items.length < expectedTotal && batch.length < LIMIT) {
         failIncomplete('incompleteTotal');
       }
       if (items.length === expectedTotal) {

@@ -134,6 +134,18 @@ function treeReadError(message, code, details) {
   return error;
 }
 
+const TAG_VERIFICATION_RETRY_DELAY_MS = 250;
+
+function assertTagPreparationDeadline(deadline) {
+  if (Date.now() >= deadline) {
+    throw treeReadError(
+      'Prompt import deadline exhausted during taxonomy preparation',
+      ERROR_CODES.TAG_TREE_LIMIT_EXCEEDED,
+      { budget: 'deadline', deadline },
+    );
+  }
+}
+
 /**
  * The 503 `TAG_TREE_LIMIT_EXCEEDED` a traversal-duration budget breach always
  * raises, shared by the synchronous {@link assertTraversalDeadline} check and
@@ -218,15 +230,26 @@ const MAX_SUBTREE_DELETE_SIZE = 2000;
  * @param {string} projectId
  * @param {string} parentId - '' for the root level.
  * @param {object} [log] - logger.
+ * @param {number} [deadline] - Absolute prompt-preparation deadline, checked before each
+ *   page. This does not abort a page request already in flight.
  * @returns {Promise<Map<string, string>>} bare name → tag id.
  */
-export async function indexLevelByName(transport, semrushWorkspaceId, projectId, parentId, log) {
+export async function indexLevelByName(
+  transport,
+  semrushWorkspaceId,
+  projectId,
+  parentId,
+  log,
+  deadline = Number.POSITIVE_INFINITY,
+) {
   const { items } = await listProjectTagTree(
     transport,
     semrushWorkspaceId,
     projectId,
     parentId,
     log,
+    undefined,
+    { onBeforePage: () => assertTagPreparationDeadline(deadline) },
   );
   const byName = new Map();
   for (const t of items) {
@@ -354,7 +377,7 @@ export async function ensureChildren(
     matchEquivalentName,
   } = options;
   const existing = initialExisting
-    ?? await indexLevelByName(transport, semrushWorkspaceId, projectId, parentId, log);
+    ?? await indexLevelByName(transport, semrushWorkspaceId, projectId, parentId, log, deadline);
   const missing = [];
   for (const name of wanted) {
     if (matchEquivalentName) {
@@ -377,6 +400,7 @@ export async function ensureChildren(
   if (missing.length === 0) {
     return { byName: existing, createdNames: [] };
   }
+  assertTagPreparationDeadline(deadline);
 
   const verifyPersisted = async () => {
     let latest = new Map();
@@ -388,14 +412,23 @@ export async function ensureChildren(
         projectId,
         parentId,
         log,
+        deadline,
       );
       if (hasEveryName(latest, missing)) {
         return latest;
       }
-      if (attempt < verificationAttempts - 1 && Date.now() < deadline) {
+      if (attempt < verificationAttempts - 1) {
+        assertTagPreparationDeadline(deadline);
+        if (Date.now() + TAG_VERIFICATION_RETRY_DELAY_MS >= deadline) {
+          throw treeReadError(
+            'Insufficient time remaining for tag verification retry',
+            ERROR_CODES.TAG_TREE_LIMIT_EXCEEDED,
+            { budget: 'deadline', deadline },
+          );
+        }
         // eslint-disable-next-line no-await-in-loop
         await new Promise((resolve) => {
-          setTimeout(resolve, 250);
+          setTimeout(resolve, TAG_VERIFICATION_RETRY_DELAY_MS);
         });
       }
     }
@@ -418,7 +451,14 @@ export async function ensureChildren(
     // same request — may have minted exactly the names we asked for. Re-read
     // before deciding this is a failure. The batch is all-or-nothing upstream,
     // so one collision also fails the names we were not racing on.
-    const reread = await indexLevelByName(transport, semrushWorkspaceId, projectId, parentId, log);
+    const reread = await indexLevelByName(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      parentId,
+      log,
+      deadline,
+    );
     if (missing.every((name) => reread.has(name))) {
       log?.info?.('ensureChildren: lost a create race; resolved the names a concurrent writer minted', {
         semrushWorkspaceId, projectId, parentId, resolved: missing,
@@ -486,7 +526,14 @@ export async function ensureChildren(
     parentId,
     unechoed: missing.filter((name) => !existing.has(name)),
   });
-  const byName = await indexLevelByName(transport, semrushWorkspaceId, projectId, parentId, log);
+  const byName = await indexLevelByName(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    parentId,
+    log,
+    deadline,
+  );
   const unresolved = missing.filter((name) => !byName.has(name));
   if (unresolved.length > 0) {
     // The create answered 2xx and the draft-layer re-read still does not see the
@@ -623,7 +670,14 @@ export async function ensureDimensionRoots(
   log,
   options = {},
 ) {
-  const rootLevel = await indexLevelByName(transport, semrushWorkspaceId, projectId, '', log);
+  const rootLevel = await indexLevelByName(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    '',
+    log,
+    options.deadline,
+  );
   const caseVariantTagRoot = [...rootLevel.keys()]
     .find((name) => name.toLowerCase() === DIMENSION.TAG && name !== DIMENSION.TAG);
   if (!rootLevel.has(DIMENSION.TAG) && caseVariantTagRoot) {
@@ -657,7 +711,14 @@ export async function ensureDimensionRoots(
   // Exception: if `source` was also freshly minted in the same batch, it is the new
   // producing-system root (WP-S2) — not a legacy authorship root — so no warning.
   if (createdNames.includes(DIMENSION.ORIGIN) && !createdNames.includes(DIMENSION.SOURCE)) {
-    const level = await indexLevelByName(transport, semrushWorkspaceId, projectId, '', log);
+    const level = await indexLevelByName(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      '',
+      log,
+      options.deadline,
+    );
     if (level.has(LEGACY_SOURCE_ROOT_NAME)) {
       log?.warn?.(
         'ensureDimensionRoots: minted a fresh `origin` root while a legacy `source` root is '

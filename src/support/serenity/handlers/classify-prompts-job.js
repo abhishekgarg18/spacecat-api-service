@@ -488,6 +488,13 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
           },
         };
     } catch (error) {
+      // Other rows may already await this promise. Evict transient/unclassified
+      // failures, but retain permanent 4xx results for this import so identical
+      // invalid/unauthorized tuples do not issue fresh reads on every worker wave.
+      const permanentFailure = error.status >= 400 && error.status < 500 && error.status !== 429;
+      if (!permanentFailure && tagCache.get(cacheKey) === pending) {
+        tagCache.delete(cacheKey);
+      }
       return {
         failed: {
           text,
