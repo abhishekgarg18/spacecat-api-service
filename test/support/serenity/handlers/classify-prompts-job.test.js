@@ -464,6 +464,8 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
           ['first prompt', 'Task'],
           ['second prompt', 'Task'],
         ]),
+        loadPromptImportCsv = sinon.stub(),
+        resolveCsvPromptTags = sinon.stub(),
       } = {}) {
         const createSerenityTransport = sinon.stub().returns(transport);
         const classifyPromptIntents = sinon.stub().resolves(intentByTextMap);
@@ -495,8 +497,8 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
               classifyPromptIntents,
             },
             '../../../../src/support/serenity/prompt-import.js': {
-              loadPromptImportCsv: sinon.stub(),
-              resolveCsvPromptTags: sinon.stub(),
+              loadPromptImportCsv,
+              resolveCsvPromptTags,
             },
             '../../../../src/support/serenity/handlers/prompts.js': {
               normalizePromptInput: (input) => ({ value: input, reason: null }),
@@ -520,6 +522,43 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         );
         return { ...module, applyUpsertTagWrites, createSerenityTransport };
       }
+
+      it('fails only the CSV row whose tag resolves to existing case twins (LLMO-8979)', async () => {
+        const twins = Object.assign(
+          new Error('multiple sibling tags match "Academic research" under the requested parent'),
+          { status: 409 },
+        );
+        const resolveCsvPromptTags = sinon.stub();
+        resolveCsvPromptTags.withArgs(sinon.match.any, sinon.match.any, sinon.match.any, sinon.match.has('category', 'Academic research')).rejects(twins);
+        resolveCsvPromptTags.withArgs(sinon.match.any, sinon.match.any, sinon.match.any, sinon.match.has('category', 'Pricing')).resolves(['tag-pricing']);
+        const loadPromptImportCsv = sinon.stub().resolves([
+          {
+            text: 'first prompt', geoTargetId: 2840, languageCode: 'en', category: 'Academic research', subcategory: '', tags: '', rowNumber: 2,
+          },
+          {
+            text: 'second prompt', geoTargetId: 2840, languageCode: 'en', category: 'Pricing', subcategory: '', tags: '', rowNumber: 3,
+          },
+        ]);
+        const { classifyPromptsHandler } = await loadPromptImportHandler({
+          loadPromptImportCsv, resolveCsvPromptTags,
+        });
+        const job = makeJob({ ...durableJob([]).getMetadata(), input: { kind: 'csv' } });
+
+        const result = await classifyPromptsHandler(oneProjectContext(), job, 'token');
+
+        expect(result.failed).to.deep.equal([{
+          text: 'first prompt',
+          geoTargetId: 2840,
+          languageCode: 'en',
+          rowNumber: 2,
+          status: 409,
+          message: twins.message,
+        }]);
+        expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+        const [first, second] = resolveCsvPromptTags.getCalls().map((call) => call.args[7]);
+        expect(first).to.be.instanceOf(Map);
+        expect(second).to.equal(first);
+      });
 
       it('starts and confirms async publish for staged writes', async () => {
         const { classifyPromptsHandler } = await loadPromptImportHandler();

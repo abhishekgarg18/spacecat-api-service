@@ -15,6 +15,9 @@ import { parse as parseCsv } from 'csv';
 import esmock from 'esmock';
 import sinon from 'sinon';
 
+import { hasSameTagMatchKey } from '../../../src/support/serenity/tag-compatibility.js';
+import { makeProvisioningTransportStubs } from './fixtures/tag-tree.js';
+
 const ORG = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const BRAND = '11111111-2222-3333-4444-555555555555';
 const WORKSPACE = '22222222-3333-4444-5555-666666666666';
@@ -1546,8 +1549,155 @@ describe('serenity prompt import support', () => {
       expect(call.args.at(-1)).to.deep.equal({
         retryServiceUnavailableOnce: true,
         deadline,
+        matchEquivalentName: hasSameTagMatchKey,
       });
     }
+  });
+
+  describe('CSV tag dedupe (LLMO-8979)', () => {
+    const ROOTS = new Map([['category', 'category-root'], ['tag', 'tag-root']]);
+    const sibling = (id, name) => ({
+      id, name, parent_id: 'category-root', children_count: 0,
+    });
+    const loadWith = (ensureChildren) => esmock(
+      '../../../src/support/serenity/prompt-import.js',
+      {
+        '../../../src/support/serenity/async-job-runner.js': {
+          createAndEnqueueJob,
+        },
+        '../../../src/support/serenity/tag-tree.js': {
+          ensureDimensionRoots: sinon.stub().resolves(ROOTS),
+          ...(ensureChildren ? { ensureChildren } : {}),
+        },
+      },
+    );
+    const row = (fields) => ({
+      rowNumber: 2, category: '', subcategory: '', tags: '', ...fields,
+    });
+
+    it('creates one tag for concurrent rows whose names differ only by case', async () => {
+      const ensureChildren = sinon.stub().callsFake(
+        async (transport, workspaceId, projectId, parentId, names) => {
+          await new Promise((resolve) => {
+            setImmediate(resolve);
+          });
+          return { byName: new Map(names.map((name) => [name, `${parentId}:${name}`])) };
+        },
+      );
+      const { resolveCsvPromptTags } = await loadWith(ensureChildren);
+      const rootsByProject = new Map();
+      const levelCache = new Map();
+      const deadline = Date.now() + 60_000;
+
+      const results = await Promise.all([
+        resolveCsvPromptTags({}, WORKSPACE, 'project-1', row({ category: 'Academic Research', tags: 'Region > EMEA' }), fakeLog(), deadline, rootsByProject, levelCache),
+        resolveCsvPromptTags({}, WORKSPACE, 'project-1', row({ category: 'academic research', tags: 'region > emea' }), fakeLog(), deadline, rootsByProject, levelCache),
+      ]);
+
+      expect(results[0]).to.deep.equal(results[1]);
+      expect(results[0]).to.deep.equal([
+        'category-root:Academic Research',
+        'tag-root:Region:EMEA',
+      ]);
+      expect(ensureChildren).to.have.callCount(3);
+    });
+
+    it('keeps names that only normalize alike as separate tags', async () => {
+      const { listProjectTags, createProjectTags } = makeProvisioningTransportStubs();
+      listProjectTags.levels['category-root'] = [sibling('colon', 'Running:Shoes')];
+      const { resolveCsvPromptTags } = await loadWith();
+
+      const tagIds = await resolveCsvPromptTags(
+        { listProjectTags, createProjectTags },
+        WORKSPACE,
+        'project-colon',
+        row({ category: 'Running Shoes' }),
+        fakeLog(),
+        Date.now() + 60_000,
+      );
+
+      expect(tagIds).to.deep.equal(['created:category-root:Running Shoes']);
+      expect(createProjectTags).to.have.been.calledOnce;
+    });
+
+    it('refuses a row that names one of two existing case twins', async () => {
+      const { listProjectTags, createProjectTags } = makeProvisioningTransportStubs();
+      listProjectTags.levels['category-root'] = [
+        sibling('upper', 'Academic Research'),
+        sibling('lower', 'Academic research'),
+      ];
+      const { resolveCsvPromptTags } = await loadWith();
+
+      let thrown;
+      try {
+        await resolveCsvPromptTags(
+          { listProjectTags, createProjectTags },
+          WORKSPACE,
+          'project-twins',
+          row({ category: 'Academic research' }),
+          fakeLog(),
+          Date.now() + 60_000,
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).to.include({ status: 409 });
+      expect(thrown.message).to.match(/multiple sibling tags match "Academic research"/);
+      expect(createProjectTags).to.not.have.been.called;
+    });
+
+    it('drops a failed level from the shared cache so a later row retries it', async () => {
+      const unavailable = Object.assign(new Error('unavailable'), { status: 503 });
+      const ensureChildren = sinon.stub();
+      ensureChildren.onFirstCall().rejects(unavailable);
+      ensureChildren.onSecondCall().resolves({ byName: new Map([['Brand', 'category-brand']]) });
+      const { resolveCsvPromptTags } = await loadWith(ensureChildren);
+      const levelCache = new Map();
+      const resolve = () => resolveCsvPromptTags(
+        {},
+        WORKSPACE,
+        'project-1',
+        row({ category: 'Brand' }),
+        fakeLog(),
+        Date.now() + 60_000,
+        new Map(),
+        levelCache,
+      );
+
+      let thrown;
+      try {
+        await resolve();
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).to.equal(unavailable);
+      expect(levelCache.size).to.equal(0);
+      expect(await resolve()).to.deep.equal(['category-brand']);
+      expect(ensureChildren).to.have.been.calledTwice;
+    });
+
+    it('names the level when a created tag cannot be read back', async () => {
+      const { resolveCsvPromptTags } = await loadWith(
+        sinon.stub().resolves({ byName: new Map() }),
+      );
+
+      let thrown;
+      try {
+        await resolveCsvPromptTags(
+          {},
+          WORKSPACE,
+          'project-1',
+          row({ category: 'Brand' }),
+          fakeLog(),
+          Date.now() + 60_000,
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown.message).to.equal('Category "Brand" was not readable after creation');
+    });
   });
 
   it('resolves a row with no category and no tags to no ids without touching taxonomy', async () => {

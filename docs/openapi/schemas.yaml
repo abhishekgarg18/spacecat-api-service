@@ -14996,6 +14996,13 @@ SerenityTagCompatibility:
     reason:
       type: [string, 'null']
       enum: [caseVariantRoot, ambiguousPath, separatorInName, taxonomyNotLoaded, null]
+      description: |
+        `ambiguousPath` marks siblings whose full paths differ only by letter
+        case (NFKC case fold). They stay locked for prompt assignment and
+        filtering, but may be renamed, re-parented, or deleted to resolve the
+        duplicate. Every other `readOnly` reason also blocks rename, re-parent,
+        and a DELETE sent with `If-Match`; a DELETE without `If-Match` does not
+        check compatibility.
 
 SerenityTagConstraints:
   type: object

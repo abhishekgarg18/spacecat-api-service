@@ -397,6 +397,7 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
   }
   const tagCache = new Map();
   const rootsByProject = new Map();
+  const levelCache = new Map();
   const results = await mapLimit(rawInputs, BULK_CREATE_CONCURRENCY, async (raw, index) => {
     if (Date.now() >= deadline) {
       return { failed: deadlineFailure(raw, undefined, metadata.input?.kind === 'csv' ? raw?.rowNumber : index + 1) };
@@ -460,6 +461,7 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
         context.log,
         deadline,
         rootsByProject,
+        levelCache,
       );
       tagCache.set(cacheKey, pending);
     }

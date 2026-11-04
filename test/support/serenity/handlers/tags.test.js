@@ -221,6 +221,46 @@ const validBody = {
   type: 'category', name: 'Footwear', geoTargetId: 2840, languageCode: 'en',
 };
 
+// The default tree plus extra categories beside "Running Shoes", for the
+// case-only sibling (`ambiguousPath`) cases of LLMO-8979.
+function levelsWithCategorySiblings(...extras) {
+  const levels = dimensionTreeLevels();
+  for (const extra of extras) {
+    levels[TAG_IDS.categoryRoot].push({
+      parent_id: TAG_IDS.categoryRoot,
+      children_count: 0,
+      prompts_count: 0,
+      path: [{ id: TAG_IDS.categoryRoot, name: 'category' }],
+      ...extra,
+    });
+  }
+  levels[''] = levels[''].map((root) => (
+    root.id === TAG_IDS.categoryRoot
+      ? { ...root, children_count: levels[TAG_IDS.categoryRoot].length }
+      : root
+  ));
+  return levels;
+}
+
+// Adds a case twin of the depth-3 "human" sub-category under "Running Shoes".
+function withHumanTwin(levels) {
+  levels[TAG_IDS.categoryRunningShoes].push({
+    id: 'subcategory-human-upper',
+    name: 'Human',
+    parent_id: TAG_IDS.categoryRunningShoes,
+    children_count: 0,
+    prompts_count: 0,
+    path: [
+      { id: TAG_IDS.categoryRoot, name: 'category' },
+      { id: TAG_IDS.categoryRunningShoes, name: 'Running Shoes' },
+    ],
+  });
+  const runningShoes = levels[TAG_IDS.categoryRoot]
+    .find((item) => item.id === TAG_IDS.categoryRunningShoes);
+  runningShoes.children_count = levels[TAG_IDS.categoryRunningShoes].length;
+  return levels;
+}
+
 describe('normalizeTagName', () => {
   it('implements the canonical Semrush character and whitespace policy', () => {
     expect(normalizeTagName('Young/New Drivers')).to.equal('Young New Drivers');
@@ -406,7 +446,96 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         fakeLog(),
       ).then(() => null, (e) => e);
       expect(err.status).to.equal(409);
-      expect(err.message).to.include('multiple sibling tags normalize');
+      expect(err.message).to.include('multiple sibling tags match');
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('reuses a sibling that differs only by case instead of creating an ambiguous pair (LLMO-8979)', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot][0] = {
+        ...levels[TAG_IDS.categoryRoot][0],
+        name: 'Academic Research',
+      };
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Academic research' },
+        fakeLog(),
+      );
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({
+        id: TAG_IDS.categoryRunningShoes,
+        name: 'Academic Research',
+        created: false,
+      });
+      expect(res.body.compatibility).to.deep.equal({ state: 'canonical', reason: null });
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('409s when several case-variant siblings match the requested name (LLMO-8979)', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot] = [
+        { ...levels[TAG_IDS.categoryRoot][0], id: 'academic-upper', name: 'Academic Research' },
+        { ...levels[TAG_IDS.categoryRoot][0], id: 'academic-lower', name: 'Academic research' },
+      ];
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'ACADEMIC RESEARCH' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(409);
+      expect(err.message).to.include('multiple sibling tags match');
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('409s on the exact spelling when a case twin already exists (LLMO-8979 Option A)', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot] = [
+        { ...levels[TAG_IDS.categoryRoot][0], id: 'academic-upper', name: 'Academic Research' },
+        { ...levels[TAG_IDS.categoryRoot][0], id: 'academic-lower', name: 'Academic research' },
+      ];
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Academic Research' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(409);
+      expect(err.message).to.include('letter case and normalization are ignored');
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('keeps the exact spelling beside a normalization-only variant (LLMO-8979)', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot] = [
+        { ...levels[TAG_IDS.categoryRoot][0], id: 'exact', name: 'Running Shoes' },
+        { ...levels[TAG_IDS.categoryRoot][0], id: 'underscore', name: 'Running_Shoes' },
+      ];
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Running Shoes' },
+        fakeLog(),
+      );
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({ id: 'exact', created: false });
       expect(transport.createProjectTags).to.not.have.been.called;
     });
 
@@ -2214,6 +2343,170 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.updateProjectTag).to.not.have.been.called;
     });
 
+    describe('case-only sibling duplicates (LLMO-8979)', () => {
+      const LOWER_TWIN = 'category-running-shoes-lower';
+
+      it('409s a rename that differs from a sibling only by case', async () => {
+        const levels = levelsWithCategorySiblings({ id: 'category-footwear', name: 'Footwear' });
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+        const err = await handler.handleUpdateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          TARGET,
+          { ...updateBody, name: 'footwear' },
+          fakeLog(),
+        ).then(() => null, (e) => e);
+        expect(err.status).to.equal(409);
+        expect(err.message).to.include('already exists');
+        expect(err.message).to.include('"Footwear"');
+        expect(transport.updateProjectTag).to.not.have.been.called;
+      });
+
+      it('renames one tag of an ambiguous case-only pair, clearing the lock', async () => {
+        const levels = levelsWithCategorySiblings({ id: LOWER_TWIN, name: 'running shoes' });
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+        const res = await handler.handleUpdateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          TARGET,
+          updateBody,
+          fakeLog(),
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.include({ tagId: TARGET, name: 'Footwear' });
+        expect(res.body.compatibility).to.deep.equal({ state: 'canonical', reason: null });
+        expect(transport.updateProjectTag).to.have.been.calledOnceWithExactly(
+          WORKSPACE,
+          'proj-1',
+          TARGET,
+          { name: 'Footwear', parentId: TAG_IDS.categoryRoot },
+        );
+      });
+
+      it('still refuses a target that is read-only for another reason', async () => {
+        const levels = dimensionTreeLevels();
+        levels[TAG_IDS.categoryRoot][0] = {
+          ...levels[TAG_IDS.categoryRoot][0],
+          name: 'Running__Shoes',
+        };
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+        const err = await handler.handleUpdateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          TARGET,
+          updateBody,
+          fakeLog(),
+        ).then(() => null, (e) => e);
+        expect(err.status).to.equal(409);
+        expect(err.code).to.equal(ERROR_CODES.INCOMPATIBLE_TAG_TAXONOMY);
+        expect(err.details.tags).to.deep.equal([{
+          id: TARGET,
+          path: ['category', 'Running__Shoes'],
+          reason: 'separatorInName',
+        }]);
+        expect(transport.updateProjectTag).to.not.have.been.called;
+      });
+
+      it('refuses to re-parent under an ambiguous parent', async () => {
+        const levels = levelsWithCategorySiblings(
+          { id: 'academic-upper', name: 'Academic Research' },
+          { id: 'academic-lower', name: 'Academic research' },
+        );
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+        const err = await handler.handleUpdateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          TARGET,
+          { ...updateBody, parentId: 'academic-upper' },
+          fakeLog(),
+        ).then(() => null, (e) => e);
+        expect(err.status).to.equal(409);
+        expect(err.code).to.equal(ERROR_CODES.INCOMPATIBLE_TAG_TAXONOMY);
+        expect(err.details.tags.map((tag) => [tag.id, tag.reason]))
+          .to.deep.equal([['academic-upper', 'ambiguousPath']]);
+        expect(transport.updateProjectTag).to.not.have.been.called;
+      });
+
+      it('re-parents one tag of an ambiguous pair to a different parent', async () => {
+        const levels = withHumanTwin(dimensionTreeLevels());
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+        const res = await handler.handleUpdateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          TAG_IDS.subCategoryHuman,
+          { ...updateBody, name: 'human', parentId: TAG_IDS.categoryRoot },
+          fakeLog(),
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.include({
+          tagId: TAG_IDS.subCategoryHuman, name: 'human', parentId: TAG_IDS.categoryRoot,
+        });
+        expect(transport.updateProjectTag).to.have.been.calledOnceWithExactly(
+          WORKSPACE,
+          'proj-1',
+          TAG_IDS.subCategoryHuman,
+          { name: 'human', parentId: TAG_IDS.categoryRoot },
+        );
+      });
+
+      it('409s a move of an ambiguous tag beside a case variant under the new parent', async () => {
+        const levels = withHumanTwin(levelsWithCategorySiblings({ id: 'category-human', name: 'HUMAN' }));
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+        const err = await handler.handleUpdateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          TAG_IDS.subCategoryHuman,
+          { ...updateBody, name: 'human', parentId: TAG_IDS.categoryRoot },
+          fakeLog(),
+        ).then(() => null, (e) => e);
+        expect(err.status).to.equal(409);
+        expect(err.message).to.include('already exists');
+        expect(err.message).to.include('"HUMAN"');
+        expect(transport.updateProjectTag).to.not.have.been.called;
+      });
+
+      it('accepts an unchanged re-save of an ambiguous tag, which stays read-only', async () => {
+        const levels = levelsWithCategorySiblings({ id: LOWER_TWIN, name: 'running shoes' });
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+        const res = await handler.handleUpdateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          TARGET,
+          { ...updateBody, name: 'Running Shoes' },
+          fakeLog(),
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.compatibility).to.deep.equal({ state: 'readOnly', reason: 'ambiguousPath' });
+        expect(transport.updateProjectTag).to.have.been.calledOnceWithExactly(
+          WORKSPACE,
+          'proj-1',
+          TARGET,
+          { name: 'Running Shoes', parentId: TAG_IDS.categoryRoot },
+        );
+      });
+    });
+
     it('permits a true no-op PATCH on a legacy name beside a canonical equivalent', async () => {
       const levels = dimensionTreeLevels();
       levels[TAG_IDS.categoryRoot][0] = {
@@ -3202,6 +3495,70 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         });
       expect(transport.updateProjectTag).to.not.have.been.called;
     });
+
+    describe('case-only sibling duplicates (LLMO-8979)', () => {
+      it('renames one tag of an ambiguous case-only pair, clearing the lock', async () => {
+        const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
+        const levels = levelsWithCategorySiblings({
+          id: 'category-running-shoes-lower', name: 'running shoes',
+        });
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const res = await handler.handleUpdateTagSubworkspace(
+          transport,
+          WORKSPACE,
+          TARGET,
+          updateBody,
+          fakeLog(),
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.include({ tagId: TARGET, name: 'Footwear' });
+        expect(res.body.compatibility).to.deep.equal({ state: 'canonical', reason: null });
+        expect(transport.updateProjectTag).to.have.been.calledOnceWithExactly(
+          WORKSPACE,
+          'proj-sub-1',
+          TARGET,
+          { name: 'Footwear', parentId: TAG_IDS.categoryRoot },
+        );
+      });
+
+      it('409s a rename that differs from a sibling only by case', async () => {
+        const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
+        const levels = levelsWithCategorySiblings({ id: 'category-footwear', name: 'Footwear' });
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const err = await handler.handleUpdateTagSubworkspace(
+          transport,
+          WORKSPACE,
+          TARGET,
+          { ...updateBody, name: 'footwear' },
+          fakeLog(),
+        ).then(() => null, (e) => e);
+        expect(err.status).to.equal(409);
+        expect(err.message).to.include('already exists');
+        expect(err.message).to.include('"Footwear"');
+        expect(transport.updateProjectTag).to.not.have.been.called;
+      });
+
+      it('refuses to re-parent under an ambiguous parent', async () => {
+        const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
+        const levels = levelsWithCategorySiblings(
+          { id: 'academic-upper', name: 'Academic Research' },
+          { id: 'academic-lower', name: 'Academic research' },
+        );
+        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+        const err = await handler.handleUpdateTagSubworkspace(
+          transport,
+          WORKSPACE,
+          TARGET,
+          { ...updateBody, parentId: 'academic-upper' },
+          fakeLog(),
+        ).then(() => null, (e) => e);
+        expect(err.status).to.equal(409);
+        expect(err.code).to.equal(ERROR_CODES.INCOMPATIBLE_TAG_TAXONOMY);
+        expect(err.details.tags.map((tag) => [tag.id, tag.reason]))
+          .to.deep.equal([['academic-upper', 'ambiguousPath']]);
+        expect(transport.updateProjectTag).to.not.have.been.called;
+      });
+    });
   });
 
   describe('buildTagImpact / handleTagImpact / If-Match delete guard', () => {
@@ -3294,6 +3651,89 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         expect(error.code).to.equal(ERROR_CODES.INCOMPATIBLE_TAG_TAXONOMY);
       });
       expect(transport.listPromptsByTags).not.to.have.been.called;
+    });
+
+    it('inspects and deletes one tag of an ambiguous case-only pair (LLMO-8979)', async () => {
+      const levels = dimensionTreeLevels();
+      levels[''] = levels[''].map((root) => (
+        root.id === TAG_IDS.tagRoot ? { ...root, children_count: 2 } : root
+      ));
+      levels[TAG_IDS.tagRoot] = ['Academic Research', 'Academic research'].map((name, index) => ({
+        id: `academic-${index}`,
+        name,
+        parent_id: TAG_IDS.tagRoot,
+        children_count: 0,
+        path: [{ id: TAG_IDS.tagRoot, name: 'tag' }],
+      }));
+      const transport = impactTransport({
+        listProjectTags: makeListProjectTagsStub(levels),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+
+      const impact = await handler.buildTagImpact(
+        transport,
+        WORKSPACE,
+        'proj-1',
+        'academic-1',
+        fakeLog(),
+      );
+      expect(impact).to.include({ tagId: 'academic-1', descendantCount: 0, complete: true });
+
+      const result = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        'academic-1',
+        query,
+        fakeLog(),
+        impact.revision,
+      );
+      expect(result.status).to.equal(204);
+      expect(transport.deleteProjectTags).to.have.been.calledOnceWithExactly(
+        WORKSPACE,
+        'proj-1',
+        ['academic-1'],
+      );
+    });
+
+    it('inspects and deletes an ambiguous tag together with its children (LLMO-8979)', async () => {
+      const levels = levelsWithCategorySiblings({
+        id: 'category-running-shoes-lower', name: 'running shoes',
+      });
+      const transport = impactTransport({
+        listProjectTags: makeListProjectTagsStub(levels),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+
+      const impact = await handler.buildTagImpact(
+        transport,
+        WORKSPACE,
+        'proj-1',
+        TAG_IDS.categoryRunningShoes,
+        fakeLog(),
+      );
+      expect(impact).to.include({
+        tagId: TAG_IDS.categoryRunningShoes, descendantCount: 1, complete: true,
+      });
+
+      const result = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.categoryRunningShoes,
+        query,
+        fakeLog(),
+        impact.revision,
+      );
+      expect(result.status).to.equal(204);
+      expect(transport.deleteProjectTags).to.have.been.calledOnce;
+      const [, , deletedIds] = transport.deleteProjectTags.firstCall.args;
+      expect(deletedIds).to.have.members([
+        TAG_IDS.categoryRunningShoes,
+        TAG_IDS.subCategoryHuman,
+      ]);
     });
 
     it('returns stable impact revisions for a canonical leaf with zero affected prompts', async () => {

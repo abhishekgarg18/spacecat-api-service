@@ -38,7 +38,9 @@ import {
   collectSubtreeIds,
   readTagTreeSnapshot,
   incompatibleTaxonomyError,
+  resolveEquivalentSibling,
 } from '../tag-tree.js';
+import { isEquivalentTagName, isMutableTagTarget } from '../tag-compatibility.js';
 import { republish } from '../brand-urls.js';
 import { invalidateTagCacheForProject, listProjectTagTree } from './markets.js';
 import {
@@ -214,30 +216,9 @@ async function ensureCanonicalChild(
     parentId,
     log,
   );
-  if (existing.has(name)) {
-    return ensureChildren(
-      transport,
-      semrushWorkspaceId,
-      projectId,
-      parentId,
-      [name],
-      log,
-      () => [],
-      existing,
-    );
-  }
-  const canonicalMatches = [...existing.entries()]
-    .filter(([storedName]) => normalizeTagName(storedName) === name);
-  const matchingIds = new Set(canonicalMatches.map(([, id]) => id));
-  if (matchingIds.size > 1) {
-    throw new ErrorWithStatusCode(
-      `multiple sibling tags normalize to "${name}" under the requested parent`,
-      409,
-    );
-  }
-  if (matchingIds.size === 1) {
-    existing.set(name, canonicalMatches[0][1]);
-  }
+  // Reuse a sibling that differs only by normalization or case: creating the
+  // requested spelling beside it would lock both as an ambiguousPath pair.
+  resolveEquivalentSibling(existing, name, isEquivalentTagName);
   return ensureChildren(
     transport,
     semrushWorkspaceId,
@@ -992,16 +973,34 @@ function normalizeChangedTagName(rawValue) {
 
 function assertNoSiblingNameCollision(snapshot, tagId, parentId, name) {
   const canonicalName = normalizeTagName(name);
+  // Case variants collide too: the classifier folds case, so a rename that
+  // differs from a sibling only by case would lock both as ambiguousPath.
   const collision = snapshot.items.find(
     (item) => item.id !== tagId
       && item.parentId === parentId
-      && normalizeTagName(item.name) === canonicalName,
+      && isEquivalentTagName(item.name, canonicalName),
   );
   if (collision) {
     throw new ErrorWithStatusCode(
-      `a sibling tag named "${name}" already exists under the requested parent`,
+      `a sibling tag named "${collision.name}" already exists under the requested parent`,
       409,
     );
+  }
+}
+
+/**
+ * Rejects an update whose target or requested new parent is read-only. An
+ * `ambiguousPath` target stays updatable so a rename can clear the conflict
+ * (see {@link isMutableTagTarget}); a read-only new parent is refused for any
+ * reason, because nothing may be placed under an incompatible branch.
+ */
+function assertUpdatableTagPlacement(target, newParent) {
+  const incompatible = [
+    ...(isMutableTagTarget(target) ? [] : [target]),
+    ...(newParent?.compatibility?.state === 'readOnly' ? [newParent] : []),
+  ];
+  if (incompatible.length > 0) {
+    throw incompatibleTaxonomyError(incompatible);
   }
 }
 
@@ -1032,7 +1031,7 @@ async function verifyPersistedTag(
     );
     const item = snapshot.byId.get(tagId);
     const nameMatches = item?.name === expectedName
-      || (allowCanonicalEquivalentName && normalizeTagName(item?.name ?? '') === expectedName);
+      || (allowCanonicalEquivalentName && isEquivalentTagName(item?.name, expectedName));
     if (item && nameMatches && item.parentId === expectedParentId) {
       return item;
     }
@@ -1201,11 +1200,7 @@ export async function handleUpdateTag(
   );
   const snapshotTarget = snapshot.byId.get(id);
   const snapshotParent = parsed.parentId ? snapshot.byId.get(parsed.parentId) : null;
-  const incompatible = [snapshotTarget, snapshotParent]
-    .filter((item) => item?.compatibility?.state === 'readOnly');
-  if (incompatible.length > 0) {
-    throw incompatibleTaxonomyError(incompatible);
-  }
+  assertUpdatableTagPlacement(snapshotTarget, snapshotParent);
   assertTagAuthoringDepth(
     snapshotTarget,
     3,
@@ -1320,11 +1315,7 @@ export async function handleUpdateTagSubworkspace(
   );
   const snapshotTarget = snapshot.byId.get(id);
   const snapshotParent = parsed.parentId ? snapshot.byId.get(parsed.parentId) : null;
-  const incompatible = [snapshotTarget, snapshotParent]
-    .filter((item) => item?.compatibility?.state === 'readOnly');
-  if (incompatible.length > 0) {
-    throw incompatibleTaxonomyError(incompatible);
-  }
+  assertUpdatableTagPlacement(snapshotTarget, snapshotParent);
   assertTagAuthoringDepth(
     snapshotTarget,
     3,
@@ -1506,7 +1497,7 @@ export async function buildTagImpact(transport, semrushWorkspaceId, projectId, t
       400,
     );
   }
-  if (target.compatibility?.state === 'readOnly') {
+  if (!isMutableTagTarget(target)) {
     throw incompatibleTaxonomyError([target]);
   }
   const subtree = snapshot.items.filter((item) => (

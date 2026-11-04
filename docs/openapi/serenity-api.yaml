@@ -1527,9 +1527,18 @@ v2-serenity-tags:
 
       `category` and `tag` are CUSTOMER-AUTHORED open dimensions: their values are the
       customer's. The service resolves a canonical-equivalent sibling beneath
-      `parentId` before create, including a concurrent-create reread. Existing
-      values return 200 with `created: false`; newly minted values return 201
-      with `created: true`. Multiple canonical-equivalent sibling ids return 409.
+      `parentId` before create. Existing values return 200 with
+      `created: false`; newly minted values return 201 with `created: true`.
+      Equivalence ignores letter case (NFKC case fold): creating
+      `Academic research` beside an existing `Academic Research` returns the
+      existing value and its stored name instead of minting a case-only twin.
+      When two or more siblings already share that case fold, the create
+      returns 409 even if one of them matches the requested spelling exactly;
+      rename or delete the duplicate first. Otherwise an exact spelling wins;
+      without one, two or more canonical-equivalent siblings return 409. If the
+      create loses a race, the reread adopts a sibling with the exact requested
+      spelling only, so two concurrent creates of case variants can both
+      succeed.
       Omit `parentId` to hang the new value directly under its dimension root.
 
       `intent` / `origin` / `type` / `source` are SERVER-OWNED: `parentId` is not
@@ -1968,7 +1977,16 @@ v2-serenity-tag-by-id:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
-        description: Canonical-name collision or a conflicting/unconfirmed publish (`publishPending`). Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
+        description: |
+          Canonical-name collision (including a sibling whose name differs only
+          by letter case), a read-only target or new parent
+          (`incompatibleTagTaxonomy`), or a conflicting/unconfirmed publish
+          (`publishPending`). A target that is read-only only because of
+          `ambiguousPath` may still be renamed, re-parented, or deleted so the
+          duplicate can be resolved. This PATCH never accepts a read-only tag,
+          including an ambiguous one, as the new `parentId`. Also returned as
+          `semrushProvisioningIncomplete` when the brand has no Semrush
+          sub-workspace yet.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

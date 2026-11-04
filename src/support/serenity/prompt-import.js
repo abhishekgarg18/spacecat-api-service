@@ -26,6 +26,7 @@ import {
   normalizeTagName,
 } from './prompt-tags.js';
 import { ensureChildren, ensureDimensionRoots } from './tag-tree.js';
+import { hasSameTagMatchKey, tagNameMatchKey } from './tag-compatibility.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -802,6 +803,55 @@ function assertCsvTagLimit(row) {
 }
 
 /**
+ * Resolves one CSV name under one parent to its tag id. Rows resolved in
+ * parallel share `levelCache`, keyed by the classifier fold, so case variants
+ * of one new name wait for a single create instead of racing to make an
+ * `ambiguousPath` pair. A failed lookup leaves the cache so a later row retries.
+ *
+ * @param {{ transport: SerenityTransport, workspaceId: string, projectId: string,
+ *   log: object, deadline: number, levelCache: Map<string, Promise<string>> }} ctx
+ * @param {string} parentId - Parent tag id.
+ * @param {string} name - Normalized CSV name.
+ * @param {string} label - Level name for the read-back error.
+ * @returns {Promise<string>} The tag id.
+ */
+async function resolveCsvLevelTag(ctx, parentId, name, label) {
+  const {
+    transport, workspaceId, projectId, log, deadline, levelCache,
+  } = ctx;
+  const key = [projectId, parentId, tagNameMatchKey(name)].join('\0');
+  let pending = levelCache.get(key);
+  if (!pending) {
+    pending = ensureChildren(
+      transport,
+      workspaceId,
+      projectId,
+      parentId,
+      [name],
+      log,
+      undefined,
+      undefined,
+      { retryServiceUnavailableOnce: true, deadline, matchEquivalentName: hasSameTagMatchKey },
+    ).then((level) => {
+      const id = level.byName.get(name);
+      if (!id) {
+        throw new Error(`${label} "${name}" was not readable after creation`);
+      }
+      return id;
+    });
+    levelCache.set(key, pending);
+  }
+  try {
+    return await pending;
+  } catch (error) {
+    if (levelCache.get(key) === pending) {
+      levelCache.delete(key);
+    }
+    throw error;
+  }
+}
+
+/**
  * Resolves CSV category/subcategory/custom-tag names to durable upstream ids.
  * The prompt-only retry option leaves Brand Management tag behavior unchanged.
  *
@@ -812,6 +862,8 @@ function assertCsvTagLimit(row) {
  * @param {object} log - Structured logger.
  * @param {number} deadline - Absolute work deadline in epoch milliseconds.
  * @param {Map<string, Promise<Map<string, string>>>} [rootsByProject] - Optional root cache.
+ * @param {Map<string, Promise<string>>} [levelCache] - Optional per-level tag-id cache shared
+ *   by the rows of one import; see {@link resolveCsvLevelTag}.
  * @returns {Promise<string[]>} Resolved leaf tag ids for the prompt.
  */
 export async function resolveCsvPromptTags(
@@ -822,6 +874,7 @@ export async function resolveCsvPromptTags(
   log,
   deadline,
   rootsByProject,
+  levelCache = new Map(),
 ) {
   const category = row.category
     ? normalizeAuthoredTagName(row.category, 'category')
@@ -860,6 +913,9 @@ export async function resolveCsvPromptTags(
   }
   const categoryRootId = roots.get(DIMENSION.CATEGORY);
   const tagRootId = roots.get(DIMENSION.TAG);
+  const ctx = {
+    transport, workspaceId, projectId, log, deadline, levelCache,
+  };
 
   // Category, subcategory, and every custom segment are validated above before any
   // taxonomy helper can create roots or an earlier path segment.
@@ -869,40 +925,11 @@ export async function resolveCsvPromptTags(
     if (!categoryRootId) {
       throw new Error('Required prompt tag roots are unavailable');
     }
-    const categoryLevel = await ensureChildren(
-      transport,
-      workspaceId,
-      projectId,
-      categoryRootId,
-      [category],
-      log,
-      undefined,
-      undefined,
-      { retryServiceUnavailableOnce: true, deadline },
-    );
-    const categoryId = categoryLevel.byName.get(category);
-    if (!categoryId) {
-      throw new Error(`Category "${category}" was not readable after creation`);
-    }
+    const categoryId = await resolveCsvLevelTag(ctx, categoryRootId, category, 'Category');
     tagIds.push(categoryId);
 
     if (subcategory) {
-      const subcategoryLevel = await ensureChildren(
-        transport,
-        workspaceId,
-        projectId,
-        categoryId,
-        [subcategory],
-        log,
-        undefined,
-        undefined,
-        { retryServiceUnavailableOnce: true, deadline },
-      );
-      const subcategoryId = subcategoryLevel.byName.get(subcategory);
-      if (!subcategoryId) {
-        throw new Error(`Subcategory "${subcategory}" was not readable after creation`);
-      }
-      tagIds.push(subcategoryId);
+      tagIds.push(await resolveCsvLevelTag(ctx, categoryId, subcategory, 'Subcategory'));
     }
   }
 
@@ -913,22 +940,7 @@ export async function resolveCsvPromptTags(
     let parentId = tagRootId;
     for (const segment of family) {
       // eslint-disable-next-line no-await-in-loop
-      const level = await ensureChildren(
-        transport,
-        workspaceId,
-        projectId,
-        parentId,
-        [segment],
-        log,
-        undefined,
-        undefined,
-        { retryServiceUnavailableOnce: true, deadline },
-      );
-      const segmentId = level.byName.get(segment);
-      if (!segmentId) {
-        throw new Error(`Tag "${segment}" was not readable after creation`);
-      }
-      parentId = segmentId;
+      parentId = await resolveCsvLevelTag(ctx, parentId, segment, 'Tag');
     }
     tagIds.push(parentId);
   }

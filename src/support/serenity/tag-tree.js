@@ -64,7 +64,7 @@ import {
   displayNameOfValue,
   valueSlugOfDisplayName,
 } from './prompt-tags.js';
-import { classifyTagCompatibility } from './tag-compatibility.js';
+import { classifyTagCompatibility, tagNameMatchKey } from './tag-compatibility.js';
 import {
   MAX_TREE_CONCURRENCY,
   MAX_TREE_DURATION_MS,
@@ -240,6 +240,50 @@ export async function indexLevelByName(transport, semrushWorkspaceId, projectId,
 }
 
 /**
+ * Resolves `name` to the one sibling that already denotes it, recording that
+ * sibling's id under `name` in `existing`. Creating `name` beside an equivalent
+ * sibling (e.g. a case variant) would mint an `ambiguousPath` pair that locks
+ * both tags, so the sibling is reused instead.
+ *
+ * When two or more siblings already share the {@link tagNameMatchKey} of
+ * `name`, the level is ambiguous and nothing is reused, even an exact
+ * spelling: the classifier marks every one of them read-only, so binding a
+ * prompt to any of them would hide it from filtering. Otherwise an exact
+ * spelling wins over a variant that is equivalent only through `isEquivalent`.
+ *
+ * @param {Map<string, string>} existing - level index from {@link indexLevelByName}.
+ * @param {string} name - the canonical name being resolved.
+ * @param {(storedName: string, name: string) => boolean} isEquivalent
+ * @throws {ErrorWithStatusCode} 409 when several distinct siblings match.
+ */
+export function resolveEquivalentSibling(existing, name, isEquivalent) {
+  const idsMatching = (matches) => new Set(
+    [...existing.entries()]
+      .filter(([storedName]) => matches(storedName))
+      .map(([, id]) => id),
+  );
+  const conflict = () => new ErrorWithStatusCode(
+    `multiple sibling tags match "${name}" under the requested parent `
+      + '(letter case and normalization are ignored); rename or delete the duplicate first',
+    409,
+  );
+  const key = tagNameMatchKey(name);
+  if (idsMatching((storedName) => tagNameMatchKey(storedName) === key).size > 1) {
+    throw conflict();
+  }
+  if (existing.has(name)) {
+    return;
+  }
+  const matchingIds = idsMatching((storedName) => isEquivalent(storedName, name));
+  if (matchingIds.size > 1) {
+    throw conflict();
+  }
+  if (matchingIds.size === 1) {
+    existing.set(name, /** @type {string} */ ([...matchingIds][0]));
+  }
+}
+
+/**
  * Creates the missing names under one parent and returns their ids, merged with
  * the ones that already existed. A single upstream call carries every name for
  * one parent, so the batch never straddles two parents (the wire has exactly one
@@ -280,9 +324,14 @@ export async function indexLevelByName(transport, semrushWorkspaceId, projectId,
  * @param {Map<string, string>} [initialExisting] - a level index already read
  *   by the caller, reused to avoid a duplicate upstream read.
  * @param {{ retryServiceUnavailableOnce?: boolean, deadline?: number,
- *   verificationAttempts?: number }} [options] - Prompt-processing-only guarded
- *   503 retry. Existing Brand Management callers omit this and retain the
- *   original single-create behavior.
+ *   verificationAttempts?: number,
+ *   matchEquivalentName?: (storedName: string, name: string) => boolean }} [options]
+ *   - Prompt-processing-only guarded 503 retry. Existing Brand Management
+ *   callers omit this and retain the original single-create behavior.
+ *   `matchEquivalentName`, when given, resolves a wanted name to its single
+ *   equivalent sibling via {@link resolveEquivalentSibling} instead of creating
+ *   a near-duplicate, and 409s when several siblings match, including when two
+ *   case variants already sit beside an exact spelling.
  * @returns {Promise<{ byName: Map<string, string>, createdNames: string[] }>}
  *   `byName` maps every wanted name (and any literal tree name it did not ask
  *   for) to its tag id.
@@ -302,11 +351,15 @@ export async function ensureChildren(
     retryServiceUnavailableOnce = false,
     deadline = Number.POSITIVE_INFINITY,
     verificationAttempts = 3,
+    matchEquivalentName,
   } = options;
   const existing = initialExisting
     ?? await indexLevelByName(transport, semrushWorkspaceId, projectId, parentId, log);
   const missing = [];
   for (const name of wanted) {
+    if (matchEquivalentName) {
+      resolveEquivalentSibling(existing, name, matchEquivalentName);
+    }
     if (existing.has(name)) {
       // Nothing to do — the exact wanted spelling is already there.
     } else {

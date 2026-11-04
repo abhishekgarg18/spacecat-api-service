@@ -11,7 +11,13 @@
  */
 
 import { expect } from 'chai';
-import { classifyTagCompatibility } from '../../../src/support/serenity/tag-compatibility.js';
+import {
+  classifyTagCompatibility,
+  hasSameTagMatchKey,
+  isEquivalentTagName,
+  isMutableTagTarget,
+  tagNameMatchKey,
+} from '../../../src/support/serenity/tag-compatibility.js';
 
 describe('tag compatibility classification', () => {
   it('marks duplicate sibling paths read-only consistently', () => {
@@ -76,5 +82,63 @@ describe('tag compatibility classification', () => {
     }]);
 
     expect(item.compatibility).to.deep.equal({ state: 'canonical', reason: null });
+  });
+});
+
+describe('tag name equivalence (LLMO-8979)', () => {
+  it('folds case and compatibility forms into one match key', () => {
+    expect(tagNameMatchKey('Academic Research')).to.equal('academic research');
+    expect(tagNameMatchKey('ﬁnance')).to.equal('finance');
+  });
+
+  it('treats a stored case variant as equivalent to the canonical name', () => {
+    expect(isEquivalentTagName('Academic Research', 'Academic research')).to.equal(true);
+    expect(isEquivalentTagName('  Academic   research ', 'Academic research')).to.equal(true);
+    expect(isEquivalentTagName('Academic Studies', 'Academic research')).to.equal(false);
+  });
+
+  it('never matches a missing stored name against a real name', () => {
+    expect(isEquivalentTagName(undefined, 'Academic research')).to.equal(false);
+  });
+
+  it('treats a stored compatibility form the classifier folds as equivalent', () => {
+    expect(isEquivalentTagName('Plan ２０２４', 'Plan 2024')).to.equal(true);
+  });
+
+  it('matches only what the classifier folds for reuse', () => {
+    expect(hasSameTagMatchKey('Academic Research', 'Academic research')).to.equal(true);
+    expect(hasSameTagMatchKey('Plan ２０２４', 'Plan 2024')).to.equal(true);
+    expect(hasSameTagMatchKey('Running:Shoes', 'Running Shoes')).to.equal(false);
+    expect(hasSameTagMatchKey('Running__Shoes', 'Running Shoes')).to.equal(false);
+    expect(hasSameTagMatchKey(undefined, 'Academic research')).to.equal(false);
+  });
+
+  it('classifies case-only sibling duplicates as ambiguous', () => {
+    const items = classifyTagCompatibility([
+      { id: 'upper', name: 'Academic Research', path: [{ id: 'tag', name: 'tag' }] },
+      { id: 'lower', name: 'Academic research', path: [{ id: 'tag', name: 'tag' }] },
+    ]);
+    expect(items.map((item) => item.compatibility.reason))
+      .to.deep.equal(['ambiguousPath', 'ambiguousPath']);
+  });
+});
+
+describe('isMutableTagTarget (LLMO-8979)', () => {
+  it('allows canonical and missing targets', () => {
+    expect(isMutableTagTarget({ compatibility: { state: 'canonical', reason: null } }))
+      .to.equal(true);
+    expect(isMutableTagTarget(undefined)).to.equal(true);
+  });
+
+  it('allows an ambiguousPath target so a rename or delete can clear the conflict', () => {
+    expect(isMutableTagTarget({ compatibility: { state: 'readOnly', reason: 'ambiguousPath' } }))
+      .to.equal(true);
+  });
+
+  it('blocks every other read-only reason', () => {
+    for (const reason of ['separatorInName', 'caseVariantRoot']) {
+      expect(isMutableTagTarget({ compatibility: { state: 'readOnly', reason } }))
+        .to.equal(false);
+    }
   });
 });

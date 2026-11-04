@@ -28,7 +28,9 @@ import {
   findTagsInTree,
   assertParentWithinDimension,
   collectSubtreeIds,
+  resolveEquivalentSibling,
 } from '../../../src/support/serenity/tag-tree.js';
+import { isEquivalentTagName } from '../../../src/support/serenity/tag-compatibility.js';
 import {
   DIMENSION,
   INTENT_ROOT_NAME,
@@ -361,6 +363,129 @@ describe('serenity tag-tree', () => {
       expect(transport.createProjectTags.secondCall.args[2]).to.deep.equal(['B']);
       expect(byName.get('A')).to.equal('tag-a');
       expect(byName.get('B')).to.equal('tag-b');
+    });
+
+    describe('matchEquivalentName (LLMO-8979)', () => {
+      const PARENT = 'tag-root';
+      const sibling = (id, name) => ({
+        id, name, parent_id: PARENT, children_count: 0,
+      });
+
+      it('reuses a case-variant sibling instead of creating an ambiguous duplicate', async () => {
+        const transport = {
+          listProjectTags: makeListProjectTagsStub({
+            [PARENT]: [sibling('academic', 'Academic Research')],
+          }),
+          createProjectTags: sinon.stub(),
+        };
+        const { byName, createdNames } = await ensureChildren(
+          transport,
+          WS,
+          PROJECT,
+          PARENT,
+          ['Academic research'],
+          fakeLog(),
+          undefined,
+          undefined,
+          { matchEquivalentName: isEquivalentTagName },
+        );
+        expect(createdNames).to.deep.equal([]);
+        expect(byName.get('Academic research')).to.equal('academic');
+        expect(transport.createProjectTags).to.not.have.been.called;
+      });
+
+      it('409s when several case-variant siblings match the wanted name', async () => {
+        const transport = {
+          listProjectTags: makeListProjectTagsStub({
+            [PARENT]: [
+              sibling('upper', 'Academic Research'),
+              sibling('lower', 'Academic research'),
+            ],
+          }),
+          createProjectTags: sinon.stub(),
+        };
+        await expect(ensureChildren(
+          transport,
+          WS,
+          PROJECT,
+          PARENT,
+          ['ACADEMIC RESEARCH'],
+          fakeLog(),
+          undefined,
+          undefined,
+          { matchEquivalentName: isEquivalentTagName },
+        )).to.be.rejectedWith(/multiple sibling tags match/)
+          .and.eventually.have.property('status', 409);
+        expect(transport.createProjectTags).to.not.have.been.called;
+      });
+
+      it('keeps exact-name resolution, and creates case variants, when the option is absent', async () => {
+        const transport = {
+          listProjectTags: makeListProjectTagsStub({
+            [PARENT]: [sibling('academic', 'Academic Research')],
+          }),
+          createProjectTags: sinon.stub().resolves([
+            { id: 'variant', name: 'Academic research', parent_id: PARENT },
+          ]),
+        };
+        const { createdNames } = await ensureChildren(
+          transport,
+          WS,
+          PROJECT,
+          PARENT,
+          ['Academic research'],
+          fakeLog(),
+        );
+        expect(createdNames).to.deep.equal(['Academic research']);
+      });
+    });
+  });
+
+  describe('resolveEquivalentSibling', () => {
+    it('leaves an exact match untouched beside a normalization-only variant', () => {
+      const existing = new Map([['Running Shoes', 'exact'], ['Running_Shoes', 'other']]);
+      resolveEquivalentSibling(existing, 'Running Shoes', isEquivalentTagName);
+      expect(existing.get('Running Shoes')).to.equal('exact');
+    });
+
+    it('409s on the exact spelling when a case twin already exists (Option A)', () => {
+      const existing = new Map([['Academic research', 'exact'], ['Academic Research', 'other']]);
+      expect(() => resolveEquivalentSibling(existing, 'Academic research', isEquivalentTagName))
+        .to.throw(/letter case and normalization are ignored/)
+        .with.property('status', 409);
+    });
+
+    it('records the single equivalent sibling under the wanted name', () => {
+      const existing = new Map([['Academic Research', 'academic']]);
+      resolveEquivalentSibling(existing, 'academic research', isEquivalentTagName);
+      expect(existing.get('academic research')).to.equal('academic');
+    });
+
+    it('leaves the level unchanged when nothing matches', () => {
+      const existing = new Map([['Pricing', 'pricing']]);
+      resolveEquivalentSibling(existing, 'Academic research', isEquivalentTagName);
+      expect(existing.has('Academic research')).to.equal(false);
+      expect(existing.size).to.equal(1);
+    });
+
+    it('409s when distinct sibling ids match, and says how to clear it', () => {
+      const existing = new Map([['Academic Research', 'upper'], ['ACADEMIC RESEARCH', 'caps']]);
+      expect(() => resolveEquivalentSibling(existing, 'academic research', isEquivalentTagName))
+        .to.throw(/multiple sibling tags match "academic research".*rename or delete/)
+        .with.property('status', 409);
+    });
+
+    it('409s when distinct normalization-only variants match a missing name', () => {
+      const existing = new Map([['Running_Shoes', 'underscore'], ['Running:Shoes', 'colon']]);
+      expect(() => resolveEquivalentSibling(existing, 'Running Shoes', isEquivalentTagName))
+        .to.throw(/multiple sibling tags match "Running Shoes"/)
+        .with.property('status', 409);
+    });
+
+    it('treats two spellings of the same id as one match', () => {
+      const existing = new Map([['Academic Research', 'same'], ['ACADEMIC RESEARCH', 'same']]);
+      resolveEquivalentSibling(existing, 'academic research', isEquivalentTagName);
+      expect(existing.get('academic research')).to.equal('same');
     });
   });
 
