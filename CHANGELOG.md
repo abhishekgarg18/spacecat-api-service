@@ -1,3 +1,10 @@
+## [1.919.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.919.0...v1.919.1) (2026-11-04)
+
+
+### Bug Fixes
+
+* **serenity:** recover inconsistent CSV taxonomy reads ([#369](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/369)) ([05e7ad6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/05e7ad615b530b185011fed5bd856af2e14df590)), closes [#356](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/356) [#356](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/356) [#356](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/356) [#356](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/356) [#356](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/356)
+
 # [1.919.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.918.0...v1.919.0) (2026-11-04)
 
 
