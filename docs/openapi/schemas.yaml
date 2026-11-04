@@ -2085,10 +2085,14 @@ HoolihanEvents:
   items:
     $ref: '#/HoolihanEvent'
 ProcessingStatus:
+  description: |
+    `ignored` means the event was well-formed but not relevant to the handler
+    (e.g. an `ims-group-changed` event that is not an org leave), so it was not queued.
   type: string
   enum:
     - 'accepted'
     - 'rejected'
+    - 'ignored'
   example: 'accepted'
 FulfillmentProcessingResults:
   type: array
@@ -2098,11 +2102,13 @@ FulfillmentProcessingResults:
       - status
     properties:
       status:
-        description: The acceptance status (whether or not the event was accepted for processing)
+        description: The acceptance status (whether the event was queued, rejected or ignored)
         $ref: '#/ProcessingStatus'
       requestId:
-        description: The request ID
-        $ref: '#/Id'
+        description: >-
+          Identifier of the event: the fulfillment external request ID, or the IMS
+          request ID or event GUID. Not necessarily a UUID.
+        type: string
   example:
     - status: 'accepted'
       requestId: '123e4567-e89b-12d3-a456-426614174000'

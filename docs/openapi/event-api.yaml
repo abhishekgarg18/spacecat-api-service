@@ -32,6 +32,64 @@ process-fulfillment-events:
     security:
       - admin_key: [ ]
 
+process-typed-fulfillment-events:
+  parameters:
+    - name: eventType
+      in: path
+      required: true
+      description: |
+        The Hoolihan topic the events were delivered from. It selects the
+        fulfillment-worker handler that processes the queued events.
+      schema:
+        type: string
+        enum:
+          - edge-delivery-services
+          - aem-sites-optimizer
+          - llm-optimizer
+          - ims-group-changed
+  post:
+    tags:
+      - hooks
+    summary: Process Hoolihan events for a specific event type
+    description: |
+      Processes an array of Hoolihan-delivered events and queues them for the
+      fulfillment worker handler that matches `eventType`.
+
+      For `ims-group-changed` (IMS `group_changed` notifications), only events
+      in which users leave an org are queued: `event_code` `ETS_GROUP_LEAVE` on the
+      `_everybody` group, excluding `reason` `PROFILE_MERGE`. The worker then
+      revokes every active user-level FACS access mapping that the departing users
+      hold in that org. Every other notification is reported as `ignored`. The
+      queued message carries only the fields the worker needs, so optional PII
+      such as `pers_email` is never forwarded. Because these events revoke
+      access, `ims-group-changed` accepts only legacy API key callers (the
+      route-scoped key the Hoolihan integration uses); any other caller receives
+      403 before the envelope is validated.
+    operationId: processTypedFulfillmentEvents
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/HoolihanEvents'
+    responses:
+      '202':
+        description: Accepted for processing
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/FulfillmentProcessingResults'
+      '400':
+        $ref: './responses.yaml#/400-bad-hoolihan-event'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - admin_key: [ ]
+
 intake-abv-onboarding:
   post:
     tags:

@@ -11,12 +11,13 @@
  */
 
 import { hasText, isObject } from '@adobe-aem-sites/spacecat-shared-utils';
-import { createResponse } from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { createResponse, forbidden } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 /**
  * Fulfillment controller. Provides a method to handle fulfillment_completed
- * events from the Fulfillment Gateway. Events are queued for processing onto
- * the provided SQS queue URL.
+ * events from the Fulfillment Gateway, and IMS `group_changed` notifications
+ * (event type `ims-group-changed`), both delivered by Hoolihan. Events are queued
+ * for processing onto the provided SQS queue URL.
  *
  * @param {UniversalContext} context - The context object.
  * @param {object} context.env - The environment object.
@@ -35,12 +36,76 @@ function FulfillmentController(context) {
   const INVALID_EVENT_ERROR_CODE = 'INVALID_HOOLIHAN_EVENT';
   const ACCEPTED = 'accepted';
   const REJECTED = 'rejected';
+  const IGNORED = 'ignored';
+  const IMS_ORG_ID_RE = /^[A-Za-z0-9]+@AdobeOrg$/i;
+  const MAX_EVENT_ID_LENGTH = 128;
+  const NO_REQUEST_ID = 'no-request-id';
 
   const FULFILLMENT_EVENT_TYPES = {
     EDGE_DELIVERY_SERVICES: 'edge-delivery-services',
     AEM_SITES_OPTIMIZER: 'aem-sites-optimizer',
     LLM_OPTIMIZER: 'llm-optimizer',
+    // Must match IMS_GROUP_CHANGED_EVENT_TYPE in spacecat-fulfillment-worker.
+    IMS_GROUP_CHANGED: 'ims-group-changed',
   };
+
+  /**
+   * `ims_group_changed` is a high-volume topic, so only events that can revoke
+   * grants are queued: a user leaving the org (`ETS_GROUP_LEAVE` on the special
+   * `_everybody` group). Profile consolidation (`reason: PROFILE_MERGE`) is not a
+   * real departure and is skipped, matching MAC's own handling.
+   */
+  function isOrgLeaveCandidate(event) {
+    return event.event_code === 'ETS_GROUP_LEAVE'
+      && event.group_name === '_everybody'
+      && event.reason !== 'PROFILE_MERGE';
+  }
+
+  /**
+   * Returns why an org-leave candidate cannot be queued, or null when it can.
+   */
+  function orgLeaveDefect(event) {
+    if (!IMS_ORG_ID_RE.test(event.enrolling_entity ?? '')) {
+      return 'invalid enrolling_entity';
+    }
+    if (!Array.isArray(event.mem_rem) || !event.mem_rem.some(hasText)) {
+      return 'no user ids in mem_rem';
+    }
+    return null;
+  }
+
+  /** Forwards an event identifier only when it is a non-empty string, capped in length. */
+  function eventId(value) {
+    return hasText(value) ? value.slice(0, MAX_EVENT_ID_LENGTH) : undefined;
+  }
+
+  /** Forwards the notification timestamp only when it is numeric. */
+  function numericTimestamp(value) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value;
+    }
+    return typeof value === 'string' && /^\d+$/.test(value) ? value : undefined;
+  }
+
+  /**
+   * Builds the queued message for an org-leave event. Only the fields the worker
+   * needs are forwarded, so optional PII on the notification (e.g. `pers_email`
+   * on the `_ext` topic) never reaches SQS.
+   */
+  function toOrgLeaveMessage(event, eventType) {
+    return {
+      fulfillment_event_type: eventType,
+      // The worker's generic error logging keys on owner_id.
+      owner_id: event.enrolling_entity,
+      event_code: event.event_code,
+      group_name: event.group_name,
+      enrolling_entity: event.enrolling_entity,
+      mem_rem: [...new Set(event.mem_rem.filter(hasText).map((userId) => userId.trim()))],
+      request_id: eventId(event.request_id),
+      event_guid: eventId(event.event_guid),
+      notif_dts: numericTimestamp(event.notif_dts),
+    };
+  }
 
   async function queueEventsForProcessing(hoolihanEventArray, eventType) {
     if (!Array.isArray(hoolihanEventArray)) {
@@ -60,6 +125,30 @@ function FulfillmentController(context) {
         // Parse the event payload from Base64 to JSON
         const eventContent = Buffer.from(hoolihanEvent.value.content, 'base64').toString('utf-8');
         const fulfillmentEvent = JSON.parse(eventContent);
+
+        if (eventType === FULFILLMENT_EVENT_TYPES.IMS_GROUP_CHANGED) {
+          if (!isObject(fulfillmentEvent)) {
+            throw new Error('Invalid event, content must be a JSON object');
+          }
+          const requestId = eventId(fulfillmentEvent.request_id)
+            || eventId(fulfillmentEvent.event_guid)
+            || NO_REQUEST_ID;
+          if (!isOrgLeaveCandidate(fulfillmentEvent)) {
+            validationStatus.push({ status: IGNORED, requestId });
+            return null;
+          }
+          const defect = orgLeaveDefect(fulfillmentEvent);
+          if (defect) {
+            // A leave event that cannot be acted on may mean a payload change upstream.
+            log.warn(`Ignoring org-leave event (requestId: ${requestId}): ${defect}`);
+            validationStatus.push({ status: IGNORED, requestId });
+            return null;
+          }
+          const message = toOrgLeaveMessage(fulfillmentEvent, eventType);
+          log.info(`Queueing org-leave event for org ${message.enrolling_entity} (requestId: ${requestId}, users: ${message.mem_rem.length})`);
+          validationStatus.push({ status: ACCEPTED, requestId });
+          return message;
+        }
 
         // Add fulfillment_event_type to the event
         fulfillmentEvent.fulfillment_event_type = eventType;
@@ -119,11 +208,21 @@ function FulfillmentController(context) {
         });
       }
 
+      // Org-leave events revoke grants downstream, so only legacy API key callers (the
+      // Hoolihan integration's route-scoped key) may submit them, not any signed-in user.
+      // This runs before the envelope is validated.
+      if (eventType === FULFILLMENT_EVENT_TYPES.IMS_GROUP_CHANGED
+        && requestContext.attributes?.authInfo?.getType?.() !== 'legacyApiKey') {
+        log.warn(`Rejected ${eventType} events from a non-legacy-API-key caller`);
+        return forbidden('Only legacy API key callers may submit this event type');
+      }
+
       const results = await queueEventsForProcessing(requestContext.data, eventType);
       const acceptedCount = countByStatus(results, ACCEPTED);
-      const rejectedCount = results.length - acceptedCount;
+      const ignoredCount = countByStatus(results, IGNORED);
+      const rejectedCount = results.length - acceptedCount - ignoredCount;
 
-      log.info(`Fulfillment events processed. Total: ${results.length} (Accepted: ${acceptedCount}, Rejected: ${rejectedCount})`);
+      log.info(`Fulfillment events processed [${eventType}]. Total: ${results.length} (Accepted: ${acceptedCount}, Ignored: ${ignoredCount}, Rejected: ${rejectedCount})`);
       return createResponse(results, 202);
     } catch (error) {
       if (error.code === INVALID_EVENT_ERROR_CODE) {
