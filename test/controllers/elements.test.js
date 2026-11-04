@@ -4256,6 +4256,274 @@ describe('ElementsController', () => {
 
     beforeEach(() => {
       serviceStub.getResponseFeed = sandbox.stub().resolves(FEED_RESULT);
+      serviceStub.getLatestResponseFeed = sandbox.stub().resolves({
+        date: '2026-09-08',
+        model: 'search-gpt',
+        runIds: ['00000000-0000-4000-8000-000000000001'],
+        projects: [{
+          projectId: PROJECT_ID_A,
+          runIds: ['00000000-0000-4000-8000-000000000001'],
+        }],
+      });
+    });
+
+    it('discovers exact daily input and complete native identity with existing brand authorization', async () => {
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      expect(res.headers.get('cache-control')).to.equal('no-store');
+      expect(await res.json()).to.include({ available: true, date: '2026-09-08', model: 'search-gpt' });
+      expect(serviceStub.getLatestResponseFeed).to.have.been.calledOnceWith(
+        SUB_WORKSPACE_ID,
+        sinon.match({ projectIds: [PROJECT_ID_A] }),
+      );
+      expect(serviceStub.getResponseFeed).not.to.have.been.called;
+    });
+
+    it('only advertises markets contributing rows on the selected date', async () => {
+      const ctx = validContext({
+        url: feedUrl('?latest=true'),
+        brandSemrushProjects: [
+          marketProject(),
+          marketProject({
+            getSemrushProjectId: () => PROJECT_ID_B,
+            getGeoTargetId: () => 2756,
+            getLanguageCode: () => 'de',
+          }),
+        ],
+      });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      const body = await res.json();
+      expect(body.markets).to.deep.equal([{
+        geoTargetId: 2840,
+        languageCode: 'en',
+        region: 'US',
+        runIds: ['00000000-0000-4000-8000-000000000001'],
+      }]);
+      expect(body).not.to.have.property('projects');
+      expect(serviceStub.getLatestResponseFeed).to.have.been.calledOnceWith(
+        SUB_WORKSPACE_ID,
+        sinon.match({ projectIds: [PROJECT_ID_A, PROJECT_ID_B] }),
+      );
+    });
+
+    [502, 503].forEach((status) => {
+      it(`maps discovery service failure ${status} to 502 instead of claiming no history`, async () => {
+        serviceStub.getLatestResponseFeed.rejects(new MockElementsTransportError(status, 'upstream failed'));
+        const ctx = validContext({ url: feedUrl('?latest=true') });
+        const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(res.status).to.equal(502);
+        expect(await res.json()).not.to.have.property('available');
+        expect(serviceStub.getLatestResponseFeed).to.have.been.calledOnce;
+      });
+    });
+
+    it('preserves a discovery upstream 404 as elementsNotFound, never no-history', async () => {
+      serviceStub.getLatestResponseFeed.rejects(new MockElementsTransportError(404, 'not found'));
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(404);
+      const body = await res.json();
+      expect(body.error).to.equal('elementsNotFound');
+      expect(body).not.to.have.property('available');
+      expect(serviceStub.getLatestResponseFeed).to.have.been.calledOnce;
+      expect(serviceStub.getResponseFeed).not.to.have.been.called;
+    });
+
+    it('advertises a shared market once when only one of its projects contributes rows', async () => {
+      const ctx = validContext({
+        url: feedUrl('?latest=true'),
+        brandSemrushProjects: [
+          marketProject(),
+          marketProject({ getSemrushProjectId: () => PROJECT_ID_B }),
+        ],
+      });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.markets).to.deep.equal([{
+        geoTargetId: 2840,
+        languageCode: 'en',
+        region: 'US',
+        runIds: ['00000000-0000-4000-8000-000000000001'],
+      }]);
+      expect(serviceStub.getLatestResponseFeed).to.have.been.calledOnceWith(
+        SUB_WORKSPACE_ID,
+        sinon.match({ projectIds: [PROJECT_ID_A, PROJECT_ID_B] }),
+      );
+    });
+
+    it('returns authoritative no-history without querying a response page', async () => {
+      serviceStub.getLatestResponseFeed.resolves(null);
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(await res.json()).to.deep.equal({ available: false });
+    });
+
+    it('does not expose discovery to an unauthorized organization caller', async () => {
+      accessControlHasAccessStub.resolves(false);
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(403);
+      expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+      expect(ctx.dataAccess.BrandSemrushProject.allByBrandId).not.to.have.been.called;
+      expect(createElementsServiceStub).not.to.have.been.called;
+      expect(createElementsTransportStub).not.to.have.been.called;
+    });
+
+    it('rejects a foreign-organization brand before project or Elements storage I/O', async () => {
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      getBrandIdentityStub.resolves(null);
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(404);
+      expect(ctx.dataAccess.BrandSemrushProject.allByBrandId).not.to.have.been.called;
+      expect(getBrandIdentityStub).to.have.been.calledOnceWith(
+        ORG_ID,
+        BRAND_ID,
+        ctx.dataAccess.services.postgrestClient,
+      );
+      expect(createElementsServiceStub).not.to.have.been.called;
+      expect(createElementsTransportStub).not.to.have.been.called;
+      expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+      expect(serviceStub.getResponseFeed).not.to.have.been.called;
+    });
+
+    it('rejects discovery with only unmappable live markets, not claiming no history', async () => {
+      const log = fakeLog();
+      const ctx = validContext({
+        url: feedUrl('?latest=true'),
+        brandSemrushProjects: [marketProject({ getGeoTargetId: () => 999999999 })],
+      });
+      const res = await ElementsController(ctx, log, ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(404);
+      expect(await res.json()).not.to.have.property('available');
+      expect(createElementsServiceStub).not.to.have.been.called;
+      expect(log.warn).to.have.been.calledWith(
+        'Brand Claims discovery excluded unmapped live projects',
+        sinon.match({ liveProjectCount: 1, excludedProjectCount: 1 }),
+      );
+    });
+
+    it('fails explicitly when a live market has no project identifier', async () => {
+      const ctx = validContext({
+        url: feedUrl('?latest=true'),
+        brandSemrushProjects: [marketProject({ getSemrushProjectId: () => null })],
+      });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(502);
+      expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+    });
+
+    it('excludes unmapped project identities from the discovered dataset', async () => {
+      const log = fakeLog();
+      const ctx = validContext({
+        url: feedUrl('?latest=true'),
+        brandSemrushProjects: [
+          marketProject(),
+          marketProject({
+            getSemrushProjectId: () => 'unmapped', getGeoTargetId: () => 999999999,
+          }),
+        ],
+      });
+      const res = await ElementsController(ctx, log, ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      expect((await res.json()).available).to.equal(true);
+      expect(serviceStub.getLatestResponseFeed.firstCall.args[1].projectIds)
+        .to.deep.equal([PROJECT_ID_A]);
+      const warnings = log.warn.getCalls().filter(({ args }) => (
+        args[0] === 'Brand Claims discovery excluded unmapped live projects'
+      ));
+      expect(warnings).to.have.length(1);
+      const metadata = warnings[0].args[1];
+      expect(metadata).to.have.all.keys('requestId', 'brandIdHash', 'liveProjectCount', 'excludedProjectCount');
+      expect(metadata).to.include({
+        requestId: 'req-1', liveProjectCount: 2, excludedProjectCount: 1,
+      });
+      expect(metadata.brandIdHash).to.match(/^[a-f0-9]{12}$/);
+    });
+
+    it('enforces the outbound byte ceiling on native descriptors too', async () => {
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      const res = await ElementsController(ctx, fakeLog(), {
+        ...ENV, BRAND_CLAIMS_MAX_OUTBOUND_BYTES: '40',
+      }).listResponseFeed(ctx);
+      expect(res.status).to.equal(502);
+    });
+
+    it('rejects latest discovery through the legacy HEAD operation', async () => {
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(400);
+    });
+
+    it('returns authoritative absence when no live projects are registered', async () => {
+      const ctx = validContext({ url: feedUrl('?latest=true'), brandSemrushProjects: [] });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(await res.json()).to.deep.equal({ available: false });
+      expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+    });
+
+    it('accepts a daily GET without relabeling its requested execution date', async () => {
+      const ctx = validContext({ url: feedUrl('?date=2026-09-08') });
+      serviceStub.getResponseFeed.resolves({
+        ...FEED_RESULT, data: [{ ...FEED_RESULT.data[0], date: '2026-09-08' }],
+      });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      expect((await res.json()).slice.date).to.equal('2026-09-08');
+    });
+
+    it('retains the legacy Monday-only HEAD contract', async () => {
+      const ctx = validContext({ url: feedUrl('?date=2026-09-08') });
+      const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(400);
+    });
+
+    [
+      '?latest=false', '?latest=TRUE', '?latest=true&date=2026-09-07', '?latest=true&pageSize=1',
+      '?latest=true&geoTargetId=2840&languageCode=en',
+    ].forEach((query) => {
+      it(`rejects an ambiguous latest selection ${query}`, async () => {
+        const ctx = validContext({ url: feedUrl(query) });
+        const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(res.status).to.equal(400);
+      });
+    });
+
+    ['EN', ' en '].forEach((languageCode) => {
+      it(`normalizes dated brand attribution for project language ${JSON.stringify(languageCode)}`, async () => {
+        const ctx = validContext({
+          url: feedUrl('?date=2026-09-07'),
+          brandSemrushProjects: [
+            marketProject(),
+            marketProject({
+              getSemrushProjectId: () => PROJECT_ID_B,
+              getLanguageCode: () => languageCode,
+            }),
+          ],
+        });
+        const data = [
+          FEED_RESULT.data[0], { ...FEED_RESULT.data[0], projectId: PROJECT_ID_B },
+        ];
+        serviceStub.getResponseFeed.resolves({
+          data,
+          page: {
+            offset: 0, pageSize: 500, returned: 2, rowCount: 2, nextOffset: null,
+          },
+        });
+        const log = fakeLog();
+        const res = await ElementsController(ctx, log, ENV).listResponseFeed(ctx);
+        expect(res.status).to.equal(200);
+        const body = await res.json();
+        const market = { geoTargetId: 2840, languageCode: 'en', region: 'US' };
+        expect(body.data.map((entry) => entry.market)).to.deep.equal([market, market]);
+        expect(body.slice.markets).to.deep.equal([
+          market, { ...market, languageCode: languageCode.trim() },
+        ]);
+        expect(serviceStub.getResponseFeed).to.have.been.calledOnceWith(SUB_WORKSPACE_ID, sinon.match({ date: '2026-09-07' }));
+        expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+        expect(log.warn).not.to.have.been.called;
+      });
     });
 
     it('returns brand totals without dropping unknown, deleted, or non-country project rows', async () => {
@@ -4787,7 +5055,6 @@ describe('ElementsController', () => {
     [
       '?languageCode=en&date=2026-09-07',
       '?geoTargetId=2840&date=2026-09-07',
-      '?geoTargetId=2840&languageCode=en&date=2026-09-08',
       '?geoTargetId=2840&languageCode=en&date=bad',
       '?geoTargetId=2840&languageCode=en&date=2026-09-07&pageSize=501',
       '?geoTargetId=2840&languageCode=en&date=2026-09-07&offset=-1',

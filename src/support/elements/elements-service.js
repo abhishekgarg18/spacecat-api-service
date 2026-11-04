@@ -58,6 +58,7 @@ import {
   transformCitedDomainsResponse,
   transformCitedDomainsResponses,
   buildBrandClaimsResponsesPayload,
+  buildBrandClaimsLatestPayload,
   transformBrandClaimsResponsesResponse,
   DEFAULT_BRAND_CLAIMS_PAGE_SIZE,
   buildSubredditsPayload,
@@ -170,6 +171,11 @@ const BRAND_CLAIMS_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 // retries the failed page as a separate bounded request.
 const BRAND_CLAIMS_TIMEOUT_MS = 20_000;
 const BRAND_CLAIMS_MAX_RETRIES = 0;
+const BRAND_CLAIMS_DISCOVERY_MAX_PROJECTS = 100;
+const BRAND_CLAIMS_DISCOVERY_BUDGET_MS = 25_000;
+export const BRAND_CLAIMS_DISCOVERY_CONCURRENCY = 4;
+const BRAND_CLAIMS_DISCOVERY_MAX_ROWS = 20_000;
+const BRAND_CLAIMS_DISCOVERY_DATE_TOLERANCE_MS = 86_400_000;
 const URL_INSPECTOR_MAX_TREND_WEEKS = 8;
 
 // Source Analysis (LLMO-7736): bounded fan-out width for the eight-element dashboard
@@ -534,7 +540,7 @@ export function createElementsService(transport, log) {
     return { success: true, value: normalized };
   }
 
-  return {
+  const service = {
     ...createProductAnalysisService(transport, log),
     /**
      * Fetches filter dimensions for the URL Inspector dashboard. Topic options come
@@ -735,7 +741,7 @@ export function createElementsService(transport, log) {
      * @param {string} workspaceId - Server-resolved Semrush sub-workspace UUID.
      * @param {object} params
      * @param {string} [params.projectId] - Server-resolved project; omitted for brand scope.
-     * @param {string} params.date - Exact selected Monday (YYYY-MM-DD).
+     * @param {string} params.date - Exact selected execution date (YYYY-MM-DD).
      * @param {number} params.offset - Non-negative row offset.
      * @param {number} params.pageSize - Page size in 1..500.
      * @returns {Promise<{data: object[], page: object}>}
@@ -746,6 +752,7 @@ export function createElementsService(transport, log) {
       offset = 0,
       pageSize = DEFAULT_BRAND_CLAIMS_PAGE_SIZE,
       maxUpstreamBytes = BRAND_CLAIMS_UPSTREAM_MAX_BYTES,
+      timeoutMs = BRAND_CLAIMS_TIMEOUT_MS,
     }) {
       const raw = await transport.fetchElement(
         workspaceId,
@@ -754,7 +761,7 @@ export function createElementsService(transport, log) {
           projectId, date, offset, pageSize,
         }),
         {
-          timeoutMs: BRAND_CLAIMS_TIMEOUT_MS,
+          timeoutMs,
           maxRetries: BRAND_CLAIMS_MAX_RETRIES,
           maxResponseBytes: maxUpstreamBytes,
           redactWorkspaceInErrors: true,
@@ -786,6 +793,105 @@ export function createElementsService(transport, log) {
           rowCount,
           nextOffset: consumed < rowCount ? consumed : null,
         },
+      };
+    },
+    async getLatestResponseFeed(workspaceId, {
+      projectIds, maxUpstreamBytes = BRAND_CLAIMS_UPSTREAM_MAX_BYTES,
+    }) {
+      const owned = new Set(projectIds);
+      if (owned.size > BRAND_CLAIMS_DISCOVERY_MAX_PROJECTS) {
+        throw new ElementsTransportError(
+          502,
+          `Brand Claims discovery exceeds ${BRAND_CLAIMS_DISCOVERY_MAX_PROJECTS} owned projects`,
+        );
+      }
+      const startedAt = Date.now();
+      const deadline = startedAt + BRAND_CLAIMS_DISCOVERY_BUDGET_MS;
+      const latestAllowedDay = new Date(startedAt + BRAND_CLAIMS_DISCOVERY_DATE_TOLERANCE_MS)
+        .toISOString().slice(0, 10);
+      let failed;
+      const remaining = () => {
+        if (failed) {
+          throw failed;
+        }
+        const milliseconds = deadline - Date.now();
+        if (milliseconds <= 0) {
+          throw new ElementsTransportError(503, 'Brand Claims discovery time budget exceeded');
+        }
+        return Math.min(milliseconds, BRAND_CLAIMS_TIMEOUT_MS);
+      };
+      const dates = await mapWithConcurrency(
+        [...owned],
+        BRAND_CLAIMS_DISCOVERY_CONCURRENCY,
+        async (projectId) => {
+          try {
+            const raw = await transport.fetchElement(
+              workspaceId,
+              ELEMENT_IDS.BRAND_CLAIMS_RESPONSES,
+              buildBrandClaimsLatestPayload(projectId),
+              {
+                timeoutMs: remaining(),
+                maxRetries: BRAND_CLAIMS_MAX_RETRIES,
+                maxResponseBytes: maxUpstreamBytes,
+                redactWorkspaceInErrors: true,
+              },
+            );
+            const { data, rowCount } = transformBrandClaimsResponsesResponse(raw);
+            if (data.length !== Math.min(rowCount, 1)
+              || data.some((row) => row.projectId !== projectId || row.model !== 'search-gpt'
+                || row.date > latestAllowedDay)) {
+              throw new ElementsTransportError(502, 'Malformed Brand Claims latest execution');
+            }
+            return data[0]?.date;
+          } catch (error) {
+            failed = error;
+            throw error;
+          }
+        },
+      );
+      const date = dates.filter(Boolean).sort().at(-1);
+      if (!date) {
+        return null;
+      }
+      const runIds = new Set();
+      const projectRuns = new Map();
+      const latestProjects = new Set([...owned].filter((_, index) => dates[index] === date));
+      let offset = 0;
+      let expectedCount;
+      do {
+        // eslint-disable-next-line no-await-in-loop -- Each offset depends on the preceding page.
+        const result = await service.getResponseFeed(workspaceId, {
+          date, offset, maxUpstreamBytes, timeoutMs: remaining(),
+        });
+        if (result.page.rowCount > BRAND_CLAIMS_DISCOVERY_MAX_ROWS
+          || (expectedCount !== undefined && result.page.rowCount !== expectedCount)) {
+          throw new ElementsTransportError(502, 'Brand Claims discovery exceeds its row budget or changed during pagination');
+        }
+        expectedCount = result.page.rowCount;
+        for (const row of result.data.filter((entry) => owned.has(entry.projectId))) {
+          if (typeof row.run_id !== 'string'
+            || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.run_id)) {
+            throw new ElementsTransportError(502, 'Brand Claims discovery requires native run UUIDs');
+          }
+          const runId = row.run_id.toLowerCase();
+          runIds.add(runId);
+          if (!projectRuns.has(row.projectId)) {
+            projectRuns.set(row.projectId, new Set());
+          }
+          projectRuns.get(row.projectId).add(runId);
+        }
+        offset = result.page.nextOffset;
+      } while (offset !== null);
+      if (runIds.size === 0 || [...latestProjects].some((id) => !projectRuns.has(id))) {
+        throw new ElementsTransportError(502, 'Brand Claims latest execution disappeared during discovery');
+      }
+      return {
+        date,
+        runIds: [...runIds].sort(),
+        model: 'search-gpt',
+        projects: [...projectRuns].map(([projectId, ids]) => ({
+          projectId, runIds: [...ids].sort(),
+        })),
       };
     },
     /**
@@ -2458,4 +2564,5 @@ export function createElementsService(transport, log) {
       return normalizeSentimentAnalysisPage('concepts', raw, page);
     },
   };
+  return service;
 }

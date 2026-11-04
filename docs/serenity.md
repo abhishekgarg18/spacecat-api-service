@@ -5,12 +5,13 @@ This document is the runtime reference for the `/v2/orgs/:spaceCatId/brands/:bra
 ## Brand Claims response feed
 
 `GET|HEAD /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses`
-requires `date=<Monday>`. Omit both `geoTargetId` and `languageCode` for a brand-wide
+requires `date=<exact execution date>` for GET, or `date=<Monday>` for legacy HEAD.
+Omit both `geoTargetId` and `languageCode` for a brand-wide
 read; supply both for the existing market read. Exactly one selector or any repeated
 query key returns 400, including repeated unknown keys or identical values.
 
 Brand mode makes one combined Elements request per page, without `project_id`.
-The existing `search-gpt` model, exact Monday bounds, and stable
+The existing `search-gpt` model, exact date bounds, and stable
 `project_id asc,prompt asc,model asc,date asc` ordering apply. It does not fan out
 over markets or re-sort rows by market. `page.rowCount` is the brand-total upstream
 count; offsets and `nextOffset` remain in that global ordering.
@@ -18,7 +19,7 @@ count; offsets and `nextOffset` remain in that global ordering.
 live owned market values and order as `GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets`.
 Each row adds `market: {geoTargetId, languageCode, region}` or `market: null` when
 its project is unknown, deleted, or not a live owned mapping. Such rows remain in
-the feed and count. No live markets returns 404 for consumer S3 fallback.
+the feed and count. No live markets returns 404 on dated reads, not proof of no history.
 Market mode adds no row or envelope keys.
 
 Attribution is server-authoritative: brand mode replaces any upstream `market`
@@ -28,7 +29,46 @@ The catalog projection deliberately uses the markets endpoint's whole-country an
 nonblank-language rules, without adding a project-ID gate. A catalog market whose
 project ID is missing remains in `slice.markets`; unmatched rows have null attribution.
 All-subnational mappings produce an empty catalog and therefore 404. Consumers
-must use the 404 status for fallback, not match the legacy market-scoped error text.
+must not interpret a dated read's 404 as authoritative absence of historical input.
+
+### Latest Claims input
+
+`GET .../brand-presence/responses?latest=true` is a no-store, customer-authorized
+discovery request; it cannot be combined with date, market or pagination parameters.
+It returns `{available: true, date, model: "search-gpt", runIds, markets}` for the
+latest usable actual execution date, regardless of report week. The canonical
+`runIds` set is collected from every selected-date page across live owned market
+projects, before any consumer sampling. Deleted/unknown/unmapped projects never
+contribute run identity. Only confirmed empty histories or no live projects return
+`{available: false}`. A 404, malformed response, missing run ID, ownership gap,
+throttling, timeout or other error must not trigger S3 fallback.
+The descriptor's `markets` contains only markets with rows on the selected date,
+each carrying its own sorted unique `runIds`. A lagging market is omitted, not
+silently advertised as covered. All-unmappable live projects return 404 (configuration
+gap), not `available: false`. Discovery validates upstream execution dates with
+one day of tolerance ahead of UTC to accommodate project-local timezones; this
+is not an allowance for future request dates on legacy HEAD. HEAD still requires
+a non-future UTC Monday and uses the prompt-usage snapshot, not discovery rows.
+The descriptor inventories visible rows;
+without a vendor completion signal, it does not prove a day's runs have finished.
+
+Discovery reads one newest row per project (concurrency 4), then only the selected
+date's pages; it never downloads full historical response corpora. Limits are
+100 projects, 20,000 date-scoped rows, 25 seconds overall, 20 seconds per call and
+the configured per-response upstream byte ceiling. The 20,000-row cap is a safety
+ceiling, not guaranteed capacity within 25 seconds: date-scoped pages are fetched
+sequentially at up to 500 rows each, and preceding project lookups consume the same
+overall budget. Time exhaustion can therefore occur well below the row cap.
+Exceeding a limit is an explicit error requiring operator attention, not an empty
+result. Discovery also emits one count-only warning when live owned projects are
+excluded because they cannot map to supported markets, including before an
+all-unmappable 404; the warning uses request/hashed-brand context, not project or
+workspace identifiers.
+
+Deploy Mystique daily-date/native-run compatibility first, this API second and the
+worker selector last. The worker freezes the actual date in its legacy `monday`
+field and carries optional `run_ids` without changing event schema 2/policy 1.
+Existing HEAD callers remain unchanged. No new worker selection flag is required.
 
 The unscoped Elements read relies on the brand-exclusive sub-workspace binding
 (`brands_semrush_sub_workspace_id_key`) and the authorization refusal when that

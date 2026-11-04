@@ -120,7 +120,8 @@ the API requires both `wrpc_set_brand_default_market` and
 `wrpc_clear_brand_default_market`. No new environment configuration is needed.
 
 The Brand Claims response feed supports a brand-wide GET/HEAD by omitting both
-`geoTargetId` and `languageCode` and supplying the selected Monday as `date`.
+`geoTargetId` and `languageCode`. GET accepts any exact execution `date` or
+`latest=true` discovery; legacy HEAD still requires a Monday as `date`.
 Paired market selectors retain the existing market response shape. Brand mode
 uses one Elements call per page, includes live market metadata, and preserves
 unknown/deleted-project rows with `market: null`. Existing page and byte limits

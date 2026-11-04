@@ -484,6 +484,36 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
     sandbox.restore();
   });
 
+  it('discovery advertises only the market contributing rows on the newest execution date', async () => {
+    const runId = '00000000-0000-4000-8000-000000000001';
+    const rows = [
+      { ...execution(indiaProject, 'India'), date: '2026-09-06', run_id: runId },
+      { ...execution(usaProject, 'US'), date: '2026-09-08', run_id: runId },
+    ];
+    interceptElements((payload) => {
+      const selected = rows.filter((row) => (payload.project_id
+        ? row.project_id === payload.project_id
+        : row.date === payload.filters.simple.CBF_date__start));
+      return new Response(JSON.stringify({
+        blocks: { data: selected, data_statistics: [{ rowCount: selected.length }] },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const response = await ctx.httpClient.s2sSentimentRead.get(feedUrl(BRAND_1_ID, 'latest=true'));
+    expect(response.status).to.equal(200);
+    expect(response.headers.get('cache-control')).to.equal('no-store');
+    expect(response.body).to.deep.equal({
+      available: true,
+      date: '2026-09-08',
+      model: 'search-gpt',
+      runIds: [runId],
+      markets: [{ ...usa, runIds: [runId] }],
+    });
+    expect(calls).to.have.length(3);
+    expect(calls.map(({ body }) => body.render_data.project_id).filter(Boolean))
+      .to.have.members([indiaProject, usaProject]);
+    expect(cache.read).not.to.have.been.called;
+  });
+
   it('keeps global project order across pages even when live market order is reversed', async () => {
     // The newest mapping (US) leads the catalog, but its project ID sorts after India's.
     const rows = [

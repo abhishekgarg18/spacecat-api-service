@@ -32,7 +32,7 @@ function invalidResponse(path) {
 }
 
 /**
- * Builds the verified brand-wide or one-project, one-Monday request for Brand Claims element
+ * Builds the verified brand-wide or one-project, exact-date request for Brand Claims element
  * ba1264b1. The transport owns the single external `render_data` wrapper.
  */
 export function buildBrandClaimsResponsesPayload({
@@ -59,6 +59,24 @@ export function buildBrandClaimsResponsesPayload({
       limit: pageSize,
       offset,
       sort_columns: [...SORT_COLUMNS],
+    },
+  };
+}
+
+export function buildBrandClaimsLatestPayload(projectId) {
+  return {
+    project_id: projectId,
+    statistics: { rowCount: { col: '*', func: 'count' } },
+    filters: {
+      simple: {},
+      ...buildAdvancedFilters([
+        { op: 'or', filters: [{ op: 'eq', val: BRAND_CLAIMS_MODEL, col: 'CBF_model' }] },
+      ]),
+    },
+    pagination: {
+      limit: 1,
+      offset: 0,
+      sort_columns: ['date desc', 'project_id asc', 'prompt asc'],
     },
   };
 }

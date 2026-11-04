@@ -3213,15 +3213,20 @@ v2-serenity-brand-presence-responses:
       schema: { type: string, minLength: 1 }
     - name: date
       in: query
-      required: true
-      description: Exact selected Monday.
+      required: false
+      description: Exact execution date. Required unless GET latest=true; HEAD still requires a Monday.
       schema: { type: string, format: date }
+    - name: latest
+      in: query
+      required: false
+      description: GET only. Discover the latest usable owned search-gpt input across history. Must be true and cannot be combined with any other query parameter.
+      schema: { type: boolean, enum: [true] }
   get:
     tags: [serenity]
     summary: One paginated brand-wide or market slice of Brand Claims responses
     description: |
       Returns one page from combined Semrush element `ba1264b1` for one selected
-      Monday and model `search-gpt`. Omit both geoTargetId and languageCode for
+      execution date and model `search-gpt`. Omit both geoTargetId and languageCode for
       brand-wide mode, or supply both for the existing one-market mode. Supplying
       exactly one market selector, or repeating any query key (even an unknown key
       or the same value), returns 400 on GET and HEAD.
@@ -3237,7 +3242,32 @@ v2-serenity-brand-presence-responses:
       Each brand-mode row adds market with geoTargetId, languageCode, and region,
       or null if projectId is not a live owned market mapping (including a deleted
       project). Rows are never dropped or reordered for market attribution.
-      A brand with no live markets returns 404 so consumers can use S3 fallback.
+      A dated read with no live markets returns 404. This alone is not authoritative
+      evidence of no historical Semrush input.
+      Alternatively, GET with only `latest=true` returns a no-store input descriptor:
+      `{available: true, date, model: 'search-gpt', runIds, markets}`, or
+      `{available: false}` when every live owned project history is empty or no
+      live projects exist. It reads the latest actual execution per owned project,
+      then collects all run UUIDs from every page of the selected date, excluding
+      rows without an owned market mapping. The descriptor lists only markets with
+      rows on that date, each with its sorted unique `runIds`; a lagging market is
+      not advertised as covered. Discovery validates upstream execution dates with
+      one day of tolerance ahead of UTC for project-local timezone boundaries;
+      this does not change request-date validation. Legacy HEAD still requires a
+      non-future UTC Monday and reads the prompt-usage snapshot, not discovery rows.
+      This describes visible rows, not a vendor
+      run-completion guarantee. No current-week threshold or generic
+      prompt-usage snapshot is used. Multi-project input returns a sorted unique
+      run-ID set, not one sampled run ID. Discovery is bounded to 100 projects,
+      20,000 date-scoped rows, four concurrent latest-row reads and a 25-second
+      overall provider-call budget (each call capped at 20 seconds). The 20,000-row
+      cap is a safety ceiling, not guaranteed capacity within that budget:
+      date-scoped pages are fetched sequentially at up to 500 rows each, after
+      project lookups that consume the same overall budget. Discovery may exhaust
+      its time budget well below the row cap. The existing
+      upstream byte ceiling applies to every call. Errors, missing native identity,
+      inconsistent pagination, ownership/configuration gaps and budget exhaustion
+      are errors, never `available: false`. HTTP 404 is not a no-history response.
       `rowCount` is the upstream corpus count and `nextOffset` is null exactly when the
       returned page reaches it; brand mode uses the brand-total count, not a sum
       of market probes. Source order is preserved exactly because current Claims
@@ -3275,20 +3305,28 @@ v2-serenity-brand-presence-responses:
         schema: { type: integer, minimum: 1, maximum: 500, default: 500 }
     responses:
       '200':
-        description: Response page retrieved.
+        description: Response page or latest-input descriptor retrieved.
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityBrandPresenceResponseFeed' }
+            schema:
+              oneOf:
+                - $ref: './schemas.yaml#/SerenityBrandPresenceResponseFeed'
+                - $ref: './schemas.yaml#/SerenityBrandPresenceInputAbsent'
+                - $ref: './schemas.yaml#/SerenityBrandPresenceLatestInput'
             examples:
               brand:
                 $ref: './examples.yaml#/SerenityBrandPresenceBrandResponseFeed'
               market:
                 $ref: './examples.yaml#/SerenityBrandPresenceMarketResponseFeed'
+              latest:
+                $ref: './examples.yaml#/SerenityBrandPresenceLatestInput'
+              noHistory:
+                $ref: './examples.yaml#/SerenityBrandPresenceInputAbsent'
       '400': { $ref: './responses.yaml#/400' }
       '403': &responseFeedForbidden
         description: Caller lacks access to the organization or brand.
       '404':
-        description: Organization, brand, sub-workspace, or owned market was not found, or brand mode has no live markets. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        description: Organization, brand, sub-workspace, or owned market was not found, or brand mode has no live markets. Discovery also returns 404 when live projects exist but none maps to a supported country/language market; this is a configuration gap, not confirmed absence of history. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3338,6 +3376,11 @@ v2-serenity-brand-presence-responses:
     operationId: headSerenityBrandPresenceResponses
     security: *responseFeedSecurity
     parameters:
+      - name: date
+        in: query
+        required: true
+        description: Exact non-future Monday for the legacy availability check.
+        schema: { type: string, format: date }
       - name: offset
         in: query
         required: false

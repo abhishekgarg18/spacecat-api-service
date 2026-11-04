@@ -16111,6 +16111,42 @@ SerenityBrandPresenceBrandResponseFeed:
     page: { $ref: '#/SerenityBrandPresenceResponseFeedPage' }
     slice: { $ref: '#/SerenityBrandPresenceBrandResponseFeedSlice' }
 
+SerenityBrandPresenceInputAbsent:
+  type: object
+  required: [available]
+  additionalProperties: false
+  properties:
+    available: { type: boolean, enum: [false] }
+
+SerenityBrandPresenceLatestInput:
+  type: object
+  required: [available, date, model, runIds, markets]
+  additionalProperties: false
+  properties:
+    available: { type: boolean, enum: [true] }
+    date: { type: string, format: date }
+    model: { type: string, enum: [search-gpt] }
+    runIds:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: { type: string, format: uuid }
+    markets:
+      type: array
+      minItems: 1
+      description: Only markets contributing rows on the selected date, in catalog order.
+      items:
+        allOf:
+          - $ref: '#/BrandMarket'
+          - type: object
+            required: [runIds]
+            properties:
+              runIds:
+                type: array
+                minItems: 1
+                uniqueItems: true
+                items: { type: string, format: uuid }
+
 SerenityBrandPresenceSubreddits:
   type: object
   description: |

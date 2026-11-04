@@ -82,7 +82,7 @@ const BRAND_CLAIMS_PAGE_SIZE = 500;
 const BRAND_CLAIMS_MAX_UPSTREAM_BYTES = 8 * 1024 * 1024;
 const BRAND_CLAIMS_MAX_OUTBOUND_BYTES = 5 * 1024 * 1024;
 const BRAND_CLAIMS_QUERY_KEYS = new Set([
-  'geoTargetId', 'languageCode', 'date', 'offset', 'pageSize',
+  'geoTargetId', 'languageCode', 'date', 'offset', 'pageSize', 'latest',
 ]);
 // Prompt Rankings' PROMPTS_BY_TOPIC response is every prompt x model x project row for the
 // current AND comparison windows; bound it like brand-claims so a pathological workspace
@@ -3775,7 +3775,7 @@ export default function ElementsController(context, log, env) {
   /**
    * Returns one page of a brand's or one owned market's Brand Claims execution corpus.
    * The caller optionally selects a market by geo/language; project and workspace identifiers are
-   * resolved server-side, not caller-selected. Model is search-gpt; date is an exact Monday.
+   * resolved server-side, not caller-selected. Model is search-gpt; dates are exact executions.
    */
   const responseFeed = async (ctx, { method = 'GET' } = {}) => {
     const isHead = method === 'HEAD';
@@ -3806,6 +3806,11 @@ export default function ElementsController(context, log, env) {
 
       const { geoTargetId, languageCode, date } = query;
       const brandScope = geoTargetId === undefined && languageCode === undefined;
+      const latest = query.latest === 'true';
+      if (query.latest !== undefined
+        && (!latest || isHead || !brandScope || Object.keys(query).length !== 1)) {
+        return badRequest('latest=true requires brand-wide GET with no other query parameters');
+      }
       if ((geoTargetId === undefined) !== (languageCode === undefined)) {
         return badRequest('geoTargetId and languageCode must be provided together');
       }
@@ -3815,10 +3820,10 @@ export default function ElementsController(context, log, env) {
       if (!brandScope && (!hasText(languageCode) || languageCode.trim() !== languageCode)) {
         return badRequest('languageCode is required');
       }
-      if (!isYmdDate(date)) {
+      if (!latest && !isYmdDate(date)) {
         return badRequest('date must be a valid YYYY-MM-DD date');
       }
-      if (new Date(`${date}T00:00:00Z`).getUTCDay() !== 1) {
+      if (isHead && new Date(`${date}T00:00:00Z`).getUTCDay() !== 1) {
         return badRequest('date must be a Monday');
       }
       if (isHead && date > new Date().toISOString().slice(0, 10)) {
@@ -3845,6 +3850,9 @@ export default function ElementsController(context, log, env) {
       const projects = await fetchBrandSemrushProjects(BrandSemrushProject, [{ id: brandUuid }]);
       const liveProjects = projects.filter((project) => project.brandId === brandUuid
         && !project.deletedAt);
+      if (latest && liveProjects.length === 0) {
+        return ok({ available: false }, { 'Cache-Control': 'no-store' });
+      }
       const { markets } = brandScope ? buildBrandMarketsResponse(
         liveProjects.map((project) => ({
           getGeoTargetId: () => project.geoTargetId,
@@ -3853,6 +3861,20 @@ export default function ElementsController(context, log, env) {
         log,
         { brandId: brandUuid },
       ) : { markets: [] };
+      const findMarket = (project) => markets.find((market) => (
+        Number(market.geoTargetId) === Number(project.geoTargetId)
+        && market.languageCode.toLowerCase() === String(project.languageCode ?? '').trim().toLowerCase()
+      )) ?? null;
+      const discoveryProjects = latest ? liveProjects.filter((owned) => findMarket(owned)) : [];
+      if (latest && discoveryProjects.length < liveProjects.length) {
+        const { requestId, brandIdHash } = brandClaimsReqCtx(ctx);
+        log.warn('Brand Claims discovery excluded unmapped live projects', {
+          requestId,
+          brandIdHash,
+          liveProjectCount: liveProjects.length,
+          excludedProjectCount: liveProjects.length - discoveryProjects.length,
+        });
+      }
       const normalizedLanguage = languageCode?.toLowerCase();
       const matches = liveProjects.filter((project) => (
         Number(project.geoTargetId) === Number(geoTargetId)
@@ -3860,7 +3882,9 @@ export default function ElementsController(context, log, env) {
           && hasText(project.semrushProjectId)
       ));
       if (brandScope ? markets.length === 0 : matches.length === 0) {
-        return notFound('No owned Semrush project matches the requested market');
+        return notFound(brandScope
+          ? 'No live owned Semrush project maps to a supported market'
+          : 'No owned Semrush project matches the requested market');
       }
       if (!brandScope && matches.length > 1) {
         return createResponse({
@@ -3896,6 +3920,36 @@ export default function ElementsController(context, log, env) {
         });
       }
       const service = await buildService(ctx);
+      if (latest) {
+        const selectedProjects = discoveryProjects;
+        if (selectedProjects.some((owned) => !hasText(owned.semrushProjectId))) {
+          throw new ElementsTransportError(502, 'Brand Claims discovery requires owned project identifiers');
+        }
+        const selected = await service.getLatestResponseFeed(workspaceId, {
+          projectIds: selectedProjects.map((owned) => owned.semrushProjectId),
+          maxUpstreamBytes,
+        });
+        let descriptor = { available: false };
+        if (selected) {
+          const { projects: contributingProjects, ...input } = selected;
+          const runsByProject = new Map(contributingProjects.map((project) => [
+            project.projectId, project.runIds,
+          ]));
+          const coveredMarkets = markets.flatMap((market) => {
+            const runIds = [...new Set(selectedProjects
+              .filter((project) => findMarket(project) === market)
+              .flatMap((project) => runsByProject.get(project.semrushProjectId) ?? []))].sort();
+            return runIds.length ? [{ ...market, runIds }] : [];
+          });
+          descriptor = { available: true, ...input, markets: coveredMarkets };
+        }
+        if (new TextEncoder().encode(JSON.stringify(descriptor)).byteLength > maxOutboundBytes) {
+          throw new ElementsTransportError(502, 'Brand Claims input descriptor exceeds outbound byte limit');
+        }
+        return ok(descriptor, {
+          'Cache-Control': 'no-store',
+        });
+      }
       const project = matches[0];
       // Omitting project_id is safe only in the brand-exclusive sub-workspace:
       // the DB binding is unique and authorization rejects the organization parent.
@@ -3908,16 +3962,10 @@ export default function ElementsController(context, log, env) {
       });
       const marketByProject = new Map();
       if (brandScope) {
-        const marketByLocation = new Map(markets.map((market) => [
-          JSON.stringify([market.geoTargetId, market.languageCode]), market,
-        ]));
         for (const ownedProject of liveProjects) {
           marketByProject.set(
             ownedProject.semrushProjectId,
-            marketByLocation.get(JSON.stringify([
-              ownedProject.geoTargetId,
-              hasText(ownedProject.languageCode) ? ownedProject.languageCode.trim() : '',
-            ])) ?? null,
+            findMarket(ownedProject),
           );
         }
       }

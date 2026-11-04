@@ -14,7 +14,9 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { createElementsService } from '../../../src/support/elements/elements-service.js';
+import {
+  BRAND_CLAIMS_DISCOVERY_CONCURRENCY, createElementsService,
+} from '../../../src/support/elements/elements-service.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 
 use(chaiAsPromised);
@@ -46,6 +48,197 @@ describe('createElementsService#getResponseFeed', () => {
 
   it('uses the current Semrush Brand Claims element ID', () => {
     expect(ELEMENT_IDS.BRAND_CLAIMS_RESPONSES).to.equal('ba1264b1-7386-4f84-bed7-ab76f0f8f2b8');
+  });
+
+  it('captures every native run and contributing project on the latest actual date', async () => {
+    const first = '00000000-0000-4000-8000-000000000001';
+    const second = '00000000-0000-4000-8000-000000000002';
+    transport.fetchElement.onCall(0).resolves(page([row({ date: '2026-09-08' })], 1000));
+    transport.fetchElement.onCall(1).resolves(page([row({ project_id: 'project-2', date: '2026-09-08' })], 500));
+    transport.fetchElement.onCall(2).resolves(page([
+      row({ date: '2026-09-08', run_id: second }),
+      row({ project_id: 'project-2', date: '2026-09-08', run_id: first }),
+      row({ project_id: 'deleted-project', date: '2026-09-08', run_id: 'ignored' }),
+    ], 3));
+    const selected = await service.getLatestResponseFeed('workspace-1', {
+      projectIds: ['project-1', 'project-2'],
+    });
+    expect(selected).to.deep.equal({
+      date: '2026-09-08',
+      runIds: [first, second],
+      model: 'search-gpt',
+      projects: [
+        { projectId: 'project-1', runIds: [second] },
+        { projectId: 'project-2', runIds: [first] },
+      ],
+    });
+    expect(transport.fetchElement.firstCall.args[2].filters.simple).to.deep.equal({});
+    expect(transport.fetchElement.firstCall.args[2].pagination.sort_columns[0]).to.equal('date desc');
+    expect(transport.fetchElement.thirdCall.args[2].filters.simple.CBF_date__start).to.equal('2026-09-08');
+  });
+
+  it('reports only contributing projects when their latest execution dates differ', async () => {
+    const runId = '00000000-0000-4000-8000-000000000001';
+    transport.fetchElement.onCall(0).resolves(page([row({ date: '2026-09-06' })], 1000));
+    transport.fetchElement.onCall(1).resolves(page([row({ project_id: 'project-2', date: '2026-09-08' })], 500));
+    transport.fetchElement.onCall(2).resolves(page([
+      row({ project_id: 'project-2', date: '2026-09-08', run_id: runId }),
+    ], 1));
+    const { getLatestResponseFeed } = service;
+    expect(await getLatestResponseFeed('workspace-1', {
+      projectIds: ['project-1', 'project-2'],
+    })).to.deep.equal({
+      date: '2026-09-08',
+      runIds: [runId],
+      model: 'search-gpt',
+      projects: [{ projectId: 'project-2', runIds: [runId] }],
+    });
+  });
+
+  it('rejects a selected-date project disappearing even if another project still has rows', async () => {
+    const runId = '00000000-0000-4000-8000-000000000001';
+    transport.fetchElement.onCall(0).resolves(page([row()], 1));
+    transport.fetchElement.onCall(1).resolves(page([row({ project_id: 'project-2' })], 1));
+    transport.fetchElement.onCall(2).resolves(page([row({ run_id: runId })], 1));
+    await expect(service.getLatestResponseFeed('workspace-1', {
+      projectIds: ['project-1', 'project-2'],
+    })).to.be.rejectedWith('disappeared');
+  });
+
+  it('does not start queued project lookups after an upstream failure', async () => {
+    let release;
+    const pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    transport.fetchElement.onCall(0).rejects(new Error('upstream failed'));
+    transport.fetchElement.callsFake(() => pending);
+    await expect(service.getLatestResponseFeed('workspace-1', {
+      projectIds: Array.from({ length: 10 }, (_, index) => `project-${index}`),
+    })).to.be.rejectedWith('upstream failed');
+    release(page([], 0));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(transport.fetchElement).to.have.callCount(BRAND_CLAIMS_DISCOVERY_CONCURRENCY);
+  });
+
+  ['2026-11-03', '2026-11-04', '2026-11-05'].forEach((date) => {
+    it(`accepts execution date ${date} at the UTC date boundary`, async () => {
+      const clock = sinon.useFakeTimers({ now: Date.parse('2026-11-04T00:00:00Z'), toFake: ['Date'] });
+      try {
+        const runId = '00000000-0000-4000-8000-000000000001';
+        transport.fetchElement.onCall(0).resolves(page([row({ date })], 1));
+        transport.fetchElement.onCall(1).resolves(page([row({ date, run_id: runId })], 1));
+        expect((await service.getLatestResponseFeed('workspace-1', {
+          projectIds: ['project-1'],
+        })).date).to.equal(date);
+      } finally {
+        clock.restore();
+      }
+    });
+  });
+
+  it('rejects execution dates beyond the one-day timezone tolerance', async () => {
+    const clock = sinon.useFakeTimers({ now: Date.parse('2026-11-04T23:59:59Z'), toFake: ['Date'] });
+    try {
+      transport.fetchElement.resolves(page([row({ date: '2026-11-06' })], 1));
+      await expect(service.getLatestResponseFeed('workspace-1', {
+        projectIds: ['project-1'],
+      })).to.be.rejectedWith('Malformed Brand Claims latest execution');
+      expect(transport.fetchElement).to.have.been.calledOnce;
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('collects native identity from every page, not just the first row or project', async () => {
+    const first = '00000000-0000-4000-8000-000000000001';
+    const second = '00000000-0000-4000-8000-000000000002';
+    transport.fetchElement.onCall(0).resolves(page([row()], 501));
+    const firstPage = Array.from({ length: 500 }, () => row({ run_id: first }));
+    transport.fetchElement.onCall(1).resolves(page(firstPage, 501));
+    transport.fetchElement.onCall(2).resolves(page([row({ run_id: second })], 501));
+    expect((await service.getLatestResponseFeed('workspace-1', { projectIds: ['project-1'] })).runIds)
+      .to.deep.equal([first, second]);
+    expect(transport.fetchElement.thirdCall.args[2].pagination.offset).to.equal(500);
+  });
+
+  it('returns absence only when all owned project histories are empty', async () => {
+    transport.fetchElement.resolves(page([], 0));
+    expect(await service.getLatestResponseFeed('workspace-1', { projectIds: ['project-1'] })).to.equal(null);
+    expect(await service.getLatestResponseFeed('workspace-1', { projectIds: [] })).to.equal(null);
+  });
+
+  [
+    page([], 10),
+    page([row({ project_id: 'foreign-project' })], 1),
+    page([row({ model: 'perplexity' })], 1),
+    page([row({ date: '9999-12-31' })], 1),
+  ].forEach((latest, index) => {
+    it(`rejects invalid latest-row discovery ${index} rather than claiming absence`, async () => {
+      transport.fetchElement.resolves(latest);
+      await expect(service.getLatestResponseFeed('workspace-1', { projectIds: ['project-1'] }))
+        .to.be.rejectedWith('Malformed Brand Claims latest execution');
+    });
+  });
+
+  it('rejects missing native identity and disappearing owned rows', async () => {
+    transport.fetchElement.onCall(0).resolves(page([row()], 1));
+    transport.fetchElement.onCall(1).resolves(page([row()], 1));
+    await expect(service.getLatestResponseFeed('workspace-1', { projectIds: ['project-1'] }))
+      .to.be.rejectedWith('native run UUIDs');
+    transport.fetchElement.reset();
+    transport.fetchElement.onCall(0).resolves(page([row()], 1));
+    transport.fetchElement.onCall(1).resolves(page([row({ project_id: 'deleted-project' })], 1));
+    await expect(service.getLatestResponseFeed('workspace-1', { projectIds: ['project-1'] }))
+      .to.be.rejectedWith('disappeared');
+  });
+
+  it('rejects malformed run UUIDs instead of constructing a false native identity', async () => {
+    transport.fetchElement.onCall(0).resolves(page([row()], 1));
+    transport.fetchElement.onCall(1).resolves(page([row({ run_id: 'invalid' })], 1));
+    await expect(service.getLatestResponseFeed('workspace-1', { projectIds: ['project-1'] }))
+      .to.be.rejectedWith('native run UUIDs');
+  });
+
+  it('rejects a corpus changing its row count between discovery pages', async () => {
+    const runId = '00000000-0000-4000-8000-000000000001';
+    transport.fetchElement.onCall(0).resolves(page([row()], 501));
+    const firstPage = Array.from({ length: 500 }, () => row({ run_id: runId }));
+    transport.fetchElement.onCall(1).resolves(page(firstPage, 501));
+    transport.fetchElement.onCall(2).resolves(page([row({ run_id: runId })], 502));
+    await expect(service.getLatestResponseFeed('workspace-1', { projectIds: ['project-1'] }))
+      .to.be.rejectedWith('changed during pagination');
+  });
+
+  it('fails explicitly on the owned project budget without upstream calls', async () => {
+    await expect(service.getLatestResponseFeed('workspace-1', {
+      projectIds: Array.from({ length: 101 }, (_, index) => `project-${index}`),
+    })).to.be.rejectedWith('100 owned projects');
+    expect(transport.fetchElement).not.to.have.been.called;
+  });
+
+  it('fails explicitly on the date-scoped row budget', async () => {
+    transport.fetchElement.onCall(0).resolves(page([row()], 20_001));
+    transport.fetchElement.onCall(1).resolves(page([row()], 20_001));
+    await expect(service.getLatestResponseFeed('workspace-1', { projectIds: ['project-1'] }))
+      .to.be.rejectedWith('row budget');
+    expect(transport.fetchElement).to.have.been.calledTwice;
+  });
+
+  it('fails explicitly on the overall time budget without starting the date-scoped fetch', async () => {
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    try {
+      transport.fetchElement.callsFake(async () => {
+        clock.tick(26_000);
+        return page([row()], 1);
+      });
+      await expect(service.getLatestResponseFeed('workspace-1', { projectIds: ['project-1'] }))
+        .to.be.rejectedWith('time budget');
+      expect(transport.fetchElement).to.have.been.calledOnce;
+    } finally {
+      clock.restore();
+    }
   });
 
   it('makes exactly one combined-element request for one project page', async () => {

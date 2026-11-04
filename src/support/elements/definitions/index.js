@@ -52,6 +52,7 @@ export {
 export { joinResponsesToSources, diffDayExecutions } from './response-feed.js';
 export {
   buildBrandClaimsResponsesPayload,
+  buildBrandClaimsLatestPayload,
   transformBrandClaimsResponsesResponse,
   DEFAULT_BRAND_CLAIMS_PAGE_SIZE,
   MAX_BRAND_CLAIMS_PAGE_SIZE,

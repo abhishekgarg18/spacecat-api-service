@@ -1757,36 +1757,40 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(pathItem).to.exist;
     const common = pathItem.parameters;
     expect(common.map(({ name, in: location }) => `${location}:${name}`)).to.deep.equal([
-      'path:spaceCatId', 'path:brandId', 'query:geoTargetId', 'query:languageCode', 'query:date',
+      'path:spaceCatId', 'path:brandId', 'query:geoTargetId', 'query:languageCode', 'query:date', 'query:latest',
     ]);
     common.forEach((parameter) => expect(parameter.required, parameter.name)
-      .to.equal(!['geoTargetId', 'languageCode'].includes(parameter.name)));
+      .to.equal(['spaceCatId', 'brandId'].includes(parameter.name)));
     expect(common[0].schema.format).to.equal('uuid');
     expect(common[1].schema.format).to.equal('uuid');
     expect(common[2].schema).to.deep.equal({ type: 'integer', minimum: 1 });
     expect(common[3].schema).to.deep.equal({ type: 'string', minLength: 1 });
     expect(common[4].schema).to.deep.equal({ type: 'string', format: 'date' });
+    expect(common[5].schema).to.deep.equal({ type: 'boolean', enum: [true] });
 
     const { get, head } = pathItem;
     expect(get.operationId).to.equal('listSerenityBrandPresenceResponses');
     expect(head.operationId).to.equal('headSerenityBrandPresenceResponses');
     expect(get.security).to.deep.equal([{ session_token: [] }]);
     expect(head.security).to.deep.equal(get.security);
+    expect(head.parameters[0]).to.include({ name: 'date', in: 'query', required: true });
+    const headPagination = head.parameters.slice(1);
     [get, head].forEach((operation) => {
-      expect(operation.parameters.map(({ name }) => name)).to.deep.equal(['offset', 'pageSize']);
-      operation.parameters.forEach((parameter) => {
+      const pagination = operation === head ? headPagination : operation.parameters;
+      expect(pagination.map(({ name }) => name)).to.deep.equal(['offset', 'pageSize']);
+      pagination.forEach((parameter) => {
         expect(parameter.in).to.equal('query');
         expect(parameter.required).to.equal(false);
       });
     });
     expect(get.parameters[0].schema).to.deep.equal({ type: 'integer', minimum: 0, default: 0 });
-    expect(head.parameters[0].schema).to.deep.equal(get.parameters[0].schema);
+    expect(headPagination[0].schema).to.deep.equal(get.parameters[0].schema);
     expect(get.parameters[1].schema).to.deep.equal({
       type: 'integer', minimum: 1, maximum: 500, default: 500,
     });
-    expect(head.parameters[1].schema).to.deep.equal({ type: 'integer', minimum: 1, maximum: 500 });
-    expect(head.parameters[0].description).to.include('ignored by the snapshot lookup');
-    expect(head.parameters[1].description).to.include('ignored by the snapshot lookup');
+    expect(headPagination[1].schema).to.deep.equal({ type: 'integer', minimum: 1, maximum: 500 });
+    expect(headPagination[0].description).to.include('ignored by the snapshot lookup');
+    expect(headPagination[1].description).to.include('ignored by the snapshot lookup');
     expect(get.responses['403']).to.deep.equal(head.responses['403']);
     expect(get.responses['400'].headers['X-Error']).to.exist;
     expect(head.responses['400'].headers).to.equal(undefined);
@@ -2159,6 +2163,21 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     brand.data[0].market.region = 'US';
     brand.slice.markets = [];
     expect(validate(brand)).to.equal(false);
+  });
+
+  it('validates discovery examples and requires native run coverage for every advertised market', () => {
+    const operation = opsByOperationId.get('listSerenityBrandPresenceResponses');
+    const validate = responseValidator('listSerenityBrandPresenceResponses', 200, operation.responseSchema(200));
+    const { examples } = operation.operation.responses['200'].content['application/json'];
+    expect(validate(examples.latest.value), JSON.stringify(validate.errors)).to.equal(true);
+    expect(validate(examples.noHistory.value), JSON.stringify(validate.errors)).to.equal(true);
+    const descriptor = structuredClone(examples.latest.value);
+    delete descriptor.markets[0].runIds;
+    expect(validate(descriptor)).to.equal(false);
+    descriptor.markets[0].runIds = [];
+    expect(validate(descriptor)).to.equal(false);
+    descriptor.markets[0].runIds = ['not-a-uuid'];
+    expect(validate(descriptor)).to.equal(false);
   });
 
   it('brand-mode GET and HEAD conform to the response-feed contract', async () => {
