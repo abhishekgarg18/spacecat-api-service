@@ -1,3 +1,15 @@
+# [1.919.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.918.0...v1.919.0) (2026-11-04)
+
+
+### Bug Fixes
+
+* **deps:** use released Tokowaka client 1.26.1 (LLMO-8631) ([#344](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/344)) ([b5b5d82](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b5b5d8205c1fdad66594d52fe5b586756f3c8b04)), closes [Adobe-AEM-Sites/spacecat-shared#32](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/32)
+
+
+### Features
+
+* **fulfillment:** queue IMS org-leave events for grant revocation (LLMO-8123) ([#289](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/289)) ([345056a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/345056a384e4b8f8ce866d5e3b428c884144d097)), closes [hi#volume](https://github.com/hi/issues/volume)
+
 # [1.918.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.917.0...v1.918.0) (2026-11-03)
 
 
