@@ -1,3 +1,10 @@
+## [1.919.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.919.1...v1.919.2) (2026-11-04)
+
+
+### Bug Fixes
+
+* discover latest immutable Semrush input for Claims ([#355](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/355)) ([0b8af1c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0b8af1c2fb9bd5640c92e6fd0ae29b60cda56cb2)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 ## [1.919.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.919.0...v1.919.1) (2026-11-04)
 
 
