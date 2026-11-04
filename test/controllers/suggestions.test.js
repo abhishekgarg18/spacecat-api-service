@@ -17256,6 +17256,7 @@ describe('Suggestions Controller', () => {
     let fetchStub;
 
     beforeEach(() => {
+      site.getBaseURL = () => 'https://example.com';
       fetchStub = sandbox.stub(global, 'fetch');
     });
 
@@ -17320,6 +17321,109 @@ describe('Suggestions Controller', () => {
 
       expect(response.status).to.equal(200);
       expect(fetchStub).to.have.been.calledWith('https://example.com');
+    });
+
+    it('should reject a URL on a different domain before fetching', async () => {
+      suggs[0].data.url = 'https://example.com.attacker.test/page';
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[0] },
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.include('site domain');
+      expect(fetchStub).not.to.have.been.called;
+    });
+
+    [undefined, 'not a url'].forEach((baseURL) => {
+      it(`should reject an unusable site base URL (${baseURL}) without fetching`, async () => {
+        site.getBaseURL = () => baseURL;
+
+        const response = await suggestionsController.fetchFromEdge({
+          ...context,
+          params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+          data: { suggestionId: SUGGESTION_IDS[0] },
+        });
+
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.equal('Unable to derive a hostname from the site base URL');
+        expect(fetchStub).not.to.have.been.called;
+      });
+    });
+
+    it('should reject an empty normalized suggestion hostname without fetching', async () => {
+      suggs[0].data.url = 'https://www./page';
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[0] },
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('Unable to derive a hostname from the suggestion URL');
+      expect(fetchStub).not.to.have.been.called;
+    });
+
+    it('should allow a www suggestion hostname for an apex site hostname', async () => {
+      suggs[0].data.url = 'https://www.example.com/page';
+      fetchStub.resolves({
+        ok: true,
+        status: 200,
+        text: sandbox.stub().resolves('<html>www content</html>'),
+        headers: { get: sandbox.stub() },
+      });
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[0] },
+      });
+
+      expect(response.status).to.equal(200);
+      expect(fetchStub).to.have.been.calledWith('https://www.example.com/page');
+    });
+
+    it('should allow an apex suggestion hostname for a www site hostname', async () => {
+      site.getBaseURL = () => 'https://www.example.com';
+      suggs[0].data.url = 'https://example.com/page';
+      fetchStub.resolves({
+        ok: true,
+        status: 200,
+        text: sandbox.stub().resolves('<html>apex content</html>'),
+        headers: { get: sandbox.stub() },
+      });
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[0] },
+      });
+
+      expect(response.status).to.equal(200);
+      expect(fetchStub).to.have.been.calledWith('https://example.com/page');
+    });
+
+    it('should compare site and suggestion hostnames case-insensitively', async () => {
+      site.getBaseURL = () => 'https://EXAMPLE.COM';
+      suggs[0].data.url = 'https://WWW.EXAMPLE.COM/page';
+      fetchStub.resolves({
+        ok: true,
+        status: 200,
+        text: sandbox.stub().resolves('<html>content</html>'),
+        headers: { get: sandbox.stub() },
+      });
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[0] },
+      });
+
+      expect(response.status).to.equal(200);
+      expect(fetchStub).to.have.been.calledWith('https://WWW.EXAMPLE.COM/page');
     });
 
     it('should reject a malformed suggestionId before fetching', async () => {

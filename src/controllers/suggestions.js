@@ -4282,13 +4282,28 @@ function SuggestionsController(ctx, sqs, env) {
     }
 
     // Validate URL
+    let parsedUrl;
     try {
-      const parsedUrl = new URL(url); // throws if invalid
+      parsedUrl = new URL(url); // throws if invalid
       if (!parsedUrl.protocol.startsWith('http')) {
         return badRequest('Invalid URL format: only HTTP/HTTPS URLs are allowed');
       }
     } catch (error) {
       return badRequest('Invalid URL format');
+    }
+
+    const siteHostname = getHostName(site.getBaseURL(), context.log)?.toLowerCase();
+    if (!siteHostname) {
+      return badRequest('Unable to derive a hostname from the site base URL');
+    }
+
+    const requestedHostname = getHostName(url, context.log)?.toLowerCase();
+    if (!requestedHostname) {
+      return badRequest('Unable to derive a hostname from the suggestion URL');
+    }
+
+    if (siteHostname !== requestedHostname) {
+      return badRequest('Suggestion URL hostname must match the site domain');
     }
 
     const fetchStartedAt = Date.now();

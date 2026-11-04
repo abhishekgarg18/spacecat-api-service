@@ -2148,6 +2148,10 @@ site-opportunity-suggestions-edge-live-preview:
     description: |
       Fetches live content for a suggestion using the Edge Optimize specific User-Agent.
       Clients must provide suggestionId so the server resolves the preview URL from the suggestion.
+      Before fetching, the suggestion URL hostname must match the site's configured hostname. The
+      comparison is case-insensitive and treats a leading `www.` as optional; for example, a site
+      at `example.com` may preview a suggestion URL at `www.example.com`, but not
+      `example.com.attacker.test`.
     tags:
       - opportunity-suggestions
     requestBody:
@@ -2163,6 +2167,8 @@ site-opportunity-suggestions-edge-live-preview:
                 type: string
                 format: uuid
                 description: The suggestion whose stored URL should be previewed
+            example:
+              suggestionId: a4a6055c-de4b-4552-bc0c-01fdb45b98d5
     responses:
       '200':
         description: Successfully fetched content from the URL
