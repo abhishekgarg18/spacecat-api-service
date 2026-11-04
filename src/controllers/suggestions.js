@@ -142,6 +142,15 @@ const VALIDATION_ERROR_NAME = 'ValidationError';
  */
 const contentRejectionStatus = (reason) => (isValidationLimitError(reason) ? 413 : 400);
 
+export const BRIEF_STATUSES = Object.freeze({
+  PENDING: 'PENDING',
+  IN_PROGRESS: 'IN_PROGRESS',
+  DONE: 'DONE',
+  DISMISSED: 'DISMISSED',
+});
+const BRIEF_STATUS_VALUES = Object.values(BRIEF_STATUSES);
+const isPresentText = (value) => typeof value === 'string' && value.trim() !== '';
+
 /**
  * Describe the stored row behind a PATCH content rejection, for the log line
  * (VULN-37518).
@@ -506,18 +515,24 @@ function SuggestionsController(ctx, sqs, env) {
   const SKIP_DETAIL_MAX_LENGTH = 500;
 
   /**
-   * Validates skipReason and skipDetail for SKIPPED status.
+   * Validates skipReason and skipDetail for SKIPPED status (or `skipStatus`).
    * @param {string} status - Target status
    * @param {string} [skipReason] - Optional skip reason
    * @param {string} [skipDetail] - Optional skip detail
+   * @param {string} [skipStatus] - The status that admits skip fields
    * @returns {{ valid: boolean, error?: string }}
    */
-  const validateSkipFields = (status, skipReason, skipDetail) => {
-    if (status !== SuggestionModel.STATUSES.SKIPPED) {
+  const validateSkipFields = (
+    status,
+    skipReason,
+    skipDetail,
+    skipStatus = SuggestionModel.STATUSES.SKIPPED,
+  ) => {
+    if (status !== skipStatus) {
       if (skipReason != null || skipDetail != null) {
         return {
           valid: false,
-          error: 'skipReason and skipDetail can only be provided when status is SKIPPED',
+          error: `skipReason and skipDetail can only be provided when status is ${skipStatus}`,
         };
       }
       return { valid: true };
@@ -1748,6 +1763,247 @@ function SuggestionsController(ctx, sqs, env) {
     }
     return createResponse(fullResponse, 207);
   };
+  /**
+   * Update the status (and V1-parity dismissal reason) of individual content briefs
+   * stored in `suggestion.data.briefs`. Briefs are matched by their stored `id`; the
+   * parent suggestion's status and skip fields are never touched. Items are grouped by
+   * suggestion so each suggestion is saved at most once; if any item for a suggestion
+   * fails, that suggestion is not saved.
+   * @param {Object} context of the request
+   * @returns {Promise<Response>} 207 multi-status response
+   */
+  const patchBriefsStatus = async (context) => {
+    const siteId = context.params?.siteId;
+    const opportunityId = context.params?.opportunityId;
+    const { authInfo: { profile } } = context.attributes;
+
+    if (!isValidUUID(siteId)) {
+      return badRequest('Site ID required');
+    }
+
+    if (!isValidUUID(opportunityId)) {
+      return badRequest('Opportunity ID required');
+    }
+
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+
+    if (!await accessControlUtil.hasAccess(site)) {
+      return forbidden('User does not belong to the organization');
+    }
+
+    if (!isNonEmptyArray(context.data)) {
+      return badRequest('Request body must be a non-empty array of [{ suggestionId, briefId, status, skipReason?, skipDetail? },...]');
+    }
+
+    const results = [];
+    const fail = (item, statusCode, message) => {
+      results.push({
+        index: item.index,
+        suggestionId: item.suggestionId,
+        briefId: item.briefId,
+        statusCode,
+        message,
+      });
+    };
+
+    const items = context.data.map((raw, index) => {
+      const body = isObject(raw) ? raw : {};
+      return {
+        index,
+        suggestionId: hasText(body.suggestionId) ? body.suggestionId : null,
+        rawSuggestionId: body.suggestionId,
+        briefId: hasText(body.briefId) ? body.briefId : null,
+        rawBriefId: body.briefId,
+        status: body.status,
+        skipReason: body.skipReason,
+        skipDetail: body.skipDetail,
+      };
+    });
+
+    const keyCounts = new Map();
+    items.forEach(({ suggestionId, briefId }) => {
+      if (suggestionId && briefId) {
+        const key = JSON.stringify([suggestionId, briefId]);
+        keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
+      }
+    });
+
+    // Per-item failures; any failure blocks its suggestion's save.
+    const errors = new Map();
+    const setError = (item, statusCode, message) => errors.set(item.index, { statusCode, message });
+    const groups = new Map();
+    items.forEach((item) => {
+      const {
+        suggestionId, rawSuggestionId, briefId, rawBriefId, status, skipReason, skipDetail,
+      } = item;
+      if (rawSuggestionId == null || rawSuggestionId === '') {
+        fail(item, 400, 'suggestionId is required');
+        return;
+      }
+      if (!isValidUUID(suggestionId)) {
+        fail(item, 400, 'suggestionId must be a valid UUID');
+        return;
+      }
+      if (!groups.has(suggestionId)) {
+        groups.set(suggestionId, []);
+      }
+      groups.get(suggestionId).push(item);
+      if (rawBriefId == null || rawBriefId === '') {
+        setError(item, 400, 'briefId is required');
+      } else if (!briefId) {
+        setError(item, 400, 'briefId must be a non-empty string');
+      } else if (keyCounts.get(JSON.stringify([suggestionId, briefId])) > 1) {
+        setError(item, 400, 'Duplicate suggestionId and briefId in request');
+      } else if (!hasText(status)) {
+        setError(item, 400, 'status is required');
+      } else if (!BRIEF_STATUS_VALUES.includes(status)) {
+        setError(item, 400, `Invalid status. Must be one of: ${BRIEF_STATUS_VALUES.join(', ')}`);
+      } else {
+        const { valid, error } = validateSkipFields(
+          status,
+          skipReason,
+          skipDetail,
+          BRIEF_STATUSES.DISMISSED,
+        );
+        if (!valid) {
+          setError(item, 400, error);
+        }
+      }
+    });
+
+    // One traversal budget for the whole batch (VULN-37518).
+    const contentBudget = createValidationBudget();
+
+    const failGroup = (groupItems, statusCode, message) => {
+      groupItems.forEach((item) => {
+        const error = errors.get(item.index);
+        if (error) {
+          fail(item, error.statusCode, error.message);
+        } else {
+          fail(item, statusCode, message);
+        }
+      });
+    };
+
+    await Promise.all([...groups.entries()].map(async ([suggestionId, groupItems]) => {
+      if (groupItems.every((item) => errors.has(item.index))) {
+        failGroup(groupItems, 424, 'Not applied: another update for this suggestion failed');
+        return;
+      }
+      try {
+        const suggestion = await Suggestion.findById(suggestionId);
+        if (!suggestion || suggestion.getOpportunityId() !== opportunityId) {
+          failGroup(groupItems, 404, 'Suggestion not found');
+          return;
+        }
+        const opportunity = await suggestion.getOpportunity();
+        if (!opportunity || opportunity.getSiteId() !== siteId) {
+          failGroup(groupItems, 404, 'Suggestion not found');
+          return;
+        }
+
+        const storedData = suggestion.getData();
+        const data = isObject(storedData) ? structuredClone(storedData) : {};
+        const briefs = isArray(data.briefs) ? data.briefs : [];
+
+        const targets = new Map();
+        groupItems.forEach((item) => {
+          if (errors.has(item.index)) {
+            return;
+          }
+          const matches = briefs
+            .map((brief, position) => ({ brief, position }))
+            .filter(({ brief }) => isObject(brief) && brief.id === item.briefId);
+          if (matches.length === 0) {
+            setError(item, 404, 'Brief not found');
+            return;
+          }
+          if (matches.length > 1) {
+            setError(item, 409, 'Brief id is ambiguous on the stored suggestion');
+            return;
+          }
+          const [{ brief }] = matches;
+          // `skipDetail` reaches the same render path as `data` (VULN-37518); checked
+          // after the ownership check, against the brief's previously stored value.
+          if (hasText(item.skipDetail)) {
+            const contentError = validateSuggestionDataContent(item.skipDetail, {
+              previousData: brief.skipDetail,
+              budget: contentBudget,
+              rootPath: 'skipDetail',
+            });
+            if (contentError) {
+              context.log.warn(`[suggestion-content-rejected] PATCH brief status skipDetail site: ${siteId}, opportunity: ${opportunityId}, suggestion: ${suggestionId}, brief: ${JSON.stringify(item.briefId)}, reason: ${contentError}`);
+              setError(item, contentRejectionStatus(contentError), contentError);
+              return;
+            }
+          }
+          targets.set(item.index, brief);
+        });
+
+        if (groupItems.some((item) => errors.has(item.index))) {
+          failGroup(groupItems, 424, 'Not applied: another update for this suggestion failed');
+          return;
+        }
+
+        groupItems.forEach(({
+          index, status, skipReason, skipDetail,
+        }) => {
+          const target = targets.get(index);
+          target.status = status;
+          // Only reachable with DISMISSED: '' skipReason or a blank skipDetail is not stored.
+          if (status === BRIEF_STATUSES.DISMISSED && isPresentText(skipReason)) {
+            target.skipReason = skipReason;
+          } else {
+            delete target.skipReason;
+          }
+          if (status === BRIEF_STATUSES.DISMISSED && isPresentText(skipDetail)) {
+            target.skipDetail = skipDetail;
+          } else {
+            delete target.skipDetail;
+          }
+        });
+
+        suggestion.setData(data);
+        suggestion.setUpdatedBy(profile.email);
+        await suggestion.save();
+
+        groupItems.forEach(({ index, briefId }) => {
+          const target = targets.get(index);
+          const brief = { id: target.id, status: target.status };
+          if (target.skipReason != null) {
+            brief.skipReason = target.skipReason;
+          }
+          if (target.skipDetail != null) {
+            brief.skipDetail = target.skipDetail;
+          }
+          results.push({
+            index, suggestionId, briefId, statusCode: 200, brief,
+          });
+        });
+      } catch (e) {
+        const isValidation = e?.name === VALIDATION_ERROR_NAME;
+        if (!isValidation) {
+          context.log.error(`[patchBriefsStatus] unexpected error for siteId=${siteId} opportunityId=${opportunityId} suggestionId=${suggestionId}: ${e?.message}`, e);
+        }
+        failGroup(groupItems, isValidation ? 400 : 500, isValidation ? e.message : 'Failed to update briefs');
+      }
+    }));
+
+    results.sort((a, b) => a.index - b.index);
+    const success = results.filter((r) => r.statusCode === 200).length;
+    return createResponse({
+      suggestions: results,
+      metadata: {
+        total: results.length,
+        success,
+        failed: results.length - success,
+      },
+    }, 207);
+  };
+
   const getSuggestionUrl = (suggestionData, opp) => suggestionData?.url
     || suggestionData?.recommendations?.[0]?.pageUrl
     || suggestionData?.url_from
@@ -4873,6 +5129,7 @@ function SuggestionsController(ctx, sqs, env) {
     getSuggestionFixes,
     patchSuggestion,
     patchSuggestionsStatus,
+    patchBriefsStatus,
     removeSuggestion,
     revokeGrant,
   };

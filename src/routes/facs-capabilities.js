@@ -652,6 +652,7 @@ const routeFacsCapabilities = {
       'PATCH /sites/:siteId/opportunities/:opportunityId/status': 'llmo/can_configure',
       'PATCH /sites/:siteId/opportunities/:opportunityId/suggestions/:suggestionId': 'llmo/can_configure',
       'PATCH /sites/:siteId/opportunities/:opportunityId/suggestions/status': 'llmo/can_configure',
+      'PATCH /sites/:siteId/opportunities/:opportunityId/suggestions/briefs/status': 'llmo/can_configure',
       'PATCH /sites/:siteId/reports/:reportId': 'llmo/can_configure',
       'PATCH /sites/:siteId/sentiment/guidelines/:guidelineId': 'llmo/can_configure',
       'PATCH /sites/:siteId/sentiment/topics/:topicId': 'llmo/can_configure',

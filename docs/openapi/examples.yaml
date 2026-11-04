@@ -664,6 +664,41 @@ broken-backlinks-suggestion-update:
       proposedTargetURLs:
         - 'https://www.example.com/customer-service/contact'
       manualOverrideURL: 'https://www.example.com/customer-service/faq'
+suggestion-briefs-status-update:
+  value:
+    - suggestionId: 4e0c3a37-2c3f-4f53-a1b1-6c6b3d8a9e10
+      briefId: b1
+      status: DISMISSED
+      skipReason: OTHER
+      skipDetail: Already covered by our community team.
+    - suggestionId: 4e0c3a37-2c3f-4f53-a1b1-6c6b3d8a9e10
+      briefId: b2
+      status: IN_PROGRESS
+    - suggestionId: 4e0c3a37-2c3f-4f53-a1b1-6c6b3d8a9e10
+      briefId: missing
+      status: DONE
+suggestion-briefs-status-update-response:
+  value:
+    suggestions:
+      - index: 0
+        suggestionId: 4e0c3a37-2c3f-4f53-a1b1-6c6b3d8a9e10
+        briefId: b1
+        statusCode: 424
+        message: 'Not applied: another update for this suggestion failed'
+      - index: 1
+        suggestionId: 4e0c3a37-2c3f-4f53-a1b1-6c6b3d8a9e10
+        briefId: b2
+        statusCode: 424
+        message: 'Not applied: another update for this suggestion failed'
+      - index: 2
+        suggestionId: 4e0c3a37-2c3f-4f53-a1b1-6c6b3d8a9e10
+        briefId: missing
+        statusCode: 404
+        message: Brief not found
+    metadata:
+      total: 3
+      success: 0
+      failed: 3
 broken-backlinks-suggestions-status-update:
   description: Example for broken backlinks suggestions status update
   value:
@@ -3064,6 +3099,8 @@ lean-opportunity-cited-v2:
             rationale: Addresses the most-cited comparison query.
             spec: "## Comparison\nLink three primary sources."
             status: PENDING
+            skipReason: null
+            skipDetail: null
             type: community-reply
             bindings:
               - id: topic-9

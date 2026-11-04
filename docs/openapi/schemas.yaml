@@ -4078,6 +4078,114 @@ SuggestionStatusUpdateListResponse:
   required:
     - suggestions
     - metadata
+SuggestionBriefStatus:
+  description: Status of a content brief stored in suggestion `data.briefs[]`.
+  type: string
+  enum:
+    - PENDING
+    - IN_PROGRESS
+    - DONE
+    - DISMISSED
+SuggestionBriefStatusUpdate:
+  type: array
+  minItems: 1
+  items:
+    type: object
+    properties:
+      suggestionId:
+        description: UUID of the suggestion that stores the brief
+        $ref: '#/Id'
+      briefId:
+        description: Stored `data.briefs[].id` of the brief to update
+        type: string
+        minLength: 1
+      status:
+        $ref: '#/SuggestionBriefStatus'
+      skipReason:
+        description: |
+          Dismissal reason; only allowed when status is DISMISSED. With DISMISSED, an empty
+          string is treated as absent and clears the stored reason; any other value, including
+          a whitespace-only string, must be a valid skip reason or the item is rejected with 400.
+          With any other status, the field must be omitted or null; any other value, including
+          an empty string, is rejected with 400.
+        $ref: '#/SuggestionSkipReason'
+      skipDetail:
+        description: |
+          Optional dismissal detail, max 500 characters; only allowed when status is DISMISSED.
+          With DISMISSED, an empty or whitespace-only value is treated as absent and clears the
+          stored detail. With any other status, the field must be omitted or null; any other
+          value, including an empty string, is rejected with 400.
+        type: string
+        maxLength: 500
+    required:
+      - suggestionId
+      - briefId
+      - status
+SuggestionBriefStatusUpdateResult:
+  type: object
+  description: Per-item result of a brief status update
+  properties:
+    index:
+      description: Index of this item in the request body, starting from 0
+      type: integer
+      minimum: 0
+    suggestionId:
+      type: [string, 'null']
+    briefId:
+      type: [string, 'null']
+    statusCode:
+      description: |
+        200 on success. 400 invalid item (including a non-UUID suggestionId and a duplicate
+        suggestionId+briefId in one request), 404 suggestion or brief not found, 409 brief id is ambiguous on the stored
+        suggestion, 413 skipDetail too large to scan, 424 not applied because another item
+        for the same suggestion failed, 500 unexpected error.
+      type: integer
+    message:
+      type: string
+    brief:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        status:
+          $ref: '#/SuggestionBriefStatus'
+        skipReason:
+          $ref: '#/SuggestionSkipReason'
+        skipDetail:
+          type: string
+      required:
+        - id
+        - status
+  required:
+    - index
+    - suggestionId
+    - briefId
+    - statusCode
+SuggestionBriefStatusUpdateListResponse:
+  type: object
+  description: Brief status update response
+  properties:
+    suggestions:
+      type: array
+      items:
+        $ref: '#/SuggestionBriefStatusUpdateResult'
+    metadata:
+      type: object
+      properties:
+        total:
+          type: integer
+        success:
+          type: integer
+        failed:
+          type: integer
+      required:
+        - total
+        - success
+        - failed
+  required:
+    - suggestions
+    - metadata
 BrokenBacklinksRedirectData:
   description: Data specific to redirect suggestion for broken backlinks opportunity
   type: object
@@ -24427,7 +24535,7 @@ LeanOpportunityCitedRowV2:
       items:
         type: object
         additionalProperties: false
-        required: [id, briefId, priority, title, description, rationale, spec, status, type, bindings]
+        required: [id, briefId, priority, title, description, rationale, spec, status, skipReason, skipDetail, type, bindings]
         properties:
           id:
             type: string
@@ -24448,6 +24556,13 @@ LeanOpportunityCitedRowV2:
             type: [string, 'null']
           status:
             type: string
+            description: Stored brief status (PENDING, IN_PROGRESS, DONE, DISMISSED); PENDING when absent.
+          skipReason:
+            type: [string, 'null']
+            description: Dismissal reason stored with a DISMISSED brief; null when absent.
+          skipDetail:
+            type: [string, 'null']
+            description: Free-text dismissal detail stored with a DISMISSED brief; null when absent.
           type:
             type: [string, 'null']
             description: Free-form brief playbook name (for example community-reply, video).

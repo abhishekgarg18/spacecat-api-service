@@ -498,6 +498,169 @@ export default function suggestionTests(getHttpClient, resetData) {
       });
     });
 
+    describe('PATCH .../suggestions/briefs/status (batch 207)', () => {
+      const briefData = (b1 = {}) => ({
+        title: 'Brief status test',
+        verdict: 'up',
+        i18n: { de: { title: 'Kurzstatus' } },
+        extraRoot: { keep: true },
+        briefs: [
+          {
+            id: 'b1',
+            title: 'Brief one',
+            status: 'PENDING',
+            i18n: { de: { title: 'Eins' } },
+            extra: 'x',
+            ...b1,
+          },
+          { id: 'b2', title: 'Brief two', status: 'PENDING' },
+        ],
+      });
+
+      // Each test seeds its own suggestions so it does not depend on run order.
+      const seedBriefSuggestions = async (base, datas) => {
+        const http = getHttpClient();
+        const res = await http.user.post(base, datas.map((data, i) => ({
+          type: 'CONTENT_UPDATE', rank: 70 + i, data,
+        })));
+        expect(res.status).to.equal(207);
+        return res.body.suggestions.map((s) => s.suggestion.id);
+      };
+
+      const readSuggestion = async (base, id) => {
+        const http = getHttpClient();
+        const res = await http.user.get(`${base}/${id}`);
+        expect(res.status).to.equal(200);
+        return res.body;
+      };
+
+      before(async () => {
+        await resetData();
+      });
+
+      it('user: dismisses a brief with skipReason/skipDetail and persists only that brief', async () => {
+        const http = getHttpClient();
+        const [suggId] = await seedBriefSuggestions(BASE, [briefData()]);
+        const res = await http.user.patch(`${BASE}/briefs/status`, [
+          {
+            suggestionId: suggId,
+            briefId: 'b1',
+            status: 'DISMISSED',
+            skipReason: 'TOO_RISKY',
+            skipDetail: 'Off-brand tone',
+          },
+        ]);
+        expectBatch207(res, 1, 'suggestions');
+        expect(res.body.metadata.success).to.equal(1);
+        expect(res.body.suggestions[0]).to.deep.include({
+          index: 0, suggestionId: suggId, briefId: 'b1', statusCode: 200,
+        });
+        expect(res.body.suggestions[0].brief).to.deep.equal({
+          id: 'b1', status: 'DISMISSED', skipReason: 'TOO_RISKY', skipDetail: 'Off-brand tone',
+        });
+
+        const check = await readSuggestion(BASE, suggId);
+        expect(check.status).to.equal('NEW');
+        expect(check.skipReason ?? null).to.equal(null);
+        // The DTO strips root data.i18n on read; nested brief i18n is returned as stored.
+        const { i18n, ...expected } = briefData({
+          status: 'DISMISSED', skipReason: 'TOO_RISKY', skipDetail: 'Off-brand tone',
+        });
+        expect(check.data).to.not.have.property('i18n');
+        expect(i18n).to.deep.equal({ de: { title: 'Kurzstatus' } });
+        expect(check.data).to.deep.include(expected);
+      });
+
+      it('user: restoring a dismissed brief clears its skip fields', async () => {
+        const http = getHttpClient();
+        const [suggId] = await seedBriefSuggestions(BASE, [briefData({
+          status: 'DISMISSED', skipReason: 'OTHER', skipDetail: 'Seeded dismissal',
+        })]);
+        const seeded = await readSuggestion(BASE, suggId);
+        expect(seeded.data.briefs[0]).to.include({ status: 'DISMISSED', skipReason: 'OTHER' });
+
+        const res = await http.user.patch(`${BASE}/briefs/status`, [
+          { suggestionId: suggId, briefId: 'b1', status: 'PENDING' },
+        ]);
+        expectBatch207(res, 1, 'suggestions');
+        expect(res.body.suggestions[0].brief).to.deep.equal({ id: 'b1', status: 'PENDING' });
+
+        const check = await readSuggestion(BASE, suggId);
+        expect(check.data.briefs[0]).to.not.have.any.keys('skipReason', 'skipDetail');
+        expect(check.data.briefs[0]).to.include({ status: 'PENDING', extra: 'x' });
+        expect(check.data.briefs[0].i18n).to.deep.equal({ de: { title: 'Eins' } });
+      });
+
+      it('user: returns per-item 404 for an unknown brief id and leaves the row untouched', async () => {
+        const http = getHttpClient();
+        const [suggId] = await seedBriefSuggestions(BASE, [briefData()]);
+        const prior = await readSuggestion(BASE, suggId);
+        const res = await http.user.patch(`${BASE}/briefs/status`, [
+          { suggestionId: suggId, briefId: 'missing', status: 'DONE' },
+        ]);
+        expectBatch207(res, 1, 'suggestions');
+        expect(res.body.suggestions[0]).to.deep.include({ statusCode: 404, message: 'Brief not found' });
+        const after = await readSuggestion(BASE, suggId);
+        expect(after.data).to.deep.equal(prior.data);
+        expect(after.updatedAt).to.equal(prior.updatedAt);
+      });
+
+      it('user: returns per-item 404 when the suggestion belongs to another opportunity on the site', async () => {
+        const http = getHttpClient();
+        const [foreignId] = await seedBriefSuggestions(LEGACY_BASE, [briefData()]);
+        const prior = await readSuggestion(LEGACY_BASE, foreignId);
+        const res = await http.user.patch(`${BASE}/briefs/status`, [
+          { suggestionId: foreignId, briefId: 'b1', status: 'DONE' },
+        ]);
+        expectBatch207(res, 1, 'suggestions');
+        expect(res.body.suggestions[0]).to.deep.include({
+          suggestionId: foreignId, statusCode: 404, message: 'Suggestion not found',
+        });
+        const after = await readSuggestion(LEGACY_BASE, foreignId);
+        expect(after.data).to.deep.equal(prior.data);
+        expect(after.updatedAt).to.equal(prior.updatedAt);
+      });
+
+      it('user: reports a mixed 207 batch and saves only the clean suggestion', async () => {
+        const http = getHttpClient();
+        const [cleanId, failedId] = await seedBriefSuggestions(BASE, [briefData(), briefData()]);
+        const failedPrior = await readSuggestion(BASE, failedId);
+        const res = await http.user.patch(`${BASE}/briefs/status`, [
+          { suggestionId: cleanId, briefId: 'b2', status: 'IN_PROGRESS' },
+          { suggestionId: failedId, briefId: 'b1', status: 'DONE' },
+          { suggestionId: failedId, briefId: 'b2', status: 'SKIPPED' },
+          { suggestionId: NON_EXISTENT_SUGG_ID, briefId: 'b1', status: 'DONE' },
+          { suggestionId: 'not-a-uuid', briefId: 'b1', status: 'DONE' },
+        ]);
+        expectBatch207(res, 5, 'suggestions');
+        expect(res.body.suggestions.map((r) => r.statusCode))
+          .to.deep.equal([200, 424, 400, 404, 400]);
+        expect(res.body.metadata).to.deep.equal({ total: 5, success: 1, failed: 4 });
+
+        const updated = await readSuggestion(BASE, cleanId);
+        expect(updated.data.briefs.map((b) => b.status)).to.deep.equal(['PENDING', 'IN_PROGRESS']);
+        const untouched = await readSuggestion(BASE, failedId);
+        expect(untouched.data).to.deep.equal(failedPrior.data);
+        expect(untouched.updatedAt).to.equal(failedPrior.updatedAt);
+      });
+
+      it('user: returns 403 for denied site', async () => {
+        const http = getHttpClient();
+        const res = await http.user.patch(`${DENIED_BASE}/briefs/status`, [
+          { suggestionId: NON_EXISTENT_SUGG_ID, briefId: 'b1', status: 'DONE' },
+        ]);
+        expect(res.status).to.equal(403);
+      });
+
+      it('user: returns 400 for non-array body', async () => {
+        const http = getHttpClient();
+        const res = await http.user.patch(`${BASE}/briefs/status`, {
+          suggestionId: NON_EXISTENT_SUGG_ID, briefId: 'b1', status: 'DONE',
+        });
+        expect(res.status).to.equal(400);
+      });
+    });
+
     describe('DELETE .../suggestions/:suggestionId', () => {
       let testSuggId;
 

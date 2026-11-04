@@ -196,6 +196,7 @@ describe('Suggestions Controller', () => {
     'getSuggestionFixes',
     'patchSuggestion',
     'patchSuggestionsStatus',
+    'patchBriefsStatus',
     'removeSuggestion',
     'revokeGrant',
   ];

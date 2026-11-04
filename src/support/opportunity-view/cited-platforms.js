@@ -373,6 +373,8 @@ function briefsOf(data) {
       rationale: text(brief.rationale),
       spec: text(brief.spec),
       status: text(brief.status) ?? 'PENDING',
+      skipReason: text(brief.skipReason),
+      skipDetail: text(brief.skipDetail),
       type: text(at(brief, 'pipeline.playbook.name')),
       bindings: bindings(brief.bindings),
     };

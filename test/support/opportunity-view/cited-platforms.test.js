@@ -515,12 +515,24 @@ describe('lean Cited Platforms view', () => {
       rationale: 'Brief why',
       spec: '# Brief',
       status: 'PENDING',
+      skipReason: null,
+      skipDetail: null,
       type: 'video',
       bindings: [{ id: 'bs1', title: 'b', url: 'https://b.test/x' }],
     });
     expect(result.rows[0].briefs.map((item) => [item.id, item.briefId])).to.deep.equal([
       ['keep', 'keep'], ['1', null], ['2', null], ['3', null],
     ]);
+  });
+
+  it('returns stored brief dismissal reasons and nulls non-string values', () => {
+    const briefs = [
+      brief('dismissed', 'video', { status: 'DISMISSED', skipReason: 'TOO_RISKY', skipDetail: 'Off-brand' }),
+      brief('odd', 'video', { status: 'DISMISSED', skipReason: 42, skipDetail: { x: 1 } }),
+    ];
+    const result = build(input(redditDashboard(), [v2('s', 1, 'Reputation', briefs)]));
+    expect(result.rows[0].briefs.map((item) => [item.status, item.skipReason, item.skipDetail]))
+      .to.deep.equal([['DISMISSED', 'TOO_RISKY', 'Off-brand'], ['DISMISSED', null, null]]);
   });
 
   it('classifies zero or multiple strategy families as mixed', () => {

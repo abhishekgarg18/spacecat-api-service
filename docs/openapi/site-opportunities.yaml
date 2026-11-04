@@ -611,6 +611,59 @@ site-opportunity-suggestions-status:
     security:
       - session_token: [ ]
 
+site-opportunity-suggestion-briefs-status:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+    - $ref: './parameters.yaml#/opportunityId'
+  patch:
+    operationId: updateSiteOpportunitySuggestionBriefsStatus
+    summary: Update the status of content briefs stored on suggestions
+    description: |
+      Updates `data.briefs[].status` (and, for DISMISSED, the V1-parity `skipReason` and
+      `skipDetail`) of one or more briefs stored on suggestions of this opportunity. Briefs
+      are matched by their stored `id`; there is no ordinal fallback. The parent suggestion's
+      status, skip fields and all other suggestion data (including i18n, verdict and sibling
+      briefs) are unchanged. Moving a brief to any status other than DISMISSED removes its
+      `skipReason` and `skipDetail`.
+
+      Items are grouped by suggestion and each suggestion is saved at most once. If any item
+      for a suggestion fails, that suggestion is not saved and every item for it is reported
+      as failed (424 for items that were otherwise valid). Other suggestions proceed.
+
+      `skipDetail` is checked for executable constructs under the content-validation rules
+      documented on `createSiteOpportunitySuggestions` (400, or 413 if too large to scan).
+    tags:
+      - opportunity-suggestions
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/SuggestionBriefStatusUpdate'
+          examples:
+            suggestion-briefs-status-update:
+              $ref: './examples.yaml#/suggestion-briefs-status-update'
+    responses:
+      '207':
+        description: Per-item results, sorted by request index.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/SuggestionBriefStatusUpdateListResponse'
+            examples:
+              suggestion-briefs-status-update-response:
+                $ref: './examples.yaml#/suggestion-briefs-status-update-response'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+    security:
+      - session_token: [ ]
+
 site-opportunity-suggestions-edge-deploy:
   parameters:
     - $ref: './parameters.yaml#/siteId'
