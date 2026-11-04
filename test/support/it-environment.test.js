@@ -23,6 +23,6 @@ describe('Local IT environment isolation', () => {
     expect(env.AWS_SECRET_ACCESS_KEY).to.equal('minioadmin');
     expect(env.AWS_SESSION_TOKEN).to.equal('');
     expect(new URL(env.POSTGREST_URL).hostname).to.equal('localhost');
-    expect(new URL(env.AWS_ENDPOINT_URL_S3).hostname).to.equal('localhost');
+    expect(new URL(env.AWS_ENDPOINT_URL_S3).hostname).to.equal('127.0.0.1');
   });
 });

@@ -1,3 +1,17 @@
+site-audit-enablement-opt-out-request:
+  summary: Exclude a site from audit and import enablement
+  value:
+    config:
+      skipAuditEnablement: true
+
+site-audit-enablement-opt-out-response:
+  summary: Updated site retains the audit and import opt-out
+  value:
+    id: '34bb79c0-c901-4241-929e-a9c930560e03'
+    baseURL: 'https://example.com'
+    config:
+      skipAuditEnablement: true
+
 SerenityDefaultMarketSet:
   summary: Set the default market
   value: { geoTargetId: 2840, languageCode: en }

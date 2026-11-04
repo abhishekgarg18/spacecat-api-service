@@ -2359,9 +2359,10 @@ export const onboardSingleSite = async (
       return reportLine;
     }
 
-    const importTypes = Object.keys(profile.imports);
-    reportLine.imports = importTypes.join(', ');
     const siteConfig = site.getConfig();
+    const importTypes = siteConfig.getSkipAuditEnablement?.() === true
+      ? [] : Object.keys(profile.imports);
+    reportLine.imports = importTypes.join(', ');
 
     // Enable imports that are not already enabled. Enabling here only writes the
     // entry to site config; imports are not scheduled from site config, so there's
@@ -2418,22 +2419,24 @@ export const onboardSingleSite = async (
       return reportLine;
     }
 
-    const deliveryConfigResult = await queueDeliveryConfigWriter(
-      {
-        site,
-        baseURL: resolvedUrl,
-        minutes: 2000,
-        updateRedirects: true,
-        slackContext,
-      },
-      context,
-    );
+    if (siteConfig.getSkipAuditEnablement?.() !== true) {
+      const deliveryConfigResult = await queueDeliveryConfigWriter(
+        {
+          site,
+          baseURL: resolvedUrl,
+          minutes: 2000,
+          updateRedirects: true,
+          slackContext,
+        },
+        context,
+      );
 
-    if (!deliveryConfigResult.ok) {
-      reportLine.errors = deliveryConfigResult.error;
-      reportLine.status = 'Failed';
-      await say(deliveryConfigResult.error);
-      return reportLine;
+      if (!deliveryConfigResult.ok) {
+        reportLine.errors = deliveryConfigResult.error;
+        reportLine.status = 'Failed';
+        await say(deliveryConfigResult.error);
+        return reportLine;
+      }
     }
 
     for (const importType of importTypes) {
@@ -2458,8 +2461,8 @@ export const onboardSingleSite = async (
     }
 
     const excludedAudits = new Set(additionalParams.excludeAudits || []);
-    const auditTypes = Object.keys(profile.audits)
-      .filter((auditType) => !excludedAudits.has(auditType));
+    const auditTypes = siteConfig.getSkipAuditEnablement?.() === true
+      ? [] : Object.keys(profile.audits).filter((auditType) => !excludedAudits.has(auditType));
     if (excludedAudits.size > 0) {
       reportLine.excludedAudits = [...excludedAudits].join(', ');
       await say(`:no_entry_sign: Excluded audits for this run: ${reportLine.excludedAudits}`);

@@ -852,6 +852,17 @@ describe('Sites Controller', () => {
     });
   });
 
+  it('rejects a non-boolean audit enablement opt-out without saving', async () => {
+    sites[0].save = sandbox.spy(sites[0].save);
+    const response = await sitesController.updateSite({
+      params: { siteId: SITE_IDS[0] },
+      data: { config: { skipAuditEnablement: 'true' } },
+      ...defaultAuthAttributes,
+    });
+    expect(response.status).to.equal(400);
+    expect(sites[0].save).not.to.have.been.called;
+  });
+
   it('updates a site', async () => {
     const site = sites[0];
     site.save = sandbox.spy(site.save);
@@ -4043,6 +4054,29 @@ describe('Sites Controller', () => {
     })).json();
 
     expect(resp).to.deep.equal(storedMetrics);
+  });
+
+  it('keeps stored site and page scores available for a demo site', async () => {
+    sandbox.stub(sites[0], 'getConfig').returns(Config({ skipAuditEnablement: true }));
+    const storedMetrics = [{ url: 'https://site1.com/page', value: 95 }];
+    const getStoredMetrics = sandbox.stub().resolves(storedMetrics);
+    const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
+      '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
+    });
+    const controller = sitesControllerMock.default(context, loggerStub, context.env);
+    const params = {
+      siteId: sites[0].getId(),
+      source: 'axe-core',
+      metric: 'a11y-audit',
+      base64PageUrl: Buffer.from(storedMetrics[0].url).toString('base64'),
+    };
+    const site = await controller.getSiteMetricsBySource({ params });
+    const page = await controller.getPageMetricsBySource({ params });
+    expect(site.status).to.equal(200);
+    expect(await site.json()).to.deep.equal(storedMetrics);
+    expect(page.status).to.equal(200);
+    expect(await page.json()).to.deep.equal(storedMetrics);
+    expect(getStoredMetrics).to.have.been.calledTwice;
   });
 
   it('get site metrics by sources returns bad request when siteId is missing', async () => {

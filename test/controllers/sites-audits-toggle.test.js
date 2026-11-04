@@ -16,6 +16,7 @@ import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 
 import SitesAuditsToggleController from '../../src/controllers/sites-audits-toggle.js';
 
@@ -109,6 +110,20 @@ describe('Sites Audits Controller', () => {
 
   afterEach(() => {
     sandbox.restore();
+  });
+
+  it('refuses non-SHM audit enablement for a demo site without reporting success or saving', async () => {
+    const site = { ...sites[0], getConfig: () => Config({ skipAuditEnablement: true }) };
+    dataAccessMock.Site.findByBaseURL.resolves(site);
+    configurationMock.getHandlers.returns({ canonical: {} });
+    const response = await sitesAuditsToggleController.execute({
+      data: [{ baseURL: 'https://site0.com', auditType: 'canonical', enable: true }],
+      attributes: contextMock.attributes,
+    });
+    expect(response.status).to.equal(207);
+    expect((await response.json())[0].status).to.equal(409);
+    expect(configurationMock.enableHandlerForSite).not.to.have.been.called;
+    expect(configurationMock.save).not.to.have.been.called;
   });
 
   it('updates the audit configuration for multiple sites', async () => {

@@ -37,6 +37,9 @@ const toListJSON = (config) => {
   }
 
   const result = {};
+  if (json.skipAuditEnablement !== undefined) {
+    result.skipAuditEnablement = json.skipAuditEnablement;
+  }
   if (isNonEmptyObject(json.llmo)) {
     result.llmo = {};
     const {

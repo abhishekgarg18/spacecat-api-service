@@ -56,7 +56,8 @@ export function buildEnv(publicKeyB64) {
     AWS_ACCESS_KEY_ID: 'minioadmin',
     AWS_SECRET_ACCESS_KEY: 'minioadmin',
     AWS_SESSION_TOKEN: '',
-    AWS_ENDPOINT_URL_S3: `http://localhost:${process.env.IT_MINIO_PORT || '9100'}`,
+    // An IP endpoint keeps the shared Configuration S3 client in path-style mode.
+    AWS_ENDPOINT_URL_S3: `http://127.0.0.1:${process.env.IT_MINIO_PORT || '9100'}`,
     S3_BUCKET_NAME: 'spacecat-it-test',
     S3_DASHBOARDS_BUCKET: 'spacecat-it-test',
     DRS_API_URL: '',

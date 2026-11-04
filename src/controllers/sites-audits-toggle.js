@@ -151,6 +151,12 @@ export default (ctx) => {
             };
           }
 
+          if (enable && isSiteOperation
+            && entity.getConfig?.()?.getSkipAuditEnablement?.() === true) {
+            log.info(`Skipping ${auditType} enablement for ${entity.getId()}: skipAuditEnablement is set`);
+            return { status: 409, message: `The audit "${auditType}" is excluded by config.skipAuditEnablement.` };
+          }
+
           hasUpdates = true;
           let successMessage;
 

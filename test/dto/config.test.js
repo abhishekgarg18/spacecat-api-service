@@ -42,6 +42,13 @@ describe('ConfigDto', () => {
   });
 
   describe('toListJSON', () => {
+    [true, false].forEach((skipAuditEnablement) => {
+      it(`includes explicit audit enablement opt-out ${skipAuditEnablement} in site lists`, () => {
+        expect(ConfigDto.toListJSON(Config({ skipAuditEnablement })))
+          .to.deep.equal({ skipAuditEnablement });
+      });
+    });
+
     it('returns null when config is nullish', () => {
       expect(ConfigDto.toListJSON(null)).to.equal(null);
       expect(ConfigDto.toListJSON(undefined)).to.equal(null);

@@ -14,6 +14,7 @@ import { use, expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 
 use(sinonChai);
 
@@ -116,8 +117,9 @@ describe('onboardSingleSite — audit handler enable/disable gating', () => {
 
   // Minimal happy-path site that survives far enough into onboardSingleSite
   // to reach the audit enable/disable block.
-  const makeHappyPathSite = () => {
+  const makeHappyPathSite = (skipAuditEnablement = false) => {
     const siteConfig = {
+      ...Config({ skipAuditEnablement }),
       getImports: () => [],
       getOnboardConfig: () => undefined,
       updateOnboardConfig: sinon.stub(),
@@ -226,6 +228,35 @@ describe('onboardSingleSite — audit handler enable/disable gating', () => {
   });
 
   const freeTrialProfile = { audits: { cwv: {}, 'lhs-mobile': {} }, imports: {}, config: {} };
+
+  it('omits all audit and import enablement and triggers for demo onboarding', async () => {
+    const site = makeHappyPathSite(true);
+    const ctx = makeContext(site);
+    const result = await onboardSingleSite(
+      SITE_URL,
+      IMS_ORG_ID,
+      {},
+      {
+        audits: { accessibility: {}, cwv: {} },
+        imports: {
+          'user-engagement': {}, 'cwv-weekly': {}, 'top-pages': {}, 'organic-traffic': {},
+        },
+        config: { scheduledRun: true },
+      },
+      300,
+      { say: sayStub, channelId: 'C1', threadTs: '1.0' },
+      ctx,
+      {},
+      { profileName: 'demo' },
+    );
+    expect(site.getConfig().enableImport).not.to.have.been.called;
+    expect(enableHandlerStub).not.to.have.been.called;
+    expect(configSaveStub).not.to.have.been.called;
+    expect(ctx.sqs.sendMessage).not.to.have.been.called;
+    expect(result.audits).to.equal('');
+    expect(result.imports).to.equal('');
+    expect(result.errors).to.equal('');
+  });
 
   it('does NOT call enableHandlerForSite or Configuration.save for a free-trial one-shot onboard', async () => {
     const site = makeHappyPathSite();

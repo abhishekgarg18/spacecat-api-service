@@ -100,6 +100,9 @@ site:
         application/json:
           schema:
             $ref: './schemas.yaml#/SiteUpdate'
+          examples:
+            audit-enablement-opt-out:
+              $ref: './examples.yaml#/site-audit-enablement-opt-out-request'
     responses:
       '200':
         description: Site updated successfully
@@ -107,6 +110,9 @@ site:
           application/json:
             schema:
               $ref: './schemas.yaml#/Site'
+            examples:
+              audit-enablement-opt-out:
+                $ref: './examples.yaml#/site-audit-enablement-opt-out-response'
       '403':
         description: >-
           Attempted to change a field that is not allowed via this endpoint

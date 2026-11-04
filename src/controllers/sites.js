@@ -1289,6 +1289,11 @@ function SitesController(ctx, log, env) {
       return badRequest('Request body required');
     }
 
+    if (Object.hasOwn(requestBody.config ?? {}, 'skipAuditEnablement')
+      && typeof requestBody.config.skipAuditEnablement !== 'boolean') {
+      return badRequest('config.skipAuditEnablement must be a boolean');
+    }
+
     // Normalize a trailing slash ONCE, up front — so `https://x.com/` and `https://x.com`
     // (or a subpath with/without one) compare, collide-check, propagate, and persist
     // identically, matching how `createSite` normalizes its input before ever touching

@@ -302,8 +302,29 @@ describe('Audits Controller', () => {
     beforeEach(() => {
       mockDataAccess.Site.findById.resolves({
         getOrganization: () => ({}),
+        getConfig: () => Config({}),
       });
     });
+    it('keeps audit history and latest results visible for demo sites', async () => {
+      mockDataAccess.Site.findById.resolves({
+        getOrganization: () => ({}),
+        getConfig: () => Config({ skipAuditEnablement: true }),
+      });
+      mockDataAccess.Audit.allBySiteId.resolves(mockAudits);
+      mockDataAccess.LatestAudit.allBySiteId.resolves(mockLatestAudits);
+      mockDataAccess.LatestAudit.allBySiteIdAndAuditType.resolves([mockLatestAudits[2]]);
+      const result = await auditsController.getAllForSite({ params: { siteId } });
+      expect(await result.json()).to.deep.equal(mockRawAudits);
+      expect(mockDataAccess.Audit.allBySiteId).to.have.been.calledOnce;
+      const allLatest = await auditsController.getAllLatestForSite({ params: { siteId } });
+      expect(await allLatest.json()).to.deep.equal(mockRawAudits);
+      const latest = await auditsController.getLatestForSite({
+        params: { siteId, auditType: 'cwv' },
+      });
+      expect(latest.status).to.equal(200);
+      expect(await latest.json()).to.deep.equal(AuditDto.toJSON(mockLatestAudits[2]));
+    });
+
     it('retrieves all audits for a site', async () => {
       mockDataAccess.Audit.allBySiteId.resolves(mockAudits);
 
@@ -445,6 +466,7 @@ describe('Audits Controller', () => {
       mockDataAccess.LatestAudit.allBySiteId.resolves(mockLatestAudits);
       mockDataAccess.Site.findById.resolves({
         getOrganization: () => ({}),
+        getConfig: () => Config({}),
       });
 
       const result = await auditsController.getAllLatestForSite({ params: { siteId } });
@@ -491,6 +513,7 @@ describe('Audits Controller', () => {
       mockDataAccess.LatestAudit.allBySiteIdAndAuditType.resolves([mockLatestAudits[0]]);
       mockDataAccess.Site.findById.resolves({
         getOrganization: () => ({}),
+        getConfig: () => Config({}),
       });
 
       const result = await auditsController.getLatestForSite({ params: { siteId, auditType } });
@@ -516,6 +539,7 @@ describe('Audits Controller', () => {
     it('handles audit not found', async () => {
       mockDataAccess.getLatestAuditForSite.resolves(null);
       mockDataAccess.Site.findById.resolves({
+        getConfig: () => Config({}),
         getOrganization: sinon.stub().resolves({
           getImsOrgId: sinon.stub().resolves('org-id'),
         }),

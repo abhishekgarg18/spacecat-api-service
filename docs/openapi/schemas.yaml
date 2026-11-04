@@ -628,6 +628,12 @@ OrganizationConfig:
 SiteConfig:
   allOf:
     - $ref: '#/Config'
+    - type: object
+      properties:
+        skipAuditEnablement:
+          type: boolean
+          default: false
+          description: Per-site opt-out from enablement and scheduling of all audits and imports. Audit history and metrics stay readable. Does not change audit-status presentation.
 Organization:
   type: object
   properties:

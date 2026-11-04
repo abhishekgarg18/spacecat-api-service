@@ -1085,6 +1085,32 @@ export default function siteTests(getHttpClient, resetData) {
         testSiteId = res.body.id;
       });
 
+      it('round-trips the audit opt-out and preserves it across unrelated config updates', async () => {
+        const http = getHttpClient();
+        const enabled = await http.user.patch(`/sites/${testSiteId}`, {
+          config: { skipAuditEnablement: true },
+        });
+        expect(enabled.status).to.equal(200);
+        expect(enabled.body.config.skipAuditEnablement).to.equal(true);
+        const unrelated = await http.user.patch(`/sites/${testSiteId}`, {
+          config: { slack: { channel: 'demo' } },
+        });
+        expect(unrelated.status).to.equal(200);
+        expect(unrelated.body.config.skipAuditEnablement).to.equal(true);
+        const cleared = await http.user.patch(`/sites/${testSiteId}`, {
+          config: { skipAuditEnablement: false },
+        });
+        expect(cleared.status).to.equal(200);
+        expect(cleared.body.config.skipAuditEnablement).to.equal(false);
+      });
+
+      it('rejects a string audit opt-out', async () => {
+        const res = await getHttpClient().user.patch(`/sites/${testSiteId}`, {
+          config: { skipAuditEnablement: 'true' },
+        });
+        expect(res.status).to.equal(400);
+      });
+
       it('user: updates accessible site name', async () => {
         const http = getHttpClient();
         const res = await http.user.patch(`/sites/${testSiteId}`, {

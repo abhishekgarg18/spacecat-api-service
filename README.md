@@ -271,6 +271,46 @@ read-time check rejects tokens already stale at that read, but is not atomic wit
 the subsequent write and does not serialize simultaneous writers. Atomic version
 checks in the data-service RPC are outside this change.
 
+### Preventing audit and import execution for selected sites
+
+Set the boolean `config.skipAuditEnablement` through the existing authenticated
+`PATCH /sites/{siteId}` endpoint:
+
+```json
+{
+  "config": {
+    "skipAuditEnablement": true
+  }
+}
+```
+
+This flag excludes the site from enablement and scheduling of **all audits and
+imports**. It overrides existing site/org/default enablement when the jobs
+dispatcher selects sites. Onboarding does not enable or trigger audits/imports,
+and the audit worker also skips already queued audits. Unflagged sites are unchanged;
+there is no tenant-name or IMS-org allowlist.
+
+Stored metrics and audit history remain readable and are not deleted or hidden.
+This flag does not change audit-status presentation. Set `skipAuditEnablement` to
+`false` to restore normal scheduling;
+previous enablement configuration is retained. Non-boolean values are rejected.
+
+The shared flag/accessor are `skipAuditEnablement` / `getSkipAuditEnablement()`,
+replacing `isDemo` / `getIsDemo()`. Existing stored values are not automatically
+migrated; explicitly set the new flag for the intended sites.
+Rollout requires publishing the shared-data-access enablement guards first, then
+updating the API service, audit worker, and jobs dispatcher to that published
+version and deploying their guards. No Mystique metrics or audit-status changes
+are needed.
+Do not set production flags before this rollout is complete. An import already
+queued before rollout is not cancelled.
+
+The reference demo site is `34bb79c0-c901-4241-929e-a9c930560e03`
+(`aemrefdemoshared`). Configure it only after rollout, verify the flag with
+`GET /sites/{siteId}`, confirm no audits/imports are scheduled, and verify SHM can
+still display its available historical scores.
+This code change does not modify that production site.
+
 ## Development
 
 ### CI
