@@ -30,6 +30,7 @@ import {
   SUGG_1_ID,
 } from '../seed-ids.js';
 import { stubProvisioningEnqueue } from '../helpers/provisioning-enqueue-stub.js';
+import { buildEnv } from '../../env.js';
 
 const BUCKET = 'spacecat-it-test';
 const PREFIX = `geo-experiments/${GEO_EXP_1_ID}`;
@@ -50,9 +51,10 @@ const PATH = (siteId = SITE_1_ID, id = GEO_EXP_1_ID) => `/sites/${siteId}/geo-ex
 
 export default function geoExperimentTests(getHttpClient, resetData) {
   describe('Geo experiment source insights', () => {
+    const endpoint = buildEnv('').AWS_ENDPOINT_URL_S3;
     const client = new S3Client({
       region: 'us-east-1',
-      endpoint: `http://localhost:${process.env.IT_MINIO_PORT || '9100'}`,
+      endpoint,
       forcePathStyle: true,
       credentials: { accessKeyId: 'minioadmin', secretAccessKey: 'minioadmin' },
     });
@@ -96,8 +98,7 @@ export default function geoExperimentTests(getHttpClient, resetData) {
     const expectSignedAnalysis = async (returned, original) => {
       expect(returned).to.deep.equal({ ...original, rawDataUrl: returned.rawDataUrl });
       const url = new URL(returned.rawDataUrl);
-      expect(url.hostname).to.equal('localhost');
-      expect(url.port).to.equal(process.env.IT_MINIO_PORT || '9100');
+      expect(url.origin).to.equal(new URL(endpoint).origin);
       expect(url.searchParams.get('X-Amz-Expires')).to.equal('604800');
       expect(url.searchParams.get('X-Amz-Signature')).to.match(/^[a-f0-9]{64}$/);
       const download = await fetch(url);
