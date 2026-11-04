@@ -1,3 +1,10 @@
+# [1.920.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.919.2...v1.920.0) (2026-11-04)
+
+
+### Features
+
+* serenity add CBF_brand parameter in the executions api ([#368](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/368)) ([1dfff2d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1dfff2d3500ec2410393d14923e81a2ed5105098))
+
 ## [1.919.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.919.1...v1.919.2) (2026-11-04)
 
 
