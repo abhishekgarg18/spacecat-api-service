@@ -258,6 +258,7 @@ export default function getRouteHandlers(
     'DELETE /v2/orgs/:spaceCatId/topics/:topicId': brandsController.deleteTopicForOrg,
     'POST /v2/orgs/:spaceCatId/brands': brandsController.createBrandForOrg,
     'PATCH /v2/orgs/:spaceCatId/brands/:brandId': brandsController.updateBrandForOrg,
+    'PATCH /v2/orgs/:spaceCatId/brands/:brandId/brand-context': brandsController.updateBrandContextForOrg,
     'PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences': brandsController.setBrandPromptPreferencesForOrg,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill': brandsController.prefillBrandContextForOrg,
     'PATCH /v2/orgs/:spaceCatId/brands/:brandId/status': brandsController.transitionBrandStatusForOrg,

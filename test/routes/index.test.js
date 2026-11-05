@@ -1071,6 +1071,7 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/markets',
       // Brand Context read + governed approve/reject surfaces (LLMO-7617)
       'GET /v2/orgs/:spaceCatId/brands/:brandId/brand-context',
+      'PATCH /v2/orgs/:spaceCatId/brands/:brandId/brand-context',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/documents',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/documents/:name',
       'PUT /v2/orgs/:spaceCatId/brands/:brandId/documents/:name',

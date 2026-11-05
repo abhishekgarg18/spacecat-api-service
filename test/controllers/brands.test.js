@@ -4649,6 +4649,408 @@ describe('Brands Controller', () => {
     });
   });
 
+  describe('updateBrandContextForOrg', () => {
+    const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    let rpc;
+
+    // from('brands') → getBrandIdentity; from('offsite_brand_context') → getBrandContext.
+    const postgrestWith = (contextRow) => ({
+      rpc,
+      from: sandbox.stub().callsFake((table) => ({
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        is: sandbox.stub().returnsThis(),
+        neq: sandbox.stub().returnsThis(),
+        order: sandbox.stub().returnsThis(),
+        ilike: sandbox.stub().returnsThis(),
+        maybeSingle: sandbox.stub().resolves({
+          data: table === 'offsite_brand_context' ? contextRow : { id: BRAND_UUID },
+          error: null,
+        }),
+      })),
+    });
+
+    const patch = (data, params = { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID }) => (
+      brandsController.updateBrandContextForOrg({
+        ...context, params, data, dataAccess: mockDataAccess,
+      })
+    );
+
+    beforeEach(() => {
+      rpc = sandbox.stub().resolves({ data: { created: false }, error: null });
+      mockDataAccess.services.postgrestClient = postgrestWith({
+        brand_id: BRAND_UUID,
+        organization_id: ORGANIZATION_ID,
+        company_name: 'Lovesac',
+        company_website: 'https://www.lovesac.com',
+        identity: { brand_tagline: 'Designed for Life' },
+        field_provenance: { brand_tagline: 'Customer-Configured' },
+        status: 'active',
+      });
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+    });
+
+    it('writes the given fields through the RPC and returns the brand context', async () => {
+      const response = await patch({ brandTagline: ' Designed for Life ', keyProducts: ['Sactionals', 'sactionals'] });
+
+      expect(response.status).to.equal(200);
+      expect(rpc).to.have.been.calledOnceWith('wrpc_set_brand_profile', {
+        p_organization_id: ORGANIZATION_ID,
+        p_brand_id: BRAND_UUID,
+        p_fields: { brand_tagline: 'Designed for Life', key_products: ['Sactionals'] },
+        p_updated_by: 'system',
+      });
+      const body = await response.json();
+      expect(body.identity.brandTagline).to.equal('Designed for Life');
+      expect(body.identity.buyerPersonas).to.deep.equal([]);
+    });
+
+    it('returns the merged buyer personas in the writer-consistent response', async () => {
+      mockDataAccess.services.postgrestClient = postgrestWith({
+        brand_id: BRAND_UUID,
+        organization_id: ORGANIZATION_ID,
+        company_name: 'Lovesac',
+        company_website: 'https://www.lovesac.com',
+        identity: {
+          buyer_persona_names: ['CFO', 'CTO'],
+          buyer_personas: [
+            {
+              name: 'CFO',
+              description: 'Owns budget',
+              primary_product_lines: ['Payments'],
+              topic_priorities: ['pricing'],
+            },
+            { name: 'CTO' },
+            { description: 'has no name' },
+          ],
+        },
+        field_provenance: { buyer_personas: 'Customer-Configured' },
+        status: 'active',
+      });
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await patch({
+        buyerPersonas: { upsert: [{ name: 'CFO', description: 'Owns budget' }], remove: ['Old'] },
+      });
+
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.identity.buyerPersonas).to.deep.equal([
+        {
+          name: 'CFO',
+          description: 'Owns budget',
+          primaryProductLines: ['Payments'],
+          topicPriorities: ['pricing'],
+        },
+        {
+          name: 'CTO',
+          description: null,
+          primaryProductLines: [],
+          topicPriorities: [],
+        },
+      ]);
+      expect(body.identity.buyerPersonaNames).to.deep.equal(['CFO', 'CTO']);
+      expect(body.fieldProvenance.buyer_personas).to.equal('Customer-Configured');
+    });
+
+    it('passes a per-persona buyerPersonas edit to the RPC', async () => {
+      const response = await patch({ buyerPersonas: { upsert: [{ name: ' CFO ' }], remove: ['Old'] } });
+
+      expect(response.status).to.equal(200);
+      expect(rpc.firstCall.args[1].p_fields).to.deep.equal({
+        buyer_personas: {
+          upsert: [{
+            name: 'CFO', description: '', primary_product_lines: [], topic_priorities: [],
+          }],
+          remove: ['Old'],
+        },
+      });
+    });
+
+    it('returns 404 when the edit is stored but the record is not active', async () => {
+      mockDataAccess.services.postgrestClient = postgrestWith(null);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await patch({ certifications: [] });
+
+      expect(response.status).to.equal(404);
+      expect((await response.json()).message).to.equal(`No active brand context for brand: ${BRAND_UUID}`);
+      expect(rpc).to.have.been.calledOnce;
+    });
+
+    it('attributes the edit to the caller profile email', async () => {
+      const authInfo = new AuthInfo()
+        .withType('jwt')
+        .withScopes([{ name: 'admin' }])
+        .withProfile({ is_admin: true, email: 'editor@example.com' })
+        .withAuthenticated(true);
+
+      const response = await brandsController.updateBrandContextForOrg({
+        ...context,
+        attributes: { authInfo },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { brandTagline: 'x' },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(rpc.firstCall.args[1].p_updated_by).to.equal('editor@example.com');
+    });
+
+    it('rejects invalid input before any write', async () => {
+      const cases = [
+        [{}, 'At least one brand profile field is required'],
+        [{ brandTagline: 5 }, 'brandTagline must be a string or null'],
+        [{ keyProducts: 'Sofa' }, 'keyProducts must be an array of strings'],
+        [{ certifications: ['x'.repeat(201)] }, 'certifications items must be at most 200 characters'],
+        [{ brandTagline: 'x', brandVoice: ['a'] }, 'Unknown brand profile field(s): brandVoice'],
+      ];
+      for (const [data, message] of cases) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await patch(data);
+        expect(response.status).to.equal(400);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await response.json()).message).to.equal(message);
+      }
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('rejects inherited Object.prototype names and a JSON __proto__ key before any write', async () => {
+      const bodies = [
+        { brandTagline: 'Edited', constructor: 'unexpected' },
+        { brandTagline: 'Edited', toString: 'unexpected' },
+        JSON.parse('{"brandTagline":"Edited","__proto__":{"brandTagline":"x"}}'),
+      ];
+      for (const body of bodies) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await patch(body);
+        expect(response.status).to.equal(400);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await response.json()).message).to.match(/^Unknown brand profile field\(s\): /);
+      }
+      expect(rpc).to.not.have.been.called;
+      expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
+    });
+
+    it('answers 400, not 500, when an error message holds characters a header cannot carry', async () => {
+      const fieldName = 'bad\r\nname \u2014 x';
+      const personaName = 'A \u2014 B';
+      const cases = [
+        [{ brandTagline: 'x', [fieldName]: 1 }, `Unknown brand profile field(s): ${fieldName}`],
+        [
+          {
+            buyerPersonas: {
+              upsert: [{ name: personaName }, { name: personaName.toLowerCase() }],
+            },
+          },
+          `buyerPersonas upsert holds the name "${personaName.toLowerCase()}" twice`,
+        ],
+      ];
+      for (const [data, message] of cases) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await patch(data);
+        expect(response.status).to.equal(400);
+        // The JSON body keeps the full message; only the header copy is sanitized.
+        // eslint-disable-next-line no-await-in-loop
+        expect((await response.json()).message).to.equal(message);
+        expect(response.headers.get('x-error')).to.match(/^[\x20-\x7e]+$/);
+      }
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('validates the organization and brand ids', async () => {
+      expect((await patch({ brandTagline: 'x' }, { brandId: BRAND_UUID })).status).to.equal(400);
+      expect((await patch({ brandTagline: 'x' }, { spaceCatId: 'not-a-uuid', brandId: BRAND_UUID })).status).to.equal(400);
+      expect((await patch({ brandTagline: 'x' }, { spaceCatId: ORGANIZATION_ID })).status).to.equal(400);
+    });
+
+    it('returns 404 for an unknown organization', async () => {
+      mockDataAccess.Organization.findById = sinon.stub().resolves(null);
+      expect((await patch({ brandTagline: 'x' })).status).to.equal(404);
+    });
+
+    it('returns 404 for an unknown brand', async () => {
+      mockDataAccess.services.postgrestClient = {
+        rpc,
+        from: sandbox.stub().returns({
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
+          neq: sandbox.stub().returnsThis(),
+          order: sandbox.stub().returnsThis(),
+          ilike: sandbox.stub().returnsThis(),
+          maybeSingle: sandbox.stub().resolves({ data: null, error: null }),
+        }),
+      };
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      expect((await patch({ brandTagline: 'x' })).status).to.equal(404);
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('returns 503 when postgrestClient is unavailable', async () => {
+      mockDataAccess.services.postgrestClient = null;
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      expect((await patch({ brandTagline: 'x' })).status).to.equal(503);
+    });
+
+    it('returns 403 without access to the organization', async () => {
+      const unauthorizedController = BrandsController({
+        dataAccess: mockDataAccess,
+        pathInfo: { headers: { 'x-product': 'llmo' } },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'user' }])
+            .withProfile({ is_admin: false })
+            .withAuthenticated(true),
+        },
+      }, loggerStub, mockEnv);
+
+      const response = await unauthorizedController.updateBrandContextForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { brandTagline: 'x' },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(403);
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('returns a fixed 400 when the database rejects the edit, logging the raw detail as a warning', async () => {
+      rpc.resolves({ data: null, error: { code: '22023', message: 'Brand x has no website' } });
+      loggerStub.warn.resetHistory();
+      loggerStub.error.resetHistory();
+
+      const response = await patch({ brandTagline: 'x' });
+
+      expect(response.status).to.equal(400);
+      const { message } = await response.json();
+      expect(message).to.match(/^Brand profile rejected/);
+      expect(message).to.not.include('Brand x');
+      expect(loggerStub.warn).to.have.been.calledWithMatch('Brand x has no website');
+      expect(loggerStub.error).to.not.have.been.called;
+    });
+
+    it('returns 503 with a code while the database function is not deployed', async () => {
+      rpc.resolves({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' } });
+      loggerStub.error.resetHistory();
+
+      const response = await patch({ brandTagline: 'x' });
+
+      expect(response.status).to.equal(503);
+      expect((await response.json()).code).to.equal('brand_profile_unavailable');
+      expect(loggerStub.error).to.have.been.calledWithMatch('PGRST202');
+    });
+
+    it('returns 500 on other database failures and logs them as errors', async () => {
+      rpc.resolves({ data: null, error: { code: '57014', message: 'timeout' } });
+      loggerStub.error.resetHistory();
+
+      const response = await patch({ brandTagline: 'x' });
+
+      expect(response.status).to.equal(500);
+      expect(loggerStub.error).to.have.been.calledWithMatch(`Error updating brand context ${BRAND_UUID}`);
+    });
+
+    it('returns 500 and writes nothing when the brand lookup fails', async () => {
+      mockDataAccess.services.postgrestClient = {
+        rpc,
+        from: sandbox.stub().returns({
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          maybeSingle: sandbox.stub().resolves({ data: null, error: { message: 'timeout' } }),
+        }),
+      };
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      expect((await patch({ brandTagline: 'x' })).status).to.equal(500);
+      expect(rpc).to.not.have.been.called;
+    });
+  });
+
+  describe('updateBrandContextForOrg read-after-write', () => {
+    const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    let MockedController;
+    let writerClient;
+    let rpc;
+
+    const contextRow = (tagline) => ({
+      brand_id: BRAND_UUID,
+      organization_id: ORGANIZATION_ID,
+      company_name: 'Lovesac',
+      company_website: 'https://www.lovesac.com',
+      identity: { brand_tagline: tagline },
+      field_provenance: { brand_tagline: 'Customer-Configured' },
+      status: 'active',
+    });
+    const clientReading = (row) => ({
+      rpc,
+      from: sandbox.stub().callsFake((table) => ({
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        maybeSingle: sandbox.stub().resolves({
+          data: table === 'offsite_brand_context' ? row : { id: BRAND_UUID, status: 'active' },
+          error: null,
+        }),
+      })),
+    });
+    const patch = (controller) => controller.updateBrandContextForOrg({
+      ...context,
+      params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+      data: { brandTagline: 'Fresh' },
+      dataAccess: mockDataAccess,
+    });
+
+    before(async () => {
+      ({ default: MockedController } = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/data-access.js': {
+          createWriterPostgrestClient: (...args) => {
+            if (!writerClient) {
+              throw new Error('Writer-consistent PostgREST routing is unsupported');
+            }
+            return writerClient(...args);
+          },
+        },
+      }));
+    });
+
+    beforeEach(() => {
+      rpc = sandbox.stub().resolves({ data: { created: true }, error: null });
+      writerClient = null;
+    });
+
+    it('returns the committed context from the writer when the reader lags (old fields)', async () => {
+      mockDataAccess.services.postgrestClient = clientReading(contextRow('Stale'));
+      const writer = clientReading(contextRow('Fresh'));
+      writerClient = () => writer;
+
+      const response = await patch(MockedController(context, loggerStub, mockEnv));
+
+      expect(response.status).to.equal(200);
+      expect((await response.json()).identity.brandTagline).to.equal('Fresh');
+      expect(writer.from).to.have.been.calledWith('offsite_brand_context');
+    });
+
+    it('returns a newly created context instead of a false 404 when the reader lags', async () => {
+      mockDataAccess.services.postgrestClient = clientReading(null);
+      writerClient = () => clientReading(contextRow('Fresh'));
+
+      expect((await patch(MockedController(context, loggerStub, mockEnv))).status).to.equal(200);
+    });
+
+    it('reads from the primary client when no writer-consistent client is available', async () => {
+      mockDataAccess.services.postgrestClient = clientReading(contextRow('Fresh'));
+
+      const response = await patch(MockedController(context, loggerStub, mockEnv));
+
+      expect(response.status).to.equal(200);
+      expect(loggerStub.warn).to.have.been.calledWithMatch('writer-consistent read unavailable');
+    });
+  });
+
   describe('getBrandContextForOrg', () => {
     const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
     const CONTEXT_ROW = {
@@ -4706,11 +5108,7 @@ describe('Brands Controller', () => {
       expect(body.businessGoals).to.equal('Win in the modular sofas market');
       expect(body.businessGoalsSource).to.equal('customer');
       expect(body).to.not.have.property('focusAreas');
-      expect(body.extended).to.deep.equal({
-        supportChannels: [],
-        sustainabilityPosture: null,
-        buyerPersonas: [],
-      });
+      expect(body).to.not.have.property('extended');
       // The record read is org-scoped as well as brand-scoped.
       expect(contextEqCalls).to.deep.include(['organization_id', ORGANIZATION_ID]);
       expect(contextEqCalls).to.deep.include(['brand_id', BRAND_UUID]);
@@ -5259,6 +5657,7 @@ describe('Brands Controller', () => {
       isReadOnlyAdmin: () => false,
       isS2SConsumer: () => false,
       isS2SAdmin: () => false,
+      isLLMOAdministrator: () => false,
       hasOrganization: () => true,
       hasScope: () => true,
       profile: { email: 'member@test.com' },
@@ -5402,6 +5801,145 @@ describe('Brands Controller', () => {
         // eslint-disable-next-line no-await-in-loop
         expect((await call(controller.getBrandContextForOrg, ctx)).status).to.equal(200);
       }
+    });
+
+    describe('PATCH brand-context', () => {
+      let rpc;
+      const patchCall = (controller, ctx) => controller.updateBrandContextForOrg({
+        ...ctx,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { brandTagline: 'Edited' },
+        invocation: {},
+      });
+      const touchedStorage = () => (
+        mockDataAccess.services.postgrestClient.from.called || rpc.called
+      );
+
+      beforeEach(() => {
+        rpc = sandbox.stub().resolves({ data: { created: false }, error: null });
+        mockDataAccess.services.postgrestClient.rpc = rpc;
+      });
+
+      it('rejects a member who selects another product before any storage access', async () => {
+        const { ctx, controller } = controllerFor('ACO');
+
+        const response = await patchCall(controller, ctx);
+
+        expect(response.status).to.equal(403);
+        expect(touchedStorage()).to.equal(false);
+      });
+
+      it('rejects a member without an LLMO entitlement before any storage access', async () => {
+        const denial = Object.assign(new Error('Missing entitlement'), { name: 'EntitlementDenialError' });
+        sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').rejects(denial);
+        const { ctx, controller } = controllerFor('LLMO');
+
+        expect((await patchCall(controller, ctx)).status).to.equal(403);
+        expect(touchedStorage()).to.equal(false);
+      });
+
+      it('fails closed when the product check itself errors', async () => {
+        sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').rejects(new Error('boom'));
+        const { ctx, controller } = controllerFor('LLMO');
+
+        expect((await patchCall(controller, ctx)).status).to.equal(403);
+        expect(touchedStorage()).to.equal(false);
+      });
+
+      it('rejects an entitled view-only member before any storage access', async () => {
+        sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
+        const { ctx, controller } = controllerFor('LLMO');
+
+        const response = await patchCall(controller, ctx);
+
+        expect(response.status).to.equal(403);
+        expect(touchedStorage()).to.equal(false);
+      });
+
+      it('lets an entitled LLMO administrator who selects LLMO edit the profile', async () => {
+        sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
+        sandbox.stub(AccessControlUtil.prototype, 'canWriteLlmoPrompts').returns(true);
+        const { ctx, controller } = controllerFor('LLMO');
+
+        const response = await patchCall(controller, ctx);
+
+        expect(response.status).to.equal(200);
+        expect(rpc).to.have.been.calledOnce;
+      });
+
+      it('returns 500 and writes nothing when the brand lookup fails', async () => {
+        sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
+        sandbox.stub(AccessControlUtil.prototype, 'canWriteLlmoPrompts').returns(true);
+        const { ctx, controller } = controllerFor('LLMO');
+        mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake(() => ({
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          maybeSingle: sandbox.stub().resolves({ data: null, error: { message: 'timeout' } }),
+        }));
+
+        const response = await patchCall(controller, ctx);
+
+        expect(response.status).to.equal(500);
+        expect(rpc).to.not.have.been.called;
+      });
+
+      it('returns 404 for a soft-deleted brand and 400 for a non-UUID brand id, without writing', async () => {
+        sandbox.stub(AccessControlUtil.prototype, 'canWriteLlmoPrompts').returns(true);
+        sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
+        const { ctx, controller } = controllerFor('LLMO');
+        mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake(() => ({
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          maybeSingle: sandbox.stub().resolves({ data: { id: BRAND_UUID, status: 'deleted' }, error: null }),
+        }));
+
+        expect((await patchCall(controller, ctx)).status).to.equal(404);
+        const byName = await controller.updateBrandContextForOrg({
+          ...ctx,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: 'Acme' },
+          data: { brandTagline: 'Edited' },
+          invocation: {},
+        });
+        expect(byName.status).to.equal(400);
+        expect(rpc).to.not.have.been.called;
+      });
+
+      it('lets verified admins and S2S consumers edit whatever product they select', async () => {
+        const adminAuth = new AuthInfo()
+          .withType('jwt')
+          .withScopes([{ name: 'admin' }])
+          .withProfile({ is_admin: true })
+          .withAuthenticated(true);
+        for (const authInfo of [adminAuth, memberAuth({ isS2SConsumer: () => true })]) {
+          const { ctx, controller } = controllerFor('ACO', authInfo);
+          // eslint-disable-next-line no-await-in-loop
+          expect((await patchCall(controller, ctx)).status).to.equal(200);
+        }
+        expect(rpc).to.have.been.calledTwice;
+      });
+
+      it('rejects an S2S consumer of another tenant at the organization check, before any storage access', async () => {
+        // An S2S consumer passes the product and write gates whatever product it selects, so
+        // only the tenant boundary can deny this caller.
+        const foreignConsumer = memberAuth({
+          isS2SConsumer: () => true,
+          hasOrganization: () => false,
+        });
+        const { ctx, controller } = controllerFor('ACO', foreignConsumer);
+        expect(AccessControlUtil.fromContext(ctx).canWriteLlmoPrompts()).to.equal(true);
+
+        const response = await patchCall(controller, ctx);
+
+        expect(response.status).to.equal(403);
+        expect((await response.json()).message).to.equal('User does not have access to this organization');
+        expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
+        expect(rpc).to.not.have.been.called;
+
+        // The same credential in its own tenant is let through, so the denial above is the tenant.
+        const own = controllerFor('ACO', memberAuth({ isS2SConsumer: () => true }));
+        expect((await patchCall(own.controller, own.ctx)).status).to.equal(200);
+        expect(rpc).to.have.been.calledOnce;
+      });
     });
   });
 

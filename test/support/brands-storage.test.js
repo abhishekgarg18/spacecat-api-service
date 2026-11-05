@@ -27,6 +27,8 @@ import {
   brandBelongsToSite,
   getBrandById,
   getBrandContext,
+  parseBrandProfileInput,
+  setBrandProfile,
   setBrandSocialStatus,
   setBrandUrlStatus,
   setBrandCompetitorStatus,
@@ -444,6 +446,220 @@ describe('brands-storage', () => {
     });
   });
 
+  describe('parseBrandProfileInput', () => {
+    it('maps response names to stored keys, cleaning lists and text', () => {
+      const { fields, error } = parseBrandProfileInput({
+        keyProducts: [' Sofa ', 'sofa', '', 'Chair'],
+        certifications: null,
+        brandTagline: '  Designed for Life ',
+        missionStatement: null,
+      });
+
+      expect(error).to.equal(null);
+      expect(fields).to.deep.equal({
+        key_products: ['Sofa', 'Chair'],
+        certifications: [],
+        brand_tagline: 'Designed for Life',
+        mission_statement: '',
+      });
+    });
+
+    it('accepts the { value, source } object a GET returns and ignores its source', () => {
+      const { fields } = parseBrandProfileInput({
+        supportChannels: { value: ['email'], source: 'ai_generated' },
+        sustainabilityPosture: { value: 'Net zero', source: 'discovered' },
+      });
+
+      expect(fields).to.deep.equal({ support_channels: ['email'], sustainability_posture: 'Net zero' });
+    });
+
+    it('returns no fields for an empty body and rejects unknown fields by name', () => {
+      expect(parseBrandProfileInput({})).to.deep.equal({ fields: null, error: null });
+      expect(parseBrandProfileInput(undefined)).to.deep.equal({ fields: null, error: null });
+      expect(parseBrandProfileInput({ brandTagline: 'x', brandVoice: ['a'], name: 'y' }).error)
+        .to.equal('Unknown brand profile field(s): brandVoice, name');
+    });
+
+    it('rejects inherited Object.prototype names as unknown fields', () => {
+      expect(parseBrandProfileInput({ brandTagline: 'Edited', constructor: 'unexpected' })).to.deep.equal({
+        fields: null,
+        error: 'Unknown brand profile field(s): constructor',
+      });
+      expect(parseBrandProfileInput({ toString: 'x', hasOwnProperty: 'y', valueOf: 'z' }).error)
+        .to.equal('Unknown brand profile field(s): toString, hasOwnProperty, valueOf');
+      // JSON.parse makes `__proto__` an own key, unlike an object literal.
+      const parsed = JSON.parse('{"brandTagline":"Edited","__proto__":{"brandTagline":"x"}}');
+      expect(parseBrandProfileInput(parsed)).to.deep.equal({
+        fields: null,
+        error: 'Unknown brand profile field(s): __proto__',
+      });
+    });
+
+    it('names an unknown field whatever characters it holds', () => {
+      expect(parseBrandProfileInput({ 'bad\r\nname': 1, 'a \u2014 b': 2 }).error)
+        .to.equal('Unknown brand profile field(s): bad\r\nname, a \u2014 b');
+    });
+
+    it('strips control, invisible and bidi characters before trimming and de-duplicating', () => {
+      const { fields } = parseBrandProfileInput({
+        keyProducts: ['Sofa', 'So\u200bfa', '\u202eChair\u0007', '\u200b\u2060'],
+        brandTagline: '\u200b Designed\u0000 for Life\u202e ',
+        missionStatement: '\u200b\u2060',
+      });
+
+      expect(fields).to.deep.equal({
+        key_products: ['Sofa', 'Chair'],
+        brand_tagline: 'Designed for Life',
+        mission_statement: '',
+      });
+    });
+
+    it('measures the caps after sanitizing', () => {
+      const padded = `${'a'.repeat(500)}\u200b\u200b`;
+
+      expect(parseBrandProfileInput({ brandTagline: padded }).error).to.equal(null);
+      expect(parseBrandProfileInput({ brandTagline: `${padded}b` }).error)
+        .to.equal('brandTagline must be at most 500 characters');
+    });
+
+    it('parses a per-persona buyerPersonas edit into the RPC shape', () => {
+      const { fields, error } = parseBrandProfileInput({
+        buyerPersonas: {
+          upsert: [
+            {
+              name: ' \u200bCFO ',
+              description: ' Owns\u0007 budget ',
+              primaryProductLines: ['Payments', 'payments', ' '],
+              topicPriorities: null,
+            },
+            { name: 'IT buyer' },
+          ],
+          remove: [' Old ', 'old', ''],
+        },
+      });
+
+      expect(error).to.equal(null);
+      expect(fields).to.deep.equal({
+        buyer_personas: {
+          upsert: [
+            {
+              name: 'CFO', description: 'Owns budget', primary_product_lines: ['Payments'], topic_priorities: [],
+            },
+            {
+              name: 'IT buyer', description: '', primary_product_lines: [], topic_priorities: [],
+            },
+          ],
+          remove: ['Old'],
+        },
+      });
+      expect(parseBrandProfileInput({ buyerPersonas: { remove: ['A'] } }).fields)
+        .to.deep.equal({ buyer_personas: { remove: ['A'] } });
+    });
+
+    it('rejects invalid buyerPersonas edits', () => {
+      const error = (buyerPersonas) => parseBrandProfileInput({ buyerPersonas }).error;
+      const persona = (extra) => ({ upsert: [{ name: 'A', ...extra }] });
+
+      expect(error([])).to.equal('buyerPersonas must be an object with upsert and/or remove');
+      expect(error({ replace: [] })).to.equal('buyerPersonas must be an object with upsert and/or remove');
+      expect(error({})).to.equal('buyerPersonas needs at least one upsert or remove');
+      expect(error({ upsert: 'A' })).to.equal('buyerPersonas upsert and remove must be arrays');
+      expect(error({ remove: Array.from({ length: 21 }, (_, i) => `n${i}`) }))
+        .to.equal('buyerPersonas allows at most 20 upserts and removes per edit');
+      expect(error({ remove: [1] })).to.equal('buyerPersonas remove must be an array of names');
+      expect(error({ remove: ['x'.repeat(201)] })).to.equal('buyerPersonas remove names must be at most 200 characters');
+      expect(error({ upsert: ['A'] })).to.match(/^A persona must be an object with only/);
+      expect(error({ upsert: [{ name: 'A', age: 3 }] })).to.match(/^A persona must be an object with only/);
+      expect(error({ upsert: [{ name: '\u200b ' }] })).to.equal('A persona needs a name of at most 200 characters');
+      expect(error({ upsert: [{ name: 'x'.repeat(201) }] })).to.equal('A persona needs a name of at most 200 characters');
+      expect(error({ upsert: [{ name: 'A' }, { name: ' a ' }] })).to.equal('buyerPersonas upsert holds the name "a" twice');
+      expect(error(persona({ description: 5 }))).to.equal('A persona description must be a string or null');
+      expect(error(persona({ description: 'x'.repeat(2001) }))).to.equal('A persona description must be at most 2000 characters');
+      expect(error(persona({ topicPriorities: 'x' }))).to.equal('A persona topicPriorities must be an array of strings');
+      expect(error(persona({ primaryProductLines: [1] }))).to.equal('A persona primaryProductLines must be an array of strings');
+      expect(error(persona({ topicPriorities: Array.from({ length: 21 }, (_, i) => `t${i}`) })))
+        .to.match(/^A persona topicPriorities must have at most 20 items/);
+      expect(error(persona({ primaryProductLines: ['x'.repeat(201)] })))
+        .to.match(/^A persona primaryProductLines must have at most 20 items/);
+      expect(error(persona({ description: 'x'.repeat(2000), topicPriorities: ['t'.repeat(200)] }))).to.equal(null);
+    });
+
+    it('rejects wrong types and values over the caps', () => {
+      const error = (body) => parseBrandProfileInput(body).error;
+
+      expect(error({ keyProducts: 'Sofa' })).to.equal('keyProducts must be an array of strings');
+      expect(error({ brandVoiceAttributes: ['ok', 5] })).to.equal('brandVoiceAttributes must be an array of strings');
+      expect(error({ keyProducts: Array.from({ length: 201 }, (_, i) => `p${i}`) }))
+        .to.equal('keyProducts must have at most 200 items');
+      expect(error({ supportChannels: Array.from({ length: 21 }, (_, i) => `s${i}`) }))
+        .to.equal('supportChannels must have at most 20 items');
+      expect(error({ brandTagline: 5 })).to.equal('brandTagline must be a string or null');
+      expect(error({ keyProducts: ['x'.repeat(201)] }))
+        .to.equal('keyProducts items must be at most 200 characters');
+      expect(parseBrandProfileInput({ keyProducts: ['x'.repeat(200)] }).error).to.equal(null);
+      expect(error({ brandTagline: 'x'.repeat(501) })).to.equal('brandTagline must be at most 500 characters');
+      expect(error({ missionStatement: 'x'.repeat(2001) }))
+        .to.equal('missionStatement must be at most 2000 characters');
+      expect(parseBrandProfileInput({ brandTagline: 'x'.repeat(500) }).error).to.equal(null);
+    });
+  });
+
+  describe('setBrandProfile', () => {
+    const params = {
+      organizationId: ORG_ID, brandId: BRAND_ID, fields: { brand_tagline: 'x' }, updatedBy: 'a@b.c',
+    };
+
+    it('throws without a PostgREST client', async () => {
+      await expect(setBrandProfile({ ...params, postgrestClient: null }))
+        .to.be.rejectedWith('PostgREST client is required');
+    });
+
+    it('calls wrpc_set_brand_profile with the edited keys', async () => {
+      const rpc = sinon.stub().resolves({ data: {}, error: null });
+
+      await setBrandProfile({ ...params, postgrestClient: { rpc } });
+
+      expect(rpc).to.have.been.calledOnceWith('wrpc_set_brand_profile', {
+        p_organization_id: ORG_ID,
+        p_brand_id: BRAND_ID,
+        p_fields: { brand_tagline: 'x' },
+        p_updated_by: 'a@b.c',
+      });
+    });
+
+    it('maps a database validation error to a fixed 400, a missing RPC to a coded 503, and logs the raw detail', async () => {
+      const log = { warn: sinon.stub(), error: sinon.stub() };
+      const rejected = sinon.stub().resolves({
+        data: null, error: { code: '22023', message: 'Brand 123 has no website' },
+      });
+      const attempt = (rpc) => setBrandProfile({
+        ...params, log, postgrestClient: { rpc },
+      }).catch((e) => e);
+      const err400 = await attempt(rejected);
+      expect(err400.status).to.equal(400);
+      expect(err400.message).to.not.include('123');
+      expect(log.warn).to.have.been.calledWithMatch('Brand 123 has no website');
+
+      const missing = sinon.stub().resolves({
+        data: null, error: { code: 'PGRST202', message: 'no function' },
+      });
+      const err503 = await attempt(missing);
+      expect(err503.status).to.equal(503);
+      expect(err503.code).to.equal('brand_profile_unavailable');
+      expect(log.error).to.have.been.calledWithMatch('PGRST202');
+
+      // Logging is optional.
+      await expect(setBrandProfile({ ...params, postgrestClient: { rpc: rejected } }))
+        .to.be.rejected.and.eventually.have.property('status', 400);
+      await expect(setBrandProfile({ ...params, postgrestClient: { rpc: missing } }))
+        .to.be.rejected.and.eventually.have.property('status', 503);
+
+      const failed = sinon.stub().resolves({ data: null, error: { code: 'XX000', message: 'boom' } });
+      await expect(setBrandProfile({ ...params, postgrestClient: { rpc: failed } }))
+        .to.be.rejectedWith('Failed to set brand profile: boom');
+    });
+  });
+
   describe('getBrandContext', () => {
     it('returns null without a postgrest client, organizationId or brandId', async () => {
       expect(await getBrandContext(ORG_ID, BRAND_ID, null)).to.be.null;
@@ -516,26 +732,8 @@ describe('brands-storage', () => {
         { name: 'Burrow', origin: 'Found Through Web Search' },
         { name: 'Sactionals Sub-brand', origin: 'Customer Configured' },
       ]);
-      expect(result.extended).to.deep.equal({
-        // Raw, uncleaned values (identity above serves the trimmed ones).
-        supportChannels: [' help center ', ''],
-        sustainabilityPosture: ' Net zero by 2030 ',
-        buyerPersonas: [
-          {
-            name: 'Home Furnishing Shopper',
-            description: 'Buys modular furniture for a growing family',
-            primaryProductLines: ['Sactionals'],
-            topicPriorities: ['Durability', 'Modularity'],
-          },
-          {
-            name: 'Minimal Persona',
-            description: null,
-            primaryProductLines: [],
-            topicPriorities: [],
-          },
-        ],
-      });
       // Focus areas are an Offsite-pipeline output, not part of the Brand Foundation DTO.
+      expect(result).to.not.have.property('extended');
       expect(result).to.not.have.property('focusAreas');
       expect(result.references[0].url).to.equal('https://investor.lovesac.com');
       expect(result.fieldProvenance).to.deep.equal({ company_name: 'Found Through Web Search' });
@@ -584,7 +782,7 @@ describe('brands-storage', () => {
       ['identity keys are missing (legacy rows)', {}],
       ['sustainability posture is an empty string', { support_channels: [], sustainability_posture: '' }],
     ].forEach(([title, identity]) => {
-      it(`returns empty extended fields when ${title}`, async () => {
+      it(`returns empty profile identity values when ${title}`, async () => {
         const query = {
           select: sinon.stub().returnsThis(),
           eq: sinon.stub().returnsThis(),
@@ -600,11 +798,9 @@ describe('brands-storage', () => {
         };
         const client = { from: sinon.stub().returns(query) };
         const result = await getBrandContext(ORG_ID, BRAND_ID, client);
-        expect(result.extended).to.deep.equal({
-          supportChannels: [],
-          sustainabilityPosture: null,
-          buyerPersonas: [],
-        });
+        expect(result).to.not.have.property('extended');
+        expect(result.identity.supportChannels).to.deep.equal([]);
+        expect(result.identity.sustainabilityPosture).to.equal(null);
       });
     });
 
@@ -1158,6 +1354,7 @@ describe('brands-storage', () => {
         brandTagline: { value: null, source: null },
         missionStatement: { value: null, source: null },
         sustainabilityPosture: { value: null, source: null },
+        buyerPersonas: { value: [], source: null },
       };
       // One embedded row as BRAND_PROFILE_EMBED projects it: identity values and `<key>_label`s.
       const record = ({ identity = {}, field_provenance: labels = {}, ...rest } = {}) => ({
@@ -1250,6 +1447,14 @@ describe('brands-storage', () => {
             brand_tagline: ' Designed for Life ',
             mission_statement: '  ',
             sustainability_posture: 'Net zero',
+            buyer_personas: [
+              {
+                name: ' CFO ', description: 'Owns budget', primary_product_lines: ['Payments'], topic_priorities: ['pricing'],
+              },
+              { description: 'no name' },
+              null,
+              { name: 'IT buyer' },
+            ],
           },
           field_provenance: {
             key_products: 'Found Through Web Search',
@@ -1259,6 +1464,7 @@ describe('brands-storage', () => {
             brand_tagline: 'Unknown label',
             mission_statement: 'Found Through Web Search',
             sustainability_posture: 'AI-discovered',
+            buyer_personas: 'Customer-Configured',
           },
         }));
 
@@ -1271,6 +1477,17 @@ describe('brands-storage', () => {
           brandTagline: { value: 'Designed for Life', source: null },
           missionStatement: { value: null, source: null },
           sustainabilityPosture: { value: 'Net zero', source: 'ai_generated' },
+          buyerPersonas: {
+            value: [
+              {
+                name: 'CFO', description: 'Owns budget', primaryProductLines: ['Payments'], topicPriorities: ['pricing'],
+              },
+              {
+                name: 'IT buyer', description: null, primaryProductLines: [], topicPriorities: [],
+              },
+            ],
+            source: 'customer',
+          },
         });
       });
 

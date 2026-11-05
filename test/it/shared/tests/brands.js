@@ -15,6 +15,7 @@ import sinon from 'sinon';
 import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
 import {
   ORG_1_ID,
+  ORG_2_ID,
   BRAND_1_ID,
   SITE_1_ID,
   SITE_2_ID,
@@ -922,6 +923,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
         brand_tagline: 'Found Through Web Search',
         certifications: 'Found Through Web Search',
         sustainability_posture: 'AI-discovered',
+        buyer_personas: 'Found Through Web Search',
       });
       expect(res.body.identity.supportChannels).to.deep.equal(['help center']);
       expect(res.body.identity.certifications).to.deep.equal(['B Corp']);
@@ -932,16 +934,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(new Date(res.body.generatedAt).toISOString()).to.equal('2026-10-01T00:00:00.000Z');
       // Focus areas are an Offsite-pipeline output, not part of the Brand Foundation contract.
       expect(res.body).to.not.have.property('focusAreas');
-      expect(res.body.extended).to.deep.equal({
-        supportChannels: ['help center'],
-        sustainabilityPosture: 'Net zero by 2030',
-        buyerPersonas: [{
-          name: 'Home Furnishing Shopper',
-          description: 'Buys modular furniture for a growing family',
-          primaryProductLines: ['Sactionals'],
-          topicPriorities: ['Durability', 'Modularity'],
-        }],
-      });
+      expect(res.body).to.not.have.property('extended');
 
       const noRecordId = await createBrand('No Context Brand');
       expect((await http.admin.get(contextUrl(noRecordId))).status).to.equal(404);
@@ -955,6 +948,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       const emptyProfile = {
         keyProducts: { value: [], source: null },
         brandTagline: { value: null, source: null },
+        buyerPersonas: { value: [], source: null },
       };
       const expected = {
         keyProducts: { value: ['Sofa'], source: 'discovered' },
@@ -964,6 +958,15 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
         brandTagline: { value: 'Sit better', source: 'discovered' },
         missionStatement: { value: 'Make sitting better', source: null },
         sustainabilityPosture: { value: 'Net zero by 2030', source: 'ai_generated' },
+        buyerPersonas: {
+          value: [{
+            name: 'Home Furnishing Shopper',
+            description: 'Buys modular furniture for a growing family',
+            primaryProductLines: ['Sactionals'],
+            topicPriorities: ['Durability', 'Modularity'],
+          }],
+          source: 'discovered',
+        },
       };
       const brandUrl = (id) => `/v2/orgs/${ORG_1_ID}/brands/${id}`;
       const got = await http.admin.get(brandUrl(brandId));
@@ -997,6 +1000,218 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       const after = await http.admin.get(contextUrl(brandId));
       expect(after.body.identity.keyProducts).to.deep.equal(['Sofa']);
       expect(after.body.identity.brandTagline).to.equal('Sit better');
+    });
+  });
+
+  describe('Brands v2 PATCH brand-context profile edits', () => {
+    const contextUrl = (orgId, id) => `/v2/orgs/${orgId}/brands/${id}/brand-context`;
+    const brandUrl = (id) => `/v2/orgs/${ORG_1_ID}/brands/${id}`;
+    const createBrand = async (name, extra = {}) => {
+      const res = await getHttpClient().admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name, status: 'pending', region: ['us'], ...extra,
+      });
+      expect(res.status).to.equal(201);
+      return res.body.id;
+    };
+    const storedContext = async (id) => (
+      await getHttpClient().admin.get(contextUrl(ORG_1_ID, id))
+    ).body;
+
+    before(() => resetData());
+
+    // Needs the data-service image carrying wrpc_set_brand_profile with buyer personas
+    // (>= v5.191.0, mysticat-data-service#185).
+    beforeEach(function requireFixture() {
+      if (!fixtures.brandContext) {
+        this.skip();
+      }
+    });
+
+    it('stores partial edits as customer-owned and leaves the other fields alone', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Profile Edit Brand');
+      await fixtures.brandContext(brandId);
+      const edited = await http.admin.patch(contextUrl(ORG_1_ID, brandId), {
+        brandTagline: '  Designed\u200b for Life ',
+        certifications: [],
+        supportChannels: { value: ['chat', 'Chat', 'ch\u200bat'], source: 'ai_generated' },
+      });
+      expect(edited.status, JSON.stringify(edited.body)).to.equal(200);
+      expect(edited.body.identity).to.include({ brandTagline: 'Designed for Life' });
+      expect(edited.body.identity.certifications).to.deep.equal([]);
+      expect(edited.body.identity.supportChannels).to.deep.equal(['chat']);
+      expect(edited.body.identity.keyProducts).to.deep.equal(['Sofa']);
+      expect(edited.body.fieldProvenance).to.deep.equal({
+        key_products: 'Found Through Web Search',
+        brand_voice: 'Customer-Configured',
+        support_channels: 'Customer-Configured',
+        brand_tagline: 'Customer-Configured',
+        certifications: 'Customer-Configured',
+        sustainability_posture: 'AI-discovered',
+        buyer_personas: 'Found Through Web Search',
+      });
+      const read = await http.admin.get(brandUrl(brandId));
+      expect(read.body.brandTagline).to.deep.equal({ value: 'Designed for Life', source: 'customer' });
+      expect(read.body.supportChannels).to.deep.equal({ value: ['chat'], source: 'customer' });
+      expect(read.body.certifications.value).to.deep.equal([]);
+      expect(read.body.keyProducts).to.deep.equal({ value: ['Sofa'], source: 'discovered' });
+    });
+
+    it('rejects invalid or unauthorized edits without mutating the stored record', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Profile Reject Brand');
+      await fixtures.brandContext(brandId);
+      const before = await storedContext(brandId);
+      const patchContext = (orgId, body) => http.admin.patch(contextUrl(orgId, brandId), body);
+      const tooMany = Array.from({ length: 201 }, (_, i) => `product ${i}`);
+      expect((await patchContext(ORG_1_ID, { keyProducts: tooMany })).status).to.equal(400);
+      expect((await patchContext(ORG_1_ID, { keyProducts: ['x'.repeat(201)] })).status).to.equal(400);
+      expect((await patchContext(ORG_1_ID, { unknownField: 'x' })).status).to.equal(400);
+      expect((await patchContext(ORG_1_ID, { brandTagline: 'x', brandVoice: ['a'] })).status).to.equal(400);
+      expect((await patchContext(ORG_2_ID, { brandTagline: 'Foreign' })).status).to.equal(404);
+      const wrongProduct = await http.user.patch(
+        contextUrl(ORG_1_ID, brandId),
+        { brandTagline: 'Wrong product' },
+        { 'x-product': 'ASO' },
+      );
+      expect(wrongProduct.status).to.equal(403);
+      expect(await storedContext(brandId)).to.deep.equal(before);
+    });
+
+    it('creates the record for a brand without one, named after the brand with its site website', async () => {
+      const http = getHttpClient();
+      const createdId = await createBrand('Profile Create Brand', { baseSiteId: SITE_2_ID });
+      expect((await http.admin.get(contextUrl(ORG_1_ID, createdId))).status).to.equal(404);
+      const created = await http.admin.patch(contextUrl(ORG_1_ID, createdId), { missionStatement: 'Make sitting better' });
+      expect(created.status, JSON.stringify(created.body)).to.equal(200);
+      expect(created.body).to.include({
+        brandId: createdId,
+        organizationId: ORG_1_ID,
+        companyName: 'Profile Create Brand',
+        companyWebsite: SITE_2_BASE_URL,
+        status: 'active',
+      });
+      expect(created.body.identity.missionStatement).to.equal('Make sitting better');
+      expect(created.body.fieldProvenance).to.deep.equal({ mission_statement: 'Customer-Configured' });
+    });
+
+    it('rejects a brand with no website and creates nothing', async () => {
+      const http = getHttpClient();
+      const noSiteId = await createBrand('Profile No Site Brand');
+      expect((await http.admin.patch(contextUrl(ORG_1_ID, noSiteId), { brandTagline: 'x' })).status).to.equal(400);
+      expect((await http.admin.get(contextUrl(ORG_1_ID, noSiteId))).status).to.equal(404);
+    });
+
+    // The fixture stores one persona, 'Home Furnishing Shopper' (Found Through Web Search).
+    const personaBrand = async (name) => {
+      const brandId = await createBrand(name);
+      await fixtures.brandContext(brandId);
+      return brandId;
+    };
+    const patchPersonas = (brandId, buyerPersonas, extra = {}) => getHttpClient().admin.patch(
+      contextUrl(ORG_1_ID, brandId),
+      { buyerPersonas, ...extra },
+    );
+    const personaNames = (body) => body.identity.buyerPersonas.map((p) => p.name);
+
+    it('applies a persona edit per persona: remove before upsert, replace in place, keep the rest', async () => {
+      const http = getHttpClient();
+      const brandId = await personaBrand('Persona Edit Brand');
+
+      const added = await patchPersonas(brandId, {
+        upsert: [
+          {
+            name: 'CFO', description: 'Owns budget', primaryProductLines: ['Payments'], topicPriorities: ['pricing'],
+          },
+          { name: 'CTO', description: 'Owns platform' },
+        ],
+      });
+      expect(added.status, JSON.stringify(added.body)).to.equal(200);
+      expect(personaNames(added.body)).to.deep.equal(['Home Furnishing Shopper', 'CFO', 'CTO']);
+      expect(added.body.identity.buyerPersonaNames).to.deep.equal(['Home Furnishing Shopper', 'CFO', 'CTO']);
+      expect(added.body.fieldProvenance).to.include({
+        buyer_personas: 'Customer-Configured',
+        buyer_persona_names: 'Customer-Configured',
+      });
+
+      // Matched trimmed and case-insensitively, then replaced where it is stored; the other
+      // personas are untouched.
+      const replaced = await patchPersonas(brandId, { upsert: [{ name: ' cfo ', description: 'Owns the budget' }] });
+      expect(replaced.status, JSON.stringify(replaced.body)).to.equal(200);
+      expect(replaced.body.identity.buyerPersonas).to.deep.equal([
+        {
+          name: 'Home Furnishing Shopper',
+          description: 'Buys modular furniture for a growing family',
+          primaryProductLines: ['Sactionals'],
+          topicPriorities: ['Durability', 'Modularity'],
+        },
+        {
+          name: 'cfo', description: 'Owns the budget', primaryProductLines: [], topicPriorities: [],
+        },
+        {
+          name: 'CTO', description: 'Owns platform', primaryProductLines: [], topicPriorities: [],
+        },
+      ]);
+
+      // Remove runs first, so the same name is removed and then appended again, at the end.
+      const readded = await patchPersonas(brandId, {
+        remove: ['CFO'],
+        upsert: [{ name: 'CFO', description: 'Re-added' }],
+      });
+      expect(readded.status, JSON.stringify(readded.body)).to.equal(200);
+      expect(personaNames(readded.body)).to.deep.equal(['Home Furnishing Shopper', 'CTO', 'CFO']);
+      expect(readded.body.identity.buyerPersonas[2].description).to.equal('Re-added');
+
+      const read = await http.admin.get(brandUrl(brandId));
+      expect(read.body.buyerPersonas.source).to.equal('customer');
+      expect(read.body.buyerPersonas.value.map((p) => p.name))
+        .to.deep.equal(['Home Furnishing Shopper', 'CTO', 'CFO']);
+    });
+
+    it('rejects an edit that would store more than 20 personas and changes nothing', async () => {
+      const brandId = await personaBrand('Persona Cap Brand');
+      const filled = await patchPersonas(brandId, {
+        upsert: Array.from({ length: 19 }, (_, i) => ({ name: `Persona ${i}` })),
+      });
+      expect(filled.status, JSON.stringify(filled.body)).to.equal(200);
+      expect(filled.body.identity.buyerPersonas).to.have.length(20);
+      const before = await storedContext(brandId);
+
+      // The same edit also changes the tagline: it is rejected as a whole.
+      const rejected = await patchPersonas(
+        brandId,
+        { upsert: [{ name: 'One too many' }] },
+        { brandTagline: 'Must not persist' },
+      );
+      expect(rejected.status).to.equal(400);
+      expect(await storedContext(brandId)).to.deep.equal(before);
+
+      // Remove runs before upsert, so replacing one persona at the cap is allowed.
+      const swapped = await patchPersonas(brandId, {
+        remove: ['Persona 0'],
+        upsert: [{ name: 'One more' }],
+      });
+      expect(swapped.status, JSON.stringify(swapped.body)).to.equal(200);
+      expect(personaNames(swapped.body)).to.have.length(20);
+      expect(personaNames(swapped.body)).to.include('One more');
+      expect(personaNames(swapped.body)).to.not.include('Persona 0');
+    });
+
+    it('keeps the personas customer-owned after the last one is removed', async () => {
+      const http = getHttpClient();
+      const brandId = await personaBrand('Persona Empty Brand');
+
+      const emptied = await patchPersonas(brandId, { remove: ['home furnishing shopper'] });
+
+      expect(emptied.status, JSON.stringify(emptied.body)).to.equal(200);
+      expect(emptied.body.identity.buyerPersonas).to.deep.equal([]);
+      expect(emptied.body.identity.buyerPersonaNames).to.deep.equal([]);
+      expect(emptied.body.fieldProvenance).to.include({
+        buyer_personas: 'Customer-Configured',
+        buyer_persona_names: 'Customer-Configured',
+      });
+      const read = await http.admin.get(brandUrl(brandId));
+      expect(read.body.buyerPersonas).to.deep.equal({ value: [], source: null });
     });
   });
 

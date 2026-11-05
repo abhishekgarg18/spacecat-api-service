@@ -4146,6 +4146,7 @@ V2BrandWithProfileResponse:
     brandTagline: { value: Insight for everyone, source: discovered }
     missionStatement: { value: null, source: null }
     sustainabilityPosture: { value: null, source: null }
+    buyerPersonas: { value: [], source: null }
     siteIds: [b2c3d4e5-6789-01ab-cdef-2345678901ab]
     updatedAt: '2026-03-15T10:30:00Z'
 

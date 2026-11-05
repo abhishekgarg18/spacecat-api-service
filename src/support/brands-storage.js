@@ -71,28 +71,31 @@ const BRAND_SELECT = [
   'brand_urls(url, source, status)',
 ].join(', ');
 
-// Brand-profile fields held in offsite_brand_context.identity (stored key -> response key),
-// each with its label in field_provenance under the same stored key.
-const BRAND_PROFILE_ARRAY_FIELDS = {
-  key_products: 'keyProducts',
-  brand_voice: 'brandVoiceAttributes',
-  certifications: 'certifications',
-  support_channels: 'supportChannels',
+// Brand-profile fields in offsite_brand_context.identity; the label is in field_provenance under
+// the same key. `name` is the API key, `max` the item cap (lists) or character cap (text);
+// caps mirror wrpc_set_brand_profile and Mystique. `objects`: the persona objects (read as a
+// whole, edited per persona).
+const BRAND_PROFILE_FIELDS = {
+  key_products: { name: 'keyProducts', max: 200, list: true },
+  brand_voice: { name: 'brandVoiceAttributes', max: 20, list: true },
+  certifications: { name: 'certifications', max: 50, list: true },
+  support_channels: { name: 'supportChannels', max: 20, list: true },
+  brand_tagline: { name: 'brandTagline', max: 500, list: false },
+  mission_statement: { name: 'missionStatement', max: 2000, list: false },
+  sustainability_posture: { name: 'sustainabilityPosture', max: 2000, list: false },
+  buyer_personas: { name: 'buyerPersonas', objects: true },
 };
-const BRAND_PROFILE_TEXT_FIELDS = {
-  brand_tagline: 'brandTagline',
-  mission_statement: 'missionStatement',
-  sustainability_posture: 'sustainabilityPosture',
-};
+// Per-item character cap, as in wrpc_set_brand_profile.
+const BRAND_PROFILE_ITEM_MAX = 200;
 
-const BRAND_PROFILE_KEYS = [
-  ...Object.keys(BRAND_PROFILE_ARRAY_FIELDS),
-  ...Object.keys(BRAND_PROFILE_TEXT_FIELDS),
-];
+const BRAND_PROFILE_KEYS = Object.keys(BRAND_PROFILE_FIELDS);
+const BRAND_PROFILE_REJECTED_MESSAGE = 'Brand profile rejected: the brand cannot hold a brand context (for example, it has no website) or a value is invalid';
+const BRAND_PROFILE_UNAVAILABLE_CODE = 'brand_profile_unavailable';
+const BRAND_PROFILE_UNAVAILABLE_MESSAGE = 'Brand profile editing is temporarily unavailable';
 
 /**
  * Embed for the brand-profile fields, added only by the GET brand and list reads (which require
- * `llmo/can_view`), never by write responses. Projects the seven `identity` values and their
+ * `llmo/can_view`), never by write responses. Projects the eight `identity` values and their
  * `field_provenance` labels (`<key>_label`) instead of the whole jsonb columns.
  */
 const BRAND_PROFILE_EMBED = `offsite_brand_context(status, organization_id, ${
@@ -503,6 +506,16 @@ const isFilled = (v) => typeof v === 'string' && v.trim() !== '';
 /** Trimmed, non-blank strings of a stored list; `[]` for anything else. */
 const cleanList = (v) => (Array.isArray(v) ? v.filter(isFilled).map((s) => s.trim()) : []);
 
+/** Buyer personas as camelCase objects; entries without a name are dropped. */
+const mapBuyerPersonas = (v) => (Array.isArray(v) ? v : [])
+  .filter((p) => isFilled(p?.name))
+  .map((p) => ({
+    name: p.name.trim(),
+    description: p.description ?? null,
+    primaryProductLines: p.primary_product_lines || [],
+    topicPriorities: p.topic_priorities || [],
+  }));
+
 /**
  * Builds the `{ value, source }` brand-profile fields from the {@link BRAND_PROFILE_EMBED} rows.
  * PostgREST returns the embed as an object or an array. Only an active record of the brand's
@@ -515,13 +528,14 @@ function mapBrandProfileToV2(embed, organizationId) {
   const context = rows.find((r) => r?.status === 'active' && r.organization_id === organizationId) || {};
   const sourceOf = (key) => PROVENANCE_TO_SOURCE.get(context[`${key}_label`]) ?? null;
   const profile = {};
-  Object.entries(BRAND_PROFILE_ARRAY_FIELDS).forEach(([key, name]) => {
-    const value = cleanList(context[key]);
-    profile[name] = { value, source: value.length > 0 ? sourceOf(key) : null };
-  });
-  Object.entries(BRAND_PROFILE_TEXT_FIELDS).forEach(([key, name]) => {
-    const value = isFilled(context[key]) ? context[key].trim() : null;
-    profile[name] = { value, source: value !== null ? sourceOf(key) : null };
+  Object.entries(BRAND_PROFILE_FIELDS).forEach(([key, { name, list, objects }]) => {
+    if (list || objects) {
+      const value = objects ? mapBuyerPersonas(context[key]) : cleanList(context[key]);
+      profile[name] = { value, source: value.length > 0 ? sourceOf(key) : null };
+    } else {
+      const value = isFilled(context[key]) ? context[key].trim() : null;
+      profile[name] = { value, source: value !== null ? sourceOf(key) : null };
+    }
   });
   return profile;
 }
@@ -1804,16 +1818,9 @@ function mapDbBrandContextToV2(row) {
       )),
       productLineCategories: identity.product_line_categories || [],
       buyerPersonaNames: identity.buyer_persona_names || [],
-    },
-    extended: {
-      supportChannels: identity.support_channels || [],
-      sustainabilityPosture: identity.sustainability_posture || null,
-      buyerPersonas: (identity.buyer_personas || []).map((p) => ({
-        name: p?.name,
-        description: p?.description ?? null,
-        primaryProductLines: p?.primary_product_lines || [],
-        topicPriorities: p?.topic_priorities || [],
-      })),
+      // The full personas (their source is fieldProvenance.buyer_personas), so the writer read
+      // that answers a persona edit returns the merged list, not only the names.
+      buyerPersonas: mapBuyerPersonas(identity.buyer_personas),
     },
     // Canonical, customer-authored goals (brands.business_goals) — authoritative over the
     // generation-time snapshot in offsite_brand_context.business_goals.
@@ -2447,6 +2454,223 @@ export async function setBrandDefaultMarket(params) {
  */
 export async function clearBrandDefaultMarketIfMatches(params) {
   return writeBrandDefaultMarket('wrpc_clear_brand_default_market', params);
+}
+
+const BRAND_PROFILE_NAMES = Object.fromEntries(
+  Object.entries(BRAND_PROFILE_FIELDS).map(([key, field]) => [field.name, { key, ...field }]),
+);
+
+// Limits of wrpc_set_brand_profile for a persona edit.
+const PERSONA_NAME_MAX = 200;
+const PERSONA_DESCRIPTION_MAX = 2000;
+const PERSONA_LIST_MAX = 20;
+const PERSONA_EDIT_MAX = 20;
+const PERSONA_KEYS = ['name', 'description', 'primaryProductLines', 'topicPriorities'];
+
+/** Sanitized, trimmed, non-blank, de-duplicated strings of at most `max` characters, or null. */
+function cleanStrings(value, max) {
+  const seen = new Set();
+  const items = [];
+  for (const item of value) {
+    const text = sanitizeGuidanceText(item).trim();
+    if (text !== '' && !seen.has(text.toLowerCase())) {
+      seen.add(text.toLowerCase());
+      items.push(text);
+    }
+  }
+  return items.some((text) => codePointLength(text) > max) ? null : items;
+}
+
+/**
+ * Validates `buyerPersonas: { upsert: [persona], remove: [name] }`. Names match trimmed and
+ * case-insensitively, as in the database function.
+ * @returns {{value: object|null, error: string|null}} the `{ upsert, remove }` the RPC takes.
+ */
+function parseBuyerPersonasEdit(value) {
+  const bad = (error) => ({ value: null, error });
+  if (value === null || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some((k) => k !== 'upsert' && k !== 'remove')) {
+    return bad('buyerPersonas must be an object with upsert and/or remove');
+  }
+  const { upsert = [], remove = [] } = value;
+  if (!Array.isArray(upsert) || !Array.isArray(remove)) {
+    return bad('buyerPersonas upsert and remove must be arrays');
+  }
+  if (upsert.length > PERSONA_EDIT_MAX || remove.length > PERSONA_EDIT_MAX) {
+    return bad(`buyerPersonas allows at most ${PERSONA_EDIT_MAX} upserts and removes per edit`);
+  }
+  if (remove.some((n) => typeof n !== 'string')) {
+    return bad('buyerPersonas remove must be an array of names');
+  }
+  const removeNames = cleanStrings(remove, PERSONA_NAME_MAX);
+  if (removeNames === null) {
+    return bad(`buyerPersonas remove names must be at most ${PERSONA_NAME_MAX} characters`);
+  }
+
+  const personas = [];
+  const names = new Set();
+  for (const persona of upsert) {
+    if (persona === null || typeof persona !== 'object' || Array.isArray(persona)
+      || Object.keys(persona).some((k) => !PERSONA_KEYS.includes(k))) {
+      return bad(`A persona must be an object with only ${PERSONA_KEYS.join(', ')}`);
+    }
+    const name = typeof persona.name === 'string' ? sanitizeGuidanceText(persona.name).trim() : '';
+    if (name === '' || codePointLength(name) > PERSONA_NAME_MAX) {
+      return bad(`A persona needs a name of at most ${PERSONA_NAME_MAX} characters`);
+    }
+    if (names.has(name.toLowerCase())) {
+      return bad(`buyerPersonas upsert holds the name "${name}" twice`);
+    }
+    names.add(name.toLowerCase());
+    const { description = null } = persona;
+    if (description !== null && typeof description !== 'string') {
+      return bad('A persona description must be a string or null');
+    }
+    const text = sanitizeGuidanceText(description || '').trim();
+    if (codePointLength(text) > PERSONA_DESCRIPTION_MAX) {
+      return bad(`A persona description must be at most ${PERSONA_DESCRIPTION_MAX} characters`);
+    }
+    const lists = {};
+    for (const key of ['primaryProductLines', 'topicPriorities']) {
+      const list = persona[key] ?? [];
+      if (!Array.isArray(list) || list.some((item) => typeof item !== 'string')) {
+        return bad(`A persona ${key} must be an array of strings`);
+      }
+      const items = cleanStrings(list, BRAND_PROFILE_ITEM_MAX);
+      if (items === null || items.length > PERSONA_LIST_MAX) {
+        return bad(`A persona ${key} must have at most ${PERSONA_LIST_MAX} items of at most ${BRAND_PROFILE_ITEM_MAX} characters`);
+      }
+      lists[key] = items;
+    }
+    personas.push({
+      name,
+      description: text,
+      primary_product_lines: lists.primaryProductLines,
+      topic_priorities: lists.topicPriorities,
+    });
+  }
+  if (personas.length + removeNames.length === 0) {
+    return bad('buyerPersonas needs at least one upsert or remove');
+  }
+  return {
+    value: {
+      ...(personas.length > 0 ? { upsert: personas } : {}),
+      ...(removeNames.length > 0 ? { remove: removeNames } : {}),
+    },
+    error: null,
+  };
+}
+
+/**
+ * Validates the brand-profile fields in a request body. A field is a plain array / string or the
+ * `{ value, source }` object a GET returns (`source` is ignored). Values are sanitized, trimmed
+ * and, for lists, de-duplicated case-insensitively; blank text and `null` clear the field.
+ * `buyerPersonas` is a per-persona edit, `{ upsert, remove }`, not a whole value.
+ *
+ * @param {object} body - Request body.
+ * @returns {{fields: object|null, error: string|null}} `fields` is keyed by stored name, null
+ *   when the body carries no profile field.
+ */
+export function parseBrandProfileInput(body) {
+  // Own properties only: an inherited name such as `constructor` or `toString` is not a field.
+  const unknown = Object.keys(body || {})
+    .filter((name) => !Object.hasOwn(BRAND_PROFILE_NAMES, name));
+  if (unknown.length > 0) {
+    return { fields: null, error: `Unknown brand profile field(s): ${unknown.join(', ')}` };
+  }
+  const fields = {};
+  if (body?.buyerPersonas !== undefined) {
+    const { value: edit, error } = parseBuyerPersonasEdit(body.buyerPersonas);
+    if (error) {
+      return { fields: null, error };
+    }
+    fields.buyer_personas = edit;
+  }
+  for (const [name, { key, max, list }] of Object.entries(BRAND_PROFILE_NAMES)
+    .filter(([, field]) => !field.objects)) {
+    if (body?.[name] !== undefined) {
+      const raw = body[name];
+      const value = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw.value : raw;
+      if (list) {
+        if ((value !== null && !Array.isArray(value))
+          || (value || []).some((item) => typeof item !== 'string')) {
+          return { fields: null, error: `${name} must be an array of strings` };
+        }
+        // Sanitize first, so invisible characters can neither survive nor make look-alike
+        // entries evade de-duplication.
+        const seen = new Set();
+        const items = (value || [])
+          .map((item) => sanitizeGuidanceText(item).trim())
+          .filter((item) => {
+            const id = item.toLowerCase();
+            if (item === '' || seen.has(id)) {
+              return false;
+            }
+            seen.add(id);
+            return true;
+          });
+        if (items.length > max) {
+          return { fields: null, error: `${name} must have at most ${max} items` };
+        }
+        if (items.some((item) => codePointLength(item) > BRAND_PROFILE_ITEM_MAX)) {
+          return { fields: null, error: `${name} items must be at most ${BRAND_PROFILE_ITEM_MAX} characters` };
+        }
+        fields[key] = items;
+      } else {
+        if (value !== null && typeof value !== 'string') {
+          return { fields: null, error: `${name} must be a string or null` };
+        }
+        const text = sanitizeGuidanceText(value || '').trim();
+        if (codePointLength(text) > max) {
+          return { fields: null, error: `${name} must be at most ${max} characters` };
+        }
+        fields[key] = text;
+      }
+    }
+  }
+  return { fields: Object.keys(fields).length > 0 ? fields : null, error: null };
+}
+
+/**
+ * Writes customer edits of the brand-profile fields through `wrpc_set_brand_profile`: only the
+ * given keys change, each is labelled customer-configured, and the record is created if missing.
+ *
+ * @param {object} params
+ * @param {string} params.organizationId - SpaceCat organization UUID
+ * @param {string} params.brandId - Brand UUID
+ * @param {object} params.fields - Fields from {@link parseBrandProfileInput}.
+ * @param {string} params.updatedBy - Editor identity.
+ * @param {object} params.postgrestClient - PostgREST client
+ * @param {object} [params.log] - Receives the raw database error, which is never returned.
+ * @returns {Promise<void>}
+ * @throws {ErrorWithStatusCode} 400 when the database rejects the edit; 503 when the RPC is
+ *   not deployed yet (PGRST202).
+ */
+export async function setBrandProfile({
+  organizationId, brandId, fields, updatedBy, postgrestClient, log,
+}) {
+  if (!postgrestClient?.rpc) {
+    throw new Error('PostgREST client is required');
+  }
+  const { error } = await postgrestClient.rpc('wrpc_set_brand_profile', {
+    p_organization_id: organizationId,
+    p_brand_id: brandId,
+    p_fields: fields,
+    p_updated_by: updatedBy,
+  });
+  if (error) {
+    if (error.code === '22023') {
+      log?.warn?.(`wrpc_set_brand_profile rejected brand ${brandId}: ${error.message}`);
+      throw new ErrorWithStatusCode(BRAND_PROFILE_REJECTED_MESSAGE, 400);
+    }
+    if (error.code === 'PGRST202') {
+      log?.error?.(`wrpc_set_brand_profile is not deployed (PGRST202): ${error.message}`);
+      throw Object.assign(new ErrorWithStatusCode(BRAND_PROFILE_UNAVAILABLE_MESSAGE, 503), {
+        code: BRAND_PROFILE_UNAVAILABLE_CODE,
+      });
+    }
+    throw new Error(`Failed to set brand profile: ${error.message}`);
+  }
 }
 
 /** `updated_by` marker for a brand_context written by the prefill route (LLMO-8282). */

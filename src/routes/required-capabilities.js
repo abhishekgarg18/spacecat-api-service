@@ -350,6 +350,7 @@ const routeRequiredCapabilities = {
   'DELETE /v2/orgs/:spaceCatId/topics/:topicId': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands': 'organization:write',
   'PATCH /v2/orgs/:spaceCatId/brands/:brandId': 'organization:write',
+  'PATCH /v2/orgs/:spaceCatId/brands/:brandId/brand-context': 'organization:write',
   // Job-owned promptPreferences (DRS prompt-preference mining). Admin-or-S2S under a
   // dedicated brand:write so the job does not need organization:write.
   'PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences': CAP_BRAND_WRITE,

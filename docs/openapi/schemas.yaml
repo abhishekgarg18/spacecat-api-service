@@ -8874,6 +8874,36 @@ V2BrandProfileListField:
       $ref: '#/V2BrandProfileSource'
   required: [value, source]
 
+V2BrandBuyerPersona:
+  type: object
+  required: [name]
+  properties:
+    name:
+      type: string
+    description:
+      type: [string, 'null']
+    primaryProductLines:
+      type: array
+      items:
+        type: string
+    topicPriorities:
+      type: array
+      items:
+        type: string
+
+V2BrandBuyerPersonasField:
+  type: object
+  description: >-
+    Buyer personas with their provenance. Read-only; returned by GET brand and GET list only.
+  properties:
+    value:
+      type: array
+      items:
+        $ref: '#/V2BrandBuyerPersona'
+    source:
+      $ref: '#/V2BrandProfileSource'
+  required: [value, source]
+
 V2Brand:
   type: object
   description: >-
@@ -9026,6 +9056,10 @@ V2Brand:
     sustainabilityPosture:
       allOf:
         - $ref: '#/V2BrandProfileTextField'
+      readOnly: true
+    buyerPersonas:
+      allOf:
+        - $ref: '#/V2BrandBuyerPersonasField'
       readOnly: true
     siteIds:
       type: array
@@ -9671,6 +9705,117 @@ BrandDocument:
       type: [string, 'null']
       description: IMS user ID of the last writer
 
+V2BrandProfileListInput:
+  description: A list of strings, or the `{ value, source }` object a GET returns; `null` or `[]` clears it.
+  oneOf:
+    - type: [array, 'null']
+      items:
+        type: string
+        maxLength: 200
+    - type: object
+      required:
+        - value
+      properties:
+        value:
+          type: [array, 'null']
+          items:
+            type: string
+            maxLength: 200
+        source:
+          type: [string, 'null']
+          description: Ignored; any edit is stored as customer-configured.
+
+V2BrandProfileTextInput:
+  description: A string, or the `{ value, source }` object a GET returns; `null` or `""` clears it.
+  oneOf:
+    - type: [string, 'null']
+    - type: object
+      required:
+        - value
+      properties:
+        value:
+          type: [string, 'null']
+        source:
+          type: [string, 'null']
+          description: Ignored; any edit is stored as customer-configured.
+
+V2BrandProfileInput:
+  type: object
+  description: >-
+    Brand-profile fields to edit; send at least one and no unknown field. Item caps: 200
+    `keyProducts`, 50 `certifications`, 20 `supportChannels`, 20 `brandVoiceAttributes`, each item
+    at most 200 characters. `brandTagline` at most 500 characters, `missionStatement` and
+    `sustainabilityPosture` at most 2000. The `source` of a `{ value, source }` object is ignored.
+  additionalProperties: false
+  properties:
+    keyProducts:
+      $ref: '#/V2BrandProfileListInput'
+    brandVoiceAttributes:
+      $ref: '#/V2BrandProfileListInput'
+    certifications:
+      $ref: '#/V2BrandProfileListInput'
+    supportChannels:
+      $ref: '#/V2BrandProfileListInput'
+    brandTagline:
+      $ref: '#/V2BrandProfileTextInput'
+    missionStatement:
+      $ref: '#/V2BrandProfileTextInput'
+    sustainabilityPosture:
+      $ref: '#/V2BrandProfileTextInput'
+    buyerPersonas:
+      $ref: '#/V2BrandBuyerPersonasInput'
+  example:
+    brandTagline: Designed for Life
+    certifications: [B Corp]
+    buyerPersonas:
+      upsert:
+        - name: Budget-Conscious Parent
+          description: Buys modular furniture for a growing family
+          primaryProductLines: [Sactionals]
+          topicPriorities: [Durability]
+      remove: [Old persona]
+
+V2BrandBuyerPersonasInput:
+  type: object
+  description: >-
+    A per-persona change, not the whole list. Names match trimmed and case-insensitively. Remove
+    applies before upsert; an upserted persona replaces the stored one in place, a new one is
+    appended. Send at least one entry; at most 20 upserts, 20 removes and 20 stored personas.
+  additionalProperties: false
+  properties:
+    upsert:
+      type: array
+      maxItems: 20
+      items:
+        type: object
+        required: [name]
+        additionalProperties: false
+        properties:
+          name:
+            type: string
+            maxLength: 200
+          description:
+            type: [string, 'null']
+            maxLength: 2000
+          primaryProductLines:
+            type: [array, 'null']
+            maxItems: 20
+            items:
+              type: string
+              maxLength: 200
+          topicPriorities:
+            type: [array, 'null']
+            maxItems: 20
+            items:
+              type: string
+              maxLength: 200
+    remove:
+      type: array
+      maxItems: 20
+      items:
+        type: string
+        maxLength: 200
+
 BrandContextResponse:
   type: object
   description: |
@@ -9714,8 +9859,6 @@ BrandContextResponse:
       description: Business/product segments (surfaced in the UI as "Business segments").
     identity:
       $ref: '#/BrandContextIdentity'
-    extended:
-      $ref: '#/BrandContextExtended'
     businessGoals:
       type: [string, 'null']
       description: |
@@ -9821,41 +9964,14 @@ BrandContextIdentity:
       type: array
       items:
         type: string
-
-BrandContextExtended:
-  type: object
-  description: |
-    Extended-profile fields from the record's identity roll-up (mystique
-    `d_brand_profile_extended` and `d_brand_buyer_personas`). Always present;
-    empty when absent.
-  properties:
-    supportChannels:
-      type: array
-      items:
-        type: string
-      description: Customer support channels. Empty when absent.
-    sustainabilityPosture:
-      type: [string, 'null']
-      description: Sustainability posture. Null when absent or empty.
     buyerPersonas:
       type: array
-      description: Full buyer personas. Empty when absent.
+      description: >-
+        The full buyer personas (their source is `fieldProvenance.buyer_personas`). The response of
+        a persona edit carries the merged list, read from the writer, so a client needs no further
+        read to show the result.
       items:
-        type: object
-        required: [name]
-        properties:
-          name:
-            type: string
-          description:
-            type: [string, 'null']
-          primaryProductLines:
-            type: array
-            items:
-              type: string
-          topicPriorities:
-            type: array
-            items:
-              type: string
+        $ref: '#/V2BrandBuyerPersona'
 
 BrandContextReference:
   type: object

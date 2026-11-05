@@ -769,6 +769,46 @@ v2-brand-context-for-org:
         $ref: './responses.yaml#/500'
       '503':
         description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+  patch:
+    tags:
+      - brands
+      - customer-config
+    summary: Edit a brand's profile fields (v2)
+    description: |
+      Customer edit of the eight brand-profile fields (`buyerPersonas` is edited per persona). Only the fields in the body change; each
+      becomes `customer` sourced and Mystique stops overwriting it, even when cleared. Creates the
+      Brand Context record when the brand has none. Requires the access of
+      `PATCH /v2/orgs/{spaceCatId}/brands/{brandId}` plus LLMO product access and LLMO write
+      permission (admins and S2S consumers are exempt). Returns the updated Brand Context, read
+      back from the writer; after a `buyerPersonas` edit the merged list is in
+      `identity.buyerPersonas`.
+    operationId: updateBrandContextForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/V2BrandProfileInput'
+    responses:
+      '200':
+        description: Brand profile updated
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandContextResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: No organization access, no LLMO product access, or no LLMO write permission
+      '404':
+        description: Organization or brand not found or deleted, or the edit is stored but the brand context is not active
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: 'PostgREST unavailable, or the profile-edit database function is not deployed yet (code brand_profile_unavailable)'
 
 v2-brand-documents-for-org:
   parameters:

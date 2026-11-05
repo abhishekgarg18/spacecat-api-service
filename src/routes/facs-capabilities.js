@@ -660,6 +660,7 @@ const routeFacsCapabilities = {
       'PATCH /tools/import/jobs/:jobId': 'llmo/can_configure',
       'PATCH /trial-users/email-preferences': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId': 'llmo/can_configure',
+      'PATCH /v2/orgs/:spaceCatId/brands/:brandId/brand-context': 'llmo/can_configure',
       'PUT /v2/orgs/:spaceCatId/brands/:brandId/documents/:name': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/associated-brands/status': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/competitors/status': 'llmo/can_configure',

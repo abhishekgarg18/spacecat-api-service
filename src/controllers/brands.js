@@ -84,6 +84,8 @@ import {
   setBrandStatus,
   getBrandById,
   getBrandContext,
+  parseBrandProfileInput,
+  setBrandProfile,
   getBrandIdentity,
   setBrandSocialStatus,
   setBrandUrlStatus,
@@ -1909,6 +1911,101 @@ function BrandsController(ctx, log, env) {
       return ok(brandContext);
     } catch (error) {
       log.error(`Error getting brand context ${brandId} for organization ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context — customer edit of the
+   * brand-profile fields. Same ladder as {@link updateBrandForOrg}, plus LLMO product access
+   * and the LLMO write gate. 404 when the edit is stored but the record is not active.
+   *
+   * @returns {Promise<Response>} the updated V2 Brand Context DTO.
+   */
+  const updateBrandContextForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+
+    try {
+      if (!hasText(spaceCatId)) {
+        return badRequest('Organization ID required');
+      }
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!hasText(brandId)) {
+        return badRequest('Brand ID required');
+      }
+      if (!isValidUUID(brandId)) {
+        return badRequest('Brand ID must be a valid UUID');
+      }
+      const { fields, error: invalid } = parseBrandProfileInput(context.data);
+      if (invalid) {
+        // The message can name caller-supplied keys, which an HTTP header cannot always carry
+        // (CR/LF, non-Latin-1 such as an em dash): sanitize only the header copy, and keep the
+        // full message in the JSON body.
+        return badRequest(invalid, { [HEADER_ERROR]: cleanupHeaderValue(invalid) });
+      }
+      if (!fields) {
+        return badRequest('At least one brand profile field is required');
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+
+      // Checked before any lookup or storage access: when FACS does not enforce the route, an
+      // entitled view-only member must not reach the write RPC.
+      if (!await canReadBrandProfile(context, organization)) {
+        return forbidden('LLMO product access is required to edit the brand context');
+      }
+      if (!accessControlUtil.canWriteLlmoPrompts()) {
+        return forbidden(
+          accessControlUtil.llmoForbiddenMessage('Only LLMO administrators can edit the brand context'),
+        );
+      }
+
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+
+      // Lookup failures propagate (500) instead of reading as an unknown brand.
+      const brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
+      if (!brand || brand.status === 'deleted') {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+
+      await setBrandProfile({
+        organizationId: spaceCatId,
+        brandId: brand.id,
+        fields,
+        updatedBy: context.attributes?.authInfo?.profile?.email || 'system',
+        postgrestClient,
+        log,
+      });
+
+      // The RPC commits on the writer; a lagging reader could show old fields or a false 404.
+      let readClient = postgrestClient;
+      try {
+        readClient = createWriterPostgrestClient(context, log);
+      } catch (error) {
+        log.warn('brands: writer-consistent read unavailable, reading brand context from the primary client', errorDiagnosticFields(error));
+      }
+      const brandContext = await getBrandContext(spaceCatId, brand.id, readClient);
+      if (!brandContext) {
+        return notFound(`No active brand context for brand: ${brandId}`);
+      }
+      return ok(brandContext);
+    } catch (error) {
+      // 4xx rejections are client errors; keep ERROR for server-side failures.
+      const clientError = error?.status >= 400 && error.status < 500;
+      log[clientError ? 'warn' : 'error'](`Error updating brand context ${brandId} for organization ${spaceCatId}:`, error);
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -4841,6 +4938,7 @@ function BrandsController(ctx, log, env) {
     getBrandGuidelinesForSite,
     getBrandForOrg,
     getBrandContextForOrg,
+    updateBrandContextForOrg,
     listBrandDocumentsForOrg,
     getBrandDocumentForOrg,
     putBrandDocumentForOrg,

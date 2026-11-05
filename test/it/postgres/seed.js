@@ -838,6 +838,7 @@ export async function seedBrandContextFixture(brandId, { status = 'active' } = {
       brand_tagline: 'Found Through Web Search',
       certifications: 'Found Through Web Search',
       sustainability_posture: 'AI-discovered',
+      buyer_personas: 'Found Through Web Search',
     },
     references: [{ url: 'https://context-brand.example.com/about', via: 'web_search', title: 'About' }],
     is_estimated: true,
