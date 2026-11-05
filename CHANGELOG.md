@@ -1,3 +1,10 @@
+# [1.922.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.921.0...v1.922.0) (2026-11-05)
+
+
+### Features
+
+* generic geo-experiment creation API ([#365](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/365)) ([a538e7f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a538e7fecc50a1ba86a19bbf6ee3ac8ae80b7b77))
+
 # [1.921.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.920.0...v1.921.0) (2026-11-05)
 
 
