@@ -22,6 +22,7 @@ import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import AccessControlUtil from '../../src/support/access-control-util.js';
+import { StateLayerUnavailableError } from '../../src/support/state-layer-unavailable-error.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -2582,6 +2583,236 @@ describe('Access Control Util', () => {
         profile: { is_admin: false, is_llmo_administrator: false, is_s2s_admin: true },
       }));
       expect(util.canWriteLlmoPrompts()).to.be.true;
+    });
+  });
+
+  describe('hasOrgCapability (LLMO-8808)', () => {
+    const BRAND = '11111111-1111-4111-8111-111111111111';
+    const org = { getId: () => 'org-1', getImsOrgId: () => 'FAKE0000@AdobeOrg' };
+    let mappings;
+    let mappingsError;
+    let stateQueries;
+
+    // Chainable PostgREST fake: every call returns the chain and awaiting it resolves the
+    // table result, so the real state-layer helpers run unmodified.
+    const fakePostgrest = () => ({
+      from: () => {
+        stateQueries += 1;
+        const chain = new Proxy({}, {
+          get(_, prop) {
+            if (prop === 'then') {
+              const res = mappingsError
+                ? { data: null, error: { message: 'boom' } }
+                : { data: mappings, error: null };
+              return (resolve, reject) => Promise.resolve(res).then(resolve, reject);
+            }
+            return () => chain;
+          },
+        });
+        return chain;
+      },
+    });
+
+    function makeUtil({
+      profile = {}, facs, product = 'llmo', postgrest = true, type = 'jwt',
+    } = {}) {
+      return AccessControlUtil.fromContext({
+        pathInfo: {
+          method: 'POST',
+          suffix: '/v2/orgs/o/brands',
+          headers: product ? { 'x-product': product } : {},
+        },
+        attributes: {
+          authInfo: new AuthInfo().withType(type).withProfile(profile).withScopes([{ name: 'user' }]),
+          ...(facs ? { facs } : {}),
+        },
+        dataAccess: {
+          Entitlement: {},
+          TrialUser: {},
+          OrganizationIdentityProvider: {},
+          ...(postgrest ? { services: { postgrestClient: fakePostgrest() } } : {}),
+        },
+      });
+    }
+
+    const deferred = { enabled: true, product: 'LLMO', subjectId: 'u@AdobeID' };
+    const both = ['llmo/can_configure', 'aso/can_configure'];
+    const tenants = [{ id: 'FAKE0000' }];
+
+    beforeEach(() => {
+      mappings = [];
+      mappingsError = undefined;
+      stateQueries = 0;
+    });
+
+    it('admits an admin', async () => {
+      const r = await makeUtil({ profile: { is_admin: true } })
+        .hasOrgCapability(org, 'llmo/can_configure', { legacy: 'llmo-admin' });
+      expect(r).to.deep.equal({ allowed: true, reason: 'admin', capability: 'llmo/can_configure' });
+    });
+
+    [['an S2S admin', { is_s2s_admin: true }], ['an S2S consumer', { is_s2s_consumer: true }]]
+      .forEach(([label, profile]) => {
+        it(`admits ${label}`, async () => {
+          const r = await makeUtil({ profile })
+            .hasOrgCapability(org, 'llmo/can_configure', { legacy: 'llmo-admin' });
+          expect(r).to.include({ allowed: true, reason: 's2s' });
+        });
+      });
+
+    it('denies a read-only admin even with a JWT grant', async () => {
+      const r = await makeUtil({
+        profile: { is_read_only_admin: true, facs_permissions: ['llmo/can_configure'] },
+      }).hasOrgCapability(org, 'llmo/can_configure', { legacy: 'member' });
+      expect(r).to.include({ allowed: false, reason: 'read-only-admin' });
+    });
+
+    it('admits on a JWT grant for a candidate', async () => {
+      const r = await makeUtil({ profile: { tenants, facs_permissions: ['llmo/can_configure'] }, facs: deferred })
+        .hasOrgCapability(org, 'llmo/can_configure', { legacy: 'llmo-admin' });
+      expect(r).to.include({ allowed: true, reason: 'jwt' });
+    });
+
+    it('accepts a suffixed tenant id for the JWT grant', async () => {
+      const r = await makeUtil({
+        profile: { tenants: [{ id: 'FAKE0000@AdobeOrg' }], facs_permissions: ['llmo/can_configure'] },
+      }).hasOrgCapability(org, 'llmo/can_configure', { legacy: 'llmo-admin' });
+      expect(r).to.include({ allowed: true, reason: 'jwt' });
+    });
+
+    [
+      ['another tenant', [{ id: 'OTHER000' }]],
+      ['several tenants', [{ id: 'FAKE0000' }, { id: 'OTHER000' }]],
+      ['no tenant', []],
+    ].forEach(([label, sessionTenants]) => {
+      it(`ignores a JWT grant minted for ${label}`, async () => {
+        const r = await makeUtil({
+          profile: { tenants: sessionTenants, facs_permissions: ['llmo/can_configure'] },
+        }).hasOrgCapability(org, 'llmo/can_configure', { legacy: 'member' });
+        expect(r).to.include({ allowed: false, reason: 'missing-capability' });
+      });
+    });
+
+    it('ignores a JWT grant when the org has no IMS org id', async () => {
+      const r = await makeUtil({ profile: { tenants, facs_permissions: ['llmo/can_configure'] } })
+        .hasOrgCapability({ getImsOrgId: () => '' }, 'llmo/can_configure', { legacy: 'member' });
+      expect(r).to.include({ allowed: false, reason: 'missing-capability' });
+    });
+
+    it('ignores a JWT grant when org access was delegated', async () => {
+      const util = makeUtil({ profile: { tenants, facs_permissions: ['llmo/can_configure'] } });
+      // eslint-disable-next-line no-underscore-dangle
+      util._lastAccessWasDelegated = true;
+      const r = await util.hasOrgCapability(org, 'llmo/can_configure', { legacy: 'member' });
+      expect(r).to.include({ allowed: false, reason: 'missing-capability' });
+    });
+
+    it('denies a delegated legacy LLMO administrator on the llmo-admin rule', async () => {
+      const util = makeUtil({ profile: { is_llmo_administrator: true } });
+      // eslint-disable-next-line no-underscore-dangle
+      util._lastAccessWasDelegated = true;
+      const r = await util.hasOrgCapability(org, 'llmo/can_configure', { legacy: 'llmo-admin' });
+      expect(r).to.include({ allowed: false, reason: 'legacy-llmo-admin' });
+    });
+
+    [undefined, 'admin', 'llmo_admin'].forEach((legacy) => {
+      it(`rejects an unknown legacy rule (${legacy})`, async () => {
+        await expect(makeUtil({ profile: { is_admin: true } })
+          .hasOrgCapability(org, 'llmo/can_configure', { legacy }))
+          .to.be.rejectedWith(Error, /legacy must be one of llmo-admin, member/);
+      });
+    });
+
+    it('narrows candidates to the x-product header product', async () => {
+      const r = await makeUtil({ profile: { tenants, facs_permissions: ['aso/can_configure'] }, facs: deferred })
+        .hasOrgCapability(org, both, { legacy: 'member' });
+      expect(r).to.deep.equal({ allowed: false, reason: 'missing-capability', capability: 'llmo/can_configure' });
+    });
+
+    ['abcd', null].forEach((product) => {
+      it(`falls back to every candidate when x-product is ${product}`, async () => {
+        const r = await makeUtil({ profile: { tenants, facs_permissions: ['aso/can_configure'] }, product })
+          .hasOrgCapability(org, both, { legacy: 'member' });
+        expect(r).to.deep.equal({ allowed: true, reason: 'jwt', capability: 'llmo/can_configure or aso/can_configure' });
+      });
+    });
+
+    it('legacy session: member rule admits membership', async () => {
+      const r = await makeUtil({ profile: {} })
+        .hasOrgCapability(org, 'llmo/can_configure', { legacy: 'member' });
+      expect(r).to.include({ allowed: true, reason: 'legacy-member' });
+    });
+
+    it('legacy session: llmo-admin rule follows is_llmo_administrator', async () => {
+      const yes = await makeUtil({ profile: { is_llmo_administrator: true } })
+        .hasOrgCapability(org, 'llmo/can_configure', { legacy: 'llmo-admin' });
+      const no = await makeUtil({ profile: { is_llmo_administrator: false } })
+        .hasOrgCapability(org, 'llmo/can_configure', { legacy: 'llmo-admin' });
+      expect(yes).to.include({ allowed: true, reason: 'legacy-llmo-admin' });
+      expect(no).to.include({ allowed: false, reason: 'legacy-llmo-admin' });
+    });
+
+    [
+      ['the facs_enabled claim', { profile: { facs_enabled: true } }],
+      ['a FACS permission', { profile: { facs_permissions: ['llmo/can_view'] } }],
+      ['the deferred marker', { profile: {}, facs: deferred }],
+    ].forEach(([label, session]) => {
+      it(`treats ${label} as a FACS session`, async () => {
+        const r = await makeUtil(session).hasOrgCapability(org, 'llmo/can_configure', { legacy: 'member' });
+        expect(r).to.include({ allowed: false, reason: 'missing-capability' });
+      });
+    });
+
+    it('org-level write (no brandUuid) never consults the state layer', async () => {
+      mappings = [{ id: 'm1', resource_id: BRAND, granted_capabilities: ['llmo/can_configure'] }];
+      const r = await makeUtil({ profile: { sub: 'u@AdobeID' }, facs: deferred })
+        .hasOrgCapability(org, 'llmo/can_configure', { legacy: 'llmo-admin' });
+      expect(r.allowed).to.be.false;
+      expect(stateQueries).to.equal(0);
+    });
+
+    it('brand write admits on a state grant for that brand', async () => {
+      mappings = [{ id: 'm1', resource_id: BRAND, granted_capabilities: ['llmo/can_configure'] }];
+      const r = await makeUtil({ profile: { sub: 'u@AdobeID' }, facs: deferred })
+        .hasOrgCapability(org, 'llmo/can_configure', { brandUuid: BRAND, legacy: 'llmo-admin' });
+      expect(r).to.include({ allowed: true, reason: 'state' });
+    });
+
+    it('brand write denies a state grant on another brand', async () => {
+      mappings = [{ id: 'm1', resource_id: 'other-brand', granted_capabilities: ['llmo/can_configure'] }];
+      const r = await makeUtil({ profile: { sub: 'u@AdobeID' }, facs: deferred })
+        .hasOrgCapability(org, 'llmo/can_configure', { brandUuid: BRAND, legacy: 'llmo-admin' });
+      expect(r).to.include({ allowed: false, reason: 'missing-capability' });
+    });
+
+    it('brand write tries each candidate in turn', async () => {
+      mappings = [{ id: 'm1', resource_id: BRAND, granted_capabilities: ['aso/can_configure'] }];
+      const r = await makeUtil({ profile: { sub: 'u@AdobeID' }, facs: deferred, product: null })
+        .hasOrgCapability(org, both, { brandUuid: BRAND, legacy: 'member' });
+      expect(r).to.include({ allowed: true, reason: 'state' });
+    });
+
+    it('throws StateLayerUnavailableError when the client is missing', async () => {
+      await expect(makeUtil({ profile: {}, facs: deferred, postgrest: false })
+        .hasOrgCapability(org, 'llmo/can_configure', { brandUuid: BRAND, legacy: 'llmo-admin' }))
+        .to.be.rejectedWith(StateLayerUnavailableError);
+    });
+
+    it('throws StateLayerUnavailableError when the IMS org is missing', async () => {
+      await expect(makeUtil({ profile: {}, facs: deferred })
+        .hasOrgCapability({ getImsOrgId: () => '' }, 'llmo/can_configure', { brandUuid: BRAND, legacy: 'llmo-admin' }))
+        .to.be.rejectedWith(StateLayerUnavailableError);
+    });
+
+    it('throws StateLayerUnavailableError carrying the upstream error as its cause', async () => {
+      mappingsError = true;
+      const err = await makeUtil({ profile: { sub: 'u@AdobeID' }, facs: deferred })
+        .hasOrgCapability(org, 'llmo/can_configure', { brandUuid: BRAND, legacy: 'llmo-admin' })
+        .then(() => null, (e) => e);
+      expect(err).to.be.instanceOf(StateLayerUnavailableError);
+      expect(err.message).to.equal('state layer query failed');
+      expect(err.cause).to.be.instanceOf(Error);
+      expect(err.cause.message).to.match(/boom/);
     });
   });
 

@@ -780,6 +780,21 @@ For this repo:
     only to the identity types in `ADMIN_GRANT_BY_AUTH_TYPE` (`src/support/access-control-util.js`),
     each with its own verified claim. Scoped API keys are confined to `SCOPED_API_KEY_IMPORT_ROUTES`
     (`src/support/scoped-api-key-allowlist.js`) and are never admin (LLMO-8161).
+14. **Authorize the operation, not just the tenant, on every org-scoped write.** A handler for a
+    route that `src/routes/facs-capabilities.js` maps to anything above `<product>/can_view`
+    (`can_configure`, `can_onboard`, `can_manage_users`, …) MUST check that capability with
+    positive evidence (JWT claim bound to the target org, state-layer grant, admin or S2S) before
+    any write, side effect, or tenant-data read beyond loading the org and resolving the target
+    resource. For org-scoped routes use `requireOrgCapability` (`src/support/org-capability-gate.js`),
+    called after `hasAccess(organization)`; see `updateBrandForOrg` in `src/controllers/brands.js`.
+    - MUST NOT treat `hasAccess(organization)` as write authorization: it proves membership only.
+    - MUST NOT infer a grant from a missing marker such as `!context.attributes?.facs?.enabled`:
+      `facsWrapper` leaves the same state when it was bypassed (flag off, internal org, other
+      `x-product`) and when it deferred because the path carries no ReBAC resource.
+    - User-management actions (inviting or removing members) MUST map to `<product>/can_manage_users`.
+    - Add a unit test proving an org member holding only `<product>/can_view` gets 403 with
+      nothing persisted or sent. `test/routes/facs-write-gates.test.js` fails the build when an
+      org-scoped write handler has no recognised gate; fix the handler, do not add an exemption.
 
 ## Troubleshooting
 

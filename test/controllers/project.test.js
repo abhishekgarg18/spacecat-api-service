@@ -605,6 +605,7 @@ describe('Projects Controller', () => {
       const mockAccessControlUtil = {
         hasAdminAccess: stub().returns(false),
         hasAccess: stub().resolves(true),
+        hasOrgCapability: stub().resolves({ allowed: true, reason: 'legacy-member', capability: '' }),
       };
       sandbox.stub(AccessControlUtil, 'fromContext').returns(mockAccessControlUtil);
       const testController = ProjectsController(context, { TEST_ENV: 'true' });
@@ -645,6 +646,85 @@ describe('Projects Controller', () => {
       expect(response.status).to.equal(403);
       const responseBody = await response.json();
       expect(responseBody.message).to.equal('Only users belonging to the organization can update its projects');
+    });
+  });
+
+  // LLMO-8808: PATCH /projects/:projectId is org-level for FACS (projectId is not a
+  // ReBAC resource), so the handler must check the capability itself.
+  describe('updateProject capability gate (LLMO-8808)', () => {
+    const member = { is_admin: false, sub: 'fake-user-8808@AdobeID', tenants: [{ id: 'FAKE8808' }] };
+    const controllerFor = (profile, facs) => {
+      const ctx = {
+        ...context,
+        log: { info: sinon.stub(), error: sinon.stub() },
+        attributes: {
+          ...(facs ? { facs } : {}),
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'user' }])
+            .withProfile(profile)
+            .withAuthenticated(true),
+        },
+      };
+      return { controller: ProjectsController(ctx, { TEST_ENV: 'true' }), ctx };
+    };
+    const patch = ({ controller, ctx }) => controller.updateProject({
+      ...ctx,
+      params: { projectId: '550e8400-e29b-41d4-a716-446655440000' },
+      data: { projectName: 'Renamed Project' },
+    });
+
+    beforeEach(() => {
+      project.setProjectName = sinon.stub();
+      project.save = sinon.stub().resolves(project);
+      sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(true);
+      mockDataAccess.Organization.findById.resolves({
+        getId: () => project.getOrganizationId(),
+        getImsOrgId: () => 'FAKE8808@AdobeOrg',
+      });
+    });
+
+    it('returns 403 for a view-only FACS member and does not save', async () => {
+      const target = controllerFor({ ...member, facs_enabled: true, facs_permissions: ['llmo/can_view'] });
+      const response = await patch(target);
+      expect(response.status).to.equal(403);
+      expect((await response.json()).message).to.equal('Missing required capability: llmo/can_configure');
+      expect(target.ctx.log.info).to.have.been.calledWithMatch(
+        /^\[acl\] Denied PATCH \/projects\/:projectId - reason=missing-capability capability=llmo\/can_configure organizationId=\S+ /,
+      );
+      expect(project.setProjectName).to.not.have.been.called;
+      expect(project.save).to.not.have.been.called;
+    });
+
+    it('returns 403 for a view-only member behind the deferred marker', async () => {
+      const response = await patch(controllerFor(
+        { ...member, facs_permissions: ['llmo/can_view'] },
+        { enabled: true, product: 'LLMO', subjectId: member.sub },
+      ));
+      expect(response.status).to.equal(403);
+      expect(project.save).to.not.have.been.called;
+    });
+
+    it('allows a member holding llmo/can_configure', async () => {
+      const response = await patch(controllerFor({ ...member, facs_permissions: ['llmo/can_configure'] }));
+      expect(response.status).to.equal(200);
+      expect(project.save).to.have.been.calledOnce;
+    });
+
+    it('returns 403 when the llmo/can_configure claim belongs to another tenant', async () => {
+      const response = await patch(controllerFor({
+        ...member, tenants: [{ id: 'OTHER8808' }], facs_permissions: ['llmo/can_configure'],
+      }));
+      expect(response.status).to.equal(403);
+      expect(mockDataAccess.Organization.findById)
+        .to.have.been.calledWith(project.getOrganizationId());
+      expect(project.save).to.not.have.been.called;
+    });
+
+    it('keeps membership-only access for a legacy session without FACS claims', async () => {
+      const response = await patch(controllerFor(member));
+      expect(response.status).to.equal(200);
+      expect(project.save).to.have.been.calledOnce;
     });
   });
 

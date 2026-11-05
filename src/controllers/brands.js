@@ -49,6 +49,7 @@ import {
   STATUS_BAD_REQUEST,
 } from '../utils/constants.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { requireOrgCapability } from '../support/org-capability-gate.js';
 import {
   listPrompts,
   getPromptById,
@@ -1743,9 +1744,10 @@ function BrandsController(ctx, log, env) {
    * @param {string} spec.entity - entry label for the 404 message.
    * @param {string} spec.logLabel - entry label for the error log.
    * @param {Function} spec.setStatus - storage setter `(brandUuid, key, status, client, by)`.
+   * @param {string} spec.route - `METHOD /path` label for capability-denial logs.
    */
   const reviewCandidateStatusHandler = ({
-    keyField, missingKeyMessage, entity, logLabel, setStatus,
+    keyField, missingKeyMessage, entity, logLabel, setStatus, route,
   }) => async (context) => {
     const { spaceCatId, brandId } = context.params || {};
     const { [keyField]: key, status } = context.data || {};
@@ -1787,6 +1789,19 @@ function BrandsController(ctx, log, env) {
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
       }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route,
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
 
       const updated = await setStatus(brandUuid, key, status, postgrestClient, updatedBy);
       if (!updated) {
@@ -1807,6 +1822,7 @@ function BrandsController(ctx, log, env) {
    * social account. Body: `{ url, status }`. See {@link reviewCandidateStatusHandler}.
    */
   const setBrandSocialStatusForOrg = reviewCandidateStatusHandler({
+    route: 'PATCH /v2/orgs/:spaceCatId/brands/:brandId/socials/status',
     keyField: 'url',
     missingKeyMessage: 'Social account url required',
     entity: 'Social account',
@@ -1820,6 +1836,7 @@ function BrandsController(ctx, log, env) {
    * the read DTO names the same value `value`). See {@link reviewCandidateStatusHandler}.
    */
   const setBrandUrlStatusForOrg = reviewCandidateStatusHandler({
+    route: 'PATCH /v2/orgs/:spaceCatId/brands/:brandId/urls/status',
     keyField: 'url',
     missingKeyMessage: 'URL required',
     entity: 'URL',
@@ -1833,6 +1850,7 @@ function BrandsController(ctx, log, env) {
    * `url` may be null/non-unique). See {@link reviewCandidateStatusHandler}.
    */
   const setBrandCompetitorStatusForOrg = reviewCandidateStatusHandler({
+    route: 'PATCH /v2/orgs/:spaceCatId/brands/:brandId/competitors/status',
     keyField: 'name',
     missingKeyMessage: 'Competitor name required',
     entity: 'Competitor',
@@ -1846,6 +1864,7 @@ function BrandsController(ctx, log, env) {
    * by `name` (the table's natural key). See {@link reviewCandidateStatusHandler}.
    */
   const setBrandAssociatedBrandStatusForOrg = reviewCandidateStatusHandler({
+    route: 'PATCH /v2/orgs/:spaceCatId/brands/:brandId/associated-brands/status',
     keyField: 'name',
     missingKeyMessage: 'Associated brand name required',
     entity: 'Associated brand',
@@ -1957,15 +1976,8 @@ function BrandsController(ctx, log, env) {
         return forbidden('User does not have access to this organization');
       }
 
-      // Checked before any lookup or storage access: when FACS does not enforce the route, an
-      // entitled view-only member must not reach the write RPC.
       if (!await canReadBrandProfile(context, organization)) {
         return forbidden('LLMO product access is required to edit the brand context');
-      }
-      if (!accessControlUtil.canWriteLlmoPrompts()) {
-        return forbidden(
-          accessControlUtil.llmoForbiddenMessage('Only LLMO administrators can edit the brand context'),
-        );
       }
 
       const unavailable = requirePostgrestForV2Config(context);
@@ -1979,6 +1991,21 @@ function BrandsController(ctx, log, env) {
       const brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
       if (!brand || brand.status === 'deleted') {
         return notFound(`Brand not found: ${brandId}`);
+      }
+      // Checked before the write RPC: when FACS does not enforce the route, an entitled
+      // view-only member must not reach it (LLMO-8808).
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'PATCH /v2/orgs/:spaceCatId/brands/:brandId/brand-context',
+        brandUuid: brand.id,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       await setBrandProfile({
@@ -2447,6 +2474,18 @@ function BrandsController(ctx, log, env) {
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
       }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'POST /v2/orgs/:spaceCatId/categories',
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
 
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
@@ -2517,6 +2556,18 @@ function BrandsController(ctx, log, env) {
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
       }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'PATCH /v2/orgs/:spaceCatId/categories/:categoryId',
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
 
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
@@ -2574,6 +2625,18 @@ function BrandsController(ctx, log, env) {
       }
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'DELETE /v2/orgs/:spaceCatId/categories/:categoryId',
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       const unavailable = requirePostgrestForV2Config(context);
@@ -2664,6 +2727,18 @@ function BrandsController(ctx, log, env) {
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
       }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'POST /v2/orgs/:spaceCatId/topics',
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
 
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
@@ -2717,6 +2792,18 @@ function BrandsController(ctx, log, env) {
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
       }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'PATCH /v2/orgs/:spaceCatId/topics/:topicId',
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
 
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
@@ -2764,6 +2851,18 @@ function BrandsController(ctx, log, env) {
       }
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'DELETE /v2/orgs/:spaceCatId/topics/:topicId',
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       const unavailable = requirePostgrestForV2Config(context);
@@ -2848,6 +2947,18 @@ function BrandsController(ctx, log, env) {
       }
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_onboard',
+        route: 'POST /v2/orgs/:spaceCatId/brands',
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       const unavailable = requirePostgrestForV2Config(context);
@@ -3449,6 +3560,19 @@ function BrandsController(ctx, log, env) {
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'PATCH /v2/orgs/:spaceCatId/brands/:brandId',
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       if (updates.competitors !== undefined) {
@@ -4382,6 +4506,19 @@ function BrandsController(ctx, log, env) {
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
       }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'DELETE /v2/orgs/:spaceCatId/brands/:brandId',
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
 
       // Cancel the in-flight async provisioning attempt on BOTH sides of the soft delete
       // (R2-F3 / F11). The cancel is idempotent and CAS-guarded, so the double call is free:
@@ -4492,6 +4629,19 @@ function BrandsController(ctx, log, env) {
         return notFound(`Brand not found: ${brandId}`);
       }
       const brandUuid = brand.id;
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'POST /v2/orgs/:spaceCatId/brands/:brandId/activate',
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
 
       // Idempotent / one-shot: activating an already-active brand is a no-op. Return the
       // current state without re-running updateBrand, prompt-gen, or the schedule — a
@@ -4884,6 +5034,19 @@ function BrandsController(ctx, log, env) {
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'PATCH /v2/orgs/:spaceCatId/brands/:brandId/status',
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       // A pending serenity brand is activated only through /serenity/activate,

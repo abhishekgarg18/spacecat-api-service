@@ -38,8 +38,10 @@ const SOURCE = fileURLToPath(new URL('../../../src/support/access-control-util.j
  * Deliberately NOT denials. A bare `Error` from an access check is a wiring or infrastructure
  * failure ("Missing context", "Missing entity"), which must stay an outage: classifying it as a
  * denial would answer 403 for a service fault and hide it from error alerting.
+ * `StateLayerUnavailableError` (LLMO-8808) means the capability store could not be read, so the
+ * caller was never evaluated; org write gates answer it with a 503, never a 403.
  */
-const DELIBERATE_OUTAGES = ['Error'];
+const DELIBERATE_OUTAGES = ['Error', 'StateLayerUnavailableError'];
 
 describe('Access-check failures are classified on purpose', () => {
   const thrown = [...new Set([...readFileSync(SOURCE, 'utf8')

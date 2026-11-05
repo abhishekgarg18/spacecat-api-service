@@ -29,6 +29,7 @@ import {
 import { ProjectDto } from '../dto/project.js';
 import { SiteDto } from '../dto/site.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { requireOrgCapability } from '../support/org-capability-gate.js';
 import { filterSitesForProductCode } from '../support/utils.js';
 import {
   listViewableResourceIds,
@@ -197,6 +198,22 @@ function ProjectsController(ctx, env) {
 
     if (!await accessControlUtil.hasAccess(project)) {
       return forbidden('Only users belonging to the organization can update its projects');
+    }
+
+    // The org binds JWT capability claims to this project's tenant.
+    const organization = await Organization.findById(project.getOrganizationId());
+    const denied = await requireOrgCapability({
+      context,
+      accessControlUtil,
+      organization,
+      organizationId: project.getOrganizationId(),
+      capability: 'llmo/can_configure',
+      route: 'PATCH /projects/:projectId',
+      legacy: 'member',
+      log: context.log,
+    });
+    if (denied) {
+      return denied;
     }
 
     let updates = false;

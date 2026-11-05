@@ -60,6 +60,15 @@ project:
         $ref: './responses.yaml#/400-empty-request-body-validation-failure'
       '401':
         $ref: './responses.yaml#/401'
+      '403':
+        description: |
+          Forbidden. The caller has no access to this project, or a session with FACS
+          claims lacks `llmo/can_configure` on the owning organization. Body message:
+          "Missing required capability: <capability>". Sessions without FACS claims
+          keep org-member access (LLMO-8808).
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
       '404':
         $ref: './responses.yaml#/404'
       '500':

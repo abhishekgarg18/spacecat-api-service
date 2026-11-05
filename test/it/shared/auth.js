@@ -387,11 +387,31 @@ export async function createS2SSentimentReadToken() {
   });
 }
 
+/**
+ * View-only FACS member of ORG_1 (LLMO-8808). Org access resolves exactly as for the
+ * `user` persona, but the JWT carries only `<product>/can_view`, so it is a FACS session that
+ * holds no write capability: org write gates must answer 403 for it whatever the rollout flag.
+ */
+export async function createFacsViewerToken() {
+  return signToken({
+    sub: 'test-facs-viewer@example.com',
+    email: 'test-facs-viewer@example.com',
+    is_admin: false,
+    is_llmo_administrator: false,
+    facs_permissions: ['llmo/can_view', 'aso/can_view'],
+    tenants: [{
+      id: IMS_ORG_IDENT,
+      subServices: [],
+      entitlement: {},
+    }],
+  });
+}
+
 export async function createAllTokens() {
   const [
     admin, user, trialUser, llmoAdmin, enterpriseUser,
     delegatedUser, delegatedUserTruncated, delegatedUserNoSource,
-    readOnlyAdmin, brandManager, facsManager,
+    readOnlyAdmin, brandManager, facsManager, facsViewer,
     s2sConsumerReadOnly, s2sConsumerReadAll, s2sSentimentRead, s2sConsumerUnknown,
   ] = await Promise.all([
     createAdminToken(),
@@ -405,6 +425,7 @@ export async function createAllTokens() {
     createReadOnlyAdminToken(),
     createBrandManagerToken(),
     createFacsManagerToken(),
+    createFacsViewerToken(),
     createS2SConsumerReadOnlyToken(),
     createS2SConsumerReadAllToken(),
     createS2SSentimentReadToken(),
@@ -422,6 +443,7 @@ export async function createAllTokens() {
     readOnlyAdmin,
     brandManager,
     facsManager,
+    facsViewer,
     s2sConsumerReadOnly,
     s2sConsumerReadAll,
     s2sSentimentRead,

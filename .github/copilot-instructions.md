@@ -104,6 +104,16 @@ Additionally:
   key that returns a success-shaped value.
 * For both, require a composed negative test proving no cross-tenant or admin sink runs (see
   `test/support/scoped-api-key-auth-chain.test.js` for the pattern).
+* **Org-scoped write capability:** for a POST/PUT/PATCH/DELETE handler whose route in
+  `src/routes/facs-capabilities.js` maps to anything other than `<product>/can_view`, flag as
+  **Critical (Security)** unless the diff shows (a) a positive capability gate
+  (`requireOrgCapability`/`hasOrgCapability`, `hasFacsPermission`, `hasLlmoCapabilityForSite`,
+  or admin/S2S) running before any write, side effect, or tenant-data read beyond loading the org
+  and resolving the target resource, not just `hasAccess(organization)`, and (b) a test where an org member holding only `<product>/can_view`
+  gets 403 with nothing persisted or sent. Also flag any code that grants access because
+  `context.attributes.facs` is absent, any member-management route mapped to a capability other
+  than `<product>/can_manage_users`, and any new entry in `EXEMPT_ROUTES` in
+  `test/routes/facs-write-gates.test.js`.
 
 ---
 

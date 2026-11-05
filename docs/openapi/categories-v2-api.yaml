@@ -106,7 +106,11 @@ v2-categories-for-org:
       '400':
         $ref: './responses.yaml#/400'
       '403':
-        description: User does not have access to this organization
+        description: |
+          User does not have access to this organization.
+          Also returned when the caller lacks `llmo/can_configure` on the organization
+          (body message: "Missing required capability: <capability>"). Sessions without
+          FACS claims fall back to the LLMO administrator check (LLMO-8808).
       '404':
         $ref: './responses.yaml#/404-organization-not-found-with-id'
       '409':
@@ -171,7 +175,11 @@ v2-category-for-org:
       '400':
         $ref: './responses.yaml#/400'
       '403':
-        description: User does not have access to this organization
+        description: |
+          User does not have access to this organization.
+          Also returned when the caller lacks `llmo/can_configure` on the organization
+          (body message: "Missing required capability: <capability>"). Sessions without
+          FACS claims fall back to the LLMO administrator check (LLMO-8808).
       '404':
         description: Organization or category not found
       '409':
@@ -201,7 +209,11 @@ v2-category-for-org:
       '400':
         $ref: './responses.yaml#/400'
       '403':
-        description: User does not have access to this organization
+        description: |
+          User does not have access to this organization.
+          Also returned when the caller lacks `llmo/can_configure` on the organization
+          (body message: "Missing required capability: <capability>"). Sessions without
+          FACS claims fall back to the LLMO administrator check (LLMO-8808).
       '404':
         description: Organization or category not found
       '500':

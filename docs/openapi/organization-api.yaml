@@ -53,6 +53,17 @@ organization:
         $ref: './responses.yaml#/400-no-organization-id-request-body-no-updates'
       '401':
         $ref: './responses.yaml#/401'
+      '403':
+        description: |
+          Forbidden. The caller has no access to this organization, or a session with
+          FACS claims holds none of `llmo/can_configure` or `aso/can_configure`.
+          The `x-product` header narrows the check to that product's capability.
+          Body message:
+          "Missing required capability: <capability>". Sessions without FACS claims
+          keep org-member access (LLMO-8808).
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
       '404':
         $ref: './responses.yaml#/404-organization-not-found-with-id'
       '500':

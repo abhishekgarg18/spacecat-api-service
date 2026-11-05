@@ -207,6 +207,205 @@ describe('Brands Controller', () => {
     expect(() => BrandsController(context, loggerStub)).to.throw('Environment object required');
   });
 
+  // LLMO-8808 / LLMO-8797: org-scoped writes checked membership only. On org-level
+  // routes the FACS wrapper defers to the handler, and on brand routes it is bypassed
+  // while the rollout flag is off, so a view-only member could configure the org.
+  describe('org write capability gates (LLMO-8808)', () => {
+    const GATE_BRAND_UUID = 'b8808000-0000-4000-8000-000000000001';
+    const OTHER_BRAND_UUID = 'b8808000-0000-4000-8000-000000000002';
+    const GATE_TOPIC_UUID = 'b8808000-0000-4000-8000-000000000003';
+    const WRITE_METHODS = new Set(['insert', 'update', 'upsert', 'delete', 'rpc']);
+
+    const memberProfile = {
+      is_admin: false,
+      is_llmo_administrator: false,
+      sub: 'fake-user-8808@AdobeID',
+      tenants: [{ id: IMS_ORG_ID.split('@')[0] }],
+    };
+    const viewOnlyProfile = {
+      ...memberProfile, facs_enabled: true, facs_permissions: ['llmo/can_view'],
+    };
+
+    let writes;
+    let tablesQueried;
+    let mappings;
+    let mappingsError;
+
+    // Chainable PostgREST fake. Every call returns the chain; awaiting it resolves the
+    // table's result. Write verbs are recorded so a denial can prove nothing persisted.
+    const fakePostgrest = () => ({
+      from: (table) => {
+        tablesQueried.push(table);
+        const resultFor = () => {
+          if (table === 'facs_access_mappings') {
+            return mappingsError
+              ? { data: null, error: { message: 'boom' } }
+              : { data: mappings, error: null };
+          }
+          if (table === 'brands') {
+            return { data: { id: GATE_BRAND_UUID, status: 'active' }, error: null };
+          }
+          return { data: null, error: null };
+        };
+        const chain = new Proxy({}, {
+          get(_, prop) {
+            if (prop === 'then') {
+              return (resolve, reject) => Promise.resolve(resultFor()).then(resolve, reject);
+            }
+            if (prop === 'maybeSingle' || prop === 'single') {
+              return () => Promise.resolve(resultFor());
+            }
+            return (...args) => {
+              if (WRITE_METHODS.has(prop)) {
+                writes.push({ table, prop, args });
+              }
+              return chain;
+            };
+          },
+        });
+        return chain;
+      },
+    });
+
+    const controllerFor = (profile, extraAttributes = {}) => {
+      mockDataAccess.services.postgrestClient = fakePostgrest();
+      const ctx = {
+        ...context,
+        pathInfo: { headers: { ...context.pathInfo.headers, 'x-product': 'LLMO' } },
+        dataAccess: mockDataAccess,
+        attributes: {
+          ...extraAttributes,
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'user' }])
+            .withProfile(profile)
+            .withAuthenticated(true),
+        },
+      };
+      return { controller: BrandsController(ctx, loggerStub, mockEnv), ctx };
+    };
+
+    const call = (profile, [method, params, data], extraAttributes) => {
+      const { controller, ctx } = controllerFor(profile, extraAttributes);
+      return controller[method]({
+        ...ctx,
+        params: { spaceCatId: ORGANIZATION_ID, ...params },
+        data,
+      });
+    };
+
+    const orgLevel = [
+      [['createCategoryForOrg', {}, { name: 'Gate Category' }], 'llmo/can_configure'],
+      [['updateCategoryForOrg', { categoryId: CATEGORY_UUID }, { name: 'Renamed' }], 'llmo/can_configure'],
+      [['deleteCategoryForOrg', { categoryId: CATEGORY_UUID }, undefined], 'llmo/can_configure'],
+      [['createTopicForOrg', {}, { name: 'Gate Topic' }], 'llmo/can_configure'],
+      [['updateTopicForOrg', { topicId: GATE_TOPIC_UUID }, { name: 'Renamed' }], 'llmo/can_configure'],
+      [['deleteTopicForOrg', { topicId: GATE_TOPIC_UUID }, undefined], 'llmo/can_configure'],
+      [['createBrandForOrg', {}, { name: 'Gate Brand' }], 'llmo/can_onboard'],
+    ];
+    const brandScoped = [
+      ['updateBrandForOrg', { brandId: GATE_BRAND_UUID }, { description: 'changed' }],
+      ['transitionBrandStatusForOrg', { brandId: GATE_BRAND_UUID }, { status: 'active' }],
+      ['deleteBrandForOrg', { brandId: GATE_BRAND_UUID }, undefined],
+      ['activateBrandForOrg', { brandId: GATE_BRAND_UUID }, { generatePrompts: false }],
+      ['setBrandSocialStatusForOrg', { brandId: GATE_BRAND_UUID }, { url: 'https://social.example', status: 'active' }],
+      ['setBrandUrlStatusForOrg', { brandId: GATE_BRAND_UUID }, { url: 'https://url.example', status: 'active' }],
+      ['setBrandCompetitorStatusForOrg', { brandId: GATE_BRAND_UUID }, { name: 'Rival', status: 'ignored' }],
+      ['setBrandAssociatedBrandStatusForOrg', { brandId: GATE_BRAND_UUID }, { name: 'Sibling', status: 'active' }],
+      ['updateBrandContextForOrg', { brandId: GATE_BRAND_UUID }, { brandTagline: 'Edited' }],
+    ];
+    const all = [
+      ...orgLevel,
+      ...brandScoped.map((spec) => [spec, 'llmo/can_configure']),
+    ];
+
+    const expectDenied = async (response, capability) => {
+      expect(response.status).to.equal(403);
+      expect((await response.json()).message).to.equal(`Missing required capability: ${capability}`);
+      expect(writes, 'nothing persisted on denial').to.deep.equal([]);
+      expect(loggerStub.info).to.have.been.calledWithMatch(
+        sinon.match(new RegExp(`^\\[acl\\] Denied .+ - reason=\\S+ capability=${capability} organizationId=${ORGANIZATION_ID}`)),
+      );
+    };
+    // Fixtures are minimal, so an admitted handler may still answer 404/409/500 from
+    // its own business logic. Admission is proven by reaching a tenant-data table.
+    const expectAdmitted = (response) => {
+      expect(response.status).to.not.be.oneOf([401, 403, 503]);
+      expect(
+        tablesQueried.filter((t) => t !== 'facs_access_mappings' && t !== 'feature_flags'),
+        'handler reached tenant data',
+      ).to.not.be.empty;
+      expect(loggerStub.info).to.not.have.been.calledWithMatch(sinon.match(/^\[acl\] Denied/));
+    };
+
+    beforeEach(() => {
+      writes = [];
+      tablesQueried = [];
+      mappings = [];
+      mappingsError = false;
+      // Every caller here is an LLMO-entitled org member, so the brand-context route reaches
+      // its capability gate instead of stopping at the LLMO product check.
+      sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
+    });
+
+    all.forEach(([spec, capability]) => {
+      const [method] = spec;
+
+      it(`${method} returns 403 for a view-only FACS member and persists nothing`, async () => {
+        await expectDenied(await call(viewOnlyProfile, spec), capability);
+      });
+
+      it(`${method} returns 403 for a view-only member behind the wrapper's deferred marker`, async () => {
+        const marker = { facs: { enabled: true, product: 'LLMO', subjectId: memberProfile.sub } };
+        await expectDenied(await call(viewOnlyProfile, spec, marker), capability);
+      });
+
+      it(`${method} returns 403 for a legacy member who is not an LLMO administrator`, async () => {
+        await expectDenied(await call(memberProfile, spec), capability);
+      });
+
+      it(`${method} admits a FACS member holding ${capability}`, async () => {
+        expectAdmitted(await call({ ...viewOnlyProfile, facs_permissions: [capability] }, spec));
+      });
+
+      it(`${method} admits a legacy LLMO administrator`, async () => {
+        expectAdmitted(await call({ ...memberProfile, is_llmo_administrator: true }, spec));
+      });
+    });
+
+    it('createBrandForOrg denies a member holding only llmo/can_configure', async () => {
+      const editor = { ...viewOnlyProfile, facs_permissions: ['llmo/can_configure'] };
+      await expectDenied(await call(editor, orgLevel[6][0]), 'llmo/can_onboard');
+    });
+
+    it('org-level writes ignore brand-scoped state grants', async () => {
+      mappings = [{ resource_id: GATE_BRAND_UUID, granted_capabilities: ['llmo/can_configure'] }];
+      await expectDenied(await call(viewOnlyProfile, orgLevel[0][0]), 'llmo/can_configure');
+    });
+
+    brandScoped.forEach((spec) => {
+      const [method] = spec;
+
+      it(`${method} admits a member whose state grant covers this brand`, async () => {
+        mappings = [{ resource_id: GATE_BRAND_UUID, granted_capabilities: ['llmo/can_configure'] }];
+        expectAdmitted(await call(viewOnlyProfile, spec));
+      });
+
+      it(`${method} denies a member whose state grant covers another brand`, async () => {
+        mappings = [{ resource_id: OTHER_BRAND_UUID, granted_capabilities: ['llmo/can_configure'] }];
+        await expectDenied(await call(viewOnlyProfile, spec), 'llmo/can_configure');
+      });
+
+      it(`${method} returns 503 and persists nothing when the state layer fails`, async () => {
+        mappingsError = true;
+        const response = await call(viewOnlyProfile, spec);
+        expect(response.status).to.equal(503);
+        expect(writes).to.deep.equal([]);
+        expect(loggerStub.error).to.have.been.calledWithMatch(sinon.match(/^\[acl\] State layer unavailable/));
+      });
+    });
+  });
+
   describe('getBrandsForOrganization', () => {
     it('returns brands for a valid organization', async () => {
       const mockBrands = [{ id: 'brand1' }, { id: 'brand2' }];
@@ -5846,20 +6045,23 @@ describe('Brands Controller', () => {
         expect(touchedStorage()).to.equal(false);
       });
 
-      it('rejects an entitled view-only member before any storage access', async () => {
+      it('rejects an entitled view-only member before the write (LLMO-8808)', async () => {
         sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
         const { ctx, controller } = controllerFor('LLMO');
 
         const response = await patchCall(controller, ctx);
 
         expect(response.status).to.equal(403);
-        expect(touchedStorage()).to.equal(false);
+        expect((await response.json()).message).to.equal('Missing required capability: llmo/can_configure');
+        expect(rpc).to.not.have.been.called;
+        expect(loggerStub.info).to.have.been.calledWithMatch(
+          sinon.match(/^\[acl\] Denied PATCH \/v2\/orgs\/:spaceCatId\/brands\/:brandId\/brand-context - /),
+        );
       });
 
       it('lets an entitled LLMO administrator who selects LLMO edit the profile', async () => {
         sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
-        sandbox.stub(AccessControlUtil.prototype, 'canWriteLlmoPrompts').returns(true);
-        const { ctx, controller } = controllerFor('LLMO');
+        const { ctx, controller } = controllerFor('LLMO', memberAuth({ isLLMOAdministrator: () => true }));
 
         const response = await patchCall(controller, ctx);
 
@@ -5869,8 +6071,7 @@ describe('Brands Controller', () => {
 
       it('returns 500 and writes nothing when the brand lookup fails', async () => {
         sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
-        sandbox.stub(AccessControlUtil.prototype, 'canWriteLlmoPrompts').returns(true);
-        const { ctx, controller } = controllerFor('LLMO');
+        const { ctx, controller } = controllerFor('LLMO', memberAuth({ isLLMOAdministrator: () => true }));
         mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake(() => ({
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
@@ -5884,9 +6085,8 @@ describe('Brands Controller', () => {
       });
 
       it('returns 404 for a soft-deleted brand and 400 for a non-UUID brand id, without writing', async () => {
-        sandbox.stub(AccessControlUtil.prototype, 'canWriteLlmoPrompts').returns(true);
         sandbox.stub(AccessControlUtil.prototype, 'validateEntitlement').resolves();
-        const { ctx, controller } = controllerFor('LLMO');
+        const { ctx, controller } = controllerFor('LLMO', memberAuth({ isLLMOAdministrator: () => true }));
         mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake(() => ({
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
@@ -12468,7 +12668,12 @@ describe('Brands Controller', () => {
         const Mocked = await esmock('../../src/controllers/brands.js', {
           '../../src/support/access-control-util.js': {
             default: {
-              fromContext: () => ({ hasAccess, hasAdminAccess, hasS2SCapability }),
+              fromContext: () => ({
+                hasAccess,
+                hasAdminAccess,
+                hasS2SCapability,
+                hasOrgCapability: async () => ({ allowed: true, reason: 'admin', capability: '' }),
+              }),
             },
           },
           '../../src/support/brands-storage.js': {
@@ -16197,6 +16402,7 @@ describe('Brands Controller', () => {
               hasAccess,
               hasAdminAccess,
               isLLMOAdministrator,
+              hasOrgCapability: async () => ({ allowed: true, reason: 'admin', capability: '' }),
             }),
           },
         },
@@ -18261,7 +18467,11 @@ describe('Brands Controller — region removal consistency guard (LLMO-5645)', (
       },
       '../../src/support/access-control-util.js': {
         default: {
-          fromContext: () => ({ hasAccess: async () => true, hasAdminAccess: () => true }),
+          fromContext: () => ({
+            hasAccess: async () => true,
+            hasAdminAccess: () => true,
+            hasOrgCapability: async () => ({ allowed: true, reason: 'admin', capability: '' }),
+          }),
         },
       },
     });
@@ -18647,7 +18857,11 @@ describe('Brands Controller — defensive branch coverage', () => {
     const Mocked = await esmock('../../src/controllers/brands.js', {
       '../../src/support/access-control-util.js': {
         default: {
-          fromContext: () => ({ hasAccess: async () => true, hasAdminAccess: () => true }),
+          fromContext: () => ({
+            hasAccess: async () => true,
+            hasAdminAccess: () => true,
+            hasOrgCapability: async () => ({ allowed: true, reason: 'admin', capability: '' }),
+          }),
         },
       },
       '../../src/support/prompts-storage.js': {
@@ -18684,7 +18898,11 @@ describe('Brands Controller — defensive branch coverage', () => {
     const Mocked = await esmock('../../src/controllers/brands.js', {
       '../../src/support/access-control-util.js': {
         default: {
-          fromContext: () => ({ hasAccess: async () => true, hasAdminAccess: () => true }),
+          fromContext: () => ({
+            hasAccess: async () => true,
+            hasAdminAccess: () => true,
+            hasOrgCapability: async () => ({ allowed: true, reason: 'admin', capability: '' }),
+          }),
         },
       },
       '../../src/support/prompts-storage.js': {
@@ -18724,7 +18942,11 @@ describe('Brands Controller — defensive branch coverage', () => {
     const Mocked = await esmock('../../src/controllers/brands.js', {
       '../../src/support/access-control-util.js': {
         default: {
-          fromContext: () => ({ hasAccess: async () => true, hasAdminAccess: () => true }),
+          fromContext: () => ({
+            hasAccess: async () => true,
+            hasAdminAccess: () => true,
+            hasOrgCapability: async () => ({ allowed: true, reason: 'admin', capability: '' }),
+          }),
         },
       },
       '../../src/support/prompts-storage.js': {

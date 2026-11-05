@@ -155,6 +155,7 @@ export function createHttpClient(baseUrl, tokens) {
     readOnlyAdmin: makeMethods(tokens.readOnlyAdmin),
     brandManager: makeMethods(tokens.brandManager),
     facsManager: makeMethods(tokens.facsManager),
+    facsViewer: makeMethods(tokens.facsViewer),
     s2sConsumerReadOnly: makeMethods(tokens.s2sConsumerReadOnly),
     s2sConsumerReadAll: makeMethods(tokens.s2sConsumerReadAll),
     s2sSentimentRead: makeMethods(tokens.s2sSentimentRead),

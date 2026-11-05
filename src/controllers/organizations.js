@@ -31,6 +31,7 @@ import { ProjectDto } from '../dto/project.js';
 import { SiteDto } from '../dto/site.js';
 import { applyFieldProjection } from '../utils/field-projection.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { requireOrgCapability } from '../support/org-capability-gate.js';
 import { CAP_ORG_READ_ALL } from '../routes/capability-constants.js';
 import { filterSitesForProductCode, CUSTOMER_VISIBLE_TIERS, getEntitledProductCodes } from '../support/utils.js';
 import { resolveViewableSiteIds } from '../support/facs-site-visibility.js';
@@ -710,6 +711,19 @@ function OrganizationsController(ctx, env) {
 
     if (!await accessControlUtil.hasAccess(organization)) {
       return forbidden('Only users belonging to the organization can update it');
+    }
+
+    const denied = await requireOrgCapability({
+      context,
+      accessControlUtil,
+      organization,
+      capability: ['llmo/can_configure', 'aso/can_configure'],
+      route: 'PATCH /organizations/:organizationId',
+      legacy: 'member',
+      log: context.log,
+    });
+    if (denied) {
+      return denied;
     }
 
     const imsOrgIdChanged = isString(requestBody.imsOrgId)

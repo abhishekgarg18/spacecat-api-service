@@ -548,6 +548,95 @@ describe('Organizations Controller', () => {
     expect(error).to.have.property('message', 'Only users belonging to the organization can update it');
   });
 
+  // LLMO-8808: PATCH /organizations/:id has no resource param, so the FACS wrapper
+  // defers to the handler. Membership alone used to be enough to rename the org.
+  describe('updateOrganization capability gate (LLMO-8808)', () => {
+    const member = {
+      is_admin: false, sub: 'fake-user-8808@AdobeID', tenants: [{ id: '1234567890ABCDEF12345678' }],
+    };
+    const controllerFor = (profile, { xProduct = 'abcd', facs } = {}) => {
+      const ctx = {
+        ...context,
+        pathInfo: { headers: { 'x-product': xProduct } },
+        attributes: {
+          ...(facs ? { facs } : {}),
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'user' }])
+            .withProfile(profile)
+            .withAuthenticated(true),
+        },
+      };
+      return { controller: OrganizationsController(ctx, env), ctx };
+    };
+    const patch = ({ controller, ctx }) => controller.updateOrganization({
+      ...ctx,
+      params: { organizationId: orgId },
+      data: { name: 'Renamed Org' },
+    });
+
+    beforeEach(() => {
+      organizations[0].save = sinon.stub().resolves(organizations[0]);
+      mockDataAccess.Organization.findById.resolves(organizations[0]);
+      sandbox.stub(organizations[0], 'getImsOrgId').returns('1234567890ABCDEF12345678@AdobeOrg');
+      sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(true);
+    });
+
+    afterEach(() => {
+      organizations[0].setName('Org 1');
+    });
+
+    it('returns 403 for a view-only FACS member and does not save', async () => {
+      const response = await patch(controllerFor({ ...member, facs_enabled: true, facs_permissions: ['llmo/can_view'] }));
+      expect(response.status).to.equal(403);
+      expect((await response.json()).message)
+        .to.equal('Missing required capability: llmo/can_configure or aso/can_configure');
+      expect(organizations[0].save).to.not.have.been.called;
+      expect(context.log.info).to.have.been.calledWithMatch(
+        /^\[acl\] Denied PATCH \/organizations\/:organizationId - reason=missing-capability /,
+      );
+    });
+
+    it('returns 403 for a view-only member behind the deferred marker, narrowed by x-product', async () => {
+      const response = await patch(controllerFor(
+        { ...member, facs_enabled: true, facs_permissions: ['llmo/can_view'] },
+        { xProduct: 'LLMO', facs: { enabled: true, product: 'LLMO', subjectId: member.sub } },
+      ));
+      expect(response.status).to.equal(403);
+      expect((await response.json()).message).to.equal('Missing required capability: llmo/can_configure');
+      expect(organizations[0].save).to.not.have.been.called;
+    });
+
+    it('returns 403 for an ASO configurer when the request is scoped to LLMO', async () => {
+      const response = await patch(controllerFor(
+        { ...member, facs_enabled: true, facs_permissions: ['aso/can_configure'] },
+        { xProduct: 'llmo' },
+      ));
+      expect(response.status).to.equal(403);
+      expect(organizations[0].save).to.not.have.been.called;
+    });
+
+    it('returns 403 for a capability claimed under another tenant and does not save', async () => {
+      const response = await patch(controllerFor({
+        ...member, tenants: [{ id: 'OTHER8808' }], facs_permissions: ['aso/can_configure'],
+      }));
+      expect(response.status).to.equal(403);
+      expect(organizations[0].save).to.not.have.been.called;
+    });
+
+    it('allows a member holding aso/can_configure', async () => {
+      const response = await patch(controllerFor({ ...member, facs_permissions: ['aso/can_configure'] }));
+      expect(response.status).to.equal(200);
+      expect(organizations[0].save).to.have.been.calledOnce;
+    });
+
+    it('keeps membership-only access for a legacy session without FACS claims', async () => {
+      const response = await patch(controllerFor(member));
+      expect(response.status).to.equal(200);
+      expect(organizations[0].save).to.have.been.calledOnce;
+    });
+  });
+
   it('PATCH organization semrushWorkspaceId succeeds for admin', async () => {
     organizations[0].save = sinon.stub().resolves(organizations[0]);
     mockDataAccess.Organization.findById.resolves(organizations[0]);

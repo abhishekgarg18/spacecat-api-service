@@ -20,6 +20,7 @@ import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import { resolveRouteCapability } from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/route-utils.js';
+import { StateLayerUnavailableError } from './state-layer-unavailable-error.js';
 import { UnauthorizedProductError } from './errors.js';
 import { EntitlementDenialError } from './entitlement-denial-error.js';
 import { CUSTOMER_VISIBLE_TIERS } from './utils.js';
@@ -37,6 +38,9 @@ const ANONYMOUS_ENDPOINTS = [
   /^POST \/hooks\/site-detection.+/,
 ];
 const SERVICE_CODE = 'dx_aem_perf';
+
+// Rules hasOrgCapability applies to sessions without FACS claims.
+const LEGACY_RULES = new Set(['llmo-admin', 'member']);
 export const X_PRODUCT_HEADER = 'x-product';
 
 function isAnonymous(endpoint) {
@@ -388,6 +392,129 @@ export default class AccessControlUtil {
       || this.hasS2SAdminAccess() === true
       || this.authInfo?.isS2SConsumer?.() === true
       || this.hasLlmoAdminCapability();
+  }
+
+  /**
+   * Whether the session's JWT `facs_permissions` were minted for `organization`. The claims
+   * carry no tenant of their own: they belong to the session's single primary tenant. They
+   * do not apply when the session names several tenants (the FACS wrapper rejects those),
+   * when the last {@link hasAccess} resolved through a delegation grant (the caller's
+   * claims are for their own org, not the delegated one), or when the tenant differs.
+   *
+   * @param {object} organization - loaded Organization (exposes getImsOrgId).
+   * @returns {boolean}
+   */
+  jwtClaimsBindTo(organization) {
+    if (this._lastAccessWasDelegated) {
+      return false;
+    }
+    const tenants = this.authInfo.getTenantIds?.() || [];
+    const target = organization?.getImsOrgId?.();
+    if (tenants.length !== 1 || !hasText(target)) {
+      return false;
+    }
+    return String(tenants[0]).split('@')[0] === target.split('@')[0];
+  }
+
+  /**
+   * Whether the caller holds `capabilities` for an org-scoped WRITE (LLMO-8808).
+   *
+   * `hasAccess(organization)` proves membership only. On org-level routes the FACS
+   * wrapper finds no resource to bind and defers to the controller, and on every route
+   * it is bypassed while the org's rollout flag is off, so the handler is the last
+   * gate. This method admits the caller ONLY on positive evidence; unlike
+   * {@link hasLlmoAdminCapability} it never treats a missing wrapper marker as a grant.
+   *
+   * Evidence, in order:
+   *   1. Internal identities (admin, S2S admin, S2S consumer) — same arms as
+   *      {@link canWriteLlmoPrompts}. A read-only admin is denied.
+   *   2. A JWT `facs_permissions` entry for any candidate capability (narrowed to the
+   *      `x-product` header's product when it names one of them), only when the claims
+   *      belong to the target org: see {@link jwtClaimsBindTo}.
+   *   3. Brand-scoped writes only (`brandUuid`): a state-layer grant on that brand.
+   *      Org-level writes need an org-wide grant, which only the JWT carries.
+   *   4. A session with FACS claims that reached here is denied.
+   *   5. A legacy session (no FACS claims): `legacy: 'llmo-admin'` requires the
+   *      `is_llmo_administrator` claim; `legacy: 'member'` keeps membership-only.
+   *
+   * Ordering contract: call only AFTER `hasAccess(organization)`, which sets the
+   * delegation flag {@link isLLMOAdministrator} depends on.
+   *
+   * @param {object} organization - loaded Organization (exposes getImsOrgId).
+   * @param {string|string[]} capabilities - fully-qualified, any-of.
+   * @param {object} opts
+   * @param {string} [opts.brandUuid] - brand the write targets (enables the state layer).
+   * @param {'llmo-admin'|'member'} opts.legacy - rule for sessions without FACS claims.
+   * @returns {Promise<{allowed: boolean, reason: string, capability: string}>}
+   * @throws {StateLayerUnavailableError} when a brand grant cannot be checked.
+   */
+  async hasOrgCapability(organization, capabilities, { brandUuid, legacy }) {
+    if (!LEGACY_RULES.has(legacy)) {
+      throw new Error(`hasOrgCapability: legacy must be one of ${[...LEGACY_RULES].join(', ')}`);
+    }
+    const all = [].concat(capabilities);
+    const xProduct = typeof this.xProductHeader === 'string' ? this.xProductHeader.toLowerCase() : '';
+    const narrowed = all.filter((cap) => cap.startsWith(`${xProduct}/`));
+    const candidates = narrowed.length > 0 ? narrowed : all;
+    const capability = candidates.join(' or ');
+    const result = (allowed, reason) => ({ allowed, reason, capability });
+
+    if (this.hasAdminAccess()) {
+      return result(true, 'admin');
+    }
+    if (this.hasS2SAdminAccess() === true || this.authInfo.isS2SConsumer?.() === true) {
+      return result(true, 's2s');
+    }
+    if (this.authInfo.isReadOnlyAdmin?.() === true) {
+      return result(false, 'read-only-admin');
+    }
+    if (candidates.some((cap) => this.authInfo.hasFacsPermission?.(cap) === true)
+      && this.jwtClaimsBindTo(organization)) {
+      return result(true, 'jwt');
+    }
+
+    const profile = this.authInfo.getProfile?.();
+    const facsSession = profile?.facs_enabled === true
+      || this.authInfo.getFacsPermissions?.()?.length > 0
+      || this.context.attributes?.facs?.enabled === true;
+
+    if (!facsSession) {
+      if (legacy === 'member') {
+        return result(true, 'legacy-member');
+      }
+      return result(this.isLLMOAdministrator() === true, 'legacy-llmo-admin');
+    }
+
+    if (!hasText(brandUuid)) {
+      return result(false, 'missing-capability');
+    }
+
+    const postgrestClient = this.context.dataAccess?.services?.postgrestClient;
+    const imsOrgId = organization?.getImsOrgId?.();
+    if (!postgrestClient?.from || !hasText(imsOrgId)) {
+      throw new StateLayerUnavailableError('state layer unavailable');
+    }
+    for (const cap of candidates) {
+      let capable;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        capable = await listResourceIdsWithCapability(postgrestClient, {
+          imsOrgId,
+          product: cap.split('/')[0].toUpperCase(),
+          resourceType: 'brand',
+          resourceId: brandUuid,
+          subjectId: this.context.attributes?.facs?.subjectId || profile?.sub,
+          subjectGroupIds: resolveSubjectGroupIds(this.context),
+          capability: cap,
+        });
+      } catch (e) {
+        throw new StateLayerUnavailableError('state layer query failed', { cause: e });
+      }
+      if (capable.has(brandUuid)) {
+        return result(true, 'state');
+      }
+    }
+    return result(false, 'missing-capability');
   }
 
   /**
