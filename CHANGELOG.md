@@ -1,3 +1,10 @@
+# [1.921.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.920.0...v1.921.0) (2026-11-05)
+
+
+### Features
+
+* **suggestions:** brief status endpoint with V1-parity dismissal reasons ([#376](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/376)) ([3e1e73d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3e1e73dbebf10223893f16504604990c183dbeea))
+
 # [1.920.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.919.2...v1.920.0) (2026-11-04)
 
 
