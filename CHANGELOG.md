@@ -1,3 +1,10 @@
+# [1.923.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.922.0...v1.923.0) (2026-11-05)
+
+
+### Features
+
+* **brands:** add PATCH brand-context to edit brand-profile fields ([#354](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/354)) ([cd25e79](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/cd25e79a412e8d216cade1a1d0e18052865d3d82)), closes [#350](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/350) [#185](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/185) [#171](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/171) [#185](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/185) [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 # [1.922.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.921.0...v1.922.0) (2026-11-05)
 
 
