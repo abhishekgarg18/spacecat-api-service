@@ -294,6 +294,246 @@ and verifies Project Engine preservation before Elements membership. Use this
 entry point rather than the fleet-oriented `serenity-retype-backfill.mjs` when
 prompt metadata and all non-type tags must remain unchanged.
 
+## Project intent normalization (LLMO-8568)
+
+[`serenity-intent-reclassify.mjs`](../scripts/serenity-intent-reclassify.mjs)
+re-classifies the prompt intent of explicitly listed projects of one migrated brand
+with the current Serenity classifier. Each project's prompts end up with exactly one
+intent value; other tags are kept. `serenity-job-runner-ops.mjs reclassify …` runs
+the same command. There is no API endpoint for it.
+
+**Having the tool does not mean the work is approved.** The classifier rules are
+unit-tested and reviewed, not empirically validated. Two things still need their own
+approval:
+
+- Live evaluation, through `serenity-intent-eval.mjs predict --confirm-live`.
+- Normalizing any customer project. This requires agreed pilot projects, an exclusive
+  editing window, and a separate approval to enqueue.
+
+Do not report a brand as normalized until `status` shows `completed` for every
+project in it.
+
+**Run it in this order:**
+
+1. Run `dry-run` and review its output. It changes nothing upstream.
+2. Run `enqueue` for **one** project at a time, with explicit confirmations and a
+   freshly minted promise for that project.
+3. Run `status` until every project is `completed`.
+4. Run `resume` only if a run stalls.
+
+`dry-run`, `status` and `resume` take every project of the run at once:
+
+```bash
+node scripts/serenity-intent-reclassify.mjs dry-run --env prod \
+  --brand-id <uuid> --workspace-id <brand sub-workspace uuid> \
+  --project-ids <uuid>,<uuid> --run-id <new uuid> \
+  --checkpoint /abs/private/dir/checkpoint.json \
+  --change-log /abs/private/dir/change-log.jsonl
+```
+
+`enqueue` uses the same scope options but takes at most one not-yet-enqueued project:
+
+```bash
+node scripts/serenity-intent-reclassify.mjs enqueue --env prod \
+  --brand-id <uuid> --workspace-id <brand sub-workspace uuid> \
+  --project-ids <one uuid> --run-id <same uuid as the dry-run> \
+  --checkpoint /abs/private/dir/checkpoint.json \
+  --change-log /abs/private/dir/change-log.jsonl \
+  --confirm-enqueue --clean-draft-confirmed --exclusive-editing-window-confirmed \
+  --classifier-hash <reviewed sha256> --promise-token-file /abs/private/promise.json
+```
+
+**Configuration comes only from the environment:**
+
+- `AWS_ENV` must equal `--env`.
+- `POSTGREST_URL` is required for every operation; set `POSTGREST_API_KEY` too where
+  the environment needs one.
+- `dry-run` and `enqueue` also need `SEMRUSH_IMS_TOKEN` (a human IMS access token from
+  the approved interactive flow) and `SEMRUSH_PROJECTS_BASE_URL`.
+- `enqueue` and `resume` need `SERENITY_MARKET_JOBS_QUEUE_URL` and `AWS_REGION`.
+
+The command never runs `mysticat` or Vault, and never mints a credential.
+
+**The checkpoint and change log are private files.** They must sit in an owned `0700`
+directory outside any Git repository, and the files are written `0600`. They record:
+
+- prompt ids and text hashes;
+- each prompt's intent tag ids from before the run;
+- classifier and inventory identities.
+
+They never record prompt text or credentials. They are still customer-derived data:
+keep and dispose of them under the incident's retention policy.
+
+**What `dry-run` does:**
+
+- Resolves the brand's own migrated Semrush sub-workspace, with no fallback to any
+  other workspace, and refuses a `--workspace-id` that does not match it.
+- Refuses any project that is not in that sub-workspace's live project list. It never
+  uses `BrandSemrushProject` rows and never defaults to every project.
+- Reads each project's complete prompt inventory. A partial list is refused, not
+  counted.
+- Prints only aggregates and hashes: prompts with one, no or several intents; counts
+  per intent value; the inventory identity.
+- Makes no model calls and creates no tags. It writes nothing upstream, enqueues
+  nothing and publishes nothing.
+
+These blockers stop a project:
+
+| Blocker | Meaning |
+|---|---|
+| `DRAFT_NOT_CLEAN` | Unpublished draft edits or an active publish. |
+| `INTENT_ROOT_SPLIT` | A pre-rename or duplicate intent root. |
+| `INVENTORY_INCOMPLETE` | The inventory read was incomplete. |
+| `ID_LESS_TAG` | A tag without an id. |
+
+**What `enqueue` requires:**
+
+- `--confirm-enqueue`, `--clean-draft-confirmed` and
+  `--exclusive-editing-window-confirmed`.
+- `--classifier-hash`, matching both the dry-run checkpoint and the local classifier.
+- `--promise-token-file`: an absolute path to an owned `0600` JSON file,
+  `{"audience":"semrush","promise_token":"…"}`, holding an already-minted
+  Semrush-audience promise. `mysticat auth token` gives IMS or session access only. It
+  does not produce a Semrush promise, and the promise is never accepted as an option.
+
+**One fresh promise per project run.** The worker exchanges a run's promise at every
+hop and invalidates it when the run ends, so one promise can never serve two runs.
+
+- `enqueue` accepts at most one not-yet-enqueued project per invocation. Projects
+  already recorded in the checkpoint may be listed beside it.
+- Mint a freshly minted promise for each project run, through the approved interactive
+  flow.
+- Discard (delete) the promise file right after `enqueue`.
+- The checkpoint keeps only a keyed fingerprint (HMAC-SHA256, with a private random key
+  stored in the checkpoint) of each promise it used. A promise already used for another
+  project in the same checkpoint is refused. Freshness across checkpoints is the
+  operator's responsibility.
+
+**How `enqueue` behaves:**
+
+- It re-reads ownership and the inventory. It refuses if prompts, text or intent tags
+  changed since the dry-run.
+- It starts the deferred run for the one new project, with run id
+  `<run-id>/<project-id>`.
+- A project whose job is already recorded in the checkpoint is reported as
+  `already_enqueued`. That repeat does not read the credential and does not call the
+  producer.
+- A job that exists but is not yet recorded is reused only when the checkpoint retains
+  its original pending enqueue record. It gets no new row, and its token is not changed.
+  Its inventory is not compared with the dry-run again, because its worker may already
+  have changed the intents. Without the original job or enqueue proof, adoption is
+  refused; recover with the original checkpoint, not a different promise.
+- Before it starts a run, `enqueue` records the attempt in the checkpoint. While that
+  record is there, `dry-run` refuses to overwrite the checkpoint, so an interrupted
+  `enqueue` cannot lose the rollback record.
+- An `enqueueIntent` without a recorded job reserves its promise. Until it is recovered,
+  a new enqueue for another project is refused, even with a different promise. Rerun
+  `enqueue` for the same project, run id and checkpoint; an already-queued job is adopted
+  without replacing its token. Do not delete the marker or overwrite the checkpoint to
+  bypass recovery.
+
+**`status` is read-only.** It follows each run's continuation jobs and reports one of:
+
+| Status | Meaning |
+|---|---|
+| `pending` | A hop is still running or waiting for redelivery. |
+| `failed` | A hop failed. Its error code and retryable flag are shown. |
+| `incomplete` | The run ended short; a reason is given (see below). |
+| `completed` | Every prompt was verified with exactly one intent. |
+| `not_enqueued` | No run exists for the project. |
+
+The `incomplete` reasons are: unresolved, stale or missing prompts; a missing
+continuation; a job that belongs to another run. A finished parent hop that handed
+off to a continuation is never reported as complete.
+
+**Timeouts and continuation.** Background intent calls allow 10 seconds; request-style
+classification (including queued prompt imports) keeps its 3-second limit. Each worker
+captures one deadline and reserves time for publication, readback and handoff. Completed
+successes and failures are checkpointed; deadline-deferred prompts resume without spending
+failure retries. Failed classifications keep their existing intent tags. Temporary preflight
+budget shortages use operational redelivery. Once the full inventory is known, insufficient
+classification time fails with `RECLASSIFY_INSUFFICIENT_BUDGET` before model calls or new tag
+writes rather than repeatedly redelivering work that cannot fit. Repeated preflight
+shortages require checking the configured worker timeout and time spent before the hop;
+redelivery does not increase that budget. An unexpected no-progress result while time
+remains uses the normal operational redelivery policy, not another continuation job.
+
+The 10-second setting changes the full classifier identity, not the prompt hash. Runs
+recorded with the old 3-second settings are incompatible and cannot resume under the new
+settings; use a new run id and the normal preflight procedure.
+
+**What `resume` does:**
+
+- Requires `--confirm-resume` and the two editing-window confirmations.
+- Re-sends the id-only queue message `{ jobId, type }` of a stalled head job whose
+  lease has expired. Recorded decisions are reused.
+- Does not use the enqueue producer and needs no credential.
+- Never starts a first job, and never restarts a failed or incomplete run.
+
+For these jobs, use `resume`, not the DLQ `recover` command: the dedicated queue is not
+auto-redriven.
+
+**Failure handling:**
+
+- **Publication never confirmed.** After five retries the run ends `INCOMPLETE`. Its
+  staged tag writes stay in the project draft, and every later run is refused with
+  `DRAFT_NOT_CLEAN`. To recover:
+  1. Within the editing window, have the project published or the draft reverted
+     through the normal project tools.
+  2. Run `dry-run` again with a new `--run-id` and a new checkpoint.
+- **Insufficient worker budget.** `RECLASSIFY_INSUFFICIENT_BUDGET` is a terminal job
+  failure, not an incomplete classification result. Inspect the warning's stage and
+  available/required budget: inventory reads or time consumed before classification
+  admission can exhaust the window. Classifier exceptions produce completed null
+  outcomes and use the bounded failure-retry path, not this no-progress error.
+  Resolve the budget cause before starting a new approved run with a new run id,
+  checkpoint and promise; `resume` does not restart failed runs. If an unpublished draft
+  remains, follow the `DRAFT_NOT_CLEAN` publish/revert procedure above first. Earlier
+  published chunks stay published.
+- **Concurrent edits.** A prompt added, removed or re-texted outside the chunk being
+  processed fails the run with `INVENTORY_DRIFT`. A prompt in that chunk whose text
+  changes or that disappears is counted stale or missing, and the run ends `INCOMPLETE`.
+  Chunks already published stay published; a new run re-verifies them.
+  Other active prompt work in the same sub-workspace refuses the run with
+  `RECLASSIFY_CONFLICTING_WORK`. Wait for the editing window, then start a new run id.
+- **Non-intent tags.** Each write replaces a prompt's whole tag list with the tags read
+  just before writing. A category or other tag edit made between that read and the write
+  is overwritten. Keep the editing window exclusive for the whole run.
+- **Read cost.** Every hop reads the complete published inventory up to three times:
+  before choosing its chunk, before writing, and after publication. A run needs at least
+  one hop per 200 prompts, so total reads grow with the square of the project size. A
+  complete read stops at 100 pages of 200 prompts (20,000); a larger project fails the
+  read instead of being processed in part. This is an inventory-read ceiling, not a
+  guarantee that every smaller project fits the worker's runtime budget.
+- **Split intent roots.** The command never repairs roots, and no repair is part of
+  this procedure. The existing `intent_root_rename` backfill deletes based on an
+  inventory that can be page-capped. Any root repair therefore needs:
+  - an operator-reviewed run of that audited tool;
+  - a verified complete inventory;
+  - its own approval.
+- **Rolling back.** The checkpoint keeps each prompt's previous intent ids. Restoring
+  them requires fresh reads and a separately approved intent-only operation, and must
+  not touch current non-intent tags. Never restore a full-tag snapshot. This command
+  has no restore operation.
+
+**Migration interaction.** Migration reconciliation keeps live intent values. Rerun
+normalization for a project after a reconciliation or recovery that creates prompts
+or changes their text. Category-only retags do not require it.
+
+**Before the first live run,** do a read-only dev check that confirms two things the
+strict inventory depends on:
+
+- the meaning of the Semrush `by_tags` `total` field;
+- that full 200-item pages behave as expected.
+
+**Release note:** "Serenity prompt intent classification now treats requests to name,
+list or identify providers as Commercial. Explanations stay Informational. Personal
+recommendations and step-by-step instructions stay Task. Normalized projects carry
+exactly one intent per prompt. Prompt-intent distributions, and surfaces that read
+prompt intent, may change. Surfaces that read topic intent do not. Prompt text and
+the five intent labels are unchanged, and legacy DRS reports keep their previous
+classifier behavior."
+
 ## Guarded alias reconciliation planning (LLMO-8228)
 
 `SERENITY_ALIAS_RECONCILIATION_PLAN_ENABLED` is environment-wide and **default off**;

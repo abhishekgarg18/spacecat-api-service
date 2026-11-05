@@ -15,7 +15,11 @@ import sinon from 'sinon';
 import esmock from 'esmock';
 
 import { CREATE_PUBLISH_RESERVE_MS } from '../../../src/support/serenity/intent-classification.js';
-import { PER_CALL_MS } from '../../../src/support/serenity/intent-taxonomy.js';
+import {
+  PER_CALL_MS,
+  SERENITY_INTENT_CATEGORY_SPEC,
+  SERENITY_INTENT_SYSTEM_PROMPT,
+} from '../../../src/support/serenity/intent-taxonomy.js';
 import { classifyIntents as realClassifyIntents } from '../../../src/support/intent-classifier.js';
 import { resolveEnvironment as realResolveEnvironment } from '../../../src/support/metrics-emf.js';
 
@@ -200,6 +204,35 @@ describe('intent-classification.js — classifyPromptIntents (serenity-docs#32)'
     expect(result.get('a')).to.equal('Informational');
     expect(classifyIntentsStub).to.have.been.calledTwice;
     expect(log.info).to.have.been.calledWithMatch(/summary/, sinon.match({ defaulted: 1, retry_attempted: 1 }));
+  });
+
+  it('builds the classifier from the Serenity system prompt, per-call timeout and parser', async () => {
+    const specs = [];
+    const { classifyPromptIntents } = await loadWithRealBatchRaw({
+      makeClassify: (spec) => {
+        specs.push(spec);
+        return async () => spec.parseResult({ intent: 'Commercial', confidence: 0.9 });
+      },
+    });
+
+    const result = await classifyPromptIntents(['a'], {
+      env: {}, log, deadline: Date.now() + 100000,
+    });
+
+    expect(result.get('a')).to.equal('Commercial');
+    expect(specs).to.have.length(1);
+    const [spec] = specs;
+    expect(spec.systemPrompt).to.equal(SERENITY_INTENT_SYSTEM_PROMPT);
+    expect(spec.invokeTimeoutMs).to.equal(SERENITY_INTENT_CATEGORY_SPEC.invokeTimeoutMs);
+    [
+      { intent: 'Task', confidence: 0.97 },
+      { intent: 'task', confidence: 0.97 },
+      { intent: 'Task', confidence: 0.49 },
+      {},
+    ].forEach((parsed) => {
+      expect(spec.parseResult(parsed), JSON.stringify(parsed))
+        .to.equal(SERENITY_INTENT_CATEGORY_SPEC.parseResult(parsed));
+    });
   });
 
   it('skips the retry (defaults immediately) when the deadline has no room left for a second call', async () => {

@@ -13,10 +13,11 @@
 // @ts-check
 
 import { createSerenityTransport, redactUpstreamMessage } from '../rest-transport.js';
-import { createAndEnqueueJob } from '../async-job-runner.js';
+import { createAndEnqueueJob, retryableJobError } from '../async-job-runner.js';
 import { brandNeedles, classifyBrandedTag } from '../branded-classifier.js';
 import { getBrandAliases } from '../../brands-storage.js';
 import { classifyPromptIntentsUnbounded } from '../async-intent-classification.js';
+import { BACKGROUND_PER_CALL_MS } from '../intent-taxonomy.js';
 import { classifyPromptIntents } from '../intent-classification.js';
 import { invalidateTagCacheForProject } from './markets.js';
 import {
@@ -47,8 +48,15 @@ import {
 } from './publish-status.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from '../job-types.js';
 import { isSemrushTransportError } from '../errors.js';
+import { planIntentReplacement, RECLASSIFY_PROJECT_MODE } from '../intent-reclassification.js';
+import { reclassifyProjectIntents } from './reclassify-project-intents.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
+/**
+ * @typedef {{
+ *   projectId: string, promptId: string, text: string, tagIds: string[]
+ * }} PendingIntent
+ */
 
 /**
  * Job type dispatched to {@link classifyPromptsHandler} by the runner
@@ -56,14 +64,7 @@ import { isSemrushTransportError } from '../errors.js';
  */
 export { CLASSIFY_PROMPTS_JOB_TYPE } from '../job-types.js';
 
-/**
- * Hard cap on self-requeue depth. Each requeue only carries forward prompts still
- * unresolved after a full `classifyPromptIntentsUnbounded` retry ladder, so a chain
- * this long means something is persistently wrong (e.g. Azure OpenAI down for an
- * extended period), not ordinary flakiness — after this many hops the remaining
- * items are left permanently pending (surfaced via `pendingClassificationCount`)
- * rather than requeuing forever.
- */
+// A completed failed pass spends depth; deferred hops park failures until all untried work runs.
 const MAX_REQUEUE_DEPTH = 5;
 const PROMPT_IMPORT_SHUTDOWN_RESERVE_MS = 60_000;
 const PROMPT_IMPORT_MAX_WORK_MS = 840_000;
@@ -1038,18 +1039,25 @@ export async function buildPromptTypeClassifier(dataAccess, brandId) {
  * @param {object} job - the current `AsyncJob` being processed (its metadata
  *   carries the promise token and the current requeue depth).
  * @param {string} semrushWorkspaceId
- * @param {Array<{ projectId: string, promptId: string, text: string, tagIds: string[] }>} items
- * @returns {Promise<string|null>} the new job's id, or `null` if there was
- *   nothing to requeue, or the depth cap was reached.
+ * @param {PendingIntent[]} items - untried prompts deferred by the deadline.
+ * @param {PendingIntent[]} retryItems
+ *   Completed failures parked until the current pass finishes.
+ * @returns {Promise<string|null>}
  */
-async function requeuePending(context, job, semrushWorkspaceId, items) {
-  if (items.length === 0) {
+async function requeuePending(context, job, semrushWorkspaceId, items, retryItems) {
+  if (items.length === 0 && retryItems.length === 0) {
     return null;
   }
   const currentMetadata = job.getMetadata() ?? {};
   const currentDepth = currentMetadata.requeueDepth ?? 0;
-  if (currentDepth >= MAX_REQUEUE_DEPTH) {
-    context.log?.warn(`[serenity-classify-prompts] Requeue depth ${currentDepth} reached max ${MAX_REQUEUE_DEPTH} for job ${job.getId()}; leaving ${items.length} prompt(s) permanently pending`);
+  context.log?.info?.('[serenity-classify-prompts] Classification work remains', {
+    jobId: job.getId(),
+    retryClassificationCount: retryItems.length,
+    deferredClassificationCount: items.length,
+    requeueDepth: currentDepth,
+  });
+  if (items.length === 0 && currentDepth >= MAX_REQUEUE_DEPTH) {
+    context.log?.warn(`[serenity-classify-prompts] Requeue depth ${currentDepth} reached max ${MAX_REQUEUE_DEPTH} for job ${job.getId()}; leaving ${retryItems.length} prompt(s) permanently pending`);
     return null;
   }
   const newJob = await createAndEnqueueJob(context, {
@@ -1057,18 +1065,22 @@ async function requeuePending(context, job, semrushWorkspaceId, items) {
     promiseToken: currentMetadata.promiseToken,
     promisePair: currentMetadata.promisePair,
     metadata: {
-      mode: 'reclassify', semrushWorkspaceId, items, requeueDepth: currentDepth + 1,
+      mode: 'reclassify',
+      semrushWorkspaceId,
+      items: items.length > 0 ? items : retryItems,
+      retryItems: items.length > 0 ? retryItems : [],
+      requeueDepth: currentDepth + (items.length > 0 ? 0 : 1),
     },
   });
   return newJob.getId();
 }
 
 /**
- * `mode: 'create'` (default / absent `mode`): the CSV-import path. Classifies
- * every prompt text with no time budget, creates each prompt already carrying
+ * Legacy asynchronous creation (`mode: 'create'` or absent). Classifies prompt
+ * texts within the worker deadline, creates each prompt already carrying
  * its intent value (serenity-docs#33 steps 1-2), publishes every affected
  * project (step 3), and — for any prompt whose classification is still
- * unresolved after the unbounded retry ladder — creates it with NO value under
+ * unresolved or deferred — creates it with NO value under
  * the `intent` root and requeues a `reclassify` job scoped to just those ids.
  *
  * @param {object} context
@@ -1082,6 +1094,7 @@ async function requeuePending(context, job, semrushWorkspaceId, items) {
  * @returns {Promise<object>} the job result.
  */
 async function createAndClassify(context, job, transport, metadata) {
+  const publishDeadline = publishConfirmationDeadline(context);
   const {
     dataAccess, env, log,
   } = context;
@@ -1136,11 +1149,9 @@ async function createAndClassify(context, job, transport, metadata) {
     },
   );
 
-  // No time budget (serenity-docs#33): retries with backoff until resolved or
-  // exhausted, never a shared-deadline default.
   const intentByText = await classifyPromptIntentsUnbounded(
     inputs.map((raw) => String(raw?.text || '').trim()),
-    { env, log },
+    { env, log, deadline: publishDeadline - PUBLISH_CONFIRM_RESERVE_MS - WRITE_STAGE_RESERVE_MS },
   );
   const injectComputedIntent = makeIntentInjector(transport, semrushWorkspaceId, intentByText, log);
 
@@ -1168,7 +1179,7 @@ async function createAndClassify(context, job, transport, metadata) {
         typed,
         callerId,
       );
-      const intentPending = intentByText.get(input.text) === null;
+      const intentPending = !intentByText.has(input.text) || intentByText.get(input.text) === null;
       return {
         created: {
           semrushPromptId,
@@ -1179,6 +1190,7 @@ async function createAndClassify(context, job, transport, metadata) {
           intentPending,
         },
         affectedProjectId: projectId,
+        deferred: !intentByText.has(input.text),
         pending: intentPending
           ? {
             projectId, promptId: semrushPromptId, text: input.text, tagIds: typed.tagIds,
@@ -1203,12 +1215,13 @@ async function createAndClassify(context, job, transport, metadata) {
   const failed = [];
   const affectedProjectIds = [];
   const pendingItems = [];
+  const retryItems = [];
   for (const r of results) {
     if (r.created) {
       created.push(r.created);
       affectedProjectIds.push(r.affectedProjectId);
       if (r.pending) {
-        pendingItems.push(r.pending);
+        (r.deferred ? pendingItems : retryItems).push(r.pending);
       }
     } else if (r.skipped) {
       skipped.push(r.skipped);
@@ -1222,7 +1235,6 @@ async function createAndClassify(context, job, transport, metadata) {
   }
 
   let published = true;
-  const publishDeadline = publishConfirmationDeadline(context);
   for (const projectId of new Set(affectedProjectIds)) {
     // eslint-disable-next-line no-await-in-loop
     const confirmation = await confirmPublished(
@@ -1242,14 +1254,22 @@ async function createAndClassify(context, job, transport, metadata) {
     }
   }
 
-  const requeuedJobId = await requeuePending(context, job, semrushWorkspaceId, pendingItems);
+  const requeuedJobId = await requeuePending(
+    context,
+    job,
+    semrushWorkspaceId,
+    pendingItems,
+    retryItems,
+  );
 
   return {
     created,
     skipped,
     failed,
     published,
-    pendingClassificationCount: pendingItems.length,
+    pendingClassificationCount: pendingItems.length + retryItems.length,
+    retryClassificationCount: retryItems.length,
+    deferredClassificationCount: pendingItems.length,
     requeuedJobId,
   };
 }
@@ -1267,26 +1287,55 @@ async function createAndClassify(context, job, transport, metadata) {
  *   token and depth guard).
  * @param {SerenityTransport} transport
  * @param {object} metadata - `{ semrushWorkspaceId, items: [{ projectId,
- *   promptId, text, tagIds }] }` — `tagIds` is the FULL desired tag set minus
- *   `intent` (caller tags plus independent server-managed type/origin/source),
- *   matching the edit handlers'
- *   "recompute the whole set, then replace" contract.
+ *   promptId, text, tagIds }] }` — `tagIds` is the FULL desired tag set
+ *   (caller tags plus independent server-managed type/origin/source), matching
+ *   the edit handlers' "recompute the whole set, then replace" contract. Any
+ *   intent value in it is replaced by the classified one.
  * @returns {Promise<object>} the job result.
  */
 async function reclassifyExisting(context, job, transport, metadata) {
+  const publishDeadline = publishConfirmationDeadline(context);
   const { env, log } = context;
   const { semrushWorkspaceId } = metadata;
   const items = Array.isArray(metadata.items) ? metadata.items : [];
+  const retryItems = Array.isArray(metadata.retryItems) ? [...metadata.retryItems] : [];
 
+  const texts = items.map((i) => String(i?.text || '').trim());
   const intentByText = await classifyPromptIntentsUnbounded(
-    items.map((i) => String(i?.text || '').trim()),
-    { env, log },
+    texts,
+    { env, log, deadline: publishDeadline - PUBLISH_CONFIRM_RESERVE_MS - WRITE_STAGE_RESERVE_MS },
   );
+  if (texts.some((text) => text.length > 0) && !texts.some((text) => intentByText.has(text))) {
+    const remainingBudgetMs = publishDeadline - Date.now();
+    log?.warn?.('[serenity-classify-prompts] No classification progress; awaiting redelivery', {
+      jobId: job.getId(),
+      projectIds: [...new Set(items.map((item) => item.projectId))],
+      remainingBudgetMs,
+      requiredBudgetMs: PUBLISH_CONFIRM_RESERVE_MS + WRITE_STAGE_RESERVE_MS
+        + BACKGROUND_PER_CALL_MS,
+      stage: 'classification-no-progress',
+    });
+    throw retryableJobError('No outstanding prompt could be classified before the deadline');
+  }
 
   const patched = [];
   const failed = [];
   const stillPending = [];
   const affectedProjectIds = [];
+  const injections = new Map();
+  const intentInjection = (projectId, intentValue) => {
+    const key = JSON.stringify([projectId, intentValue]);
+    if (!injections.has(key)) {
+      injections.set(key, resolveIntentValueInjection(
+        transport,
+        semrushWorkspaceId,
+        projectId,
+        intentValue,
+        log,
+      ));
+    }
+    return injections.get(key);
+  };
 
   // Group by project: `updatePromptTagsByIds` writes one project's items at a
   // time (transport call is scoped by `projectId` in the path).
@@ -1305,19 +1354,13 @@ async function reclassifyExisting(context, job, transport, metadata) {
       const intentValue = intentByText.get(trimmedText) ?? null;
       const baseTagIds = Array.isArray(item.tagIds) ? item.tagIds : [];
       if (intentValue === null) {
-        stillPending.push(item);
+        const deferred = trimmedText.length > 0 && !intentByText.has(trimmedText);
+        (deferred ? stillPending : retryItems).push(item);
       } else {
         // eslint-disable-next-line no-await-in-loop
-        const { computedId } = await resolveIntentValueInjection(
-          transport,
-          semrushWorkspaceId,
-          projectId,
-          intentValue,
-          log,
-        );
-        patchItems.push({
-          id: item.promptId, references: [...baseTagIds, computedId], replace: true,
-        });
+        const { computedId, intentTagIds } = await intentInjection(projectId, intentValue);
+        const { tagIds } = planIntentReplacement(baseTagIds, intentTagIds, computedId);
+        patchItems.push({ id: item.promptId, references: tagIds, replace: true });
         patched.push({ semrushPromptId: item.promptId, projectId, intent: intentValue });
       }
     }
@@ -1336,7 +1379,6 @@ async function reclassifyExisting(context, job, transport, metadata) {
     invalidateTagCacheForProject(semrushWorkspaceId, pid);
   }
   let published = true;
-  const publishDeadline = publishConfirmationDeadline(context);
   for (const projectId of new Set(affectedProjectIds)) {
     // eslint-disable-next-line no-await-in-loop
     const confirmation = await confirmPublished(
@@ -1356,13 +1398,21 @@ async function reclassifyExisting(context, job, transport, metadata) {
     }
   }
 
-  const requeuedJobId = await requeuePending(context, job, semrushWorkspaceId, stillPending);
+  const requeuedJobId = await requeuePending(
+    context,
+    job,
+    semrushWorkspaceId,
+    stillPending,
+    retryItems,
+  );
 
   return {
     patched,
     failed,
     published,
-    pendingClassificationCount: stillPending.length,
+    pendingClassificationCount: stillPending.length + retryItems.length,
+    retryClassificationCount: retryItems.length,
+    deferredClassificationCount: stillPending.length,
     requeuedJobId,
   };
 }
@@ -1371,21 +1421,33 @@ async function reclassifyExisting(context, job, transport, metadata) {
  * Worker entry point for job type `serenity-classify-prompts`
  * (serenity-docs#33), the first consumer of the deferred Semrush job runner
  * (serenity-docs#186). Dispatches on `job.getMetadata().mode`:
- *   - absent / `'create'`: the CSV-import path — classify, create-with-tags,
+ *   - absent / `'create'`: legacy asynchronous creation — classify, create-with-tags,
  *     publish (see {@link createAndClassify}).
  *   - `'reclassify'`: patch an existing batch's tags in place (see
  *     {@link reclassifyExisting}) — used by this handler's own self-requeue
  *     and by the synchronous soft-failure bridge.
+ *   - `'reclassifyProject'`: one bounded hop of a whole-project sweep (see
+ *     `reclassify-project-intents.js`).
  *
  * @param {object} context - worker context (`dataAccess`, `env`, `log`, `sqs`).
  * @param {object} job - the loaded `AsyncJob` (promise token already exchanged
  *   by the caller).
- * @param {string} accessToken - the exchanged access token.
+ * @param {string} accessToken - the exchanged access token; the runner passes null
+ *   only to a project hop replaying its recorded handoff, which builds no transport.
  * @returns {Promise<object>} the job result (`job.setResult`'d by the caller).
  */
 export async function classifyPromptsHandler(context, job, accessToken) {
   const { env } = context;
   const metadata = job.getMetadata() ?? {};
+  if (metadata.mode === RECLASSIFY_PROJECT_MODE) {
+    // A recorded handoff replays without a token, so no vendor client is built for it.
+    return reclassifyProjectIntents(
+      context,
+      job,
+      metadata.handoff ? null : createSerenityTransport({ env, imsToken: accessToken }),
+      { confirm: confirmPublished, deadline: publishConfirmationDeadline },
+    );
+  }
   const transport = createSerenityTransport({ env, imsToken: accessToken });
 
   if (metadata.mode === 'reclassify') {

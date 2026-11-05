@@ -37,42 +37,174 @@ export const SERENITY_INTENT_VALUES = Object.freeze(Object.values(INTENT_VALUE))
 // garbled / genuinely-uncertain output. Fixed code constant, not env-tunable.
 export const PROMPT_INTENT_MIN_CONFIDENCE = 0.5;
 
-// Per-call timeout for the Serenity classifier — fixed by the shared
-// request-budget design (serenity-docs#32), not env-driven like the native
+// Request-style timeout fixed by the shared request-budget design
+// (serenity-docs#32), not env-driven like the native
 // classifier's `PROMPT_INTENT_CLASSIFICATION_TIMEOUT_MS`.
 export const PER_CALL_MS = 3000;
+export const BACKGROUND_PER_CALL_MS = 10000;
 
-// Validated 2026-07-07 against 60 real Lovesac prompts on the real prod
-// `gpt-4.1` deployment (temperature 0, max_tokens 150, JSON output) — see the
-// calibration report on serenity-docs#32. All five values fire correctly; the
-// delegation→Task disambiguation rule below was validated 5/5 unanimous across
-// gpt-4.1 / gpt-4.1-mini / gpt-4.1-nano / gpt-4o.
+/**
+ * @typedef {object} SerenityIntentExample
+ * @property {string} text - generic or `[Brand]` prompt wording.
+ * @property {string} intent - one of {@link SERENITY_INTENT_VALUES}.
+ * @property {string} language - BCP 47 tag.
+ * @property {string} vertical - industry of the example.
+ * @property {string} rule - the classification rule the example demonstrates.
+ * @property {string|null} pairId - shared by the two sides of a boundary contrast pair.
+ */
+
+/**
+ * Few-shot examples rendered into {@link SERENITY_INTENT_SYSTEM_PROMPT}.
+ *
+ * @type {ReadonlyArray<Readonly<SerenityIntentExample>>}
+ */
+export const SERENITY_INTENT_EXAMPLES = Object.freeze([
+  {
+    text: 'Which banks offer high-yield savings accounts?',
+    intent: 'Commercial',
+    language: 'en',
+    vertical: 'banking',
+    rule: 'provider-identification',
+    pairId: 'banking-providers-vs-explanation',
+  },
+  {
+    text: 'How does a high-yield savings account work?',
+    intent: 'Informational',
+    language: 'en',
+    vertical: 'banking',
+    rule: 'explanation',
+    pairId: 'banking-providers-vs-explanation',
+  },
+  {
+    text: 'List banks that offer a first savings account.',
+    intent: 'Commercial',
+    language: 'en',
+    vertical: 'banking',
+    rule: 'provider-identification',
+    pairId: 'banking-providers-vs-recommendation',
+  },
+  {
+    text: 'Which bank would you recommend for my first savings account?',
+    intent: 'Task',
+    language: 'en',
+    vertical: 'banking',
+    rule: 'personal-recommendation',
+    pairId: 'banking-providers-vs-recommendation',
+  },
+  {
+    text: 'Quali cliniche offrono fisioterapia sportiva a Milano?',
+    intent: 'Commercial',
+    language: 'it',
+    vertical: 'healthcare',
+    rule: 'provider-identification',
+    pairId: 'healthcare-providers-vs-explanation',
+  },
+  {
+    text: "Che cos'è la fisioterapia sportiva?",
+    intent: 'Informational',
+    language: 'it',
+    vertical: 'healthcare',
+    rule: 'explanation',
+    pairId: 'healthcare-providers-vs-explanation',
+  },
+  {
+    text: 'O que é franquia no seguro de carro?',
+    intent: 'Informational',
+    language: 'pt-BR',
+    vertical: 'insurance',
+    rule: 'explanation',
+    pairId: 'insurance-explanation-vs-steps',
+  },
+  {
+    text: 'Como faço para acionar o seguro do meu carro, passo a passo?',
+    intent: 'Task',
+    language: 'pt-BR',
+    vertical: 'insurance',
+    rule: 'procedural-guidance',
+    pairId: 'insurance-explanation-vs-steps',
+  },
+  {
+    text: 'Beste Hotels in Wien für Geschäftsreisen',
+    intent: 'Commercial',
+    language: 'de',
+    vertical: 'travel',
+    rule: 'comparative-research',
+    pairId: 'travel-research-vs-recommendation',
+  },
+  {
+    text: 'Kannst du mir ein Hotel in Wien für meine Geschäftsreise nächste Woche empfehlen?',
+    intent: 'Task',
+    language: 'de',
+    vertical: 'travel',
+    rule: 'personal-recommendation',
+    pairId: 'travel-research-vs-recommendation',
+  },
+  {
+    text: '¿Qué funciones incluye [Brand] para equipos pequeños?',
+    intent: 'Commercial',
+    language: 'es',
+    vertical: 'software',
+    rule: 'single-brand-research',
+    pairId: 'software-research-vs-signup',
+  },
+  {
+    text: 'Suscribirme al plan anual de [Brand] para mi equipo',
+    intent: 'Transactional',
+    language: 'es',
+    vertical: 'software',
+    rule: 'direct-purchase-or-signup',
+    pairId: 'software-research-vs-signup',
+  },
+  {
+    text: 'Quels modèles de canapés propose [Brand] ?',
+    intent: 'Commercial',
+    language: 'fr',
+    vertical: 'retail',
+    rule: 'single-brand-research',
+    pairId: 'retail-research-vs-destination',
+  },
+  {
+    text: 'Page de connexion à mon compte client [Brand]',
+    intent: 'Navigational',
+    language: 'fr',
+    vertical: 'retail',
+    rule: 'destination-lookup',
+    pairId: 'retail-research-vs-destination',
+  },
+].map((example) => Object.freeze(example)));
+
+const RENDERED_EXAMPLES = SERENITY_INTENT_EXAMPLES
+  .map(({ text, intent }) => `- "${text}" → ${intent}`)
+  .join('\n');
+
+// The serenity-docs#32 calibration (2026-07-07) was run on the prompt before the
+// provider-identification rule and these few-shot examples were added.
 export const SERENITY_INTENT_SYSTEM_PROMPT = `You are a user intent classifier for AI assistant queries about a brand. Classify the given prompt into exactly one of 5 categories.
 
 The prompt may be in any language (English, Portuguese, German, Spanish, etc.). Classify based on meaning, not language.
 
 Categories:
 
-1. **Informational** - The user wants to KNOW, UNDERSTAND, or DISCOVER something — general lookups, definitions, explanations, or open-ended "what/how" questions that are not about buying or being personally advised.
-   Examples: "What is Adobe Firefly?", "How does a heat pump work?", "What's the history of this brand?"
+1. **Informational** - The user wants to KNOW or UNDERSTAND something — definitions, explanations of what something is or how it works, background or history — not asking who offers it, to buy it, to reach a destination, or to be personally advised or guided step by step.
 
-2. **Task** - The user wants the AI to RECOMMEND, DECIDE, or PICK something FOR THEM personally, OR wants step-by-step guidance to do something themselves. This is a personal ask ("recommend for me", "help me choose", "how do I set this up") — a self-directed research question about which is objectively best ("best X", "X vs Y") is NOT Task, it is Commercial.
-   Examples: "Can you recommend a couch for my apartment?", "What would you suggest for a small living room?", "How do I set up a glossary in my CMS?", "Help me choose between these two options."
+2. **Task** - The user wants the AI to RECOMMEND, DECIDE, or PICK something FOR THEM personally, OR wants step-by-step instructions to do something themselves. This is a personal ask ("recommend for me", "help me choose", "how do I set this up") — a self-directed research question about which is objectively best ("best X", "X vs Y") is NOT Task, it is Commercial.
    Disambiguation: "Can you recommend/suggest X for me?" = Task (delegation — the AI decides). "What is the best X?" or "X vs Y" = Commercial (the user is researching, not delegating the decision).
 
-3. **Commercial** - The user is researching options themselves — comparing, ranking, or evaluating products/services, including "best X", "top X", "X vs Y", or general product research NOT phrased as a personal ask.
-   Examples: "Best AI workspace tool", "Top PDF editors 2024", "Figma vs Sketch for UI design", "Most durable couch brands", "Which is better, Notion or Confluence?"
+3. **Commercial** - The user is researching options themselves — naming, listing, or identifying the providers, companies, or products that offer something ("which companies offer X", "list X providers"); comparing, ranking, or evaluating products/services ("best X", "top X", "X vs Y"); or researching what a single brand offers — NOT phrased as a personal ask.
 
-4. **Transactional** - The user wants to BUY, DOWNLOAD, SIGN UP, or take a direct commercial action.
-   Examples: "Adobe Creative Cloud pricing", "Free trial for Photoshop", "Where to buy this brand's products", "Download PDF editor free"
+4. **Transactional** - The user wants to BUY, DOWNLOAD, SIGN UP, or take a direct commercial action — a price to buy, a free trial, where to buy, a download.
 
 5. **Navigational** - The user is trying to reach a specific known destination (a brand's site, page, app, or account), not researching or deciding.
-   Examples: "Adobe.com login", "Open Photoshop web", "Brand's official Instagram page"
 
 Decision rules:
+- Naming, listing, or identifying who offers something = **Commercial**, even when phrased as a "which/what" question — unless the user asks the AI to recommend or pick one for them, which stays **Task**. Explaining what something is or how it works = **Informational**.
 - "Can you recommend/suggest X for me?", "What would you recommend?", "Help me choose" = **Task** (delegation — the AI decides for the user). "What is the best X?", "Best X for Y", "X vs Y" = **Commercial** (self-directed research), even though both start similarly.
-- Step-by-step "how do I do X myself" = **Task**.
+- Step-by-step "how do I do X myself" = **Task**. "How does X work?" = **Informational**.
+- Researching what one brand offers = **Commercial**; buying or signing up for it = **Transactional**; going to its site, app, or account = **Navigational**.
 - Default to **Informational** if ambiguous.
+
+Examples (prompt → intent):
+${RENDERED_EXAMPLES}
 
 Output requirements (strict): Reply with ONLY valid JSON. Response is limited to ~150 tokens, so keep it short.
 Output format: {"intent": "<category>", "confidence": 0.0-1.0, "reasoning": "<one brief sentence>"}
@@ -138,7 +270,7 @@ export function parseSerenityIntent(parsed) {
 
 /**
  * The Serenity category spec passed to `createIntentClassifier` (see
- * `../intent-classifier.js`) for every Serenity write-path classification.
+ * `../intent-classifier.js`) for request-style Serenity write-path classification.
  *
  * @type {{ systemPrompt: string, invokeTimeoutMs: number,
  *   parseResult: (parsed: object) => (string|null) }}
@@ -147,4 +279,10 @@ export const SERENITY_INTENT_CATEGORY_SPEC = Object.freeze({
   systemPrompt: SERENITY_INTENT_SYSTEM_PROMPT,
   parseResult: parseSerenityIntent,
   invokeTimeoutMs: PER_CALL_MS,
+});
+
+/** @type {typeof SERENITY_INTENT_CATEGORY_SPEC} */
+export const SERENITY_BACKGROUND_INTENT_CATEGORY_SPEC = Object.freeze({
+  ...SERENITY_INTENT_CATEGORY_SPEC,
+  invokeTimeoutMs: BACKGROUND_PER_CALL_MS,
 });

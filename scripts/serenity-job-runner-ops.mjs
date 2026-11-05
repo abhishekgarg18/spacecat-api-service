@@ -24,6 +24,8 @@
  *   SERENITY_JOB_RUNNER_QUEUE_ARN=... SERENITY_JOB_RUNNER_DLQ_ARN=... \
  *     node scripts/serenity-job-runner-ops.mjs recover <jobId...>
  *
+ * `reclassify [args...]` runs `scripts/serenity-intent-reclassify.mjs` with the same arguments.
+ *
  * `recover` re-mints a promise token for each affected job (as the operator running the
  * script), writes it onto the job's AsyncJob record, then redrives the DLQ back onto the
  * main queue. Since the SQS message body carries only `{ jobId, type }` (no token), the
@@ -115,11 +117,10 @@ async function recover(jobIds) {
   log.info(`Move task status: ${JSON.stringify(status.Results)}`);
 }
 
-function reclassify() {
-  // serenity-docs#33's concern — the project-wide re-classify subcommand belongs to
-  // that consumer's own ops tooling, not the generic runner. Stub only.
-  console.error('reclassify is not implemented in the runner ops script — see serenity-docs#33.');
-  exit(2);
+async function reclassify(reclassifyArgs) {
+  // Project-wide intent reclassification is owned by its consumer command.
+  const { cli } = await import('./serenity-intent-reclassify.mjs');
+  await cli(reclassifyArgs);
 }
 
 switch (subcommand) {
@@ -127,7 +128,7 @@ switch (subcommand) {
     await recover(args);
     break;
   case 'reclassify':
-    reclassify();
+    await reclassify(args);
     break;
   default:
     console.error('Usage: node scripts/serenity-job-runner-ops.mjs <recover|reclassify> [args...]');

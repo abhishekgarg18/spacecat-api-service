@@ -13,7 +13,10 @@
 // @ts-check
 
 import { createIntentClassifier, classifyIntents } from '../intent-classifier.js';
-import { SERENITY_INTENT_CATEGORY_SPEC } from './intent-taxonomy.js';
+import {
+  BACKGROUND_PER_CALL_MS,
+  SERENITY_BACKGROUND_INTENT_CATEGORY_SPEC,
+} from './intent-taxonomy.js';
 
 // Classify concurrency, matching the sync write-path's `CLASSIFY_CONCURRENCY`
 // (a local constant here too, for the same reason: importing it would create a
@@ -51,41 +54,41 @@ function sleep(ms) {
 }
 
 /**
- * Async-worker counterpart of `classifyPromptIntents` (`./intent-classification.js`),
- * for the deferred `serenity-classify-prompts` job (serenity-docs#33). The sync
- * write-path version is bound by the shared ~15s Fastly request budget and MUST
- * terminal-default anything unresolved to `Informational` when that budget runs
- * out. The worker has no such budget — the whole point of moving classification
- * off the request path — so it retries a soft failure (LLM error, timeout, or a
- * confidence below `PROMPT_INTENT_MIN_CONFIDENCE`, both folded into the same
- * "unresolved" signal by `classifyIntents`) with backoff, and ONLY gives up after
- * `maxAttempts` rounds. A prompt still unresolved after that is left OUT of the
- * result with an explicit `null` — never defaulted — so the caller
- * (`makeIntentInjector`) writes it with no value under the `intent` root at all.
+ * Retries background classification within the caller's finite absolute deadline.
+ * Admitted classifier wrappers are drained; underlying Azure requests are not aborted.
  *
  * @param {string[]} texts - prompt texts to classify (deduplicated internally).
  * @param {object} [options]
  * @param {object} [options.env] - environment (Azure OpenAI creds).
  * @param {object} [options.log] - logger.
- * @param {number} [options.maxAttempts] - classify rounds before giving up on a
- *   still-unresolved text (each round classifies every text still pending).
- * @returns {Promise<Map<string, string|null>>} text -> bare `intent` value, or
- *   `null` for a text whose retries were exhausted.
+ * @param {number} [options.deadline] - required absolute epoch deadline in milliseconds.
+ * @param {number} [options.maxAttempts] - positive integer rounds, capped at five.
+ * @returns {Promise<Map<string, string|null>>} completed outcomes: an intent on success,
+ *   null after an unsuccessful attempt (or unavailable configuration). Valid texts
+ *   deferred solely for lack of time have no entry. The returned snapshot never changes.
+ * @throws {TypeError} if deadline is missing/non-finite or maxAttempts is invalid.
  */
 export async function classifyPromptIntentsUnbounded(texts, {
-  env, log = console, maxAttempts = MAX_ATTEMPTS,
+  env, log = console, deadline, maxAttempts = MAX_ATTEMPTS,
 } = {}) {
+  if (typeof deadline !== 'number' || !Number.isFinite(deadline)) {
+    throw new TypeError('a finite absolute deadline is required for background intent classification');
+  }
+  if (!Number.isInteger(maxAttempts) || maxAttempts <= 0) {
+    throw new TypeError('maxAttempts must be a positive integer');
+  }
   const safeEnv = env || {};
   const safeLog = log || console;
-  const unique = [...new Set((texts || []).filter((t) => typeof t === 'string' && t.length > 0))];
+  const unique = [...new Set((texts || []).filter((t) => typeof t === 'string' && t.trim().length > 0))];
   const result = new Map();
-  if (unique.length === 0) {
+  const admissionDeadline = deadline - BACKGROUND_PER_CALL_MS;
+  if (unique.length === 0 || Date.now() >= admissionDeadline) {
     return result;
   }
 
   const classify = createIntentClassifier(
     { env: safeEnv, log: safeLog },
-    SERENITY_INTENT_CATEGORY_SPEC,
+    SERENITY_BACKGROUND_INTENT_CATEGORY_SPEC,
   );
   if (typeof classify !== 'function') {
     unique.forEach((t) => result.set(t, null));
@@ -93,42 +96,70 @@ export async function classifyPromptIntentsUnbounded(texts, {
     return result;
   }
 
+  const attemptLimit = Math.min(maxAttempts, MAX_ATTEMPTS);
+  const unexpectedFailures = { count: 0 };
   let pending = unique;
-  for (let attempt = 1; attempt <= maxAttempts && pending.length > 0; attempt += 1) {
-    // No per-round time budget (`timeoutMs: Infinity`) — `classifyIntents` only
-    // races a timeout when `Number.isFinite(timeoutMs)`, so this round runs to
-    // completion for every still-pending text, matching the issue's "classify
-    // with no time budget".
-    // eslint-disable-next-line no-await-in-loop
-    const pass = await classifyIntents(classify, pending, {
-      maxConcurrency: CLASSIFY_CONCURRENCY,
-      timeoutMs: Infinity,
-    });
-    const stillUnresolved = [];
-    pending.forEach((t) => {
-      const value = pass.get(t);
-      if (value) {
-        result.set(t, value);
-      } else {
-        stillUnresolved.push(t);
+  for (let attempt = 1; attempt <= attemptLimit && pending.length > 0; attempt += 1) {
+    const timeoutMs = admissionDeadline - Date.now();
+    if (timeoutMs <= 0) {
+      break;
+    }
+
+    /** @type {Promise<string|null>[]} */
+    const admitted = [];
+    /** @type {(text: string) => Promise<string|null>} */
+    const classifyAdmitted = async (text) => {
+      if (Date.now() >= admissionDeadline) {
+        return null;
       }
+      const work = (async () => {
+        let value;
+        try {
+          value = await classify(text);
+        } catch {
+          unexpectedFailures.count += 1;
+          value = null;
+        }
+        result.set(text, value);
+        return value;
+      })();
+      admitted.push(work);
+      return work;
+    };
+    // The shared batch map can contain unadmitted nulls and mutate after its cap expires.
+    // eslint-disable-next-line no-await-in-loop
+    await classifyIntents(classifyAdmitted, pending, {
+      maxConcurrency: CLASSIFY_CONCURRENCY,
+      timeoutMs,
     });
-    pending = stillUnresolved;
-    if (pending.length > 0 && attempt < maxAttempts) {
+    // eslint-disable-next-line no-await-in-loop
+    await Promise.all(admitted);
+    pending = pending.filter((text) => !result.get(text));
+    if (pending.length > 0 && attempt < attemptLimit) {
+      const delayMs = backoffDelayMs(attempt);
+      if (Date.now() + delayMs >= admissionDeadline) {
+        break;
+      }
       safeLog?.info?.('serenity async intent classification: retrying still-unresolved prompts', {
         attempt, remaining: pending.length,
       });
       // eslint-disable-next-line no-await-in-loop
-      await sleep(backoffDelayMs(attempt));
+      await sleep(delayMs);
     }
   }
 
+  if (unexpectedFailures.count > 0) {
+    safeLog?.warn?.(
+      'serenity async intent classification: unexpected classifier failures',
+      unexpectedFailures,
+    );
+  }
   if (pending.length > 0) {
-    pending.forEach((t) => result.set(t, null));
-    safeLog?.info?.('serenity async intent classification: exhausted retries, leaving unclassified for a follow-up job', {
+    safeLog?.info?.('serenity async intent classification: leaving unresolved prompts for a follow-up job', {
       count: pending.length,
+      deferred: pending.filter((text) => !result.has(text)).length,
     });
   }
 
-  return result;
+  return new Map(result);
 }

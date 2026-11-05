@@ -1940,6 +1940,144 @@ describe('serenity-prompt-classification worker entry', () => {
       expect(classifyPromptsHandlerStub).to.have.been.calledTwice;
     });
   });
+
+  describe('project intent reclassification', () => {
+    const message = { jobId: 'job-123', type: 'serenity-classify-prompts' };
+
+    it('claims the lease before exchanging the promise token', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'reclassifyProject');
+      exchangeAndPersistStub.resolves('access-token');
+
+      await run(message, makeContext(job));
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      sinon.assert.callOrder(
+        claimJobLeaseStub,
+        exchangeAndPersistStub,
+        classifyPromptsHandlerStub,
+      );
+    });
+
+    it('drops a duplicate delivery that loses the lease without exchanging', async () => {
+      claimJobLeaseStub.resolves(false);
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'reclassifyProject');
+
+      await run(message, makeContext(job));
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      expect(exchangeAndPersistStub).to.not.have.been.called;
+      expect(classifyPromptsHandlerStub).to.not.have.been.called;
+      expect(job.save).to.not.have.been.called;
+    });
+
+    it('drops a hop that lost its lease to another delivery without touching the job', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'reclassifyProject');
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(Object.assign(new Error('lease lost'), {
+        code: 'JOB_LEASE_LOST',
+      }));
+
+      await expect(run(message, makeContext(job))).to.be.fulfilled;
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      expect(job.getStatus()).to.equal('IN_PROGRESS');
+      expect(job.save).to.not.have.been.called;
+      expect(invalidateStub).to.not.have.been.called;
+    });
+
+    it('acknowledges and persists a terminal project budget failure', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'reclassifyProject');
+      const context = makeContext(job);
+      let persisted;
+      job.save = sandbox.stub().callsFake(async () => {
+        persisted = { status: job.getStatus(), error: job.getError() };
+      });
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(Object.assign(new Error('insufficient budget'), {
+        code: 'RECLASSIFY_INSUFFICIENT_BUDGET',
+      }));
+
+      const response = await run(message, context);
+
+      expect(response.status).to.equal(200);
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getError()).to.include({
+        code: 'RECLASSIFY_INSUFFICIENT_BUDGET', retryable: false,
+      });
+      expect(persisted).to.deep.equal({ status: 'FAILED', error: job.getError() });
+      expect(job.save).to.have.been.calledOnce;
+      expect(clearJobLeaseStub).to.have.been.calledOnceWithExactly(job);
+      expect(invalidateStub).to.have.been.calledOnce;
+      expect(classifyPromptsHandlerStub).to.have.been.calledOnce;
+    });
+
+    it('leaves a failed checkpoint write for redelivery without acknowledging or revoking', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'reclassifyProject');
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(retryableJobError('Checkpoint write failed'));
+
+      await expect(run(message, makeContext(job))).to.be.rejectedWith('Checkpoint write failed');
+
+      expect(job.getStatus()).to.equal('IN_PROGRESS');
+      expect(job.getMetadata().promiseToken).to.deep.equal({ promise_token: 'ptok' });
+      expect(invalidateStub).to.not.have.been.called;
+    });
+
+    it('keeps the forwarded token alive while a continuation hop is pending', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'reclassifyProject');
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.resolves({
+        chainedJobId: 'job-next-hop',
+        projectCompletion: { status: 'IN_PROGRESS' },
+      });
+
+      await run(message, makeContext(job));
+
+      expect(job.getStatus()).to.equal('COMPLETED');
+      expect(job.getResult().chainedJobId).to.equal('job-next-hop');
+      expect(invalidateStub).to.not.have.been.called;
+    });
+
+    function jobWithPendingHandoff() {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'reclassifyProject');
+      job.setMetadata({
+        ...job.getMetadata(),
+        handoff: { childJobId: 'job-next-hop' },
+      });
+      return job;
+    }
+
+    it('replays a persisted handoff under the lease without exchanging the parent token', async () => {
+      const job = jobWithPendingHandoff();
+      const context = makeContext(job);
+      classifyPromptsHandlerStub.resolves({
+        chainedJobId: 'job-next-hop',
+        projectCompletion: { status: 'IN_PROGRESS' },
+      });
+
+      await run(message, context);
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      expect(exchangeAndPersistStub).to.not.have.been.called;
+      expect(classifyPromptsHandlerStub).to.have.been.calledOnceWith(context, job, null);
+      sinon.assert.callOrder(claimJobLeaseStub, classifyPromptsHandlerStub);
+      expect(invalidateStub).to.not.have.been.called;
+      expect(job.getStatus()).to.equal('COMPLETED');
+    });
+
+    it('keeps a handoff replay retryable without exchanging or revoking the forwarded token', async () => {
+      const job = jobWithPendingHandoff();
+      classifyPromptsHandlerStub.rejects(retryableJobError('continuation enqueue uncertain'));
+
+      await expect(run(message, makeContext(job))).to.be.rejected;
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      expect(exchangeAndPersistStub).to.not.have.been.called;
+      expect(invalidateStub).to.not.have.been.called;
+      expect(job.getStatus()).to.equal('IN_PROGRESS');
+      expect(job.getMetadata().promiseToken).to.deep.equal({ promise_token: 'ptok' });
+    });
+  });
 });
 
 describe('serenity-prompt-classification vault config', () => {

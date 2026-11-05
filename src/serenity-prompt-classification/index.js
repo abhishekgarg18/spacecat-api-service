@@ -44,6 +44,11 @@ import {
   newLeaseToken,
 } from '../support/serenity/job-lease.js';
 import {
+  hasPendingProjectHandoff,
+  isProjectReclassificationJob,
+  JOB_LEASE_LOST,
+} from '../support/serenity/intent-reclassification.js';
+import {
   classifyPromptsHandler,
   CLASSIFY_PROMPTS_JOB_TYPE,
   promptImportWorkDeadline,
@@ -193,7 +198,8 @@ const LEASE_REQUIRED_JOB_TYPES = new Set([
 ]);
 
 function requiresJobLease(jobType, metadata) {
-  return LEASE_REQUIRED_JOB_TYPES.has(jobType) || isPromptImportJob(jobType, metadata);
+  return LEASE_REQUIRED_JOB_TYPES.has(jobType) || isPromptImportJob(jobType, metadata)
+    || isProjectReclassificationJob(jobType, metadata);
 }
 
 /**
@@ -785,8 +791,11 @@ export async function run(message, context) {
   // Token exchange: default "exchange first" (every exchange resets the promise
   // token's TTL). Deferred for job types that must exchange AFTER a downstream
   // call (e.g. the DRS generation invoke) — those handlers exchange themselves.
+  // A project hop that already recorded its continuation forwarded this token to
+  // that child, so its redelivery replays the handoff without exchanging again.
   let accessToken = null;
-  if (!DEFERRED_EXCHANGE_JOB_TYPES.has(storedJobType)) {
+  if (!DEFERRED_EXCHANGE_JOB_TYPES.has(storedJobType)
+    && !hasPendingProjectHandoff(storedJobType, metadata)) {
     try {
       if (isPromptImport) {
         const exchange = () => exchangeAndPersistPromiseToken(context, job);
@@ -896,6 +905,11 @@ export async function run(message, context) {
     job.setResult(result ?? null);
     handlerCompleted = true;
   } catch (error) {
+    if (leaseToken && error?.code === JOB_LEASE_LOST) {
+      // Another delivery owns the job now; saving or revoking here would clobber its work.
+      log.warn(`[serenity-job-runner] Job ${jobId} lost its lease; leaving it to the current holder`);
+      return ok();
+    }
     if (!isPromptImport && isRetryableJobError(error)) {
       log.warn(`[serenity-job-runner] Job ${jobId} remains IN_PROGRESS for SQS retry: ${error.message}`);
       // Release the lease so the redelivery can re-claim and resume from the

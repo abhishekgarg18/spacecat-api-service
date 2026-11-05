@@ -17,10 +17,16 @@ import esmock from 'esmock';
 import { TAG_IDS, makeListProjectTagsStub } from '../fixtures/tag-tree.js';
 
 const WORKSPACE = 'workspace-1';
+let sandbox;
+let backgroundModule;
+let aliasModule;
+let activeTransport;
+let enqueueBoundary;
+let classifyBoundary;
 
 function fakeLog() {
   return {
-    info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
+    info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
   };
 }
 
@@ -29,50 +35,63 @@ function makeJob(metadata) {
 }
 
 async function load({ intentByTextMap, createAndEnqueueJobStub, transport }) {
-  return esmock('../../../../src/support/serenity/handlers/classify-prompts-job.js', {
-    '../../../../src/support/serenity/rest-transport.js': {
-      createSerenityTransport: sinon.stub().returns(transport),
-    },
-    '../../../../src/support/serenity/async-job-runner.js': {
-      createAndEnqueueJob: createAndEnqueueJobStub,
-    },
-    '../../../../src/support/serenity/branded-classifier.js': {
-      brandNeedles: sinon.stub().returns([]),
-      classifyBrandedTag: sinon.stub().returns('non-branded'),
-    },
-    '../../../../src/support/serenity/locations.js': {
-      marketForGeoTargetId: sinon.stub().returns('US'),
-    },
-    '../../../../src/support/brands-storage.js': {
-      getBrandAliases: sinon.stub().resolves([]),
-    },
-    '../../../../src/support/serenity/async-intent-classification.js': {
-      classifyPromptIntentsUnbounded: sinon.stub().resolves(intentByTextMap),
-    },
-  });
+  activeTransport = transport;
+  enqueueBoundary = createAndEnqueueJobStub;
+  classifyBoundary = sandbox.stub().resolves(intentByTextMap);
+  return backgroundModule;
 }
 
 describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
   let transport;
 
+  before(async () => {
+    backgroundModule = await esmock('../../../../src/support/serenity/handlers/classify-prompts-job.js', {
+      '../../../../src/support/serenity/rest-transport.js': {
+        createSerenityTransport: () => activeTransport,
+      },
+      '../../../../src/support/serenity/async-job-runner.js': {
+        createAndEnqueueJob: (...args) => enqueueBoundary(...args),
+      },
+      '../../../../src/support/serenity/branded-classifier.js': {
+        brandNeedles: () => [],
+        classifyBrandedTag: () => 'non-branded',
+      },
+      '../../../../src/support/serenity/locations.js': {
+        marketForGeoTargetId: () => 'US',
+      },
+      '../../../../src/support/brands-storage.js': {
+        getBrandAliases: async () => [],
+      },
+      '../../../../src/support/serenity/async-intent-classification.js': {
+        classifyPromptIntentsUnbounded: (...args) => classifyBoundary(...args),
+      },
+    });
+    aliasModule = await esmock('../../../../src/support/serenity/handlers/classify-prompts-job.js', {
+      '../../../../src/support/brands-storage.js': {
+        getBrandAliases: async () => [{ name: 'US Alias', regions: ['US'] }],
+      },
+    });
+  });
+
   beforeEach(() => {
+    sandbox = sinon.createSandbox();
     transport = {
       listProjectTags: makeListProjectTagsStub(),
-      createProjectTags: sinon.stub(),
-      createPromptsWithMetadata: sinon.stub().resolves({ items: [{ id: 'created-prompt' }] }),
-      publishProject: sinon.stub().resolves(),
-      getPublishStatus: sinon.stub().callsFake(async (workspaceId, projectId) => ({
+      createProjectTags: sandbox.stub(),
+      createPromptsWithMetadata: sandbox.stub().resolves({ items: [{ id: 'created-prompt' }] }),
+      publishProject: sandbox.stub().resolves(),
+      getPublishStatus: sandbox.stub().callsFake(async (workspaceId, projectId) => ({
         status: 'done',
         started_at: `${2020 + transport.publishProject.getCalls().filter(
           (call) => call.args[1] === projectId,
         ).length}-01-01T00:00:00Z`,
       })),
-      updatePromptTagsByIds: sinon.stub().resolves(),
+      updatePromptTagsByIds: sandbox.stub().resolves(),
       // Subworkspace create branch resolves projects from ONE live listing
       // (buildSliceProjectMap) instead of the BrandSemrushProject DB mapping.
       // A single project on the (2840, en) slice: settings echo the draft's real
       // geo/language, mirroring the v1 default view buildSliceProjectMap reads.
-      listProjects: sinon.stub().resolves({
+      listProjects: sandbox.stub().resolves({
         items: [{
           id: 'proj-sw-1',
           settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } },
@@ -81,17 +100,17 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
     };
   });
 
+  afterEach(() => {
+    sandbox.restore();
+    activeTransport = null;
+    enqueueBoundary = null;
+    classifyBoundary = null;
+  });
+
   it('classifies every regional alias for GB and unknown geography in the job path', async () => {
-    const { buildPromptTypeClassifier } = await esmock(
-      '../../../../src/support/serenity/handlers/classify-prompts-job.js',
-      {
-        '../../../../src/support/brands-storage.js': {
-          getBrandAliases: sinon.stub().resolves([{ name: 'US Alias', regions: ['US'] }]),
-        },
-      },
-    );
+    const { buildPromptTypeClassifier } = aliasModule;
     const classify = await buildPromptTypeClassifier({
-      Brand: { findById: sinon.stub().resolves({ getName: () => 'Brand' }) },
+      Brand: { findById: sandbox.stub().resolves({ getName: () => 'Brand' }) },
       services: { postgrestClient: {} },
     }, 'brand-1');
     expect(classify('Is US Alias any good?', 2826)).to.equal('branded');
@@ -101,15 +120,15 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
 
   function dataAccessFor(projects) {
     return {
-      Brand: { findById: sinon.stub().resolves({ getName: () => 'Acme' }) },
+      Brand: { findById: sandbox.stub().resolves({ getName: () => 'Acme' }) },
       services: { postgrestClient: {} },
-      BrandSemrushProject: { allByBrandId: sinon.stub().resolves(projects) },
+      BrandSemrushProject: { allByBrandId: sandbox.stub().resolves(projects) },
     };
   }
 
   describe('mode: create (default) — CSV-import path', () => {
     it('updates an existing prompt found after a full first search page', async () => {
-      transport.listPromptsByTags = sinon.stub();
+      transport.listPromptsByTags = sandbox.stub();
       transport.listPromptsByTags.onFirstCall().resolves({
         items: Array.from({ length: 25 }, (_, i) => ({ id: `other-${i}`, name: `great product ${i}`, tags: [] })),
       });
@@ -118,7 +137,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       });
       const { classifyPromptsHandler } = await load({
         intentByTextMap: new Map([['great product', 'Task']]),
-        createAndEnqueueJobStub: sinon.stub(),
+        createAndEnqueueJobStub: sandbox.stub(),
         transport,
       });
       const project = { getGeoTargetId: () => 2840, getLanguageCode: () => 'en', getSemrushProjectId: () => 'proj-1' };
@@ -149,7 +168,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
 
     it('creates every prompt WITH its classified intent and publishes once per affected project', async () => {
       const intentByTextMap = new Map([['great product', 'Task']]);
-      const createAndEnqueueJobStub = sinon.stub();
+      const createAndEnqueueJobStub = sandbox.stub();
       const { classifyPromptsHandler } = await load({
         intentByTextMap, createAndEnqueueJobStub, transport,
       });
@@ -183,7 +202,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       const intentByTextMap = new Map([['generated prompt', 'Task']]);
       const { classifyPromptsHandler } = await load({
         intentByTextMap,
-        createAndEnqueueJobStub: sinon.stub(),
+        createAndEnqueueJobStub: sandbox.stub(),
         transport,
       });
       const project = { getGeoTargetId: () => 2840, getLanguageCode: () => 'en', getSemrushProjectId: () => 'proj-1' };
@@ -214,7 +233,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
     it('creates a prompt with NO intent value and requeues a reclassify job when classification is exhausted', async () => {
       const intentByTextMap = new Map([['ambiguous text', null]]);
       const requeuedJob = { getId: () => 'job-followup' };
-      const createAndEnqueueJobStub = sinon.stub().resolves(requeuedJob);
+      const createAndEnqueueJobStub = sandbox.stub().resolves(requeuedJob);
       const { classifyPromptsHandler } = await load({
         intentByTextMap, createAndEnqueueJobStub, transport,
       });
@@ -259,7 +278,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
 
     it('stops requeuing once the depth cap is reached, leaving the rest permanently pending', async () => {
       const intentByTextMap = new Map([['ambiguous text', null]]);
-      const createAndEnqueueJobStub = sinon.stub();
+      const createAndEnqueueJobStub = sandbox.stub();
       const { classifyPromptsHandler } = await load({
         intentByTextMap, createAndEnqueueJobStub, transport,
       });
@@ -286,7 +305,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
 
     it('skips a prompt whose slice has no matching project', async () => {
       const intentByTextMap = new Map([['x', 'Task']]);
-      const createAndEnqueueJobStub = sinon.stub();
+      const createAndEnqueueJobStub = sandbox.stub();
       const { classifyPromptsHandler } = await load({
         intentByTextMap, createAndEnqueueJobStub, transport,
       });
@@ -312,7 +331,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
   describe('mode: create (subworkspace) — CSV import async path', () => {
     it('resolves projects from the live listing (not the DB mapping), creates with intent, and publishes', async () => {
       const intentByTextMap = new Map([['great product', 'Task']]);
-      const createAndEnqueueJobStub = sinon.stub();
+      const createAndEnqueueJobStub = sandbox.stub();
       const { classifyPromptsHandler } = await load({
         intentByTextMap, createAndEnqueueJobStub, transport,
       });
@@ -345,7 +364,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
 
     it('skips a prompt whose slice has no matching project in the live listing', async () => {
       const intentByTextMap = new Map([['great product', 'Task']]);
-      const createAndEnqueueJobStub = sinon.stub();
+      const createAndEnqueueJobStub = sandbox.stub();
       transport.listProjects.resolves({ items: [] });
       const { classifyPromptsHandler } = await load({
         intentByTextMap, createAndEnqueueJobStub, transport,
@@ -369,10 +388,211 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
     });
   });
 
+  describe('background deadline continuations', () => {
+    ['create', 'reclassify'].forEach((mode) => {
+      it(`captures one publication deadline before ${mode} work`, async () => {
+        const now = Date.UTC(2026, 10, 4);
+        const clock = sandbox.useFakeTimers({ now, toFake: ['Date'] });
+        const { classifyPromptsHandler } = await load({
+          intentByTextMap: new Map([['great product', 'Task']]),
+          createAndEnqueueJobStub: sandbox.stub(),
+          transport,
+        });
+        classifyBoundary.callsFake(async () => {
+          clock.tick(50_000);
+          return new Map([['great product', 'Task']]);
+        });
+        const project = { getGeoTargetId: () => 2840, getLanguageCode: () => 'en', getSemrushProjectId: () => 'proj-1' };
+        const context = {
+          env: {},
+          log: fakeLog(),
+          dataAccess: dataAccessFor([project]),
+          getRemainingTimeInMillis: sandbox.stub().returns(800_000),
+        };
+        const result = await classifyPromptsHandler(context, makeJob({
+          mode,
+          brandId: 'brand-1',
+          semrushWorkspaceId: WORKSPACE,
+          prompts: [{
+            text: 'great product', geoTargetId: 2840, languageCode: 'en', tagIds: [],
+          }],
+          items: [{
+            text: 'great product', projectId: 'proj-1', promptId: 'prompt-1', tagIds: [],
+          }],
+        }), 'token');
+
+        expect(classifyBoundary).to.have.been.calledOnce;
+        expect(classifyBoundary.firstCall.args[1].deadline).to.equal(now + 380_000);
+        expect(context.getRemainingTimeInMillis).to.have.been.calledOnce;
+        expect(result.published).to.equal(true);
+        expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-1');
+      });
+    });
+
+    it('creates once, carries deferred ids at the same depth and parks failures until the pass ends', async () => {
+      const outcomes = new Map([['resolved', 'Task'], ['failed', null]]);
+      const enqueue = sandbox.stub().resolves({ getId: () => 'child' });
+      const { classifyPromptsHandler } = await load({
+        intentByTextMap: outcomes, createAndEnqueueJobStub: enqueue, transport,
+      });
+      let sequence = 0;
+      transport.createPromptsWithMetadata.callsFake(async () => {
+        sequence += 1;
+        return { items: [{ id: `created-${sequence}` }] };
+      });
+      const project = { getGeoTargetId: () => 2840, getLanguageCode: () => 'en', getSemrushProjectId: () => 'proj-1' };
+      const context = { env: {}, log: fakeLog(), dataAccess: dataAccessFor([project]) };
+      const token = { promise_token: 'current-token' };
+      const first = await classifyPromptsHandler(context, makeJob({
+        brandId: 'brand-1',
+        semrushWorkspaceId: WORKSPACE,
+        promiseToken: token,
+        promisePair: 'SEMRUSH',
+        prompts: ['resolved', 'failed', 'deferred'].map((text) => ({
+          text, geoTargetId: 2840, languageCode: 'en', tagIds: [],
+        })),
+      }), 'token');
+
+      expect(first).to.include({
+        pendingClassificationCount: 2, retryClassificationCount: 1, deferredClassificationCount: 1,
+      });
+      expect(context.log.info).to.have.been.calledWith(
+        '[serenity-classify-prompts] Classification work remains',
+        {
+          jobId: 'job-1', retryClassificationCount: 1, deferredClassificationCount: 1, requeueDepth: 0,
+        },
+      );
+      expect(first.created.filter(({ intentPending }) => intentPending).map(({ text }) => text))
+        .to.have.members(['failed', 'deferred']);
+      first.created.filter(({ intentPending }) => intentPending).forEach(({ tagIds }) => {
+        expect(tagIds).to.not.include.members([TAG_IDS.intentTask, TAG_IDS.intentInformational]);
+      });
+      expect(enqueue).to.have.been.calledOnce;
+      const child = enqueue.firstCall.args[1];
+      expect(child).to.include({ promiseToken: token, promisePair: 'SEMRUSH' });
+      expect(child.metadata.requeueDepth).to.equal(0);
+      expect(child.metadata.items.map(({ text }) => text)).to.deep.equal(['deferred']);
+      expect(child.metadata.retryItems.map(({ text }) => text)).to.deep.equal(['failed']);
+      const deferredId = first.created.find(({ text }) => text === 'deferred').semrushPromptId;
+      expect(child.metadata.items[0].promptId).to.equal(deferredId);
+
+      outcomes.set('deferred', null);
+      const second = await classifyPromptsHandler(context, makeJob({
+        ...child.metadata, promiseToken: token, promisePair: 'SEMRUSH',
+      }), 'token');
+      expect(second).to.include({
+        pendingClassificationCount: 2, retryClassificationCount: 2, deferredClassificationCount: 0,
+      });
+      expect(transport.createPromptsWithMetadata).to.have.callCount(3);
+      expect(transport.updatePromptTagsByIds).to.not.have.been.called;
+      expect(classifyBoundary.secondCall.args[0]).to.deep.equal(['deferred']);
+      expect(enqueue).to.have.been.calledTwice;
+      let next = enqueue.secondCall.args[1].metadata;
+      expect(next.requeueDepth).to.equal(1);
+      expect(next.retryItems).to.deep.equal([]);
+      expect(next.items.map(({ text }) => text)).to.have.members(['failed', 'deferred']);
+      for (let depth = 1; depth <= 5; depth += 1) {
+        expect(next.requeueDepth).to.equal(depth);
+        // eslint-disable-next-line no-await-in-loop
+        const result = await classifyPromptsHandler(context, makeJob(next), 'token');
+        if (depth === 5) {
+          expect(result.requeuedJobId).to.equal(null);
+          expect(result.pendingClassificationCount).to.equal(2);
+        } else {
+          next = enqueue.lastCall.args[1].metadata;
+        }
+      }
+      expect(enqueue).to.have.callCount(6);
+      expect(classifyBoundary.getCalls().slice(1).flatMap(({ args }) => args[0]))
+        .to.not.include('resolved');
+      expect(transport.createPromptsWithMetadata).to.have.callCount(3);
+    });
+
+    it('uses operational redelivery instead of creating a child when reclassification makes no progress', async () => {
+      const enqueue = sandbox.stub().resolves({ getId: () => 'child' });
+      const { classifyPromptsHandler } = await load({
+        intentByTextMap: new Map(), createAndEnqueueJobStub: enqueue, transport,
+      });
+      const item = (text, projectId = 'proj-1') => ({
+        text, projectId, promptId: text, tagIds: [],
+      });
+      sandbox.useFakeTimers({ now: Date.UTC(2026, 10, 4), toFake: ['Date'] });
+      const context = {
+        env: {}, log: fakeLog(), getRemainingTimeInMillis: () => 800_000,
+      };
+      const error = await classifyPromptsHandler(context, makeJob({
+        mode: 'reclassify',
+        semrushWorkspaceId: WORKSPACE,
+        items: [item('untried'), item('another', 'proj-2'), item('last')],
+        retryItems: [item('failed')],
+      }), 'token').then(() => null, (failure) => failure);
+
+      expect(classifyBoundary).to.have.been.calledOnce;
+      expect(classifyBoundary.firstCall.args[0]).to.deep.equal(['untried', 'another', 'last']);
+      expect(error?.code).to.equal('RETRY_JOB');
+      expect(context.log.warn).to.have.been.calledOnceWithExactly(
+        '[serenity-classify-prompts] No classification progress; awaiting redelivery',
+        {
+          jobId: 'job-1',
+          projectIds: ['proj-1', 'proj-2'],
+          remainingBudgetMs: 740_000,
+          requiredBudgetMs: 370_000,
+          stage: 'classification-no-progress',
+        },
+      );
+      expect(enqueue).to.not.have.been.called;
+      expect(transport.updatePromptTagsByIds).to.not.have.been.called;
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+    });
+
+    it('does not exhaust untried items even when parked failures reached the depth cap', async () => {
+      const enqueue = sandbox.stub().resolves({ getId: () => 'child' });
+      const { classifyPromptsHandler } = await load({
+        intentByTextMap: new Map([['failed', null]]),
+        createAndEnqueueJobStub: enqueue,
+        transport,
+      });
+      const context = { env: {}, log: fakeLog() };
+      const item = (text) => ({
+        text, projectId: 'proj-1', promptId: text, tagIds: [],
+      });
+      const first = await classifyPromptsHandler(context, makeJob({
+        mode: 'reclassify',
+        semrushWorkspaceId: WORKSPACE,
+        requeueDepth: 5,
+        items: [item('failed'), item('deferred')],
+      }), 'token');
+      expect(first).to.include({
+        pendingClassificationCount: 2, retryClassificationCount: 1, deferredClassificationCount: 1,
+      });
+      expect(enqueue).to.have.been.calledOnce;
+      const next = enqueue.firstCall.args[1].metadata;
+      expect(next.requeueDepth).to.equal(5);
+      expect(next.items.map(({ text }) => text)).to.deep.equal(['deferred']);
+      expect(next.retryItems.map(({ text }) => text)).to.deep.equal(['failed']);
+
+      classifyBoundary.resolves(new Map([['deferred', 'Task']]));
+      const final = await classifyPromptsHandler(context, makeJob(next), 'token');
+      expect(final.patched.map(({ semrushPromptId }) => semrushPromptId)).to.deep.equal(['deferred']);
+      expect(final).to.include({
+        pendingClassificationCount: 1, retryClassificationCount: 1, deferredClassificationCount: 0,
+      });
+      expect(context.log.info).to.have.been.calledWith(
+        '[serenity-classify-prompts] Classification work remains',
+        {
+          jobId: 'job-1', retryClassificationCount: 1, deferredClassificationCount: 0, requeueDepth: 5,
+        },
+      );
+      expect(final.requeuedJobId).to.equal(null);
+      expect(enqueue).to.have.been.calledOnce;
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+    });
+  });
+
   describe('mode: reclassify — patches existing prompts in place', () => {
     it('patches the resolved prompt via updatePromptTagsByIds (replace) and publishes', async () => {
       const intentByTextMap = new Map([['great product', 'Commercial']]);
-      const createAndEnqueueJobStub = sinon.stub();
+      const createAndEnqueueJobStub = sandbox.stub();
       const { classifyPromptsHandler } = await load({
         intentByTextMap, createAndEnqueueJobStub, transport,
       });
@@ -399,7 +619,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
     it('requeues whatever is still pending after a reclassify attempt, without patching it', async () => {
       const intentByTextMap = new Map([['still ambiguous', null]]);
       const requeuedJob = { getId: () => 'job-followup-2' };
-      const createAndEnqueueJobStub = sinon.stub().resolves(requeuedJob);
+      const createAndEnqueueJobStub = sandbox.stub().resolves(requeuedJob);
       const { classifyPromptsHandler } = await load({
         intentByTextMap, createAndEnqueueJobStub, transport,
       });
@@ -423,6 +643,86 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       const [, enqueueArgs] = createAndEnqueueJobStub.firstCall.args;
       expect(enqueueArgs.metadata.mode).to.equal('reclassify');
       expect(enqueueArgs.metadata.items[0].promptId).to.equal('prompt-1');
+    });
+
+    describe('intent replacement', () => {
+      let intentByTextMap;
+      let classifyPromptsHandler;
+
+      beforeEach(async () => {
+        intentByTextMap = new Map();
+        ({ classifyPromptsHandler } = await load({
+          intentByTextMap,
+          createAndEnqueueJobStub: sandbox.stub(),
+          transport,
+        }));
+      });
+
+      it('strips every intent from the supplied base tags before adding the classified one', async () => {
+        intentByTextMap.set('great product', 'Task');
+        const job = makeJob({
+          mode: 'reclassify',
+          semrushWorkspaceId: WORKSPACE,
+          items: [{
+            projectId: 'proj-1',
+            promptId: 'prompt-1',
+            text: 'great product',
+            tagIds: [
+              TAG_IDS.categoryRunningShoes,
+              TAG_IDS.intentInformational,
+              TAG_IDS.subCategoryHuman,
+              TAG_IDS.intentCommercial,
+            ],
+          }],
+        });
+
+        await classifyPromptsHandler(
+          { env: {}, log: fakeLog(), dataAccess: dataAccessFor([]) },
+          job,
+          'token',
+        );
+
+        expect(transport.updatePromptTagsByIds).to.have.been.calledOnce;
+        const [, , items] = transport.updatePromptTagsByIds.firstCall.args;
+        expect(items).to.deep.equal([{
+          id: 'prompt-1',
+          references: [TAG_IDS.categoryRunningShoes, TAG_IDS.subCategoryHuman, TAG_IDS.intentTask],
+          replace: true,
+        }]);
+      });
+
+      it('resolves intent tags once per value rather than once per prompt', async () => {
+        [
+          ['first prompt', 'Task'],
+          ['second prompt', 'Task'],
+          ['third prompt', 'Task'],
+          ['fourth prompt', 'Commercial'],
+        ].forEach(([text, intent]) => intentByTextMap.set(text, intent));
+        const texts = ['first prompt', 'second prompt', 'third prompt', 'fourth prompt'];
+        const job = makeJob({
+          mode: 'reclassify',
+          semrushWorkspaceId: WORKSPACE,
+          items: texts.map((text, index) => ({
+            projectId: 'proj-1', promptId: `prompt-${index}`, text, tagIds: [],
+          })),
+        });
+
+        const result = await classifyPromptsHandler(
+          { env: {}, log: fakeLog(), dataAccess: dataAccessFor([]) },
+          job,
+          'token',
+        );
+
+        expect(result.patched).to.have.lengthOf(4);
+        const intentLevelReads = transport.listProjectTags.getCalls()
+          .filter((call) => call.args[2]?.parentId === TAG_IDS.intentRoot).length;
+        expect(intentLevelReads).to.be.at.most(2);
+        const [, , items] = transport.updatePromptTagsByIds.firstCall.args;
+        expect(items.map(({ references }) => references)).to.deep.equal([
+          [TAG_IDS.intentTask], [TAG_IDS.intentTask], [TAG_IDS.intentTask],
+          [TAG_IDS.intentCommercial],
+        ]);
+      });
     });
 
     describe('mode: promptImport', () => {
@@ -456,71 +756,83 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         }];
       }
 
-      async function loadPromptImportHandler({
-        promptIndex = new Map([['proj-1', new Map()]]),
-        findStoredPrompt = sinon.stub().returns(null),
-        applyUpsertTagWrites = sinon.stub().resolves(),
-        intentByTextMap = new Map([
-          ['first prompt', 'Task'],
-          ['second prompt', 'Task'],
-        ]),
-        loadPromptImportCsv = sinon.stub(),
-        resolveCsvPromptTags = sinon.stub(),
-      } = {}) {
-        const createSerenityTransport = sinon.stub().returns(transport);
-        const classifyPromptIntents = sinon.stub().resolves(intentByTextMap);
+      let importModule;
+      let importBoundary;
+
+      before(async () => {
         const identityInjector = () => async (projectId, input) => input;
-        const module = await esmock(
+        importModule = await esmock(
           '../../../../src/support/serenity/handlers/classify-prompts-job.js',
           {
             '../../../../src/support/serenity/rest-transport.js': {
-              createSerenityTransport,
+              createSerenityTransport: (...args) => importBoundary.createSerenityTransport(...args),
               redactUpstreamMessage: (error) => error.message,
             },
             '../../../../src/support/serenity/async-job-runner.js': {
-              createAndEnqueueJob: sinon.stub(),
+              createAndEnqueueJob: () => { throw new Error('Unexpected import continuation'); },
             },
             '../../../../src/support/serenity/branded-classifier.js': {
-              brandNeedles: sinon.stub().returns([]),
-              classifyBrandedTag: sinon.stub().returns('non-branded'),
+              brandNeedles: () => [],
+              classifyBrandedTag: () => 'non-branded',
             },
             '../../../../src/support/serenity/locations.js': {
-              marketForGeoTargetId: sinon.stub().returns('US'),
+              marketForGeoTargetId: () => 'US',
             },
             '../../../../src/support/brands-storage.js': {
-              getBrandAliases: sinon.stub().resolves([]),
+              getBrandAliases: async () => [],
             },
             '../../../../src/support/serenity/async-intent-classification.js': {
-              classifyPromptIntentsUnbounded: sinon.stub(),
+              classifyPromptIntentsUnbounded: () => { throw new Error('Unexpected background classification'); },
             },
             '../../../../src/support/serenity/intent-classification.js': {
-              classifyPromptIntents,
+              classifyPromptIntents: (...args) => importBoundary.classifyPromptIntents(...args),
             },
             '../../../../src/support/serenity/prompt-import.js': {
-              loadPromptImportCsv,
-              resolveCsvPromptTags,
+              loadPromptImportCsv: (...args) => importBoundary.loadPromptImportCsv(...args),
+              resolveCsvPromptTags: (...args) => importBoundary.resolveCsvPromptTags(...args),
             },
             '../../../../src/support/serenity/handlers/prompts.js': {
               normalizePromptInput: (input) => ({ value: input, reason: null }),
-              createOnePrompt: sinon.stub(),
+              createOnePrompt: () => { throw new Error('Unexpected single create'); },
               buildCreateMetadata: (callerId) => ({ created_by: callerId }),
               makePromptTagInjector: identityInjector,
               makeIntentInjector: identityInjector,
               mapLimit: async (items, limit, mapper) => Promise.all(items.map(mapper)),
-              publishAffected: sinon.stub(),
-              buildPromptIndexByProject: typeof promptIndex === 'function'
-                ? promptIndex : sinon.stub().resolves(promptIndex),
-              findStoredPrompt,
-              isIndexError: sinon.stub().returns(false),
-              applyUpsertTagWrites,
+              buildPromptIndexByProject: (...args) => importBoundary.buildIndex(...args),
+              findStoredPrompt: (...args) => importBoundary.findStoredPrompt(...args),
+              isIndexError: () => false,
+              applyUpsertTagWrites: (...args) => importBoundary.applyUpsertTagWrites(...args),
               BULK_CREATE_CONCURRENCY: 8,
             },
             '../../../../src/support/serenity/tag-tree.js': {
-              resolveIntentValueInjection: sinon.stub(),
+              resolveIntentValueInjection: () => { throw new Error('Unexpected intent injection'); },
             },
           },
         );
-        return { ...module, applyUpsertTagWrites, createSerenityTransport };
+      });
+
+      async function loadPromptImportHandler({
+        promptIndex = new Map([['proj-1', new Map()]]),
+        findStoredPrompt = sandbox.stub().returns(null),
+        applyUpsertTagWrites = sandbox.stub().resolves(),
+        intentByTextMap = new Map([
+          ['first prompt', 'Task'],
+          ['second prompt', 'Task'],
+        ]),
+        loadPromptImportCsv = sandbox.stub().rejects(new Error('Unexpected CSV load')),
+        resolveCsvPromptTags = sandbox.stub().rejects(new Error('Unexpected CSV tags')),
+      } = {}) {
+        importBoundary = {
+          createSerenityTransport: sandbox.stub().returns(transport),
+          classifyPromptIntents: sandbox.stub().resolves(intentByTextMap),
+          buildIndex: typeof promptIndex === 'function'
+            ? promptIndex : sandbox.stub().resolves(promptIndex),
+          findStoredPrompt,
+          applyUpsertTagWrites,
+          loadPromptImportCsv,
+          resolveCsvPromptTags,
+        };
+        return { ...importModule, ...importBoundary };
       }
 
       it('fails only the CSV row whose tag resolves to existing case twins (LLMO-8979)', async () => {
@@ -605,7 +917,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         const now = 1_000_000;
         const clock = sinon.useFakeTimers(now);
         try {
-          const findStoredPrompt = sinon.stub().callsFake(() => {
+          const findStoredPrompt = sandbox.stub().callsFake(() => {
             clock.setSystemTime(now + 15 * 60 * 1000);
             return null;
           });
@@ -1012,7 +1324,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       it('reports publish failure separately from failed prompt rows', async () => {
         const { classifyPromptsHandler } = await loadPromptImportHandler();
         transport.createPromptsWithMetadata.resolves({ items: [{ id: 'prompt-1' }] });
-        transport.getPublishStatus = sinon.stub().callsFake(async () => ({
+        transport.getPublishStatus = sandbox.stub().callsFake(async () => ({
           status: 'failed',
           started_at: transport.publishProject.called
             ? '2021-01-01T00:00:00Z' : '2020-01-01T00:00:00Z',
@@ -1142,7 +1454,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       });
 
       it('preserves stored customer tags when an imported prompt updates an existing prompt', async () => {
-        const findStoredPrompt = sinon.stub().returns({
+        const findStoredPrompt = sandbox.stub().returns({
           semrushPromptId: 'stored-prompt-1',
           carryOverTagIds: ['existing-customer-tag'],
         });
@@ -1197,11 +1509,11 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
           languageCode: 'en',
           tagIds: ['customer-tag'],
         }));
-        const findStoredPrompt = sinon.stub().callsFake((projectIndex, text) => ({
+        const findStoredPrompt = sandbox.stub().callsFake((projectIndex, text) => ({
           semrushPromptId: `stored-${text}`,
           carryOverTagIds: [],
         }));
-        const applyUpsertTagWrites = sinon.stub().resolves();
+        const applyUpsertTagWrites = sandbox.stub().resolves();
         applyUpsertTagWrites.onSecondCall()
           .rejects(Object.assign(new Error('invalid tag reference'), { status: 400 }));
         const { classifyPromptsHandler } = await loadPromptImportHandler({
@@ -1223,10 +1535,10 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       });
 
       it('retries a transient replace-mode batch and publishes the recovered write', async () => {
-        const findStoredPrompt = sinon.stub().returns({
+        const findStoredPrompt = sandbox.stub().returns({
           semrushPromptId: 'stored-1', carryOverTagIds: [],
         });
-        const applyUpsertTagWrites = sinon.stub().resolves();
+        const applyUpsertTagWrites = sandbox.stub().resolves();
         applyUpsertTagWrites.onFirstCall()
           .rejects(Object.assign(new Error('upstream unavailable'), { status: 503 }));
         const { classifyPromptsHandler } = await loadPromptImportHandler({
@@ -1246,12 +1558,12 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       });
 
       it('reconciles a staged create after a lost 503 response without duplicating it', async () => {
-        const promptIndex = sinon.stub();
+        const promptIndex = sandbox.stub();
         promptIndex.onFirstCall().resolves(new Map([['proj-1', new Map()]]));
         promptIndex.onSecondCall().resolves(new Map([['proj-1', new Map([
           ['first prompt', { semrushPromptId: 'staged-1' }],
         ])]]));
-        const findStoredPrompt = sinon.stub().callsFake((index, text) => index?.get(text));
+        const findStoredPrompt = sandbox.stub().callsFake((index, text) => index?.get(text));
         const { classifyPromptsHandler } = await loadPromptImportHandler({
           promptIndex, findStoredPrompt,
         });
@@ -1271,13 +1583,13 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       });
 
       it('retries only absent creates after publishing an ambiguous 503', async () => {
-        const promptIndex = sinon.stub();
+        const promptIndex = sandbox.stub();
         promptIndex.onFirstCall().resolves(new Map([['proj-1', new Map()]]));
         promptIndex.onSecondCall().resolves(new Map([['proj-1', new Map()]]));
         promptIndex.onThirdCall().resolves(new Map([['proj-1', new Map([
           ['first prompt', { semrushPromptId: 'retried-1' }],
         ])]]));
-        const findStoredPrompt = sinon.stub().callsFake((index, text) => index?.get(text));
+        const findStoredPrompt = sandbox.stub().callsFake((index, text) => index?.get(text));
         const { classifyPromptsHandler } = await loadPromptImportHandler({
           promptIndex, findStoredPrompt,
         });
@@ -1333,7 +1645,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
           env: {},
           log: fakeLog(),
           dataAccess: dataAccessFor([project]),
-          getRemainingTimeInMillis: sinon.stub().returns(60_000),
+          getRemainingTimeInMillis: sandbox.stub().returns(60_000),
         };
         const job = makeJob({
           mode: 'promptImport',
@@ -1363,6 +1675,105 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
           message: 'Prompt import expired in the queue',
         });
       });
+    });
+  });
+
+  describe('mode: reclassifyProject — dispatch', () => {
+    let realClassifyPromptsHandler;
+
+    before(async () => {
+      ({ classifyPromptsHandler: realClassifyPromptsHandler } = await import(
+        '../../../../src/support/serenity/handlers/classify-prompts-job.js'
+      ));
+    });
+
+    it('dispatches project mode and refuses incomplete run metadata before any work', async () => {
+      const dataAccess = {
+        Brand: { findById: sandbox.stub().resolves(null) },
+        BrandSemrushProject: { allByBrandId: sandbox.stub().resolves([]) },
+        services: {},
+      };
+      const log = {
+        info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
+      };
+      const job = {
+        getId: () => 'job-1',
+        getMetadata: () => ({ mode: 'reclassifyProject', brandId: 'brand-1' }),
+      };
+
+      const error = await realClassifyPromptsHandler(
+        { env: { SEMRUSH_PROJECTS_BASE_URL: 'https://semrush.invalid' }, log, dataAccess },
+        job,
+        'token',
+      ).then(() => null, (rejection) => rejection);
+
+      expect(error, 'project mode must not fall through to prompt creation')
+        .to.be.instanceOf(Error);
+      expect(error.code).to.equal('RECLASSIFY_INVALID_METADATA');
+      expect(dataAccess.BrandSemrushProject.allByBrandId).to.not.have.been.called;
+      expect(dataAccess.Brand.findById).to.not.have.been.called;
+    });
+
+    it('replays a recorded handoff without building a vendor client', async () => {
+      const { reclassificationJobId } = await import(
+        '../../../../src/support/serenity/intent-reclassification.js'
+      );
+      const { SERENITY_INTENT_SYSTEM_PROMPT } = await import(
+        '../../../../src/support/serenity/intent-taxonomy.js'
+      );
+      const { createHash } = await import('node:crypto');
+      const scope = {
+        mode: 'reclassifyProject',
+        brandId: 'brand-1',
+        workspaceId: 'sub-workspace-1',
+        projectId: 'project-1',
+        runId: 'run-1',
+        classifierHash: createHash('sha256').update(SERENITY_INTENT_SYSTEM_PROMPT).digest('hex'),
+        preflight: { cleanDraftConfirmed: true, exclusiveEditingWindowConfirmed: true },
+      };
+      const childJobId = reclassificationJobId('run-1', 1);
+      const childMetadata = { ...scope, hop: 1, run: { cursor: 'prompt-0199' } };
+      const result = {
+        runId: 'run-1',
+        hop: 0,
+        published: true,
+        chainedJobId: childJobId,
+        projectCompletion: { status: 'IN_PROGRESS' },
+      };
+      const child = {
+        getStatus: () => 'IN_PROGRESS',
+        getMetadata: () => ({ ...childMetadata, promiseToken: { promise_token: 'child-token' } }),
+      };
+      const dataAccess = { AsyncJob: { findById: sandbox.stub().resolves(child) } };
+      const sqs = { sendMessage: sandbox.stub().resolves() };
+      const job = {
+        getId: () => 'job-1',
+        getMetadata: () => ({
+          ...scope,
+          hop: 0,
+          promiseToken: { promise_token: 'parent-token' },
+          promisePair: 'SEMRUSH',
+          handoff: { childJobId, result, metadata: childMetadata },
+        }),
+      };
+
+      const replayed = await realClassifyPromptsHandler(
+        {
+          env: { SERENITY_MARKET_JOBS_QUEUE_URL: 'https://sqs.invalid/market' },
+          log: fakeLog(),
+          dataAccess,
+          sqs,
+        },
+        job,
+        null,
+      );
+
+      expect(replayed).to.deep.equal(result);
+      expect(dataAccess.AsyncJob.findById).to.have.been.calledOnceWith(childJobId);
+      expect(sqs.sendMessage).to.have.been.calledOnceWith(
+        'https://sqs.invalid/market',
+        { jobId: childJobId, type: 'serenity-classify-prompts' },
+      );
     });
   });
 });

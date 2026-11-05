@@ -17,14 +17,17 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import yaml from 'js-yaml';
+import { AzureChatOpenAI } from '@langchain/openai';
 
 import {
+  createIntentClassifier,
   classifyIntents,
   contentToString,
   DRS_CATEGORY_SPEC,
   SYSTEM_PROMPT,
 } from '../../src/support/intent-classifier.js';
 import { INTENT_VALUES } from '../../src/support/intent.js';
+import * as serenityTaxonomy from '../../src/support/serenity/intent-taxonomy.js';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -94,8 +97,10 @@ describe('intent-classifier', () => {
       mod.createIntentClassifier({ env: ENABLED_ENV, log });
       const opts = ctorSpy.firstCall.args[0];
       expect(opts.temperature).to.equal(0);
+      expect(opts.maxTokens).to.equal(150);
       expect(opts.modelKwargs.response_format.type).to.equal('json_object');
       expect(opts.azureOpenAIApiKey).to.equal('key');
+      expect(opts.azureOpenAIApiDeploymentName).to.equal('deployment');
     });
 
     it('classifies text into a canonical bucket', async () => {
@@ -145,6 +150,77 @@ describe('intent-classifier', () => {
       expect(await classify('')).to.be.null;
       expect(await classify('   ')).to.be.null;
       expect(invoke.called).to.be.false;
+    });
+  });
+
+  describe('Serenity call deadlines', () => {
+    let sandbox;
+    let clock;
+    let invoke;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      clock = sandbox.useFakeTimers();
+      invoke = sandbox.stub(AzureChatOpenAI.prototype, 'invoke')
+        .callsFake(() => new Promise((resolve) => {
+          setTimeout(() => resolve({ content: '{"intent":"Commercial","confidence":0.9}' }), 4000);
+        }));
+    });
+
+    afterEach(async () => {
+      await clock.runAllAsync();
+      sandbox.restore();
+    });
+
+    it('accepts a four-second response with background settings', async () => {
+      const classify = createIntentClassifier(
+        { env: ENABLED_ENV, log },
+        serenityTaxonomy.SERENITY_BACKGROUND_INTENT_CATEGORY_SPEC,
+      );
+      const result = classify('Which banks offer free accounts?');
+      await clock.tickAsync(4000);
+      expect(await result).to.equal('Commercial');
+      expect(invoke.calledOnce).to.be.true;
+      expect(invoke.firstCall.args[0][0].content)
+        .to.equal(serenityTaxonomy.SERENITY_INTENT_SYSTEM_PROMPT);
+      expect(clock.countTimers()).to.equal(0);
+    });
+
+    it('discards the same four-second response with request settings', async () => {
+      const classify = createIntentClassifier(
+        { env: ENABLED_ENV, log },
+        serenityTaxonomy.SERENITY_INTENT_CATEGORY_SPEC,
+      );
+      const result = classify('Which banks offer free accounts?');
+      await clock.tickAsync(3000);
+      expect(await result).to.equal(null);
+      expect(invoke.calledOnce).to.be.true;
+      await clock.tickAsync(1000);
+      expect(await result).to.equal(null);
+      expect(clock.countTimers()).to.equal(0);
+    });
+
+    it('cuts off a background response that exceeds ten seconds', async () => {
+      invoke.callsFake(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ content: '{"intent":"Commercial","confidence":0.9}' }), 11000);
+      }));
+      const classify = createIntentClassifier(
+        { env: ENABLED_ENV, log },
+        serenityTaxonomy.SERENITY_BACKGROUND_INTENT_CATEGORY_SPEC,
+      );
+      let settled = false;
+      const result = classify('Which banks offer free accounts?').then((intent) => {
+        settled = true;
+        return intent;
+      });
+      await clock.tickAsync(9999);
+      expect(settled).to.be.false;
+      await clock.tickAsync(1);
+      expect(await result).to.equal(null);
+      expect(invoke.calledOnce).to.be.true;
+      await clock.tickAsync(1000);
+      expect(await result).to.equal(null);
+      expect(clock.countTimers()).to.equal(0);
     });
   });
 
@@ -294,6 +370,58 @@ describe('intent-classifier', () => {
       }));
       const classify = mod.createIntentClassifier({ env: ENABLED_ENV, log });
       expect(await classify('something')).to.be.null;
+    });
+  });
+
+  describe('Serenity category spec at the model boundary', () => {
+    let mod;
+    let sandbox;
+    let invoke;
+
+    before(async () => {
+      ({ mod } = await loadWithModel((messages) => invoke(messages)));
+    });
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      invoke = sandbox.stub().resolves({ content: '{"intent":"Commercial","confidence":0.9,"reasoning":"lists providers"}' });
+    });
+
+    afterEach(() => sandbox.restore());
+
+    it('sends the rendered Serenity system prompt and the clipped prompt text to the model', async () => {
+      const classify = mod.createIntentClassifier(
+        { env: ENABLED_ENV, log },
+        serenityTaxonomy.SERENITY_INTENT_CATEGORY_SPEC,
+      );
+
+      expect(await classify('x'.repeat(2500))).to.equal('Commercial');
+      expect(invoke.calledOnce).to.be.true;
+      const [system, user] = invoke.firstCall.args[0];
+      expect(system).to.deep.equal({
+        role: 'system', content: serenityTaxonomy.SERENITY_INTENT_SYSTEM_PROMPT,
+      });
+      expect(user).to.deep.equal({ role: 'user', content: 'x'.repeat(2000) });
+
+      const examples = serenityTaxonomy.SERENITY_INTENT_EXAMPLES;
+      expect(examples, 'SERENITY_INTENT_EXAMPLES export').to.be.an('array').that.is.not.empty;
+      examples.forEach((example) => {
+        expect(system.content).to.include(example.text);
+      });
+    });
+
+    it('applies the Serenity parser instead of the native remap', async () => {
+      invoke.onCall(0).resolves({ content: '{"intent":"Task","confidence":0.97}' });
+      invoke.onCall(1).resolves({ content: '{"intent":"commercial","confidence":0.97}' });
+      invoke.onCall(2).resolves({ content: '{"intent":"Task","confidence":0.49}' });
+      const classify = mod.createIntentClassifier(
+        { env: ENABLED_ENV, log },
+        serenityTaxonomy.SERENITY_INTENT_CATEGORY_SPEC,
+      );
+
+      expect(await classify('recommend one for me')).to.equal('Task');
+      expect(await classify('compare options')).to.equal(null);
+      expect(await classify('unsure')).to.equal(null);
     });
   });
 
