@@ -3826,6 +3826,8 @@ function SuggestionsController(ctx, sqs, env) {
       { key: 'promptsCount', setter: 'setPromptsCount' },
       { key: 'promptsLocation', setter: 'setPromptsLocation' },
       { key: 'insightsLocation', setter: 'setInsightsLocation' },
+      { key: 'insightsList', setter: 'setInsightsList' },
+      { key: 'pages', setter: 'setPages' },
       { key: 'startTime', setter: 'setStartTime' },
       { key: 'endTime', setter: 'setEndTime' },
       { key: 'metadata', setter: 'setMetadata' },
