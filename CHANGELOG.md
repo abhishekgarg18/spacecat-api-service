@@ -1,3 +1,15 @@
+# [1.926.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.925.1...v1.926.0) (2026-11-05)
+
+
+### Bug Fixes
+
+* **LLMO-8808:** enforce capabilities on org-scoped writes (LLMO-8797) ([#319](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/319)) ([4d9d457](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4d9d457de330db14851ef504b486e6a1ca8aaa48)), closes [#354](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/354)
+
+
+### Features
+
+* **site-traffic:** GET /sites/:siteId/site-traffic/by-dimension (11.15) ([#347](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/347)) ([f6d2b4c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f6d2b4c91983c91771d9fcda6b6e8a5d18e0d9ae)), closes [Adobe-AEM-Sites/mysticat-architecture#177](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/177) [Adobe-AEM-Sites/mysticat-data-service#168](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/168)
+
 ## [1.925.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.925.0...v1.925.1) (2026-11-05)
 
 
