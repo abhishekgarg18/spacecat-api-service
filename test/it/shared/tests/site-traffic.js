@@ -35,8 +35,14 @@ import { SITE_1_ID, SITE_2_ID, SITE_3_ID } from '../seed-ids.js';
  * without the table fails it.
  *
  * @param {(rows: object[]) => void} seedSiteTraffic - Seeds site_traffic rows (see seed.js)
+ * @param {(rows: object[]) => void} seedSiteTrafficBreakdown - Seeds breakdown rows (see seed.js)
  */
-export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraffic) {
+export default function siteTrafficTests(
+  getHttpClient,
+  resetData,
+  seedSiteTraffic,
+  seedSiteTrafficBreakdown,
+) {
   describe('Site traffic — by-url (site-wide Adobe Analytics)', () => {
     const path = (siteId, query = 'startDate=2099-01-01&endDate=2099-01-31') => (
       `/sites/${siteId}/site-traffic/by-url?${query}`
@@ -250,6 +256,131 @@ export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraff
     it('denies an org member for a product the site is not enrolled in (ASO)', async () => {
       const res = await getHttpClient().user.get(path(SITE_1_ID), ASO);
       expect(res.status).to.equal(403);
+    });
+
+    it('denies a user outside the site organization', async () => {
+      const res = await getHttpClient().user.get(path(SITE_3_ID), LLMO);
+      expect(res.status).to.equal(403);
+    });
+  });
+
+  // ── Pending: by-dimension (requires data-service image bump) ──
+  //
+  // Enable once `test/it/postgres/docker-compose.yml` pins a
+  // mysticat-data-service tag containing `site_traffic_adobe_analytics_breakdown`,
+  // `rpc_site_traffic_breakdown` and `rpc_site_traffic_breakdown_coverage`
+  // (spec 11.15). Until then PostgREST's schema cache does not know the RPCs
+  // and the calls would fail with PGRST202. Validation cases need no RPC and run now.
+  describe('Site traffic — by-dimension (site-level Adobe Analytics breakdown)', () => {
+    const path = (siteId, query = 'startDate=2099-01-01&endDate=2099-01-31&dimension=marketing_channel') => (
+      `/sites/${siteId}/site-traffic/by-dimension?${query}`
+    );
+    const LLMO = { 'x-product': 'LLMO' };
+    const ASO = { 'x-product': 'ASO' };
+
+    before(() => resetData());
+
+    it('returns 400 for a missing dimension', async () => {
+      const res = await getHttpClient().admin.get(path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31'), LLMO);
+      expect(res.status).to.equal(400);
+    });
+
+    it('returns 400 for an unknown dimension', async () => {
+      const res = await getHttpClient().admin.get(path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31&dimension=page'), LLMO);
+      expect(res.status).to.equal(400);
+    });
+
+    it('returns 400 without dates', async () => {
+      const res = await getHttpClient().admin.get(path(SITE_1_ID, 'dimension=campaign'), LLMO);
+      expect(res.status).to.equal(400);
+    });
+
+    it('returns 400 without an x-product header', async () => {
+      const res = await getHttpClient().admin.get(path(SITE_1_ID), { 'x-product': null });
+      expect(res.status).to.equal(400);
+    });
+
+    it('denies an org member for a product the site is not enrolled in (ASO)', async () => {
+      const res = await getHttpClient().user.get(path(SITE_1_ID), ASO);
+      expect(res.status).to.equal(403);
+    });
+
+    describe('RPC-backed (skipped pending data-service bump)', () => {
+      afterEach(() => seedSiteTrafficBreakdown([]));
+
+      it.skip('returns empty rows and zero coverage for a site with no data', async () => {
+        seedSiteTrafficBreakdown([]);
+        const res = await getHttpClient().admin.get(path(SITE_1_ID), LLMO);
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal({
+          startDate: '2099-01-01',
+          endDate: '2099-01-31',
+          trafficType: 'all',
+          dimension: 'marketing_channel',
+          coverage: { daysWithData: 0, firstDate: null, lastDate: null },
+          rows: [],
+        });
+      });
+
+      it.skip('aggregates per value across days, ordered by pageviews desc then value asc', async () => {
+        seedSiteTrafficBreakdown([
+          {
+            siteId: SITE_1_ID, date: '2099-01-02', dimension: 'marketing_channel', value: 'Paid Search', pageviews: 30, entries: 10, bounces: 5,
+          },
+          {
+            siteId: SITE_1_ID, date: '2099-01-03', dimension: 'marketing_channel', value: 'Paid Search', pageviews: 20, entries: 10, bounces: 0,
+          },
+          {
+            siteId: SITE_1_ID, date: '2099-01-03', dimension: 'marketing_channel', value: 'Display', pageviews: 50,
+          },
+          {
+            siteId: SITE_1_ID, date: '2099-01-03', dimension: 'marketing_channel', value: 'Email', pageviews: 10,
+          },
+          {
+            siteId: SITE_1_ID, date: '2099-01-03', dimension: 'device_type', value: 'Mobile Phone', pageviews: 999,
+          },
+          {
+            siteId: SITE_2_ID, date: '2099-01-03', dimension: 'marketing_channel', value: 'Other', pageviews: 999,
+          },
+        ]);
+        const res = await getHttpClient().admin.get(path(SITE_1_ID), LLMO);
+        expect(res.status).to.equal(200);
+        expect(res.body.coverage).to.deep.equal({ daysWithData: 2, firstDate: '2099-01-02', lastDate: '2099-01-03' });
+        expect(res.body.rows.map((r) => [r.value, r.pageviews])).to.deep.equal([
+          ['Display', 50], ['Paid Search', 50], ['Email', 10],
+        ]);
+        const paidSearch = res.body.rows.find((r) => r.value === 'Paid Search');
+        expect(paidSearch.entries).to.equal(20);
+        expect(paidSearch.bounceRate).to.equal(0.25);
+      });
+
+      it.skip('serves only paid rows and echoes trafficType=paid', async () => {
+        seedSiteTrafficBreakdown([
+          {
+            siteId: SITE_1_ID, date: '2099-01-02', dimension: 'campaign', value: 'spring', pageviews: 5, trafficType: 'paid',
+          },
+          {
+            siteId: SITE_1_ID, date: '2099-01-02', dimension: 'campaign', value: 'spring', pageviews: 40,
+          },
+        ]);
+        const res = await getHttpClient().admin.get(path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31&dimension=campaign&trafficType=paid'), LLMO);
+        expect(res.status).to.equal(200);
+        expect(res.body.trafficType).to.equal('paid');
+        expect(res.body.rows.map((r) => [r.value, r.pageviews])).to.deep.equal([['spring', 5]]);
+      });
+
+      it.skip('applies pageSize as the RPC limit', async () => {
+        seedSiteTrafficBreakdown(['a', 'b', 'c'].map((value, i) => ({
+          siteId: SITE_1_ID, date: '2099-01-02', dimension: 'device_type', value, pageviews: 10 - i,
+        })));
+        const res = await getHttpClient().admin.get(path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31&dimension=device_type&pageSize=2'), LLMO);
+        expect(res.body.rows.map((r) => r.value)).to.deep.equal(['a', 'b']);
+      });
+
+      it.skip('authorizes an org member against the declared product (LLMO enrolled)', async () => {
+        const res = await getHttpClient().enterpriseUser.get(path(SITE_1_ID), LLMO);
+        expect(res.status).to.equal(200);
+      });
     });
 
     it('denies a user outside the site organization', async () => {

@@ -828,6 +828,7 @@ export default function getRouteHandlers(
 
     // Site-wide (unfiltered) Adobe Analytics page metrics — readable by ASO.
     'GET /sites/:siteId/site-traffic/by-url': llmoMysticatController.getSiteTrafficByUrl,
+    'GET /sites/:siteId/site-traffic/by-dimension': llmoMysticatController.getSiteTrafficByDimension,
 
     // Brand Presence filter dimensions (PostgREST/mysticat-data-service)
     // spaceCatId = organization_id. brandId = 'all' for all brands, or UUID for single brand.

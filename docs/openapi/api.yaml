@@ -819,6 +819,8 @@ paths:
     $ref: './llmo-api.yaml#/llmo-referral-traffic-weeks'
   /sites/{siteId}/site-traffic/by-url:
     $ref: './llmo-api.yaml#/site-traffic-by-url'
+  /sites/{siteId}/site-traffic/by-dimension:
+    $ref: './llmo-api.yaml#/site-traffic-by-dimension'
   /org/{spaceCatId}/brands/{brandId}/fanout-report:
     $ref: './fanout-report-api.yaml#/fanout-report'
   /org/{spaceCatId}/brands/{brandId}/opportunity-views:

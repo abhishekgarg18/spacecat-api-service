@@ -11,7 +11,7 @@
  */
 
 import { ctx } from './harness.js';
-import { resetPostgres, seedSiteTraffic } from './seed.js';
+import { resetPostgres, seedSiteTraffic, seedSiteTrafficBreakdown } from './seed.js';
 import siteTrafficTests from '../shared/tests/site-traffic.js';
 
-siteTrafficTests(() => ctx.httpClient, resetPostgres, seedSiteTraffic);
+siteTrafficTests(() => ctx.httpClient, resetPostgres, seedSiteTraffic, seedSiteTrafficBreakdown);

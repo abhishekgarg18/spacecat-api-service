@@ -17776,6 +17776,115 @@ SiteTrafficByUrlRow:
     - urlPath
     - pageviews
 
+
+SiteTrafficByDimensionRow:
+  type: object
+  description: Site-level metrics for one value of the requested dimension over the window
+  properties:
+    value:
+      type: string
+      description: Dimension value (marketing channel, campaign tracking code or device type). Unspecified/None values are kept as their own row.
+      example: Paid Search
+    pageviews:
+      type: number
+      example: 5120
+    visits:
+      type: number
+      example: 4100
+    sumOfDailyVisitors:
+      type: number
+      description: >-
+        Sum of per-day visitor counts. NOT Adobe Unique Visitors: it overstates
+        the range-level figure, which Adobe deduplicates across the report range.
+      example: 3800
+    entries:
+      type: number
+      example: 3900
+    exits:
+      type: number
+      example: 3700
+    bounces:
+      type: number
+      example: 1560
+    singlePageVisits:
+      type: number
+      example: 900
+    timeSpent:
+      type: number
+      description: Total seconds spent (Adobe metrics/timespent), summed over the window
+      example: 72000
+    bounceRate:
+      type: [number, 'null']
+      description: >-
+        Derived as SUM(bounces)/SUM(entries) over the window. Null when entries
+        are zero. Do not recompute by averaging daily rates — that gives a
+        different, wrong answer.
+      example: 0.4
+    carts:
+      type: number
+      example: 210
+    cartAdditions:
+      type: number
+      example: 340
+    cartRemovals:
+      type: number
+      example: 45
+    cartViews:
+      type: number
+      example: 180
+    checkouts:
+      type: number
+      example: 120
+    orders:
+      type: number
+      example: 95
+    revenue:
+      type: number
+      example: 18450.75
+    units:
+      type: number
+      example: 140
+  required:
+    - value
+    - pageviews
+
+SiteTrafficByDimension:
+  type: object
+  description: Site-level Adobe Analytics traffic broken down by one dimension
+  properties:
+    startDate:
+      type: string
+      format: date
+      example: '2026-01-01'
+    endDate:
+      type: string
+      format: date
+      example: '2026-01-28'
+    trafficType:
+      type: string
+      enum: [all, paid]
+      description: The traffic cut `rows` and `coverage` describe (echoes the request, or `all`)
+      example: all
+    dimension:
+      type: string
+      enum: [marketing_channel, campaign, device_type]
+      description: The dimension `rows` and `coverage` describe (echoes the request)
+      example: marketing_channel
+    coverage:
+      $ref: '#/SiteTrafficCoverage'
+      description: Days of the window with imported data for this site, dimension and traffic type
+    rows:
+      type: array
+      items:
+        $ref: '#/SiteTrafficByDimensionRow'
+      description: Dimension values ordered by pageviews descending, then value ascending (deterministic), capped at the requested page size
+  required:
+    - startDate
+    - endDate
+    - trafficType
+    - dimension
+    - coverage
+    - rows
 SiteTrafficByUrl:
   type: object
   description: Site-wide (unfiltered) per-URL traffic performance

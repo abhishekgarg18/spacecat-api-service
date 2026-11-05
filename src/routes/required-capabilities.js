@@ -625,6 +625,7 @@ const routeRequiredCapabilities = {
 
   // Site-wide (unfiltered) Adobe Analytics page metrics
   'GET /sites/:siteId/site-traffic/by-url': 'site:read',
+  'GET /sites/:siteId/site-traffic/by-dimension': 'site:read',
 
   // Agentic URL classification rules
   'GET /sites/:siteId/agentic-categories': 'site:read',

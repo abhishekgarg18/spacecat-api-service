@@ -7033,6 +7033,103 @@ site-traffic-by-url:
       - api_key: []
       - session_token: []
 
+site-traffic-by-dimension:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  get:
+    tags:
+      - llmo
+    summary: Site-level traffic broken down by marketing channel, campaign or device type
+    description: |
+      Queries `rpc_site_traffic_breakdown` and `rpc_site_traffic_breakdown_coverage`
+      against `site_traffic_adobe_analytics_breakdown`: site-level Adobe Analytics
+      metrics broken down by one `dimension` (`marketing_channel`, `campaign` or
+      `device_type`), aggregated per dimension value over the date window.
+
+      Rows are ordered by pageviews descending, then value ascending, so the
+      ranking is deterministic. `trafficType` selects the `all` (default) or
+      `paid` cut; it and `dimension` are echoed, and `coverage` describes the same
+      dimension and cut.
+
+      Access control is identical to `/site-traffic/by-url`: `x-product` of `ASO`
+      or `LLMO` is required (`400` otherwise) and the caller must pass that
+      product's membership/delegation, entitlement and site enrollment checks
+      (`403` otherwise).
+
+      `startDate` and `endDate` are both required (no default window) and may
+      span at most 62 days. `dimension` is required. Invalid values return `400`.
+    operationId: getSiteTrafficByDimension
+    parameters:
+      - name: x-product
+        in: header
+        description: 'Product the caller is acting as. Must be `ASO` or `LLMO`; any other value, or a missing header, returns `400`.'
+        required: true
+        schema:
+          type: string
+          enum: [ASO, LLMO]
+      - name: startDate
+        in: query
+        description: Range start (`YYYY-MM-DD`). Required (or `start_date`); span with `endDate` must be <= 62 days.
+        schema: { type: string, format: date }
+      - name: endDate
+        in: query
+        description: Range end (`YYYY-MM-DD`). Required (or `end_date`); span with `startDate` must be <= 62 days.
+        schema: { type: string, format: date }
+      - name: start_date
+        in: query
+        description: Alias of `startDate`.
+        schema: { type: string, format: date }
+      - name: end_date
+        in: query
+        description: Alias of `endDate`.
+        schema: { type: string, format: date }
+      - name: dimension
+        in: query
+        required: true
+        description: Breakdown dimension. Any other value, or a missing one, returns `400`.
+        schema: { type: string, enum: [marketing_channel, campaign, device_type] }
+      - name: pageSize
+        in: query
+        description: 'Returns the top N rows by page views (default 100, max 1000). There is no offset or paging cursor — a larger `pageSize` is the only way to see further down the ranking. Aliases: page_size, limit'
+        schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+      - name: trafficType
+        in: query
+        description: 'Traffic cut: `all` (default) or `paid`. Any other value returns `400`; there is no fallback, because serving all traffic to a paid caller would mislabel the numbers. A blank value counts as not set. If both `trafficType` and `traffic_type` are sent, the first non-blank one is used, and the request returns `400` when both are non-blank and differ. Alias: traffic_type'
+        schema: { type: string, enum: [all, paid], default: all }
+      - name: traffic_type
+        in: query
+        description: Snake_case alias for `trafficType`.
+        schema: { type: string, enum: [all, paid] }
+    responses:
+      '200':
+        description: Site-level rows for the requested dimension
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/SiteTrafficByDimension'
+      '400':
+        description: |
+          Invalid request: missing or unsupported `x-product` header (must be `ASO` or `LLMO`),
+          a missing `startDate`/`endDate`, a span wider than 62 days, a missing or unknown
+          `dimension`, or a `trafficType` other than `all` or `paid`.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+      '401': { $ref: './responses.yaml#/401' }
+      '403':
+        description: |
+          The caller is not a member of the site's organization (and holds no active
+          delegated grant for the requested product), or the organization lacks a
+          customer-visible entitlement or a site enrollment for that product.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+      '404': { $ref: './responses.yaml#/404' }
+      '500': { $ref: './responses.yaml#/500' }
+    security:
+      - api_key: []
+      - session_token: []
+
 llmo-referral-traffic-by-url-trend:
   parameters:
     - $ref: './parameters.yaml#/siteId'

@@ -15,7 +15,10 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
-import { createSiteTrafficByUrlHandler } from '../../../src/controllers/llmo/llmo-site-traffic.js';
+import {
+  createSiteTrafficByUrlHandler,
+  createSiteTrafficByDimensionHandler,
+} from '../../../src/controllers/llmo/llmo-site-traffic.js';
 import AccessControlUtil from '../../../src/support/access-control-util.js';
 
 use(sinonChai);
@@ -884,5 +887,314 @@ describe('llmo-site-traffic by-url', () => {
     expect((await response.json()).message).to.equal('trafficType must be one of: all, paid');
     expect(context.dataAccess.Site.findById).to.not.have.been.called;
     expect(hasAccess).to.not.have.been.called;
+  });
+});
+
+describe('llmo-site-traffic by-dimension', () => {
+  let sandbox;
+  let handler;
+  let tierClient;
+
+  function dimClient(result = { data: [], error: null }, coverage = NO_COVERAGE) {
+    const rpc = sinon.stub();
+    rpc.withArgs('rpc_site_traffic_breakdown').resolves(result);
+    rpc.withArgs('rpc_site_traffic_breakdown_coverage').resolves(coverage);
+    return { rpc };
+  }
+
+  function dimContext(overrides = {}) {
+    const context = makeContext({
+      client: dimClient(),
+      ...overrides,
+      data: { dimension: 'marketing_channel', ...overrides.data },
+    });
+    context.pathInfo.suffix = `/sites/${SITE_ID}/site-traffic/by-dimension`;
+    return context;
+  }
+
+  function dimRow(overrides = {}) {
+    const row = { value: 'Paid Search', ...rpcRow(), ...overrides };
+    delete row.host;
+    delete row.url_path;
+    return row;
+  }
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    tierClient = {
+      checkValidEntitlement: sandbox.stub().resolves({
+        entitlement: entitled(), siteEnrollment: { getId: () => 'enr-1' },
+      }),
+    };
+    sandbox.stub(TierClient, 'createForSite').resolves(tierClient);
+    handler = createSiteTrafficByDimensionHandler();
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+  });
+
+  // Access
+  it('authorizes against the x-product (ASO)', async () => {
+    const hasAccess = sandbox.spy(AccessControlUtil.prototype, 'hasAccess');
+    const response = await handler(dimContext());
+    expect(response.status).to.equal(200);
+    expect(hasAccess).to.have.been.calledOnceWith(sinon.match.object, '', 'ASO');
+  });
+
+  it('authorizes against the x-product (LLMO)', async () => {
+    tierClient.checkValidEntitlement.resolves({ entitlement: entitled('LLMO'), siteEnrollment: { getId: () => 'enr-1' } });
+    const response = await handler(dimContext({ headers: { 'x-product': 'LLMO' } }));
+    expect(response.status).to.equal(200);
+    expect(TierClient.createForSite).to.have.been.calledWithMatch(sinon.match.object, sinon.match.object, 'LLMO');
+  });
+
+  it('returns 403 and never queries PostgREST when not entitled', async () => {
+    tierClient.checkValidEntitlement.resolves({});
+    const client = dimClient();
+    const context = dimContext({ client });
+    const response = await handler(context);
+    expect(response.status).to.equal(403);
+    expect(context.log.info).to.have.been.calledWithMatch(/by-dimension denied/);
+    expect(client.rpc).to.not.have.been.called;
+  });
+
+  it('returns 403 for a caller outside the site organization', async () => {
+    const authInfo = makeAuthInfo({ hasOrganization: () => false });
+    const response = await handler(dimContext({ authInfo }));
+    expect(response.status).to.equal(403);
+  });
+
+  it('returns 500 when the entitlement lookup fails for infrastructure reasons', async () => {
+    tierClient.checkValidEntitlement.rejects(new Error('connection refused'));
+    const context = dimContext();
+    const response = await handler(context);
+    expect(response.status).to.equal(500);
+    expect(context.log.error).to.have.been.calledWithMatch(/by-dimension access error.*connection refused/);
+  });
+
+  it('returns 400 when the x-product header is missing or unsupported', async () => {
+    const missing = dimContext({ headers: {} });
+    expect((await handler(missing)).status).to.equal(400);
+    expect(missing.dataAccess.Site.findById).to.not.have.been.called;
+    expect((await handler(dimContext({ headers: { 'x-product': 'ACO' } }))).status).to.equal(400);
+  });
+
+  it('returns 404 for an unknown site', async () => {
+    expect((await handler(dimContext({ site: null }))).status).to.equal(404);
+  });
+
+  // Validation
+  it('returns 400 when startDate/endDate are missing (no default window)', async () => {
+    const context = dimContext({ data: { startDate: undefined, endDate: undefined } });
+    const response = await handler(context);
+    expect(response.status).to.equal(400);
+    expect((await response.json()).message).to.equal('startDate and endDate are required');
+    expect(context.dataAccess.Site.findById).to.not.have.been.called;
+  });
+
+  it('handles a request with no query string at all', async () => {
+    const context = dimContext();
+    context.data = undefined;
+    expect((await handler(context)).status).to.equal(400);
+  });
+
+  it('accepts snake_case dates', async () => {
+    const client = dimClient();
+    const response = await handler(dimContext({
+      client,
+      data: {
+        startDate: undefined, endDate: undefined, start_date: '2026-02-01', end_date: '2026-02-10',
+      },
+    }));
+    expect(response.status).to.equal(200);
+    expect(client.rpc.firstCall.args[1]).to.include({ p_start_date: '2026-02-01', p_end_date: '2026-02-10' });
+  });
+
+  it('rejects an over-wide date range before reaching Postgres', async () => {
+    const context = dimContext({ data: { startDate: '2026-01-01', endDate: '2026-04-01' } });
+    const response = await handler(context);
+    expect(response.status).to.equal(400);
+    expect((await response.json()).message).to.match(/max is 62 days/);
+    expect(context.dataAccess.Site.findById).to.not.have.been.called;
+  });
+
+  [undefined, '', 'page', ['campaign', 'device_type']].forEach((bad) => {
+    it(`returns 400 for dimension=${JSON.stringify(bad)} before auth and DB`, async () => {
+      const hasAccess = sandbox.spy(AccessControlUtil.prototype, 'hasAccess');
+      const context = dimContext({ data: { dimension: bad }, headers: {} });
+      const response = await handler(context);
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('dimension is required and must be one of: marketing_channel, campaign, device_type');
+      expect(hasAccess).to.not.have.been.called;
+      expect(context.dataAccess.Site.findById).to.not.have.been.called;
+    });
+  });
+
+  it('logs a bounded, sanitized dimension value', async () => {
+    const context = dimContext({ data: { dimension: `bad\nvalue ${'x'.repeat(100)}` } });
+    await handler(context);
+    const [message] = context.log.info.firstCall.args;
+    expect(message).to.not.include('\n');
+    expect(message).to.not.include('x'.repeat(33));
+  });
+
+  it('normalises dimension case and whitespace', async () => {
+    const client = dimClient();
+    const response = await handler(dimContext({ client, data: { dimension: ' Device_Type ' } }));
+    expect(response.status).to.equal(200);
+    expect((await response.json()).dimension).to.equal('device_type');
+    expect(client.rpc.firstCall.args[1].p_dimension).to.equal('device_type');
+  });
+
+  it('returns 400 for an unknown trafficType before the x-product and access checks', async () => {
+    const context = dimContext({ data: { trafficType: 'owned' }, headers: {} });
+    const response = await handler(context);
+    expect(response.status).to.equal(400);
+    expect((await response.json()).message).to.equal('trafficType must be one of: all, paid');
+  });
+
+  it('returns 400 for an unknown traffic_type alias and logs it', async () => {
+    const context = dimContext({ data: { traffic_type: 'earned' } });
+    expect((await handler(context)).status).to.equal(400);
+    expect(context.log.info).to.have.been.calledWithMatch(/by-dimension rejected \(earned\)/);
+  });
+
+  it('returns 400 when trafficType and traffic_type disagree', async () => {
+    expect((await handler(dimContext({ data: { trafficType: 'all', traffic_type: 'paid' } }))).status).to.equal(400);
+  });
+
+  // RPC contract
+  it('calls rpc_site_traffic_breakdown without p_traffic_type when the caller omits it', async () => {
+    const client = dimClient();
+    const response = await handler(dimContext({ client }));
+    expect(client.rpc).to.have.been.calledTwice;
+    const [covName, covParams] = client.rpc.secondCall.args;
+    expect(covName).to.equal('rpc_site_traffic_breakdown_coverage');
+    expect(covParams).to.deep.equal({
+      p_site_id: SITE_ID,
+      p_start_date: '2026-01-01',
+      p_end_date: '2026-01-28',
+      p_dimension: 'marketing_channel',
+    });
+    const [name, params] = client.rpc.firstCall.args;
+    expect(name).to.equal('rpc_site_traffic_breakdown');
+    expect(params).to.deep.equal({
+      p_site_id: SITE_ID,
+      p_start_date: '2026-01-01',
+      p_end_date: '2026-01-28',
+      p_dimension: 'marketing_channel',
+      p_limit: 100,
+    });
+    expect(await response.json()).to.deep.equal({
+      startDate: '2026-01-01',
+      endDate: '2026-01-28',
+      trafficType: 'all',
+      dimension: 'marketing_channel',
+      coverage: { daysWithData: 0, firstDate: null, lastDate: null },
+      rows: [],
+    });
+  });
+
+  it('passes trafficType=paid (and the traffic_type alias) and echoes it', async () => {
+    for (const data of [{ trafficType: 'paid' }, { traffic_type: 'PAID' }]) {
+      const client = dimClient();
+      // eslint-disable-next-line no-await-in-loop
+      const response = await handler(dimContext({ client, data }));
+      expect(client.rpc.firstCall.args[1].p_traffic_type).to.equal('paid');
+      expect(client.rpc.secondCall.args[1].p_traffic_type).to.equal('paid');
+      // eslint-disable-next-line no-await-in-loop
+      expect((await response.json()).trafficType).to.equal('paid');
+    }
+  });
+
+  it('sends an explicit all rather than dropping it', async () => {
+    const client = dimClient();
+    await handler(dimContext({ client, data: { trafficType: 'all' } }));
+    expect(client.rpc.firstCall.args[1].p_traffic_type).to.equal('all');
+    expect(client.rpc.secondCall.args[1].p_traffic_type).to.equal('all');
+  });
+
+  it('applies pageSize with the same clamping as by-url', async () => {
+    const cases = [[{ pageSize: '25' }, 25], [{ page_size: '5000' }, 1000], [{ pageSize: 'junk' }, 100], [{ limit: '0' }, 100]];
+    for (const [data, expected] of cases) {
+      const client = dimClient();
+      // eslint-disable-next-line no-await-in-loop
+      await handler(dimContext({ client, data }));
+      expect(client.rpc.firstCall.args[1].p_limit).to.equal(expected);
+    }
+  });
+
+  it('maps every RPC column and coerces PostgREST numeric strings', async () => {
+    const client = dimClient({ data: [dimRow(), dimRow({ value: 'None', bounce_rate: null })], error: null });
+    const response = await handler(dimContext({ client }));
+    const body = await response.json();
+    expect(body.rows[0]).to.deep.equal({
+      value: 'Paid Search',
+      pageviews: 500,
+      visits: 400,
+      sumOfDailyVisitors: 350,
+      entries: 380,
+      exits: 370,
+      bounces: 50,
+      singlePageVisits: 30,
+      timeSpent: 7200,
+      bounceRate: 0.4,
+      carts: 5,
+      cartAdditions: 8,
+      cartRemovals: 2,
+      cartViews: 4,
+      checkouts: 3,
+      orders: 2,
+      revenue: 199.99,
+      units: 6,
+    });
+    expect(body.rows[1].value).to.equal('None');
+    expect(body.rows[1].bounceRate).to.equal(null);
+  });
+
+  // Errors
+  it('returns 500 when PostgREST is not configured', async () => {
+    const response = await handler(dimContext({ client: null }));
+    expect(response.status).to.equal(500);
+  });
+
+  it('returns 500 and logs the site when the RPC call rejects', async () => {
+    const client = { rpc: sinon.stub().rejects(new Error('socket hang up')) };
+    const context = dimContext({ client });
+    const response = await handler(context);
+    expect(response.status).to.equal(500);
+    expect(context.log.error).to.have.been.calledWithMatch(new RegExp(`by-dimension request failed for site ${SITE_ID}: socket hang up`));
+  });
+
+  it('returns 500 when the RPC errors', async () => {
+    const context = dimContext({ client: dimClient({ data: null, error: { message: 'boom' } }) });
+    const response = await handler(context);
+    expect(response.status).to.equal(500);
+    expect((await response.json()).message).to.equal('Failed to fetch site traffic by dimension');
+    expect(context.log.error).to.have.been.calledWithMatch(/by-dimension PostgREST error.*boom/);
+  });
+
+  it('maps coverage for the dimension and traffic type', async () => {
+    const client = dimClient(undefined, {
+      data: [{ days_with_data: '12', first_date: '2026-01-03', last_date: '2026-01-27' }],
+      error: null,
+    });
+    const body = await (await handler(dimContext({ client }))).json();
+    expect(body.coverage).to.deep.equal({ daysWithData: 12, firstDate: '2026-01-03', lastDate: '2026-01-27' });
+  });
+
+  it('falls back to zero coverage if the coverage RPC returns no row', async () => {
+    const client = dimClient(undefined, { data: [], error: null });
+    const body = await (await handler(dimContext({ client }))).json();
+    expect(body.coverage).to.deep.equal({ daysWithData: 0, firstDate: null, lastDate: null });
+  });
+
+  it('returns 500 when the coverage RPC errors', async () => {
+    const client = dimClient(undefined, { data: null, error: { message: 'no such function' } });
+    const context = dimContext({ client });
+    const response = await handler(context);
+    expect(response.status).to.equal(500);
+    expect(context.log.error).to.have.been.calledWithMatch(/by-dimension coverage PostgREST error.*no such function/);
   });
 });

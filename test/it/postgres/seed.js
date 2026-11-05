@@ -333,6 +333,29 @@ export function seedSiteTraffic(rows = []) {
 }
 
 /**
+ * Seeds `site_traffic_adobe_analytics_breakdown` rows (one per site, day,
+ * traffic type, dimension, value) into a 2099-01 IT partition. The table and
+ * `rpc_site_traffic_breakdown*` ship in a data-service release newer than the
+ * pinned IT image; only the skipped by-dimension IT cases call this.
+ * @param {object[]} rows - { siteId, date, dimension, value, pageviews,
+ *   trafficType?, entries?, bounces? }
+ */
+export function seedSiteTrafficBreakdown(rows = []) {
+  const statements = [
+    'DELETE FROM site_traffic_adobe_analytics_breakdown;',
+    "CREATE TABLE IF NOT EXISTS site_traffic_adobe_analytics_breakdown_itseed PARTITION OF site_traffic_adobe_analytics_breakdown FOR VALUES FROM ('2099-01-01') TO ('2099-02-01');",
+    ...rows.map((r) => 'INSERT INTO site_traffic_adobe_analytics_breakdown '
+      + '(site_id, traffic_date, traffic_type, dimension, value, pageviews, entries, bounces) '
+      + `VALUES ('${r.siteId}', '${r.date}', '${r.trafficType ?? 'all'}', '${r.dimension}', '${r.value}', `
+      + `${r.pageviews}, ${r.entries ?? 0}, ${r.bounces ?? 0});`),
+  ];
+  execSync(
+    `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -v ON_ERROR_STOP=1 -c "${statements.join(' ')}"`,
+    { stdio: 'pipe', timeout: 10_000 },
+  );
+}
+
+/**
  * Seeds all tables, parallelizing inserts within each FK dependency level.
  *
  * Level 0: no FK deps

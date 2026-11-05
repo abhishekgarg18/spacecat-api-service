@@ -137,6 +137,36 @@ function toNumber(value) {
 }
 
 /**
+ * Metric columns shared by every site-traffic row RPC (by_url, breakdown),
+ * converted from PostgREST snake_case strings to camelCase numbers.
+ */
+function mapMetrics(row) {
+  return {
+    pageviews: toNumber(row.pageviews),
+    visits: toNumber(row.visits),
+    // Named to match the RPC: this is a sum of per-day figures, so it
+    // overstates range-level uniques, which Adobe deduplicates.
+    sumOfDailyVisitors: toNumber(row.sum_of_daily_visitors),
+    entries: toNumber(row.entries),
+    exits: toNumber(row.exits),
+    bounces: toNumber(row.bounces),
+    singlePageVisits: toNumber(row.single_page_visits),
+    timeSpent: toNumber(row.time_spent),
+    // Derived by the RPC as SUM(bounces)/SUM(entries); null when entries
+    // are zero. Never recompute it by averaging daily rates.
+    bounceRate: toNumber(row.bounce_rate),
+    carts: toNumber(row.carts),
+    cartAdditions: toNumber(row.cart_additions),
+    cartRemovals: toNumber(row.cart_removals),
+    cartViews: toNumber(row.cart_views),
+    checkouts: toNumber(row.checkouts),
+    orders: toNumber(row.orders),
+    revenue: toNumber(row.revenue),
+    units: toNumber(row.units),
+  };
+}
+
+/**
  * A coverage row from a current data service always carries the total_*
  * columns (0 for an empty window). A missing column means an older data
  * service, so report null rather than a misleading zero. With no row at all
@@ -300,27 +330,147 @@ export function createSiteTrafficByUrlHandler() {
       rows: rows.map((row) => ({
         host: row.host ?? '',
         urlPath: row.url_path,
-        pageviews: toNumber(row.pageviews),
-        visits: toNumber(row.visits),
-        // Named to match the RPC: this is a sum of per-day figures, so it
-        // overstates range-level uniques, which Adobe deduplicates.
-        sumOfDailyVisitors: toNumber(row.sum_of_daily_visitors),
-        entries: toNumber(row.entries),
-        exits: toNumber(row.exits),
-        bounces: toNumber(row.bounces),
-        singlePageVisits: toNumber(row.single_page_visits),
-        timeSpent: toNumber(row.time_spent),
-        // Derived by the RPC as SUM(bounces)/SUM(entries); null when entries
-        // are zero. Never recompute it by averaging daily rates.
-        bounceRate: toNumber(row.bounce_rate),
-        carts: toNumber(row.carts),
-        cartAdditions: toNumber(row.cart_additions),
-        cartRemovals: toNumber(row.cart_removals),
-        cartViews: toNumber(row.cart_views),
-        checkouts: toNumber(row.checkouts),
-        orders: toNumber(row.orders),
-        revenue: toNumber(row.revenue),
-        units: toNumber(row.units),
+        ...mapMetrics(row),
+      })),
+    });
+  };
+}
+
+// The breakdown dimensions the data service stores (one per row). Required:
+// there is no sensible default, and a missing one is a caller bug.
+const DIMENSIONS = ['marketing_channel', 'campaign', 'device_type'];
+
+function parseDimension(raw) {
+  const value = raw == null ? '' : String(raw).trim().toLowerCase();
+  if (!DIMENSIONS.includes(value)) {
+    return { error: `dimension is required and must be one of: ${DIMENSIONS.join(', ')}` };
+  }
+  return { value };
+}
+
+/**
+ * GET /sites/:siteId/site-traffic/by-dimension
+ *
+ * Site-level Adobe Analytics metrics broken down by one dimension
+ * (marketing channel, campaign or device type) over a date window, ranked by
+ * page views. Same auth, x-product rule and date guardrail as by-url.
+ */
+export function createSiteTrafficByDimensionHandler() {
+  return async function getSiteTrafficByDimension(context) {
+    const { log, dataAccess } = context;
+    const { Site } = dataAccess;
+
+    if (!Site?.postgrestService) {
+      log.error('Site traffic APIs require PostgREST (DATA_SERVICE_PROVIDER=postgres)');
+      return internalServerError('Site traffic data is not available. PostgreSQL data service is required.');
+    }
+
+    const q = context.data || {};
+    const startDate = q.startDate ?? q.start_date;
+    const endDate = q.endDate ?? q.end_date;
+    // Unlike by-url there is no default window: both dates are required.
+    if (startDate == null || endDate == null) {
+      log.info('Site traffic by-dimension rejected: missing startDate/endDate');
+      return badRequest('startDate and endDate are required');
+    }
+    const rangeError = checkDateRange(q);
+    if (rangeError) {
+      log.info(`Site traffic by-dimension rejected (date range guardrail): ${rangeError}`);
+      return badRequest(rangeError);
+    }
+
+    const dimension = parseDimension(q.dimension);
+    if (dimension.error) {
+      log.info(`Site traffic by-dimension rejected (${sanitizeForLog(q.dimension)}): ${dimension.error}`);
+      return badRequest(dimension.error);
+    }
+
+    const trafficType = parseTrafficType(q.trafficType, q.traffic_type);
+    if (trafficType.error) {
+      log.info(`Site traffic by-dimension rejected (${sanitizeForLog(q.trafficType ?? q.traffic_type)}): ${trafficType.error}`);
+      return badRequest(trafficType.error);
+    }
+
+    const product = context.pathInfo?.headers?.[X_PRODUCT_HEADER];
+    if (!ALLOWED_PRODUCTS.includes(product)) {
+      log.info(`Site traffic by-dimension rejected (${X_PRODUCT_HEADER}: ${sanitizeForLog(product)})`);
+      return badRequest(`Product code required in ${X_PRODUCT_HEADER} header (one of: ${ALLOWED_PRODUCTS.join(', ')})`);
+    }
+
+    const { siteId } = context.params;
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+
+    const accessControlUtil = AccessControlUtil.fromContext(context);
+    let allowed;
+    try {
+      allowed = await accessControlUtil.hasAccess(site, '', product);
+    } catch (e) {
+      if (!isEntitlementDenial(e)) {
+        log.error(`Site traffic by-dimension access error for site ${siteId}, product ${product}: ${e.message}`);
+        return internalServerError('Access validation failed');
+      }
+      log.info(`Site traffic by-dimension denied for site ${siteId}, product ${product}: ${e.message}`);
+      allowed = false;
+    }
+    if (!allowed) {
+      return forbidden(`Access denied: a valid ${product} entitlement for this site is required to view site traffic data`);
+    }
+
+    const limit = parseLimit(q.pageSize ?? q.page_size ?? q.limit);
+    // p_traffic_type only when the caller set it; the RPC defaults to 'all'.
+    const rpcParams = {
+      p_site_id: siteId,
+      p_start_date: startDate,
+      p_end_date: endDate,
+      p_dimension: dimension.value,
+      ...(trafficType.value ? { p_traffic_type: trafficType.value } : {}),
+    };
+
+    // Rows and coverage share one parameter set (minus p_limit), so they can
+    // never mix dimensions or traffic types; run them together like by-url.
+    let result;
+    let coverageResult;
+    try {
+      [result, coverageResult] = await Promise.all([
+        Site.postgrestService.rpc('rpc_site_traffic_breakdown', { ...rpcParams, p_limit: limit }),
+        Site.postgrestService.rpc('rpc_site_traffic_breakdown_coverage', rpcParams),
+      ]);
+    } catch (e) {
+      log.error(`Site traffic by-dimension request failed for site ${siteId}: ${e.message}`);
+      return internalServerError('Failed to fetch site traffic by dimension');
+    }
+    const { data, error } = result;
+    if (error) {
+      log.error(`Site traffic by-dimension PostgREST error for site ${siteId}: ${error.message}`);
+      return internalServerError('Failed to fetch site traffic by dimension');
+    }
+    if (coverageResult.error) {
+      log.error(`Site traffic by-dimension coverage PostgREST error for site ${siteId}: ${coverageResult.error.message}`);
+      return internalServerError('Failed to fetch site traffic by dimension');
+    }
+
+    /* c8 ignore next — PostgREST guarantees non-null data when error is null */
+    const rows = data ?? [];
+    // The RPC always returns exactly one row; fall back to "no data" defensively.
+    const coverageRow = coverageResult.data?.[0] ?? {};
+    return ok({
+      startDate,
+      endDate,
+      trafficType: trafficType.value ?? DEFAULT_TRAFFIC_TYPE,
+      dimension: dimension.value,
+      // Days with rows for this dimension and traffic type in the window.
+      coverage: {
+        daysWithData: toNumber(coverageRow.days_with_data) ?? 0,
+        firstDate: coverageRow.first_date ?? null,
+        lastDate: coverageRow.last_date ?? null,
+      },
+      // Ordered by the RPC: pageviews desc, then value asc (deterministic).
+      rows: rows.map((row) => ({
+        value: row.value,
+        ...mapMetrics(row),
       })),
     });
   };

@@ -560,6 +560,7 @@ const routeFacsCapabilities = {
       // Site-wide (unfiltered) Adobe Analytics page metrics. Cross-product:
       // also listed under ASO below, like the paid traffic routes.
       'GET /sites/:siteId/site-traffic/by-url': 'llmo/can_view',
+      'GET /sites/:siteId/site-traffic/by-dimension': 'llmo/can_view',
 
       // Site LLMO surfaces — read side
       'GET /sites/:siteId/llmo/brand-claims': 'llmo/can_view',
@@ -1252,6 +1253,7 @@ const routeFacsCapabilities = {
       // an ASO caller passes here — the referral-traffic routes hardcode 'LLMO'
       // and would 403 one.
       'GET /sites/:siteId/site-traffic/by-url': 'aso/can_view',
+      'GET /sites/:siteId/site-traffic/by-dimension': 'aso/can_view',
 
       // Paid traffic (full surface)
       'GET /sites/:siteId/traffic/paid': 'aso/can_view',
