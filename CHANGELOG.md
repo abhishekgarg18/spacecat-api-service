@@ -1,3 +1,15 @@
+# [1.924.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.923.0...v1.924.0) (2026-11-05)
+
+
+### Bug Fixes
+
+* bump spacecat-shared-data-access to 5.1.1 (page_impact geo-experiment type) ([#381](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/381)) ([bcb504a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/bcb504ab5ab96950ddde0aa8d32533676c0089e3))
+
+
+### Features
+
+* align Prompt Library intents (LLMO-8568) ([#302](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/302)) ([ab447fe](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ab447fe794d5845c625f31361268bb54a71ad69c))
+
 # [1.923.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.922.0...v1.923.0) (2026-11-05)
 
 
