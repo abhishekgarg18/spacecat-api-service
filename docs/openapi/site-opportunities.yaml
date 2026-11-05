@@ -902,22 +902,24 @@ site-geo-experiments:
     operationId: createGeoExperiment
     summary: Create a geo experiment
     description: |
-      Creates a GeoExperiment of the given `type`, decoupled from the edge-deploy flow.
-      Unlike the edge-deploy endpoint, this creates the experiment record — and, for
-      optimize-at-source, an atomic strategy so the experiment appears in the Opportunity
-      Workspace — but it does not deploy suggestions or mutate suggestion state. It is
-      the entry point for experiment types whose deployment happens elsewhere (e.g.
-      optimize-at-source, where the change is applied at source and the customer publishes
-      it). The measurement schedule is resolved from the EXPERIMENT_SCHEDULE_CONFIG
-      environment configuration, not from the request body.
+      Creates an `optimize_at_source` GeoExperiment, decoupled from the edge-deploy flow (which
+      has its own endpoint and controls; `onsite_opportunity_deployment` is not accepted here).
+      This creates the experiment record and an atomic strategy so the experiment appears in
+      the Opportunity Workspace; it does not deploy suggestions or mutate suggestion state. The
+      change is applied at source and the customer publishes it. These experiments run no prompts
+      and no DRS schedule, so no schedule configuration or ChatGPT Paid eligibility applies; a
+      `scheduleConfig` in the request metadata is ignored.
 
-      For `optimize_at_source`, `opportunityId` and a non-empty `suggestionIds` are required.
-      The live pages to track are derived server-side from those suggestions (each suggestion's
-      `url`, else `pageUrl`; de-duplicated) and stored in `metadata.deployedUrls`; any
-      `deployedUrls` in the request metadata is overridden. The opportunity must belong to the
-      site and every suggestion to that opportunity. No baseline is written at create; the
-      experiment starts at its type's initial phase (`oas_initiated` for `optimize_at_source`)
-      and the experimentation engine collects the baseline on its first tick.
+      `opportunityId` and a non-empty `suggestionIds` are required. The live pages to track are
+      derived server-side from those suggestions (each suggestion's `url`, else `pageUrl`, else
+      `targetUrl`; de-duplicated). The opportunity must belong to the site and every suggestion
+      to that opportunity. No baseline is written at create; the experimentation engine collects
+      it on its first tick.
+
+      For `meta-tags` and `llm-content-gaps` opportunities the experiment is stored as
+      `page_impact` (with a `pages` entry per tracked page), and the response reports that stored
+      type. For other opportunity types the pages are stored in `metadata.deployedUrls`, the type
+      stays `optimize_at_source` and the phase is `oas_initiated`.
     tags:
       - geo-experiments
     requestBody:
@@ -928,26 +930,28 @@ site-geo-experiments:
             type: object
             required:
               - type
+              - opportunityId
+              - suggestionIds
             properties:
               type:
                 type: string
-                description: The experiment type (must be a supported GeoExperiment type).
+                enum:
+                  - optimize_at_source
+                description: The experiment type (only `optimize_at_source` is created here).
               name:
                 type: string
                 description: Optional display name; a default is derived when omitted.
               opportunityId:
                 type: string
                 format: uuid
-                description: Optional linked opportunity id.
-              opportunityType:
-                type: string
-                description: Optional opportunity type, used for name defaults and schedule resolution.
+                description: The opportunity the suggestions belong to (required).
               suggestionIds:
                 type: array
                 items:
                   type: string
                   format: uuid
-                description: Optional suggestion ids the experiment targets.
+                minItems: 1
+                description: The suggestions being published (required); their pages are tracked.
               metadata:
                 type: object
                 description: Optional free-form metadata attached to the experiment.
@@ -1564,6 +1568,8 @@ GeoExperiment:
       type: string
       enum:
         - onsite_opportunity_deployment
+        - optimize_at_source
+        - page_impact
     status:
       type: string
       description: High-level experiment state
@@ -1589,6 +1595,19 @@ GeoExperiment:
         - post_extension_analysis_done
         - post_extension_impact_measurement_started
         - post_extension_impact_measurement_done
+        - oas_initiated
+        - oas_baseline_started
+        - oas_baseline_done
+        - oas_awaiting_publish
+        - oas_publish_verified
+        - oas_post_snapshot
+        - oas_completed
+        - initiated
+        - baseline
+        - awaiting_live
+        - measuring
+        - completed
+        - failed
     siteId:
       type: string
       format: uuid
@@ -1632,6 +1651,38 @@ GeoExperiment:
         One insights document per measurement window (baseline, post-analysis, extensions),
         ascending by `window`. An experiment that only has the legacy `insightsLocation` key
         lists it as the window 1 entry. Empty until the first document is written.
+    pages:
+      type:
+        - array
+        - 'null'
+      description: |
+        `page_impact` experiments (meta-tags and content-gap changes published at source): one entry
+        per tracked page with its own `phase` (`initiated`, `baseline`, `awaiting_live`, `measuring`,
+        `completed` or `failed`) and its `opportunities`. Null for other experiment types. Impact
+        metrics are not stored here; they use `insightsList`.
+      items:
+        type: object
+        properties:
+          url:
+            type: string
+          phase:
+            type: string
+          startedAt:
+            type:
+              - string
+              - 'null'
+          liveAt:
+            type:
+              - string
+              - 'null'
+          completedAt:
+            type:
+              - string
+              - 'null'
+          opportunities:
+            type: array
+            items:
+              type: object
     metadata:
       type:
         - object

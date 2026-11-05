@@ -338,25 +338,19 @@ export default function geoExperimentTests(getHttpClient, resetData) {
   });
 
   describe('Geo experiment create', () => {
-    const TYPE = 'onsite_opportunity_deployment';
+    // Only optimize_at_source is created through this endpoint (edge-deploy has its own flow).
+    const TYPE = 'optimize_at_source';
     const create = (siteId, body) => getHttpClient().user.post(`/sites/${siteId}/geo-experiments`, body);
 
     before(resetData);
 
-    it('creates an experiment (201) for a supported type with an owned opportunity and suggestion', async () => {
+    it('rejects the edge-deploy type, which has its own creation flow (400)', async () => {
       const response = await create(SITE_1_ID, {
-        type: TYPE,
+        type: 'onsite_opportunity_deployment',
         opportunityId: OPPTY_1_ID,
         suggestionIds: [SUGG_1_ID],
-        metadata: { deployedUrls: ['https://evil.example.com'] },
       });
-      expect(response.status).to.equal(201);
-      expect(response.body.type).to.equal(TYPE);
-      expect(response.body.siteId).to.equal(SITE_1_ID);
-      expect(response.body.opportunityId).to.equal(OPPTY_1_ID);
-      expect(response.body.suggestionIds).to.deep.equal([SUGG_1_ID]);
-      expect(response.body.metadata).to.not.have.property('deployedUrls');
-      expect(response.body.metadata.scheduleConfig.post.expiryMs).to.equal(1209600000);
+      expect(response.status).to.equal(400);
     });
 
     it('denies a user creating an experiment on another org\'s site (403)', async () => {

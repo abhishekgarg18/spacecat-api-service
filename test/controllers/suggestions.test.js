@@ -12487,9 +12487,8 @@ describe('Suggestions Controller', () => {
   });
 
   describe('createGeoExperiment', () => {
-    // Uses onsite_opportunity_deployment (present in the installed model enum) to exercise the
-    // generic, type-driven create path independent of the OPTIMIZE_AT_SOURCE shared-release timing.
-    const EXP_TYPE = 'onsite_opportunity_deployment';
+    // Only optimize_at_source is created through this endpoint (edge-deploy has its own flow).
+    const EXP_TYPE = 'optimize_at_source';
     const scheduleEnv = {
       EXPERIMENT_SCHEDULE_CONFIG: JSON.stringify({
         [EXP_TYPE]: {
@@ -12542,6 +12541,12 @@ describe('Suggestions Controller', () => {
       expect(response.status).to.equal(400);
     });
 
+    it('rejects the edge-deploy type, which has its own creation flow', async () => {
+      const response = await run({ siteId: SITE_ID }, { type: 'onsite_opportunity_deployment' });
+      expect(response.status).to.equal(400);
+      expect(mockSuggestionDataAccess.GeoExperiment.create.called).to.be.false;
+    });
+
     it('returns badRequest for an unknown type', async () => {
       const response = await run({ siteId: SITE_ID }, { type: 'nope' });
       expect(response.status).to.equal(400);
@@ -12574,12 +12579,6 @@ describe('Suggestions Controller', () => {
       expect(response.status).to.equal(403);
     });
 
-    it('returns badRequest when schedule config is missing for the type', async () => {
-      const response = await run({ siteId: SITE_ID }, { type: EXP_TYPE }, { EXPERIMENT_SCHEDULE_CONFIG: '{}' });
-      expect(response.status).to.equal(400);
-      expect(mockSuggestionDataAccess.GeoExperiment.create.called).to.be.false;
-    });
-
     const stubOwnedOpportunity = (oppSiteId = SITE_ID) => {
       mockSuggestionDataAccess.Opportunity.findById = sandbox.stub()
         .resolves({ getSiteId: () => oppSiteId, getType: () => 'headings' });
@@ -12610,59 +12609,6 @@ describe('Suggestions Controller', () => {
         type: EXP_TYPE, suggestionIds: [SUGGESTION_IDS[0]],
       });
       expect(response.status).to.equal(400);
-    });
-
-    it('drops engine-owned keys from caller metadata', async () => {
-      const response = await run({ siteId: SITE_ID }, {
-        type: EXP_TYPE,
-        metadata: {
-          issues: ['x'], deployedUrls: ['https://evil'], snapshotsLocation: 's3://x', publishCheck: {}, postWindow: {},
-        },
-      });
-      expect(response.status).to.equal(201);
-      const { metadata } = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
-      expect(metadata.issues).to.deep.equal(['x']);
-      ['deployedUrls', 'snapshotsLocation', 'publishCheck', 'postWindow'].forEach((key) => {
-        expect(metadata).to.not.have.property(key);
-      });
-    });
-
-    it('creates the experiment (201) with schedule config stamped into metadata', async () => {
-      stubOwnedOpportunity();
-      const response = await run({ siteId: SITE_ID }, {
-        type: EXP_TYPE,
-        name: 'My Experiment',
-        opportunityId: OPPORTUNITY_ID,
-        suggestionIds: [SUGGESTION_IDS[0]],
-        metadata: { issues: ['x'] },
-      });
-      expect(response.status).to.equal(201);
-      const body = await response.json();
-      expect(body.id).to.equal('new-exp-1');
-      expect(body.name).to.equal('My Experiment');
-      expect(body.type).to.equal(EXP_TYPE);
-      expect(body.status).to.equal('GENERATING_BASELINE');
-
-      const args = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
-      expect(args.opportunityId).to.equal(OPPORTUNITY_ID);
-      expect(args.metadata.issues).to.deep.equal(['x']);
-      expect(args.metadata.scheduleConfig.post.expiryMs).to.equal(1209600000);
-      expect(args.updatedBy).to.equal('test@test.com');
-    });
-
-    it('derives a default name and omits opportunityId when not supplied', async () => {
-      const response = await run({ siteId: SITE_ID }, { type: EXP_TYPE });
-      expect(response.status).to.equal(201);
-      const args = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
-      expect(args.name).to.be.a('string').and.not.empty;
-      expect(args).to.not.have.property('opportunityId');
-      expect(args.suggestionIds).to.deep.equal([]);
-    });
-
-    it('returns 500 when creation yields no id', async () => {
-      mockSuggestionDataAccess.GeoExperiment.create = sandbox.stub().resolves({});
-      const response = await run({ siteId: SITE_ID }, { type: EXP_TYPE });
-      expect(response.status).to.equal(500);
     });
 
     describe('optimize_at_source create', () => {
@@ -12758,8 +12704,97 @@ describe('Suggestions Controller', () => {
         expect(args.metadata.deployedUrls).to.deep.equal([PAGE_A, PAGE_B]);
         expect(args.opportunityId).to.equal(OPPORTUNITY_ID);
         expect(args.suggestionIds).to.deep.equal(SUGGESTION_IDS);
-        // Schedule config is still stamped alongside.
-        expect(args.metadata.scheduleConfig.post.expiryMs).to.equal(1209600000);
+        // No DRS schedule config / ChatGPT Paid state: these experiments run no prompts.
+        expect(args.metadata).to.not.have.property('scheduleConfig');
+      });
+
+      it('drops engine-owned keys from caller metadata and ignores a stated opportunityType', async () => {
+        const response = await runOas(
+          { s3Client: { send: putStub }, s3Bucket: 'b', PutObjectCommand: StubPutObjectCommand },
+          {
+            type: OAS_TYPE,
+            opportunityId: OPPORTUNITY_ID,
+            suggestionIds: [SUGGESTION_IDS[0]],
+            // The opportunity is `headings`; the caller's claim must not choose the schedule or name.
+            opportunityType: 'meta-tags',
+            metadata: {
+              issues: ['x'],
+              urls: ['https://evil'],
+              deployedUrls: ['https://evil'],
+              highImpactSuggestionIds: ['x'],
+              oaeValidationJobs: {},
+              chatgptPaidEligibility: {},
+              extension: { enabled: true },
+              scheduleConfig: { post: { providerIds: ['openai_web_search'] } },
+              isDemo: false,
+            },
+          },
+        );
+        expect(response.status).to.equal(201);
+        const args = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
+        expect(args.metadata.issues).to.deep.equal(['x']);
+        ['urls', 'highImpactSuggestionIds', 'oaeValidationJobs', 'chatgptPaidEligibility', 'extension', 'scheduleConfig']
+          .forEach((key) => expect(args.metadata).to.not.have.property(key));
+        // deployedUrls is the engine's own key: re-derived from the suggestions, never the caller's.
+        expect(args.metadata.deployedUrls).to.deep.equal([PAGE_A]);
+        expect(args.metadata.isDemo).to.be.true;
+        expect(args.type).to.equal(OAS_TYPE);
+      });
+
+      it('returns 500 when creation yields no id', async () => {
+        mockSuggestionDataAccess.GeoExperiment.create = sandbox.stub().resolves({});
+        const response = await runOas(
+          { s3Client: { send: putStub }, s3Bucket: 'b', PutObjectCommand: StubPutObjectCommand },
+          { type: OAS_TYPE, opportunityId: OPPORTUNITY_ID, suggestionIds: [SUGGESTION_IDS[0]] },
+        );
+        expect(response.status).to.equal(500);
+      });
+
+      describe('meta-tags and content gaps are served as page_impact', () => {
+        const useOpportunity = (type, data) => {
+          const suggestion = (id, d) => ({ getId: () => id, getData: () => d });
+          mockSuggestionDataAccess.Opportunity.findById = sandbox.stub()
+            .resolves({ getSiteId: () => SITE_ID, getType: () => type });
+          mockSuggestionDataAccess.Suggestion.allByOpportunityId = sandbox.stub()
+            .resolves(SUGGESTION_IDS.map((id, i) => suggestion(id, data[i])));
+        };
+        const s3 = () => ({
+          s3Client: { send: putStub },
+          s3Bucket: 'test-bucket',
+          PutObjectCommand: StubPutObjectCommand,
+        });
+
+        it('creates a page_impact experiment with one page per suggestion URL', async () => {
+          useOpportunity('meta-tags', [{ url: PAGE_A }, { pageUrl: PAGE_A }, { url: PAGE_B }]);
+          const response = await runOas(s3());
+          expect(response.status).to.equal(201);
+          // The response reports the stored type, like every later read.
+          expect((await response.json()).type).to.equal('page_impact');
+
+          const args = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
+          expect(args.type).to.equal('page_impact');
+          expect(args.phase).to.equal('initiated');
+          expect(args.pages.map((page) => page.url)).to.deep.equal([PAGE_A, PAGE_B]);
+          expect(args.pages[0].opportunities[0]).to.include({
+            opportunityId: OPPORTUNITY_ID, opportunityType: 'meta-tags', surface: 'source',
+          });
+          // Each page carries only its own suggestions, not the whole request's.
+          expect(args.pages[0].opportunities[0].suggestionIds)
+            .to.deep.equal([SUGGESTION_IDS[0], SUGGESTION_IDS[1]]);
+          expect(args.pages[1].opportunities[0].suggestionIds).to.deep.equal([SUGGESTION_IDS[2]]);
+          expect(args.metadata).to.not.have.property('deployedUrls');
+          expect(args.metadata.isDemo).to.be.true;
+          expect(args.metadata).to.not.have.property('scheduleConfig');
+          expect(createAtomicStrategyStub.calledOnce).to.be.true;
+        });
+
+        it('resolves a content-gap suggestion page from targetUrl', async () => {
+          useOpportunity('llm-content-gaps', [{ targetUrl: PAGE_B }, { targetUrl: PAGE_B }, {}]);
+          const response = await runOas(s3());
+          expect(response.status).to.equal(201);
+          const args = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
+          expect(args.pages.map((page) => page.url)).to.deep.equal([PAGE_B]);
+        });
       });
 
       it('ignores a caller-supplied isDemo and only honours the env allow-list', async () => {
@@ -12874,24 +12909,6 @@ describe('Suggestions Controller', () => {
         const s3 = { s3Client: { send: putStub }, s3Bucket: 'b', PutObjectCommand: StubPutObjectCommand };
         await runOas(s3, { type: OAS_TYPE });
         expect(createAtomicStrategyStub.called).to.be.false;
-      });
-
-      it('does not touch S3 for other experiment types', async () => {
-        const response = await suggestionsController.createGeoExperiment({
-          ...context,
-          env: scheduleEnv,
-          s3: {
-            s3Client: { send: putStub },
-            s3Bucket: 'test-bucket',
-            PutObjectCommand: StubPutObjectCommand,
-          },
-          params: { siteId: SITE_ID },
-          data: { type: EXP_TYPE },
-        });
-        expect(response.status).to.equal(201);
-        expect(putStub.called).to.be.false;
-        const args = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
-        expect(args).to.not.have.property('insightsList');
       });
     });
   });
@@ -13150,18 +13167,19 @@ describe('Suggestions Controller', () => {
       const metric = (value, baseline) => ({
         value, baseline, change: value - baseline, changePct: 0, improved: true, direction: 'up',
       });
+      const KEY = `geo-experiments/${SITE_ID}/${GEO_EXP_ID}-insights`;
       const docs = {
-        'k/baseline.json': { type: 'baseline', day: 0, metrics: { searchClicks: metric(1020, 1020) } },
-        'k/post-day-1.json': { type: 'post', day: 1, metrics: { searchClicks: metric(1050, 1020) } },
-        'k/post-day-5.json': { type: 'post', day: 5, metrics: { searchClicks: metric(1180, 1020) } },
+        [`${KEY}/baseline.json`]: { type: 'baseline', day: 0, metrics: { searchClicks: metric(1020, 1020) } },
+        [`${KEY}/post-day-1.json`]: { type: 'post', day: 1, metrics: { searchClicks: metric(1050, 1020) } },
+        [`${KEY}/post-day-5.json`]: { type: 'post', day: 5, metrics: { searchClicks: metric(1180, 1020) } },
       };
       mockGeoExperiment.getType = () => 'optimize_at_source';
       mockGeoExperiment.getInsightsLocation = () => null;
       // Deliberately out of order: the response must come back ordered by day.
       mockGeoExperiment.getInsightsList = () => [
-        { window: 5, type: 'post_analysis', location: 'k/post-day-5.json' },
-        { window: 0, type: 'baseline', location: 'k/baseline.json' },
-        { window: 1, type: 'post_analysis', location: 'k/post-day-1.json' },
+        { window: 5, type: 'post_analysis', location: `${KEY}/post-day-5.json` },
+        { window: 0, type: 'baseline', location: `${KEY}/baseline.json` },
+        { window: 1, type: 'post_analysis', location: `${KEY}/post-day-1.json` },
       ];
       const reads = [];
       context.s3.s3Client.send.callsFake(async (command) => {
@@ -13184,6 +13202,36 @@ describe('Suggestions Controller', () => {
       // Read from the services bucket the engine writes to, not the Mystique bucket.
       expect(reads).to.have.length(3);
       reads.forEach((r) => expect(r.bucket).to.equal('test-bucket'));
+    });
+
+    it('reads only insights under the site\'s own prefix, for optimize-at-source and page_impact', async () => {
+      const KEY = `geo-experiments/${SITE_ID}/${GEO_EXP_ID}-insights`;
+      const reads = [];
+      mockGeoExperiment.getType = () => 'page_impact';
+      mockGeoExperiment.getInsightsLocation = () => null;
+      mockGeoExperiment.getInsightsList = () => [
+        { window: 0, type: 'baseline', location: `${KEY}/page-impact-baseline.json` },
+        { window: 1, type: 'post_analysis', location: 'geo-experiments/other-site/x/secret.json' },
+        { window: 2, type: 'post_extension_1', location: undefined },
+      ];
+      context.s3.s3Client.send.callsFake(async (command) => {
+        reads.push(command.Key);
+        if (!command.Key.endsWith('page-impact-baseline.json')) {
+          throw new Error('NoSuchKey');
+        }
+        return {
+          Body: { transformToString: async () => JSON.stringify({ stage: 'baseline', pages: {} }) },
+        };
+      });
+
+      const response = await suggestionsController.getGeoExperiment({
+        ...context,
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+        data: { includeInsights: 'true' },
+      });
+      expect(response.status).to.equal(200);
+      expect((await response.json()).insights).to.deep.equal([{ stage: 'baseline', pages: {} }]);
+      expect(reads.some((key) => key.includes('other-site'))).to.be.false;
     });
 
     it('does not include insights unless includeInsights=true', async () => {

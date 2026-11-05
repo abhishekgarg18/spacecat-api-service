@@ -42,13 +42,52 @@ export const OAS_DEPLOYED_URLS_KEY = GeoExperiment.METADATA_KEYS.DEPLOYED_URLS;
 
 /**
  * The page a suggestion applies to: `url`, falling back to `pageUrl` (heading suggestions carry
- * both). llmo-experimentation-engine matches suggestions to deployed URLs with the same rule
- * (`suggestionPageUrl` in its utils/oas-publish-check.js) — keep the two in sync.
+ * both), then `targetUrl` (content-gap suggestions carry only that). llmo-experimentation-engine
+ * matches suggestions to deployed URLs with the same rule (`suggestionPageUrl` in its
+ * utils/oas-publish-check.js) — keep the two in sync.
  *
  * @param {object} data - suggestion.getData()
  * @returns {string|undefined}
  */
-export const suggestionPageUrl = (data) => data?.url || data?.pageUrl || undefined;
+export const suggestionPageUrl = (data) => data?.url || data?.pageUrl || data?.targetUrl
+  || undefined;
+
+/**
+ * Page-impact: the workflow that measures meta-tags and content-gap (`llm-content-gaps`) changes
+ * published at source. `page_impact` is a local type literal (the DB `type`/`phase` columns are
+ * free text); an optimize-at-source request for one of these opportunity types creates it.
+ */
+export const PAGE_IMPACT_TYPE = 'page_impact';
+export const PAGE_IMPACT_INITIAL_PHASE = 'initiated';
+export const PAGE_IMPACT_OPPORTUNITY_TYPES = new Set(['meta-tags', 'llm-content-gaps']);
+
+/**
+ * The `pages` column of a new page-impact experiment: one entry per page the suggestions apply to,
+ * each carrying the opportunity with only that page's suggestion ids.
+ *
+ * @param {{suggestionIdsByUrl: Map<string, string[]>, opportunityId: string,
+ *   opportunityType: string}} params
+ * @returns {object[]}
+ */
+export const buildPageImpactPages = ({
+  suggestionIdsByUrl, opportunityId, opportunityType,
+}) => [...suggestionIdsByUrl].map(([url, suggestionIds]) => ({
+  url,
+  phase: PAGE_IMPACT_INITIAL_PHASE,
+  startedAt: null,
+  liveAt: null,
+  completedAt: null,
+  opportunities: [{
+    opportunityId,
+    opportunityType,
+    surface: 'source',
+    suggestionIds,
+    liveAt: null,
+    deployedAt: null,
+    dropped: false,
+    reason: null,
+  }],
+}));
 
 /**
  * Verifies the opportunity belongs to the site and every suggestion to that opportunity. Used for
@@ -98,15 +137,22 @@ export async function resolveOasDeployedUrls(models, siteId, opportunityId, sugg
     return owned;
   }
   const { opportunity, suggestionsById } = owned;
-  const urls = [...new Set(
-    suggestionIds
-      .map((id) => suggestionPageUrl(suggestionsById.get(id).getData()))
-      .filter(hasText),
-  )];
-  if (urls.length === 0) {
+  // Page URL -> the ids of the suggestions that apply to it (a suggestion with no page is skipped).
+  const suggestionIdsByUrl = new Map();
+  suggestionIds.forEach((id) => {
+    const url = suggestionPageUrl(suggestionsById.get(id).getData());
+    if (hasText(url)) {
+      suggestionIdsByUrl.set(url, [...(suggestionIdsByUrl.get(url) ?? []), id]);
+    }
+  });
+  if (suggestionIdsByUrl.size === 0) {
     return { error: { status: 400, message: 'None of the suggestions has a page URL to track' } };
   }
-  return { urls, opportunityType: opportunity.getType() };
+  return {
+    urls: [...suggestionIdsByUrl.keys()],
+    suggestionIdsByUrl,
+    opportunityType: opportunity.getType(),
+  };
 }
 
 /**
@@ -151,7 +197,11 @@ export async function loadOasInsights(context, geoExperiment) {
   if (!s3?.s3Client || !s3?.GetObjectCommand || !hasText(bucket)) {
     return [];
   }
-  const entries = getInsightsEntries(geoExperiment);
+  // Read only this site's own folder: `insightsList` is stored data, so never follow a location
+  // outside the site's prefix into the shared bucket.
+  const sitePrefix = `geo-experiments/${geoExperiment.getSiteId()}/`;
+  const entries = getInsightsEntries(geoExperiment)
+    .filter((entry) => typeof entry.location === 'string' && entry.location.startsWith(sitePrefix));
   const docs = await Promise.all(entries.map(async (entry) => {
     try {
       const response = await s3.s3Client.send(

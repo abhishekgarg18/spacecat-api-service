@@ -13,6 +13,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import {
+  buildPageImpactPages,
   isImeDemoSite,
   loadOasInsights,
   resolveOasDeployedUrls,
@@ -69,10 +70,34 @@ describe('oas-insights', () => {
     });
   });
 
+  describe('buildPageImpactPages', () => {
+    it('builds one page entry per URL, each carrying the opportunity', () => {
+      const pages = buildPageImpactPages({
+        suggestionIdsByUrl: new Map([['https://a/x', ['s1', 's2']], ['https://a/y', ['s3']]]),
+        opportunityId: 'opp-1',
+        opportunityType: 'meta-tags',
+      });
+      expect(pages.map((page) => page.url)).to.deep.equal(['https://a/x', 'https://a/y']);
+      expect(pages[0]).to.include({ phase: 'initiated', startedAt: null });
+      expect(pages[1].opportunities[0].suggestionIds).to.deep.equal(['s3']);
+      expect(pages[0].opportunities).to.deep.equal([{
+        opportunityId: 'opp-1',
+        opportunityType: 'meta-tags',
+        surface: 'source',
+        suggestionIds: ['s1', 's2'],
+        liveAt: null,
+        deployedAt: null,
+        dropped: false,
+        reason: null,
+      }]);
+    });
+  });
+
   describe('suggestionPageUrl', () => {
     it('uses url, falling back to pageUrl', () => {
       expect(suggestionPageUrl({ url: 'https://a/x', pageUrl: 'https://b/y' })).to.equal('https://a/x');
       expect(suggestionPageUrl({ pageUrl: 'https://b/y' })).to.equal('https://b/y');
+      expect(suggestionPageUrl({ targetUrl: 'https://c/z' })).to.equal('https://c/z');
     });
 
     it('is undefined when neither is set', () => {
@@ -105,13 +130,21 @@ describe('oas-insights', () => {
 
     it('derives the de-duplicated page urls from the requested suggestions', async () => {
       const result = await resolveOasDeployedUrls(models, SITE_ID, OPP_ID, ['s1', 's2', 's3']);
-      expect(result).to.deep.equal({ urls: ['https://x/a', 'https://x/b'], opportunityType: 'headings' });
+      expect(result).to.deep.equal({
+        urls: ['https://x/a', 'https://x/b'],
+        suggestionIdsByUrl: new Map([['https://x/a', ['s1', 's2']], ['https://x/b', ['s3']]]),
+        opportunityType: 'headings',
+      });
       expect(models.Opportunity.findById.calledOnceWith(OPP_ID)).to.be.true;
     });
 
     it('only reads the requested suggestions (others on the opportunity are ignored)', async () => {
       const result = await resolveOasDeployedUrls(models, SITE_ID, OPP_ID, ['s3']);
-      expect(result).to.deep.equal({ urls: ['https://x/b'], opportunityType: 'headings' });
+      expect(result).to.deep.equal({
+        urls: ['https://x/b'],
+        suggestionIdsByUrl: new Map([['https://x/b', ['s3']]]),
+        opportunityType: 'headings',
+      });
     });
 
     it('requires an opportunityId and a non-empty suggestionIds array', async () => {
@@ -155,11 +188,14 @@ describe('oas-insights', () => {
     const docFor = (day) => ({ type: day === 0 ? 'baseline' : 'post', day, metrics: {} });
     const respond = (doc) => ({ Body: { transformToString: async () => JSON.stringify(doc) } });
     const experimentWith = (entries) => ({
+      getSiteId: () => SITE_ID,
       getInsightsList: () => entries,
       getInsightsLocation: () => null,
     });
     const entry = (window) => ({
-      window, type: window === 0 ? 'baseline' : 'post_analysis', location: `k/${window}.json`,
+      window,
+      type: window === 0 ? 'baseline' : 'post_analysis',
+      location: `geo-experiments/${SITE_ID}/e-insights/${window}.json`,
     });
 
     it('returns [] when S3 is not available', async () => {
@@ -180,7 +216,7 @@ describe('oas-insights', () => {
 
     it('skips documents that cannot be read', async () => {
       sendStub.callsFake(async ({ input }) => {
-        if (input.Key === 'k/1.json') {
+        if (input.Key.endsWith('/1.json')) {
           throw new Error('NoSuchKey');
         }
         return respond(docFor(0));
@@ -188,7 +224,19 @@ describe('oas-insights', () => {
       const docs = await loadOasInsights(context, experimentWith([entry(0), entry(1)]));
       expect(docs).to.have.length(1);
       expect(log.info.calledOnce).to.be.true;
-      expect(log.info.firstCall.args[0]).to.include('k/1.json');
+      expect(log.info.firstCall.args[0]).to.include('/1.json');
+    });
+
+    it('never reads a location outside the site\'s own prefix (or a missing one)', async () => {
+      sendStub.callsFake(async () => respond(docFor(0)));
+      const docs = await loadOasInsights(context, experimentWith([
+        entry(0),
+        { window: 1, type: 'post_analysis', location: 'geo-experiments/another-site/e/secret.json' },
+        { window: 2, type: 'post_analysis', location: undefined },
+      ]));
+      expect(docs).to.have.length(1);
+      expect(sendStub.callCount).to.equal(1);
+      expect(sendStub.firstCall.args[0].input.Key).to.include(`geo-experiments/${SITE_ID}/`);
     });
 
     it('returns [] for an experiment with no insights yet', async () => {

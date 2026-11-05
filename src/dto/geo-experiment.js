@@ -29,6 +29,7 @@ export const GeoExperimentDto = {
       promptsLocation: experiment.getPromptsLocation() ?? null,
       insightsLocation: experiment.getInsightsLocation?.() ?? null,
       insightsList: getInsightsEntries(experiment),
+      pages: experiment.getPages?.() ?? null,
       metadata: experiment.getMetadata() ?? null,
       error: experiment.getError() ?? null,
       startTime: experiment.getStartTime() ?? null,

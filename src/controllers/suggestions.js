@@ -89,9 +89,12 @@ import {
 import {
   OAS_EXPERIMENT_TYPE,
   OAS_DEPLOYED_URLS_KEY,
+  PAGE_IMPACT_TYPE,
+  PAGE_IMPACT_INITIAL_PHASE,
+  PAGE_IMPACT_OPPORTUNITY_TYPES,
+  buildPageImpactPages,
   OAS_SNAPSHOTS_LOCATION_KEY,
   resolveOasDeployedUrls,
-  verifyOpportunityOwnership,
   loadOasInsights,
   isImeDemoSite,
 } from '../support/oas-insights.js';
@@ -289,6 +292,11 @@ const getExperimentName = (opportunityType) => EXPERIMENT_NAME_BY_OPPORTUNITY_TY
 // Metadata keys the engine / this API own; a caller cannot set them on create.
 const ENGINE_OWNED_METADATA_KEYS = [
   OAS_DEPLOYED_URLS_KEY, OAS_SNAPSHOTS_LOCATION_KEY, 'publishCheck', 'postWindow', 'isDemo',
+  // Edge-deploy / engine state the engine reads (`urls` is also fetched by the cache-warming cron).
+  'urls', 'highImpactSuggestionIds', 'oaeValidationJobs', 'extension', 'delayed',
+  CHATGPT_PAID_ELIGIBILITY_METADATA_KEY,
+  // Schedule config is DRS/edge-deploy state (platforms, providers); never accepted from a caller.
+  GeoExperimentModel.METADATA_KEYS.SCHEDULE_CONFIG,
 ];
 
 const INITIAL_PHASE_BY_TYPE = {
@@ -3440,11 +3448,13 @@ function SuggestionsController(ctx, sqs, env) {
     }
 
     const {
-      type, name, opportunityId, opportunityType, suggestionIds, metadata,
+      type, name, opportunityId, suggestionIds, metadata,
     } = context.data ?? {};
 
-    if (!Object.values(GeoExperimentModel.TYPES).includes(type)) {
-      return badRequest(`type must be one of: ${Object.values(GeoExperimentModel.TYPES).join(', ')}`);
+    // Only optimize_at_source is created here. Edge-deploy experiments are created by the
+    // edge-deploy flow, which carries its own authorization and eligibility checks.
+    if (type !== OAS_EXPERIMENT_TYPE) {
+      return badRequest(`type must be: ${OAS_EXPERIMENT_TYPE}`);
     }
     if (suggestionIds !== undefined
       && (!Array.isArray(suggestionIds) || !suggestionIds.every(isValidUUID))) {
@@ -3468,49 +3478,37 @@ function SuggestionsController(ctx, sqs, env) {
       return forbidden('User does not have access to this site');
     }
 
-    // Whatever the type, the opportunity must belong to this site and the suggestions to that
-    // opportunity (optimize_at_source re-checks this while resolving its URLs below).
-    if (opportunityId !== undefined && type !== OAS_EXPERIMENT_TYPE) {
-      const owned = await verifyOpportunityOwnership(
-        { Opportunity, Suggestion },
-        siteId,
-        opportunityId,
-        suggestionIds ?? [],
-      );
-      if (owned.error) {
-        return owned.error.status === 404
-          ? notFound(owned.error.message)
-          : badRequest(owned.error.message);
-      }
+    // The pages to publish-check come from the suggestions being applied (never the request), and
+    // the opportunity's own type (never one the caller states) drives the name. Ownership of the
+    // opportunity and its suggestions is verified before anything is written.
+    const resolved = await resolveOasDeployedUrls(
+      { Opportunity, Suggestion },
+      siteId,
+      opportunityId,
+      suggestionIds,
+    );
+    if (resolved.error) {
+      return resolved.error.status === 404
+        ? notFound(resolved.error.message)
+        : badRequest(resolved.error.message);
     }
+    const oasOpportunityType = resolved.opportunityType;
 
-    // Schedule config comes from env (not the body). We require the post window (the measurement
-    // window every experiment type needs); pre is optional and type-specific.
-    const postSchedule = getScheduleParams(context, type, opportunityType, 'post');
-    if (!postSchedule?.[GeoExperimentModel.SCHEDULE_CONFIG_KEYS.EXPIRY_MS]) {
-      context.log.warn(`[geo-experiment-failed] site: ${siteId}, type: ${type}, missing post schedule config`);
-      return badRequest('Server is missing schedule configuration for this experiment type');
-    }
-
-    let experimentName = hasText(name)
+    const experimentName = hasText(name)
       ? name
-      : getExperimentName(opportunityType || type);
-    let oasOpportunityType;
+      : OAS_EXPERIMENT_NAME_BY_OPPORTUNITY_TYPE[oasOpportunityType]
+        || getExperimentName(oasOpportunityType);
+    let pageImpactPages;
 
-    // Preserve caller-supplied metadata fields (minus the engine-owned ones) and add the resolved
-    // schedule config.
+    // Preserve caller-supplied metadata fields (minus the engine/edge-owned ones). These
+    // experiments run no prompts and no DRS schedule, so no schedule config (nor ChatGPT Paid
+    // eligibility) is stamped; the engine uses its defaults for the measurement window.
     const callerMetadata = { ...(metadata ?? {}) };
     ENGINE_OWNED_METADATA_KEYS.forEach((key) => delete callerMetadata[key]);
-    const builtMetadata = buildExperimentMetadata(
-      context,
-      callerMetadata,
-      type,
-      opportunityType,
-    );
 
     const profile = context.attributes?.authInfo?.profile;
     const geoExperimentId = crypto.randomUUID();
-    const experimentMetadata = { ...builtMetadata };
+    const experimentMetadata = { ...callerMetadata };
 
     // Demo sites (IME_DEMO_SITES) have no real GSC/Semrush data; flag the experiment so the engine
     // fills in sample metrics. Driven only by the env allow-list, never by the caller (the key is
@@ -3520,39 +3518,30 @@ function SuggestionsController(ctx, sqs, env) {
       experimentMetadata.isDemo = true;
     }
 
-    if (type === OAS_EXPERIMENT_TYPE) {
-      // Optimize-at-source: the live pages to publish-check come from the suggestions being
-      // applied (never from the request), validated before anything is written.
-      const resolved = await resolveOasDeployedUrls(
-        { Opportunity, Suggestion },
-        siteId,
+    if (PAGE_IMPACT_OPPORTUNITY_TYPES.has(oasOpportunityType)) {
+      // Meta-tags and content gaps are measured by the page-impact workflow: same request, but the
+      // pages to track are stored as `pages` on a `page_impact` experiment.
+      pageImpactPages = buildPageImpactPages({
+        suggestionIdsByUrl: resolved.suggestionIdsByUrl,
         opportunityId,
-        suggestionIds,
-      );
-      if (resolved.error) {
-        return resolved.error.status === 404
-          ? notFound(resolved.error.message)
-          : badRequest(resolved.error.message);
-      }
+        opportunityType: oasOpportunityType,
+      });
+    } else {
       experimentMetadata[OAS_DEPLOYED_URLS_KEY] = resolved.urls;
-      oasOpportunityType = resolved.opportunityType;
-      if (!hasText(name)) {
-        experimentName = OAS_EXPERIMENT_NAME_BY_OPPORTUNITY_TYPE[oasOpportunityType]
-          || getExperimentName(oasOpportunityType);
-      }
-      // No baseline is written here. The experiment starts at its entry phase and the engine's
-      // first tick collects the baseline (real GSC/Semrush, or sample metrics when isDemo).
     }
+    // No baseline is written here. The experiment starts at its entry phase and the engine's first
+    // tick collects the baseline (real GSC/Semrush, or sample metrics when isDemo).
 
     const geoExperiment = await GeoExperiment.create({
       geoExperimentId,
       siteId,
       ...(opportunityId ? { opportunityId } : {}),
-      type,
+      type: pageImpactPages ? PAGE_IMPACT_TYPE : type,
       name: experimentName,
       status: GeoExperimentModel.STATUSES.GENERATING_BASELINE,
-      phase: INITIAL_PHASE_BY_TYPE[type]
-        || GeoExperimentModel.PHASES.INITIATED,
+      phase: pageImpactPages ? PAGE_IMPACT_INITIAL_PHASE
+        : INITIAL_PHASE_BY_TYPE[type] || GeoExperimentModel.PHASES.INITIATED,
+      ...(pageImpactPages ? { pages: pageImpactPages } : {}),
       suggestionIds: suggestionIds ?? [],
       metadata: experimentMetadata,
       updatedBy: profile?.email || 'geo-experiment',
@@ -3674,11 +3663,13 @@ function SuggestionsController(ctx, sqs, env) {
     // written by Mystique/the engine to the Mystique assets bucket (S3_MYSTIQUE_BUCKET),
     // NOT the default services bucket — read it from there.
     let insights;
-    if (includeInsights && geoExperiment.getType() === OAS_EXPERIMENT_TYPE) {
+    if (includeInsights
+      && [OAS_EXPERIMENT_TYPE, PAGE_IMPACT_TYPE].includes(geoExperiment.getType())) {
       // Optimize-at-source keeps one document per snapshot (baseline + each post day) in the
       // services bucket's insights folder. Return ALL of them, ordered by day: each carries its
       // own `day`/`takenAt` and flat per-metric {value, baseline, change, changePct, improved,
-      // direction}, so a reader takes the latest by `day`.
+      // direction}, so a reader takes the latest by `day`. Page-impact keeps two multi-page
+      // documents (baseline + post) the same way.
       insights = await loadOasInsights(context, geoExperiment);
     } else if (includeInsights) {
       insights = null;
