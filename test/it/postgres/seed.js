@@ -14,6 +14,7 @@
 import { execFileSync, execSync, spawn } from 'child_process';
 
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
+import { scrapeJobAgeFixture } from './seed-data/scrape-job-age.js';
 import { IT_BRAND24_PROJECT_ID } from '../env.js';
 import {
   ABV_CONSUMER_ID,
@@ -163,6 +164,12 @@ async function insertRows(table, rows, { asWriter = false, batch = false } = {})
   }
 }
 
+export async function seedScrapeJobAgeFixture() {
+  const { jobs, urls } = scrapeJobAgeFixture();
+  await insertRows('scrape_jobs', jobs, { batch: true });
+  await insertRows('scrape_urls', urls, { batch: true });
+}
+
 export async function seedAliasReconciliationPlanFixture() {
   await insertRows('async_jobs', aliasReconciliationPlanJobs, { asWriter: true });
 }
@@ -204,6 +211,8 @@ function clearData() {
     + 'DELETE FROM consumers;'
     + 'DELETE FROM idempotency_keys;'
     + 'DELETE FROM async_jobs;'
+    + 'DELETE FROM scrape_urls;'
+    + 'DELETE FROM scrape_jobs;'
     + 'DELETE FROM projection_audit;'
     + 'DELETE FROM blackboard_fact;'
     + 'DELETE FROM semantic_query_embedding;'

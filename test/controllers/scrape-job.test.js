@@ -661,9 +661,52 @@ describe('ScrapeJobController tests', () => {
 
   describe('getScrapeUrlByProcessingType', () => {
     const encodedUrl = Buffer.from('https://www.example.com/page1').toString('base64');
+    const oldestSupportedAge = Math.floor(
+      (Date.now() - Date.parse('0001-01-01T00:00:00.000Z')) / 3600000,
+    );
 
     beforeEach(() => {
       scrapeJobController = ScrapeJobController(baseContext);
+    });
+
+    [
+      { maxAge: undefined, expected: 168, processingType: 'form' },
+      { maxAge: '672', expected: 672, processingType: 'form' },
+      { maxAge: 672, expected: 672, processingType: '' },
+      { maxAge: oldestSupportedAge, expected: oldestSupportedAge, processingType: 'form' },
+    ].forEach(({ maxAge, expected, processingType }) => {
+      it(`uses ${expected} hours when maxAge is ${maxAge} and type is ${processingType}`, async () => {
+        baseContext.params.url = encodedUrl;
+        baseContext.params.processingType = processingType;
+        baseContext.data = maxAge === undefined ? {} : { maxAge };
+
+        const response = await scrapeJobController.getScrapeUrlByProcessingType(baseContext);
+
+        expect(response.status).to.equal(200);
+        expect(mockDataAccess.ScrapeUrl.allRecentByUrlAndProcessingType)
+          .to.have.been.calledOnceWithExactly(
+            'https://www.example.com/page1',
+            processingType || 'default',
+            expected,
+          );
+      });
+    });
+
+    ['', ' ', 'invalid', '1.5', '12hours', '0x10', 'Infinity', '-1', '0',
+      null, true, ['672'], {}, { toString: null, valueOf: null },
+      oldestSupportedAge + 1, '18000000', '9007199254740993',
+      Number.MAX_SAFE_INTEGER].forEach((maxAge) => {
+      it(`rejects invalid maxAge ${JSON.stringify(maxAge)} before querying`, async () => {
+        baseContext.params.url = encodedUrl;
+        baseContext.data = { maxAge };
+
+        const response = await scrapeJobController.getScrapeUrlByProcessingType(baseContext);
+
+        expect(response.status).to.equal(400);
+        expect(response.headers.get('x-error'))
+          .to.equal('maxAge must be a positive integer number of hours');
+        expect(mockDataAccess.ScrapeUrl.allRecentByUrlAndProcessingType).not.to.have.been.called;
+      });
     });
 
     it('should return 400 when URL is not provided', async () => {

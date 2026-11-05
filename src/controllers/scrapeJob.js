@@ -55,6 +55,9 @@ function ScrapeJobController(context) {
 
   const MAX_JOBS_BY_BASEURL = 100;
 
+  // PostgreSQL rejects JavaScript's zero/negative-year ISO timestamps.
+  const MIN_LOOKUP_DATE_MS = Date.parse('0001-01-01T00:00:00.000Z');
+
   // Originally duplicated from the retired Preflight V1 controller (removed in
   // SITES-54547). Extraction tracked in SITES-45204
   // (move checkEnableAuthentication / resolvePromiseToken to src/support/auth.js,
@@ -342,7 +345,7 @@ function ScrapeJobController(context) {
       baseURL: requestContext.params.baseURL,
       processingType: requestContext.params.processingType,
       url: requestContext.params.url,
-      maxAge: requestContext.params.maxAge,
+      maxAge: requestContext.data?.maxAge,
     };
   }
 
@@ -456,8 +459,20 @@ function ScrapeJobController(context) {
   }
 
   async function getScrapeUrlByProcessingType(requestContext) {
-    const { url: encodedUrl, processingType } = parseRequestContext(requestContext);
+    const {
+      url: encodedUrl, processingType, maxAge: requestedMaxAge,
+    } = parseRequestContext(requestContext);
     let requestedProcessingType = processingType;
+    const maxAge = typeof requestedMaxAge === 'string' ? Number(requestedMaxAge) : requestedMaxAge;
+
+    if (requestedMaxAge !== undefined
+      && (!['string', 'number'].includes(typeof requestedMaxAge)
+        || !/^\d+$/.test(String(requestedMaxAge))
+        || !Number.isSafeInteger(maxAge)
+        || maxAge < 1
+        || Date.now() - maxAge * 3600000 < MIN_LOOKUP_DATE_MS)) {
+      return badRequest('maxAge must be a positive integer number of hours');
+    }
 
     if (!hasText(encodedUrl)) {
       return badRequest('A valid URL is required');
@@ -476,6 +491,7 @@ function ScrapeJobController(context) {
       const scrapeUrls = await scrapeClient.getScrapeUrlsByProcessingType(
         decodedUrl,
         requestedProcessingType,
+        maxAge,
       );
 
       if (!scrapeUrls || scrapeUrls.length === 0) {

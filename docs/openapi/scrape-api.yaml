@@ -190,6 +190,15 @@ get-scrape-urls-by-url-and-processing-type:
   parameters:
     - $ref: './parameters.yaml#/base64Url'
     - $ref: './parameters.yaml#/processingTypeOptional'
+    - name: maxAge
+      in: query
+      required: false
+      description: Maximum capture age in hours, measured from createdAt. The resulting cutoff must be in year 0001 or later. This does not extend artifact retention.
+      schema:
+        type: integer
+        minimum: 1
+        default: 168
+      example: 672
   get:
     tags:
       - scrape
@@ -201,6 +210,8 @@ get-scrape-urls-by-url-and-processing-type:
       This endpoint is used to retrieve scraped URLs by a specific URL and processing type.
       The URL and processingType must be provided in the path parameter. (see samples)
       Returns an array of scrape URL results sorted by creation date (newest first).
+      By default, only captures created within the last 168 hours (7 days) are returned.
+      For example, pass maxAge=672 to search the last 28 days. Stored artifacts may expire independently.
     operationId: getScrapeUrlByProcessingType
     responses:
       '200':
