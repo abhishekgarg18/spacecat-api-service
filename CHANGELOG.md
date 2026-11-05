@@ -1,3 +1,10 @@
+# [1.925.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.924.0...v1.925.0) (2026-11-05)
+
+
+### Features
+
+* **geo-experiment:** allowlist pages and insightsList in patchGeoExperiment ([#382](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/382)) ([1c8c3ae](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1c8c3aefee0830e2acbadda36cb5f20ec131a721))
+
 # [1.924.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.923.0...v1.924.0) (2026-11-05)
 
 
