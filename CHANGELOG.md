@@ -1,3 +1,10 @@
+## [1.925.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.925.0...v1.925.1) (2026-11-05)
+
+
+### Bug Fixes
+
+* honor maxAge in stored scrape URL lookups ([#360](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/360)) ([4e81b7e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4e81b7e7d2662d755efad129075daee73b2d3c4c))
+
 # [1.925.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.924.0...v1.925.0) (2026-11-05)
 
 
