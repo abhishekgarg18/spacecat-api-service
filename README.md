@@ -6,6 +6,13 @@
 
 https://opensource.adobe.com/spacecat-api-service/
 
+### Organization Workspace Tree
+
+The internal [CT-TREE reader](docs/serenity-workspace-tree.md) reads titles and
+hierarchy from the organization's authoritative User Manager family. It exposes only
+descendants, validates stored workspace IDs and does not add an HTTP endpoint or
+activate workspace-aware project resolution.
+
 ### Brand Presence Tag Filtering
 
 The Serenity brand-presence `kpi-headlines`, `source-visibility-headline`,
