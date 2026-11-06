@@ -1,3 +1,10 @@
+## [1.927.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.0...v1.927.1) (2026-11-06)
+
+
+### Bug Fixes
+
+* **serenity:** log markets and submitted rows on prompt import ([#349](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/349)) ([7cf519c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7cf519c93731ef3427272d38db053a5d140127a7))
+
 # [1.927.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.926.1...v1.927.0) (2026-11-06)
 
 
