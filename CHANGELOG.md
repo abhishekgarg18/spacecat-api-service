@@ -1,3 +1,10 @@
+## [1.926.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.926.0...v1.926.1) (2026-11-06)
+
+
+### Bug Fixes
+
+* **deps:** bump data-access to 5.1.3 for alt-text parity ([#387](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/387)) ([e8f79a5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e8f79a572ba8e4aff4c730404f9f3b43699f2f0a)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity) [#58](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/58)
+
 # [1.926.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.925.1...v1.926.0) (2026-11-05)
 
 
