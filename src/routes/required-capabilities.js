@@ -849,6 +849,7 @@ const routeRequiredCapabilities = {
   'PATCH /sites/:siteId/llmo/data/:dataSource/row': 'site:write',
   'PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row': 'site:write',
   'GET /sites/:siteId/llmo/gsc/data-source-status': 'site:read',
+  'GET /sites/:siteId/llmo/citation-attempt/data-source-status': 'site:read',
   'GET /sites/:siteId/llmo/semrush/data-source-status': 'site:read',
   'POST /sites/:siteId/llmo/personas': 'site:write',
   'GET /sites/:siteId/llmo/config': 'site:read',

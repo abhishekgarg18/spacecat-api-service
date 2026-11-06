@@ -2867,6 +2867,89 @@ function LlmoController(ctx) {
     }
   };
 
+  // citation_attempt's own readiness-status endpoint, mirroring
+  // getGscMystiqueDataSourceStatus above exactly (same shared flag
+  // infrastructure, same fail-closed-to-drs contract, same
+  // `multi_site_brand` ambiguity bucket) -- deliberately its own flag
+  // (`mystique_citation_attempt_data_source_enabled`, product `LLMO`), not
+  // GSC's, per the design doc's one-flag-per-pipeline decision (§3.1).
+  // citation_attempt's own Mystique producer
+  // (citation_attempt_prompts_projector_config.py's
+  // `_resolve_data_folder_for_brand`) has the identical multi-site-brand
+  // refusal GSC's does, so the same `listSiteIdsForBrands` resolution
+  // applies unchanged. `missing_data_folder` is not reachable here for the
+  // same reason as GSC: `getSiteAndValidateLlmo` already requires
+  // `llmoConfig.dataFolder` before this handler runs. `no_fact_computed` /
+  // `stale_fact` are not implemented here either, same follow-up gap as GSC.
+  const getCitationAttemptMystiqueDataSourceStatus = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    const fallbackToDrs = () => ok({ dataSource: 'drs', readiness: null });
+    try {
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        return siteValidation;
+      }
+      const { site } = siteValidation;
+      const organizationId = site.getOrganizationId();
+      const postgrestClient = context.dataAccess?.services?.postgrestClient;
+      if (!postgrestClient?.from || !organizationId) {
+        // No Postgres configured for this deployment -- the flag can never
+        // be set here, so this is exactly today's DRS behavior, not an error.
+        return fallbackToDrs();
+      }
+
+      const scopes = await readFeatureFlagScopes({
+        organizationId,
+        product: 'LLMO',
+        flagName: 'mystique_citation_attempt_data_source_enabled',
+        postgrestClient,
+      });
+
+      let binding;
+      try {
+        binding = await readPrimarySiteExecutionBinding(organizationId, siteId, postgrestClient);
+      } catch (error) {
+        log.error(`Error resolving brand for citation_attempt data-source status, site ${siteId}: ${error.message}`);
+        return fallbackToDrs();
+      }
+      const brandId = binding.count === 1 ? binding.brand?.id : null;
+
+      const flagRow = resolveFlagRowForBrand(scopes, brandId ?? undefined);
+      if (flagRow?.flag_value !== true) {
+        return fallbackToDrs();
+      }
+
+      // Cut over, but this site's brand can't be uniquely identified -- the
+      // same ambiguity bucket as a brand mapping to multiple sites, from the
+      // reader's perspective.
+      if (!brandId) {
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      }
+
+      let siteIdsForBrand;
+      try {
+        siteIdsForBrand = await listSiteIdsForBrands(organizationId, [brandId], postgrestClient);
+      } catch (error) {
+        // Fails closed to drs here too -- a storage hiccup on this lookup is
+        // not evidence the brand is actually multi-site, and reporting it as
+        // `multi_site_brand` would mislabel a transient outage as a
+        // permanent brand-configuration problem for anyone triaging the
+        // reason code (review finding, PR 397).
+        log.error(`Error resolving sites for brand for citation_attempt data-source status, site ${siteId}: ${error.message}`);
+        return fallbackToDrs();
+      }
+      if (siteIdsForBrand.size > 1) {
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      }
+
+      return ok({ dataSource: 'mystique', readiness: { status: 'ready' } });
+    } catch (error) {
+      log.error(`Error computing citation_attempt data-source status for site ${siteId}: ${error.message}${error.cause?.reason ? ` (cause: ${error.cause.reason})` : ''}`);
+      return fallbackToDrs();
+    }
+  };
+
   // semrush's own readiness-status endpoint, mirroring
   // getGscMystiqueDataSourceStatus above exactly (same shared flag
   // infrastructure, same fail-closed-to-drs contract, same
@@ -2972,6 +3055,7 @@ function LlmoController(ctx) {
     offboardCustomer,
     queryFiles,
     getGscMystiqueDataSourceStatus,
+    getCitationAttemptMystiqueDataSourceStatus,
     getSemrushMystiqueDataSourceStatus,
     patchLlmoDataRow,
     addCustomPersona,
