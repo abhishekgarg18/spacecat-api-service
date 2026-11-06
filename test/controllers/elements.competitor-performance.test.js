@@ -1,0 +1,497 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { use, expect } from 'chai';
+import chaiAsPromised from 'chai-as-promised';
+import sinon from 'sinon';
+import sinonChai from 'sinon-chai';
+import esmock from 'esmock';
+
+use(chaiAsPromised);
+use(sinonChai);
+
+const ORG_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const BRAND_ID = '11111111-2222-3333-4444-555555555555';
+const SUB_WORKSPACE_ID = 'sub-ws-uuid-456';
+const WORKSPACE_ID = 'ws-uuid-123';
+const IMS_TOKEN = 'test-ims-token';
+const ENV = { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' };
+const PROJECT_ID_A = '66666666-1111-2222-3333-444444444444';
+const PROJECT_ID_B = '77777777-5555-6666-7777-888888888888';
+let sandbox;
+
+function fakeLog() {
+  return {
+    info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
+  };
+}
+
+function makeBrandSemrushProject(overrides = {}) {
+  return {
+    getBrandId: () => BRAND_ID,
+    getSemrushProjectId: () => PROJECT_ID_A,
+    getGeoTargetId: () => 2840,
+    getLanguageCode: () => 'en',
+    getDeletedAt: () => null,
+    ...overrides,
+  };
+}
+
+function fakeContext({
+  bearer = IMS_TOKEN,
+  authType = 'ims',
+  isS2SConsumer = false,
+  params = {},
+  path = '/v2/orgs/'
+    + `${ORG_ID}/brands/${BRAND_ID}/serenity/competitor-performance/filters`,
+  query = '',
+  org = { getId: () => ORG_ID },
+  brandSemrushProjects = [],
+  postgrestClient = { from: sandbox.stub() },
+  log = fakeLog(),
+  invocationId = 'req-1',
+} = {}) {
+  const url = `https://api.example.com${path}${query}`;
+  let suffix;
+  try {
+    suffix = new URL(url).pathname;
+  } catch {
+    suffix = undefined;
+  }
+  return {
+    params: { spaceCatId: ORG_ID, brandId: BRAND_ID, ...params },
+    request: { url },
+    pathInfo: {
+      method: 'GET',
+      suffix,
+      headers: {
+        ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+      },
+    },
+    attributes: {
+      authInfo: { getType: () => authType, isS2SConsumer: () => isS2SConsumer },
+    },
+    dataAccess: {
+      Organization: { findById: sandbox.stub().resolves(org) },
+      services: { postgrestClient },
+      BrandSemrushProject: { allByBrandId: sandbox.stub().resolves(brandSemrushProjects) },
+    },
+    log,
+    invocation: { id: invocationId },
+  };
+}
+
+async function readBody(response) {
+  if (typeof response.text === 'function') {
+    const text = await response.text();
+    if (!text) {
+      return null;
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+  return null;
+}
+
+describe('ElementsController — Competitor Performance (LLMO-9023)', () => {
+  let resolveBrandWorkspaceStub;
+  let getBrandIdentityStub;
+  let getBrandBySiteStub;
+  let isSerenityActiveForBrandStub;
+  let accessControlHasAccessStub;
+  let serviceStub;
+  let createElementsServiceStub;
+  let createElementsTransportStub;
+  let MockElementsTransportError;
+  let ElementsController;
+
+  before(async function loadElementsController() {
+    this.timeout(10000);
+    MockElementsTransportError = class ElementsTransportError extends Error {
+      constructor(status, message, body) {
+        super(message);
+        this.name = 'ElementsTransportError';
+        this.status = status;
+        this.body = body;
+      }
+    };
+
+    const MockAccessControlUtil = {
+      default: {
+        fromContext: () => ({ hasAccess: (...args) => accessControlHasAccessStub(...args) }),
+        isS2SConsumer: (ctx) => ctx?.attributes?.authInfo?.isS2SConsumer?.() ?? false,
+      },
+    };
+
+    // The org pre-flight lives in support/org-access.js: it needs the same access-control mock.
+    const orgAccess = await esmock('../../src/support/org-access.js', {
+      '../../src/support/access-control-util.js': MockAccessControlUtil,
+    });
+
+    ElementsController = (await esmock('../../src/controllers/elements.js', {
+      '../../src/support/org-access.js': orgAccess,
+      '../../src/support/elements/elements-transport.js': {
+        createElementsTransport: (...args) => createElementsTransportStub(...args),
+      },
+      '../../src/support/elements/elements-service.js': {
+        createElementsService: (...args) => createElementsServiceStub(...args),
+      },
+      '../../src/support/elements/errors.js': {
+        ElementsTransportError: MockElementsTransportError,
+      },
+      '../../src/support/brands-storage.js': {
+        getBrandIdentity: (...args) => getBrandIdentityStub(...args),
+        getBrandBySite: (...args) => getBrandBySiteStub(...args),
+      },
+      '../../src/support/serenity/workspace-resolver.js': {
+        resolveBrandWorkspace: (...args) => resolveBrandWorkspaceStub(...args),
+      },
+      '../../src/support/serenity/serenity-active.js': {
+        isSerenityActiveForBrand: (...args) => isSerenityActiveForBrandStub(...args),
+      },
+      '../../src/support/access-control-util.js': MockAccessControlUtil,
+      '../../src/support/utils.js': {
+        resolveSemrushImsToken: async (ctx, log, logLabel, fallback) => fallback(ctx),
+      },
+    })).default;
+  });
+
+  const PAGE_RESULT = {
+    rows: [], offset: 0, limit: 25, hasMore: false,
+  };
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    resolveBrandWorkspaceStub = sandbox.stub().resolves({
+      mode: 'subworkspace', workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+    });
+    isSerenityActiveForBrandStub = sandbox.stub().resolves(true);
+    accessControlHasAccessStub = sandbox.stub().resolves(true);
+    getBrandIdentityStub = sandbox.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+    getBrandBySiteStub = sandbox.stub().resolves(null);
+
+    serviceStub = {
+      getCompetitorPerformanceFilters: sandbox.stub().resolves({
+        models: [{ value: 'search-gpt', label: 'ChatGPT' }],
+        tags: [],
+        availableDates: ['2026-07-30'],
+        brands: {
+          rows: [{ value: 'adobe', label: 'Adobe' }], limit: 25, offset: 0, hasMore: false,
+        },
+      }),
+      getCompetitorPerformanceDashboard: sandbox.stub().resolves({
+        historical: { view: 'rankings', granularity: 'day', series: [] },
+        brandRankings: { view: 'date-range', ...PAGE_RESULT },
+        conceptMentions: { rows: [] },
+        performanceChart: { points: [] },
+        tagPerformance: PAGE_RESULT,
+        topBrandsByPrompt: { metric: 'visibility', ...PAGE_RESULT },
+        topBrandsByTag: { metric: 'visibility', ...PAGE_RESULT },
+        partial: false,
+      }),
+      getCompetitorPerformanceHistorical: sandbox.stub().resolves({
+        view: 'rankings', granularity: 'day', series: [], notes: [],
+      }),
+      getCompetitorPerformanceBrandRankings: sandbox.stub().resolves({ view: 'date-range', ...PAGE_RESULT }),
+      getCompetitorPerformanceConceptMentions: sandbox.stub().resolves({ rows: [] }),
+      getCompetitorPerformanceTagPerformance: sandbox.stub().resolves(PAGE_RESULT),
+      getCompetitorPerformanceTopBrandsByPrompt: sandbox.stub().resolves({ metric: 'visibility', ...PAGE_RESULT }),
+      getCompetitorPerformanceTopBrandsByTag: sandbox.stub().resolves({ metric: 'visibility', ...PAGE_RESULT }),
+    };
+    createElementsServiceStub = sandbox.stub().returns(serviceStub);
+    createElementsTransportStub = sandbox.stub().returns({ fetchElement: sandbox.stub() });
+  });
+
+  afterEach(() => sandbox.restore());
+
+  const ROUTES = {
+    getCompetitorPerformanceFilters: ['filters', 'getCompetitorPerformanceFilters'],
+    getCompetitorPerformanceDashboard: ['dashboard', 'getCompetitorPerformanceDashboard'],
+    getCompetitorPerformanceHistorical: ['historical', 'getCompetitorPerformanceHistorical'],
+    listCompetitorPerformanceBrandRankings: ['brand-rankings', 'getCompetitorPerformanceBrandRankings'],
+    getCompetitorPerformanceConceptMentions: ['concept-mentions', 'getCompetitorPerformanceConceptMentions'],
+    listCompetitorPerformanceTagPerformance: ['tag-performance', 'getCompetitorPerformanceTagPerformance'],
+    listCompetitorPerformanceTopBrandsByPrompt: ['top-brands-by-prompt', 'getCompetitorPerformanceTopBrandsByPrompt'],
+    listCompetitorPerformanceTopBrandsByTag: ['top-brands-by-tag', 'getCompetitorPerformanceTopBrandsByTag'],
+  };
+
+  const DATES = 'startDate=2026-07-01&endDate=2026-07-30';
+
+  async function call(handler, query = '', overrides = {}) {
+    const [segment] = ROUTES[handler];
+    const ctx = fakeContext({
+      path: `/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/serenity/competitor-performance/${segment}`,
+      query: query ? `?${query}` : '',
+      brandSemrushProjects: [makeBrandSemrushProject()],
+      ...overrides,
+    });
+    const log = overrides.log ?? fakeLog();
+    const ctrl = ElementsController(ctx, log, ENV);
+    const res = await ctrl[handler](ctx);
+    return { res, body: await readBody(res), log };
+  }
+
+  const serviceFor = (handler) => serviceStub[ROUTES[handler][1]];
+
+  describe('every route', () => {
+    Object.keys(ROUTES).forEach((handler) => {
+      describe(handler, () => {
+        it('returns 200 with the scope envelope', async () => {
+          const { res, body } = await call(handler, DATES);
+          expect(res.status).to.equal(200);
+          expect(body.scope).to.include({ organizationId: ORG_ID, projectId: PROJECT_ID_A });
+          expect(body.scope.brand).to.deep.equal({ id: BRAND_ID, name: 'Adobe Brand' });
+          expect(serviceFor(handler)).to.have.been.calledOnce;
+          expect(serviceFor(handler).firstCall.args[0]).to.equal(SUB_WORKSPACE_ID);
+        });
+
+        it('returns 403 for a foreign tenant without building the service', async () => {
+          accessControlHasAccessStub.resolves(false);
+          const { res } = await call(handler, DATES);
+          expect(res.status).to.equal(403);
+          expect(createElementsServiceStub).to.not.have.been.called;
+          expect(createElementsTransportStub).to.not.have.been.called;
+          expect(serviceFor(handler)).to.not.have.been.called;
+        });
+
+        it('returns 403 for a projectId the brand does not own', async () => {
+          const { res } = await call(handler, `projectId=${PROJECT_ID_B}`);
+          expect(res.status).to.equal(403);
+          expect(serviceFor(handler)).to.not.have.been.called;
+        });
+
+        it('returns 404 when Serenity is not active for the brand', async () => {
+          isSerenityActiveForBrandStub.resolves(false);
+          const { res } = await call(handler);
+          expect(res.status).to.equal(404);
+          expect(serviceFor(handler)).to.not.have.been.called;
+        });
+
+        it('maps an upstream transport error to 502', async () => {
+          serviceFor(handler).rejects(new MockElementsTransportError(500, 'boom'));
+          const { res, log } = await call(handler, DATES);
+          expect(res.status).to.equal(502);
+          expect(log.error).to.have.been.calledWithMatch('Elements upstream error');
+        });
+      });
+    });
+
+    Object.keys(ROUTES).filter((handler) => handler !== 'getCompetitorPerformanceFilters')
+      .forEach((handler) => {
+        it(`${handler} 400s with market choices when the brand has several markets`, async () => {
+          const { res, body } = await call(handler, DATES, {
+            brandSemrushProjects: [
+              makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_A }),
+              makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_B }),
+            ],
+          });
+          expect(res.status).to.equal(400);
+          expect(body.error).to.equal('projectIdRequired');
+          expect(body.markets).to.have.lengthOf(2);
+          expect(serviceFor(handler)).to.not.have.been.called;
+        });
+
+        it(`${handler} rejects invalid shared filters before any Element call`, async () => {
+          const { res } = await call(handler, 'startDate=2026-07-30&endDate=2026-07-01');
+          expect(res.status).to.equal(400);
+          expect(createElementsServiceStub).to.not.have.been.called;
+        });
+
+        it(`${handler} ignores brand/product filters in the shared scope`, async () => {
+          const { body } = await call(handler, `${DATES}&brands=Foxit&products=Reader&model=gemini`);
+          expect(body.scope.products).to.deep.equal([]);
+          expect(body.scope.models).to.deep.equal(['gemini']);
+          expect(body.scope.window).to.deep.equal({ startDate: '2026-07-01', endDate: '2026-07-30' });
+        });
+      });
+  });
+
+  describe('getCompetitorPerformanceFilters', () => {
+    it('answers an ambiguous market with 200 needsProjectSelection', async () => {
+      const { res, body } = await call('getCompetitorPerformanceFilters', '', {
+        brandSemrushProjects: [
+          makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_A }),
+          makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_B }),
+        ],
+      });
+      expect(res.status).to.equal(200);
+      expect(body.needsProjectSelection).to.equal(true);
+      expect(body.markets).to.have.lengthOf(2);
+      expect(serviceStub.getCompetitorPerformanceFilters).to.not.have.been.called;
+    });
+
+    it('passes filter=brands, search, limit and offset through', async () => {
+      await call('getCompetitorPerformanceFilters', 'filter=brands&search=riv&limit=500&offset=5');
+      expect(serviceStub.getCompetitorPerformanceFilters).to.have.been.calledWith(
+        SUB_WORKSPACE_ID,
+        PROJECT_ID_A,
+        {
+          filter: 'brands', search: 'riv', limit: 100, offset: 5,
+        },
+      );
+    });
+
+    it('rejects filter=products, which this dashboard does not offer', async () => {
+      const { res, body } = await call('getCompetitorPerformanceFilters', 'filter=products');
+      expect(res.status).to.equal(400);
+      expect(body.message).to.equal('filter must be one of: brands');
+      expect(serviceStub.getCompetitorPerformanceFilters).to.not.have.been.called;
+    });
+  });
+
+  describe('getCompetitorPerformanceDashboard', () => {
+    it('uses the dashboard table limit and the span-based granularity', async () => {
+      await call('getCompetitorPerformanceDashboard', DATES);
+      const [, filters, options] = serviceStub.getCompetitorPerformanceDashboard.firstCall.args;
+      expect(options).to.deep.equal({ granularity: 'day', limit: 10 });
+      expect(filters).to.include({ projectId: PROJECT_ID_A, startDate: '2026-07-01' });
+      expect(filters.brands).to.deep.equal([]);
+    });
+
+    it('picks week for a span over 122 days', async () => {
+      await call('getCompetitorPerformanceDashboard', 'startDate=2026-01-01&endDate=2026-07-30');
+      const [, , options] = serviceStub.getCompetitorPerformanceDashboard.firstCall.args;
+      expect(options.granularity).to.equal('week');
+    });
+
+    it('returns partial results with block errors as a 200', async () => {
+      serviceStub.getCompetitorPerformanceDashboard.resolves({
+        historical: null,
+        partial: true,
+        errors: [{ block: 'historical', status: 504, message: 'Upstream request failed' }],
+      });
+      const { res, body } = await call('getCompetitorPerformanceDashboard', DATES);
+      expect(res.status).to.equal(200);
+      expect(body.partial).to.equal(true);
+      expect(body.historical).to.equal(null);
+      expect(body.errors).to.have.lengthOf(1);
+    });
+  });
+
+  describe('getCompetitorPerformanceHistorical', () => {
+    const historicalArgs = () => serviceStub.getCompetitorPerformanceHistorical.firstCall.args;
+
+    it('defaults to the rankings view and a span-based granularity', async () => {
+      await call('getCompetitorPerformanceHistorical', 'startDate=2024-01-01&endDate=2026-07-30');
+      expect(historicalArgs()[2]).to.deep.equal({ view: 'rankings', granularity: 'month', brand: undefined });
+    });
+
+    it('passes the sentiment brand into the filters and the scope', async () => {
+      const { body } = await call(
+        'getCompetitorPerformanceHistorical',
+        `${DATES}&view=sentiment&brand=%20Adobe%20&granularity=week`,
+      );
+      const [, filters, options] = historicalArgs();
+      expect(options).to.deep.equal({ view: 'sentiment', granularity: 'week', brand: 'Adobe' });
+      expect(filters.brands).to.deep.equal(['Adobe']);
+      expect(body.scope.brands).to.deep.equal(['Adobe']);
+    });
+
+    const invalid = {
+      'an unknown view': 'view=volume',
+      'an unknown granularity': 'granularity=hour',
+      'day granularity over 366 days': 'startDate=2025-01-01&endDate=2026-07-30&granularity=day',
+      'a brand outside the sentiment view': 'view=sources&brand=Adobe',
+      'a brand over 128 characters': `view=sentiment&brand=${'b'.repeat(129)}`,
+      'a brand with a control character': 'view=sentiment&brand=Ad%01obe',
+      'a brand with DEL': 'view=sentiment&brand=Ad%7Fobe',
+    };
+    Object.entries(invalid).forEach(([name, query]) => {
+      it(`400s on ${name} without building the service`, async () => {
+        const { res } = await call('getCompetitorPerformanceHistorical', query);
+        expect(res.status).to.equal(400);
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+    });
+  });
+
+  describe('listCompetitorPerformanceBrandRankings', () => {
+    const rankingsArgs = () => serviceStub.getCompetitorPerformanceBrandRankings.firstCall.args;
+
+    it('defaults to date-range with the Semrush rank order and page size 25', async () => {
+      await call('listCompetitorPerformanceBrandRankings', DATES);
+      const [, , view, page] = rankingsArgs();
+      expect(view).to.equal('date-range');
+      expect(page).to.deep.include({
+        limit: 25, offset: 0, sortColumns: ['order asc', 'sov desc', 'brand asc', 'domain asc'],
+      });
+    });
+
+    it('validates sortBy against the selected view', async () => {
+      await call(
+        'listCompetitorPerformanceBrandRankings',
+        `${DATES}&view=start-end&sortBy=shareOfVoiceChange&sortDirection=asc&limit=5&offset=10`,
+      );
+      const [, , view, page] = rankingsArgs();
+      expect(view).to.equal('start-end');
+      expect(page).to.deep.include({
+        limit: 5, offset: 10, sortColumns: ['sov_diff asc', 'brand asc', 'domain asc'],
+      });
+
+      const { res } = await call(
+        'listCompetitorPerformanceBrandRankings',
+        `${DATES}&view=date-range&sortBy=shareOfVoiceChange`,
+      );
+      expect(res.status).to.equal(400);
+    });
+
+    ['view=table', 'sortBy=nope', 'sortDirection=up'].forEach((query) => {
+      it(`400s on ${query} without building the service`, async () => {
+        const { res } = await call('listCompetitorPerformanceBrandRankings', query);
+        expect(res.status).to.equal(400);
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+    });
+  });
+
+  describe('listCompetitorPerformanceTagPerformance', () => {
+    it('sorts by prompts desc by default and accepts sortBy=tag', async () => {
+      await call('listCompetitorPerformanceTagPerformance', DATES);
+      expect(serviceStub.getCompetitorPerformanceTagPerformance.firstCall.args[2].sortColumns)
+        .to.deep.equal(['prompts desc', 'tag asc']);
+      await call('listCompetitorPerformanceTagPerformance', `${DATES}&sortBy=tag&sortDirection=asc&tagPaths=category__Brand`);
+      const [, filters, page] = serviceStub.getCompetitorPerformanceTagPerformance.secondCall.args;
+      expect(page.sortColumns).to.deep.equal(['tag asc']);
+      expect(filters.tags).to.deep.equal(['category__Brand']);
+    });
+  });
+
+  describe('Top 5 Brands', () => {
+    [
+      ['listCompetitorPerformanceTopBrandsByPrompt', 'getCompetitorPerformanceTopBrandsByPrompt', 'prompt', 'desc'],
+      ['listCompetitorPerformanceTopBrandsByTag', 'getCompetitorPerformanceTopBrandsByTag', 'tag', 'asc'],
+    ].forEach(([handler, method, column, defaultDirection]) => {
+      it(`${handler} defaults to visibility sorted by ${column} ${defaultDirection}`, async () => {
+        await call(handler, DATES);
+        const [, , metric, page] = serviceStub[method].firstCall.args;
+        expect(metric).to.equal('visibility');
+        expect(page.sortColumns).to.deep.equal([`${column} ${defaultDirection}`]);
+      });
+
+      it(`${handler} passes the selected metric and sort direction`, async () => {
+        await call(handler, `${DATES}&metric=mentions&sortBy=${column}&sortDirection=desc`);
+        const [, , metric, page] = serviceStub[method].firstCall.args;
+        expect(metric).to.equal('mentions');
+        expect(page.sortColumns).to.deep.equal([`${column} desc`]);
+      });
+
+      it(`${handler} 400s on an unknown metric`, async () => {
+        const { res } = await call(handler, 'metric=position');
+        expect(res.status).to.equal(400);
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+    });
+  });
+});

@@ -466,6 +466,23 @@ const routeRequiredCapabilities = {
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/product-sentiment': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/tag-sentiment': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/concepts': 'brand:read',
+  // Competitor Performance (LLMO-9023) - same brand:read pattern as Sentiment Analysis.
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/filters': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/dashboard': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/historical': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/brand-rankings': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/concept-mentions': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/tag-performance': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/top-brands-by-prompt': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/top-brands-by-tag': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': 'organization:write',

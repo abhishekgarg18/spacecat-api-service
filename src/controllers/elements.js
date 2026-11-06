@@ -48,6 +48,11 @@ import {
   sentimentAnalysisSortOptions, buildSentimentAnalysisSortColumns,
 } from '../support/elements/definitions/sentiment-analysis.js';
 import {
+  COMPETITOR_PERFORMANCE_HISTORICAL_VIEWS, COMPETITOR_PERFORMANCE_RANKINGS_VIEWS,
+  COMPETITOR_PERFORMANCE_TOP_METRICS, competitorPerformanceSortOptions,
+  buildCompetitorPerformanceSortColumns, defaultCompetitorPerformanceGranularity,
+} from '../support/elements/definitions/competitor-performance.js';
+import {
   resolveElementModels, containsAllModelsToken, DEFAULT_ELEMENT_MODEL,
 } from '../support/elements/constants.js';
 import {
@@ -1744,6 +1749,110 @@ function sentimentAnalysisScope(ctx, brand, projectId, markets, filters) {
       endDate: filters.comparisonEndDate,
     },
   };
+}
+
+// ─── Competitor Performance (LLMO-9023) ─────────────────────────────────────
+// Shared query fields (dates, models, tags, projectId, limit/offset) reuse the Sentiment
+// Analysis validation; see docs/specs/competitor-performance-dashboard.md.
+
+const COMPETITOR_PERFORMANCE_DEFAULT_PAGE_SIZE = 25;
+const COMPETITOR_PERFORMANCE_DASHBOARD_TABLE_LIMIT = 10;
+const COMPETITOR_PERFORMANCE_MAX_DAY_SPAN = 366;
+const COMPETITOR_PERFORMANCE_FILTER_DIMENSIONS = Object.freeze(['brands']);
+
+function oneOf(query, name, allowed, fallback) {
+  const value = query[name];
+  if (!hasText(value)) {
+    return fallback;
+  }
+  if (!allowed.includes(value)) {
+    throw new ErrorWithStatusCode(`${name} must be one of: ${allowed.join(', ')}`, 400);
+  }
+  return value;
+}
+
+/**
+ * Resolves the shared Competitor Performance filters. Brand and Product are not filters on
+ * this dashboard (only Historical > Sentiment takes one `brand`), so they are removed before
+ * the Sentiment Analysis resolver runs; the scope reports `brands` and `products` as empty
+ * (the Historical handler adds its `brand`).
+ *
+ * @param {object} query
+ * @param {string} projectId
+ */
+function resolveCompetitorPerformanceFilters(query, projectId) {
+  const shared = { ...query };
+  delete shared.brand;
+  delete shared.brands;
+  delete shared.product;
+  delete shared.products;
+  return {
+    ...resolveSentimentAnalysisFilters(shared, projectId),
+    brands: [],
+    products: [],
+  };
+}
+
+/**
+ * Resolves the Historical `view`, `granularity` and `brand`. Granularity defaults by the
+ * primary span (`day` ≤ 122 days, `week` ≤ 730, else `month`); an explicit `day` over
+ * 366 days is rejected. `brand` is one Semrush brand name and only valid with
+ * `view=sentiment`.
+ *
+ * @throws {ErrorWithStatusCode} 400 on an invalid value.
+ */
+function resolveCompetitorPerformanceHistorical(query, spanDays) {
+  const view = oneOf(query, 'view', COMPETITOR_PERFORMANCE_HISTORICAL_VIEWS, 'rankings');
+  const granularity = parseGranularity(
+    query.granularity,
+    defaultCompetitorPerformanceGranularity(spanDays),
+  );
+  if (granularity === null) {
+    throw new ErrorWithStatusCode(`granularity must be one of: ${GRANULARITIES.join(', ')}`, 400);
+  }
+  if (granularity === 'day' && spanDays > COMPETITOR_PERFORMANCE_MAX_DAY_SPAN) {
+    throw new ErrorWithStatusCode(
+      `granularity=day supports at most ${COMPETITOR_PERFORMANCE_MAX_DAY_SPAN} days`,
+      400,
+    );
+  }
+  let brand;
+  if (hasText(query.brand)) {
+    if (view !== 'sentiment') {
+      throw new ErrorWithStatusCode('brand is accepted only with view=sentiment', 400);
+    }
+    brand = query.brand.trim();
+    const printable = [...brand].every((character) => {
+      const codePoint = character.codePointAt(0);
+      return codePoint >= 32 && codePoint !== 127;
+    });
+    if (brand.length > SOURCE_ANALYSIS_MAX_FILTER_VALUE_LENGTH || !printable) {
+      throw new ErrorWithStatusCode(
+        `brand must be at most ${SOURCE_ANALYSIS_MAX_FILTER_VALUE_LENGTH} printable characters`,
+        400,
+      );
+    }
+  }
+  return { view, granularity, brand };
+}
+
+/**
+ * Resolves `sortBy`/`sortDirection` for one paginated Competitor Performance route
+ * against that route's allowlist (Semrush ignores an unknown column, so it is checked
+ * here).
+ *
+ * @param {import('../support/elements/definitions/competitor-performance.js')
+ *   .CompetitorPerformanceSortRoute} route
+ * @param {object} query
+ * @returns {string[]}
+ * @throws {ErrorWithStatusCode} 400 for an unrecognized `sortBy` or `sortDirection`.
+ */
+function resolveCompetitorPerformanceSort(route, query) {
+  const sortBy = hasText(query.sortBy)
+    ? oneOf(query, 'sortBy', competitorPerformanceSortOptions(route))
+    : undefined;
+  const sortDirection = oneOf(query, 'sortDirection', SENTIMENT_ANALYSIS_SORT_DIRECTIONS, 'desc');
+  return buildCompetitorPerformanceSortColumns(route, sortBy, sortDirection);
 }
 
 function promptUsageParentWorkspace(organization) {
@@ -5134,6 +5243,244 @@ export default function ElementsController(context, log, env) {
   };
   /* c8 ignore stop */
 
+  /* c8 ignore start -- LLMO-9023 Competitor Performance handler; behavior is covered by
+     test/controllers/elements.competitor-performance.test.js */
+  /**
+   * Shared Competitor Performance request flow, the Sentiment Analysis one: authorize the
+   * brand and its Semrush sub-workspace, resolve the market (`projectId`), then run the
+   * route. `run` validates its query before it builds the service, so a 400 makes no
+   * Element call.
+   *
+   * @param {object} ctx
+   * @param {(args: {workspaceId: string, brand: object, query: object, projectId: string,
+   *   markets: object[]}) => Promise<object>} run - Returns the response body.
+   * @param {{selectionOk?: boolean}} [options] - `selectionOk` answers an ambiguous market
+   *   with a 200 `needsProjectSelection` envelope (the filters route) instead of a 400.
+   */
+  const handleCompetitorPerformance = async (ctx, run, { selectionOk = false } = {}) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return selectionOk
+          ? ok({
+            needsProjectSelection: true,
+            markets: marketRes.markets,
+            note: 'Choose one market projectId, then call this endpoint again.',
+          })
+          : sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      return ok(await run({
+        workspaceId, brand, query, projectId, markets,
+      }));
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+
+  /**
+   * Runs one paginated Competitor Performance table route.
+   * @param {string} sortRoute - Sort allowlist key for this table.
+   * @param {(service: object, args: object) => Promise<object>} fetchPage
+   */
+  const competitorPerformancePage = (ctx, sortRoute, fetchPage, extra = () => ({})) => (
+    handleCompetitorPerformance(ctx, async ({
+      workspaceId, brand, query, projectId, markets,
+    }) => {
+      const filters = resolveCompetitorPerformanceFilters(query, projectId);
+      const options = extra(query);
+      const route = typeof sortRoute === 'function' ? sortRoute(options) : sortRoute;
+      const page = resolveSourceAnalysisPage(
+        query,
+        resolveCompetitorPerformanceSort(route, query),
+        COMPETITOR_PERFORMANCE_DEFAULT_PAGE_SIZE,
+      );
+      const service = await buildService(ctx);
+      const result = await fetchPage(service, {
+        workspaceId, filters, page, ...options,
+      });
+      return {
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
+        ...result,
+      };
+    })
+  );
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/filters
+   * Markets plus the models, tags, available dates and a bounded, searchable Brand page
+   * (`filter=brands` returns only the Brand page).
+   */
+  const getCompetitorPerformanceFilters = (ctx) => handleCompetitorPerformance(
+    ctx,
+    async ({
+      workspaceId, brand, query, projectId, markets,
+    }) => {
+      const filter = oneOf(query, 'filter', COMPETITOR_PERFORMANCE_FILTER_DIMENSIONS);
+      const search = resolveSentimentAnalysisSearch(query);
+      const limit = clampSourceAnalysisInt(
+        query.limit,
+        SENTIMENT_ANALYSIS_DEFAULT_FILTER_PAGE_SIZE,
+        1,
+        SENTIMENT_ANALYSIS_MAX_PAGE_SIZE,
+      );
+      const offset = clampSourceAnalysisInt(query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+      const service = await buildService(ctx);
+      const result = await service.getCompetitorPerformanceFilters(workspaceId, projectId, {
+        filter, search, limit, offset,
+      });
+      return {
+        scope: {
+          organizationId: ctx.params.spaceCatId,
+          brand: { id: brand.id, name: brand.name },
+          projectId,
+          markets,
+        },
+        ...result,
+      };
+    },
+    { selectionOk: true },
+  );
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/dashboard
+   * Every widget in its default view (eight Element calls). A failed block is `null` with
+   * an `errors` entry; the response is still 200.
+   */
+  const getCompetitorPerformanceDashboard = (ctx) => handleCompetitorPerformance(
+    ctx,
+    async ({
+      workspaceId, brand, query, projectId, markets,
+    }) => {
+      const filters = resolveCompetitorPerformanceFilters(query, projectId);
+      const granularity = defaultCompetitorPerformanceGranularity(
+        daysInclusiveSourceAnalysis(filters.startDate, filters.endDate),
+      );
+      const service = await buildService(ctx);
+      const result = await service.getCompetitorPerformanceDashboard(workspaceId, filters, {
+        granularity,
+        limit: COMPETITOR_PERFORMANCE_DASHBOARD_TABLE_LIMIT,
+      });
+      return {
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
+        ...result,
+      };
+    },
+  );
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/historical
+   * One Historical view (`rankings`, `sources` or `sentiment`) with its notes.
+   */
+  const getCompetitorPerformanceHistorical = (ctx) => handleCompetitorPerformance(
+    ctx,
+    async ({
+      workspaceId, brand, query, projectId, markets,
+    }) => {
+      const shared = resolveCompetitorPerformanceFilters(query, projectId);
+      const options = resolveCompetitorPerformanceHistorical(
+        query,
+        daysInclusiveSourceAnalysis(shared.startDate, shared.endDate),
+      );
+      const filters = options.brand ? { ...shared, brands: [options.brand] } : shared;
+      const service = await buildService(ctx);
+      const result = await service.getCompetitorPerformanceHistorical(
+        workspaceId,
+        filters,
+        options,
+      );
+      return {
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
+        ...result,
+      };
+    },
+  );
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/brand-rankings
+   * One page of Competitor Brand Rankings, `date-range` or `start-end`.
+   */
+  const listCompetitorPerformanceBrandRankings = (ctx) => competitorPerformancePage(
+    ctx,
+    ({ view }) => (view === 'start-end' ? 'startEndRankings' : 'dateRangeRankings'),
+    (service, {
+      workspaceId, filters, page, view,
+    }) => service.getCompetitorPerformanceBrandRankings(workspaceId, filters, view, page),
+    (query) => ({
+      view: oneOf(query, 'view', COMPETITOR_PERFORMANCE_RANKINGS_VIEWS, 'date-range'),
+    }),
+  );
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/concept-mentions
+   * The bounded brand × concept mentions matrix.
+   */
+  const getCompetitorPerformanceConceptMentions = (ctx) => handleCompetitorPerformance(
+    ctx,
+    async ({
+      workspaceId, brand, query, projectId, markets,
+    }) => {
+      const filters = resolveCompetitorPerformanceFilters(query, projectId);
+      const service = await buildService(ctx);
+      const result = await service.getCompetitorPerformanceConceptMentions(workspaceId, filters);
+      return {
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
+        ...result,
+      };
+    },
+  );
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/tag-performance
+   * One page of Benchmarks Performance by Tag.
+   */
+  const listCompetitorPerformanceTagPerformance = (ctx) => competitorPerformancePage(
+    ctx,
+    'tagPerformance',
+    (service, { workspaceId, filters, page }) => service
+      .getCompetitorPerformanceTagPerformance(workspaceId, filters, page),
+  );
+
+  const resolveTopMetric = (query) => ({
+    metric: oneOf(query, 'metric', COMPETITOR_PERFORMANCE_TOP_METRICS, 'visibility'),
+  });
+
+  /**
+   * GET .../serenity/competitor-performance/top-brands-by-prompt
+   * One page of Top 5 Brands by Prompt for the selected metric.
+   */
+  const listCompetitorPerformanceTopBrandsByPrompt = (ctx) => competitorPerformancePage(
+    ctx,
+    'topBrandsByPrompt',
+    (service, {
+      workspaceId, filters, page, metric,
+    }) => service.getCompetitorPerformanceTopBrandsByPrompt(workspaceId, filters, metric, page),
+    resolveTopMetric,
+  );
+
+  /**
+   * GET .../serenity/competitor-performance/top-brands-by-tag
+   * One page of Top 5 Brands by Tag for the selected metric.
+   */
+  const listCompetitorPerformanceTopBrandsByTag = (ctx) => competitorPerformancePage(
+    ctx,
+    'topBrandsByTag',
+    (service, {
+      workspaceId, filters, page, metric,
+    }) => service.getCompetitorPerformanceTopBrandsByTag(workspaceId, filters, metric, page),
+    resolveTopMetric,
+  );
+  /* c8 ignore stop */
+
   return {
     listPromptExecutions,
     listPromptOwnedCitations,
@@ -5178,5 +5525,13 @@ export default function ElementsController(context, log, env) {
     listConcepts,
     getTotalResponses,
     listPromptRankings,
+    getCompetitorPerformanceFilters,
+    getCompetitorPerformanceDashboard,
+    getCompetitorPerformanceHistorical,
+    listCompetitorPerformanceBrandRankings,
+    getCompetitorPerformanceConceptMentions,
+    listCompetitorPerformanceTagPerformance,
+    listCompetitorPerformanceTopBrandsByPrompt,
+    listCompetitorPerformanceTopBrandsByTag,
   };
 }

@@ -21972,6 +21972,415 @@ SentimentAnalysisDashboard:
     errors:
       type: array
       items: { $ref: '#/SentimentAnalysisBlockError' }
+
+CompetitorPerformanceFiltersResponse:
+  type: object
+  required: [scope]
+  properties:
+    scope: { $ref: '#/SentimentAnalysisFilterScope' }
+    models:
+      type: array
+      items: { $ref: '#/SentimentAnalysisFilterOption' }
+    tags:
+      type: array
+      items: { $ref: '#/SentimentAnalysisFilterOption' }
+    availableDates:
+      type: array
+      items: { type: string, format: date }
+    brands: { $ref: '#/SentimentAnalysisFilterPage' }
+
+CompetitorPerformanceScopeEnvelope:
+  type: object
+  required: [scope]
+  properties:
+    scope: { $ref: '#/SentimentAnalysisScope' }
+
+CompetitorPerformanceHistoricalPoint:
+  type: object
+  description: |
+    One bucket of a Historical series. `date` is the bucket start Semrush
+    reports (weeks start on Sunday). The metric fields depend on the view:
+    `rankings` has `shareOfVoice`, `visibility`, `mentions`, and
+    `responsesWithMentions`; `sources` has `mentions`, `promptsWithMentions`,
+    and `visibility`; `sentiment` has `positive`, `neutral`, and `negative`
+    shares. Share and visibility values are fractions (0–1).
+  required: [date]
+  properties:
+    date: { type: string, format: date }
+    shareOfVoice: { type: [number, 'null'] }
+    visibility: { type: [number, 'null'] }
+    mentions: { type: [number, 'null'] }
+    responsesWithMentions: { type: [number, 'null'] }
+    promptsWithMentions: { type: [number, 'null'] }
+    positive: { type: [number, 'null'] }
+    neutral: { type: [number, 'null'] }
+    negative: { type: [number, 'null'] }
+
+CompetitorPerformanceHistoricalSeries:
+  type: object
+  required: [name, points]
+  properties:
+    name:
+      type: [string, 'null']
+      maxLength: 500
+      description: Brand name for the `rankings` and `sources` views; the selected brand (or `null` for the project's main brand) for `sentiment`.
+    points:
+      type: array
+      maxItems: 366
+      items: { $ref: '#/CompetitorPerformanceHistoricalPoint' }
+
+CompetitorPerformanceHistorical:
+  type: object
+  required: [view, granularity, series, notes]
+  properties:
+    view: { type: string, enum: [rankings, sources, sentiment] }
+    granularity: { type: string, enum: [day, week, month] }
+    brand:
+      type: [string, 'null']
+      maxLength: 500
+      description: Present only for `view=sentiment`. The requested Semrush brand name, or `null` when Semrush used the project's main brand.
+    series:
+      type: array
+      maxItems: 25
+      items: { $ref: '#/CompetitorPerformanceHistoricalSeries' }
+    notes:
+      type: array
+      maxItems: 25
+      items: { $ref: '#/SentimentAnalysisNote' }
+
+CompetitorPerformanceHistoricalResponse:
+  allOf:
+    - $ref: '#/CompetitorPerformanceHistorical'
+    - $ref: '#/CompetitorPerformanceScopeEnvelope'
+
+CompetitorPerformanceDateRangeRankingRow:
+  type: object
+  description: One brand over the primary window. `shareOfVoice` and `visibility` are fractions (0–1).
+  required: [rank, brand, domain, domainType, shareOfVoice, visibility, mentions, position, responsesWithMentions]
+  properties:
+    rank:
+      type: integer
+      minimum: 1
+      description: The row's 1-based position in the returned order (`offset` + index + 1).
+    brand: { type: [string, 'null'], maxLength: 500 }
+    domain: { type: [string, 'null'], maxLength: 500 }
+    domainType:
+      type: [string, 'null']
+      maxLength: 500
+      description: Semrush domain type, `main`, `benchmark`, or `other`.
+    shareOfVoice: { type: [number, 'null'] }
+    visibility: { type: [number, 'null'] }
+    mentions: { type: [number, 'null'] }
+    position: { type: [number, 'null'] }
+    responsesWithMentions: { type: [number, 'null'] }
+
+CompetitorPerformanceChange:
+  type: object
+  required: [start, end, change]
+  properties:
+    start: { type: [number, 'null'] }
+    end: { type: [number, 'null'] }
+    change: { type: [number, 'null'] }
+
+CompetitorPerformanceStartEndRankingRow:
+  type: object
+  description: |
+    One brand at the start and end of the window. `shareOfVoice` values are
+    fractions (0–1); `visibility` values are whole percentages (0–100), as
+    Semrush returns them.
+  required: [rank, brand, domain, domainType, shareOfVoice, visibility, mentions, position, products, responsesWithMentions]
+  properties:
+    rank:
+      type: integer
+      minimum: 1
+      description: The row's 1-based position in the returned order (`offset` + index + 1).
+    brand: { type: [string, 'null'], maxLength: 500 }
+    domain: { type: [string, 'null'], maxLength: 500 }
+    domainType: { type: [string, 'null'], maxLength: 500 }
+    shareOfVoice: { $ref: '#/CompetitorPerformanceChange' }
+    visibility: { $ref: '#/CompetitorPerformanceChange' }
+    mentions: { $ref: '#/CompetitorPerformanceChange' }
+    position: { $ref: '#/CompetitorPerformanceChange' }
+    products: { $ref: '#/CompetitorPerformanceChange' }
+    responsesWithMentions:
+      type: [number, 'null']
+      description: Responses with mentions at the end of the window.
+
+CompetitorPerformanceDateRangeRankingsPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [view, rows]
+      properties:
+        view: { type: string, enum: [date-range] }
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/CompetitorPerformanceDateRangeRankingRow' }
+
+CompetitorPerformanceStartEndRankingsPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [view, rows]
+      properties:
+        view: { type: string, enum: [start-end] }
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/CompetitorPerformanceStartEndRankingRow' }
+        window: { $ref: '#/SentimentAnalysisWindow' }
+
+CompetitorPerformanceBrandRankingsPageResponse:
+  allOf:
+    - oneOf:
+        - $ref: '#/CompetitorPerformanceDateRangeRankingsPage'
+        - $ref: '#/CompetitorPerformanceStartEndRankingsPage'
+    - $ref: '#/CompetitorPerformanceScopeEnvelope'
+
+CompetitorPerformanceConceptMention:
+  type: object
+  required: [concept, mentions]
+  properties:
+    concept: { type: string, maxLength: 500 }
+    mentions: { type: [number, 'null'] }
+
+CompetitorPerformanceConceptMentionsRow:
+  type: object
+  required: [brand, domain, mentions, concepts]
+  properties:
+    brand: { type: [string, 'null'], maxLength: 500 }
+    domain: { type: [string, 'null'], maxLength: 500 }
+    mentions:
+      type: [number, 'null']
+      description: Total mentions of the brand across all concepts.
+    concepts:
+      type: array
+      maxItems: 100
+      description: Mentions per concept, in the Semrush column order.
+      items: { $ref: '#/CompetitorPerformanceConceptMention' }
+
+CompetitorPerformanceConceptMentions:
+  type: object
+  required: [rows]
+  properties:
+    rows:
+      type: array
+      maxItems: 25
+      description: One row per main or benchmark brand, sorted by `mentions` descending, then `brand` ascending.
+      items: { $ref: '#/CompetitorPerformanceConceptMentionsRow' }
+
+CompetitorPerformanceConceptMentionsResponse:
+  allOf:
+    - $ref: '#/CompetitorPerformanceConceptMentions'
+    - $ref: '#/CompetitorPerformanceScopeEnvelope'
+
+CompetitorPerformanceChartPoint:
+  type: object
+  description: |
+    One main or benchmark domain, merged from the SoV Changes and Share of
+    Voice scatter views. Semrush aggregates brands that share a domain.
+  required: [domain, shareOfVoice, shareOfVoiceChange, responsesWithMentions, products]
+  properties:
+    domain: { type: string, maxLength: 500 }
+    shareOfVoice: { type: [number, 'null'] }
+    shareOfVoiceChange: { type: [number, 'null'] }
+    responsesWithMentions: { type: [number, 'null'] }
+    products: { type: [number, 'null'] }
+
+CompetitorPerformanceChart:
+  type: object
+  required: [points]
+  properties:
+    points:
+      type: array
+      maxItems: 25
+      items: { $ref: '#/CompetitorPerformanceChartPoint' }
+
+CompetitorPerformanceTagBrand:
+  type: object
+  description: One brand's metrics for a tag. `shareOfVoice` and `visibility` are averages of fractions (0–1).
+  required: [brand, mentions, prompts, shareOfVoice, visibility, position]
+  properties:
+    brand: { type: string, maxLength: 500 }
+    mentions: { type: [number, 'null'] }
+    prompts: { type: [number, 'null'] }
+    shareOfVoice: { type: [number, 'null'] }
+    visibility: { type: [number, 'null'] }
+    position: { type: [number, 'null'] }
+
+CompetitorPerformanceTagPerformanceRow:
+  type: object
+  required: [tag, label, prompts, brands]
+  properties:
+    tag:
+      type: [string, 'null']
+      maxLength: 500
+      description: Raw Semrush tag path, for example `category__AEC Industries__Acoustics`.
+    label: { type: [string, 'null'], maxLength: 500 }
+    prompts: { type: [number, 'null'] }
+    brands:
+      type: array
+      maxItems: 25
+      items: { $ref: '#/CompetitorPerformanceTagBrand' }
+
+CompetitorPerformanceTagPerformancePage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/CompetitorPerformanceTagPerformanceRow' }
+        total:
+          type: integer
+          minimum: 0
+          description: |
+            Exact number of tag rows for the filters. Present only on the
+            `tag-performance` route when the whole table fits the full-fetch
+            bounds (at most 1,000 rows and 2 MiB): SpaceCat then fetches the
+            table once and sorts and pages it in memory, in the same order as
+            the server sort. Omitted outside those bounds, where the rows come
+            from server paging and only `hasMore`/`nextOffset` are known, and in
+            the dashboard block. If `total` appears or disappears while paging,
+            restart from offset 0 once; if it changes again, keep paging without
+            relying on `total`.
+
+CompetitorPerformanceTagPerformancePageResponse:
+  allOf:
+    - $ref: '#/CompetitorPerformanceTagPerformancePage'
+    - $ref: '#/CompetitorPerformanceScopeEnvelope'
+
+CompetitorPerformanceTopBrand:
+  type: object
+  required: [rank, brand, domain, value]
+  properties:
+    rank: { type: integer, minimum: 1, maximum: 5 }
+    brand: { type: string, maxLength: 500 }
+    domain: { type: [string, 'null'], maxLength: 500 }
+    value:
+      type: [number, 'null']
+      description: The selected metric. Visibility and share of voice are fractions (0–1); mentions is a count.
+
+CompetitorPerformanceTopBrandsByPromptRow:
+  type: object
+  required: [prompt, brands]
+  properties:
+    prompt: { type: [string, 'null'], maxLength: 2000 }
+    brands:
+      type: array
+      maxItems: 5
+      description: Up to five brands by `rank`; empty Semrush slots are dropped.
+      items: { $ref: '#/CompetitorPerformanceTopBrand' }
+
+CompetitorPerformanceTopBrandsByTagRow:
+  type: object
+  required: [tag, label, brands]
+  properties:
+    tag: { type: [string, 'null'], maxLength: 500 }
+    label: { type: [string, 'null'], maxLength: 500 }
+    brands:
+      type: array
+      maxItems: 5
+      description: Up to five brands by `rank`; empty Semrush slots are dropped.
+      items: { $ref: '#/CompetitorPerformanceTopBrand' }
+
+CompetitorPerformanceTopBrandsByPromptPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [metric, rows]
+      properties:
+        metric: { type: string, enum: [visibility, sov, mentions] }
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/CompetitorPerformanceTopBrandsByPromptRow' }
+
+CompetitorPerformanceTopBrandsByTagPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [metric, rows]
+      properties:
+        metric: { type: string, enum: [visibility, sov, mentions] }
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/CompetitorPerformanceTopBrandsByTagRow' }
+
+CompetitorPerformanceTopBrandsByPromptPageResponse:
+  allOf:
+    - $ref: '#/CompetitorPerformanceTopBrandsByPromptPage'
+    - $ref: '#/CompetitorPerformanceScopeEnvelope'
+
+CompetitorPerformanceTopBrandsByTagPageResponse:
+  allOf:
+    - $ref: '#/CompetitorPerformanceTopBrandsByTagPage'
+    - $ref: '#/CompetitorPerformanceScopeEnvelope'
+
+CompetitorPerformanceBlockError:
+  type: object
+  required: [block, status, message]
+  properties:
+    block:
+      type: string
+      enum:
+        - historical
+        - brandRankings
+        - conceptMentions
+        - performanceChart
+        - tagPerformance
+        - topBrandsByPrompt
+        - topBrandsByTag
+    status: { type: [integer, 'null'] }
+    message: { type: string }
+
+CompetitorPerformanceDashboard:
+  type: object
+  required: [scope, historical, brandRankings, conceptMentions, performanceChart, tagPerformance, topBrandsByPrompt, topBrandsByTag, partial]
+  properties:
+    scope: { $ref: '#/SentimentAnalysisScope' }
+    historical:
+      description: The Historical Rankings view at the default granularity.
+      oneOf:
+        - $ref: '#/CompetitorPerformanceHistorical'
+        - type: 'null'
+    brandRankings:
+      description: The first 10 date-range rows in rank order.
+      oneOf:
+        - $ref: '#/CompetitorPerformanceDateRangeRankingsPage'
+        - type: 'null'
+    conceptMentions:
+      oneOf:
+        - $ref: '#/CompetitorPerformanceConceptMentions'
+        - type: 'null'
+    performanceChart:
+      description: Both scatter views merged by domain; `null` when either scatter call fails.
+      oneOf:
+        - $ref: '#/CompetitorPerformanceChart'
+        - type: 'null'
+    tagPerformance:
+      oneOf:
+        - $ref: '#/CompetitorPerformanceTagPerformancePage'
+        - type: 'null'
+    topBrandsByPrompt:
+      description: The first 10 rows ranked by visibility.
+      oneOf:
+        - $ref: '#/CompetitorPerformanceTopBrandsByPromptPage'
+        - type: 'null'
+    topBrandsByTag:
+      description: The first 10 rows ranked by visibility.
+      oneOf:
+        - $ref: '#/CompetitorPerformanceTopBrandsByTagPage'
+        - type: 'null'
+    partial: { type: boolean }
+    errors:
+      type: array
+      items: { $ref: '#/CompetitorPerformanceBlockError' }
+
 MarketDiscoveryMention:
   type: object
   description: |

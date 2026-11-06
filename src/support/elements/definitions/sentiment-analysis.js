@@ -481,7 +481,7 @@ const PAGE_NORMALIZERS = Object.freeze({
  * @param {unknown} value
  * @returns {string|null}
  */
-function calendarDate(value) {
+export function calendarDate(value) {
   const match = typeof value === 'string'
     ? /^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/
       .exec(value)
@@ -537,7 +537,7 @@ export function sentimentChangesClosestDates(raw) {
  * @param {object} raw
  * @returns {{startDate: string, endDate: string}|undefined}
  */
-function sentimentChangesWindow(raw) {
+export function sentimentChangesWindow(raw) {
   const variables = firstUserVariablesRow(raw);
   const startDate = calendarDate(variables?.closest_start_date);
   const endDate = calendarDate(variables?.closest_end_date);
@@ -656,7 +656,7 @@ function numberValue(value) {
  * @param {*} value
  * @returns {string|null}
  */
-function normalizeHttpUrl(value) {
+export function normalizeHttpUrl(value) {
   if (typeof value !== 'string') {
     return null;
   }

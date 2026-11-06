@@ -19,6 +19,7 @@ import AdminRateLimitError from './admin-rate-limit-error.js';
 import { ElementsResponseTooLargeError } from './response-too-large-error.js';
 import { ElementsTimeoutError } from './timeout-error.js';
 import { createProductAnalysisService } from './product-analysis-service.js';
+import { createCompetitorPerformanceService } from './competitor-performance-service.js';
 import { ErrorWithStatusCode } from '../utils.js';
 import { DEFAULT_ELEMENT_MODEL, ELEMENT_MODELS, SEP } from './constants.js';
 import { PromptRankingsModelsError } from './prompt-rankings-models-error.js';
@@ -601,6 +602,7 @@ export function createElementsService(transport, log) {
 
   const service = {
     ...createProductAnalysisService(transport, log),
+    ...createCompetitorPerformanceService(transport, log),
     /**
      * Fetches filter dimensions for the URL Inspector dashboard. Topic options come
      * from PROMPTS_BY_TOPIC; other tag dimensions continue to come from the TOPICS

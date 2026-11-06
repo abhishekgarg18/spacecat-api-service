@@ -164,6 +164,27 @@ export {
   searchAndPaginateFilterRows,
 } from './sentiment-analysis.js';
 export {
+  COMPETITOR_PERFORMANCE_HISTORICAL_VIEWS,
+  COMPETITOR_PERFORMANCE_RANKINGS_VIEWS,
+  COMPETITOR_PERFORMANCE_TOP_METRICS,
+  COMPETITOR_PERFORMANCE_HISTORICAL_ELEMENTS,
+  COMPETITOR_PERFORMANCE_RANKINGS_ELEMENTS,
+  COMPETITOR_PERFORMANCE_TOP_ELEMENTS,
+  COMPETITOR_PERFORMANCE_ELEMENTS,
+  competitorPerformanceSortOptions,
+  buildCompetitorPerformanceSortColumns,
+  buildCompetitorPerformancePayload,
+  competitorPerformanceTagLabel,
+  normalizeCompetitorPerformanceHistorical,
+  normalizeCompetitorPerformanceRankingsPage,
+  decodeCompetitorPerformancePivotColumns,
+  normalizeCompetitorPerformanceConceptMentions,
+  normalizeCompetitorPerformanceTagPerformancePage,
+  normalizeCompetitorPerformanceTopPage,
+  normalizeCompetitorPerformanceChart,
+  defaultCompetitorPerformanceGranularity,
+} from './competitor-performance.js';
+export {
   PRODUCT_ANALYSIS_TABLE_ELEMENTS,
   PRODUCT_ANALYSIS_TABLE_ELEMENT_KEYS,
   productAnalysisSortOptions,

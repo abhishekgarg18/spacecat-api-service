@@ -1178,6 +1178,242 @@ const FIXTURES = {
       hasMore: false,
     },
   },
+  getSerenityCompetitorPerformanceFilters: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getCompetitorPerformanceFilters',
+    serviceMethod: 'getCompetitorPerformanceFilters',
+    handlerResult: {
+      models: [{
+        value: 'search-gpt', label: 'ChatGPT', iconName: 'openai', defaultSelected: true,
+      }],
+      tags: [{ value: 'category__Brand', label: 'category__Brand' }],
+      availableDates: ['2026-07-30', '2026-07-01'],
+      brands: {
+        rows: [{ value: 'Adobe', label: 'Adobe', defaultSelected: true }],
+        offset: 0,
+        limit: 25,
+        hasMore: false,
+      },
+    },
+  },
+  getSerenityCompetitorPerformanceDashboard: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getCompetitorPerformanceDashboard',
+    serviceMethod: 'getCompetitorPerformanceDashboard',
+    handlerResult: {
+      historical: {
+        view: 'rankings',
+        granularity: 'day',
+        series: [{
+          name: 'Adobe',
+          points: [{
+            date: '2026-07-30',
+            shareOfVoice: 0.4,
+            visibility: 0.6,
+            mentions: 120,
+            responsesWithMentions: 80,
+          }],
+        }],
+        notes: [],
+      },
+      brandRankings: {
+        view: 'date-range',
+        rows: [{
+          rank: 1,
+          brand: 'Adobe',
+          domain: 'adobe.com',
+          domainType: 'main',
+          shareOfVoice: 0.4,
+          visibility: 0.6,
+          mentions: 120,
+          position: 1.4,
+          responsesWithMentions: 80,
+        }],
+        offset: 0,
+        limit: 10,
+        hasMore: false,
+      },
+      conceptMentions: {
+        rows: [{
+          brand: 'Adobe',
+          domain: 'adobe.com',
+          mentions: 120,
+          concepts: [{ concept: 'quality', mentions: 12 }],
+        }],
+      },
+      performanceChart: null,
+      tagPerformance: {
+        rows: [{
+          tag: 'category__Brand',
+          label: 'Brand',
+          prompts: 10,
+          brands: [{
+            brand: 'Adobe', mentions: 20, prompts: 10, shareOfVoice: 0.4, visibility: 0.6, position: 1.2,
+          }],
+        }],
+        offset: 0,
+        limit: 10,
+        hasMore: false,
+      },
+      topBrandsByPrompt: {
+        metric: 'visibility',
+        rows: [{
+          prompt: 'Best PDF editor?',
+          brands: [{
+            rank: 1, brand: 'Adobe', domain: 'adobe.com', value: 0.8,
+          }],
+        }],
+        offset: 0,
+        limit: 10,
+        hasMore: false,
+      },
+      topBrandsByTag: {
+        metric: 'visibility',
+        rows: [{
+          tag: 'category__Brand',
+          label: 'Brand',
+          brands: [{
+            rank: 1, brand: 'Adobe', domain: 'adobe.com', value: 0.8,
+          }],
+        }],
+        offset: 0,
+        limit: 10,
+        hasMore: false,
+      },
+      partial: true,
+      errors: [{
+        block: 'performanceChart', status: 502, message: 'Upstream request failed',
+      }],
+    },
+  },
+  getSerenityCompetitorPerformanceHistorical: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getCompetitorPerformanceHistorical',
+    serviceMethod: 'getCompetitorPerformanceHistorical',
+    query: { view: 'sentiment', brand: 'Adobe', granularity: 'week' },
+    handlerResult: {
+      view: 'sentiment',
+      granularity: 'week',
+      brand: 'Adobe',
+      series: [{
+        name: 'Adobe',
+        points: [{
+          date: '2026-07-26', positive: 0.6, neutral: 0.3, negative: 0.1,
+        }],
+      }],
+      notes: [{
+        date: '2026-07-30',
+        title: 'Launch',
+        description: 'A launch note.',
+        icon: 'rocket',
+        externalLink: null,
+      }],
+    },
+  },
+  listSerenityCompetitorPerformanceBrandRankings: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listCompetitorPerformanceBrandRankings',
+    serviceMethod: 'getCompetitorPerformanceBrandRankings',
+    query: { view: 'start-end', sortBy: 'shareOfVoiceChange', sortDirection: 'asc' },
+    handlerResult: {
+      view: 'start-end',
+      rows: [{
+        rank: 1,
+        brand: 'Adobe',
+        domain: 'adobe.com',
+        domainType: 'main',
+        shareOfVoice: { start: 0.3, end: 0.4, change: 0.1 },
+        visibility: { start: 50, end: 60, change: 10 },
+        mentions: { start: 100, end: 120, change: 20 },
+        position: { start: 1.6, end: 1.4, change: -0.2 },
+        products: { start: 3, end: 4, change: 1 },
+        responsesWithMentions: 80,
+      }],
+      offset: 0,
+      limit: 25,
+      hasMore: false,
+      window: { startDate: '2026-07-01', endDate: '2026-07-30' },
+    },
+  },
+  getSerenityCompetitorPerformanceConceptMentions: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getCompetitorPerformanceConceptMentions',
+    serviceMethod: 'getCompetitorPerformanceConceptMentions',
+    handlerResult: {
+      rows: [{
+        brand: 'Adobe',
+        domain: 'adobe.com',
+        mentions: 120,
+        concepts: [{ concept: 'quality', mentions: 12 }],
+      }],
+    },
+  },
+  listSerenityCompetitorPerformanceTagPerformance: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listCompetitorPerformanceTagPerformance',
+    serviceMethod: 'getCompetitorPerformanceTagPerformance',
+    query: { sortBy: 'tag', sortDirection: 'asc' },
+    handlerResult: {
+      rows: [{
+        tag: 'category__Brand',
+        label: 'Brand',
+        prompts: 10,
+        brands: [{
+          brand: 'Adobe', mentions: 20, prompts: 10, shareOfVoice: 0.4, visibility: 0.6, position: 1.2,
+        }],
+      }],
+      offset: 0,
+      limit: 25,
+      hasMore: false,
+    },
+  },
+  listSerenityCompetitorPerformanceTopBrandsByPrompt: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listCompetitorPerformanceTopBrandsByPrompt',
+    serviceMethod: 'getCompetitorPerformanceTopBrandsByPrompt',
+    query: { metric: 'mentions' },
+    handlerResult: {
+      metric: 'mentions',
+      rows: [{
+        prompt: 'Best PDF editor?',
+        brands: [{
+          rank: 1, brand: 'Adobe', domain: 'adobe.com', value: 14,
+        }, {
+          rank: 2, brand: 'Foxit', domain: null, value: 3,
+        }],
+      }],
+      offset: 0,
+      limit: 25,
+      hasMore: false,
+    },
+  },
+  listSerenityCompetitorPerformanceTopBrandsByTag: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listCompetitorPerformanceTopBrandsByTag',
+    serviceMethod: 'getCompetitorPerformanceTopBrandsByTag',
+    query: { metric: 'sov' },
+    handlerResult: {
+      metric: 'sov',
+      rows: [{
+        tag: 'category__Brand',
+        label: 'Brand',
+        brands: [{
+          rank: 1, brand: 'Adobe', domain: 'adobe.com', value: 0.4,
+        }],
+      }],
+      offset: 0,
+      limit: 25,
+      hasMore: false,
+    },
+  },
   listSerenityBrandPresenceSentimentOverview: {
     expectedStatus: 200,
     usesElementsController: true,
@@ -1830,17 +2066,19 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
   it('documents admin-key 429 on every standalone Elements operation', () => {
     const partialDashboards = new Set([
       'getSerenitySourceAnalysisDashboard', 'getSerenitySentimentAnalysisDashboard',
+      'getSerenityCompetitorPerformanceDashboard',
     ]);
     const applicable = Object.entries(spec.paths).filter(([path, item]) => (
       path.includes('/serenity/')
       && (path.includes('/brand-presence/')
         || path.includes('/source-analysis/')
         || path.includes('/sentiment-analysis/')
-        || path.includes('/product-analysis/'))
+        || path.includes('/product-analysis/')
+        || path.includes('/competitor-performance/'))
       && item.get && !path.endsWith('/access')
       && !partialDashboards.has(item.get.operationId)
     ));
-    expect(applicable.length).to.equal(35);
+    expect(applicable.length).to.equal(42);
     applicable.forEach(([path, { get }]) => {
       const response = get.responses['429'];
       expect(response, path).to.exist;

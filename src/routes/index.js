@@ -401,6 +401,25 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/tag-sentiment': elementsController.listTagSentiment,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/concepts': elementsController.listConcepts,
+    // Competitor Performance (LLMO-9023) - curated Semrush Element routes; no arbitrary
+    // element id or raw Semrush filter AST is exposed.
+    // See docs/specs/competitor-performance-dashboard.md.
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/filters': elementsController.getCompetitorPerformanceFilters,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/dashboard': elementsController.getCompetitorPerformanceDashboard,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/historical': elementsController.getCompetitorPerformanceHistorical,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/brand-rankings': elementsController.listCompetitorPerformanceBrandRankings,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/concept-mentions': elementsController.getCompetitorPerformanceConceptMentions,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/tag-performance': elementsController.listCompetitorPerformanceTagPerformance,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/top-brands-by-prompt': elementsController.listCompetitorPerformanceTopBrandsByPrompt,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/top-brands-by-tag': elementsController.listCompetitorPerformanceTopBrandsByTag,
     // Raw Brand Presence metrics for MCP/native consumers (no direct semrush.com calls).
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses': elementsController.getTotalResponses,

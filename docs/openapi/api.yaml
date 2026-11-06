@@ -349,6 +349,22 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-sentiment-analysis-tag-sentiment'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/sentiment-analysis/concepts:
     $ref: './serenity-api.yaml#/v2-serenity-sentiment-analysis-concepts'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/competitor-performance/filters:
+    $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-filters'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/competitor-performance/dashboard:
+    $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-dashboard'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/competitor-performance/historical:
+    $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-historical'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/competitor-performance/brand-rankings:
+    $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-brand-rankings'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/competitor-performance/concept-mentions:
+    $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-concept-mentions'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/competitor-performance/tag-performance:
+    $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-tag-performance'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/competitor-performance/top-brands-by-prompt:
+    $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-top-brands-by-prompt'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/competitor-performance/top-brands-by-tag:
+    $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-top-brands-by-tag'
   /organizations/{organizationId}/sites:
     $ref: './sites-api.yaml#/sites-for-organization'
   /organizations/{organizationId}/entitlements:

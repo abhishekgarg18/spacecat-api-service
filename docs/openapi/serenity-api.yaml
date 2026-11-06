@@ -7874,3 +7874,471 @@ v2-serenity-sentiment-analysis-concepts:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+
+# ─── Competitor Performance (spec: docs/specs/competitor-performance-dashboard.md) ───
+# SpaceCat owns Semrush auth, transport, workspace/project resolution, and the
+# normalized response contracts for these eight curated routes. No arbitrary
+# element id, raw Semrush filter AST, or vendor sort column is ever accepted
+# from a caller. Shared query fields reuse the Sentiment Analysis validation.
+
+x-competitor-performance-path-parameters: &competitorPerformancePathParameters
+  - name: spaceCatId
+    in: path
+    required: true
+    description: SpaceCat Organization ID (UUID)
+    schema: { type: string, format: uuid }
+  - name: brandId
+    in: path
+    required: true
+    description: Brand ID (UUID-only on the /serenity/* surface)
+    schema: { type: string, format: uuid }
+
+x-competitor-performance-model-parameter: &competitorPerformanceModelParameter
+  name: model
+  in: query
+  required: false
+  description: |
+    Comma-separated Semrush model names to OR together (`CBF_model`). Values
+    come from `GET .../competitor-performance/filters`'s `models[].value`. At
+    most 50 values are accepted; each value must contain at most 128 printable
+    characters. Omitted → defaults to `search-gpt`.
+  schema: { type: string }
+
+x-competitor-performance-models-parameter: &competitorPerformanceModelsParameter
+  name: models
+  in: query
+  required: false
+  description: Alias for `model`; the same count, length, and character limits apply.
+  schema: { type: string }
+
+x-competitor-performance-error-responses: &competitorPerformanceErrorResponses
+  '400':
+    description: |
+      Invalid request — a malformed/invalid `projectId`, an invalid, inverted,
+      incomplete-pair, or over-long date range, a comparison window whose
+      length differs from the primary window, an unknown `view`, `metric`,
+      `granularity`, `sortBy`, or `sortDirection`, `granularity=day` for a
+      span over 366 days, `brand` on a non-sentiment Historical view, or (when
+      `projectId` is omitted and the brand has more than one market) the safe
+      `markets` choices to retry with.
+    content:
+      application/json:
+        schema:
+          oneOf:
+            - $ref: './schemas.yaml#/SerenityErrorResponse'
+            - $ref: './schemas.yaml#/SentimentAnalysisMarketChoices'
+  '403':
+    description: Caller lacks access to the organization, or the supplied `projectId` is not owned by this brand.
+  '404':
+    description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (omitted `projectId`) the brand has no Semrush market projects. Also returned as `elementsNotFound` when the upstream Semrush element responds 404.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '409':
+    description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '429':
+    $ref: './responses.yaml#/semrush-admin-rate-limited'
+  '502':
+    description: Upstream returned a non-2xx response other than 404, or a response SpaceCat could not decode (for example, an unmapped pivot column).
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '503':
+    description: PostgREST client not configured for this deployment.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '500': { $ref: './responses.yaml#/500' }
+
+v2-serenity-competitor-performance-filters:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Competitor Performance filter dimensions for a brand
+    description: |
+      Returns markets (from this brand's authoritative BrandSemrushProject
+      rows — never a Semrush element call), plus models/tags/availableDates
+      and a bounded, searchable Brand page, scoped to a single resolved
+      Semrush project (market). Brand values are used only by the Historical
+      `view=sentiment` chart.
+
+      When `projectId` is omitted and the brand has multiple markets, this
+      answers 200 with `needsProjectSelection: true` and the safe `markets`
+      choices — NOT 400. A malformed `projectId` is still 400; an unowned one
+      is still 403.
+
+      `filter=brands` narrows the response to ONLY the bounded, searchable
+      Brand page — a typeahead follow-up query over the oversized raw catalog
+      (1.6 MB upstream) — combined with `search` (max 200 characters) and
+      `limit`/`offset`. The raw catalog is never returned unbounded.
+    operationId: getSerenityCompetitorPerformanceFilters
+    security:
+      - session_token: []
+    parameters:
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - name: filter
+        in: query
+        required: false
+        description: Narrows the response to ONLY this bounded, searchable dimension.
+        schema: { type: string, enum: [brands] }
+      - name: search
+        in: query
+        required: false
+        description: Case-insensitive substring match on the Brand catalog. Max 200 characters.
+        schema: { type: string, maxLength: 200 }
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: |
+          Competitor Performance filter dimensions retrieved, OR — when
+          `projectId` is omitted and the brand has multiple markets — a
+          `needsProjectSelection` envelope with the safe market choices to
+          retry with.
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: './schemas.yaml#/CompetitorPerformanceFiltersResponse'
+                - $ref: './schemas.yaml#/SentimentAnalysisNeedsProjectSelection'
+      <<: *competitorPerformanceErrorResponses
+
+v2-serenity-competitor-performance-dashboard:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Compact Competitor Performance dashboard for a brand
+    description: |
+      Fetches every Competitor Performance widget in its default view with
+      eight Semrush element calls (concurrency 5, 12 s per call, no retries):
+      the Historical Rankings chart at the default granularity, 10 Competitor
+      Brand Rankings (date range) rows, the full bounded Benchmarks Mentions
+      by Concept matrix, the Competitor Performance Chart (both scatter views
+      merged by domain), 10 Benchmarks Performance by Tag rows, and 10 Top 5
+      Brands by Prompt and by Tag rows (visibility).
+      Independent per-block failures are reported via `errors`/`partial` — a
+      failed block is `null`, never a success-shaped empty dataset. The
+      Competitor Performance Chart is `null` when either scatter call fails.
+    operationId: getSerenityCompetitorPerformanceDashboard
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *competitorPerformanceModelParameter
+      - *competitorPerformanceModelsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+    responses:
+      '200':
+        description: |
+          Compact dashboard retrieved. Always 200 even when `partial` is true —
+          check `partial`/`errors` for per-block failures rather than the HTTP
+          status. S2S admin-key throttling likewise leaves failed blocks null
+          with status 429 in `errors`; successful blocks are retained.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/CompetitorPerformanceDashboard' }
+      <<: *competitorPerformanceErrorResponses
+
+v2-serenity-competitor-performance-historical:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Competitor Performance Historical chart for a brand
+    description: |
+      Returns one view of the Historical chart, bucketed by Semrush:
+      `rankings` (share of voice, visibility, mentions, and responses with
+      mentions per brand), `sources` (mentions, prompts with mentions, and
+      visibility per brand), or `sentiment` (positive/neutral/negative shares
+      for one brand). Model-release annotations are returned as `notes`.
+    operationId: getSerenityCompetitorPerformanceHistorical
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *competitorPerformanceModelParameter
+      - *competitorPerformanceModelsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: view
+        in: query
+        required: false
+        description: Historical chart view. Defaults to `rankings`.
+        schema: { type: string, enum: [rankings, sources, sentiment], default: rankings }
+      - name: granularity
+        in: query
+        required: false
+        description: |
+          Bucket size. Omitted → `day` for spans up to 122 days, `week` up to
+          730 days, `month` otherwise. `day` is rejected for spans over 366
+          days. Weeks start on Sunday.
+        schema: { type: string, enum: [day, week, month] }
+      - name: brand
+        in: query
+        required: false
+        description: |
+          One Semrush brand name (`CBF_brand`), from `GET
+          .../competitor-performance/filters?filter=brands`'s
+          `brands.rows[].value`. Accepted only with `view=sentiment`; at most
+          128 printable characters. Omitted → Semrush uses the project's main
+          brand.
+        schema: { type: string, maxLength: 128 }
+    responses:
+      '200':
+        description: Historical chart retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/CompetitorPerformanceHistoricalResponse' }
+      <<: *competitorPerformanceErrorResponses
+
+v2-serenity-competitor-performance-brand-rankings:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Paginated Competitor Brand Rankings for a brand
+    description: |
+      Returns a bounded page of Competitor Brand Rankings rows for one view:
+      `date-range` (metrics over the primary window) or `start-end` (start,
+      end, and change per metric, with the evaluated `window` when upstream
+      reports it). Rows include every brand Semrush ranks, with `domainType`
+      `main`, `benchmark`, or `other`; Semrush cannot filter by domain type.
+      No exact total is returned — `hasMore` is derived from the raw upstream
+      page length equalling the requested limit.
+    operationId: listSerenityCompetitorPerformanceBrandRankings
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *competitorPerformanceModelParameter
+      - *competitorPerformanceModelsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: view
+        in: query
+        required: false
+        description: Rankings view. Defaults to `date-range`.
+        schema: { type: string, enum: [date-range, start-end], default: date-range }
+      - name: sortBy
+        in: query
+        required: false
+        description: |
+          Omitted uses the Semrush order: main brand, then benchmark brands, then
+          other brands, each group by share of voice descending. The `*Change`
+          and `products` values are accepted only with `view=start-end`;
+          `responsesWithMentions` only with `view=date-range`.
+        schema:
+          type: string
+          enum:
+            - brand
+            - shareOfVoice
+            - visibility
+            - mentions
+            - position
+            - responsesWithMentions
+            - products
+            - shareOfVoiceChange
+            - visibilityChange
+            - mentionsChange
+            - positionChange
+            - productsChange
+      - *sentimentAnalysisSortDirectionParameter
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: Competitor Brand Rankings page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/CompetitorPerformanceBrandRankingsPageResponse' }
+      <<: *competitorPerformanceErrorResponses
+
+v2-serenity-competitor-performance-concept-mentions:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Benchmarks Mentions by Concept matrix for a brand
+    description: |
+      Returns the whole bounded benchmark × concept mentions matrix (one row
+      per main or benchmark brand, at most 25 brands and 100 concepts),
+      decoded from the Semrush pivot. Rows are ordered by `mentions`
+      descending, then `brand`; concepts keep the Semrush column order. An
+      unmapped or malformed pivot column fails the request (502) rather than
+      returning a guessed label.
+    operationId: getSerenityCompetitorPerformanceConceptMentions
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *competitorPerformanceModelParameter
+      - *competitorPerformanceModelsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+    responses:
+      '200':
+        description: Concept mentions matrix retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/CompetitorPerformanceConceptMentionsResponse' }
+      <<: *competitorPerformanceErrorResponses
+
+v2-serenity-competitor-performance-tag-performance:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Paginated Benchmarks Performance by Tag rows for a brand
+    description: |
+      Returns a bounded page of tag rows, each with the tag's prompt count and
+      per-brand mentions, prompts, share of voice, visibility, and average
+      position, decoded from the Semrush pivot. `tag` is the raw Semrush tag
+      path; `label` is its display form.
+
+      SpaceCat fetches the whole table in one request and sorts and pages it
+      in memory, so the page carries an exact `total`. When the table is over
+      the full-fetch bounds (1,000 rows or 2 MiB), the page comes from server
+      paging instead and `total` is omitted. The dashboard's
+      `tagPerformance` block is always server-paged and has no `total`.
+    operationId: listSerenityCompetitorPerformanceTagPerformance
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *competitorPerformanceModelParameter
+      - *competitorPerformanceModelsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: sortBy
+        in: query
+        required: false
+        description: Omitted uses `prompts desc, tag asc`.
+        schema: { type: string, enum: [prompts, tag] }
+      - *sentimentAnalysisSortDirectionParameter
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: Benchmarks Performance by Tag page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/CompetitorPerformanceTagPerformancePageResponse' }
+      <<: *competitorPerformanceErrorResponses
+
+v2-serenity-competitor-performance-top-brands-by-prompt:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Paginated Top 5 Brands by Prompt rows for a brand
+    description: |
+      Returns a bounded page of prompts, each with up to five top brands
+      ranked by the selected `metric`. Empty Semrush slots are dropped, so a
+      row can have fewer than five brands. No exact total is returned.
+    operationId: listSerenityCompetitorPerformanceTopBrandsByPrompt
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *competitorPerformanceModelParameter
+      - *competitorPerformanceModelsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: metric
+        in: query
+        required: false
+        description: Ranking metric. Defaults to `visibility`.
+        schema: { type: string, enum: [visibility, sov, mentions], default: visibility }
+      - name: sortBy
+        in: query
+        required: false
+        description: |
+          Omitted uses `prompt desc`, the Semrush UI default (byte order). Brands
+          within a row stay ranked by `metric`.
+        schema: { type: string, enum: [prompt] }
+      - *sentimentAnalysisSortDirectionParameter
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: Top 5 Brands by Prompt page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/CompetitorPerformanceTopBrandsByPromptPageResponse' }
+      <<: *competitorPerformanceErrorResponses
+
+v2-serenity-competitor-performance-top-brands-by-tag:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Paginated Top 5 Brands by Tag rows for a brand
+    description: |
+      Returns a bounded page of tags, each with up to five top brands ranked
+      by the selected `metric`. Empty Semrush slots are dropped, so a row can
+      have fewer than five brands. No exact total is returned.
+    operationId: listSerenityCompetitorPerformanceTopBrandsByTag
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *competitorPerformanceModelParameter
+      - *competitorPerformanceModelsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: metric
+        in: query
+        required: false
+        description: Ranking metric. Defaults to `visibility`.
+        schema: { type: string, enum: [visibility, sov, mentions], default: visibility }
+      - name: sortBy
+        in: query
+        required: false
+        description: |
+          Omitted uses `tag asc`, the Semrush UI default (byte order). Brands
+          within a row stay ranked by `metric`.
+        schema: { type: string, enum: [tag] }
+      - *sentimentAnalysisSortDirectionParameter
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: Top 5 Brands by Tag page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/CompetitorPerformanceTopBrandsByTagPageResponse' }
+      <<: *competitorPerformanceErrorResponses
