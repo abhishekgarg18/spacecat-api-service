@@ -38,13 +38,18 @@ import TokowakaClient, {
 } from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import { ImsClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import AccessControlUtil, { X_PRODUCT_HEADER } from '../../support/access-control-util.js';
+import {
+  getBrandIdentity,
+  listSiteIdsForBrands,
+  readPrimarySiteExecutionBinding,
+} from '../../support/brands-storage.js';
+import { readFeatureFlagScopes, resolveFlagRowForBrand } from '../../support/feature-flags-storage.js';
 import { resolvePublicDestination } from '../../support/outbound-destination.js';
 import { dnsUnavailableResponse } from '../../support/public-fetch.js';
 import {
   edgeOptimizeProbeFetch,
   preflightEdgeOptimizeProbe,
 } from '../../support/edge-optimize-preflight.js';
-import { getBrandIdentity } from '../../support/brands-storage.js';
 import { requirePostgrest } from '../../support/postgrest-availability.js';
 import { requireOrgCapability } from '../../support/org-capability-gate.js';
 import { UnauthorizedProductError } from '../../support/errors.js';
@@ -2758,6 +2763,107 @@ function LlmoController(ctx) {
     return ok(result);
   };
 
+  // GSC's own first implementation of the shared mystique-cutover
+  // readiness-status contract (mysticat-architecture PR #207,
+  // products/llmo/mystique-drs-ui-source-cutover.md §3.3/§4.2). Resolves
+  // GSC's own per-brand boolean flag, `mystique_gsc_data_source_enabled`
+  // (deliberately one flag per pipeline, not a single shared flag -- a
+  // shared flag would couple GSC's cutover to semrush/citation_attempt's own,
+  // unrelated gates; corrected in the design doc's §3.1 after an earlier
+  // draft proposed a single string-valued flag across all three pipelines).
+  // Unset/false serves DRS -- today's behavior for every real brand right
+  // now. Only when a brand has actually been cut over does this compute
+  // GSC's one practically-reachable readiness failure for an
+  // already-onboarded site: `multi_site_brand` (the brand owning this site
+  // maps to more than one site -- the same ambiguity Mystique's own GSC
+  // producer already refuses to resolve; see
+  // gsc_prompts_projector_config.py's `_resolve_data_folder_for_brand`, which
+  // calls mystique's `get_site_ids_for_brands`
+  // (app/services/authz/state_layer.py) for this same count). Deliberately
+  // uses `listSiteIdsForBrands` here, NOT `getBrandSiteMembership` -- the
+  // latter is product-visibility-filtered (drops Semrush/Serenity
+  // market-mirror `brand_sites` rows that aren't also a brand URL) and would
+  // under-count relative to Mystique's own unfiltered count, reporting
+  // `ready` for a brand Mystique's producer would still refuse. SpaceCat's
+  // own `listSiteIdsForBrands` docstring confirms it mirrors
+  // `get_site_ids_for_brands` exactly (own primary site UNION every
+  // `brand_sites` row, no type/brand_url filtering) -- this is the first
+  // function that actually agrees with what Mystique's producer counts.
+  // `missing_data_folder` is not reachable here: `getSiteAndValidateLlmo`
+  // above already requires `llmoConfig.dataFolder` to exist before this
+  // handler runs, same as every other LLMO data read. `no_fact_computed` /
+  // `stale_fact` are deliberately NOT implemented yet -- there is no existing
+  // spacecat-api-service code path that reads a mystique-computed fact's
+  // freshness directly; that is real follow-up work, not silently skipped.
+  //
+  // Fails closed to `{ dataSource: 'drs', readiness: null }` -- today's exact
+  // behavior -- on any lookup error, rather than surfacing a 503 that could
+  // blank the Prompt Strategy page: a status read must never be the reason a
+  // customer sees nothing.
+  const getGscMystiqueDataSourceStatus = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    const fallbackToDrs = () => ok({ dataSource: 'drs', readiness: null });
+    try {
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        return siteValidation;
+      }
+      const { site } = siteValidation;
+      const organizationId = site.getOrganizationId();
+      const postgrestClient = context.dataAccess?.services?.postgrestClient;
+      if (!postgrestClient?.from || !organizationId) {
+        // No Postgres configured for this deployment -- the flag can never
+        // be set here, so this is exactly today's DRS behavior, not an error.
+        return fallbackToDrs();
+      }
+
+      const scopes = await readFeatureFlagScopes({
+        organizationId,
+        product: 'LLMO',
+        flagName: 'mystique_gsc_data_source_enabled',
+        postgrestClient,
+      });
+
+      let binding;
+      try {
+        binding = await readPrimarySiteExecutionBinding(organizationId, siteId, postgrestClient);
+      } catch (error) {
+        log.error(`Error resolving brand for GSC data-source status, site ${siteId}: ${error.message}`);
+        return fallbackToDrs();
+      }
+      const brandId = binding.count === 1 ? binding.brand?.id : null;
+
+      const flagRow = resolveFlagRowForBrand(scopes, brandId ?? undefined);
+      if (flagRow?.flag_value !== true) {
+        return fallbackToDrs();
+      }
+
+      // Cut over, but this site's brand can't be uniquely identified -- the
+      // same ambiguity bucket as a brand mapping to multiple sites, from the
+      // reader's perspective.
+      if (!brandId) {
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      }
+
+      let siteIdsForBrand;
+      try {
+        siteIdsForBrand = await listSiteIdsForBrands(organizationId, [brandId], postgrestClient);
+      } catch (error) {
+        log.error(`Error resolving sites for brand for GSC data-source status, site ${siteId}: ${error.message}`);
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      }
+      if (siteIdsForBrand.size > 1) {
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      }
+
+      return ok({ dataSource: 'mystique', readiness: { status: 'ready' } });
+    } catch (error) {
+      log.error(`Error computing GSC data-source status for site ${siteId}: ${error.message}`);
+      return fallbackToDrs();
+    }
+  };
+
   return {
     getLlmoSheetData,
     queryLlmoSheetData,
@@ -2778,6 +2884,7 @@ function LlmoController(ctx) {
     onboardSiteOnly,
     offboardCustomer,
     queryFiles,
+    getGscMystiqueDataSourceStatus,
     patchLlmoDataRow,
     addCustomPersona,
     getLlmoRationale,

@@ -576,6 +576,7 @@ const routeFacsCapabilities = {
       'GET /sites/:siteId/llmo/edge-optimize-config': 'llmo/can_view',
       'GET /sites/:siteId/llmo/edge-optimize-status': 'llmo/can_view',
       'GET /sites/:siteId/llmo/global-sheet-data/:configName': 'llmo/can_view',
+      'GET /sites/:siteId/llmo/gsc/data-source-status': 'llmo/can_view',
       'GET /sites/:siteId/llmo/probes/edge-optimize': 'llmo/can_view',
       'GET /sites/:siteId/llmo/questions': 'llmo/can_view',
       'GET /sites/:siteId/llmo/rationale': 'llmo/can_view',

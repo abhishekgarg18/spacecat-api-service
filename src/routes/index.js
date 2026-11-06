@@ -728,6 +728,7 @@ export default function getRouteHandlers(
     'GET /sites/:siteId/llmo/data/:sheetType/:week/:dataSource': llmoController.queryFiles,
     'PATCH /sites/:siteId/llmo/data/:dataSource/row': llmoController.patchLlmoDataRow,
     'PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row': llmoController.patchLlmoDataRow,
+    'GET /sites/:siteId/llmo/gsc/data-source-status': llmoController.getGscMystiqueDataSourceStatus,
     'POST /sites/:siteId/llmo/personas': llmoController.addCustomPersona,
     'GET /sites/:siteId/llmo/config': llmoController.getLlmoConfig,
     'PATCH /sites/:siteId/llmo/config': llmoController.updateLlmoConfig,
