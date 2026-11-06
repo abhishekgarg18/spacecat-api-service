@@ -1,3 +1,10 @@
+# [1.927.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.926.1...v1.927.0) (2026-11-06)
+
+
+### Features
+
+* **serenity:** add root-scoped workspace tree reader ([#383](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/383)) ([9474ffb](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9474ffb2f64e2318a9f6d17798b8a9df8418683c)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.926.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.926.0...v1.926.1) (2026-11-06)
 
 
