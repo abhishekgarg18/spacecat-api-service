@@ -42,6 +42,7 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
   let hasAccessStub;
   let hasAdminAccessStub;
   let isLLMOAdministratorStub;
+  let hasOrgCapabilityStub;
   let createForOrgStub;
   let checkValidEntitlementStub;
   let performLlmoOnboardingStub;
@@ -84,6 +85,7 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
     hasAccessStub = sinon.stub();
     hasAdminAccessStub = sinon.stub();
     isLLMOAdministratorStub = sinon.stub();
+    hasOrgCapabilityStub = sinon.stub();
     checkValidEntitlementStub = sinon.stub();
     createForOrgStub = sinon.stub();
     performLlmoOnboardingStub = sinon.stub();
@@ -103,6 +105,7 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
             hasAccess: (...a) => hasAccessStub(...a),
             hasAdminAccess: (...a) => hasAdminAccessStub(...a),
             isLLMOAdministrator: (...a) => isLLMOAdministratorStub(...a),
+            hasOrgCapability: (...a) => hasOrgCapabilityStub(...a),
           }),
         },
       },
@@ -133,7 +136,7 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
   beforeEach(() => {
     [
       findByIdStub, hasAccessStub, hasAdminAccessStub, isLLMOAdministratorStub,
-      checkValidEntitlementStub, createForOrgStub, performLlmoOnboardingStub,
+      hasOrgCapabilityStub, checkValidEntitlementStub, createForOrgStub, performLlmoOnboardingStub,
       validateSiteNotOnboardedStub, generateDataFolderStub, postLlmoAlertStub,
       triggerBrandProfileAgentStub,
     ].forEach((s) => s.reset());
@@ -147,6 +150,7 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
     hasAccessStub.resolves(true);
     hasAdminAccessStub.returns(true);
     isLLMOAdministratorStub.returns(true);
+    hasOrgCapabilityStub.resolves({ allowed: true, reason: 'admin', capability: 'llmo/can_onboard' });
     createForOrgStub.returns({ checkValidEntitlement: checkValidEntitlementStub });
     checkValidEntitlementStub.resolves({ entitlement: { getTier: () => 'PAID' } });
     validateSiteNotOnboardedStub.resolves({ isValid: true });
@@ -208,16 +212,34 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
       expect(message).to.contain('https://example.com');
     });
 
-    it('onboards a non-admin org member — no admin/LLMO-admin claim required', async () => {
-      // Real customer IMS tokens carry neither is_admin nor is_llmo_administrator;
-      // the gate is membership + PAID only, so this must pass (not 403).
+    it('onboards a non-admin org member the Onboard gate admits', async () => {
       hasAdminAccessStub.returns(false);
-      isLLMOAdministratorStub.returns(false);
+      hasOrgCapabilityStub.resolves({ allowed: true, reason: 'jwt', capability: 'llmo/can_onboard' });
 
       const res = await invoke();
 
       expect(res.status).to.equal(201);
       expect(performLlmoOnboardingStub).to.have.been.calledOnce;
+      expect(hasOrgCapabilityStub).to.have.been.calledOnceWith(
+        organization,
+        'llmo/can_onboard',
+        { brandUuid: undefined, legacy: 'llmo-admin' },
+      );
+    });
+
+    // LLMO-8877: membership + PAID used to be enough whenever the FACS wrapper was bypassed.
+    it('returns 403 and onboards nothing when the caller lacks llmo/can_onboard', async () => {
+      hasAdminAccessStub.returns(false);
+      hasOrgCapabilityStub.resolves({
+        allowed: false, reason: 'legacy-llmo-admin', capability: 'llmo/can_onboard',
+      });
+
+      const res = await invoke();
+
+      expect(res.status).to.equal(403);
+      expect(validateSiteNotOnboardedStub).to.not.have.been.called;
+      expect(performLlmoOnboardingStub).to.not.have.been.called;
+      expect(postLlmoAlertStub).to.not.have.been.called;
     });
   });
 

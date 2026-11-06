@@ -1380,18 +1380,20 @@ llmo-onboard-site:
       response `status` is always `processing` because the triggered audits run
       asynchronously — the UI reflects completion by polling site/audit readiness.
 
-      Access requires organization membership and an explicit **PAID** LLMO
-      entitlement (a FREE_TRIAL org is rejected). With ReBAC enforcement enabled,
-      `llmo/can_onboard` is also required: federal Onboard permits org/new-brand
-      registration; brand-scoped Onboard requires an explicit `brandId` belonging
-      to this organization. A supplied `brandId` must resolve to an org-owned
+      Access requires organization membership, an explicit **PAID** LLMO
+      entitlement (a FREE_TRIAL org is rejected), and `llmo/can_onboard`, whether
+      or not ReBAC enforcement ran for the request (LLMO-8877): federal Onboard
+      permits org/new-brand registration; brand-scoped Onboard requires an explicit
+      `brandId` belonging to this organization. Sessions without FACS claims fall
+      back to the LLMO administrator check. A supplied `brandId` must resolve to an org-owned
       brand even for federal/admin callers; its stored name supplies the site's
       label. ReBAC-governed customer requests must send `x-product: llmo`.
       Explicit non-LLMO product headers are rejected, including products not
       yet onboarded to ReBAC enforcement, even for admins or rollout-disabled
-      callers. Headerless admin/internal bypasses remain supported.
-      Configure is not required for domain registration. Existing admin and
-      ReBAC rollout bypasses are preserved; the PAID entitlement remains required.
+      callers. A headerless request skips the product check (admin and internal
+      callers), but Onboard is still required.
+      Configure is not required for domain registration. Admins and S2S callers
+      are admitted; the PAID entitlement remains required.
       Registration returns a Site; the existing market flow associates its
       `siteId` in a separate request with unchanged market-creation permissions.
       Customer-facing orchestration failures are generic; the internal reason is
@@ -1423,13 +1425,25 @@ llmo-onboard-site:
       '400':
         $ref: './responses.yaml#/400'
       '403':
-        $ref: './responses.yaml#/403'
+        description: |
+          Forbidden: not an organization member, no PAID LLMO entitlement, a non-LLMO
+          `x-product`, or the caller lacks `llmo/can_onboard` (body message: "Missing
+          required capability: llmo/can_onboard").
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
       '404':
         $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
       '503':
-        $ref: './responses.yaml#/503'
+        description: |
+          Brand authorization could not be read ("Brand authorization temporarily
+          unavailable"), or the capability store could not be read to authorize the
+          request ("Authorization service unavailable").
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
     security:
       - session_token: []
       - api_key: []

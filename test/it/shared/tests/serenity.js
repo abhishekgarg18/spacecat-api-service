@@ -346,8 +346,8 @@ export default function serenityTests(
     // mutations proved org MEMBERSHIP (`hasAccess`) and never write AUTHORITY. The `user`
     // persona is exactly that caller — a member of ORG_1 with no `is_admin`, no
     // `is_llmo_administrator` and an empty `facs_permissions` set. Asserted here rather
-    // than only in the unit tests because this path runs the real wrapper stack, which is
-    // where the authority actually resolves. The gate precedes body validation, so a
+    // than only in the unit tests because this path runs the real wrapper stack and the
+    // handler's capability gate (LLMO-8877). The gate precedes body validation, so a
     // well-formed body must still be refused.
     it('POST /serenity/prompts 403s for a view-only org member', async () => {
       const res = await getHttpClient().user.post(`${base}/prompts`, {

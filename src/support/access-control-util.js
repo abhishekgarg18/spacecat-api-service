@@ -350,51 +350,6 @@ export default class AccessControlUtil {
   }
 
   /**
-   * Single source of truth for "may this caller MUTATE LLMO prompts?" (LLMO-8182).
-   *
-   * `hasAccess(organization)` only proves org MEMBERSHIP, so on its own it let any
-   * member — including a view-only user — bulk-write prompts (GM added ~300 via the
-   * Visibility Overview "Track" action). The prompt mutation routes are mapped to
-   * `llmo/can_configure`, but `facsWrapper` bypasses enforcement entirely when the
-   * caller's IMS org is not FACS-enrolled, and unlike the other LLMO write paths
-   * those handlers had no legacy fallback to catch that case.
-   *
-   * The non-user arms are listed FIRST because these routes genuinely serve service
-   * principals (see `isServicePrincipal` / `deriveV2PromptOrigin`), which hold no
-   * LLMO claim and would otherwise 403:
-   *   - `hasAdminAccess()`      → the verified admin claim of an allowlisted identity type
-   *                               (`ADMIN_GRANT_BY_AUTH_TYPE`); scoped API keys are never admin
-   *                               and cannot reach these routes.
-   *   - `hasS2SAdminAccess()` / `isS2SConsumer()` → S2S bearer tokens. These are
-   *     NOT covered by `hasAdminAccess()`: `s2sAuthWrapper` hands the token to the
-   *     JWT handler, so `getType()` is `'jwt'` and the check falls through to
-   *     `isAdmin()`, which an S2S consumer profile does not carry. `s2sAuthWrapper`
-   *     has already enforced the route's required capability against the consumer
-   *     record before we get here, so this arm is not a blanket bypass.
-   *
-   * None of those arms re-open the bug: for an IMS/JWT end user the whole
-   * expression collapses to `isAdmin() || hasLlmoAdminCapability()`, and `isAdmin()`
-   * is false for a view-only user and for a read-only admin.
-   *
-   * KNOWN GAP (deliberately not closed here — it is upstream of this check, see
-   * LLMO-8182 follow-ups): on the non-FACS-enrolled path `hasLlmoAdminCapability()`
-   * falls back to the legacy `is_llmo_administrator` claim, which the auth service
-   * issues broadly for paid/trial orgs. For such an org this gate narrows the hole
-   * but does not fully close it; that requires fixing claim issuance.
-   *
-   * Ordering contract: call only AFTER `hasAccess(organization)`, which sets the
-   * delegation flag `isLLMOAdministrator()` depends on.
-   *
-   * @returns {boolean} True when the caller may mutate LLMO prompts.
-   */
-  canWriteLlmoPrompts() {
-    return this.hasAdminAccess()
-      || this.hasS2SAdminAccess() === true
-      || this.authInfo?.isS2SConsumer?.() === true
-      || this.hasLlmoAdminCapability();
-  }
-
-  /**
    * Whether the session's JWT `facs_permissions` were minted for `organization`. The claims
    * carry no tenant of their own: they belong to the session's single primary tenant. They
    * do not apply when the session names several tenants (the FACS wrapper rejects those),
@@ -426,8 +381,10 @@ export default class AccessControlUtil {
    * {@link hasLlmoAdminCapability} it never treats a missing wrapper marker as a grant.
    *
    * Evidence, in order:
-   *   1. Internal identities (admin, S2S admin, S2S consumer) — same arms as
-   *      {@link canWriteLlmoPrompts}. A read-only admin is denied.
+   *   1. Internal identities: admin (`ADMIN_GRANT_BY_AUTH_TYPE`), S2S admin and S2S
+   *      consumer. S2S tokens reach here as `type === 'jwt'` without `is_admin`, so they
+   *      need their own arm; `s2sAuthWrapper` has already enforced the route's capability
+   *      against the consumer record. A read-only admin is denied.
    *   2. A JWT `facs_permissions` entry for any candidate capability (narrowed to the
    *      `x-product` header's product when it names one of them), only when the claims
    *      belong to the target org: see {@link jwtClaimsBindTo}.
@@ -436,6 +393,12 @@ export default class AccessControlUtil {
    *   4. A session with FACS claims that reached here is denied.
    *   5. A legacy session (no FACS claims): `legacy: 'llmo-admin'` requires the
    *      `is_llmo_administrator` claim; `legacy: 'member'` keeps membership-only.
+   *
+   * KNOWN GAP (LLMO-8877): the legacy arms are not capability evidence. spacecat-auth-service
+   * sets `is_llmo_administrator` on every LLMO login unless the org is read-only or the grant
+   * was revoked, so for a session without FACS claims `'llmo-admin'` mainly excludes read-only
+   * orgs and non-LLMO logins. Closing it needs FACS claims on every session (rollout) or
+   * narrower claim issuance upstream; this method cannot tell an editor from a viewer there.
    *
    * Ordering contract: call only AFTER `hasAccess(organization)`, which sets the
    * delegation flag {@link isLLMOAdministrator} depends on.

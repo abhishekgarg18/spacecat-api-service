@@ -46,10 +46,7 @@ import {
 } from '../../support/edge-optimize-preflight.js';
 import { getBrandIdentity } from '../../support/brands-storage.js';
 import { requirePostgrest } from '../../support/postgrest-availability.js';
-import {
-  listResourceIdsWithCapability,
-  resolveSubjectGroupIds,
-} from '../../support/state-access-mapping-utils.js';
+import { requireOrgCapability } from '../../support/org-capability-gate.js';
 import { UnauthorizedProductError } from '../../support/errors.js';
 import { EntitlementDenialError } from '../../support/entitlement-denial-error.js';
 import {
@@ -1232,11 +1229,9 @@ function LlmoController(ctx) {
       if (brandId !== undefined && !isValidUUID(brandId)) {
         return badRequest('brandId must be a valid UUID');
       }
-      // Resolved before the try so the catch below covers only the two storage
-      // reads. A programming error in either of these must reach the outer
-      // handler (500 + ops alert), not be reported as a retryable outage.
       const imsOrgId = organization.getImsOrgId();
-      const subjectGroupIds = resolveSubjectGroupIds(context);
+      // The catch below covers only the brand read. A programming error elsewhere must
+      // reach the outer handler (500 + ops alert), not be reported as a retryable outage.
       try {
         if (brandId !== undefined) {
           const postgrestGuard = requirePostgrest(context, {
@@ -1273,28 +1268,6 @@ function LlmoController(ctx) {
             return createResponse({ message: 'Brand authorization temporarily unavailable' }, 503);
           }
         }
-
-        // The installed wrapper defers this org-scoped route when the caller lacks
-        // federal Onboard. It cannot use body brandId on a path carrying spaceCatId.
-        // Only an explicitly resolved org-owned brand can satisfy that deferred check.
-        const facs = context.attributes?.facs;
-        if (facs?.enabled) {
-          const capable = brand ? await listResourceIdsWithCapability(postgrestClient, {
-            imsOrgId,
-            product: EntitlementModel.PRODUCT_CODES.LLMO,
-            resourceType: 'brand',
-            resourceId: brand.id,
-            subjectId: facs.subjectId,
-            subjectGroupIds,
-            capability: 'llmo/can_onboard',
-          }) : new Set();
-          if (!brand || !capable.has(brand.id)) {
-            log.info('Site-only onboarding denied: missing Onboard', {
-              tag: 'llmo-domain-onboarding-authorization', reason: 'missing-onboard', spaceCatId, brandId,
-            });
-            return forbidden('Onboard capability is required to onboard a domain');
-          }
-        }
       } catch (error) {
         log.warn('Site-only onboarding brand authorization failed', {
           tag: 'llmo-domain-onboarding-authorization',
@@ -1304,6 +1277,24 @@ function LlmoController(ctx) {
           error: error.message,
         });
         return createResponse({ message: 'Brand authorization temporarily unavailable' }, 503);
+      }
+
+      // `hasAccess` proves membership only. Onboarding needs llmo/can_onboard: org-wide in
+      // the JWT, or a state grant on the explicitly resolved, org-owned body brand (the
+      // wrapper cannot bind a body brandId on a path carrying spaceCatId). Enforced whether
+      // or not the wrapper ran (LLMO-8877).
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_onboard',
+        route: 'POST /v2/orgs/:spaceCatId/llmo/onboard-site',
+        brandUuid: brand?.id,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       const baseURL = composeBaseURL(domain.trim());

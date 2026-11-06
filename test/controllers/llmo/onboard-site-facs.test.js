@@ -388,17 +388,56 @@ describe('Site-only onboarding through installed FACS middleware (LLMO-8146)', (
     expect((await invoke()).status).to.equal(201);
   });
 
-  it('preserves headerless internal org registration', async () => {
+  const legacyProfile = (claims = {}) => new AuthInfo().withAuthenticated(true).withType('jwt')
+    .withProfile({ sub: SUBJECT, tenants: [{ id: 'TEST' }], ...claims });
+
+  it('preserves headerless internal org registration for a legacy LLMO administrator', async () => {
     context.env.FACS_EXCEPTION_INTERNAL_ORGS = IMS_ORG_ID;
+    context.attributes.authInfo = legacyProfile({ is_llmo_administrator: true });
     delete context.pathInfo.headers['x-product'];
     delete context.data.brandId;
     expect((await invoke()).status).to.equal(201);
   });
 
-  it('preserves paid-member registration while the ReBAC rollout flag is off', async () => {
+  it('preserves legacy LLMO-administrator registration while the ReBAC rollout flag is off', async () => {
     flag.resolves(false);
+    context.attributes.authInfo = legacyProfile({ is_llmo_administrator: true });
     delete context.data.brandId;
     expect((await invoke()).status).to.equal(201);
+  });
+
+  it('rejects a legacy member who is not an LLMO administrator while the flag is off', async () => {
+    flag.resolves(false);
+    context.attributes.authInfo = legacyProfile();
+    delete context.data.brandId;
+    const response = await invoke();
+    expect(response.status).to.equal(403);
+    expect((await response.json()).message).to.equal(`Missing required capability: ${ONBOARD}`);
+    expect(register.called).to.equal(false);
+  });
+
+  // LLMO-8877: the Onboard check used to run only when the wrapper deferred, so a FACS
+  // session without Onboard registered whenever the wrapper was bypassed.
+  [
+    ['the ReBAC rollout flag is off', () => flag.resolves(false)],
+    ['the org is internal', () => {
+      context.env.FACS_EXCEPTION_INTERNAL_ORGS = IMS_ORG_ID;
+    }],
+  ].forEach(([label, arrange]) => {
+    it(`rejects a FACS session without Onboard when ${label}`, async () => {
+      arrange();
+      context.attributes.authInfo.getProfile().facs_permissions = ['llmo/can_view', 'llmo/can_configure'];
+      const response = await invoke();
+      expect(response.status).to.equal(403);
+      expect((await response.json()).message).to.equal(`Missing required capability: ${ONBOARD}`);
+      expect(register.called).to.equal(false);
+    });
+
+    it(`accepts a FACS session with a scoped Onboard grant when ${label}`, async () => {
+      arrange();
+      grant();
+      expect((await invoke()).status).to.equal(201);
+    });
   });
 
   it('rejects a missing product header on the governed route', async () => {
@@ -460,6 +499,17 @@ describe('Site-only onboarding through installed FACS middleware (LLMO-8146)', (
   });
 
   ['brands', 'facs_access_mappings'].forEach((table) => {
+    // A brand read failure is logged by the handler; a grant read failure by the shared gate.
+    const expectStorageFailureLogged = () => {
+      if (table === 'brands') {
+        expect(context.log.warn.calledWithMatch('Site-only onboarding brand authorization failed')).to.equal(true);
+      } else {
+        expect(context.log.error.calledWithMatch(
+          sinon.match(/^\[acl\] State layer unavailable for POST \/v2\/orgs\/:spaceCatId\/llmo\/onboard-site/),
+        )).to.equal(true);
+      }
+    };
+
     it(`fails closed and logs a ${table} storage error before registration`, async () => {
       grant();
       const { postgrestClient } = context.dataAccess.services;
@@ -472,7 +522,7 @@ describe('Site-only onboarding through installed FACS middleware (LLMO-8146)', (
       });
       expect((await invoke()).status).to.equal(503);
       expect(register.called).to.equal(false);
-      expect(context.log.warn.calledWithMatch('Site-only onboarding brand authorization failed')).to.equal(true);
+      expectStorageFailureLogged();
       expect(alert.called).to.equal(false);
     });
 
@@ -492,10 +542,14 @@ describe('Site-only onboarding through installed FACS middleware (LLMO-8146)', (
       });
       const response = await invoke();
       expect(response.status).to.equal(503);
-      expect(await response.json()).to.deep.equal({ message: 'Brand authorization temporarily unavailable' });
+      expect(await response.json()).to.deep.equal({
+        message: table === 'brands'
+          ? 'Brand authorization temporarily unavailable'
+          : 'Authorization service unavailable',
+      });
       expect(register.called).to.equal(false);
       expect(alert.called).to.equal(false);
-      expect(context.log.warn.calledWithMatch('Site-only onboarding brand authorization failed')).to.equal(true);
+      expectStorageFailureLogged();
     });
   });
 });

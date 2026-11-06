@@ -79,4 +79,18 @@ describe('requireOrgCapability (LLMO-8808)', () => {
       '[acl] Denied PATCH /x - reason=missing-capability capability=llmo/can_configure organizationId=unknown requestId=unknown',
     );
   });
+
+  it('names the brand in the deny and 503 logs of a brand-scoped write', async () => {
+    const brandUuid = 'b8877000-0000-4000-8000-000000000001';
+    await call(sandbox.stub().resolves({
+      allowed: false, reason: 'missing-capability', capability: 'llmo/can_configure',
+    }), { brandUuid, organizationId: 'org-1' });
+    await call(
+      sandbox.stub().rejects(new StateLayerUnavailableError('state layer unavailable')),
+      { brandUuid, organizationId: 'org-1' },
+    );
+
+    expect(log.info.firstCall.args[0]).to.include(`organizationId=org-1 brandId=${brandUuid} requestId=`);
+    expect(log.error.firstCall.args[0]).to.include(`organizationId=org-1 brandId=${brandUuid} requestId=`);
+  });
 });

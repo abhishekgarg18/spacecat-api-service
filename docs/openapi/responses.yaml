@@ -113,6 +113,15 @@
   headers:
     X-Error:
       $ref: './headers.yaml#/xError'
+'403-llmo-configure-brand':
+  description: |
+    Forbidden. The caller is not a member of the organization, or holds neither
+    `llmo/can_configure` on the organization nor a state-layer grant of that capability on
+    this brand (body message: "Missing required capability: llmo/can_configure"). Sessions
+    without FACS claims fall back to the LLMO administrator check (LLMO-8877).
+  headers:
+    X-Error:
+      $ref: './headers.yaml#/xError'
 '404':
   description: Not found.
   headers:
@@ -186,6 +195,14 @@ semrush-admin-rate-limited-head:
   description: IMS organization-membership verification failed or timed out. No capabilities were persisted.
 '503':
   description: Service Unavailable.
+  headers:
+    X-Error:
+      $ref: './headers.yaml#/xError'
+'503-authorization-unavailable':
+  description: |
+    Service Unavailable. The capability store could not be read to authorize the write
+    (body message: "Authorization service unavailable"; on /serenity/* routes the body is a
+    `SerenityErrorResponse` with `error: authorizationUnavailable` and `retryable: true`).
   headers:
     X-Error:
       $ref: './headers.yaml#/xError'

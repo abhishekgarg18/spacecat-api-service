@@ -33,7 +33,7 @@ import {
 // ProjectEngineApiError by `instanceof`. The mapError tests below must feed those real types
 // (a bare mock class would not be recognised → would wrongly fall through to the generic 500).
 import { SerenityTransportError as RealSerenityTransportError } from '../../src/support/serenity/serenity-transport-error.js';
-import RealAccessControlUtil from '../../src/support/access-control-util.js';
+import { StateLayerUnavailableError } from '../../src/support/state-layer-unavailable-error.js';
 import { assertCreatePromptTagLimits } from '../../src/support/serenity/handlers/prompts.js';
 import { handleDeleteMarket as realHandleDeleteMarket } from '../../src/support/serenity/handlers/markets.js';
 import { claimClientCsvImportAlert } from '../../src/support/serenity/csv-import-alert-claim.js';
@@ -222,10 +222,8 @@ describe('SerenityController', () => {
   let getBrandCompetitorsStub;
   let updateBrandStub;
   let accessControlHasAccessStub;
-  // LLMO-8182: write authority, separate from org membership (`hasAccess`).
-  let accessControlCanWriteStub;
-  // LLMO-8182: S2S service-principal arm of the write gate.
-  let accessControlIsS2SStub;
+  // LLMO-8182 / LLMO-8877: write capability, separate from org membership (`hasAccess`).
+  let accessControlHasOrgCapabilityStub;
   let ensureMarketSiteStub;
   let resolveSiteIdentityStub;
   let unlinkMarketSiteIfOrphanedStub;
@@ -330,15 +328,9 @@ describe('SerenityController', () => {
       default: {
         fromContext: () => ({
           hasAccess: callCurrent(() => accessControlHasAccessStub),
-          // Default-allow so existing suites exercise their own behaviour;
-          // write-gate tests flip the capability or S2S arm independently.
-          hasAdminAccess: () => false,
-          hasS2SAdminAccess: () => false,
-          authInfo: { isS2SConsumer: callCurrent(() => accessControlIsS2SStub) },
-          hasLlmoAdminCapability: callCurrent(() => accessControlCanWriteStub),
-          llmoForbiddenMessage: (legacy) => legacy,
-          // Exercise the real composition rather than restating its OR-ed arms.
-          canWriteLlmoPrompts: RealAccessControlUtil.prototype.canWriteLlmoPrompts,
+          // Default-allow so existing suites exercise their own behaviour; the write-gate
+          // tests deny it. Its evidence arms are covered in access-control-util.test.js.
+          hasOrgCapability: callCurrent(() => accessControlHasOrgCapabilityStub),
         }),
       },
     },
@@ -482,8 +474,9 @@ describe('SerenityController', () => {
     // tests override it to reject (409 conflict / transient divergence).
     updateBrandStub = sinon.stub().resolves({ getId: () => BRAND, getStatus: () => 'active' });
     accessControlHasAccessStub = sinon.stub().resolves(true);
-    accessControlCanWriteStub = sinon.stub().returns(true);
-    accessControlIsS2SStub = sinon.stub().returns(false);
+    accessControlHasOrgCapabilityStub = sinon.stub().resolves({
+      allowed: true, reason: 'jwt', capability: 'llmo/can_configure',
+    });
     ensureMarketSiteStub = sinon.stub().resolves('site-uuid-1');
     resolveSiteIdentityStub = sinon.stub().resolves({ domain: 'resolved.example.com', primaryUrl: 'resolved.example.com' });
     unlinkMarketSiteIfOrphanedStub = sinon.stub().resolves(true);
@@ -736,67 +729,119 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(403);
     });
 
-    // LLMO-8182: org membership alone let a view-only user mutate prompts. The
-    // mutating handlers now pass `requireWrite` to the shared `authorize()`;
-    // reads must stay open to the same caller.
-    describe('prompt write gate (LLMO-8182)', () => {
-      beforeEach(() => {
-        accessControlCanWriteStub.returns(false);
-      });
-
-      [
+    // LLMO-8182 / LLMO-8877: org membership alone let a view-only user mutate Serenity state.
+    // Every mutating handler passes `requireLlmoWrite` to `authorize()`, which requires
+    // positive evidence of `llmo/can_configure` on the brand before any upstream call,
+    // token exchange or persistence. Reads stay open to the same caller.
+    describe('write capability gate (LLMO-8182, LLMO-8877)', () => {
+      const params = {
+        semrushPromptId: '1',
+        tagId: 't1',
+        geoTargetId: '2840',
+        languageCode: 'en',
+        jobId: '12345678-1234-4234-8234-123456789012',
+      };
+      const writes = [
         ['createPrompts', { prompts: [{ text: 'p' }] }],
+        ['reportPromptCsvImport', {
+          schemaVersion: 1,
+          kind: 'failed',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'sync',
+          outcome: 'prepareFailed',
+        }],
         ['finalizePrompts', { slices: [] }],
         ['updatePrompt', { text: 'updated' }],
         ['bulkDeletePrompts', { semrushPromptIds: ['1'] }],
         ['bulkTagPrompts', { semrushPromptIds: ['1'], tags: ['t'] }],
-      ].forEach(([method, data]) => {
-        it(`${method} 403s for an org member without write authority`, async () => {
-          const controller = SerenityController({ env: {} }, fakeLog(), {});
-          const response = await controller[method](fakeContext({
-            data,
-            params: { semrushPromptId: '1' },
-          }));
+        ['setDefaultMarket', { geoTargetId: 2840, languageCode: 'en' }],
+        ['createMarket', { market: 'US', languageCode: 'en' }],
+        ['deleteMarket', {}],
+        ['createTag', { name: 'Tag' }],
+        ['updateTag', { name: 'Renamed' }],
+        ['deleteTag', {}],
+        ['updateModels', { modelIds: ['m1'] }],
+        ['activate', { markets: [] }],
+        ['deactivate', {}],
+        ['reauthSemrushMarketGenerationJob', {}],
+      ];
+      const reads = ['listPrompts', 'listMarkets', 'getMarket', 'listTags', 'listModels'];
+
+      let log;
+      const call = (method, data) => SerenityController({ env: {} }, log, {})[method](
+        fakeContext({ data, params, promiseToken: 'promise-token-abc' }),
+      );
+      beforeEach(() => {
+        log = fakeLog();
+      });
+      const expectNoSideEffect = () => {
+        expect(isSerenityActiveStub, 'serenity flag read').to.not.have.been.called;
+        expect(resolveBrandWorkspaceStub, 'workspace resolution').to.not.have.been.called;
+        expect(exchangePromiseTokenStub, 'promise-token exchange').to.not.have.been.called;
+        expect(exchangePromiseTokenResponseStub, 'promise-token rotation').to.not.have.been.called;
+        expect(createTransportStub, 'upstream transport').to.not.have.been.called;
+        expect(createAndEnqueueJobStub, 'job enqueue').to.not.have.been.called;
+        expect(updateBrandStub, 'brand write').to.not.have.been.called;
+        expect(decommissionStub, 'decommission').to.not.have.been.called;
+        Object.entries(handlers).forEach(([name, handler]) => {
+          expect(handler, name).to.not.have.been.called;
+        });
+      };
+
+      writes.forEach(([method, data]) => {
+        it(`${method} requires llmo/can_configure on the resolved brand`, async () => {
+          await call(method, data);
+
+          expect(accessControlHasOrgCapabilityStub).to.have.been.calledOnceWith(
+            sinon.match((org) => org?.getId?.() === ORG),
+            'llmo/can_configure',
+            { brandUuid: BRAND, legacy: 'llmo-admin' },
+          );
+        });
+
+        it(`${method} returns 403 and touches nothing when the caller lacks the capability`, async () => {
+          accessControlHasOrgCapabilityStub.resolves({
+            allowed: false, reason: 'missing-capability', capability: 'llmo/can_configure',
+          });
+
+          const response = await call(method, data);
 
           expect(response.status).to.equal(403);
-          const body = await readBody(response);
-          expect(body.message).to.match(/Only LLMO administrators can modify prompts/);
+          expect((await readBody(response)).message)
+            .to.equal('Missing required capability: llmo/can_configure');
+          expect(log.info).to.have.been.calledWithMatch(
+            sinon.match(new RegExp(`^\\[acl\\] Denied \\w+ /v2/orgs/:spaceCatId/brands/:brandId/serenity/\\.\\.\\. - reason=missing-capability .*brandId=${BRAND}`)),
+          );
+          expectNoSideEffect();
+        });
+
+        it(`${method} returns 503 and touches nothing when the state layer is unavailable`, async () => {
+          accessControlHasOrgCapabilityStub.rejects(new StateLayerUnavailableError('down'));
+
+          const response = await call(method, data);
+
+          expect(response.status).to.equal(503);
+          expect(await readBody(response)).to.deep.equal({
+            error: 'authorizationUnavailable',
+            message: 'Authorization service unavailable',
+            retryable: true,
+          });
+          expect(log.error).to.have.been.calledWithMatch(sinon.match(/^\[acl\] State layer unavailable/));
+          expectNoSideEffect();
         });
       });
 
-      it('listPrompts stays readable for the same caller', async () => {
-        const controller = SerenityController({ env: {} }, fakeLog(), {});
-        const response = await controller.listPrompts(fakeContext());
+      reads.forEach((method) => {
+        it(`${method} stays readable without the write capability`, async () => {
+          accessControlHasOrgCapabilityStub.resolves({
+            allowed: false, reason: 'missing-capability', capability: 'llmo/can_configure',
+          });
 
-        expect(response.status).to.not.equal(403);
-      });
+          const response = await call(method, {});
 
-      it('still allows an S2S consumer, which holds no LLMO claim', async () => {
-        // s2sAuthWrapper hands the token to the JWT handler, so these callers look
-        // like `type === 'jwt'` WITHOUT `is_admin` and would be caught by the gate.
-        // The route capability was already enforced against the consumer record
-        // upstream. Regression guard: the Semrush/DRS write path must keep working.
-        accessControlIsS2SStub.returns(true);
-        const controller = SerenityController({ env: {} }, fakeLog(), {});
-        const response = await controller.createPrompts(fakeContext({
-          data: { prompts: [{ text: 'p' }] },
-        }));
-
-        expect(response.status).to.not.equal(403);
-      });
-
-      it('does not resolve an IMS token before rejecting an unauthorized update', async () => {
-        // The token exchange is an upstream credential operation; an unauthorized
-        // caller must not be able to drive it (LLMO-8182 review follow-up).
-        const controller = SerenityController({ env: {} }, fakeLog(), {});
-        const response = await controller.updatePrompt(fakeContext({
-          data: { text: 'updated' },
-          params: { semrushPromptId: '1' },
-          promiseToken: 'promise-token-abc',
-        }));
-
-        expect(response.status).to.equal(403);
-        expect(exchangePromiseTokenStub).to.not.have.been.called;
+          expect(response.status).to.not.equal(403);
+          expect(accessControlHasOrgCapabilityStub).to.not.have.been.called;
+        });
       });
     });
 
@@ -3306,10 +3351,12 @@ describe('SerenityController', () => {
     });
 
     it('denies a read-only org member before market lookup or persistence', async () => {
-      accessControlCanWriteStub.returns(false);
+      accessControlHasOrgCapabilityStub.resolves({
+        allowed: false, reason: 'missing-capability', capability: 'llmo/can_configure',
+      });
       const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
       expect(response.status).to.equal(403);
-      expect(getBrandIdentityStub).not.to.have.been.called;
+      expect(createTransportStub).not.to.have.been.called;
       expect(findBySlice).not.to.have.been.called;
       expect(listProjects).not.to.have.been.called;
       expect(rpc).not.to.have.been.called;

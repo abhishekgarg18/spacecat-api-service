@@ -36,6 +36,7 @@ export async function requireOrgCapability({
 }) {
   const requestId = context?.invocation?.id || 'unknown';
   const organizationId = orgIdOverride || organization?.getId?.() || 'unknown';
+  const brand = brandUuid ? ` brandId=${brandUuid}` : '';
   let decision;
   try {
     decision = await accessControlUtil.hasOrgCapability(
@@ -47,13 +48,13 @@ export async function requireOrgCapability({
     if (e instanceof StateLayerUnavailableError) {
       // Log the upstream error code only: its message and details can carry query detail.
       const code = e.cause?.code ? ` code=${e.cause.code}` : '';
-      log.error(`[acl] State layer unavailable for ${route} - requested=${[].concat(capability).join(' or ')} organizationId=${organizationId} requestId=${requestId}: ${e.message}${code}`);
+      log.error(`[acl] State layer unavailable for ${route} - requested=${[].concat(capability).join(' or ')} organizationId=${organizationId}${brand} requestId=${requestId}: ${e.message}${code}`);
       return createResponse({ message: 'Authorization service unavailable' }, 503);
     }
     throw e;
   }
   if (!decision.allowed) {
-    log.info(`[acl] Denied ${route} - reason=${decision.reason} capability=${decision.capability} organizationId=${organizationId} requestId=${requestId}`);
+    log.info(`[acl] Denied ${route} - reason=${decision.reason} capability=${decision.capability} organizationId=${organizationId}${brand} requestId=${requestId}`);
     return forbidden(`Missing required capability: ${decision.capability}`);
   }
   return null;

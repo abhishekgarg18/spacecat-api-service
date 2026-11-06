@@ -28,6 +28,7 @@ import { TrialUser as TrialUserModel } from '@adobe-aem-sites/spacecat-shared-da
 
 import { TrialUserDto } from '../dto/trial-user.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { requireOrgCapability } from '../support/org-capability-gate.js';
 import { CAP_TRIAL_USER_READ } from '../routes/capability-constants.js';
 
 /**
@@ -96,10 +97,9 @@ function TrialUsersController(ctx) {
   /**
    * Deletes a pending trial user invite (status INVITED) from an organization.
    *
-   * FACS/RBAC: when `facsWrapper` defers to the controller (`context.attributes.facs.enabled`),
-   * the caller must hold the org-wide `<product>/can_manage_users` FACS capability (e.g.
-   * `llmo/can_manage_users`). When FACS did not defer (not enrolled, LD flag off, internal
-   * identity, or the JWT capability was already confirmed upstream) this check is bypassed.
+   * Authorization: org membership plus `<product>/can_manage_users` (LLMO or ASO), enforced
+   * whether or not `facsWrapper` ran. Sessions without FACS claims keep the membership rule
+   * (LLMO-8877).
    *
    * @param {object} context - Context of the request.
    * @returns {Promise<Response>} 204 on success.
@@ -115,15 +115,6 @@ function TrialUsersController(ctx) {
       return badRequest('Trial user ID required');
     }
 
-    const facs = context.attributes?.facs;
-    if (facs?.enabled) {
-      const capability = `${facs.product.toLowerCase()}/can_manage_users`;
-      if (!context.attributes?.authInfo?.hasFacsPermission?.(capability)) {
-        context.log.info(`[facs] Denied DELETE /organizations/:organizationId/trial-users/:trialUserId - missing ${capability}`);
-        return forbidden(`Missing required capability: ${capability}`);
-      }
-    }
-
     try {
       const organization = await Organization.findById(organizationId);
       if (!organization) {
@@ -132,6 +123,21 @@ function TrialUsersController(ctx) {
 
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('Access denied to this organization');
+      }
+
+      // Trial users are org-level and shared by LLMO and ASO, so legacy sessions keep the
+      // org-member rule, matching the org-level updateOrganization rule.
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: ['llmo/can_manage_users', 'aso/can_manage_users'],
+        route: 'DELETE /organizations/:organizationId/trial-users/:trialUserId',
+        legacy: 'member',
+        log: context.log,
+      });
+      if (denied) {
+        return denied;
       }
 
       const trialUser = await TrialUser.findById(trialUserId);

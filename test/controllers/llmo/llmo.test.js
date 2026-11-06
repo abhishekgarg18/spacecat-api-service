@@ -77,6 +77,9 @@ const createMockAccessControlUtil = (accessResult, hasAdminAccessResult = true, 
     hasLlmoCapabilityForSite: async () => isLLMOAdministratorResult,
     llmoForbiddenMessage: (msg) => msg,
     hasLlmoAdminCapability: () => isLLMOAdministratorResult,
+    hasOrgCapability: async (organization, capability) => ({
+      allowed: isLLMOAdministratorResult, reason: 'legacy-llmo-admin', capability,
+    }),
     isOwnerOfSite: async () => isOwnerOfSiteResult,
   }),
 });

@@ -58,7 +58,13 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
         claimJobForReauth: claimJobForReauthStub,
       },
       '../../src/support/access-control-util.js': {
-        default: { fromContext: () => ({ hasAccess: hasAccessStub }) },
+        default: {
+          fromContext: () => ({
+            hasAccess: hasAccessStub,
+            // The write gate is covered in serenity.test.js; this suite drives reauth itself.
+            hasOrgCapability: sinon.stub().resolves({ allowed: true, reason: 'jwt', capability: 'llmo/can_configure' }),
+          }),
+        },
       },
       '../../src/support/brands-storage.js': {
         getBrandIdentity: sinon.stub().resolves({

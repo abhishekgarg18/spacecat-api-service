@@ -309,9 +309,16 @@ v2-serenity-prompts-import-reports:
       '202': { description: Report accepted }
       '400': { $ref: './responses.yaml#/400' }
       '413': { description: Report body exceeds 4 KB }
-      '403': { description: Caller is not authorized for the organization }
+      '403':
+        description: |
+          Caller is not authorized for the organization.
+          Also returned when the caller holds neither `llmo/can_configure` on the organization nor a
+          state-layer grant of that capability on this brand (body message: "Missing required
+          capability: llmo/can_configure"); sessions without FACS claims fall back to the LLMO
+          administrator check (LLMO-8877).
       '404': { description: 'Organization, brand, or Serenity feature not found' }
       '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 v2-serenity-prompts:
   parameters:
@@ -530,12 +537,7 @@ v2-serenity-prompts:
                 - { $ref: './schemas.yaml#/SerenityPromptsJobAccepted' }
                 - { $ref: './schemas.yaml#/SerenityLegacyClassifyPromptsJobAccepted' }
       '400': { $ref: './responses.yaml#/400' }
-      '403':
-        description: >-
-          Caller lacks LLMO write authority on the organization. Organization
-          membership alone is not sufficient for prompt mutations: the caller must
-          be an admin, hold the `llmo/can_configure` capability (FACS-enrolled
-          organizations), or carry the legacy `is_llmo_administrator` claim.
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization, brand, or workspace not found, or serenity is not active for the organization.
       '409':
@@ -558,6 +560,8 @@ v2-serenity-prompts:
           the dedicated queue is unavailable, or an already-queued prompt import
           could not durably confirm its idempotency claim. In the last case,
           retry with the same Idempotency-Key; do not submit a new job.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -642,12 +646,7 @@ v2-serenity-prompts-finalize:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityFinalizePromptsResponse' }
       '400': { $ref: './responses.yaml#/400' }
-      '403':
-        description: >-
-          Caller lacks LLMO write authority on the organization. Organization
-          membership alone is not sufficient for prompt mutations: the caller must
-          be an admin, hold the `llmo/can_configure` capability (FACS-enrolled
-          organizations), or carry the legacy `is_llmo_administrator` claim.
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization or brand not found, or serenity is not active for the organization.
       '409':
@@ -664,6 +663,8 @@ v2-serenity-prompts-finalize:
           Operation storage unavailable, including an expired unique slot still
           awaiting normal cleanup (`finalizeOperationUnavailable`). Retry the
           same key later; do not mint a new key to bypass uncertainty.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
 
 v2-serenity-prompt-by-id:
   parameters:
@@ -721,12 +722,7 @@ v2-serenity-prompt-by-id:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityPromptMutationResponse' }
       '400': { $ref: './responses.yaml#/400' }
-      '403':
-        description: >-
-          Caller lacks LLMO write authority on the organization. Organization
-          membership alone is not sufficient for prompt mutations: the caller must
-          be an admin, hold the `llmo/can_configure` capability (FACS-enrolled
-          organizations), or carry the legacy `is_llmo_administrator` claim.
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization, brand, slice, or prompt not found, or serenity is not active for the organization.
       '409':
@@ -744,6 +740,7 @@ v2-serenity-prompt-by-id:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 v2-serenity-prompts-bulk-delete:
   parameters:
@@ -787,12 +784,7 @@ v2-serenity-prompts-bulk-delete:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityBulkDeletePromptsResponse' }
       '400': { $ref: './responses.yaml#/400' }
-      '403':
-        description: >-
-          Caller lacks LLMO write authority on the organization. Organization
-          membership alone is not sufficient for prompt mutations: the caller must
-          be an admin, hold the `llmo/can_configure` capability (FACS-enrolled
-          organizations), or carry the legacy `is_llmo_administrator` claim.
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization, brand, or workspace not found, or serenity is not active for the organization.
       '409':
@@ -806,6 +798,7 @@ v2-serenity-prompts-bulk-delete:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 v2-serenity-prompts-bulk-tags:
   parameters:
@@ -877,12 +870,7 @@ v2-serenity-prompts-bulk-tags:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityBulkTagsAccepted' }
       '400': { $ref: './responses.yaml#/400' }
-      '403':
-        description: >-
-          Caller lacks LLMO write authority on the organization. Organization
-          membership alone is not sufficient for prompt mutations: the caller must
-          be an admin, hold the `llmo/can_configure` capability (FACS-enrolled
-          organizations), or carry the legacy `is_llmo_administrator` claim.
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404': { $ref: './responses.yaml#/404' }
       '409':
         description: Tag limit, incompatible taxonomy, or idempotency conflict. Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
@@ -898,6 +886,8 @@ v2-serenity-prompts-bulk-tags:
           lookup walks. Unbounded nesting replaced the parent-budget breach's
           former `tagTreeReadIncomplete` with `tagTreeLimitExceeded`, so a
           consumer keying on the old token for that case must be updated.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1163,12 +1153,18 @@ v2-serenity-market-generation-job-reauth:
             schema: { $ref: './schemas.yaml#/SerenityMarketGenerationJobAccepted' }
       '400': { $ref: './responses.yaml#/400' }
       '403':
-        description: The caller is not the original requester (fail-closed identity check).
+        description: |
+          The caller is not the original requester (fail-closed identity check).
+          Also returned when the caller holds neither `llmo/can_configure` on the organization nor a
+          state-layer grant of that capability on this brand (body message: "Missing required
+          capability: llmo/can_configure"); sessions without FACS claims fall back to the LLMO
+          administrator check (LLMO-8877).
       '404':
         description: Organization, brand, or job not found, or the job belongs to a different brand.
       '409':
         description: The job is not awaiting re-authentication.
       '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 # ─── Markets ──────────────────────────────────────────────────────────────────
 
@@ -1246,6 +1242,7 @@ v2-serenity-markets:
                 - $ref: './schemas.yaml#/SerenitySubworkspaceMarketCreateResponse'
       '400':
         description: Bad request (unknown market, malformed languageCode, missing field).
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization has no workspace, or serenity is not active for the organization.
       '409':
@@ -1259,6 +1256,7 @@ v2-serenity-markets:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 v2-serenity-market-default:
   parameters:
@@ -1309,7 +1307,7 @@ v2-serenity-market-default:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '401': { $ref: './responses.yaml#/401' }
-      '403': { $ref: './responses.yaml#/403' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: |
           Unknown market slice (`SerenityErrorResponse` with `marketNotFound`), or
@@ -1332,7 +1330,10 @@ v2-serenity-market-default:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '503':
-        description: PostgREST is not configured (`configurationError`).
+        description: |
+          PostgREST is not configured (`configurationError`).
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1414,6 +1415,7 @@ v2-serenity-market-by-slice:
       '204':
         description: Market removed (or never existed; idempotent).
       '400': { $ref: './responses.yaml#/400' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization, brand, or workspace not found, or serenity is not active for the organization.
       '409':
@@ -1427,6 +1429,7 @@ v2-serenity-market-by-slice:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 # ─── Tags & Models (per-slice) ────────────────────────────────────────────────
 
@@ -1693,6 +1696,7 @@ v2-serenity-tags:
                   description: Present and true only when `acceptPublishPending=true` was requested and the tag is staged but publication is not yet confirmed.
                 compatibility:
                   $ref: './schemas.yaml#/SerenityTagCompatibility'
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '409':
         description: Multiple canonical-equivalent siblings, or a conflicting/unconfirmed publish (`publishPending`; only when `acceptPublishPending` is not `true`). Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
         content:
@@ -1716,6 +1720,8 @@ v2-serenity-tags:
           `parents`, `nodes`, or `duration` — the node and duration budgets are
           new with unbounded nesting and are tunable per environment), or
           `tagTreeReadIncomplete` from the legacy single-cap lookup walks.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1979,6 +1985,7 @@ v2-serenity-tag-by-id:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '409':
         description: |
           Canonical-name collision (including a sibling whose name differs only
@@ -2014,6 +2021,8 @@ v2-serenity-tag-by-id:
           `parents`, `nodes`, or `duration` — the node and duration budgets are
           new with unbounded nesting and are tunable per environment), or
           `tagTreeReadIncomplete` from the legacy single-cap lookup walks.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2080,6 +2089,7 @@ v2-serenity-tag-by-id:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization, brand, market, or tag absent from both draft and live trees (`tagNotFound`).
       '409':
@@ -2098,6 +2108,7 @@ v2-serenity-tag-by-id:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 v2-serenity-tag-impact:
   parameters:
@@ -2242,6 +2253,10 @@ v2-serenity-activate:
           A Semrush 403 while provisioning the sub-workspace is classified as
           semrushWorkspaceAdminRequired; missing workspace-admin access is a
           possible cause, not a guaranteed diagnosis.
+          Also returned when the caller holds neither `llmo/can_configure` on the organization nor a
+          state-layer grant of that capability on this brand (body message: "Missing required
+          capability: llmo/can_configure"); sessions without FACS claims fall back to the LLMO
+          administrator check (LLMO-8877).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2298,6 +2313,8 @@ v2-serenity-activate:
           this request would have started an async provisioning attempt (error
           `semrushProvisioningPaused`). Returned before any write; retry after the
           `Retry-After` header. Never served by the synchronous path.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
         headers:
           Retry-After:
             description: Seconds to wait before retrying.
@@ -2351,6 +2368,7 @@ v2-serenity-deactivate:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityDeactivateResponse' }
       '400': { $ref: './responses.yaml#/400' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization or brand not found, or serenity is not active for the organization.
       '409':
@@ -2368,6 +2386,7 @@ v2-serenity-deactivate:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 v2-serenity-models:
   parameters:
@@ -2456,6 +2475,7 @@ v2-serenity-models:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityModelListResponse' }
       '400': { $ref: './responses.yaml#/400' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization, brand, workspace, or market slice not found, or serenity is not active for the organization.
       '409':
@@ -2469,6 +2489,7 @@ v2-serenity-models:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 v2-serenity-org-models:
   parameters:

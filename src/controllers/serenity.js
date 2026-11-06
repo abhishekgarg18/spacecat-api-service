@@ -160,6 +160,7 @@ import {
 import { brandNeedles, classifyBrandedTag } from '../support/serenity/branded-classifier.js';
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { requireOrgCapability } from '../support/org-capability-gate.js';
 import {
   listViewableResourceIds,
   resolveSubjectGroupIds,
@@ -891,8 +892,8 @@ function SerenityController(context, log, env) {
    * @param {object} ctx - Request context.
    * @param {object} [options] - Authorization options.
    * @param {boolean} [options.requireLlmoWrite=false] - When true, additionally require
-   *   LLMO write authority (see the gate below). Pass it from every mutating
-   *   handler; reads leave it off.
+   *   `llmo/can_configure` on the brand (see the gate below). Pass it from every mutating
+   *   handler, and call `authorize` before any upstream token exchange; reads leave it off.
    * @param {boolean} [options.fenceFlat=false] - When true, refuse (409
    *   `semrushProvisioningIncomplete`) a serenity-active brand with no sub-workspace pointer
    *   instead of resolving it flat to the org parent workspace. Pass it from every
@@ -924,22 +925,6 @@ function SerenityController(context, log, env) {
     const accessControl = AccessControlUtil.fromContext(ctx);
     if (!await accessControl.hasAccess(organization)) {
       return { error: forbidden('User does not have access to this organization') };
-    }
-    // LLMO-8182: `hasAccess` proves org MEMBERSHIP only, so the serenity prompt
-    // mutations were reachable by a view-only member. The policy lives on
-    // `AccessControlUtil.canWriteLlmoPrompts()` (shared with the v2 prompt routes in
-    // `brands.js`); see it for the rationale, the service-principal arms and the
-    // known claim-issuance gap. Must run AFTER `hasAccess` — it sets the delegation
-    // flag `isLLMOAdministrator()` reads.
-    if (requireLlmoWrite && !accessControl.canWriteLlmoPrompts()) {
-      // Attribution for the false-deny direction — see the same log in `brands.js`.
-      const profile = accessControl.authInfo?.getProfile?.() || {};
-      log?.info(`[acl] Denied ${ctx?.pathInfo?.method || 'WRITE'} /serenity/... - reason=no-llmo-write organizationId=${spaceCatId || 'n/a'} brandId=${brandId || 'n/a'} facsEnabled=${profile.facs_enabled === true} facsConfirmed=${!ctx?.attributes?.facs?.enabled} requestId=${ctx?.invocation?.id || 'unknown'}`);
-      return {
-        error: forbidden(
-          accessControl.llmoForbiddenMessage('Only LLMO administrators can modify prompts'),
-        ),
-      };
     }
     const postgrestClient = ctx.dataAccess?.services?.postgrestClient;
     if (!postgrestClient?.from) {
@@ -973,6 +958,35 @@ function SerenityController(context, log, env) {
     const brandUuid = brand?.id;
     if (!brandUuid) {
       return { error: notFound(`Brand not found for organization: ${brandId}`) };
+    }
+    // `hasAccess` proves membership only. Writes need positive evidence of
+    // `llmo/can_configure` on this brand, whether or not the FACS wrapper ran
+    // (LLMO-8182, LLMO-8877).
+    if (requireLlmoWrite) {
+      const denied = await requireOrgCapability({
+        context: ctx,
+        accessControlUtil: accessControl,
+        organization,
+        capability: 'llmo/can_configure',
+        route: `${ctx?.pathInfo?.method || 'WRITE'} /v2/orgs/:spaceCatId/brands/:brandId/serenity/...`,
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        // Keep the /serenity/* 503 envelope (`SerenityErrorResponse`); the 403 is the shared
+        // helper body, like the other authorization failures on this surface.
+        if (denied.status === 503) {
+          return {
+            error: createResponse({
+              error: 'authorizationUnavailable',
+              message: 'Authorization service unavailable',
+              retryable: true,
+            }, 503),
+          };
+        }
+        return { error: denied };
+      }
     }
     if (!await isSerenityActiveForBrand(ctx, spaceCatId, brandUuid, log)) {
       return { error: notFound('Serenity is not active for this brand') };
@@ -1381,7 +1395,7 @@ function SerenityController(context, log, env) {
     }
     let auth;
     try {
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1732,11 +1746,11 @@ function SerenityController(context, log, env) {
   const setDefaultMarket = async (ctx) => {
     let auth;
     try {
-      const imsToken = await resolveSemrushImsToken(ctx);
       auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
+      const imsToken = await resolveSemrushImsToken(ctx);
       const body = ctx.data;
       const clearing = body?.geoTargetId === null && body?.languageCode === null;
       const geoTargetId = normalizeGeoTargetId(body?.geoTargetId);
@@ -1832,11 +1846,11 @@ function SerenityController(context, log, env) {
       // classification during topic/prompt generation budgets against the true
       // request start (serenity-docs#32).
       const writeDeadline = computeWriteDeadline();
-      const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx, { fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
+      const imsToken = await resolveSemrushImsToken(ctx);
       const transport = buildTransport(ctx, imsToken);
       const result = await runCreateMarket({
         ctx,
@@ -1855,11 +1869,11 @@ function SerenityController(context, log, env) {
   const deleteMarket = async (ctx) => {
     let auth;
     try {
-      const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx, { fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
+      const imsToken = await resolveSemrushImsToken(ctx);
       const { geoTargetId: pGeo, languageCode: pLang } = ctx?.params || {};
       // Strict digit match: `parseInt('2840abc', 10)` returns 2840, which would
       // silently route /markets/2840abc/en to the legit (2840, en) slice. The
@@ -2091,11 +2105,11 @@ function SerenityController(context, log, env) {
   const createTag = async (ctx) => {
     let auth;
     try {
-      const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx, { fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
+      const imsToken = await resolveSemrushImsToken(ctx);
       const transport = buildTransport(ctx, imsToken);
       const unboundedTagAuthoring = await isTagMultiDimensionActiveForBrand(
         ctx,
@@ -2159,15 +2173,15 @@ function SerenityController(context, log, env) {
   const updateTag = async (ctx) => {
     let auth;
     try {
-      const imsToken = await resolveSemrushImsToken(ctx);
       const { tagId } = ctx?.params || {};
       if (!hasText(tagId)) {
         throw new ErrorWithStatusCode('Missing tagId', 400);
       }
-      auth = await authorize(ctx, { fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
+      const imsToken = await resolveSemrushImsToken(ctx);
       const transport = buildTransport(ctx, imsToken);
       const unboundedTagAuthoring = await isTagMultiDimensionActiveForBrand(
         ctx,
@@ -2209,15 +2223,15 @@ function SerenityController(context, log, env) {
   const deleteTag = async (ctx) => {
     let auth;
     try {
-      const imsToken = await resolveSemrushImsToken(ctx);
       const { tagId } = ctx?.params || {};
       if (!hasText(tagId)) {
         throw new ErrorWithStatusCode('Missing tagId', 400);
       }
-      auth = await authorize(ctx, { fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
+      const imsToken = await resolveSemrushImsToken(ctx);
       const transport = buildTransport(ctx, imsToken);
       const ifMatch = headerValue(ctx?.pathInfo?.headers, 'if-match');
       if (auth.mode === 'subworkspace') {
@@ -2457,11 +2471,11 @@ function SerenityController(context, log, env) {
   const updateModels = async (ctx) => {
     let auth;
     try {
-      const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx, { fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
+      const imsToken = await resolveSemrushImsToken(ctx);
       const transport = buildTransport(ctx, imsToken);
       const result = auth.mode === 'subworkspace'
         ? await handleUpdateModelsSubworkspace(
@@ -2506,12 +2520,17 @@ function SerenityController(context, log, env) {
       // the true request start rather than per-market function entry
       // (serenity-docs#32).
       const writeDeadline = computeWriteDeadline();
-      // Exchange the caller's promise token ONCE here when present. The exchange ROTATES
-      // it, so the provisioning worker must receive the ROTATED token -- forwarding the raw
-      // header after this point would hand the worker a spent credential (same rule as
-      // bulkTagPrompts above). With no promise token the caller must be IMS-authenticated
-      // (`resolveSemrushImsToken` falls back to the strict IMS check and 401s a SpaceCat
-      // JWT), and an IMS bearer can legitimately mint, so the runner's mint still applies.
+      auth = await authorize(ctx, { requireLlmoWrite: true });
+      if (auth.error) {
+        return auth.error;
+      }
+      // Exchange the caller's promise token ONCE here when present, after the write gate. The
+      // exchange ROTATES it, so the provisioning worker must receive the ROTATED token --
+      // forwarding the raw header after this point would hand the worker a spent credential
+      // (same rule as bulkTagPrompts above). With no promise token the caller must be
+      // IMS-authenticated (`resolveSemrushImsToken` falls back to the strict IMS check and
+      // 401s a SpaceCat JWT), and an IMS bearer can legitimately mint, so the runner's mint
+      // still applies.
       const rawPromiseToken = getRawPromiseToken(ctx);
       let imsToken;
       let rotatedPromiseToken;
@@ -2532,10 +2551,6 @@ function SerenityController(context, log, env) {
         };
       } else {
         imsToken = await resolveSemrushImsToken(ctx);
-      }
-      auth = await authorize(ctx);
-      if (auth.error) {
-        return auth.error;
       }
       const transport = buildTransport(ctx, imsToken);
       const result = await runActivateMarkets({
@@ -2585,11 +2600,11 @@ function SerenityController(context, log, env) {
   const deactivate = async (ctx) => {
     let auth;
     try {
-      const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
+      const imsToken = await resolveSemrushImsToken(ctx);
       const transport = buildTransport(ctx, imsToken);
       const brand = await loadBrand(ctx, auth.brandUuid);
       // Fence an in-flight async provisioning attempt BEFORE anything is decommissioned or the
@@ -2947,7 +2962,7 @@ function SerenityController(context, log, env) {
   const reauthSemrushMarketGenerationJob = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }

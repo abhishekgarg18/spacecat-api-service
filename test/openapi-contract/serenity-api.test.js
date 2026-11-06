@@ -1872,7 +1872,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
             // the controller and access-control unit tests, and end to end by the IT suite.
             fromContext: () => ({
               hasAccess: () => Promise.resolve(true),
-              canWriteLlmoPrompts: () => true,
+              hasOrgCapability: () => Promise.resolve({ allowed: true, reason: 'admin', capability: 'llmo/can_configure' }),
             }),
             isS2SConsumer: () => false,
           },
@@ -1937,7 +1937,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
           default: {
             fromContext: () => ({
               hasAccess: () => Promise.resolve(true),
-              canWriteLlmoPrompts: () => true,
+              hasOrgCapability: () => Promise.resolve({ allowed: true, reason: 'admin', capability: 'llmo/can_configure' }),
             }),
           },
         },

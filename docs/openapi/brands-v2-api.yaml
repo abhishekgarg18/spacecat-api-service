@@ -970,13 +970,21 @@ v2-brand-document-for-org:
       '400':
         $ref: './responses.yaml#/400'
       '403':
-        description: User does not have access to this organization
+        description: |
+          User does not have access to this organization.
+          Also returned when the caller holds neither `llmo/can_configure` on the organization nor a
+          state-layer grant of that capability on this brand (body message: "Missing required
+          capability: llmo/can_configure"); sessions without FACS claims fall back to the LLMO
+          administrator check (LLMO-8877).
       '404':
         description: Organization or brand not found
       '500':
         $ref: './responses.yaml#/500'
       '503':
-        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+        description: |
+          PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required).
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
 
 v2-brand-for-org-activate:
   parameters:

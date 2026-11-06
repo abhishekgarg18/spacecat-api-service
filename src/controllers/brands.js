@@ -370,29 +370,6 @@ function BrandsController(ctx, log, env) {
 
   const accessControlUtil = AccessControlUtil.fromContext(ctx);
 
-  /**
-   * Write gate for the v2 prompt mutations (LLMO-8182). The policy itself lives on
-   * `AccessControlUtil.canWriteLlmoPrompts()` so this controller and `serenity.js`
-   * cannot drift apart; see that method for the full rationale and the known gap.
-   *
-   * Ordering contract: call only AFTER `hasAccess(organization)`.
-   *
-   * @returns {boolean} True when the caller may mutate prompts.
-   */
-  const canWritePrompts = () => accessControlUtil.canWriteLlmoPrompts();
-
-  const promptWriteForbidden = (route) => {
-    // Attribution for the false-deny direction (LLMO-8182). This change TIGHTENS a
-    // previously open path, so the likely next incident is a legitimate caller being
-    // refused; an opaque 403 with no org/arm context would be undiagnosable. Mirrors
-    // the `[acl] Denied` convention used by the other controllers.
-    const profile = accessControlUtil.authInfo?.getProfile?.() || {};
-    log?.info(`[acl] Denied ${route} - reason=no-llmo-write organizationId=${ctx?.params?.spaceCatId || 'n/a'} facsEnabled=${profile.facs_enabled === true} facsConfirmed=${!ctx?.attributes?.facs?.enabled} requestId=${ctx?.invocation?.id || 'unknown'}`);
-    return forbidden(
-      accessControlUtil.llmoForbiddenMessage('Only LLMO administrators can modify prompts'),
-    );
-  };
-
   // Best-effort P1 alerting signal (LLMO-5587): a write path tried to silently demote
   // an active brand to pending and was rejected. Alarm on the count (Mysticat/Brands ->
   // BrandDemotionBlocked); attribute the specific caller via the WARN log that follows.
@@ -1088,10 +1065,6 @@ function BrandsController(ctx, log, env) {
         return forbidden('User does not have access to this organization');
       }
 
-      if (!canWritePrompts()) {
-        return promptWriteForbidden('POST /v2/.../prompts');
-      }
-
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
         return unavailable;
@@ -1103,6 +1076,21 @@ function BrandsController(ctx, log, env) {
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
+      }
+      // `hasAccess` proves membership only (LLMO-8182, LLMO-8877). The S2S generation
+      // envelope passes through the gate's S2S arm.
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts',
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       // `origin` is derived from the request PRINCIPAL, never trusted from the
@@ -1292,10 +1280,6 @@ function BrandsController(ctx, log, env) {
         return forbidden('User does not have access to this organization');
       }
 
-      if (!canWritePrompts()) {
-        return promptWriteForbidden('PATCH /v2/.../prompts/:promptId');
-      }
-
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
         return unavailable;
@@ -1307,6 +1291,19 @@ function BrandsController(ctx, log, env) {
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'PATCH /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId',
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       const prompt = await updatePromptById({
@@ -1354,10 +1351,6 @@ function BrandsController(ctx, log, env) {
         return forbidden('User does not have access to this organization');
       }
 
-      if (!canWritePrompts()) {
-        return promptWriteForbidden('DELETE /v2/.../prompts/:promptId');
-      }
-
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
         return unavailable;
@@ -1369,6 +1362,19 @@ function BrandsController(ctx, log, env) {
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'DELETE /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId',
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       const deleted = await deletePromptById({
@@ -1426,10 +1432,6 @@ function BrandsController(ctx, log, env) {
         return forbidden('User does not have access to this organization');
       }
 
-      if (!canWritePrompts()) {
-        return promptWriteForbidden('POST /v2/.../prompts/bulk-delete');
-      }
-
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
         return unavailable;
@@ -1441,6 +1443,19 @@ function BrandsController(ctx, log, env) {
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/delete',
+        brandUuid,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
 
       const reason = normalizeRemovalReason(body.reason);
@@ -2041,31 +2056,32 @@ function BrandsController(ctx, log, env) {
    * Shared guards for the brand-documents routes: valid org + brand UUIDs, org access, and a
    * live (not soft-deleted) brand in that org. The brand UUID is required because it is part
    * of the S3 key.
-   * @returns {Promise<Response|null>} an error response, or null when the caller may proceed
+   * @returns {Promise<{ refused: Response|null, organization?: any, brand?: any }>} an error
+   *   response in `refused`, or the resolved organization and brand when the caller may proceed
    */
   async function guardBrandDocuments(context) {
     const { spaceCatId, brandId, name } = context.params || {};
     if (!isValidUUID(spaceCatId)) {
-      return badRequest('Organization ID must be a valid UUID');
+      return { refused: badRequest('Organization ID must be a valid UUID') };
     }
     if (!isValidUUID(brandId)) {
-      return badRequest('Brand ID must be a valid UUID');
+      return { refused: badRequest('Brand ID must be a valid UUID') };
     }
     if (name !== undefined && !isValidDocumentName(name)) {
-      return badRequest('Document name must match ^[a-z0-9][a-z0-9-]{0,63}$');
+      return { refused: badRequest('Document name must match ^[a-z0-9][a-z0-9-]{0,63}$') };
     }
 
     const organization = await getOrganizationOrNotFound(spaceCatId);
     if (organization.status) {
-      return organization;
+      return { refused: organization };
     }
     if (!await accessControlUtil.hasAccess(organization)) {
-      return forbidden('User does not have access to this organization');
+      return { refused: forbidden('User does not have access to this organization') };
     }
 
     const unavailable = requirePostgrestForV2Config(context);
     if (unavailable) {
-      return unavailable;
+      return { refused: unavailable };
     }
 
     const brand = await getBrandIdentity(
@@ -2074,9 +2090,9 @@ function BrandsController(ctx, log, env) {
       context.dataAccess.services.postgrestClient,
     );
     if (!brand || brand.status === 'deleted') {
-      return notFound(`Brand not found: ${brandId}`);
+      return { refused: notFound(`Brand not found: ${brandId}`) };
     }
-    return null;
+    return { refused: null, organization, brand };
   }
 
   /**
@@ -2086,7 +2102,7 @@ function BrandsController(ctx, log, env) {
   const listBrandDocumentsForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
     try {
-      const refused = await guardBrandDocuments(context);
+      const { refused } = await guardBrandDocuments(context);
       if (refused) {
         return refused;
       }
@@ -2105,7 +2121,7 @@ function BrandsController(ctx, log, env) {
   const getBrandDocumentForOrg = async (context) => {
     const { spaceCatId, brandId, name } = context.params || {};
     try {
-      const refused = await guardBrandDocuments(context);
+      const { refused } = await guardBrandDocuments(context);
       if (refused) {
         return refused;
       }
@@ -2127,9 +2143,23 @@ function BrandsController(ctx, log, env) {
   const putBrandDocumentForOrg = async (context) => {
     const { spaceCatId, brandId, name } = context.params || {};
     try {
-      const refused = await guardBrandDocuments(context);
+      const { refused, organization, brand } = await guardBrandDocuments(context);
       if (refused) {
         return refused;
+      }
+      // The guard proves membership only; writing needs llmo/can_configure (LLMO-8877).
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'PUT /v2/orgs/:spaceCatId/brands/:brandId/documents/:name',
+        brandUuid: brand.id,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
       }
       const document = await putBrandDocument(context.s3, spaceCatId, brandId, name, {
         content: context.data?.content,

@@ -37,8 +37,9 @@ const read = (relativePath) => readFileSync(resolve(repoRoot, relativePath), 'ut
 
 const SCOPE = /^[A-Z]+ \/(organizations\/:organizationId|projects\/:projectId|v2\/orgs\/:spaceCatId)(\/|$)/;
 
-// Prompt helpers (`canWriteLlmoPrompts`, `canWritePrompts`, `hasLlmoAdminCapability`) are
-// deliberately absent: they grant when the FACS marker is missing (LLMO-8877).
+// `hasLlmoAdminCapability` is deliberately absent: it grants when the FACS marker is missing.
+// `requireLlmoWrite: true` counts because serenity's `authorize()` maps it to
+// `requireOrgCapability`.
 const CAPABILITY_GATES = [
   'requireOrgCapability',
   'hasOrgCapability',
@@ -73,26 +74,10 @@ function hasCapabilityGate(body) {
   return Boolean(admin) && (!membership || admin.index < membership.index);
 }
 
-// Pre-existing gaps found by this guard. Follow-up ticket: LLMO-8877.
+// Accepted exceptions (LLMO-8877); the reason for each is its value.
 const EXEMPT_ROUTES = {
-  'DELETE /organizations/:organizationId/trial-users/:trialUserId': 'can_manage_users enforced only when the FACS wrapper sets attributes.facs',
   'POST /organizations/:organizationId/sites/:siteId/contact-sales-lead': 'site-scoped; enforced by the FACS wrapper via siteId while the flag is on',
-  'PATCH /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': 'hasLlmoAdminCapability grants on a missing FACS marker (LLMO-8877)',
-  'DELETE /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': 'hasLlmoAdminCapability grants on a missing FACS marker (LLMO-8877)',
-  'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/delete': 'hasLlmoAdminCapability grants on a missing FACS marker (LLMO-8877)',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/check': 'read-only duplicate check; persists nothing',
-  'PUT /v2/orgs/:spaceCatId/brands/:brandId/documents/:name': 'org access only (guardBrandDocuments)',
-  'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': 'serenity authorize() without requireLlmoWrite',
-  'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/deactivate': 'serenity authorize() without requireLlmoWrite',
-  'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets': 'serenity authorize() without requireLlmoWrite',
-  'DELETE /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/:geoTargetId/:languageCode': 'serenity authorize() without requireLlmoWrite',
-  'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation/jobs/:jobId/reauth': 'serenity authorize() without requireLlmoWrite',
-  'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': 'serenity authorize() without requireLlmoWrite',
-  'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports': 'serenity authorize() without requireLlmoWrite',
-  'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags': 'serenity authorize() without requireLlmoWrite',
-  'PATCH /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/:tagId': 'serenity authorize() without requireLlmoWrite',
-  'DELETE /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/:tagId': 'serenity authorize() without requireLlmoWrite',
-  'POST /v2/orgs/:spaceCatId/llmo/onboard-site': 'can_onboard state check runs only when the FACS wrapper sets attributes.facs',
 };
 
 function escapeRegExp(text) {
@@ -202,6 +187,7 @@ function classify() {
   const ungated = [];
   const gated = [];
   const declared = {};
+  const llmoWriteOption = {};
   for (const route of inScopeWriteRoutes()) {
     const handler = handlers[route];
     const file = handler && files[handler.controller];
@@ -217,6 +203,8 @@ function classify() {
         const literal = declaredCapabilities(stripComments(body));
         if (literal) {
           declared[route] = literal;
+        } else if (LLMO_WRITE_OPTION.test(stripComments(body))) {
+          llmoWriteOption[route] = file;
         }
       } else {
         ungated.push(route);
@@ -224,7 +212,7 @@ function classify() {
     }
   }
   return {
-    unresolved, ungated, gated, declared,
+    unresolved, ungated, gated, declared, llmoWriteOption,
   };
 }
 
@@ -245,6 +233,34 @@ describe('org-scoped write routes enforce a capability (LLMO-8808)', () => {
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/socials/status',
     ]);
+  });
+
+  it('covers the routes fixed by LLMO-8877', () => {
+    expect(result.gated).to.include.members([
+      'DELETE /organizations/:organizationId/trial-users/:trialUserId',
+      'POST /v2/orgs/:spaceCatId/llmo/onboard-site',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts',
+      'PATCH /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId',
+      'DELETE /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/delete',
+      'PUT /v2/orgs/:spaceCatId/brands/:brandId/documents/:name',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags',
+    ]);
+  });
+
+  // `requireLlmoWrite: true` is a gate only because serenity's `authorize()` turns it into
+  // `requireOrgCapability(llmo/can_configure)`. Elsewhere it would be an unchecked option.
+  it('accepts requireLlmoWrite only where authorize() maps it to llmo/can_configure', () => {
+    const files = [...new Set(Object.values(result.llmoWriteOption))];
+    expect(files).to.deep.equal(['src/controllers/serenity.js']);
+    const authorize = handlerBody(read('src/controllers/serenity.js'), 'authorize');
+    expect(stripComments(authorize)).to.match(
+      /if \(requireLlmoWrite\) \{\s*const denied = await requireOrgCapability\(\{[\s\S]*?capability: 'llmo\/can_configure',/,
+    );
+    const drift = Object.keys(result.llmoWriteOption)
+      .filter((route) => JSON.stringify(mappedCapabilities(route)) !== '["llmo/can_configure"]');
+    expect(drift, 'these routes map to a capability authorize() does not check').to.deep.equal([]);
   });
 
   it('resolves every in-scope write route to a handler', () => {

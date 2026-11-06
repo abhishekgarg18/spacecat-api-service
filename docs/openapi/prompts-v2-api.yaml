@@ -295,8 +295,7 @@ v2-prompts-by-brand:
                       description: Null only when the first generation is refused before any ledger entry exists.
       '400':
         $ref: './responses.yaml#/400'
-      '403':
-        $ref: './responses.yaml#/403'
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization or brand not found
       '409':
@@ -381,6 +380,8 @@ v2-prompts-by-brand:
           PostgREST unavailable, or generation writes are disabled by the
           `PROMPT_GENERATION_RECONCILIATION_ENABLED` kill switch. Nothing was written; callers may
           retry the same generation later.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
       '500':
         $ref: './responses.yaml#/500'
 
@@ -451,12 +452,14 @@ v2-prompts-by-brand-and-id:
           application/json:
             schema:
               $ref: './schemas.yaml#/V2Prompt'
-      '403':
-        $ref: './responses.yaml#/403'
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization, brand, or prompt not found
       '503':
-        description: PostgREST unavailable
+        description: |
+          PostgREST unavailable.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
       '500':
         $ref: './responses.yaml#/500'
   delete:
@@ -474,12 +477,14 @@ v2-prompts-by-brand-and-id:
     responses:
       '204':
         description: Prompt deleted
-      '403':
-        $ref: './responses.yaml#/403'
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization, brand, or prompt not found
       '503':
-        description: PostgREST unavailable
+        description: |
+          PostgREST unavailable.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
       '500':
         $ref: './responses.yaml#/500'
 
@@ -527,12 +532,14 @@ v2-prompts-by-brand-bulk-delete:
               $ref: './schemas.yaml#/V2PromptBulkDeleteResponse'
       '400':
         $ref: './responses.yaml#/400'
-      '403':
-        $ref: './responses.yaml#/403'
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization or brand not found
       '503':
-        description: PostgREST unavailable
+        description: |
+          PostgREST unavailable.
+          Also returned when the capability store could not be read to authorize the write (body
+          message: "Authorization service unavailable").
       '500':
         $ref: './responses.yaml#/500'
 

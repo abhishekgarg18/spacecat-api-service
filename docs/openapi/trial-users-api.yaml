@@ -42,8 +42,10 @@ trial-user-by-id:
       Deletes a trial user record of an organization. Only trial users whose status is
       `INVITED` (invitation pending) can be deleted; any other status returns 409.
 
-      When FACS/RBAC is enabled for the caller's organization, the caller must hold the
-      org-wide `<product>/can_manage_users` capability (e.g. `llmo/can_manage_users`).
+      The caller must hold the org-wide `<product>/can_manage_users` capability for this
+      organization (`llmo/can_manage_users` or `aso/can_manage_users`, narrowed by
+      `x-product`), whether or not FACS enforcement ran for the request. Sessions without
+      FACS claims keep the organization-membership rule (LLMO-8877).
     operationId: deleteTrialUser
     responses:
       '204':
@@ -53,7 +55,12 @@ trial-user-by-id:
       '401':
         $ref: './responses.yaml#/401'
       '403':
-        $ref: './responses.yaml#/403'
+        description: |
+          Forbidden: not an organization member, or the caller lacks `<product>/can_manage_users`
+          (body message: "Missing required capability: <capability>").
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
       '404':
         description: Organization or trial user not found
       '409':

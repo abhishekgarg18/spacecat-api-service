@@ -313,6 +313,12 @@ describe('Brands Controller', () => {
       ['setBrandCompetitorStatusForOrg', { brandId: GATE_BRAND_UUID }, { name: 'Rival', status: 'ignored' }],
       ['setBrandAssociatedBrandStatusForOrg', { brandId: GATE_BRAND_UUID }, { name: 'Sibling', status: 'active' }],
       ['updateBrandContextForOrg', { brandId: GATE_BRAND_UUID }, { brandTagline: 'Edited' }],
+      // LLMO-8877
+      ['createPromptsByBrand', { brandId: GATE_BRAND_UUID }, [{ prompt: 'New', regions: ['us'] }]],
+      ['updatePromptByBrandAndId', { brandId: GATE_BRAND_UUID, promptId: 'prompt-8877' }, { prompt: 'Edited' }],
+      ['deletePromptByBrandAndId', { brandId: GATE_BRAND_UUID, promptId: 'prompt-8877' }, undefined],
+      ['bulkDeletePromptsByBrand', { brandId: GATE_BRAND_UUID }, { promptIds: ['prompt-8877'] }],
+      ['putBrandDocumentForOrg', { brandId: GATE_BRAND_UUID, name: 'goals' }, { content: '# Goals' }],
     ];
     const all = [
       ...orgLevel,
@@ -376,6 +382,28 @@ describe('Brands Controller', () => {
     it('createBrandForOrg denies a member holding only llmo/can_configure', async () => {
       const editor = { ...viewOnlyProfile, facs_permissions: ['llmo/can_configure'] };
       await expectDenied(await call(editor, orgLevel[6][0]), 'llmo/can_onboard');
+    });
+
+    it('ignores the legacy LLMO-admin claim on a FACS session', async () => {
+      const spec = brandScoped.find(([method]) => method === 'createPromptsByBrand');
+      await expectDenied(
+        await call({ ...viewOnlyProfile, is_llmo_administrator: true }, spec),
+        'llmo/can_configure',
+      );
+    });
+
+    it('putBrandDocumentForOrg writes nothing to S3 when denied', async () => {
+      const send = sandbox.stub().resolves({});
+      const { controller, ctx } = controllerFor(viewOnlyProfile);
+      const response = await controller.putBrandDocumentForOrg({
+        ...ctx,
+        s3: { s3Client: { send }, s3Bucket: 'fake-bucket', PutObjectCommand: class { constructor(input) { this.input = input; } } },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: GATE_BRAND_UUID, name: 'goals' },
+        data: { content: '# Goals' },
+      });
+
+      expect(response.status).to.equal(403);
+      expect(send).to.not.have.been.called;
     });
 
     it('org-level writes ignore brand-scoped state grants', async () => {
@@ -1274,7 +1302,7 @@ describe('Brands Controller', () => {
 
           expect(response.status).to.equal(403);
           const body = await response.json();
-          expect(body.message).to.include('Only LLMO administrators can modify prompts');
+          expect(body.message).to.equal('Missing required capability: llmo/can_configure');
         });
       });
 
@@ -1336,38 +1364,10 @@ describe('Brands Controller', () => {
         expect(response.status).to.equal(201);
       });
 
-      // FACS-enrolled org: the legacy `is_llmo_administrator` claim is irrelevant —
-      // `facsWrapper` already vetted `llmo/can_configure` upstream, and only defers
-      // (sets `attributes.facs.enabled`) when it could not confirm.
-      it('createPromptsByBrand returns 403 when FACS-enrolled and the wrapper deferred', async () => {
-        const response = await BrandsController({
-          ...context,
-          dataAccess: mockDataAccess,
-          attributes: {
-            authInfo: new AuthInfo()
-              .withType('jwt')
-              .withScopes([{ name: 'user' }])
-              .withProfile({
-                ...viewOnlyProfile, is_llmo_administrator: true, facs_enabled: true,
-              })
-              .withAuthenticated(true),
-            facs: { enabled: true },
-          },
-        }, loggerStub, mockEnv).createPromptsByBrand({
-          ...context,
-          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
-          data: [{ prompt: 'New', regions: [] }],
-          dataAccess: mockDataAccess,
-        });
-
-        expect(response.status).to.equal(403);
-      });
-
-      // The cell every FACS-migrated org depends on: enrolled AND the wrapper
-      // CONFIRMED the capability (it leaves `attributes.facs` unset in that case).
-      // Untested, this would be the branch that silently locks out every enrolled
-      // customer if the wrapper's defer contract ever changed shape.
-      it('createPromptsByBrand allows a FACS-enrolled caller the wrapper confirmed', async () => {
+      // The cell every FACS-migrated org depends on: an enrolled caller holding the
+      // capability in its JWT for this org. A missing wrapper marker alone no longer
+      // admits (LLMO-8877); see the LLMO-8808 matrix for the denials.
+      it('createPromptsByBrand allows a FACS-enrolled caller holding llmo/can_configure', async () => {
         const thenable = (v) => ({ then: (resolve) => resolve(v), catch: () => thenable(v) });
         mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
           if (table === 'prompts') {
@@ -1393,7 +1393,7 @@ describe('Brands Controller', () => {
         });
 
         const response = await controllerForProfile({
-          ...viewOnlyProfile, facs_enabled: true,
+          ...viewOnlyProfile, facs_enabled: true, facs_permissions: ['llmo/can_configure'],
         }).createPromptsByBrand({
           ...context,
           params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
@@ -1424,7 +1424,7 @@ describe('Brands Controller', () => {
       // token to the JWT handler, so an S2S consumer looks like `type === 'jwt'`
       // WITHOUT `is_admin` and holds no LLMO claim. Gating on admin+capability alone
       // would 403 the documented DRS write path. Driven through the CONSTRUCTION
-      // context, because that is the one `canWritePrompts` closes over.
+      // context, because that is the one the controller's AccessControlUtil closes over.
       it('createPromptsByBrand still allows an S2S consumer', async () => {
         const thenable = (v) => ({ then: (resolve) => resolve(v), catch: () => thenable(v) });
         mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
@@ -6126,7 +6126,9 @@ describe('Brands Controller', () => {
           hasOrganization: () => false,
         });
         const { ctx, controller } = controllerFor('ACO', foreignConsumer);
-        expect(AccessControlUtil.fromContext(ctx).canWriteLlmoPrompts()).to.equal(true);
+        const writeGate = await AccessControlUtil.fromContext(ctx)
+          .hasOrgCapability({ getImsOrgId: () => IMS_ORG_ID }, 'llmo/can_configure', { legacy: 'llmo-admin' });
+        expect(writeGate.allowed).to.equal(true);
 
         const response = await patchCall(controller, ctx);
 

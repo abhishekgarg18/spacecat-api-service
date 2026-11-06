@@ -433,21 +433,49 @@ describe('Trial User Controller', () => {
 
   describe('deleteTrialUser', () => {
     const trialUserId = '223e4567-e89b-12d3-a456-426614174001';
+    const IMS_ORG = 'FAKEORG8877@AdobeOrg';
     let invitedUser;
+    let hasAccess;
 
-    const buildContext = ({ facs, permissions = [] } = {}) => ({
+    const memberProfile = {
+      sub: 'fake-user-8877@AdobeID',
+      tenants: [{ id: IMS_ORG.split('@')[0] }],
+    };
+    const viewOnlyProfile = {
+      ...memberProfile, facs_enabled: true, facs_permissions: ['llmo/can_view'],
+    };
+
+    // The controller is built from the request context, as in production, so the real
+    // AccessControlUtil evaluates the capability. Only membership is stubbed.
+    const buildContext = ({ profile = memberProfile, facs, product = 'LLMO' } = {}) => ({
       params: { organizationId, trialUserId },
       log: mockLogger,
+      dataAccess: mockDataAccess,
+      pathInfo: { method: 'DELETE', suffix: '/organizations/x/trial-users/y', headers: { 'x-product': product } },
       attributes: {
         ...(facs ? { facs } : {}),
         authInfo: new AuthInfo()
           .withType('jwt')
-          .withProfile({ facs_permissions: permissions })
+          .withScopes([{ name: 'user' }])
+          .withProfile(profile)
           .withAuthenticated(true),
       },
     });
+    const deleteAs = (options) => {
+      const context = buildContext(options);
+      return TrialUserController(context).deleteTrialUser(context);
+    };
+    const expectDenied = async (result, capability) => {
+      expect(result.status).to.equal(403);
+      expect((await result.json()).message).to.equal(`Missing required capability: ${capability}`);
+      expect(mockDataAccess.TrialUser.findById).to.not.have.been.called;
+      expect(invitedUser.remove).to.not.have.been.called;
+    };
 
     beforeEach(() => {
+      // Undo the suite-level fromContext stub so the real capability logic runs here.
+      AccessControlUtil.fromContext.restore();
+      hasAccess = sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(true);
       invitedUser = {
         getId: () => trialUserId,
         getOrganizationId: () => organizationId,
@@ -455,51 +483,100 @@ describe('Trial User Controller', () => {
         remove: sandbox.stub().resolves(),
       };
       mockDataAccess.TrialUser.findById = sandbox.stub().resolves(invitedUser);
+      mockDataAccess.Organization.findById = sandbox.stub().resolves({
+        ...mockOrganization, getImsOrgId: () => IMS_ORG,
+      });
     });
 
-    it('deletes an INVITED trial user when FACS did not defer (check bypassed)', async () => {
-      const result = await trialUserController.deleteTrialUser(buildContext());
+    it('deletes an INVITED trial user for a legacy member without FACS claims', async () => {
+      const result = await deleteAs();
 
       expect(result.status).to.equal(204);
       expect(mockDataAccess.TrialUser.findById).to.have.been.calledWith(trialUserId);
       expect(invitedUser.remove).to.have.been.calledOnce;
     });
 
-    it('deletes when FACS deferred and caller holds llmo/can_manage_users', async () => {
-      const result = await trialUserController.deleteTrialUser(buildContext({
-        facs: { enabled: true, product: 'LLMO' },
-        permissions: ['llmo/can_manage_users'],
-      }));
+    it('deletes for a FACS member holding llmo/can_manage_users for this org', async () => {
+      const result = await deleteAs({
+        profile: { ...viewOnlyProfile, facs_permissions: ['llmo/can_view', 'llmo/can_manage_users'] },
+      });
 
       expect(result.status).to.equal(204);
       expect(invitedUser.remove).to.have.been.calledOnce;
     });
 
-    it('returns forbidden when FACS deferred and caller lacks can_manage_users', async () => {
-      const result = await trialUserController.deleteTrialUser(buildContext({
-        facs: { enabled: true, product: 'LLMO' },
-        permissions: ['llmo/can_view', 'llmo/can_configure'],
-      }));
+    it('deletes for an ASO member holding aso/can_manage_users', async () => {
+      const result = await deleteAs({
+        product: 'ASO',
+        profile: { ...viewOnlyProfile, facs_permissions: ['aso/can_manage_users'] },
+      });
 
-      expect(result.status).to.equal(403);
-      expect(mockDataAccess.Organization.findById).to.not.have.been.called;
-      expect(invitedUser.remove).to.not.have.been.called;
+      expect(result.status).to.equal(204);
     });
 
-    it('returns forbidden when FACS deferred and authInfo is missing', async () => {
-      const context = buildContext({ facs: { enabled: true, product: 'LLMO' } });
-      delete context.attributes.authInfo;
+    it('deletes for an admin', async () => {
+      const result = await deleteAs({ profile: { ...viewOnlyProfile, is_admin: true } });
 
-      const result = await trialUserController.deleteTrialUser(context);
+      expect(result.status).to.equal(204);
+    });
+
+    // LLMO-8877: the check used to run only when the FACS wrapper deferred.
+    it('returns 403 for a view-only FACS member when the wrapper did not run', async () => {
+      await expectDenied(await deleteAs({ profile: viewOnlyProfile }), 'llmo/can_manage_users');
+    });
+
+    it('returns 403 for a view-only FACS member behind the deferred marker', async () => {
+      await expectDenied(await deleteAs({
+        profile: viewOnlyProfile,
+        facs: { enabled: true, product: 'LLMO', subjectId: memberProfile.sub },
+      }), 'llmo/can_manage_users');
+    });
+
+    it('returns 403 for a member holding only llmo/can_configure', async () => {
+      await expectDenied(await deleteAs({
+        profile: { ...viewOnlyProfile, facs_permissions: ['llmo/can_configure'] },
+      }), 'llmo/can_manage_users');
+    });
+
+    it('narrows to the x-product capability: an LLMO manager is denied in an ASO request', async () => {
+      await expectDenied(await deleteAs({
+        product: 'ASO',
+        profile: { ...viewOnlyProfile, facs_permissions: ['llmo/can_manage_users'] },
+      }), 'aso/can_manage_users');
+    });
+
+    it('names both capabilities when x-product is absent', async () => {
+      await expectDenied(
+        await deleteAs({ product: null, profile: viewOnlyProfile }),
+        'llmo/can_manage_users or aso/can_manage_users',
+      );
+    });
+
+    it('returns 403 when the can_manage_users claim belongs to another org', async () => {
+      await expectDenied(await deleteAs({
+        profile: {
+          ...viewOnlyProfile,
+          facs_permissions: ['llmo/can_manage_users'],
+          tenants: [{ id: 'OTHERORG8877' }],
+        },
+      }), 'llmo/can_manage_users');
+    });
+
+    it('checks org membership before the capability', async () => {
+      hasAccess.resolves(false);
+
+      const result = await deleteAs({ profile: viewOnlyProfile });
 
       expect(result.status).to.equal(403);
+      expect((await result.json()).message).to.equal('Access denied to this organization');
+      expect(invitedUser.remove).to.not.have.been.called;
     });
 
     it('returns bad request for invalid organization ID', async () => {
       const context = buildContext();
       context.params.organizationId = 'invalid';
 
-      const result = await trialUserController.deleteTrialUser(context);
+      const result = await TrialUserController(context).deleteTrialUser(context);
 
       expect(result.status).to.equal(400);
       expect((await result.json()).message).to.equal('Organization ID required');
@@ -509,7 +586,7 @@ describe('Trial User Controller', () => {
       const context = buildContext();
       context.params.trialUserId = 'invalid';
 
-      const result = await trialUserController.deleteTrialUser(context);
+      const result = await TrialUserController(context).deleteTrialUser(context);
 
       expect(result.status).to.equal(400);
       expect((await result.json()).message).to.equal('Trial user ID required');
@@ -518,25 +595,16 @@ describe('Trial User Controller', () => {
     it('returns not found when organization does not exist', async () => {
       mockDataAccess.Organization.findById = sandbox.stub().resolves(null);
 
-      const result = await trialUserController.deleteTrialUser(buildContext());
+      const result = await deleteAs();
 
       expect(result.status).to.equal(404);
       expect((await result.json()).message).to.equal('Organization not found');
     });
 
-    it('returns forbidden when caller lacks organization access', async () => {
-      mockAccessControlUtil.hasAccess.resolves(false);
-
-      const result = await trialUserController.deleteTrialUser(buildContext());
-
-      expect(result.status).to.equal(403);
-      expect(invitedUser.remove).to.not.have.been.called;
-    });
-
     it('returns not found when trial user does not exist', async () => {
       mockDataAccess.TrialUser.findById = sandbox.stub().resolves(null);
 
-      const result = await trialUserController.deleteTrialUser(buildContext());
+      const result = await deleteAs();
 
       expect(result.status).to.equal(404);
       expect((await result.json()).message).to.equal('Trial user not found');
@@ -545,7 +613,7 @@ describe('Trial User Controller', () => {
     it('returns not found when trial user belongs to another organization', async () => {
       invitedUser.getOrganizationId = () => '999e4567-e89b-12d3-a456-426614174999';
 
-      const result = await trialUserController.deleteTrialUser(buildContext());
+      const result = await deleteAs();
 
       expect(result.status).to.equal(404);
       expect(invitedUser.remove).to.not.have.been.called;
@@ -555,7 +623,7 @@ describe('Trial User Controller', () => {
       it(`returns conflict when trial user status is ${status}`, async () => {
         invitedUser.getStatus = () => status;
 
-        const result = await trialUserController.deleteTrialUser(buildContext());
+        const result = await deleteAs();
 
         expect(result.status).to.equal(409);
         expect((await result.json()).message).to.equal('Only trial users with status INVITED can be deleted');
@@ -566,7 +634,7 @@ describe('Trial User Controller', () => {
     it('returns internal server error when removal fails', async () => {
       invitedUser.remove = sandbox.stub().rejects(new Error('DB error'));
 
-      const result = await trialUserController.deleteTrialUser(buildContext());
+      const result = await deleteAs();
 
       expect(result.status).to.equal(500);
       expect((await result.json()).message).to.equal('Failed to delete trial user');

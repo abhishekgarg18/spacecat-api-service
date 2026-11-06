@@ -22,7 +22,7 @@ const ANY_ID = '99999999-9999-4999-a999-999999999999';
 const missing = (capability) => `Missing required capability: ${capability}`;
 
 /**
- * Org-scoped write capability gates (LLMO-8808, LLMO-8797).
+ * Org-scoped write capability gates (LLMO-8808, LLMO-8797, LLMO-8877).
  *
  * `facsViewer` is an ORG_1 member whose JWT carries only `<product>/can_view`. Org access alone
  * used to admit it to every write below; each must now answer 403 before anything is persisted.
@@ -55,6 +55,16 @@ export default function orgWriteCapabilityGateTests(getHttpClient, resetData) {
         ['PATCH', `${brandBase}/urls/status`, { url: 'https://a.example', status: 'active' }, 'llmo/can_configure'],
         ['PATCH', `${brandBase}/competitors/status`, { name: 'Rival', status: 'active' }, 'llmo/can_configure'],
         ['PATCH', `${brandBase}/associated-brands/status`, { name: 'Sub', status: 'active' }, 'llmo/can_configure'],
+        // LLMO-8877
+        ['POST', `${brandBase}/prompts`, [{ prompt: 'Gate prompt', regions: ['us'] }], 'llmo/can_configure'],
+        ['PATCH', `${brandBase}/prompts/${ANY_ID}`, { prompt: 'Gate' }, 'llmo/can_configure'],
+        ['DELETE', `${brandBase}/prompts/${ANY_ID}`, null, 'llmo/can_configure'],
+        ['POST', `${brandBase}/prompts/delete`, { promptIds: [ANY_ID] }, 'llmo/can_configure'],
+        ['PUT', `${brandBase}/documents/gate-llmo-8877`, { content: '# Should Fail' }, 'llmo/can_configure'],
+        ['POST', `${brandBase}/serenity/tags`, { name: 'Gate' }, 'llmo/can_configure'],
+        ['PUT', `${brandBase}/serenity/models`, { modelIds: [] }, 'llmo/can_configure'],
+        ['POST', `${brandBase}/serenity/deactivate`, {}, 'llmo/can_configure'],
+        ['DELETE', `/organizations/${ORG_1_ID}/trial-users/${ANY_ID}`, null, 'llmo/can_manage_users'],
       ];
 
       cases.forEach(([method, path, body, capability]) => {
@@ -68,13 +78,15 @@ export default function orgWriteCapabilityGateTests(getHttpClient, resetData) {
         });
       });
 
-      it('leaves the organization and brand unchanged', async () => {
+      it('leaves the organization, brand and brand documents unchanged', async () => {
         const http = getHttpClient();
         const org = await http.admin.get(`/organizations/${ORG_1_ID}`);
         expect(org.body.name).to.equal(ORG_1_NAME);
         const brand = await http.admin.get(brandBase);
         expect(brand.status).to.equal(200);
         expect(brand.body.name).to.not.equal('Should Fail');
+        const document = await http.admin.get(`${brandBase}/documents/gate-llmo-8877`);
+        expect(document.status).to.equal(404);
       });
     });
 
@@ -92,6 +104,15 @@ export default function orgWriteCapabilityGateTests(getHttpClient, resetData) {
         const res = await getHttpClient().user.post(`/v2/orgs/${ORG_1_ID}/categories`, {
           name: 'Legacy Gate', origin: 'human',
         });
+        expect(res.status).to.equal(403);
+        expect(res.body.message).to.equal(missing('llmo/can_configure'));
+      });
+
+      it('user: may not write a brand document (needs an LLMO administrator)', async () => {
+        const res = await getHttpClient().user.put(
+          `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/documents/gate-llmo-8877`,
+          { content: '# Legacy Gate' },
+        );
         expect(res.status).to.equal(403);
         expect(res.body.message).to.equal(missing('llmo/can_configure'));
       });
