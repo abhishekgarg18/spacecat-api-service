@@ -22,7 +22,9 @@ import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 import adminCooldown, { createAdminCooldown } from '../../../src/support/elements/admin-cooldown.js';
 import {
   resetPostgres, seedBrandClaimsHeadFixture, seedBrandClaimsSnapshotAccessFixture,
+  seedFlatModeBrandFixture,
 } from './seed.js';
+import { clearSerenityFlagCache } from '../../../src/support/serenity/serenity-active.js';
 import { createFacsSubjectToken } from '../shared/auth.js';
 import { createHttpClient } from '../shared/http-client.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
@@ -31,6 +33,7 @@ import {
   ORG_1_ID, ORG_2_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID, SERENITY_ORG_PARENT_WS_ID,
   ORG_1_IMS_ORG_ID, FACS_LLMO_VIEWER_SUBJECT, FACS_LLMO_NO_GRANT_SUBJECT,
   FACS_LLMO_CONFIGURE_ONLY_SUBJECT,
+  FLAT_MODE_BRAND_ID,
 } from '../shared/seed-ids.js';
 
 const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
@@ -129,6 +132,137 @@ function stubPromptUsageCache(sandbox) {
   });
   return { read };
 }
+
+describe('Brand Claims inactive discovery through HTTP and PostgreSQL', () => {
+  let savedFlags;
+  const flagUrl = `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}/feature_flags`
+    + `?organization_id=eq.${ORG_1_ID}&product=eq.LLMO&flag_name=eq.serenity`;
+
+  async function replaceFlags(rows) {
+    const headers = {
+      Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+      'Content-Type': 'application/json',
+    };
+    const removed = await fetch(flagUrl, { method: 'DELETE', headers });
+    expect(removed.status, await removed.text()).to.equal(204);
+    if (rows.length) {
+      const inserted = await fetch(flagUrl.split('?')[0], {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(rows),
+      });
+      expect(inserted.status, await inserted.text()).to.equal(201);
+    }
+    clearSerenityFlagCache();
+  }
+
+  before(async () => {
+    await resetPostgres();
+    await seedFlatModeBrandFixture();
+  });
+
+  beforeEach(async () => {
+    const response = await fetch(flagUrl, {
+      headers: { Authorization: `Bearer ${POSTGREST_WRITER_JWT}` },
+    });
+    expect(response.status).to.equal(200);
+    savedFlags = await response.json();
+    await replaceFlags([]);
+  });
+
+  afterEach(async () => {
+    await replaceFlags(savedFlags);
+  });
+
+  [
+    ['absent flags', [], 200],
+    ['disabled org', [{ flag_value: false }], 200],
+    ['disabled brand overrides enabled org', [
+      { flag_value: true }, { brand_id: FLAT_MODE_BRAND_ID, flag_value: false },
+    ], 200],
+    ['enabled brand overrides disabled org', [
+      { flag_value: false }, { brand_id: FLAT_MODE_BRAND_ID, flag_value: true },
+    ], 409],
+    ['enabled org without a workspace', [{ flag_value: true }], 409],
+  ].forEach(([label, rows, status]) => {
+    it(`resolves ${label} before workspace admission with the worker S2S persona`, async () => {
+      await replaceFlags(rows.map((row) => ({
+        organization_id: ORG_1_ID,
+        product: 'LLMO',
+        flag_name: 'serenity',
+        updated_by: 'seed',
+        brand_id: null,
+        ...row,
+      })));
+      const response = await ctx.httpClient.s2sSentimentRead.get(
+        feedUrl(FLAT_MODE_BRAND_ID, 'latest=true'),
+      );
+      expect(response.status, JSON.stringify(response.body)).to.equal(status);
+      if (status === 200) {
+        expect(response.body).to.deep.equal({ available: false });
+        expect(response.headers.get('cache-control')).to.equal('no-store');
+      } else {
+        expect(response.body.error).to.equal('semrushProvisioningIncomplete');
+        expect(response.body).not.to.have.property('available');
+      }
+    });
+  });
+
+  it('preserves session authentication and S2S capability checks for inactive discovery', async () => {
+    const url = feedUrl(FLAT_MODE_BRAND_ID, 'latest=true');
+    const unauthenticated = await ctx.httpClient.user.get(url, { Authorization: undefined });
+    expect(unauthenticated.status).to.equal(401);
+    const unauthorized = await ctx.httpClient.s2sConsumerReadOnly.get(url);
+    expect(unauthorized.status).to.equal(403);
+    expect(unauthorized.body).not.to.have.property('available');
+  });
+
+  it('preserves organization access and brand ownership on inactive discovery', async () => {
+    const url = feedUrl(FLAT_MODE_BRAND_ID, 'latest=true');
+    const denied = await ctx.httpClient.user.get(url.replace(`/orgs/${ORG_1_ID}/`, `/orgs/${ORG_3_ID}/`));
+    expect(denied.status).to.equal(403);
+    const foreign = await ctx.httpClient.admin.get(url.replace(`/orgs/${ORG_1_ID}/`, `/orgs/${ORG_2_ID}/`));
+    expect(foreign.status).to.equal(404);
+    expect(foreign.body).not.to.have.property('available');
+    const missing = await ctx.httpClient.admin.get(feedUrl(NON_EXISTENT_BRAND_ID, 'latest=true'));
+    expect(missing.status).to.equal(404);
+    expect(missing.body).not.to.have.property('available');
+  });
+
+  ['date=2026-09-07', 'geoTargetId=2356&languageCode=en&date=2026-09-07'].forEach((query) => {
+    it(`retains inactive dated GET and HEAD contracts for ${query}`, async () => {
+      const url = feedUrl(FLAT_MODE_BRAND_ID, query);
+      const response = await ctx.httpClient.s2sSentimentRead.get(url);
+      expect(response.status).to.equal(404);
+      expect(response.body.error).to.equal('serenityInactive');
+      const head = await ctx.httpClient.s2sSentimentRead.head(url);
+      expectBodyless(head, 404);
+    });
+  });
+
+  [
+    'latest=false', 'latest=true&latest=true', 'latest=true&date=2026-09-07',
+    'latest=true&geoTargetId=2356&languageCode=en', 'latest=true&unknown=1',
+  ].forEach((query) => {
+    it(`rejects invalid latest selection for inactive GET and HEAD: ${query}`, async () => {
+      const url = feedUrl(FLAT_MODE_BRAND_ID, query);
+      const response = await ctx.httpClient.s2sSentimentRead.get(url);
+      expect(response.status).to.equal(400);
+      const head = await ctx.httpClient.s2sSentimentRead.head(url);
+      expectBodyless(head, 400);
+    });
+  });
+
+  it('rejects latest HEAD and keeps other inactive Serenity endpoints unchanged', async () => {
+    const latest = await ctx.httpClient.s2sSentimentRead.head(feedUrl(FLAT_MODE_BRAND_ID, 'latest=true'));
+    expectBodyless(latest, 400);
+    const weeks = await ctx.httpClient.s2sSentimentRead.get(
+      `${feedUrl(FLAT_MODE_BRAND_ID).split('/responses')[0]}/weeks`,
+    );
+    expect(weeks.status).to.equal(404);
+    expect(weeks.body.message).to.equal('Serenity is not active for this brand');
+  });
+});
 
 describe('Brand Claims response feed persistence boundaries', () => {
   let originalFetch;

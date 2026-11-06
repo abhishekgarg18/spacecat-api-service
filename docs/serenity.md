@@ -39,8 +39,16 @@ It returns `{available: true, date, model: "search-gpt", runIds, markets}` for t
 latest usable actual execution date, regardless of report week. The canonical
 `runIds` set is collected from every selected-date page across live owned market
 projects, before any consumer sampling. Deleted/unknown/unmapped projects never
-contribute run identity. Only confirmed empty histories or no live projects return
-`{available: false}`. A 404, malformed response, missing run ID, ownership gap,
+contribute run identity. Confirmed empty histories, no live projects, or a confirmed
+Serenity-disabled owned brand return HTTP 200 `{available: false}` with
+`Cache-Control: no-store`. The inactive-brand case applies only to brand-wide GET
+with exactly `latest=true`, after authentication, organization access, brand ownership,
+product/capability checks, and query validation. It does not require a Semrush workspace
+or read project history. A brand flag overrides the organization flag; a successful
+read with no applicable flag or an explicit false confirms inactivity. Unavailable,
+failed, or inconclusive flag reads remain errors, not absence. Dated GET, market GET,
+HEAD, and all other Serenity endpoints retain their existing inactive-brand 404.
+A 404, malformed response, missing run ID, ownership gap,
 throttling, timeout or other error must not trigger S3 fallback.
 The descriptor's `markets` contains only markets with rows on the selected date,
 each carrying its own sorted unique `runIds`. A lagging market is omitted, not

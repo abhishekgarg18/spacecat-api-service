@@ -4381,7 +4381,113 @@ describe('ElementsController', () => {
       expect(await res.json()).to.deep.equal({ available: false });
     });
 
+    [false, true].forEach((isS2SConsumer) => {
+      it(`reports confirmed inactive input for an owned brand (S2S=${isS2SConsumer})`, async () => {
+        isSerenityActiveForBrandStub.resolves(false);
+        resolveBrandWorkspaceStub.rejects(new Error('Inactive brands have no workspace'));
+        const ctx = validContext({
+          url: feedUrl('?latest=true'),
+          isS2SConsumer,
+          org: { getId: () => ORG_ID },
+          brandSemrushProjects: [],
+        });
+        const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(res.status).to.equal(200);
+        expect(res.headers.get('cache-control')).to.equal('no-store');
+        expect(await res.json()).to.deep.equal({ available: false });
+        expect(isSerenityActiveForBrandStub).to.have.been.calledOnceWith(
+          ctx,
+          ORG_ID,
+          BRAND_ID,
+          sinon.match.object,
+          { failClosed: true },
+        );
+        expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+        expect(ctx.dataAccess.BrandSemrushProject.allByBrandId).not.to.have.been.called;
+        expect(createElementsServiceStub).not.to.have.been.called;
+        expect(createElementsTransportStub).not.to.have.been.called;
+        expect(promptUsageStub).not.to.have.been.called;
+      });
+    });
+
+    ['listResponseFeed', 'headResponseFeed'].forEach((handler) => {
+      ['?date=2026-09-07', '?geoTargetId=2840&languageCode=en&date=2026-09-07'].forEach((query) => {
+        it(`retains inactive 404 for dated ${handler} ${query}`, async () => {
+          isSerenityActiveForBrandStub.resolves(false);
+          const ctx = validContext({ url: feedUrl(query) });
+          const res = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+          expect(res.status).to.equal(404);
+          if (handler === 'listResponseFeed') {
+            expect(await res.json()).to.deep.equal({
+              error: 'serenityInactive', message: 'Serenity is not active for this brand',
+            });
+          }
+          expect(isSerenityActiveForBrandStub.lastCall.args[4])
+            .to.deep.equal({ failClosed: false });
+          expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+          expect(serviceStub.getResponseFeed).not.to.have.been.called;
+          expect(promptUsageStub).not.to.have.been.called;
+        });
+      });
+    });
+
+    [
+      '?latest=false', '?latest=', '?latest=TRUE', '?latest=true&latest=true',
+      '?latest=true&unknown=1', '?latest=true&unknown=1&unknown=2',
+      '?latest=true&date=2026-09-07', '?latest=true&pageSize=1',
+      '?latest=true&offset=0', '?latest=true&geoTargetId=2840',
+      '?latest=true&geoTargetId=2840&languageCode=en',
+    ].forEach((query) => {
+      ['listResponseFeed', 'headResponseFeed'].forEach((handler) => {
+        it(`rejects invalid discovery before the inactive gate: ${handler} ${query}`, async () => {
+          isSerenityActiveForBrandStub.resolves(false);
+          const ctx = validContext({ url: feedUrl(query) });
+          const res = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+          expect(res.status).to.equal(400);
+          expect(isSerenityActiveForBrandStub).not.to.have.been.called;
+          expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+        });
+      });
+    });
+
+    it('rejects latest HEAD on an inactive brand instead of returning absence', async () => {
+      isSerenityActiveForBrandStub.resolves(false);
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(400);
+      expect(isSerenityActiveForBrandStub).not.to.have.been.called;
+    });
+
+    ['organization', 'brand', 'flag', 'workspace', 'projects'].forEach((source) => {
+      it(`preserves genuine ${source} read errors during latest discovery`, async () => {
+        const ctx = validContext({ url: feedUrl('?latest=true') });
+        const reads = {
+          organization: ctx.dataAccess.Organization.findById,
+          brand: getBrandIdentityStub,
+          flag: isSerenityActiveForBrandStub,
+          workspace: resolveBrandWorkspaceStub,
+          projects: ctx.dataAccess.BrandSemrushProject.allByBrandId,
+        };
+        reads[source].rejects(new Error('private-storage-detail'));
+        const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(res.status).to.equal(500);
+        const body = await res.json();
+        expect(body).not.to.have.property('available');
+        expect(JSON.stringify(body)).not.to.include('private-storage-detail');
+        expect(createElementsServiceStub).not.to.have.been.called;
+      });
+    });
+
+    it('retains active but unprovisioned discovery as a configuration error', async () => {
+      resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND_ID));
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(409);
+      expect(await res.json()).not.to.have.property('available');
+    });
+
     it('does not expose discovery to an unauthorized organization caller', async () => {
+      isSerenityActiveForBrandStub.resolves(false);
       accessControlHasAccessStub.resolves(false);
       const ctx = validContext({ url: feedUrl('?latest=true') });
       const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
@@ -4390,9 +4496,11 @@ describe('ElementsController', () => {
       expect(ctx.dataAccess.BrandSemrushProject.allByBrandId).not.to.have.been.called;
       expect(createElementsServiceStub).not.to.have.been.called;
       expect(createElementsTransportStub).not.to.have.been.called;
+      expect(isSerenityActiveForBrandStub).not.to.have.been.called;
     });
 
     it('rejects a foreign-organization brand before project or Elements storage I/O', async () => {
+      isSerenityActiveForBrandStub.resolves(false);
       const ctx = validContext({ url: feedUrl('?latest=true') });
       getBrandIdentityStub.resolves(null);
       const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
@@ -4407,6 +4515,25 @@ describe('ElementsController', () => {
       expect(createElementsTransportStub).not.to.have.been.called;
       expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
       expect(serviceStub.getResponseFeed).not.to.have.been.called;
+      expect(isSerenityActiveForBrandStub).not.to.have.been.called;
+    });
+
+    it('does not report absence for a missing organization', async () => {
+      isSerenityActiveForBrandStub.resolves(false);
+      const ctx = validContext({ url: feedUrl('?latest=true'), org: null });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(404);
+      expect(await res.json()).not.to.have.property('available');
+      expect(getBrandIdentityStub).not.to.have.been.called;
+      expect(isSerenityActiveForBrandStub).not.to.have.been.called;
+    });
+
+    it('rejects a malformed brand UUID before discovery', async () => {
+      const ctx = validContext({ url: feedUrl('?latest=true'), params: { brandId: 'invalid' } });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(400);
+      expect(getBrandIdentityStub).not.to.have.been.called;
+      expect(isSerenityActiveForBrandStub).not.to.have.been.called;
     });
 
     it('rejects discovery with only unmappable live markets, not claiming no history', async () => {

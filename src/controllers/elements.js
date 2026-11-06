@@ -795,27 +795,11 @@ async function authorizeOrg(ctx) {
 }
 
 /**
- * Validates access and resolves the Semrush **sub-workspace** for a brand.
- *
- * Semrush projects (and therefore prompts) live ONLY in a brand's own
- * sub-workspace — never in the org's shared parent workspace (verified against
- * prod: the same project payload returns data on the sub-workspace and 0 on the
- * parent). So a prompts query must resolve the brand's sub-workspace and refuse
- * to run against an org workspace. This helper enforces exactly that.
- *
+ * Authorizes the organization and resolves an existing brand owned by it.
  * @param {object} ctx - Request context.
- * @param {object} log - Logger (for the misconfiguration alert).
- * @returns {Promise<{workspaceId: string, brandUuid: string, brand: object} | {error: Response}>}
- *   the brand's sub-workspace id, resolved Postgres brand UUID and brand identity
- *   (`{ id, name, baseSiteId, status }`) on success, or a
- *   Response on failure (400 non-UUID brandId, 403 no access, 404 org/brand not found,
- *   409 `semrushProvisioningIncomplete` when the fence refuses a brand with no sub-workspace,
- *   409 sub-workspace misconfigured as the parent).
- *   `brandUuid` lets callers run the project-ownership guard (see listUrlPrompts);
- *   `brand.name` is the `CBF_brand` value used to brand-scope elements that are not
- *   scoped by the sub-workspace alone (see topic-prompts.js).
+ * @returns {Promise<{brandUuid: string, brand: object} | {error: Response}>}
  */
-async function authorizeBrandSubWorkspace(ctx, log) {
+async function authorizeBrandAccess(ctx) {
   const spaceCatId = ctx?.params?.spaceCatId;
   const brandId = ctx?.params?.brandId;
   if (!isValidUUID(brandId)) {
@@ -838,11 +822,40 @@ async function authorizeBrandSubWorkspace(ctx, log) {
   if (!brandUuid) {
     return { error: notFound(`Brand not found for organization: ${brandId}`) };
   }
+  return { brandUuid, brand };
+}
+
+/**
+ * Requires an active brand-exclusive sub-workspace, never the org parent.
+ * Only validated latest discovery may report confirmed Serenity inactivity.
+ * @param {object} ctx - Request context.
+ * @param {object} log - Logger.
+ * @param {object} [brandAccess] - Previously authorized owned-brand identity.
+ * @param {object} [options]
+ * @param {boolean} [options.latestDiscovery=false] - Validated brand-wide latest GET.
+ */
+async function authorizeBrandSubWorkspace(ctx, log, brandAccess, { latestDiscovery = false } = {}) {
+  const access = brandAccess ?? await authorizeBrandAccess(ctx);
+  if (access.error) {
+    return access;
+  }
+  const { brandUuid, brand } = access;
+  const { spaceCatId } = ctx.params;
   // Per-brand serenity gate, ahead of the sub-workspace requirement below: a
   // brand can be provisioned (sub-workspace bound, so mode is 'subworkspace')
   // long before its wave releases it, and until then its prompts must be read
   // from the legacy corpus rather than from Semrush.
-  if (!await isSerenityActiveForBrand(ctx, spaceCatId, brandUuid, log)) {
+  const serenityActive = await isSerenityActiveForBrand(
+    ctx,
+    spaceCatId,
+    brandUuid,
+    log,
+    { failClosed: latestDiscovery },
+  );
+  if (!serenityActive) {
+    if (latestDiscovery) {
+      return { error: ok({ available: false }, { 'Cache-Control': 'no-store' }) };
+    }
     return {
       error: createResponse(
         { error: 'serenityInactive', message: 'Serenity is not active for this brand' },
@@ -3785,16 +3798,24 @@ export default function ElementsController(context, log, env) {
   const responseFeed = async (ctx, { method = 'GET' } = {}) => {
     const isHead = method === 'HEAD';
     try {
-      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      let auth = await authorizeBrandAccess(ctx);
       if (auth.error) {
         return auth.error;
       }
-      const { workspaceId, brandUuid } = auth;
       let queryParams;
       try {
         queryParams = new URL(ctx.request?.url).searchParams;
       } catch {
-        return badRequest('Request URL is invalid');
+        const admission = await authorizeBrandSubWorkspace(ctx, log, auth);
+        return admission.error ?? badRequest('Request URL is invalid');
+      }
+      // Dated reads retain their existing Serenity/workspace admission order.
+      // Latest selectors must be validated before they can report confirmed absence.
+      if (!queryParams.has('latest')) {
+        auth = await authorizeBrandSubWorkspace(ctx, log, auth);
+        if (auth.error) {
+          return auth.error;
+        }
       }
       const seenKeys = new Set();
       for (const key of queryParams.keys()) {
@@ -3851,6 +3872,13 @@ export default function ElementsController(context, log, env) {
       const offset = parseInteger(query.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
       const pageSize = parseInteger(query.pageSize, BRAND_CLAIMS_PAGE_SIZE, 1, BRAND_CLAIMS_PAGE_SIZE, 'pageSize');
 
+      if (latest) {
+        auth = await authorizeBrandSubWorkspace(ctx, log, auth, { latestDiscovery: true });
+        if (auth.error) {
+          return auth.error;
+        }
+      }
+      const { workspaceId, brandUuid } = auth;
       const { BrandSemrushProject } = ctx.dataAccess;
       const projects = await fetchBrandSemrushProjects(BrandSemrushProject, [{ id: brandUuid }]);
       const liveProjects = projects.filter((project) => project.brandId === brandUuid

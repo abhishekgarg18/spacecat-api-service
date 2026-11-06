@@ -3250,7 +3250,16 @@ v2-serenity-brand-presence-responses:
       Alternatively, GET with only `latest=true` returns a no-store input descriptor:
       `{available: true, date, model: 'search-gpt', runIds, markets}`, or
       `{available: false}` when every live owned project history is empty or no
-      live projects exist. It reads the latest actual execution per owned project,
+      live projects exist, or when an authenticated, authorized, existing owned
+      brand is confirmed Serenity-disabled. The inactive-brand result applies only
+      to brand-wide GET with exactly `latest=true`, after product/capability and
+      query validation, and carries `Cache-Control: no-store`. The brand flag
+      overrides the org flag; a successful read with no applicable flag or an explicit
+      false confirms inactivity. Unavailable, failed, or inconclusive flag reads remain
+      errors. Dated GET, market GET, HEAD, and all other Serenity endpoints retain
+      their existing inactive-brand 404. Inactive discovery does not require a
+      Semrush workspace or read project history.
+      For an active brand, it reads the latest actual execution per owned project,
       then collects all run UUIDs from every page of the selected date, excluding
       rows without an owned market mapping. The descriptor lists only markets with
       rows on that date, each with its sorted unique `runIds`; a lagging market is
@@ -3324,6 +3333,8 @@ v2-serenity-brand-presence-responses:
               latest:
                 $ref: './examples.yaml#/SerenityBrandPresenceLatestInput'
               noHistory:
+                $ref: './examples.yaml#/SerenityBrandPresenceInputAbsent'
+              serenityInactive:
                 $ref: './examples.yaml#/SerenityBrandPresenceInputAbsent'
       '400': { $ref: './responses.yaml#/400' }
       '403': &responseFeedForbidden
