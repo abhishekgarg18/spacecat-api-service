@@ -1,3 +1,10 @@
+# [1.930.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.929.0...v1.930.0) (2026-11-06)
+
+
+### Features
+
+* **llmo:** semrush readiness-status endpoint for the Mystique data-source cutover ([#398](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/398)) ([ad3c07f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ad3c07f79f1bc4933db24202f1b07e26e2981bff)), closes [#386](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/386) [mysticat-architecture#207](https://github.com/mysticat-architecture/issues/207) [386/#614](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/614) [Adobe-AEM-Sites/spacecat-api-service#397](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/397) [Hi#level](https://github.com/Hi/issues/level) [Adobe-AEM-Sites/project-elmo-ui#646](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/646)
+
 # [1.929.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.928.0...v1.929.0) (2026-11-06)
 
 
