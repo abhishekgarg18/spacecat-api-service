@@ -123,46 +123,114 @@ function makeContext({
   };
 }
 
-async function loadController(supportStubs = {}, notificationStubs = {}) {
-  const stubs = {
-    listFacsAccessMappings: sinon.stub().resolves([]),
-    listFacsAccessMappingHistory: sinon.stub().resolves([]),
-    createFacsAccessMappings: sinon.stub().resolves({ created: [], skipped: [] }),
-    updateFacsAccessMappingCapabilities: sinon.stub().resolves(null),
-    listFacsAccessMappingAuditEvents: sinon.stub().resolves([]),
-    insertFacsAccessMappingAuditEvent: sinon.stub().resolves({}),
-    getFacsAccessMappingById: sinon.stub().resolves(null),
-    // Default: the target resource belongs to the caller's own org, so the
-    // admin create-scope guard passes. Out-of-org / unknown cases override this.
-    getResourceImsOrgId: sinon.stub().resolves(CALLER_ORG_CANONICAL),
-    requirePostgrestForFacsMappings: () => null,
-    isValidGroupSubjectId: (value) => typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value),
-    resolveSubjectGroupIds: (ctx) => (ctx.attributes?.authInfo?.getProfile?.()?.facs_grps ?? [])
-      .map(String)
-      .filter((value, index, values) => /^[1-9][0-9]{0,18}$/.test(value)
-        && values.indexOf(value) === index)
-      .slice(0, 100),
-    ...supportStubs,
-  };
-  const notifications = {
-    sendEmail: sinon.stub().resolves({ success: true }),
-    getBrandIdentity: sinon.stub().resolves(null),
-    ...notificationStubs,
-  };
-  const notification = await esmock('../../src/support/brand-user-notification.js', {
-    '../../src/support/email-service.js': { sendEmail: notifications.sendEmail },
-    '../../src/support/brands-storage.js': { getBrandIdentity: notifications.getBrandIdentity },
-  });
-  const mod = await esmock('../../src/controllers/state-access-mappings.js', {
-    '../../src/support/state-access-mapping-utils.js': stubs,
-    '../../src/support/brand-user-notification.js': {
-      notifyBrandUser: notification.notifyBrandUser,
-    },
-  });
-  return { Controller: mod.default, stubs, notifications };
-}
-
 describe('StateAccessMappingsController', () => {
+  let moduleSandbox;
+  let sharedControllerFactory;
+  let currentMappingStubs;
+  let currentNotifications;
+
+  before(async () => {
+    const notification = await esmock('../../src/support/brand-user-notification.js', {
+      '../../src/support/email-service.js': {
+        sendEmail: (...args) => currentNotifications.sendEmail(...args),
+      },
+      '../../src/support/brands-storage.js': {
+        getBrandIdentity: (...args) => currentNotifications.getBrandIdentity(...args),
+      },
+    });
+    const controllerModule = await esmock('../../src/controllers/state-access-mappings.js', {
+      '../../src/support/state-access-mapping-utils.js': Object.fromEntries([
+        'listFacsAccessMappings', 'listFacsAccessMappingHistory', 'createFacsAccessMappings',
+        'updateFacsAccessMappingCapabilities', 'listFacsAccessMappingAuditEvents',
+        'insertFacsAccessMappingAuditEvent', 'getFacsAccessMappingById', 'getResourceImsOrgId',
+        'requirePostgrestForFacsMappings', 'isValidGroupSubjectId', 'resolveSubjectGroupIds',
+      ].map((name) => [name, (...args) => currentMappingStubs[name](...args)])),
+      '../../src/support/brand-user-notification.js': {
+        notifyBrandUser: notification.notifyBrandUser,
+      },
+    });
+    sharedControllerFactory = controllerModule.default;
+  });
+
+  beforeEach(() => {
+    moduleSandbox = sinon.createSandbox();
+    currentMappingStubs = {
+      listFacsAccessMappings: moduleSandbox.stub().resolves([]),
+      listFacsAccessMappingHistory: moduleSandbox.stub().resolves([]),
+      createFacsAccessMappings: moduleSandbox.stub().resolves({ created: [], skipped: [] }),
+      updateFacsAccessMappingCapabilities: moduleSandbox.stub().resolves(null),
+      listFacsAccessMappingAuditEvents: moduleSandbox.stub().resolves([]),
+      insertFacsAccessMappingAuditEvent: moduleSandbox.stub().resolves({}),
+      getFacsAccessMappingById: moduleSandbox.stub().resolves(null),
+      getResourceImsOrgId: moduleSandbox.stub().resolves(CALLER_ORG_CANONICAL),
+      requirePostgrestForFacsMappings: () => null,
+      isValidGroupSubjectId: (value) => typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value),
+      resolveSubjectGroupIds: (ctx) => (ctx.attributes?.authInfo?.getProfile?.()?.facs_grps ?? [])
+        .map(String)
+        .filter((value, index, values) => /^[1-9][0-9]{0,18}$/.test(value)
+          && values.indexOf(value) === index)
+        .slice(0, 100),
+    };
+    currentNotifications = {
+      sendEmail: moduleSandbox.stub().resolves({ success: true }),
+      getBrandIdentity: moduleSandbox.stub().resolves(null),
+    };
+  });
+
+  afterEach(() => {
+    moduleSandbox.restore();
+  });
+
+  // Keep the existing per-test override boundary, not a per-test graph import.
+  async function loadController(supportStubs = {}, notificationStubs = {}) {
+    Object.assign(currentMappingStubs, supportStubs);
+    Object.assign(currentNotifications, notificationStubs);
+    return {
+      Controller: sharedControllerFactory,
+      stubs: currentMappingStubs,
+      notifications: currentNotifications,
+    };
+  }
+
+  describe('shared graph lifecycle', () => {
+    it('uses the current test override at the real mapping boundary', async () => {
+      const read = moduleSandbox.stub().resolves([makeRow()]);
+      const loaded = await loadController({ listFacsAccessMappings: read });
+      const ctx = makeContext({
+        queryParams: { subjectType: 'user', subjectId: 'someone@AdobeID' },
+      });
+      const response = await loaded.Controller(ctx).listMappings(ctx);
+      expect(response.status).to.equal(200);
+      expect((await response.json()).items[0].id).to.equal(VALID_UUID_MAPPING);
+      expect(read).to.have.been.calledOnce;
+    });
+
+    // Run after the override to verify fresh behavior and history across tests.
+    it('starts the next test with fresh defaults and call history', async () => {
+      const loaded = await loadController();
+      expect(loaded.stubs.listFacsAccessMappings).not.to.have.been.called;
+      const ctx = makeContext({
+        queryParams: { subjectType: 'user', subjectId: 'someone@AdobeID' },
+      });
+      const response = await loaded.Controller(ctx).listMappings(ctx);
+      expect(response.status).to.equal(200);
+      expect((await response.json()).items).to.deep.equal([]);
+      expect(loaded.stubs.listFacsAccessMappings).to.have.been.calledOnce;
+    });
+
+    it('routes a fresh boundary rejection through the real error handler', async () => {
+      const read = moduleSandbox.stub().rejects(new Error('private database failure'));
+      const loaded = await loadController({ listFacsAccessMappings: read });
+      const ctx = makeContext({
+        queryParams: { subjectType: 'user', subjectId: 'someone@AdobeID' },
+      });
+      const response = await loaded.Controller(ctx).listMappings(ctx);
+      expect(response.status).to.equal(500);
+      expect(JSON.stringify(await response.json())).not.to.include('private database failure');
+      expect(read).to.have.been.calledOnce;
+    });
+  });
+
   describe('brand-user email', () => {
     let sandbox;
     let ctx;

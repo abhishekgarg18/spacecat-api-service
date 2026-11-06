@@ -58,7 +58,6 @@ export const ESMOCK_BEFORE_EACH_LEGACY_BASELINE = [
   { file: 'test/support/atomic-strategy-helper.test.js', target: '../../src/support/atomic-strategy-helper.js', count: 1 },
   { file: 'test/support/brand-profile-trigger.test.js', target: '../../src/support/brand-profile-trigger.js', count: 1 },
   { file: 'test/support/cdn-detection.test.js', target: '../../src/support/cdn-detection.js', count: 1 },
-  { file: 'test/support/cdn-log-delivery.test.js', target: '../../src/support/cdn-log-delivery.js', count: 1 },
   { file: 'test/support/data-access.test.js', target: '../../src/support/data-access.js', count: 2 },
   { file: 'test/support/document-path-resolver.test.js', target: '../../src/support/document-path-resolver.js', count: 1 },
   { file: 'test/support/edge-routing-auth.test.js', target: '../../src/support/edge-routing-auth.js', count: 1 },

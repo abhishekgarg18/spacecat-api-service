@@ -6698,6 +6698,42 @@ describe('Brands Controller', () => {
       name: 'Acme',
       status: 'active',
     };
+    let lookupSandbox;
+    let lookupFakes;
+    let LookupController;
+
+    before(async () => {
+      LookupController = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/llmo-onboarding-mode.js': {
+          resolveLlmoOnboardingMode: (...args) => lookupFakes.resolveLlmoOnboardingMode(...args),
+          LLMO_ONBOARDING_MODE_V2: 'v2',
+        },
+        '../../src/support/brands-storage.js': Object.fromEntries([
+          'listBrands', 'upsertBrand', 'updateBrand', 'deleteBrand', 'getBrandById',
+          'getBrandBySite', 'getBrandsBySite',
+        ].map((name) => [name, (...args) => lookupFakes[name](...args)])),
+        '../../src/support/state-access-mapping-utils.js': {
+          listViewableResourceIds: (...args) => lookupFakes.listViewableResourceIds(...args),
+        },
+      });
+    });
+
+    beforeEach(() => {
+      lookupSandbox = sinon.createSandbox();
+      lookupFakes = {
+        resolveLlmoOnboardingMode: lookupSandbox.stub(),
+        listBrands: lookupSandbox.stub().resolves([]),
+        upsertBrand: lookupSandbox.stub(),
+        updateBrand: lookupSandbox.stub(),
+        deleteBrand: lookupSandbox.stub(),
+        getBrandById: lookupSandbox.stub().resolves(null),
+        getBrandBySite: lookupSandbox.stub(),
+        getBrandsBySite: lookupSandbox.stub(),
+        listViewableResourceIds: lookupSandbox.stub(),
+      };
+    });
+
+    afterEach(() => lookupSandbox.restore());
 
     /**
      * Build a BrandsController instance with resolveLlmoOnboardingMode and
@@ -6713,38 +6749,19 @@ describe('Brands Controller', () => {
       viewable = new Set([SAMPLE_BRAND.id]),
       visibilityError,
     } = {}) {
-      const resolveLlmoOnboardingModeStub = sinon.stub().resolves(mode);
+      const resolveLlmoOnboardingModeStub = lookupFakes.resolveLlmoOnboardingMode.resolves(mode);
       const getBrandBySiteStub = brandError
-        ? sinon.stub().rejects(brandError)
-        : sinon.stub().resolves(brand);
+        ? lookupFakes.getBrandBySite.rejects(brandError)
+        : lookupFakes.getBrandBySite.resolves(brand);
       const getBrandsBySiteStub = brandsError
-        ? sinon.stub().rejects(brandsError)
-        : sinon.stub().resolves(brands);
+        ? lookupFakes.getBrandsBySite.rejects(brandsError)
+        : lookupFakes.getBrandsBySite.resolves(brands);
       const viewableStub = visibilityError
-        ? sinon.stub().rejects(visibilityError)
-        : sinon.stub().resolves(viewable);
-
-      const Mocked = await esmock('../../src/controllers/brands.js', {
-        '../../src/support/llmo-onboarding-mode.js': {
-          resolveLlmoOnboardingMode: resolveLlmoOnboardingModeStub,
-          LLMO_ONBOARDING_MODE_V2: 'v2',
-        },
-        '../../src/support/brands-storage.js': {
-          listBrands: sinon.stub().resolves([]),
-          upsertBrand: sinon.stub(),
-          updateBrand: sinon.stub(),
-          deleteBrand: sinon.stub(),
-          getBrandById: sinon.stub().resolves(null),
-          getBrandBySite: getBrandBySiteStub,
-          getBrandsBySite: getBrandsBySiteStub,
-        },
-        '../../src/support/state-access-mapping-utils.js': {
-          listViewableResourceIds: viewableStub,
-        },
-      });
+        ? lookupFakes.listViewableResourceIds.rejects(visibilityError)
+        : lookupFakes.listViewableResourceIds.resolves(viewable);
 
       return {
-        controller: Mocked(context, loggerStub, mockEnv),
+        controller: LookupController(context, loggerStub, mockEnv),
         resolveLlmoOnboardingModeStub,
         getBrandBySiteStub,
         getBrandsBySiteStub,
@@ -9327,12 +9344,84 @@ describe('Brands Controller', () => {
       };
       let startEnqueueStub;
       let assertRepairStub;
+      let provisioningSandbox;
+      let provisioningFakes;
+      let ProvisioningController;
+      let realProvisioning;
+      let realMappingRows;
+      let realPromptGen;
+      let realBrandStorage;
+
+      before(async () => {
+        // These real fallback modules are shared and currently stateless; revisit
+        // this reuse if they gain a module-level cache or mutable rollout flag.
+        [realProvisioning, realMappingRows, realPromptGen, realBrandStorage] = await Promise.all([
+          import('../../src/support/serenity/brand-provisioning.js'),
+          import('../../src/support/serenity/mapping-rows.js'),
+          import('../../src/support/serenity/async-prompt-gen.js'),
+          import('../../src/support/brands-storage.js'),
+        ]);
+        ProvisioningController = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/serenity/start-provisioning.js': {
+            startAndEnqueueProvisioning: (...args) => startEnqueueStub(...args),
+            assertRepairPointerStillFailed: (...args) => assertRepairStub(...args),
+          },
+          '../../src/support/serenity/brand-provisioning.js': {
+            provisionBrandSubworkspace: (...args) => (
+              provisioningFakes.provisionBrandSubworkspace(...args)
+            ),
+            provisionBrandSubworkspaceBare: (...args) => (
+              provisioningFakes.provisionBrandSubworkspaceBare(...args)
+            ),
+            emptyProvisionedWorkspace: (...args) => (
+              provisioningFakes.emptyProvisionedWorkspace(...args)
+            ),
+          },
+          '../../src/support/serenity/site-linkage.js': {
+            ensureMarketSite: (...args) => provisioningFakes.ensureMarketSite(...args),
+          },
+          '../../src/support/serenity/serenity-active.js': {
+            isSerenityActiveForOrg: (...args) => provisioningFakes.isSerenityActiveForOrg(...args),
+          },
+          '../../src/support/serenity/async-prompt-gen.js': {
+            isAsyncPromptGenEnabled: (...args) => (
+              provisioningFakes.isAsyncPromptGenEnabled(...args)
+            ),
+            maybeEnqueueMarketGeneration: (...args) => (
+              provisioningFakes.maybeEnqueueMarketGeneration(...args)
+            ),
+          },
+          '../../src/support/brands-storage.js': {
+            upsertBrand: (...args) => provisioningFakes.upsertBrand(...args),
+          },
+          '../../src/support/serenity/mapping-rows.js': {
+            upsertMappingRow: (...args) => provisioningFakes.upsertMappingRow(...args),
+            linkSiteToLiveRows: (...args) => provisioningFakes.linkSiteToLiveRows(...args),
+          },
+        });
+      });
 
       beforeEach(() => {
+        provisioningSandbox = sinon.createSandbox();
         context.pathInfo = { headers: { ...context.pathInfo.headers, ...SEMRUSH_PAIR_HEADER } };
-        startEnqueueStub = sinon.stub().resolves(startedJob);
-        assertRepairStub = sinon.stub().resolves();
+        startEnqueueStub = provisioningSandbox.stub().resolves(startedJob);
+        assertRepairStub = provisioningSandbox.stub().resolves();
+        provisioningFakes = {
+          provisionBrandSubworkspaceBare: provisioningSandbox.stub().resolves(bareSentinel),
+          ensureMarketSite: provisioningSandbox.stub().resolves('site-x'),
+          isSerenityActiveForOrg: provisioningSandbox.stub().resolves(true),
+          emptyProvisionedWorkspace: realProvisioning.emptyProvisionedWorkspace,
+          upsertBrand: realBrandStorage.upsertBrand,
+          upsertMappingRow: realMappingRows.upsertMappingRow,
+          linkSiteToLiveRows: realMappingRows.linkSiteToLiveRows,
+          isAsyncPromptGenEnabled: realPromptGen.isAsyncPromptGenEnabled,
+          maybeEnqueueMarketGeneration: realPromptGen.maybeEnqueueMarketGeneration,
+          unusedMappingWrite: provisioningSandbox.stub().resolves(),
+          unusedMappingLink: provisioningSandbox.stub().resolves(),
+        };
       });
+
+      afterEach(() => provisioningSandbox.restore());
 
       async function buildController({
         provisionBrandSubworkspace, provisionBrandSubworkspaceBare, upsertBrand, ensureMarketSite,
@@ -9340,43 +9429,28 @@ describe('Brands Controller', () => {
         maybeEnqueueMarketGeneration,
         // Serenity active by default (org-wide LLMO/serenity flag ON) so the
         // Semrush-mode create reaches provisioning. The inactive case overrides this.
-        isSerenityActiveForOrg = sinon.stub().resolves(true),
+        isSerenityActiveForOrg,
       }) {
-        const Mocked = await esmock('../../src/controllers/brands.js', {
-          '../../src/support/serenity/start-provisioning.js': {
-            startAndEnqueueProvisioning: startEnqueueStub,
-            assertRepairPointerStillFailed: assertRepairStub,
-          },
-          '../../src/support/serenity/brand-provisioning.js': {
-            provisionBrandSubworkspace,
-            // Bare (no-market) provisioner (LLMO-6405 / LLMO-8443): validates and returns the
-            // provisioning sentinel; the worker creates the workspace. Default-stubbed so a
-            // market-less serenity create does not reach the real upstream helper.
-            provisionBrandSubworkspaceBare:
-              provisionBrandSubworkspaceBare || sinon.stub().resolves(bareSentinel),
-            ...(emptyProvisionedWorkspace ? { emptyProvisionedWorkspace } : {}),
-          },
-          // Stub the site mirror by default so these tests stay isolated from the
-          // Site/brand_sites side effect; a test that cares passes its own stub.
-          '../../src/support/serenity/site-linkage.js': {
-            ensureMarketSite: ensureMarketSite || sinon.stub().resolves('site-x'),
-          },
-          '../../src/support/serenity/serenity-active.js': { isSerenityActiveForOrg },
-          ...(maybeEnqueueMarketGeneration ? {
-            '../../src/support/serenity/async-prompt-gen.js': {
-              isAsyncPromptGenEnabled: () => true,
-              maybeEnqueueMarketGeneration,
-            },
-          } : {}),
-          ...(upsertBrand ? { '../../src/support/brands-storage.js': { upsertBrand } } : {}),
-          ...((upsertMappingRow || linkSiteToLiveRows) ? {
-            '../../src/support/serenity/mapping-rows.js': {
-              upsertMappingRow: upsertMappingRow || sinon.stub().resolves(),
-              linkSiteToLiveRows: linkSiteToLiveRows || sinon.stub().resolves(),
-            },
-          } : {}),
-        });
-        return Mocked.default(context, loggerStub, mockEnv);
+        provisioningFakes.provisionBrandSubworkspace = provisionBrandSubworkspace;
+        provisioningFakes.provisionBrandSubworkspaceBare = provisionBrandSubworkspaceBare
+          || provisioningFakes.provisionBrandSubworkspaceBare;
+        provisioningFakes.ensureMarketSite = ensureMarketSite || provisioningFakes.ensureMarketSite;
+        provisioningFakes.isSerenityActiveForOrg = isSerenityActiveForOrg
+          || provisioningFakes.isSerenityActiveForOrg;
+        provisioningFakes.emptyProvisionedWorkspace = emptyProvisionedWorkspace
+          || realProvisioning.emptyProvisionedWorkspace;
+        provisioningFakes.upsertBrand = upsertBrand || realBrandStorage.upsertBrand;
+        if (maybeEnqueueMarketGeneration) {
+          provisioningFakes.isAsyncPromptGenEnabled = () => true;
+          provisioningFakes.maybeEnqueueMarketGeneration = maybeEnqueueMarketGeneration;
+        }
+        if (upsertMappingRow || linkSiteToLiveRows) {
+          provisioningFakes.upsertMappingRow = upsertMappingRow
+            || provisioningFakes.unusedMappingWrite;
+          provisioningFakes.linkSiteToLiveRows = linkSiteToLiveRows
+            || provisioningFakes.unusedMappingLink;
+        }
+        return ProvisioningController.default(context, loggerStub, mockEnv);
       }
 
       [null, '', 'acme.com', 'https://user:password@acme.com'].forEach((url) => {

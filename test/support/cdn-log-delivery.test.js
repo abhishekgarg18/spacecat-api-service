@@ -17,6 +17,7 @@ import esmock from 'esmock';
 describe('cdn-log-delivery support', () => {
   let mod;
   let sendStub;
+  let sandbox;
 
   // Tag each AWS command with a `type` so a sent command can be identified without instanceof
   // (avoids defining multiple marker classes). `new Cmd(input)` returns the tagged object.
@@ -28,8 +29,7 @@ describe('cdn-log-delivery support', () => {
   const PutDeliverySourceCommand = makeCmd('put');
   const CreateDeliveryCommand = makeCmd('create');
 
-  beforeEach(async () => {
-    sendStub = sinon.stub();
+  before(async () => {
     mod = await esmock('../../src/support/cdn-log-delivery.js', {
       '@aws-sdk/client-cloudwatch-logs': {
         CloudWatchLogsClient: function CloudWatchLogsClient() {
@@ -43,7 +43,12 @@ describe('cdn-log-delivery support', () => {
     });
   });
 
-  afterEach(() => sinon.restore());
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    sendStub = sandbox.stub();
+  });
+
+  afterEach(() => sandbox.restore());
 
   describe('toSafeAwsName', () => {
     it('strips @AdobeOrg, removes @, lowercases', () => {
