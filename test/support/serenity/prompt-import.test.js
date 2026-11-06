@@ -577,6 +577,98 @@ describe('serenity prompt import support', () => {
     expect(createAndEnqueueJob).not.to.have.been.called;
   });
 
+  describe('acceptance log scope', () => {
+    function acceptanceContext() {
+      return {
+        log: fakeLog(),
+        env: { SERENITY_MARKET_JOBS_QUEUE_URL: MARKET_QUEUE_URL },
+        dataAccess: {},
+        s3: {
+          s3Client: { send: sinon.stub().resolves({}) },
+          s3Bucket: 'bucket',
+          PutObjectCommand: StubPutObjectCommand,
+        },
+      };
+    }
+
+    function acceptedFields(context) {
+      const [, fields] = context.log.info.getCalls()
+        .find((call) => call.args[0] === 'serenity prompt import accepted').args;
+      return fields;
+    }
+
+    beforeEach(() => {
+      createAndEnqueueJob.callsFake(async (ctx, args) => makeAcceptedJob(args));
+    });
+
+    it('logs every market and the row count of a manual batch', async () => {
+      const context = acceptanceContext();
+
+      await acceptPromptImport(manualImportRequest(context, [
+        {
+          text: 'private manual prompt', geoTargetId: 2250, languageCode: 'fr', tagIds: [],
+        },
+        {
+          text: 'second private prompt', geoTargetId: 2036, languageCode: 'en', tagIds: [],
+        },
+      ], null));
+
+      expect(acceptedFields(context)).to.include({
+        inputKind: 'manual',
+        rowsSubmitted: 2,
+        markets: '2036/en,2250/fr',
+        marketCount: 2,
+        marketsTruncated: false,
+      });
+    });
+
+    it('logs the market and parsed row count of a CSV import', async () => {
+      const context = acceptanceContext();
+
+      await acceptPromptImport({
+        ...manualImportRequest(context, [], null),
+        input: {
+          kind: 'csv',
+          csv: 'prompt\nfirst csv prompt\nsecond csv prompt',
+          geoTargetId: 2344,
+          languageCode: 'zh-hant',
+        },
+      });
+
+      expect(acceptedFields(context)).to.include({
+        inputKind: 'csv', rowsSubmitted: 2, markets: '2344/zh-hant', marketCount: 1,
+      });
+    });
+
+    it('reports a numeric-string geoTargetId the same way the worker will', async () => {
+      const context = acceptanceContext();
+
+      await acceptPromptImport(manualImportRequest(context, [{
+        text: 'string id prompt', geoTargetId: '2840', languageCode: 'en', tagIds: [],
+      }], null));
+
+      expect(acceptedFields(context)).to.include({ markets: '2840/en', marketCount: 1 });
+    });
+
+    it('never logs prompt text', async () => {
+      const manual = acceptanceContext();
+      const csv = acceptanceContext();
+
+      await acceptPromptImport(manualImportRequest(manual, [{
+        text: 'private manual prompt', geoTargetId: 2250, languageCode: 'fr', tagIds: [],
+      }], null));
+      await acceptPromptImport({
+        ...manualImportRequest(csv, [], null),
+        input: {
+          kind: 'csv', csv: 'prompt\nprivate csv prompt', geoTargetId: 2344, languageCode: 'en',
+        },
+      });
+
+      expect(JSON.stringify([acceptedFields(manual), acceptedFields(csv)]))
+        .to.not.match(/private/);
+    });
+  });
+
   it('replays the original accepted job for the same idempotency key', async () => {
     const entry = makeIdempotencyEntry();
     let activeEntry = null;

@@ -835,6 +835,54 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         return { ...importModule, ...importBoundary };
       }
 
+      it('logs the submitted market and ownership on completion without prompt text', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        const context = oneProjectContext();
+        const job = durableJob(onePrompt());
+        const metadata = { ...job.getMetadata(), orgId: 'org-1', jobId: 'job-1' };
+        job.getMetadata = () => metadata;
+
+        await classifyPromptsHandler(context, job, 'token');
+
+        const [, fields] = context.log.info.getCalls()
+          .find((call) => call.args[0] === 'serenity prompt import completed').args;
+        expect(fields).to.include({
+          jobId: 'job-1',
+          orgId: 'org-1',
+          brandId: 'brand-1',
+          rowsSubmitted: 1,
+          markets: '2840/en',
+          marketCount: 1,
+          outcome: 'SUCCEEDED',
+        });
+        expect(JSON.stringify(fields)).to.not.include('first prompt');
+      });
+
+      it('reports every submitted market and row even when one market is skipped', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        const context = oneProjectContext();
+        const job = durableJob([
+          ...onePrompt(),
+          {
+            text: 'second prompt', geoTargetId: 2036, languageCode: 'en', tagIds: ['tag-1'],
+          },
+        ]);
+
+        const result = await classifyPromptsHandler(context, job, 'token');
+
+        const [, fields] = context.log.info.getCalls()
+          .find((call) => call.args[0] === 'serenity prompt import completed').args;
+        expect(result.skipped).to.have.length(1);
+        expect(fields).to.include({
+          rowsSubmitted: 2,
+          markets: '2036/en,2840/en',
+          marketCount: 2,
+          marketsTruncated: false,
+          skipped: 1,
+        });
+        expect(JSON.stringify(fields)).to.not.match(/first prompt|second prompt/);
+      });
+
       it('fails only the CSV row whose tag resolves to existing case twins (LLMO-8979)', async () => {
         const twins = Object.assign(
           new Error('multiple sibling tags match "Academic research" under the requested parent'),

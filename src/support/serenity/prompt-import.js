@@ -18,6 +18,7 @@ import { ErrorWithStatusCode, isUniqueViolation } from '../utils.js';
 import { createAndEnqueueJob } from './async-job-runner.js';
 import { MAX_PROMPT_TAG_IDS } from './handlers/markets.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from './job-types.js';
+import { inputMarketCarriers, summarizeMarkets } from './market-summary.js';
 import {
   DIMENSION,
   MAX_RAW_TAG_NAME_LEN,
@@ -494,12 +495,13 @@ export async function acceptPromptImport({
   promisePair,
   input,
 }) {
+  let rowsSubmitted = Array.isArray(input.prompts) ? input.prompts.length : 0;
   if (input.kind === 'csv') {
     if (typeof input.csv !== 'string' || input.csv.length === 0) {
       throw codedError('CSV file is required', 400);
     }
     // eslint-disable-next-line no-use-before-define
-    await parsePromptCsv(input.csv, input.geoTargetId, input.languageCode);
+    rowsSubmitted = (await parsePromptCsv(input.csv, input.geoTargetId, input.languageCode)).length;
   }
   const queueUrl = context.env?.SERENITY_MARKET_JOBS_QUEUE_URL;
   if (typeof queueUrl !== 'string' || queueUrl.trim().length === 0) {
@@ -619,6 +621,8 @@ export async function acceptPromptImport({
       orgId,
       brandId,
       inputKind: input.kind,
+      rowsSubmitted,
+      ...summarizeMarkets(inputMarketCarriers(input)),
       acceptedAt,
       deadlineAt,
     });

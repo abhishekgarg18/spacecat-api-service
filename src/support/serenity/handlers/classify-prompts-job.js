@@ -47,6 +47,7 @@ import {
   PUBLISH_STATUS, readPublishStatus, publishAttemptBaseline, isFreshPublishAttempt,
 } from './publish-status.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from '../job-types.js';
+import { inputMarketCarriers, summarizeMarkets } from '../market-summary.js';
 import { isSemrushTransportError } from '../errors.js';
 import { planIntentReplacement, RECLASSIFY_PROJECT_MODE } from '../intent-reclassification.js';
 import { reclassifyProjectIntents } from './reclassify-project-intents.js';
@@ -986,6 +987,10 @@ async function runPromptImport(context, transport, metadata) {
   };
   log?.info?.('serenity prompt import completed', {
     jobId: metadata.jobId,
+    orgId: metadata.orgId,
+    brandId: metadata.brandId,
+    rowsSubmitted: prepared.length,
+    ...summarizeMarkets(inputMarketCarriers(metadata.input)),
     outcome,
     created: created.length,
     updated: updated.length,
