@@ -189,6 +189,15 @@ semrush-admin-rate-limited-head:
   headers:
     X-Error:
       $ref: './headers.yaml#/xError'
+'503-dns-unavailable':
+  description: |
+    The destination host could not be resolved right now (resolver timeout or failure).
+    Nothing was fetched; retry after `Retry-After` seconds.
+  headers:
+    X-Error:
+      $ref: './headers.yaml#/xError'
+    Retry-After:
+      $ref: './headers.yaml#/retryAfterSeconds'
 '502':
   description: |
     Bad gateway. The upstream LLMO data source returned a server error.

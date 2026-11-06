@@ -19,6 +19,12 @@ location:
   schema:
     type: string
 
+retryAfterSeconds:
+  description: Seconds to wait before retrying.
+  schema:
+    type: string
+  example: '5'
+
 xLlmoDataStatus:
   description: |
     Present with value `not-provisioned` when the site's LLMO data has not yet been

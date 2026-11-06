@@ -740,6 +740,8 @@ paths:
     $ref: './tools-api.yaml#/import-job-progress'
   /tools/import/jobs/{jobId}/result:
     $ref: './tools-api.yaml#/import-job-result'
+  /tools/proxy:
+    $ref: './tools-api.yaml#/proxy'
   /sites/{siteId}/llmo/data:
     $ref: './llmo-api.yaml#/llmo-data'
   /sites/{siteId}/llmo/data/{dataSource}:

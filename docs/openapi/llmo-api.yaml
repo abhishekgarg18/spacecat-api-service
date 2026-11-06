@@ -3737,7 +3737,17 @@ llmo-edge-optimize-status:
       - $ref: './parameters.yaml#/siteId'
       - name: path
         in: query
-        description: The path to check optimization status for (defaults to '/')
+        description: |
+          The path to check optimization status for (defaults to '/'). Must start with `/`
+          and resolve to the site's own origin (its `overrideBaseURL` when one is configured);
+          an absolute or protocol-relative URL, or one that does not parse, is rejected with
+          400. The site's host must resolve only to public addresses.
+
+          Before probing, the request is made once with the probe's headers, following
+          redirects on the site (its host with or without `www.`) only. If it ends on a
+          redirect off the site, or times out, the answer is `edgeOptimizeEnabled: false`
+          with no probe. A redirect to a destination that is not allowed, an HTTPS-to-HTTP
+          redirect or more than 5 redirects is a 502.
         required: false
         schema:
           type: string
@@ -3768,6 +3778,15 @@ llmo-edge-optimize-status:
         $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
+      '502':
+        description: |
+          The path redirects to a destination that is not allowed, from HTTPS to HTTP, or
+          more than 5 times. Nothing was probed.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+      '503':
+        $ref: './responses.yaml#/503-dns-unavailable'
     security:
       - api_key: [ ]
 

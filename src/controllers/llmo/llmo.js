@@ -38,6 +38,12 @@ import TokowakaClient, {
 } from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import { ImsClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import AccessControlUtil, { X_PRODUCT_HEADER } from '../../support/access-control-util.js';
+import { resolvePublicDestination } from '../../support/outbound-destination.js';
+import { dnsUnavailableResponse } from '../../support/public-fetch.js';
+import {
+  edgeOptimizeProbeFetch,
+  preflightEdgeOptimizeProbe,
+} from '../../support/edge-optimize-preflight.js';
 import { getBrandIdentity } from '../../support/brands-storage.js';
 import { requirePostgrest } from '../../support/postgrest-availability.js';
 import {
@@ -128,6 +134,8 @@ import { notifyStrategyChanges } from '../../support/opportunity-workspace-notif
 const { readConfig, writeConfig } = llmo;
 const { readStrategy, writeStrategy } = llmoStrategy;
 const { llmoConfig: llmoConfigSchema } = schemas;
+
+const EDGE_OPTIMIZE_STATUS_ERROR = 'Failed to check edge optimize status';
 
 const IMS_ORG_ID_REGEX = /^[a-z0-9]{24}@AdobeOrg$/i;
 const VALID_CADENCES = ['daily', 'weekly-paid', 'weekly-free'];
@@ -2404,16 +2412,78 @@ function LlmoController(ctx) {
       return forbidden('Access denied to this site');
     }
 
+    // The Tokowaka client probes `new URL(path, <effective base URL>)`. `path` is caller
+    // input: an absolute or protocol-relative value would replace the site's host, so
+    // it must stay on the site's origin, and that origin must pass the outbound
+    // destination policy (LLMO-8729).
+    const overrideBaseURL = site.getConfig()?.getFetchConfig?.()?.overrideBaseURL;
+    const effectiveBaseURL = isValidUrl(overrideBaseURL) ? overrideBaseURL : site.getBaseURL();
+    let siteOrigin;
+    try {
+      siteOrigin = new URL(effectiveBaseURL).origin;
+    } catch {
+      log.error(`Edge Optimize status: site ${siteId} has no valid base URL`);
+      return internalServerError('Site has no valid base URL');
+    }
+    // `URL.canParse`: some paths starting with `/` do not parse (`//`, `//[`, `//:99999`).
+    const targetUrl = typeof path === 'string' && path.startsWith('/')
+      && URL.canParse(path, effectiveBaseURL)
+      ? new URL(path, effectiveBaseURL)
+      : null;
+    if (targetUrl?.origin !== siteOrigin) {
+      return badRequest('Path must be a path on the site');
+    }
+    // TokowakaClient#checkEdgeOptimizeStatus answers from the site config, with no
+    // request, when `getEdgeOptimizeConfig().enabled` is set (1.26.1); nothing to check.
+    const willProbe = !site.getConfig()?.getEdgeOptimizeConfig?.()?.enabled;
+    // One DNS answer per host for the check and the pre-flight.
+    const answers = new Map();
+    const destination = willProbe
+      ? await resolvePublicDestination(targetUrl.href, answers)
+      : { allowed: true };
+    if (!destination.allowed) {
+      log.warn(`Edge Optimize status denied for siteId: ${siteId}: reason=${destination.reason}`);
+      if (destination.reason === 'dns-unavailable') {
+        return dnsUnavailableResponse('Could not resolve the site host, try again later');
+      }
+      return badRequest('Site URL is not a public destination');
+    }
+    if (willProbe) {
+      // TODO(LLMO-8729): remove with the pre-flight once the Tokowaka client takes `fetch`.
+      const { outcome } = await preflightEdgeOptimizeProbe(site, targetUrl, log, answers);
+      if (outcome === 'not-enabled') {
+        return ok({ edgeOptimizeEnabled: false });
+      }
+      if (outcome === 'dns-unavailable') {
+        return dnsUnavailableResponse('Could not resolve the site host, try again later');
+      }
+      if (outcome === 'refused') {
+        // Caused by the site's redirects, not by the caller: a bad gateway, as on /tools/proxy.
+        const message = 'Path redirects to a destination that is not allowed';
+        return createResponse({ message }, 502, { 'x-error': message });
+      }
+      if (outcome === 'failed') {
+        return internalServerError(EDGE_OPTIMIZE_STATUS_ERROR);
+      }
+    }
+
     try {
       const tokowakaClient = TokowakaClient.createFrom(context);
-      const result = await tokowakaClient.checkEdgeOptimizeStatus(site, path);
+      // Passed for Tokowaka clients that take a `fetch` option (spacecat-shared,
+      // LLMO-8729). The pinned 1.26.1 ignores it and probes with `tracingFetch`, which
+      // follows redirects and resolves DNS itself: until the bump, the checks and the
+      // pre-flight above are the only protection on this route.
+      const result = await tokowakaClient.checkEdgeOptimizeStatus(site, path, {
+        fetch: edgeOptimizeProbeFetch,
+      });
       return ok(result);
     } catch (error) {
       log.error(`Error checking edge optimize status: ${error.message} for site: ${siteId} and path: ${path}`);
-      if (error.status) {
+      // A 5xx message carries the probe's network error (addresses, ports): log it only.
+      if (error.status && error.status < 500) {
         return createResponse({ message: error.message }, error.status);
       }
-      return internalServerError(cleanupHeaderValue(error.message));
+      return internalServerError(EDGE_OPTIMIZE_STATUS_ERROR);
     }
   };
 
@@ -2677,7 +2747,7 @@ function LlmoController(ctx) {
 
     // Intentionally no isLLMOAdministrator() check here — this endpoint is designed for
     // the customer-facing diagnostic UI so org members can diagnose their own WAF config.
-    // Compare with checkEdgeOptimizeStatus (admin-only) which exposes internal routing state.
+    // checkEdgeOptimizeStatus is likewise gated by site access only (not admin-only).
     if (!await accessControlUtil.hasAccess(site)) {
       return forbidden('Only users belonging to the organization can check this site');
     }

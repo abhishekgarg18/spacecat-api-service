@@ -368,3 +368,76 @@ file-download:
         $ref: './responses.yaml#/500'
     security:
       - session_token: [ ]
+
+proxy:
+  get:
+    tags:
+      - scrape
+    summary: Fetch a public HTML page for preview
+    description: |
+      Fetches `url` and returns its HTML with a `<base href>` pointing at the final URL,
+      for rendering a preview. The response carries `Content-Security-Policy: sandbox`
+      and `X-Content-Type-Options: nosniff`, so the page's scripts do not run.
+
+      Every hop, the requested URL and each redirect, must be an `http`/`https` URL on
+      the default port, without credentials, whose host name resolves only to public
+      addresses; the connection goes to the address that was checked. At most 5
+      redirects are followed, HTTPS-to-HTTP redirects are refused, the whole fetch is
+      limited to 10 seconds and the (decoded) body to 5 MB.
+    operationId: getProxyPreview
+    parameters:
+      - name: url
+        in: query
+        required: true
+        description: The page to fetch.
+        schema:
+          type: string
+          format: uri
+          example: 'https://www.example.com/products'
+    responses:
+      '200':
+        description: The page's HTML, with an injected `<base href>`.
+        headers:
+          Content-Security-Policy:
+            description: Always `sandbox`, so the page's scripts do not run.
+            schema:
+              type: string
+              enum:
+                - sandbox
+          X-Content-Type-Options:
+            description: Always `nosniff`.
+            schema:
+              type: string
+              enum:
+                - nosniff
+        content:
+          text/html:
+            schema:
+              type: string
+            example: '<html><head><base href="https://www.example.com/products"><title>Products</title></head><body></body></html>'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '415':
+        description: The page is not HTML.
+        content:
+          text/plain:
+            schema:
+              type: string
+            example: URL does not return HTML
+      '502':
+        description: |
+          The page could not be fetched: a redirect to a destination that is not allowed,
+          too many redirects, a timeout, an oversized body or a network error.
+        content:
+          text/plain:
+            schema:
+              type: string
+              enum:
+                - Redirect target is not allowed
+                - Failed to fetch URL
+      '503':
+        $ref: './responses.yaml#/503-dns-unavailable'
+    security:
+      - session_token: [ ]

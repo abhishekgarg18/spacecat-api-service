@@ -128,6 +128,23 @@ describe('TokowakaClient (real client) - edge optimize probes', () => {
 
       expect(result).to.deep.equal({ edgeOptimizeEnabled: true });
     });
+
+    // TRIPWIRE (LLMO-8729): the pinned client ignores the `fetch` option, which is why
+    // checkEdgeOptimizeStatus runs `preflightEdgeOptimizeProbe` first. When this test fails
+    // after a client bump, the client honours `fetch`: delete the pre-flight
+    // (src/support/edge-optimize-preflight.js, its TODO(LLMO-8729) call site in llmo.js and
+    // its tests), then turn this test around to assert the `fetch` IS used.
+    it('ignores a fetch option (tripwire: remove the LLMO-8729 pre-flight when this fails)', async () => {
+      nock('https://www.example.com')
+        .get('/products/chair')
+        .reply(200, 'ok', { 'x-tokowaka-request-id': 'req-123' });
+      const fetchSpy = sandbox.stub().rejects(new Error('fetch option was used'));
+
+      const result = await client.checkEdgeOptimizeStatus(makeSite(), '/products/chair', { fetch: fetchSpy });
+
+      expect(result).to.deep.equal({ edgeOptimizeEnabled: true });
+      expect(fetchSpy.called).to.equal(false);
+    });
   });
 
   describe('checkWafConnectivity', () => {

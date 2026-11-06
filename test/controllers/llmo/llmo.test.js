@@ -28,6 +28,11 @@ import {
 import { UnauthorizedProductError } from '../../../src/support/errors.js';
 import { EntitlementDenialError } from '../../../src/support/entitlement-denial-error.js';
 import { HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS } from '../../../src/support/hlx-pg-migration.js';
+import * as outboundDestination from '../../../src/support/outbound-destination.js';
+import * as publicFetchModule from '../../../src/support/public-fetch.js';
+import * as edgeOptimizePreflightModule from '../../../src/support/edge-optimize-preflight.js';
+
+const { outboundDns } = outboundDestination;
 
 use(sinonChai);
 
@@ -148,8 +153,9 @@ describe('LlmoController', () => {
       status: 404,
       json: async () => ({ message }),
     }),
-    createResponse: (data, status) => ({
+    createResponse: (data, status, headers = {}) => ({
       status,
+      headers: new Map(Object.entries(headers)),
       json: async () => data,
     }),
     internalServerError: (message) => ({
@@ -252,6 +258,11 @@ describe('LlmoController', () => {
 
     // Set up esmock once for all tests
     LlmoController = await esmock('../../../src/controllers/llmo/llmo.js', {
+      // The mocked shared-utils below makes esmock reload this module for llmo.js;
+      // pass this file's instance so the `outboundDns` stub reaches the controller.
+      '../../../src/support/outbound-destination.js': { ...outboundDestination },
+      '../../../src/support/public-fetch.js': { ...publicFetchModule },
+      '../../../src/support/edge-optimize-preflight.js': { ...edgeOptimizePreflightModule },
       '../../../src/controllers/llmo/llmo-config-metadata.js': {
         updateModifiedByDetails: updateModifiedByDetailsStub,
       },
@@ -8732,6 +8743,8 @@ describe('LlmoController', () => {
 
   describe('checkEdgeOptimizeStatus', () => {
     let edgeStatusContext;
+    let lookupAll;
+    let preflightGet;
     const validSiteId = '12345678-1234-4123-8123-123456789012';
 
     beforeEach(() => {
@@ -8746,6 +8759,249 @@ describe('LlmoController', () => {
       mockDataAccess.Site.findById.resolves(mockSite);
       mockTokowakaClient.checkEdgeOptimizeStatus.reset();
       mockTokowakaClient.checkEdgeOptimizeStatus.resolves({});
+      lookupAll = sinon.stub(outboundDns, 'lookupAll').resolves([{ address: '93.184.216.34', family: 4 }]);
+      // The pre-flight request (LLMO-8729 stopgap) goes through the real publicFetch;
+      // only its HTTP seam is stubbed.
+      preflightGet = sinon.stub(publicFetchModule.publicHttp, 'get')
+        .resolves({ status: 200, headers: { 'content-type': 'text/html' }, body: Buffer.alloc(0) });
+    });
+
+    afterEach(() => {
+      lookupAll.restore();
+      preflightGet.restore();
+    });
+
+    // LLMO-8729: the Tokowaka client resolves `path` against the site URL, so an
+    // absolute or protocol-relative path would make it probe another host.
+    [
+      ['an absolute URL to an internal address', 'http://10.0.0.5:8080/'],
+      ['an absolute URL to another public host', 'https://attacker.example.net/'],
+      ['a protocol-relative URL', '//169.254.169.254/latest/meta-data/'],
+      ['a backslash host switch', '/\\attacker.example.net/'],
+      ['a path without a leading slash', 'products'],
+      ['a non-string path', ['/', '/x']],
+      // These start with `/` but do not parse against the site URL (LLMO-8729 re-review).
+      ['an empty authority', '//'],
+      ['an empty authority with an extra slash', '///'],
+      ['an unterminated IPv6 authority', '//['],
+      ['an out-of-range port', '//:99999'],
+    ].forEach(([label, path]) => {
+      it(`returns 400 for ${label}, with no probe and no DNS lookup`, async () => {
+        edgeStatusContext.data = { path };
+
+        const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.equal('Path must be a path on the site');
+        expect(lookupAll).to.not.have.been.called;
+        expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+      });
+    });
+
+    it('returns 500 when the site URL is invalid (server data, not the caller), with no probe', async () => {
+      mockSite.getBaseURL = sinon.stub().returns('not a url');
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(500);
+      expect((await result.json()).message).to.equal('Site has no valid base URL');
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    it('returns 400 when the site host resolves to a private address, with no probe', async () => {
+      lookupAll.resolves([{ address: '10.0.12.7', family: 4 }]);
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('Site URL is not a public destination');
+      expect(lookupAll).to.have.been.calledOnceWithExactly('www.example.com');
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    it('checks the overrideBaseURL origin when one is configured', async () => {
+      mockSite.getConfig().getFetchConfig.returns({ overrideBaseURL: 'https://origin.example.org/en' });
+      edgeStatusContext.data = { path: 'https://www.example.com/' };
+
+      const rejected = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+      expect(rejected.status).to.equal(400);
+
+      edgeStatusContext.data = { path: '/products' };
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+      expect(result.status).to.equal(200);
+      expect(lookupAll).to.have.been.calledOnceWithExactly('origin.example.org');
+    });
+
+    it('returns a retryable 503 when DNS is unavailable, with no probe', async () => {
+      lookupAll.rejects(Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }));
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(503);
+      expect(result.headers.get('retry-after')).to.equal('5');
+      expect(result.headers.get('x-error')).to.equal('Could not resolve the site host, try again later');
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    // The pinned Tokowaka client (1.26.1) ignores this option; it takes effect with the
+    // spacecat-shared release that adds it (LLMO-8729).
+    it('passes a same-site publicFetch for Tokowaka clients that take a fetch option', async () => {
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(200);
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.have.been.calledOnceWithExactly(
+        mockSite,
+        '/',
+        sinon.match({ fetch: sinon.match.func }),
+      );
+      const [, , options] = mockTokowakaClient.checkEdgeOptimizeStatus.firstCall.args;
+
+      // An open redirect on the site to another host is returned, not followed.
+      preflightGet.resetHistory();
+      preflightGet.resolves({ status: 302, headers: { location: '//169.254.169.254/latest/meta-data/' } });
+      const response = await options.fetch('https://www.example.com/logout', {
+        method: 'GET', headers: { 'User-Agent': 'probe', 'x-api-key': 'secret' }, timeout: 5000,
+      });
+      expect(response.status).to.equal(302);
+      expect(preflightGet).to.have.been.calledOnce;
+      expect(preflightGet.firstCall.args[1].headers['x-api-key']).to.equal('secret');
+    });
+
+    it('pre-flights the probe request with the probe headers, reading no body', async () => {
+      mockSite.getConfig().getScraperConfig = sinon.stub().returns({ headers: { Authorization: 'Basic abc' } });
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(200);
+      expect(preflightGet).to.have.been.calledOnce;
+      const [destination, options] = preflightGet.firstCall.args;
+      expect(destination.url.href).to.equal('https://www.example.com/');
+      expect(options.headers).to.include({ authorization: 'Basic abc', 'fastly-debug': '1' });
+      expect(options.headers['user-agent']).to.include('AdobeEdgeOptimize-AI');
+      expect(options).to.include({ maxBodyBytes: 0, truncateBody: true });
+      expect(preflightGet).to.have.been.calledBefore(mockTokowakaClient.checkEdgeOptimizeStatus);
+    });
+
+    it('answers not enabled, with no probe, for a path that redirects off the site', async () => {
+      edgeStatusContext.data = { path: '/logout?next=//169.254.169.254/' };
+      preflightGet.resolves({ status: 302, headers: { location: '//169.254.169.254/latest/meta-data/' } });
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ edgeOptimizeEnabled: false });
+      expect(preflightGet).to.have.been.calledOnce;
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    it('answers not enabled, with no probe, when the pre-flight times out', async () => {
+      preflightGet.rejects(Object.assign(new Error('Request timed out after 5000 ms'), { code: 'ETIMEOUT' }));
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ edgeOptimizeEnabled: false });
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    it('follows a same-site redirect in the pre-flight (apex to www)', async () => {
+      mockSite.getBaseURL = sinon.stub().returns('https://example.com');
+      preflightGet.onFirstCall().resolves({ status: 301, headers: { location: 'https://www.example.com/' } });
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(200);
+      expect(preflightGet).to.have.been.calledTwice;
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.have.been.calledOnce;
+    });
+
+    it('refuses a path that redirects on the site to a private address, with no probe', async () => {
+      mockSite.getBaseURL = sinon.stub().returns('https://example.com');
+      // `www.` is the same site, so the redirect is followed, and its address is checked.
+      lookupAll.withArgs('www.example.com').resolves([{ address: '10.0.0.5', family: 4 }]);
+      preflightGet.onFirstCall().resolves({ status: 302, headers: { location: 'https://www.example.com/x' } });
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(502);
+      expect((await result.json()).message).to.equal('Path redirects to a destination that is not allowed');
+      expect(result.headers.get('x-error')).to.equal('Path redirects to a destination that is not allowed');
+      expect(preflightGet).to.have.been.calledOnce;
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    it('refuses a path whose same-site redirect downgrades to HTTP, with no probe', async () => {
+      preflightGet.onFirstCall().resolves({ status: 302, headers: { location: 'http://www.example.com/y' } });
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(502);
+      expect((await result.json()).message).to.equal('Path redirects to a destination that is not allowed');
+      expect(mockContext.log.warn).to.have.been.calledWithMatch(/Redirect from HTTPS to HTTP at hop 0/);
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    it('refuses a path with more than 5 same-site redirects, with no probe', async () => {
+      preflightGet.resolves({ status: 302, headers: { location: 'https://www.example.com/again' } });
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(502);
+      expect(preflightGet.callCount).to.equal(6);
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    it('lets the probe run for a redirect without a Location (it cannot send the probe anywhere)', async () => {
+      preflightGet.onFirstCall().resolves({ status: 302, headers: {} });
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(200);
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.have.been.calledOnce;
+    });
+
+    it('returns a retryable 503 when DNS fails during the pre-flight, with no probe', async () => {
+      mockSite.getBaseURL = sinon.stub().returns('https://example.com');
+      lookupAll.withArgs('www.example.com').rejects(Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }));
+      preflightGet.onFirstCall().resolves({ status: 301, headers: { location: 'https://www.example.com/' } });
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(503);
+      expect(result.headers.get('retry-after')).to.equal('5');
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    it('fails closed, logging, when the pre-flight fails with a network error', async () => {
+      preflightGet.rejects(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(500);
+      expect((await result.json()).message).to.equal('Failed to check edge optimize status');
+      expect(mockContext.log.error).to.have.been.calledWithMatch(/pre-flight failed .*ECONNREFUSED/);
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
+    });
+
+    it('skips the DNS check when Edge Optimize is already enabled (no probe happens)', async () => {
+      mockSite.getConfig().getEdgeOptimizeConfig = sinon.stub().returns({ enabled: true });
+      lookupAll.rejects(Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }));
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(200);
+      expect(lookupAll).to.not.have.been.called;
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.have.been.calledOnce;
+    });
+
+    it('still rejects a foreign path when Edge Optimize is already enabled', async () => {
+      mockSite.getConfig().getEdgeOptimizeConfig = sinon.stub().returns({ enabled: true });
+      edgeStatusContext.data = { path: '//169.254.169.254/' };
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(400);
+      expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
     });
 
     it('should return edge optimize status successfully with default path', async () => {
@@ -8853,27 +9109,38 @@ describe('LlmoController', () => {
       expect(mockTokowakaClient.checkEdgeOptimizeStatus).to.not.have.been.called;
     });
 
-    it('should handle tokowaka client error with status code', async () => {
-      const error = new Error('Tokowaka service unavailable');
+    it('should return a 500 without the client error message for a client 5xx', async () => {
+      const error = new Error('Failed to check edge optimize status: connect ECONNREFUSED 10.0.0.5:8080');
       error.status = 503;
-      mockTokowakaClient.checkEdgeOptimizeStatus.rejects(error);
-
-      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
-
-      expect(result.status).to.equal(503);
-      const responseBody = await result.json();
-      expect(responseBody.message).to.equal('Tokowaka service unavailable');
-    });
-
-    it('should return 500 when tokowaka client throws error without status', async () => {
-      const error = new Error('Unexpected error occurred');
       mockTokowakaClient.checkEdgeOptimizeStatus.rejects(error);
 
       const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
 
       expect(result.status).to.equal(500);
       const responseBody = await result.json();
-      expect(responseBody.message).to.equal('Unexpected error occurred');
+      expect(responseBody.message).to.equal('Failed to check edge optimize status');
+    });
+
+    it('should return a 500 through internalServerError for a client error with status 500', async () => {
+      const error = new Error('Failed to check edge optimize status: connect ECONNREFUSED 10.0.0.5:8080');
+      error.status = 500;
+      mockTokowakaClient.checkEdgeOptimizeStatus.rejects(error);
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(500);
+      expect((await result.json()).message).to.equal('Failed to check edge optimize status');
+    });
+
+    it('should return 500 without the error message when the client throws without status', async () => {
+      const error = new Error('Unexpected error occurred at 10.0.0.5');
+      mockTokowakaClient.checkEdgeOptimizeStatus.rejects(error);
+
+      const result = await controller.checkEdgeOptimizeStatus(edgeStatusContext);
+
+      expect(result.status).to.equal(500);
+      const responseBody = await result.json();
+      expect(responseBody.message).to.equal('Failed to check edge optimize status');
     });
 
     it('should handle network timeout errors', async () => {

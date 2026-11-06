@@ -12,8 +12,35 @@
 
 import { badRequest } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
-// Block requests to private/loopback/metadata addresses to prevent SSRF
-const BLOCKED_HOST_RE = /^(localhost$|127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.)/;
+import { dnsUnavailableResponse, isHtmlContentType, publicFetch } from '../support/public-fetch.js';
+
+const USER_AGENT = 'Mozilla/5.0 (compatible; SpaceCat/1.0)';
+
+const DENIAL_MESSAGES = {
+  'invalid-url': 'Invalid URL',
+  scheme: 'Only http and https URLs are supported',
+};
+
+// The page is third-party HTML served from this API's origin: sandbox it (no scripts,
+// no same-origin access) and stop content sniffing.
+const PREVIEW_HEADERS = {
+  'Content-Type': 'text/html; charset=utf-8',
+  'Content-Security-Policy': 'sandbox',
+  'X-Content-Type-Options': 'nosniff',
+};
+
+function deniedResponse({ reason, hop }) {
+  // A resolver outage is retryable wherever it happens.
+  if (reason === 'dns-unavailable') {
+    return dnsUnavailableResponse('Could not resolve the URL host, try again later');
+  }
+  // Hop 0 is the URL the caller sent (their error: 400); a later hop is a redirect the
+  // upstream site chose (a bad upstream: 502).
+  if (hop > 0) {
+    return new Response('Redirect target is not allowed', { status: 502 });
+  }
+  return badRequest(DENIAL_MESSAGES[reason] || 'URL is not allowed');
+}
 
 function ProxyController() {
   const getPreview = async (context) => {
@@ -23,47 +50,35 @@ function ProxyController() {
       return badRequest('url query parameter is required');
     }
 
-    let targetUrl;
-    try {
-      targetUrl = new URL(rawUrl);
-    } catch {
-      return badRequest('Invalid URL');
-    }
-
-    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
-      return badRequest('Only http and https URLs are supported');
-    }
-
-    if (BLOCKED_HOST_RE.test(targetUrl.hostname)) {
-      return badRequest('URL hostname is not allowed');
-    }
-
+    // `publicFetch` checks every hop against the outbound destination policy and
+    // connects to the address it checked (LLMO-8729).
     let upstream;
     try {
-      upstream = await fetch(targetUrl.toString(), {
-        redirect: 'follow',
-        signal: AbortSignal.timeout(10000),
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SpaceCat/1.0)' },
+      upstream = await publicFetch(rawUrl, {
+        headers: { 'User-Agent': USER_AGENT, Accept: '*/*' },
       });
-    } catch {
+    } catch (error) {
+      if (error.code === 'EDESTINATION') {
+        context.log?.warn(`[proxy] Denied preview hop ${error.hop}: reason=${error.reason}`);
+        return deniedResponse(error);
+      }
+      // Tells a slow or misbehaving site (ETIMEOUT, EREDIRECT, ETOOLARGE, ...) apart from a bug.
+      context.log?.warn(`[proxy] Preview fetch failed: code=${error?.code || 'none'} ${error?.message ?? String(error)}`);
       return new Response('Failed to fetch URL', { status: 502 });
     }
 
-    const contentType = upstream.headers.get('content-type') || '';
-    if (!contentType.includes('text/html')) {
+    if (!isHtmlContentType(upstream.headers.get('content-type'))) {
       return new Response('URL does not return HTML', { status: 415 });
     }
 
     const html = await upstream.text();
-    const baseTag = `<base href="${targetUrl.href}">`;
+    const baseTag = `<base href="${upstream.url}">`;
+    // Function replacements: a string one would expand `$&`, `$'` and `` $` `` in the URL.
     const patched = /<head/i.test(html)
-      ? html.replace(/(<head[^>]*>)/i, `$1${baseTag}`)
+      ? html.replace(/<head[^>]*>/i, (head) => `${head}${baseTag}`)
       : `${baseTag}${html}`;
 
-    return new Response(patched, {
-      status: 200,
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
-    });
+    return new Response(patched, { status: 200, headers: PREVIEW_HEADERS });
   };
 
   return { getPreview };
