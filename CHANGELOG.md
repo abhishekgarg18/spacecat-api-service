@@ -1,3 +1,10 @@
+# [1.929.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.928.0...v1.929.0) (2026-11-06)
+
+
+### Features
+
+* **llmo:** GSC readiness-status endpoint for the Mystique data-source cutover ([#386](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/386)) ([db687ed](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/db687eddf439a4a2cf17a24684a0927270e855e3)), closes [mysticat-architecture#207](https://github.com/mysticat-architecture/issues/207) [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.928.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.4...v1.928.0) (2026-11-06)
 
 
