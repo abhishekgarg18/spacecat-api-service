@@ -22121,6 +22121,18 @@ CompetitorPerformanceDateRangeRankingsPage:
           type: array
           maxItems: 100
           items: { $ref: '#/CompetitorPerformanceDateRangeRankingRow' }
+        total:
+          type: integer
+          minimum: 0
+          description: |
+            Exact number of rows for the filters. SpaceCat fetches the whole
+            table once, as the Semrush UI does, and sorts and pages it in
+            memory. Omitted only when the table is over the full-fetch caps
+            (5,000 rows or 4 MiB) or the full fetch timed out: the rows then
+            come from server paging and only `hasMore`/`nextOffset` are known.
+            If `total` appears or disappears while paging, restart from offset
+            0 once; if it changes again, keep paging without relying on
+            `total`.
 
 CompetitorPerformanceStartEndRankingsPage:
   allOf:
@@ -22134,6 +22146,18 @@ CompetitorPerformanceStartEndRankingsPage:
           maxItems: 100
           items: { $ref: '#/CompetitorPerformanceStartEndRankingRow' }
         window: { $ref: '#/SentimentAnalysisWindow' }
+        total:
+          type: integer
+          minimum: 0
+          description: |
+            Exact number of rows for the filters. SpaceCat fetches the whole
+            table once, as the Semrush UI does, and sorts and pages it in
+            memory. Omitted only when the table is over the full-fetch caps
+            (5,000 rows or 4 MiB) or the full fetch timed out: the rows then
+            come from server paging and only `hasMore`/`nextOffset` are known.
+            If `total` appears or disappears while paging, restart from offset
+            0 once; if it changes again, keep paging without relying on
+            `total`.
 
 CompetitorPerformanceBrandRankingsPageResponse:
   allOf:
@@ -22215,13 +22239,24 @@ CompetitorPerformanceTagBrand:
 
 CompetitorPerformanceTagPerformanceRow:
   type: object
-  required: [tag, label, prompts, brands]
+  description: |
+    One node of the tag tree. Under a tag filter, an ancestor of a matching
+    tag that has no row of its own is a filler row: `prompts` and every brand
+    metric are null (the Semrush UI shows dashes).
+  required: [tag, label, level, hasChildren, prompts, brands]
   properties:
     tag:
       type: [string, 'null']
       maxLength: 500
-      description: Raw Semrush tag path, for example `category__AEC Industries__Acoustics`.
+      description: Raw Semrush tag path, for example `category__AEC Industries__Acoustics`. Pass it as `parentTag` to list the row's children.
     label: { type: [string, 'null'], maxLength: 500 }
+    level:
+      type: integer
+      minimum: 1
+      description: Depth in the tag tree, 1 for a root tag (no `__`), plus 1 per further `__` segment.
+    hasChildren:
+      type: boolean
+      description: True when at least one row's parent is this row's tag; request them with `parentTag` set to `tag`.
     prompts: { type: [number, 'null'] }
     brands:
       type: array
@@ -22232,7 +22267,7 @@ CompetitorPerformanceTagPerformancePage:
   allOf:
     - $ref: '#/SentimentAnalysisPageEnvelope'
     - type: object
-      required: [rows]
+      required: [rows, total]
       properties:
         rows:
           type: array
@@ -22242,15 +22277,10 @@ CompetitorPerformanceTagPerformancePage:
           type: integer
           minimum: 0
           description: |
-            Exact number of tag rows for the filters. Present only on the
-            `tag-performance` route when the whole table fits the full-fetch
-            bounds (at most 1,000 rows and 2 MiB): SpaceCat then fetches the
-            table once and sorts and pages it in memory, in the same order as
-            the server sort. Omitted outside those bounds, where the rows come
-            from server paging and only `hasMore`/`nextOffset` are known, and in
-            the dashboard block. If `total` appears or disappears while paging,
-            restart from offset 0 once; if it changes again, keep paging without
-            relying on `total`.
+            Exact number of rows in the requested sibling set (the root rows,
+            or the direct children of `parentTag`); 0 for an unknown or leaf
+            `parentTag`. Always present: over the full-fetch caps the route
+            fails with 502 `tagTreeUnavailable` instead of paging flat.
 
 CompetitorPerformanceTagPerformancePageResponse:
   allOf:
@@ -22281,10 +22311,23 @@ CompetitorPerformanceTopBrandsByPromptRow:
 
 CompetitorPerformanceTopBrandsByTagRow:
   type: object
-  required: [tag, label, brands]
+  description: |
+    One node of the tag tree. Under a tag filter, an ancestor of a matching
+    tag that has no row of its own is a filler row with no brands.
+  required: [tag, label, level, hasChildren, brands]
   properties:
-    tag: { type: [string, 'null'], maxLength: 500 }
+    tag:
+      type: [string, 'null']
+      maxLength: 500
+      description: Raw Semrush tag path. Pass it as `parentTag` to list the row's children.
     label: { type: [string, 'null'], maxLength: 500 }
+    level:
+      type: integer
+      minimum: 1
+      description: Depth in the tag tree, 1 for a root tag (no `__`), plus 1 per further `__` segment.
+    hasChildren:
+      type: boolean
+      description: True when at least one row's parent is this row's tag; request them with `parentTag` set to `tag`.
     brands:
       type: array
       maxItems: 5
@@ -22302,18 +22345,38 @@ CompetitorPerformanceTopBrandsByPromptPage:
           type: array
           maxItems: 100
           items: { $ref: '#/CompetitorPerformanceTopBrandsByPromptRow' }
+        total:
+          type: integer
+          minimum: 0
+          description: |
+            Exact number of rows for the filters. SpaceCat fetches the whole
+            table once, as the Semrush UI does, and sorts and pages it in
+            memory. Omitted only when the table is over the full-fetch caps
+            (5,000 rows or 4 MiB) or the full fetch timed out: the rows then
+            come from server paging and only `hasMore`/`nextOffset` are known.
+            If `total` appears or disappears while paging, restart from offset
+            0 once; if it changes again, keep paging without relying on
+            `total`.
 
 CompetitorPerformanceTopBrandsByTagPage:
   allOf:
     - $ref: '#/SentimentAnalysisPageEnvelope'
     - type: object
-      required: [metric, rows]
+      required: [metric, rows, total]
       properties:
         metric: { type: string, enum: [visibility, sov, mentions] }
         rows:
           type: array
           maxItems: 100
           items: { $ref: '#/CompetitorPerformanceTopBrandsByTagRow' }
+        total:
+          type: integer
+          minimum: 0
+          description: |
+            Exact number of rows in the requested sibling set (the root rows,
+            or the direct children of `parentTag`); 0 for an unknown or leaf
+            `parentTag`. Always present: over the full-fetch caps the route
+            fails with 502 `tagTreeUnavailable` instead of paging flat.
 
 CompetitorPerformanceTopBrandsByPromptPageResponse:
   allOf:
@@ -22353,7 +22416,7 @@ CompetitorPerformanceDashboard:
         - $ref: '#/CompetitorPerformanceHistorical'
         - type: 'null'
     brandRankings:
-      description: The first 10 date-range rows in rank order.
+      description: The first 10 date-range rows in rank order, with `total` unless the server-paged fallback was used.
       oneOf:
         - $ref: '#/CompetitorPerformanceDateRangeRankingsPage'
         - type: 'null'
@@ -22367,16 +22430,17 @@ CompetitorPerformanceDashboard:
         - $ref: '#/CompetitorPerformanceChart'
         - type: 'null'
     tagPerformance:
+      description: The first 10 root rows of the tag tree in the Semrush UI order, with the root `total`.
       oneOf:
         - $ref: '#/CompetitorPerformanceTagPerformancePage'
         - type: 'null'
     topBrandsByPrompt:
-      description: The first 10 rows ranked by visibility.
+      description: The first 10 rows ranked by visibility, with `total` unless the server-paged fallback was used.
       oneOf:
         - $ref: '#/CompetitorPerformanceTopBrandsByPromptPage'
         - type: 'null'
     topBrandsByTag:
-      description: The first 10 rows ranked by visibility.
+      description: The first 10 root rows of the tag tree, brands ranked by visibility, with the root `total`.
       oneOf:
         - $ref: '#/CompetitorPerformanceTopBrandsByTagPage'
         - type: 'null'

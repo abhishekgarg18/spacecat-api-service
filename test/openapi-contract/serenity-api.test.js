@@ -1233,6 +1233,7 @@ const FIXTURES = {
         }],
         offset: 0,
         limit: 10,
+        total: 1,
         hasMore: false,
       },
       conceptMentions: {
@@ -1246,8 +1247,10 @@ const FIXTURES = {
       performanceChart: null,
       tagPerformance: {
         rows: [{
-          tag: 'category__Brand',
-          label: 'Brand',
+          tag: 'category',
+          label: 'category',
+          level: 1,
+          hasChildren: true,
           prompts: 10,
           brands: [{
             brand: 'Adobe', mentions: 20, prompts: 10, shareOfVoice: 0.4, visibility: 0.6, position: 1.2,
@@ -1255,6 +1258,7 @@ const FIXTURES = {
         }],
         offset: 0,
         limit: 10,
+        total: 1,
         hasMore: false,
       },
       topBrandsByPrompt: {
@@ -1267,19 +1271,23 @@ const FIXTURES = {
         }],
         offset: 0,
         limit: 10,
+        total: 1,
         hasMore: false,
       },
       topBrandsByTag: {
         metric: 'visibility',
         rows: [{
-          tag: 'category__Brand',
-          label: 'Brand',
+          tag: 'category',
+          label: 'category',
+          level: 1,
+          hasChildren: true,
           brands: [{
             rank: 1, brand: 'Adobe', domain: 'adobe.com', value: 0.8,
           }],
         }],
         offset: 0,
         limit: 10,
+        total: 1,
         hasMore: false,
       },
       partial: true,
@@ -1335,6 +1343,7 @@ const FIXTURES = {
       }],
       offset: 0,
       limit: 25,
+      total: 1,
       hasMore: false,
       window: { startDate: '2026-07-01', endDate: '2026-07-30' },
     },
@@ -1358,18 +1367,30 @@ const FIXTURES = {
     usesElementsController: true,
     controllerMethod: 'listCompetitorPerformanceTagPerformance',
     serviceMethod: 'getCompetitorPerformanceTagPerformance',
-    query: { sortBy: 'tag', sortDirection: 'asc' },
+    query: { parentTag: 'category', sortBy: 'tag', sortDirection: 'asc' },
     handlerResult: {
       rows: [{
         tag: 'category__Brand',
         label: 'Brand',
+        level: 2,
+        hasChildren: false,
         prompts: 10,
         brands: [{
           brand: 'Adobe', mentions: 20, prompts: 10, shareOfVoice: 0.4, visibility: 0.6, position: 1.2,
         }],
+      }, {
+        tag: 'category__Events',
+        label: 'Events',
+        level: 2,
+        hasChildren: true,
+        prompts: null,
+        brands: [{
+          brand: 'Adobe', mentions: null, prompts: null, shareOfVoice: null, visibility: null, position: null,
+        }],
       }],
       offset: 0,
       limit: 25,
+      total: 2,
       hasMore: false,
     },
   },
@@ -1378,7 +1399,7 @@ const FIXTURES = {
     usesElementsController: true,
     controllerMethod: 'listCompetitorPerformanceTopBrandsByPrompt',
     serviceMethod: 'getCompetitorPerformanceTopBrandsByPrompt',
-    query: { metric: 'mentions' },
+    query: { metric: 'mentions', limit: '1' },
     handlerResult: {
       metric: 'mentions',
       rows: [{
@@ -1390,8 +1411,10 @@ const FIXTURES = {
         }],
       }],
       offset: 0,
-      limit: 25,
-      hasMore: false,
+      limit: 1,
+      total: 2,
+      hasMore: true,
+      nextOffset: 1,
     },
   },
   listSerenityCompetitorPerformanceTopBrandsByTag: {
@@ -1399,18 +1422,21 @@ const FIXTURES = {
     usesElementsController: true,
     controllerMethod: 'listCompetitorPerformanceTopBrandsByTag',
     serviceMethod: 'getCompetitorPerformanceTopBrandsByTag',
-    query: { metric: 'sov' },
+    query: { metric: 'sov', parentTag: 'category' },
     handlerResult: {
       metric: 'sov',
       rows: [{
         tag: 'category__Brand',
         label: 'Brand',
+        level: 2,
+        hasChildren: false,
         brands: [{
           rank: 1, brand: 'Adobe', domain: 'adobe.com', value: 0.4,
         }],
       }],
       offset: 0,
       limit: 25,
+      total: 1,
       hasMore: false,
     },
   },

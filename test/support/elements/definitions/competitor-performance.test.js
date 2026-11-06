@@ -21,20 +21,24 @@ import {
   COMPETITOR_PERFORMANCE_MAX_CHART_POINTS,
   COMPETITOR_PERFORMANCE_MAX_CONCEPTS,
   COMPETITOR_PERFORMANCE_MAX_SERIES,
-  COMPETITOR_PERFORMANCE_TAG_FULL_FETCH_MAX_ROWS,
+  COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_BYTES,
+  COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_ROWS,
   buildCompetitorPerformancePayload,
   buildCompetitorPerformanceSortColumns,
   competitorPerformanceSortOptions,
   competitorPerformanceTagLabel,
+  competitorPerformanceTagTree,
   decodeCompetitorPerformancePivotColumns,
   defaultCompetitorPerformanceGranularity,
   normalizeCompetitorPerformanceChart,
   normalizeCompetitorPerformanceConceptMentions,
   normalizeCompetitorPerformanceHistorical,
+  normalizeCompetitorPerformanceRankingsFullFetch,
   normalizeCompetitorPerformanceRankingsPage,
-  normalizeCompetitorPerformanceTagPerformanceFullFetch,
-  normalizeCompetitorPerformanceTagPerformancePage,
-  normalizeCompetitorPerformanceTopPage,
+  normalizeCompetitorPerformanceTagPerformanceTree,
+  normalizeCompetitorPerformanceTopByPromptFullFetch,
+  normalizeCompetitorPerformanceTopByPromptPage,
+  normalizeCompetitorPerformanceTopByTagTree,
   sortCompetitorPerformanceRows,
 } from '../../../../src/support/elements/definitions/competitor-performance.js';
 
@@ -439,6 +443,115 @@ describe('Competitor Performance definitions', () => {
     });
   });
 
+  describe('normalizeCompetitorPerformanceRankingsFullFetch', () => {
+    const raw = {
+      blocks: {
+        data: [
+          { order: 2, brand: 'Rival', sov: 0.9 },
+          { order: 1, brand: 'Tie B', sov: 0.2 },
+          { order: 1, brand: 'Adobe', sov: 0.4 },
+          { order: 1, brand: 'Tie A', sov: 0.2 },
+          'not-a-row',
+        ],
+      },
+    };
+    const page = (offset, limit, extra = {}) => ({
+      offset,
+      limit,
+      sortColumns: ['order asc', 'sov desc', 'brand asc', 'domain asc'],
+      ...extra,
+    });
+
+    it('sorts by the resolved columns, ranks over the full set and returns a total', () => {
+      const result = normalizeCompetitorPerformanceRankingsFullFetch('date-range', raw, page(1, 2));
+      expect(result).to.include({
+        view: 'date-range', offset: 1, limit: 2, total: 4, hasMore: true, nextOffset: 3,
+      });
+      expect(result.rows.map((row) => [row.rank, row.brand])).to.deep.equal([
+        [2, 'Tie A'], [3, 'Tie B'],
+      ]);
+    });
+
+    it('breaks full ties by brand without sortBy, so the order does not depend on the vendor', () => {
+      const result = normalizeCompetitorPerformanceRankingsFullFetch(
+        'date-range',
+        raw,
+        page(0, 10, { defaultSort: true }),
+      );
+      expect(result).to.include({ total: 4, hasMore: false });
+      expect(result).to.not.have.property('nextOffset');
+      expect(result.rows.map((row) => row.brand)).to.deep.equal(['Adobe', 'Tie A', 'Tie B', 'Rival']);
+    });
+
+    it('breaks start-end full ties by brand then domain without sortBy', () => {
+      const ties = {
+        blocks: {
+          data: [
+            {
+              order: 1, brand: 'Tie', domain: 'z.com', sov_end: 0.2,
+            },
+            {
+              order: 1, brand: 'Tie', domain: 'a.com', sov_end: 0.2,
+            },
+            {
+              order: 1, brand: 'Alpha', domain: 'm.com', sov_end: 0.2,
+            },
+          ],
+        },
+      };
+      const result = normalizeCompetitorPerformanceRankingsFullFetch(
+        'start-end',
+        ties,
+        page(0, 10, { defaultSort: true }),
+      );
+      expect(result.rows.map((row) => [row.brand, row.domain])).to.deep.equal([
+        ['Alpha', 'm.com'], ['Tie', 'a.com'], ['Tie', 'z.com'],
+      ]);
+    });
+
+    it('applies the start-end default and keeps the evaluated window', () => {
+      const startEnd = {
+        blocks: {
+          data: [
+            { order: 1, brand: 'Low', sov_end: 0.1 },
+            { order: 1, brand: 'High', sov_end: 0.5 },
+          ],
+          userVariables: [{ closest_start_date: '2026-07-01', closest_end_date: '2026-07-30' }],
+        },
+      };
+      const result = normalizeCompetitorPerformanceRankingsFullFetch(
+        'start-end',
+        startEnd,
+        page(0, 1, { defaultSort: true }),
+      );
+      expect(result).to.include({ total: 2, hasMore: true, nextOffset: 1 });
+      expect(result.rows[0]).to.include({ rank: 1, brand: 'High' });
+      expect(result.window).to.deep.equal({ startDate: '2026-07-01', endDate: '2026-07-30' });
+    });
+
+    it('returns an empty page past the end', () => {
+      const result = normalizeCompetitorPerformanceRankingsFullFetch('date-range', raw, page(10, 2));
+      expect(result).to.deep.equal({
+        view: 'date-range', rows: [], offset: 10, limit: 2, total: 4, hasMore: false,
+      });
+    });
+
+    it('returns undefined over the row cap', () => {
+      const big = {
+        blocks: {
+          data: Array.from(
+            { length: COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_ROWS + 1 },
+            (_, i) => ({ order: 1, brand: `B${i}` }),
+          ),
+        },
+      };
+      expect(COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_ROWS).to.equal(5000);
+      expect(COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_BYTES).to.equal(4 * 1024 * 1024);
+      expect(normalizeCompetitorPerformanceRankingsFullFetch('date-range', big, page(0, 2)))
+        .to.equal(undefined);
+    });
+  });
+
   describe('decodeCompetitorPerformancePivotColumns', () => {
     const valid = () => ({
       config: {
@@ -585,7 +698,98 @@ describe('Competitor Performance definitions', () => {
     });
   });
 
-  describe('normalizeCompetitorPerformanceTagPerformancePage', () => {
+  describe('competitorPerformanceTagTree', () => {
+    // The vendor's flat order, as in the live Tag Performance table: a root is first seen
+    // through a descendant (`category__Events`) before its own row.
+    const rows = [
+      { tag: 'category__Events' },
+      { tag: 'tag__x' },
+      { tag: '$abv_tags$intent__Commercial' },
+      { tag: 'category' },
+      { tag: 'origin' },
+      { tag: 'tag' },
+      { tag: 'category__Industries__AEC' },
+      { tag: 'category__Industries' },
+      { tag: '$abv_tags$intent' },
+      { tag: '' },
+      { tag: 42 },
+      {},
+    ];
+
+    it('returns the roots in first-appearance order of their subtree', () => {
+      const tree = competitorPerformanceTagTree(rows);
+      expect(tree.siblings.map((row) => row.tag))
+        .to.deep.equal(['category', 'tag', '$abv_tags$intent', 'origin']);
+      expect(['category', 'tag', '$abv_tags$intent', 'origin'].map(tree.hasChildren))
+        .to.deep.equal([true, true, true, false]);
+      expect(tree.level('origin')).to.equal(1);
+    });
+
+    it('returns the direct children of parentTag only', () => {
+      const tree = competitorPerformanceTagTree(rows, 'category');
+      expect(tree.siblings.map((row) => row.tag))
+        .to.deep.equal(['category__Events', 'category__Industries']);
+      expect(tree.level('category__Industries')).to.equal(2);
+      expect(tree.hasChildren('category__Industries')).to.equal(true);
+      expect(tree.hasChildren('category__Events')).to.equal(false);
+      const deeper = competitorPerformanceTagTree(rows, 'category__Industries');
+      expect(deeper.siblings.map((row) => row.tag)).to.deep.equal(['category__Industries__AEC']);
+      expect(deeper.level('category__Industries__AEC')).to.equal(3);
+    });
+
+    it('returns no siblings for an unknown or leaf parentTag', () => {
+      expect(competitorPerformanceTagTree(rows, 'missing').siblings).to.deep.equal([]);
+      expect(competitorPerformanceTagTree(rows, 'origin').siblings).to.deep.equal([]);
+      expect(competitorPerformanceTagTree(rows, 'categ').siblings).to.deep.equal([]);
+    });
+
+    it('splits on the separator left to right (a___b is a child of a, not of a_)', () => {
+      const rows3 = [{ tag: 'a' }, { tag: 'a___b' }];
+      const tree = competitorPerformanceTagTree(rows3, 'a');
+      expect(tree.siblings.map((row) => row.tag)).to.deep.equal(['a___b']);
+      expect(tree.level('a___b')).to.equal(2);
+      expect(competitorPerformanceTagTree(rows3, 'a_').siblings).to.deep.equal([]);
+    });
+
+    it('adds a value-less filler row for each ancestor the response lacks', () => {
+      // As under a CBF_tags filter: Tag Performance returns only the matching tags.
+      const filtered = [{ tag: 'category__Industries__AEC', prompts: 3 }, { tag: 'origin' }];
+      const roots = competitorPerformanceTagTree(filtered);
+      expect(roots.siblings).to.deep.equal([{ tag: 'category' }, { tag: 'origin' }]);
+      expect(roots.hasChildren('category')).to.equal(true);
+      expect(roots.level('category')).to.equal(1);
+      const middle = competitorPerformanceTagTree(filtered, 'category');
+      expect(middle.siblings).to.deep.equal([{ tag: 'category__Industries' }]);
+      expect(middle.hasChildren('category__Industries')).to.equal(true);
+      expect(competitorPerformanceTagTree(filtered, 'category__Industries').siblings)
+        .to.deep.equal([{ tag: 'category__Industries__AEC', prompts: 3 }]);
+    });
+
+    it('reports no children for a tag that cannot be sent back as parentTag', () => {
+      const long = 't'.repeat(501);
+      const limit = 't'.repeat(500);
+      const tree = competitorPerformanceTagTree([
+        { tag: '__x' },
+        { tag: `${long}__child` },
+        { tag: `${limit}__child` },
+      ]);
+      expect(tree.siblings.map((row) => row.tag)).to.deep.equal(['', long, limit]);
+      expect(tree.hasChildren('')).to.equal(false);
+      expect(tree.hasChildren(long)).to.equal(false);
+      expect(tree.hasChildren(limit)).to.equal(true);
+    });
+
+    it('keeps every row of a tag repeated in one sibling set, in vendor order', () => {
+      const tree = competitorPerformanceTagTree([
+        { tag: 'a', prompts: 1 },
+        { tag: 'b' },
+        { tag: 'a', prompts: 2 },
+      ]);
+      expect(tree.siblings).to.deep.equal([{ tag: 'a', prompts: 1 }, { tag: 'a', prompts: 2 }, { tag: 'b' }]);
+    });
+  });
+
+  describe('normalizeCompetitorPerformanceTagPerformanceTree', () => {
     const raw = {
       config: {
         data: {
@@ -599,28 +803,66 @@ describe('Competitor Performance definitions', () => {
         },
       },
       blocks: {
-        data: [{
-          tag: '$abv_tags$intent__Commercial',
-          prompts: 12,
-          k_01: 20,
-          k_02: 0.6,
-          k_03: 0.4,
-          k_04: 1.2,
-          k_05: 10,
-          k_06: 3,
-          k_07: 1,
-        }],
+        data: [
+          {
+            tag: '$abv_tags$intent__Commercial',
+            prompts: 12,
+            k_01: 20,
+            k_02: 0.6,
+            k_03: 0.4,
+            k_04: 1.2,
+            k_05: 10,
+            k_06: 3,
+            k_07: 1,
+          },
+          { tag: 'type', prompts: 4, k_01: 1 },
+          { tag: '$abv_tags$intent', prompts: 9, k_01: 2 },
+          { tag: '$abv_tags$intent__Navigational', prompts: 30, k_01: 5 },
+          { tag: 'origin', prompts: 9, k_01: 3 },
+          'not-a-row',
+        ],
       },
     };
+    const page = (offset, limit, extra = {}) => ({
+      offset, limit, sortColumns: ['prompts desc', 'tag asc'], ...extra,
+    });
 
-    it('groups the five aggregates per brand', () => {
-      expect(normalizeCompetitorPerformanceTagPerformancePage(raw, PAGE)).to.deep.equal({
-        offset: 4,
+    it('returns the root rows in vendor order with level, hasChildren and a total', () => {
+      const result = normalizeCompetitorPerformanceTagPerformanceTree(
+        raw,
+        page(0, 2, { defaultSort: true }),
+      );
+      expect(result).to.include({
+        offset: 0, limit: 2, total: 3, hasMore: true, nextOffset: 2,
+      });
+      expect(result.rows.map((row) => [row.tag, row.label, row.level, row.hasChildren]))
+        .to.deep.equal([['$abv_tags$intent', 'intent', 1, true], ['type', 'type', 1, false]]);
+      expect(Object.keys(result.rows[0]))
+        .to.deep.equal(['tag', 'label', 'level', 'hasChildren', 'prompts', 'brands']);
+    });
+
+    it('sorts within the sibling set by sortBy', () => {
+      const result = normalizeCompetitorPerformanceTagPerformanceTree(raw, page(0, 5));
+      expect(result.rows.map((row) => row.tag)).to.deep.equal(['$abv_tags$intent', 'origin', 'type']);
+      expect(result).to.include({ total: 3, hasMore: false });
+      expect(result).to.not.have.property('nextOffset');
+    });
+
+    it('returns the children of parentTag with the five aggregates per brand', () => {
+      expect(normalizeCompetitorPerformanceTagPerformanceTree(
+        raw,
+        page(1, 2),
+        '$abv_tags$intent',
+      )).to.deep.equal({
+        offset: 1,
         limit: 2,
+        total: 2,
         hasMore: false,
         rows: [{
           tag: '$abv_tags$intent__Commercial',
           label: 'Commercial',
+          level: 2,
+          hasChildren: false,
           prompts: 12,
           brands: [
             {
@@ -634,10 +876,76 @@ describe('Competitor Performance definitions', () => {
       });
     });
 
-    it('throws on a repeated aggregate for one brand', () => {
+    it('returns a missing ancestor as a filler row with null values', () => {
+      const filtered = structuredClone(raw);
+      filtered.blocks.data = [filtered.blocks.data[0]];
+      expect(normalizeCompetitorPerformanceTagPerformanceTree(filtered, page(0, 5)).rows)
+        .to.deep.equal([{
+          tag: '$abv_tags$intent',
+          label: 'intent',
+          level: 1,
+          hasChildren: true,
+          prompts: null,
+          brands: ['Adobe', 'Foxit'].map((brand) => ({
+            brand,
+            mentions: null,
+            prompts: null,
+            shareOfVoice: null,
+            visibility: null,
+            position: null,
+          })),
+        }]);
+    });
+
+    it('sorts a filler row last under a value sortBy, as its values are missing', () => {
+      const filtered = structuredClone(raw);
+      filtered.blocks.data = [
+        { tag: '$abv_tags$intent__Commercial', prompts: 12 },
+        { tag: 'type', prompts: 4 },
+      ];
+      expect(normalizeCompetitorPerformanceTagPerformanceTree(filtered, page(0, 5)).rows
+        .map((row) => [row.tag, row.prompts])).to.deep.equal([['type', 4], ['$abv_tags$intent', null]]);
+      expect(normalizeCompetitorPerformanceTagPerformanceTree(
+        filtered,
+        page(0, 5, { sortColumns: ['prompts asc', 'tag asc'] }),
+      ).rows.map((row) => row.tag)).to.deep.equal(['type', '$abv_tags$intent']);
+    });
+
+    it('returns an empty page with total 0 for an unknown parentTag', () => {
+      expect(normalizeCompetitorPerformanceTagPerformanceTree(raw, page(0, 2), 'missing'))
+        .to.deep.equal({
+          rows: [], offset: 0, limit: 2, total: 0, hasMore: false,
+        });
+    });
+
+    it('returns undefined over the row cap', () => {
+      const big = structuredClone(raw);
+      big.blocks.data = Array.from(
+        { length: COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_ROWS + 1 },
+        (_, i) => ({ tag: `tag__${i}`, prompts: i }),
+      );
+      expect(normalizeCompetitorPerformanceTagPerformanceTree(big, page(0, 2))).to.equal(undefined);
+    });
+
+    it('returns null for an aggregate the pivot lacks', () => {
+      const partial = {
+        config: { data: { k_01: pivotEntry(0, 'Bar', 'avg', 'visibility') } },
+        blocks: { data: [{ tag: 'type', prompts: 1, k_01: 0.5 }] },
+      };
+      expect(normalizeCompetitorPerformanceTagPerformanceTree(partial, page(0, 1)).rows[0].brands)
+        .to.deep.equal([{
+          brand: 'Bar', mentions: null, prompts: null, shareOfVoice: null, visibility: 0.5, position: null,
+        }]);
+    });
+
+    it('throws on a malformed pivot or a repeated aggregate for one brand', () => {
+      expect(() => normalizeCompetitorPerformanceTagPerformanceTree(
+        { config: {}, blocks: { data: [] } },
+        page(0, 2),
+      )).to.throw('pivot metadata');
       const duplicate = structuredClone(raw);
       duplicate.config.data.k_08 = pivotEntry(7, 'Adobe', 'sum', 'mentions');
-      expect(() => normalizeCompetitorPerformanceTagPerformancePage(duplicate, PAGE))
+      expect(() => normalizeCompetitorPerformanceTagPerformanceTree(duplicate, page(0, 2)))
         .to.throw('tag pivot');
     });
   });
@@ -679,82 +987,7 @@ describe('Competitor Performance definitions', () => {
     });
   });
 
-  describe('normalizeCompetitorPerformanceTagPerformanceFullFetch', () => {
-    const raw = {
-      config: { data: { k_01: pivotEntry(0, 'Adobe', 'sum', 'mentions') } },
-      blocks: {
-        data: [
-          { tag: 'type__unbranded', prompts: 3, k_01: 1 },
-          { tag: 'type__branded', prompts: 7, k_01: 2 },
-          { tag: 'intent__Commercial', prompts: 3, k_01: 3 },
-          'not-a-row',
-        ],
-      },
-    };
-    const page = (offset, limit) => ({ offset, limit, sortColumns: ['prompts desc', 'tag asc'] });
-
-    it('sorts the whole table in memory and returns an exact total', () => {
-      expect(normalizeCompetitorPerformanceTagPerformanceFullFetch(raw, page(0, 2))).to.deep.equal({
-        rows: [
-          {
-            tag: 'type__branded',
-            label: 'branded',
-            prompts: 7,
-            brands: [{
-              brand: 'Adobe', mentions: 2, prompts: null, shareOfVoice: null, visibility: null, position: null,
-            }],
-          },
-          {
-            tag: 'intent__Commercial',
-            label: 'Commercial',
-            prompts: 3,
-            brands: [{
-              brand: 'Adobe', mentions: 3, prompts: null, shareOfVoice: null, visibility: null, position: null,
-            }],
-          },
-        ],
-        offset: 0,
-        limit: 2,
-        total: 3,
-        hasMore: true,
-        nextOffset: 2,
-      });
-    });
-
-    it('returns a short last page without nextOffset', () => {
-      const result = normalizeCompetitorPerformanceTagPerformanceFullFetch(raw, page(2, 2));
-      expect(result).to.include({
-        offset: 2, limit: 2, total: 3, hasMore: false,
-      });
-      expect(result).to.not.have.property('nextOffset');
-      expect(result.rows.map((row) => row.tag)).to.deep.equal(['type__unbranded']);
-    });
-
-    it('returns an empty page past the end', () => {
-      const result = normalizeCompetitorPerformanceTagPerformanceFullFetch(raw, page(10, 2));
-      expect(result).to.include({ total: 3, hasMore: false });
-      expect(result.rows).to.deep.equal([]);
-    });
-
-    it('returns undefined over the row cap', () => {
-      const big = structuredClone(raw);
-      big.blocks.data = Array.from(
-        { length: COMPETITOR_PERFORMANCE_TAG_FULL_FETCH_MAX_ROWS + 1 },
-        (_, i) => ({ tag: `tag__${i}`, prompts: i }),
-      );
-      expect(normalizeCompetitorPerformanceTagPerformanceFullFetch(big, page(0, 2)))
-        .to.equal(undefined);
-    });
-
-    it('throws on a malformed pivot', () => {
-      expect(() => normalizeCompetitorPerformanceTagPerformanceFullFetch(
-        { config: {}, blocks: { data: [] } },
-        page(0, 2),
-      )).to.throw('pivot metadata');
-    });
-  });
-
-  describe('normalizeCompetitorPerformanceTopPage', () => {
+  describe('Top 5 normalizers', () => {
     const row = {
       top_1_brand: 'Adobe',
       top_1_brand_domain: 'adobe.com',
@@ -768,10 +1001,13 @@ describe('Competitor Performance definitions', () => {
       top_5_brand: null,
     };
 
-    it('drops empty slots and keeps each brand rank (prompt)', () => {
+    it('drops empty slots and keeps each brand rank on a server-paged prompt page', () => {
       const raw = { blocks: { data: [{ prompt: 'p'.repeat(2100), ...row }] } };
-      const result = normalizeCompetitorPerformanceTopPage('prompt', 'mentions', raw, PAGE);
-      expect(result.metric).to.equal('mentions');
+      const result = normalizeCompetitorPerformanceTopByPromptPage('mentions', raw, PAGE);
+      expect(result).to.include({
+        metric: 'mentions', offset: 4, limit: 2, hasMore: false,
+      });
+      expect(result).to.not.have.property('total');
       expect(result.rows[0].prompt).to.have.lengthOf(2000);
       expect(result.rows[0].brands).to.deep.equal([
         {
@@ -783,13 +1019,66 @@ describe('Competitor Performance definitions', () => {
       ]);
     });
 
-    it('labels tag rows (tag)', () => {
-      const raw = { blocks: { data: [{ tag: 'category__AEC__Acoustics', ...row }] } };
-      const result = normalizeCompetitorPerformanceTopPage('tag', 'sov', raw, PAGE);
-      expect(result.rows[0]).to.include({ tag: 'category__AEC__Acoustics', label: 'Acoustics' });
-      expect(result.rows[0].brands[0].value).to.equal(0.4);
-      expect(result.rows[0].brands[1].value).to.equal(null);
-      expect(result).to.include({ offset: 4, limit: 2, hasMore: false });
+    it('sorts and pages a full prompt table with a total', () => {
+      const raw = { blocks: { data: ['b', 'c', 'a'].map((prompt) => ({ prompt, ...row })) } };
+      const sorted = normalizeCompetitorPerformanceTopByPromptFullFetch('sov', raw, {
+        offset: 0, limit: 2, sortColumns: ['prompt asc'],
+      });
+      expect(sorted).to.include({
+        metric: 'sov', total: 3, hasMore: true, nextOffset: 2,
+      });
+      expect(sorted.rows.map((r) => r.prompt)).to.deep.equal(['a', 'b']);
+      expect(sorted.rows[0].brands[0].value).to.equal(0.4);
+      const vendor = normalizeCompetitorPerformanceTopByPromptFullFetch('sov', raw, {
+        offset: 0, limit: 3, sortColumns: ['prompt asc'], defaultSort: true,
+      });
+      expect(vendor.rows.map((r) => r.prompt)).to.deep.equal(['c', 'b', 'a']);
+      const big = {
+        blocks: {
+          data: Array.from({ length: COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_ROWS + 1 }, () => row),
+        },
+      };
+      expect(normalizeCompetitorPerformanceTopByPromptFullFetch('sov', big, PAGE))
+        .to.equal(undefined);
+    });
+
+    it('builds a labelled tag tree page with level and hasChildren', () => {
+      const raw = {
+        blocks: {
+          data: ['category__AEC__Acoustics', 'type', 'category__AEC', 'category', 'type__b', 'type__a']
+            .map((tag) => ({ tag, ...row })),
+        },
+      };
+      const roots = normalizeCompetitorPerformanceTopByTagTree('sov', raw, {
+        offset: 0, limit: 10, sortColumns: ['tag asc'], defaultSort: true,
+      });
+      expect(roots).to.include({ metric: 'sov', total: 2, hasMore: false });
+      expect(roots.rows.map((r) => r.tag)).to.deep.equal(['category', 'type']);
+      const children = normalizeCompetitorPerformanceTopByTagTree('sov', raw, {
+        offset: 0, limit: 1, sortColumns: ['tag asc'],
+      }, 'type');
+      expect(children).to.include({ total: 2, hasMore: true, nextOffset: 1 });
+      expect(children.rows[0]).to.deep.include({
+        tag: 'type__a', label: 'a', level: 2, hasChildren: false,
+      });
+      expect(Object.keys(children.rows[0]))
+        .to.deep.equal(['tag', 'label', 'level', 'hasChildren', 'brands']);
+      const leaf = normalizeCompetitorPerformanceTopByTagTree('sov', raw, {
+        offset: 0, limit: 10, sortColumns: ['tag asc'],
+      }, 'category__AEC');
+      expect(leaf.rows[0]).to.include({
+        tag: 'category__AEC__Acoustics', label: 'Acoustics', level: 3, hasChildren: false,
+      });
+      expect(leaf.rows[0].brands[1].value).to.equal(null);
+      const big = {
+        blocks: {
+          data: Array.from(
+            { length: COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_ROWS + 1 },
+            (_, i) => ({ tag: `t${i}` }),
+          ),
+        },
+      };
+      expect(normalizeCompetitorPerformanceTopByTagTree('sov', big, PAGE)).to.equal(undefined);
     });
   });
 

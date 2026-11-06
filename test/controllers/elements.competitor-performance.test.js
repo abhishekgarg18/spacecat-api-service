@@ -16,6 +16,8 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 
+import { ErrorWithStatusCode } from '../../src/support/utils.js';
+
 use(chaiAsPromised);
 use(sinonChai);
 
@@ -425,7 +427,10 @@ describe('ElementsController — Competitor Performance (LLMO-9023)', () => {
       const [, , view, page] = rankingsArgs();
       expect(view).to.equal('date-range');
       expect(page).to.deep.include({
-        limit: 25, offset: 0, sortColumns: ['order asc', 'sov desc', 'brand asc', 'domain asc'],
+        limit: 25,
+        offset: 0,
+        sortColumns: ['order asc', 'sov desc', 'brand asc', 'domain asc'],
+        defaultSort: true,
       });
     });
 
@@ -459,12 +464,108 @@ describe('ElementsController — Competitor Performance (LLMO-9023)', () => {
   describe('listCompetitorPerformanceTagPerformance', () => {
     it('sorts by prompts desc by default and accepts sortBy=tag', async () => {
       await call('listCompetitorPerformanceTagPerformance', DATES);
-      expect(serviceStub.getCompetitorPerformanceTagPerformance.firstCall.args[2].sortColumns)
-        .to.deep.equal(['prompts desc', 'tag asc']);
+      const [, , firstPage, firstParent] = serviceStub.getCompetitorPerformanceTagPerformance
+        .firstCall.args;
+      expect(firstPage).to.deep.include({
+        sortColumns: ['prompts desc', 'tag asc'], defaultSort: true,
+      });
+      expect(firstParent).to.equal(undefined);
       await call('listCompetitorPerformanceTagPerformance', `${DATES}&sortBy=tag&sortDirection=asc&tagPaths=category__Brand`);
       const [, filters, page] = serviceStub.getCompetitorPerformanceTagPerformance.secondCall.args;
-      expect(page.sortColumns).to.deep.equal(['tag asc']);
+      expect(page).to.deep.include({ sortColumns: ['tag asc'], defaultSort: false });
       expect(filters.tags).to.deep.equal(['category__Brand']);
+    });
+  });
+
+  describe('parentTag', () => {
+    const TREE_ROUTES = [
+      ['listCompetitorPerformanceTagPerformance', 'getCompetitorPerformanceTagPerformance', 3],
+      ['listCompetitorPerformanceTopBrandsByTag', 'getCompetitorPerformanceTopBrandsByTag', 4],
+    ];
+
+    TREE_ROUTES.forEach(([handler, method, argIndex]) => {
+      it(`${handler} passes parentTag through untrimmed`, async () => {
+        await call(handler, `${DATES}&parentTag=${encodeURIComponent('category__ Events ')}`);
+        expect(serviceStub[method].firstCall.args[argIndex]).to.equal('category__ Events ');
+      });
+
+      const invalid = {
+        'an empty parentTag': 'parentTag=',
+        'a parentTag over 500 characters': `parentTag=${'t'.repeat(501)}`,
+        'a parentTag with a control character': 'parentTag=cat%0Aegory',
+        'a parentTag with DEL': 'parentTag=cat%7Fegory',
+        'a parentTag with a C1 control character': 'parentTag=cat%C2%85egory',
+        'a parentTag with U+009F': 'parentTag=cat%C2%9Fegory',
+        'a parentTag over 500 code points': `parentTag=${encodeURIComponent('😀'.repeat(501))}`,
+        'a repeated parentTag': 'parentTag=category&parentTag=origin',
+      };
+      Object.entries(invalid).forEach(([name, query]) => {
+        it(`${handler} 400s invalidParentTag on ${name} without building the service`, async () => {
+          const { res, body } = await call(handler, `${DATES}&${query}`);
+          expect(res.status).to.equal(400);
+          expect(body.error).to.equal('invalidParentTag');
+          expect(createElementsServiceStub).to.not.have.been.called;
+        });
+      });
+
+      it(`${handler} maps tagTreeUnavailable to 502`, async () => {
+        const error = new ErrorWithStatusCode('Tag Performance is too large to build its tag tree', 502);
+        error.code = 'tagTreeUnavailable';
+        serviceStub[method].rejects(error);
+        const { res, body, log } = await call(handler, DATES);
+        expect(res.status).to.equal(502);
+        expect(body).to.deep.equal({
+          error: 'tagTreeUnavailable',
+          message: 'Tag Performance is too large to build its tag tree',
+        });
+        expect(log.warn).to.have.been.calledWithMatch('tagTreeUnavailable');
+        expect(log.error).to.not.have.been.calledWithMatch('tagTreeUnavailable');
+      });
+
+      it(`${handler} still logs another mapped 5xx at error`, async () => {
+        const error = new ErrorWithStatusCode('Semrush admin key is not configured', 503);
+        error.code = 'configurationError';
+        serviceStub[method].rejects(error);
+        const { res, log } = await call(handler, DATES);
+        expect(res.status).to.equal(503);
+        expect(log.error).to.have.been.calledWithMatch('configurationError');
+        expect(log.warn).to.not.have.been.calledWithMatch('configurationError');
+      });
+    });
+
+    it('accepts a parentTag of exactly 500 characters', async () => {
+      const tag = 't'.repeat(500);
+      const { res } = await call('listCompetitorPerformanceTagPerformance', `${DATES}&parentTag=${tag}`);
+      expect(res.status).to.equal(200);
+      expect(serviceStub.getCompetitorPerformanceTagPerformance.firstCall.args[3]).to.equal(tag);
+    });
+
+    it('counts parentTag length in code points, not UTF-16 units', async () => {
+      const tag = '😀'.repeat(500);
+      const { res } = await call(
+        'listCompetitorPerformanceTagPerformance',
+        `${DATES}&parentTag=${encodeURIComponent(tag)}`,
+      );
+      expect(res.status).to.equal(200);
+      expect(serviceStub.getCompetitorPerformanceTagPerformance.firstCall.args[3]).to.equal(tag);
+    });
+
+    it('accepts non-control characters just outside the C1 range', async () => {
+      const tag = 'cat~\u00A0egory';
+      const { res } = await call(
+        'listCompetitorPerformanceTagPerformance',
+        `${DATES}&parentTag=${encodeURIComponent(tag)}`,
+      );
+      expect(res.status).to.equal(200);
+      expect(serviceStub.getCompetitorPerformanceTagPerformance.firstCall.args[3]).to.equal(tag);
+    });
+
+    it('ignores a repeated parentTag on a route without a tag tree', async () => {
+      const { res } = await call(
+        'listCompetitorPerformanceBrandRankings',
+        `${DATES}&parentTag=category&parentTag=origin`,
+      );
+      expect(res.status).to.equal(200);
     });
   });
 
@@ -478,6 +579,7 @@ describe('ElementsController — Competitor Performance (LLMO-9023)', () => {
         const [, , metric, page] = serviceStub[method].firstCall.args;
         expect(metric).to.equal('visibility');
         expect(page.sortColumns).to.deep.equal([`${column} ${defaultDirection}`]);
+        expect(page.defaultSort).to.equal(true);
       });
 
       it(`${handler} passes the selected metric and sort direction`, async () => {
@@ -485,6 +587,7 @@ describe('ElementsController — Competitor Performance (LLMO-9023)', () => {
         const [, , metric, page] = serviceStub[method].firstCall.args;
         expect(metric).to.equal('mentions');
         expect(page.sortColumns).to.deep.equal([`${column} desc`]);
+        expect(page.defaultSort).to.equal(false);
       });
 
       it(`${handler} 400s on an unknown metric`, async () => {

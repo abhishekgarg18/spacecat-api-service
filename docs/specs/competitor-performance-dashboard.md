@@ -5,7 +5,7 @@
 | **Status** | Draft |
 | **Author** | Char |
 | **Created** | 2026-11-06 |
-| **Updated** | 2026-11-07 |
+| **Updated** | 2026-11-07 (tag tree and totals) |
 | **Decided** | — |
 | **Approvers** | API and ABV MCP owners |
 | **Jira** | [LLMO-9023](https://jira.corp.adobe.com/browse/LLMO-9023) |
@@ -39,8 +39,8 @@ mapping. The Sentiment Analysis routes established the curated-dashboard pattern
 ### Desired state
 
 SpaceCat exposes eight dashboard-specific read routes. The compact dashboard includes every
-widget in its default view. The drill-down routes cover every other view and paginate the
-large tables at the Element request.
+widget in its default view. The drill-down routes cover every other view, page the large
+tables with an exact `total`, and show the tag tables as trees, as the Semrush UI does.
 
 ### Gap analysis
 
@@ -63,7 +63,7 @@ unchanged. The new family is the Semrush-dashboard parity surface.
 - Reproduce all seven widgets and every widget view.
 - Support model, tag, date, and comparison controls, and the brand control of Historical >
   Sentiment.
-- Paginate every large table at the Element request.
+- Page every large table with an exact `total`, and show the tag tables as trees.
 - Preserve successful blocks when independent dashboard blocks fail.
 - Keep Semrush credentials, Element UUIDs, filter grammar, and sort mappings in SpaceCat.
 - Keep the compact MCP result below 50 KB.
@@ -203,9 +203,13 @@ Route-specific fields:
 | List routes | `limit` | default 25, maximum 100 |
 | List routes | `offset` | default 0 |
 | List routes | `sortBy`, `sortDirection` | route allowlist; `asc` or `desc` |
+| `/tag-performance`, `/top-brands-by-tag` | `parentTag` | raw tag path, 1–500 characters; returns its children (absent: the root tags) |
 
 `brand` on any other view, an unknown `view`, `metric`, or `granularity`, or `day` for a span
-over 366 days returns 400 before transport.
+over 366 days returns 400 before transport. An empty or over-long `parentTag`, a repeated one,
+or one with C0 or C1 control characters returns 400 `invalidParentTag`. The length counts
+code points, as OpenAPI `maxLength` does. An unknown or leaf `parentTag` is not an error: it
+returns an empty page with `total: 0`.
 
 #### Sort allowlists
 
@@ -216,9 +220,16 @@ tie-breakers. Semrush accepts `sort_columns` only as strings such as `"sov desc"
 |---|---|---|
 | brand-rankings, date range | `shareOfVoice`→`sov`, `visibility`, `mentions`, `position`, `responsesWithMentions`→`responses_with_mentions`, `brand` | `order asc, sov desc, brand asc, domain asc` |
 | brand-rankings, start/end | `shareOfVoice`→`sov_end`, `shareOfVoiceChange`→`sov_diff`, `visibility`→`visibility_end`, `visibilityChange`→`visibility_diff`, `mentions`→`mentions_end`, `mentionsChange`→`mentions_diff`, `position`→`position_end`, `positionChange`→`position_diff`, `products`→`products_end`, `productsChange`→`products_diff`, `brand` | `order asc, sov_end desc, brand asc, domain asc` |
-| tag-performance | `prompts`, `tag` | `prompts desc, tag asc` |
+| tag-performance | `prompts`, `tag` | first appearance within the sibling set (Semrush UI order) |
 | top-brands-by-prompt | `prompt` | `prompt desc` |
-| top-brands-by-tag | `tag` | `tag asc` |
+| top-brands-by-tag | `tag` | first appearance within the sibling set (Semrush UI order) |
+
+Every table is now served from a full fetch and sorted in memory (see "Performance and
+errors"). Without `sortBy`, Brand Rankings applies its full default order including the
+`brand asc, domain asc` tie-breakers, so full ties do not depend on the vendor order (which is
+not confirmed to be stable). Top 5 by Prompt applies `prompt desc` with a stable sort. The
+tag routes order each sibling set by the first appearance of its subtree in the vendor's flat
+order. `sortBy` re-sorts only within the sibling set, with a stable sort.
 
 The Top 5 defaults match the Semrush UI. Verified live on the Comsol project, the UI sends no
 `sort_columns` for any of the six Top 5 Elements: the server orders tags ascending and prompts
@@ -283,6 +294,38 @@ competitors alphabetically. Because `order` is a group, not a rank, SpaceCat doe
   full fetch (see "Performance and errors").
 - **Empty brand cells.** A Tag Performance brand with no data under a tag has every metric
   `null` (50 of 200 brand cells on the first live page). SpaceCat passes them through.
+- **Tag tree.** Both tag tables are trees in the Semrush UI. The UI downloads the whole flat
+  table (no `pagination`, no `sort_columns`), splits each tag on `__`, shows the root tags,
+  and expands one level at a time in the order rows first appear. Verified live on
+  2026-11-06 (Comsol, ChatGPT, 30 days): Tag Performance roots are `category`, `tag`,
+  `$abv_tags$intent`, `origin`, `type`, `source`; Top 5 by Tag roots are `$abv_tags$intent`,
+  `category`, `origin`, `source`, `tag`, `type`. Both routes reproduced these orders and the
+  `category` children (Events, Industries, Comparison & Decision, …).
+- **Missing ancestors.** With a tag filter (`tagPath=category__Events`), the vendor returns
+  `category__Events` without a `category` row. The UI still shows `category` as an empty
+  parent. SpaceCat adds a filler row for every missing ancestor: `prompts` and every brand
+  metric `null` in Tag Performance, `brands: []` in Top 5 by Tag. Verified live: the filtered
+  tree is the `category` filler, then `Events`.
+- **Untagged rows.** A row whose `tag` is null or empty has no place in the tree, so both tag
+  routes leave it out of every sibling set and out of `total`.
+- **Verify-only items** (live, 2026-11-06).
+  - Brand Rankings, date range: the UI shows Brand, Share of Voice, Brand Visibility,
+    Avg. Position, and Mentions (5 of 5). "Mentions" is `responses_with_mentions` →
+    `responsesWithMentions` (Comsol 15,718), not `mentions` (36,774). The route returns both.
+  - Brand Rankings, start/end: the UI shows 7 of 10 columns: Brand → `brand`; Share of Voice →
+    `shareOfVoice.end`; Share of Voice Change → `shareOfVoice.change`; Avg. Position →
+    `position.end`; Position Change → `position.change`; Mentions →
+    `responses_with_mentions_end` → `responsesWithMentions` (Comsol 629, not `mentions_end`
+    1,613); Product Mentions → `products.end`.
+  - Tag Performance: the UI shows Mentions, SoV, and Visibility per brand and hides Prompts and
+    Position (25 of 41 columns). Mentions is the `sum mentions` pivot metric → `brands[].mentions`
+    (Ansys under `category`: 7,863).
+  - Top 5 tables: the UI shows Prompt or Tag plus Top-1 … Top-5 Brand and hides the five values
+    (6 of 11 columns).
+  - Historical: the default legend is the main brand plus benchmarks (Comsol, Ansys, Siemens,
+    Dassault Systèmes, Altair, Siemens Simcenter); `series` equals it.
+  - Concept matrix: the UI "Total" column is the row `mentions`. Concept headers are the raw
+    label with the first letter capitalised; SpaceCat returns the raw label.
 
 ### Field mapping
 
@@ -341,13 +384,15 @@ Every response carries the Sentiment `scope` envelope: `organizationId`, `brand`
 Each page returns:
 
 - `rows`;
-- `limit`;
 - `offset`;
+- `limit`;
+- `total`, the exact row count (tag routes: the sibling set);
 - `hasMore`;
-- `nextOffset` only when a later page may exist.
+- `nextOffset` only when a later page exists.
 
-Semrush does not return a row count, so server-paged pages have no `total`. The
-`tag-performance` route adds an exact `total` when it serves the page from a full fetch.
+Semrush returns no row count, so every table is fetched whole and paged in memory. `total` is
+absent only when Brand Rankings or Top 5 by Prompt fall back to server paging (see
+"Performance and errors"). The tag routes never fall back.
 
 Route responses:
 
@@ -359,21 +404,24 @@ Route responses:
 - **concept-mentions**: `rows: [{brand, domain, mentions, concepts: [{concept, mentions}]}]`.
   Rows are ordered by `mentions` descending, then `brand`. Concepts keep the `config.data`
   column order. The route returns the whole bounded matrix without paging.
-- **tag-performance**: a page of `{tag, label, prompts, brands}` rows. A brand cell with no data
-  under the tag has every metric `null`. The page has `total` when it comes from the full
-  fetch.
-- **top-brands-by-prompt** and **top-brands-by-tag**: `metric` and a page of
-  `{prompt | tag, brands}` rows.
+- **tag-performance**: a page of `{tag, label, level, hasChildren, prompts, brands}` rows, the
+  children of `parentTag` (the root tags when absent). `level` is the number of `__` segments
+  (roots are 1). `hasChildren` says whether `parentTag=<tag>` returns rows. A brand cell with no
+  data under the tag has every metric `null`; a filler row has `prompts: null` and every brand
+  metric `null`.
+- **top-brands-by-prompt**: `metric` and a page of `{prompt, brands}` rows.
+- **top-brands-by-tag**: `metric` and a page of `{tag, label, level, hasChildren, brands}` rows,
+  with the same tree rules. A filler row has `brands: []`.
 
 The dashboard returns:
 
 - `historical`: the Rankings view at the default granularity;
-- `brandRankings`: 10 date-range rows;
+- `brandRankings`: 10 date-range rows with `total`;
 - `conceptMentions`: the full bounded matrix;
 - `performanceChart`: one point per domain, merged from both scatter Elements by domain;
-- `tagPerformance`: 10 rows;
-- `topBrandsByPrompt`: 10 visibility rows;
-- `topBrandsByTag`: 10 visibility rows;
+- `tagPerformance`: the first 10 root tags with `total`;
+- `topBrandsByPrompt`: 10 visibility rows with `total`;
+- `topBrandsByTag`: the first 10 root tags (visibility) with `total`;
 - `partial` and safe block errors.
 
 Failed independent blocks are `null`. They are not empty successful arrays. If either scatter
@@ -415,12 +463,25 @@ new path parameters; `spaceCatId` and `brandId` are already classified.
 ### Performance and errors
 
 - Per-call timeout is 12 seconds.
-- The `tag-performance` route fetches the whole table in one unpaginated request within that
-  budget, capped at 2 MiB and 1,000 rows, sorts it in memory by the same `sort_columns` it
-  would send (numbers numerically, strings by code unit, missing values last, stable), and
-  slices the page. Over the byte or row cap it falls back to the server-paged request with the
-  time left, or fails with a 504 when less than 3 seconds is left. A full-fetch timeout is not
-  retried. The dashboard block stays server-paged at offset 0, the fast case.
+- Every table route and dashboard table block fetches the whole table in one unpaginated
+  request, as the Semrush UI does, capped at 5,000 rows and 4 MiB. It sorts in memory
+  (numbers numerically, strings by code unit, missing values last, stable) and slices the
+  page with an exact `total`.
+- Brand Rankings and Top 5 by Prompt give the full fetch 8 seconds. Over a cap or on that
+  timeout they fall back to the server-paged request without `total`, using the time left of
+  the 12-second budget. When less than 3 seconds is left, or on any other timeout, the route
+  fails with 502 `elementsUpstreamError`; a dashboard block reports the timeout as a block
+  error with status 504.
+- The tag routes need the whole table to build the tree, so they use the full 12 seconds and
+  have no flat fallback. Over a cap they fail with 502 `tagTreeUnavailable`; in the dashboard
+  that is a partial block error.
+- Measured payloads (Comsol, ChatGPT, 30 days, 2026-11-06): Brand Rankings 1,121 rows / 278 KiB
+  / 1.9 s; Start/End 402 / 188 KiB / 2.4 s; Top 5 by Prompt 702 / 460 KiB / 1.9 s; Tag
+  Performance 210 / 390 KiB / 3.6 s; Top 5 by Tag 212 / 109 KiB / 1.8 s. The caps leave about
+  4–10× headroom. Tag Performance is about 1.9 KiB per row (the pivot is about 40 brands
+  wide), so its 4 MiB cap binds near 2,200 rows, well before the 5,000-row cap.
+- The eight dashboard calls, at concurrency five from the Semrush page session, took
+  5.2–5.5 s across three runs; Concept Mentions alone took 5.2–5.5 s.
 - Per-call retries are zero.
 - Dashboard concurrency is five.
 - Eight dashboard calls need at most two bounded rounds.
@@ -452,7 +513,7 @@ parameters keep the public surface at eight routes while every Semrush view stay
 - [ ] Every widget is present in the compact dashboard in its default view.
 - [ ] Every other widget view is reachable through a drill-down route.
 - [ ] Model, tag, brand, date, and comparison filters match the captured requests.
-- [ ] Large tables support deterministic vendor-side pagination.
+- [ ] Large tables support deterministic pagination with an exact `total`.
 - [ ] Brand filter choices support bounded search.
 - [ ] Independent block failures preserve successful blocks.
 - [ ] One project auto-selects. Multiple projects return safe choices.
@@ -472,8 +533,11 @@ parameters keep the public surface at eight routes while every Semrush view stay
 - [ ] Pivot tests cover decoding, a missing column description, and a malformed description.
 - [ ] Top 5 tests cover flattening and dropped empty slots.
 - [ ] Scatter tests cover the merge by domain and the failure of one scatter call.
-- [ ] Pagination tests cover offsets 0 and 10, deterministic repeats, a short last page, and no
-      total.
+- [ ] Pagination tests cover offsets 0 and 10, deterministic repeats, a short last page, an
+      exact `total`, and no `total` on the server-paged fallback.
+- [ ] Tag tree tests cover roots, `parentTag` children, `level` and `hasChildren`, unknown and
+      leaf parents, filler rows for missing ancestors, sibling sorts, and 502
+      `tagTreeUnavailable` over the caps.
 - [ ] Invalid views, metrics, granularities, sorts, dates, incomplete pairs, and `brand` on a
       non-sentiment view fail before transport.
 - [ ] Controller tests cover organization, brand, activation, sub-workspace, and project
@@ -484,9 +548,10 @@ parameters keep the public surface at eight routes while every Semrush view stay
       malformed upstream responses.
 - [ ] `npm run lint`, `npm run type-check`, `npm run docs:lint`, `npm test`, and
       `git diff --check` pass.
-- [ ] Route values match the Semrush UI for Comsol (ChatGPT, last 30 days).
+- [x] Route values match the Semrush UI for Comsol (ChatGPT, last 30 days): totals (Brand
+      Rankings 1,121, Top 5 by Prompt 702), tag root and child orders, and the filtered tree.
 - [x] Tag Performance paged latency is re-measured. Paged calls past offset 0 took 9.3-12.4 s,
-      so the route uses a full fetch (2 MiB byte limit, in-memory sort and page).
+      so the route uses a full fetch (in-memory sort and page; caps now 5,000 rows / 4 MiB).
 
 ### Integration test coverage
 
@@ -518,8 +583,8 @@ network calls use their real integration paths.
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| Paged Tag Performance calls approach the 12-second budget | Confirmed | Medium | The route uses a full fetch (5.5-6.4 s, 400 KB for 210 tags) and falls back to server paging only over the byte or row cap |
-| Large tables (1,115 and 702 rows) | High | High | Vendor-side pagination |
+| Paged Tag Performance calls approach the 12-second budget | Confirmed | Medium | The route uses a full fetch (5.5-6.4 s, 400 KB for 210 tags) within the 12-second budget; over the 5,000-row / 4 MiB caps it fails with 502 `tagTreeUnavailable` (no flat fallback) |
+| Large tables (1,121 and 702 rows) | High | High | Full fetch capped at 5,000 rows and 4 MiB; Brand Rankings and Top 5 by Prompt fall back to vendor-side pagination; the tag trees fail with 502 `tagTreeUnavailable` |
 | Domain type cannot be filtered server-side | Confirmed | Low | Return `domainType` per row; offer no filter |
 | Public S2S Elements quota (100 requests per hour, 400 per day per workspace) | Medium | High | One dashboard load uses 8 calls; confirm the MCP transport path; prefer drill-down routes |
 | Pivot metadata changes | Low | Medium | Fail the block explicitly |
@@ -556,3 +621,4 @@ Resolved:
 | 2026-11-06 | Char | Top 5 defaults verified against the Semrush UI (`prompt desc`, `tag asc`); start/end visibility kept as a percentage; MCP transport deferred |
 | 2026-11-06 | Char | Live checks against prod: `filters.simple` replaces `typed_simple` (422); Brand Rankings default order matches Semrush; `rank` is the row position |
 | 2026-11-07 | Char | Tag Performance route uses a full fetch with an exact `total` after paged calls measured 9.3-12.4 s; empty brand cells documented |
+| 2026-11-07 | Char | Tag tree (`parentTag`, `level`, `hasChildren`, filler rows) on both tag routes; exact `total` on every table from a 5,000-row / 4 MiB full fetch; 502 `tagTreeUnavailable`; verify-only notes; live check against the Semrush UI |

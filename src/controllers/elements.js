@@ -32,6 +32,7 @@ import {
 import AdminRateLimitError from '../support/elements/admin-rate-limit-error.js';
 import { elementsRequestLogContext } from '../support/elements/request-log-context.js';
 import { createElementsService } from '../support/elements/elements-service.js';
+import { TAG_TREE_UNAVAILABLE } from '../support/elements/competitor-performance-service.js';
 import { fetchOwnedUrlsTraffic, mergeOwnedUrlsTraffic } from '../support/elements/owned-urls-traffic.js';
 import { parseAgentTypes } from './llmo/llmo-agent-types.js';
 import { mapWithConcurrency } from '../support/elements/concurrency.js';
@@ -278,9 +279,11 @@ function mapError(e, log, reqCtx, onMappedError) {
     const errorToken = hasText(e.code) ? e.code : errorTokenForStatus(status);
     // A 5xx raised here (e.g. a 503 configurationError for a missing S2S key) is
     // otherwise invisible server-side: only the caller sees it. 4xx stay unlogged
-    // (caller mistakes, and too noisy).
+    // (caller mistakes, and too noisy). A tag tree over the full-fetch caps is a known
+    // size limit rather than a fault, so it is logged at warn.
     if (status >= 500) {
-      log.error(`Elements controller error response ${JSON.stringify({
+      const level = errorToken === TAG_TREE_UNAVAILABLE ? 'warn' : 'error';
+      log[level](`Elements controller error response ${JSON.stringify({
         ...requestContext, status, error: errorToken, message: safeError(e.message),
       })}`);
     }
@@ -1852,7 +1855,45 @@ function resolveCompetitorPerformanceSort(route, query) {
     ? oneOf(query, 'sortBy', competitorPerformanceSortOptions(route))
     : undefined;
   const sortDirection = oneOf(query, 'sortDirection', SENTIMENT_ANALYSIS_SORT_DIRECTIONS, 'desc');
-  return buildCompetitorPerformanceSortColumns(route, sortBy, sortDirection);
+  return {
+    sortColumns: buildCompetitorPerformanceSortColumns(route, sortBy, sortDirection),
+    defaultSort: sortBy === undefined,
+  };
+}
+
+const COMPETITOR_PERFORMANCE_MAX_PARENT_TAG_LENGTH = 500;
+
+/**
+ * Resolves the tag tree's optional `parentTag`: a raw tag as returned in a row's `tag`
+ * (absent = the root rows). It is matched exactly, so it is not trimmed.
+ *
+ * @param {object} query
+ * @returns {string|undefined}
+ * @throws {ErrorWithStatusCode} 400 `invalidParentTag` when it is empty, longer than 500
+ *   characters (code points, as OpenAPI `maxLength` counts), not a string or contains a
+ *   C0 or C1 control character.
+ */
+function resolveCompetitorPerformanceParentTag(query) {
+  if (!Object.hasOwn(query, 'parentTag') || query.parentTag === undefined) {
+    return undefined;
+  }
+  const { parentTag } = query;
+  const characters = typeof parentTag === 'string' ? [...parentTag] : [];
+  const valid = characters.length > 0
+    && characters.length <= COMPETITOR_PERFORMANCE_MAX_PARENT_TAG_LENGTH
+    && characters.every((character) => {
+      const codePoint = character.codePointAt(0);
+      return codePoint >= 32 && (codePoint < 127 || codePoint > 159);
+    });
+  if (!valid) {
+    const error = new ErrorWithStatusCode(
+      `parentTag must be one tag of 1-${COMPETITOR_PERFORMANCE_MAX_PARENT_TAG_LENGTH} characters without control characters`,
+      400,
+    );
+    error.code = 'invalidParentTag';
+    throw error;
+  }
+  return parentTag;
 }
 
 function promptUsageParentWorkspace(organization) {
@@ -5264,7 +5305,8 @@ export default function ElementsController(context, log, env) {
         return auth.error;
       }
       const { workspaceId, brand } = auth;
-      const query = extractQuery(ctx);
+      // `parentTag` keeps every repeated value so the tag routes can reject a repeat.
+      const query = extractQuery(ctx, ['parentTag']);
       const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
       if (marketRes.error) {
         return marketRes.error;
@@ -5299,11 +5341,11 @@ export default function ElementsController(context, log, env) {
       const filters = resolveCompetitorPerformanceFilters(query, projectId);
       const options = extra(query);
       const route = typeof sortRoute === 'function' ? sortRoute(options) : sortRoute;
-      const page = resolveSourceAnalysisPage(
-        query,
-        resolveCompetitorPerformanceSort(route, query),
-        COMPETITOR_PERFORMANCE_DEFAULT_PAGE_SIZE,
-      );
+      const { sortColumns, defaultSort } = resolveCompetitorPerformanceSort(route, query);
+      const page = {
+        ...resolveSourceAnalysisPage(query, sortColumns, COMPETITOR_PERFORMANCE_DEFAULT_PAGE_SIZE),
+        defaultSort,
+      };
       const service = await buildService(ctx);
       const result = await fetchPage(service, {
         workspaceId, filters, page, ...options,
@@ -5441,13 +5483,16 @@ export default function ElementsController(context, log, env) {
 
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/tag-performance
-   * One page of Benchmarks Performance by Tag.
+   * One page of the Benchmarks Performance by Tag tree: the root rows, or the children
+   * of `parentTag`.
    */
   const listCompetitorPerformanceTagPerformance = (ctx) => competitorPerformancePage(
     ctx,
     'tagPerformance',
-    (service, { workspaceId, filters, page }) => service
-      .getCompetitorPerformanceTagPerformance(workspaceId, filters, page),
+    (service, {
+      workspaceId, filters, page, parentTag,
+    }) => service.getCompetitorPerformanceTagPerformance(workspaceId, filters, page, parentTag),
+    (query) => ({ parentTag: resolveCompetitorPerformanceParentTag(query) }),
   );
 
   const resolveTopMetric = (query) => ({
@@ -5469,15 +5514,25 @@ export default function ElementsController(context, log, env) {
 
   /**
    * GET .../serenity/competitor-performance/top-brands-by-tag
-   * One page of Top 5 Brands by Tag for the selected metric.
+   * One page of the Top 5 Brands by Tag tree for the selected metric: the root rows, or
+   * the children of `parentTag`.
    */
   const listCompetitorPerformanceTopBrandsByTag = (ctx) => competitorPerformancePage(
     ctx,
     'topBrandsByTag',
     (service, {
-      workspaceId, filters, page, metric,
-    }) => service.getCompetitorPerformanceTopBrandsByTag(workspaceId, filters, metric, page),
-    resolveTopMetric,
+      workspaceId, filters, page, metric, parentTag,
+    }) => service.getCompetitorPerformanceTopBrandsByTag(
+      workspaceId,
+      filters,
+      metric,
+      page,
+      parentTag,
+    ),
+    (query) => ({
+      ...resolveTopMetric(query),
+      parentTag: resolveCompetitorPerformanceParentTag(query),
+    }),
   );
   /* c8 ignore stop */
 

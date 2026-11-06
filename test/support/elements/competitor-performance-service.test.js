@@ -249,12 +249,158 @@ describe('createElementsService — Competitor Performance (LLMO-9023)', () => {
   });
 
   describe('paginated routes', () => {
-    it('fetches a brand rankings page with the requested sort', async () => {
-      const result = await service.getCompetitorPerformanceBrandRankings(WORKSPACE_ID, FILTERS, 'start-end', PAGE);
-      const call = callFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_START_END);
-      expect(call.args[2].pagination).to.deep.equal({ limit: 5, offset: 0, sort_columns: ['order asc'] });
-      expect(result.view).to.equal('start-end');
-      expect(result.rows[0].shareOfVoice.end).to.equal(0.4);
+    const FULL_FETCH_OPTIONS = { ...CALL_OPTIONS, maxResponseBytes: 4 * 1024 * 1024 };
+    const RANKINGS_FULL_FETCH_OPTIONS = { ...FULL_FETCH_OPTIONS, timeoutMs: 8000 };
+    const rankingsTable = (length) => ({
+      blocks: {
+        data: Array.from({ length }, (_, i) => ({ order: 1, brand: `B${i}`, sov: 1 - i / 10000 })),
+      },
+    });
+    const PAGED_RANKINGS = {
+      blocks: { data: [{ order: 1, brand: 'Paged', sov: 0.4 }] },
+    };
+
+    describe('brand rankings', () => {
+      const RANK_PAGE = Object.freeze({
+        limit: 2, offset: 1, sortColumns: ['sov desc', 'brand asc', 'domain asc'],
+      });
+
+      it('fetches the whole table once and pages it in memory with a total', async () => {
+        transport.fetchElement.resolves(rankingsTable(4));
+        const result = await service.getCompetitorPerformanceBrandRankings(
+          WORKSPACE_ID,
+          FILTERS,
+          'date-range',
+          RANK_PAGE,
+        );
+        expect(transport.fetchElement).to.have.been.calledOnce;
+        const [workspaceId, elementId, payload, options] = transport.fetchElement.firstCall.args;
+        expect(workspaceId).to.equal(WORKSPACE_ID);
+        expect(elementId).to.equal(ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_DATE_RANGE);
+        expect(payload).to.not.have.property('pagination');
+        expect(options).to.deep.equal(RANKINGS_FULL_FETCH_OPTIONS);
+        expect(result).to.include({
+          view: 'date-range', offset: 1, limit: 2, total: 4, hasMore: true, nextOffset: 3,
+        });
+        expect(result.rows.map((row) => [row.rank, row.brand])).to.deep.equal([
+          [2, 'B1'], [3, 'B2'],
+        ]);
+      });
+
+      it('returns the start-end view from the full fetch', async () => {
+        const result = await service.getCompetitorPerformanceBrandRankings(
+          WORKSPACE_ID,
+          FILTERS,
+          'start-end',
+          PAGE,
+        );
+        expect(callFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_START_END).args[2])
+          .to.not.have.property('pagination');
+        expect(result).to.include({
+          view: 'start-end', total: 1, hasMore: false,
+        });
+        expect(result).to.not.have.property('nextOffset');
+        expect(result.rows[0].shareOfVoice.end).to.equal(0.4);
+      });
+
+      it('falls back to server paging over the row cap', async () => {
+        transport.fetchElement.onFirstCall().resolves(rankingsTable(5001));
+        transport.fetchElement.onSecondCall().resolves(PAGED_RANKINGS);
+        const result = await service.getCompetitorPerformanceBrandRankings(
+          WORKSPACE_ID,
+          FILTERS,
+          'date-range',
+          RANK_PAGE,
+        );
+        expect(transport.fetchElement).to.have.been.calledTwice;
+        const [, , payload, options] = transport.fetchElement.secondCall.args;
+        expect(payload.pagination).to.deep.equal({
+          limit: 2, offset: 1, sort_columns: ['sov desc', 'brand asc', 'domain asc'],
+        });
+        expect(options.maxRetries).to.equal(0);
+        expect(options.timeoutMs).to.be.within(3000, 12000);
+        expect(options).to.not.have.property('maxResponseBytes');
+        expect(result).to.not.have.property('total');
+        expect(result.rows[0]).to.include({ rank: 2, brand: 'Paged' });
+        expect(log.info).to.have.been.calledWithMatch('over the row cap', {
+          workspaceId: WORKSPACE_ID, projectId: PROJECT_ID,
+        });
+      });
+
+      it('falls back to server paging over the byte limit', async () => {
+        transport.fetchElement.onFirstCall()
+          .rejects(new ElementsResponseTooLargeError(4 * 1024 * 1024, 'too large'));
+        transport.fetchElement.onSecondCall().resolves(PAGED_RANKINGS);
+        const result = await service.getCompetitorPerformanceBrandRankings(
+          WORKSPACE_ID,
+          FILTERS,
+          'date-range',
+          RANK_PAGE,
+        );
+        expect(transport.fetchElement).to.have.been.calledTwice;
+        expect(transport.fetchElement.secondCall.args[2]).to.have.property('pagination');
+        expect(result).to.not.have.property('total');
+        expect(log.info).to.have.been.calledWithMatch('over the byte limit', {
+          maxBytes: 4 * 1024 * 1024,
+        });
+      });
+
+      it('falls back to server paging with the time left after a full-fetch timeout', async () => {
+        const clock = sandbox.useFakeTimers({ now: 0, toFake: ['Date'] });
+        transport.fetchElement.onFirstCall().callsFake(async () => {
+          clock.tick(8000);
+          throw new ElementsTimeoutError(8000, 'timed out');
+        });
+        transport.fetchElement.onSecondCall().resolves(PAGED_RANKINGS);
+        const result = await service.getCompetitorPerformanceBrandRankings(
+          WORKSPACE_ID,
+          FILTERS,
+          'date-range',
+          RANK_PAGE,
+        );
+        expect(transport.fetchElement.secondCall.args[3]).to.deep.equal({
+          timeoutMs: 4000, maxRetries: 0,
+        });
+        expect(result).to.not.have.property('total');
+        expect(log.info).to.have.been.calledWithMatch('timed out', { durationMs: 8000 });
+      });
+
+      it('returns a 504 without a paged call when the budget is spent', async () => {
+        const clock = sandbox.useFakeTimers({ now: 0, toFake: ['Date'] });
+        transport.fetchElement.onFirstCall().callsFake(async () => {
+          clock.tick(9001);
+          throw new ElementsResponseTooLargeError(1, 'too large');
+        });
+        const error = await expect(service.getCompetitorPerformanceBrandRankings(
+          WORKSPACE_ID,
+          FILTERS,
+          'date-range',
+          RANK_PAGE,
+        )).to.be.rejectedWith(ElementsTransportError);
+        expect(error.status).to.equal(504);
+        expect(error.message).to.include('time budget exhausted');
+        expect(transport.fetchElement).to.have.been.calledOnce;
+      });
+
+      it('does not fall back on an upstream error', async () => {
+        const upstream = new ElementsTransportError(504, 'gateway timeout');
+        transport.fetchElement.rejects(upstream);
+        await expect(service.getCompetitorPerformanceBrandRankings(
+          WORKSPACE_ID,
+          FILTERS,
+          'date-range',
+          RANK_PAGE,
+        )).to.be.rejectedWith(upstream);
+        const rateLimited = new AdminRateLimitError('60');
+        transport.fetchElement.rejects(rateLimited);
+        await expect(service.getCompetitorPerformanceBrandRankings(
+          WORKSPACE_ID,
+          FILTERS,
+          'date-range',
+          RANK_PAGE,
+        )).to.be.rejectedWith(rateLimited);
+        expect(transport.fetchElement).to.have.been.calledTwice;
+      });
     });
 
     it('fetches the concept mentions pivot', async () => {
@@ -264,130 +410,199 @@ describe('createElementsService — Competitor Performance (LLMO-9023)', () => {
       expect(result.rows[0].concepts).to.deep.equal([{ concept: 'quality', mentions: 3 }]);
     });
 
-    describe('tag performance', () => {
-      const TAG_PAGE = Object.freeze({ limit: 1, offset: 1, sortColumns: ['prompts desc', 'tag asc'] });
-      const FULL_FETCH_OPTIONS = { ...CALL_OPTIONS, maxResponseBytes: 2 * 1024 * 1024 };
-      const tagTable = (length) => pivot(
-        [['k_a', 'Adobe', 'sum', 'mentions']],
-        Array.from({ length }, (_, i) => ({ tag: `tag__t${i}`, prompts: i, k_a: i })),
-      );
-
+    describe('top 5 brands by prompt', () => {
       it('fetches the whole table once and pages it in memory with a total', async () => {
-        transport.fetchElement.resolves(tagTable(3));
-        const result = await service
-          .getCompetitorPerformanceTagPerformance(WORKSPACE_ID, FILTERS, TAG_PAGE);
+        transport.fetchElement.resolves({
+          blocks: {
+            data: ['a', 'c', 'b'].map((prompt) => ({
+              prompt, top_1_brand: 'Adobe', top_1_brand_pm: 7,
+            })),
+          },
+        });
+        const result = await service.getCompetitorPerformanceTopBrandsByPrompt(
+          WORKSPACE_ID,
+          FILTERS,
+          'mentions',
+          { limit: 2, offset: 0, sortColumns: ['prompt desc'] },
+        );
+        const [, elementId, payload, options] = transport.fetchElement.firstCall.args;
+        expect(elementId).to.equal(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_MENTIONS);
+        expect(payload).to.not.have.property('pagination');
+        expect(options).to.deep.equal(RANKINGS_FULL_FETCH_OPTIONS);
+        expect(result).to.include({
+          metric: 'mentions', offset: 0, limit: 2, total: 3, hasMore: true, nextOffset: 2,
+        });
+        expect(result.rows.map((row) => row.prompt)).to.deep.equal(['c', 'b']);
+        expect(result.rows[0].brands[0].value).to.equal(7);
+      });
+
+      it('falls back to server paging over the byte limit', async () => {
+        transport.fetchElement.onFirstCall()
+          .rejects(new ElementsResponseTooLargeError(4 * 1024 * 1024, 'too large'));
+        const result = await service.getCompetitorPerformanceTopBrandsByPrompt(
+          WORKSPACE_ID,
+          FILTERS,
+          'mentions',
+          PAGE,
+        );
+        expect(transport.fetchElement.secondCall.args[2].pagination).to.deep.equal({
+          limit: 5, offset: 0, sort_columns: ['order asc'],
+        });
+        expect(result).to.not.have.property('total');
+        expect(result.rows[0].brands[0].value).to.equal(7);
+      });
+
+      it('falls back to server paging over the row cap', async () => {
+        transport.fetchElement.onFirstCall().resolves({
+          blocks: {
+            data: Array.from({ length: 5001 }, (_, i) => ({
+              prompt: `p${i}`, top_1_brand: 'Adobe', top_1_brand_pm: i,
+            })),
+          },
+        });
+        const result = await service.getCompetitorPerformanceTopBrandsByPrompt(
+          WORKSPACE_ID,
+          FILTERS,
+          'mentions',
+          PAGE,
+        );
+        expect(transport.fetchElement).to.have.been.calledTwice;
+        expect(transport.fetchElement.secondCall.args[2].pagination).to.deep.equal({
+          limit: 5, offset: 0, sort_columns: ['order asc'],
+        });
+        expect(result).to.not.have.property('total');
+        expect(result.rows[0].brands[0].value).to.equal(7);
+        expect(log.info).to.have.been.calledWithMatch('over the row cap');
+      });
+
+      it('falls back to server paging with the time left after a full-fetch timeout', async () => {
+        const clock = sandbox.useFakeTimers({ now: 0, toFake: ['Date'] });
+        transport.fetchElement.onFirstCall().callsFake(async () => {
+          clock.tick(8000);
+          throw new ElementsTimeoutError(8000, 'timed out');
+        });
+        const result = await service.getCompetitorPerformanceTopBrandsByPrompt(
+          WORKSPACE_ID,
+          FILTERS,
+          'mentions',
+          PAGE,
+        );
+        expect(transport.fetchElement).to.have.been.calledTwice;
+        expect(transport.fetchElement.secondCall.args[2]).to.have.property('pagination');
+        expect(transport.fetchElement.secondCall.args[3]).to.deep.equal({
+          timeoutMs: 4000, maxRetries: 0,
+        });
+        expect(result).to.not.have.property('total');
+        expect(log.info).to.have.been.calledWithMatch('timed out', { durationMs: 8000 });
+      });
+    });
+
+    describe('tag trees', () => {
+      const TAG_PAGE = Object.freeze({ limit: 1, offset: 1, sortColumns: ['prompts desc', 'tag asc'] });
+      const tagTable = (tags) => pivot(
+        [['k_a', 'Adobe', 'sum', 'mentions']],
+        tags.map((tag, i) => ({ tag, prompts: i, k_a: i })),
+      );
+      const TREE = ['category__Events', 'category', 'type', 'type__branded', 'origin'];
+
+      it('fetches the whole Tag Performance table and returns the children of parentTag', async () => {
+        transport.fetchElement.resolves(tagTable(TREE));
+        const result = await service.getCompetitorPerformanceTagPerformance(
+          WORKSPACE_ID,
+          FILTERS,
+          { ...TAG_PAGE, defaultSort: true },
+        );
         expect(transport.fetchElement).to.have.been.calledOnce;
-        const [workspaceId, elementId, payload, options] = transport.fetchElement.firstCall.args;
-        expect(workspaceId).to.equal(WORKSPACE_ID);
+        const [, elementId, payload, options] = transport.fetchElement.firstCall.args;
         expect(elementId).to.equal(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE);
         expect(payload).to.not.have.property('pagination');
         expect(options).to.deep.equal(FULL_FETCH_OPTIONS);
         expect(result).to.include({
           offset: 1, limit: 1, total: 3, hasMore: true, nextOffset: 2,
         });
-        expect(result.rows.map((row) => row.tag)).to.deep.equal(['tag__t1']);
-        expect(result.rows[0].brands[0].mentions).to.equal(1);
-      });
-
-      it('falls back to server paging over the row cap', async () => {
-        transport.fetchElement.onFirstCall().resolves(tagTable(1001));
-        transport.fetchElement.onSecondCall().resolves(RESPONSES[
-          ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE]);
-        const result = await service
-          .getCompetitorPerformanceTagPerformance(WORKSPACE_ID, FILTERS, TAG_PAGE);
-        expect(transport.fetchElement).to.have.been.calledTwice;
-        const [, , payload, options] = transport.fetchElement.secondCall.args;
-        expect(payload.pagination).to.deep.equal({
-          limit: 1, offset: 1, sort_columns: ['prompts desc', 'tag asc'],
+        expect(result.rows[0]).to.include({
+          tag: 'type', level: 1, hasChildren: true,
         });
-        expect(options.maxRetries).to.equal(0);
-        expect(options.timeoutMs).to.be.within(3000, 12000);
-        expect(options).to.not.have.property('maxResponseBytes');
-        expect(result).to.not.have.property('total');
-        expect(result.rows[0]).to.include({ tag: 'type__branded', prompts: 4 });
-        expect(log.info).to.have.been.calledWithMatch('over the row cap', {
-          workspaceId: WORKSPACE_ID, projectId: PROJECT_ID,
+
+        const children = await service.getCompetitorPerformanceTagPerformance(
+          WORKSPACE_ID,
+          FILTERS,
+          { ...TAG_PAGE, offset: 0 },
+          'category',
+        );
+        expect(children).to.include({ total: 1, hasMore: false });
+        expect(children.rows[0]).to.include({
+          tag: 'category__Events', label: 'Events', level: 2, hasChildren: false,
         });
       });
 
-      it('falls back to server paging over the byte limit', async () => {
-        transport.fetchElement.onFirstCall()
-          .rejects(new ElementsResponseTooLargeError(2 * 1024 * 1024, 'too large'));
-        transport.fetchElement.onSecondCall().resolves(RESPONSES[
-          ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE]);
-        const result = await service
-          .getCompetitorPerformanceTagPerformance(WORKSPACE_ID, FILTERS, TAG_PAGE);
-        expect(transport.fetchElement).to.have.been.calledTwice;
-        expect(transport.fetchElement.secondCall.args[2]).to.have.property('pagination');
-        expect(result.rows[0].tag).to.equal('type__branded');
-        expect(log.info).to.have.been.calledWithMatch('over the byte limit', {
-          maxBytes: 2 * 1024 * 1024,
+      it('returns an empty page for an unknown parentTag', async () => {
+        transport.fetchElement.resolves(tagTable(TREE));
+        const result = await service.getCompetitorPerformanceTagPerformance(
+          WORKSPACE_ID,
+          FILTERS,
+          TAG_PAGE,
+          'missing',
+        );
+        expect(result).to.deep.equal({
+          rows: [], offset: 1, limit: 1, total: 0, hasMore: false,
         });
       });
 
-      it('returns a 504 without a paged call when the budget is spent', async () => {
-        const clock = sandbox.useFakeTimers({ now: 0, toFake: ['Date'] });
-        transport.fetchElement.onFirstCall().callsFake(async () => {
-          clock.tick(9001);
-          throw new ElementsResponseTooLargeError(1, 'too large');
-        });
-        const error = await expect(service
-          .getCompetitorPerformanceTagPerformance(WORKSPACE_ID, FILTERS, TAG_PAGE))
-          .to.be.rejectedWith(ElementsTransportError);
-        expect(error.status).to.equal(504);
-        expect(error.message).to.include('time budget exhausted');
+      it('fails with tagTreeUnavailable over the row cap, without a flat fallback', async () => {
+        transport.fetchElement.resolves(tagTable(Array.from({ length: 5001 }, (_, i) => `t${i}`)));
+        const error = await expect(service.getCompetitorPerformanceTagPerformance(
+          WORKSPACE_ID,
+          FILTERS,
+          TAG_PAGE,
+        )).to.be.rejectedWith('Tag Performance is too large to build its tag tree');
+        expect(error.status).to.equal(502);
+        expect(error.code).to.equal('tagTreeUnavailable');
         expect(transport.fetchElement).to.have.been.calledOnce;
       });
 
-      it('gives the paged fallback only the time left', async () => {
-        const clock = sandbox.useFakeTimers({ now: 0, toFake: ['Date'] });
-        transport.fetchElement.onFirstCall().callsFake(async () => {
-          clock.tick(8000);
-          throw new ElementsResponseTooLargeError(1, 'too large');
-        });
-        transport.fetchElement.onSecondCall().resolves(RESPONSES[
-          ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE]);
-        await service.getCompetitorPerformanceTagPerformance(WORKSPACE_ID, FILTERS, TAG_PAGE);
-        expect(transport.fetchElement.secondCall.args[3]).to.deep.equal({
-          timeoutMs: 4000, maxRetries: 0,
-        });
+      it('fails with tagTreeUnavailable over the byte limit', async () => {
+        transport.fetchElement.rejects(new ElementsResponseTooLargeError(1, 'too large'));
+        const error = await expect(service.getCompetitorPerformanceTopBrandsByTag(
+          WORKSPACE_ID,
+          FILTERS,
+          'sov',
+          PAGE,
+        )).to.be.rejectedWith('Top 5 Brands by Tag is too large to build its tag tree');
+        expect(error.status).to.equal(502);
+        expect(error.code).to.equal('tagTreeUnavailable');
+        expect(transport.fetchElement).to.have.been.calledOnce;
       });
 
-      it('does not fall back on a full-fetch timeout or upstream error', async () => {
+      it('propagates a full-fetch timeout without a fallback', async () => {
         const timeout = new ElementsTimeoutError(12000, 'timed out');
         transport.fetchElement.rejects(timeout);
-        await expect(service
-          .getCompetitorPerformanceTagPerformance(WORKSPACE_ID, FILTERS, TAG_PAGE))
-          .to.be.rejectedWith(timeout);
-        const rateLimited = new AdminRateLimitError('60');
-        transport.fetchElement.rejects(rateLimited);
-        await expect(service
-          .getCompetitorPerformanceTagPerformance(WORKSPACE_ID, FILTERS, TAG_PAGE))
-          .to.be.rejectedWith(rateLimited);
-        expect(transport.fetchElement).to.have.been.calledTwice;
+        await expect(service.getCompetitorPerformanceTagPerformance(
+          WORKSPACE_ID,
+          FILTERS,
+          TAG_PAGE,
+        )).to.be.rejectedWith(timeout);
+        expect(transport.fetchElement).to.have.been.calledOnce;
       });
 
-      it('keeps the dashboard block on a server-paged request', async () => {
-        await service.getCompetitorPerformanceDashboard(WORKSPACE_ID, FILTERS, {
-          granularity: 'day', limit: 10,
+      it('fetches the Top 5 Brands by Tag Element for the metric as a tree', async () => {
+        const result = await service.getCompetitorPerformanceTopBrandsByTag(
+          WORKSPACE_ID,
+          FILTERS,
+          'sov',
+          PAGE,
+          'type',
+        );
+        const [, elementId, payload, options] = transport.fetchElement.firstCall.args;
+        expect(elementId).to.equal(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_SOV);
+        expect(payload).to.not.have.property('pagination');
+        expect(options).to.deep.equal(FULL_FETCH_OPTIONS);
+        expect(result).to.include({ metric: 'sov', total: 1, hasMore: false });
+        expect(result.rows[0]).to.deep.include({
+          tag: 'type__branded', label: 'branded', level: 2, hasChildren: false,
         });
-        const call = callFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE);
-        expect(call.args[2].pagination).to.deep.equal({
-          limit: 10, offset: 0, sort_columns: ['prompts desc', 'tag asc'],
-        });
-        expect(call.args[3]).to.deep.equal(CALL_OPTIONS);
+        expect(result.rows[0].brands[0].value).to.equal(0.3);
       });
-    });
-
-    it('fetches the Top 5 Element for the requested dimension and metric', async () => {
-      const byPrompt = await service.getCompetitorPerformanceTopBrandsByPrompt(WORKSPACE_ID, FILTERS, 'mentions', PAGE);
-      expect(byPrompt.rows[0].brands[0].value).to.equal(7);
-      const byTag = await service.getCompetitorPerformanceTopBrandsByTag(WORKSPACE_ID, FILTERS, 'sov', PAGE);
-      expect(byTag.rows[0].brands[0].value).to.equal(0.3);
-      expect(transport.fetchElement.getCalls().map((call) => call.args[1])).to.deep.equal([
-        ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_MENTIONS,
-        ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_SOV,
-      ]);
     });
 
     it('maps a malformed pivot to a 502 with the normalizer detail', async () => {
@@ -423,16 +638,30 @@ describe('createElementsService — Competitor Performance (LLMO-9023)', () => {
       });
       expect(transport.fetchElement.getCalls().map((call) => call.args[1]))
         .to.have.members(DASHBOARD_ELEMENTS);
-      const rankingsCall = callFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_DATE_RANGE);
-      expect(rankingsCall.args[2].pagination)
-        .to.deep.equal({ limit: 10, offset: 0, sort_columns: ['order asc', 'sov desc', 'brand asc', 'domain asc'] });
-      const topCall = callFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_VISIBILITY);
-      expect(topCall.args[2].pagination.sort_columns)
-        .to.deep.equal(['tag asc']);
+      [
+        ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_DATE_RANGE,
+        ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE,
+        ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_VISIBILITY,
+        ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_VISIBILITY,
+      ].forEach((elementId) => {
+        expect(callFor(elementId).args[2]).to.not.have.property('pagination');
+        expect(callFor(elementId).args[3].maxResponseBytes).to.equal(4 * 1024 * 1024);
+      });
       expect(callFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_HISTORICAL_RANKINGS).args[2].auto_bucketing)
         .to.equal('date');
       expect(result.partial).to.equal(false);
       expect(result).to.not.have.property('errors');
+      expect(result.brandRankings).to.include({ total: 1, hasMore: false });
+      expect(result.topBrandsByPrompt).to.include({ total: 1, hasMore: false });
+      // The only vendor tag is `type__branded`, so the root is the filler row `type`.
+      expect(result.tagPerformance).to.include({ total: 1, hasMore: false });
+      expect(result.tagPerformance.rows[0]).to.deep.include({
+        tag: 'type', level: 1, hasChildren: true, prompts: null,
+      });
+      expect(result.topBrandsByTag).to.include({ total: 1, hasMore: false });
+      expect(result.topBrandsByTag.rows[0]).to.deep.include({
+        tag: 'type', level: 1, hasChildren: true, brands: [],
+      });
       expect(result.performanceChart.points[0]).to.deep.equal({
         domain: 'adobe.com',
         shareOfVoice: 0.4,
@@ -444,6 +673,41 @@ describe('createElementsService — Competitor Performance (LLMO-9023)', () => {
         'historical', 'brandRankings', 'conceptMentions', 'performanceChart',
         'tagPerformance', 'topBrandsByPrompt', 'topBrandsByTag',
       ]);
+    });
+
+    it('returns only root rows in the dashboard tag blocks, in vendor order', async () => {
+      transport.fetchElement
+        .withArgs(WORKSPACE_ID, ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_VISIBILITY)
+        .resolves({
+          blocks: {
+            data: ['category__Events', 'type', 'category', 'origin', 'type__branded']
+              .map((tag) => ({ tag, top_1_brand: 'Adobe', top_1_brand_visibility: 0.9 })),
+          },
+        });
+      const result = await service.getCompetitorPerformanceDashboard(WORKSPACE_ID, FILTERS, {
+        granularity: 'day', limit: 2,
+      });
+      expect(result.topBrandsByTag).to.include({
+        total: 3, hasMore: true, nextOffset: 2,
+      });
+      expect(result.topBrandsByTag.rows.map((row) => [row.tag, row.level, row.hasChildren]))
+        .to.deep.equal([['category', 1, true], ['type', 1, true]]);
+    });
+
+    it('reports a tag block over the caps as tagTreeUnavailable', async () => {
+      transport.fetchElement
+        .withArgs(WORKSPACE_ID, ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE)
+        .rejects(new ElementsResponseTooLargeError(1, 'too large'));
+      const result = await service.getCompetitorPerformanceDashboard(WORKSPACE_ID, FILTERS, {
+        granularity: 'day', limit: 10,
+      });
+      expect(result.partial).to.equal(true);
+      expect(result.tagPerformance).to.equal(null);
+      expect(result.errors).to.deep.equal([{
+        block: 'tagPerformance',
+        status: 502,
+        message: 'Tag Performance is too large to build its tag tree (over 5000 rows or 4194304 bytes)',
+      }]);
     });
 
     it('reports failed blocks as null with typed errors', async () => {

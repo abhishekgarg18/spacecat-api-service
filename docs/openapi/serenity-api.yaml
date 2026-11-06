@@ -7911,6 +7911,20 @@ x-competitor-performance-models-parameter: &competitorPerformanceModelsParameter
   description: Alias for `model`; the same count, length, and character limits apply.
   schema: { type: string }
 
+x-competitor-performance-parent-tag-parameter: &competitorPerformanceParentTagParameter
+  name: parentTag
+  in: query
+  required: false
+  description: |
+    Selects one sibling set of the tag tree: a raw tag exactly as returned in
+    a row's `tag` (for example `category` or `category__AEC Industries`).
+    Absent returns the root rows (tags without `__`); present returns that
+    tag's direct children. An unknown tag, or a tag without children, returns
+    an empty page with `total: 0`. Not trimmed. An empty value, a repeated
+    one, one longer than 500 characters (code points), or one with a C0 or C1
+    control character is a 400 `invalidParentTag`.
+  schema: { type: string, minLength: 1, maxLength: 500 }
+
 x-competitor-performance-error-responses: &competitorPerformanceErrorResponses
   '400':
     description: |
@@ -7918,7 +7932,8 @@ x-competitor-performance-error-responses: &competitorPerformanceErrorResponses
       incomplete-pair, or over-long date range, a comparison window whose
       length differs from the primary window, an unknown `view`, `metric`,
       `granularity`, `sortBy`, or `sortDirection`, `granularity=day` for a
-      span over 366 days, `brand` on a non-sentiment Historical view, or (when
+      span over 366 days, `brand` on a non-sentiment Historical view, an
+      invalid `parentTag` (`invalidParentTag`), or (when
       `projectId` is omitted and the brand has more than one market) the safe
       `markets` choices to retry with.
     content:
@@ -7942,7 +7957,7 @@ x-competitor-performance-error-responses: &competitorPerformanceErrorResponses
   '429':
     $ref: './responses.yaml#/semrush-admin-rate-limited'
   '502':
-    description: Upstream returned a non-2xx response other than 404, or a response SpaceCat could not decode (for example, an unmapped pivot column).
+    description: Upstream returned a non-2xx response other than 404, timed out (including a table full fetch that used so much of the 12 s budget that its server-paged fallback could not run), or returned a response SpaceCat could not decode (for example, an unmapped pivot column). These are `elementsUpstreamError`. The tag tree routes also return `tagTreeUnavailable` when the whole tag table is over the full-fetch caps (5,000 rows or 4 MiB), since a flat page would not match the Semrush tree.
     content:
       application/json:
         schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -8018,8 +8033,12 @@ v2-serenity-competitor-performance-dashboard:
       the Historical Rankings chart at the default granularity, 10 Competitor
       Brand Rankings (date range) rows, the full bounded Benchmarks Mentions
       by Concept matrix, the Competitor Performance Chart (both scatter views
-      merged by domain), 10 Benchmarks Performance by Tag rows, and 10 Top 5
-      Brands by Prompt and by Tag rows (visibility).
+      merged by domain), the first 10 root rows of the Benchmarks Performance
+      by Tag tree, 10 Top 5 Brands by Prompt rows, and the first 10 root rows
+      of the Top 5 Brands by Tag tree (both visibility). Each table block is
+      served like its drill-down route with default sorting, so it carries an
+      exact `total` (absent only on a Brand Rankings or Top 5 Brands by Prompt
+      server-paged fallback).
       Independent per-block failures are reported via `errors`/`partial` — a
       failed block is `null`, never a success-shaped empty dataset. The
       Competitor Performance Chart is `null` when either scatter call fails.
@@ -8116,8 +8135,13 @@ v2-serenity-competitor-performance-brand-rankings:
       end, and change per metric, with the evaluated `window` when upstream
       reports it). Rows include every brand Semrush ranks, with `domainType`
       `main`, `benchmark`, or `other`; Semrush cannot filter by domain type.
-      No exact total is returned — `hasMore` is derived from the raw upstream
-      page length equalling the requested limit.
+
+      Like the Semrush UI, SpaceCat fetches the whole table in one request
+      and sorts and pages it in memory, so the page carries an exact `total`
+      and an exact `hasMore`. When the table is over the full-fetch caps
+      (5,000 rows or 4 MiB) or the full fetch times out, the page comes from
+      server paging instead: `total` is omitted and `hasMore` is true when
+      the raw upstream page filled the requested limit.
     operationId: listSerenityCompetitorPerformanceBrandRankings
     security:
       - session_token: []
@@ -8216,11 +8240,19 @@ v2-serenity-competitor-performance-tag-performance:
       position, decoded from the Semrush pivot. `tag` is the raw Semrush tag
       path; `label` is its display form.
 
-      SpaceCat fetches the whole table in one request and sorts and pages it
-      in memory, so the page carries an exact `total`. When the table is over
-      the full-fetch bounds (1,000 rows or 2 MiB), the page comes from server
-      paging instead and `total` is omitted. The dashboard's
-      `tagPerformance` block is always server-paged and has no `total`.
+      Rows form the Semrush UI's tag tree: a tag's parent is the tag minus its
+      last `__` segment. Without `parentTag` the page holds the root rows;
+      with it, that tag's direct children. Each row carries `level` and
+      `hasChildren`. Under a tag filter, an ancestor of a matching tag that
+      has no row of its own is returned as a filler row with null values (the
+      UI shows dashes), so the tree stays navigable. A row whose `tag` is null
+      or empty has no place in the tree and is left out of the page and of
+      `total`.
+
+      SpaceCat fetches the whole table in one request and sorts and pages the
+      sibling set in memory, so the page carries an exact `total`. Over the
+      full-fetch caps (5,000 rows or 4 MiB) the route fails with 502
+      `tagTreeUnavailable`; it never returns a flat page.
     operationId: listSerenityCompetitorPerformanceTagPerformance
     security:
       - session_token: []
@@ -8235,10 +8267,15 @@ v2-serenity-competitor-performance-tag-performance:
       - *sentimentAnalysisEndDateParameter
       - *sentimentAnalysisComparisonStartDateParameter
       - *sentimentAnalysisComparisonEndDateParameter
+      - *competitorPerformanceParentTagParameter
       - name: sortBy
         in: query
         required: false
-        description: Omitted uses `prompts desc, tag asc`.
+        description: |
+          Sorts within the sibling set. Omitted keeps the Semrush UI order:
+          siblings in the order their subtree first appears in the vendor's
+          flat rows (Comsol roots: `category`, `tag`, `$abv_tags$intent`,
+          `origin`, `type`, `source`).
         schema: { type: string, enum: [prompts, tag] }
       - *sentimentAnalysisSortDirectionParameter
       - *sentimentAnalysisLimitParameter
@@ -8259,7 +8296,14 @@ v2-serenity-competitor-performance-top-brands-by-prompt:
     description: |
       Returns a bounded page of prompts, each with up to five top brands
       ranked by the selected `metric`. Empty Semrush slots are dropped, so a
-      row can have fewer than five brands. No exact total is returned.
+      row can have fewer than five brands.
+
+      Like the Semrush UI, SpaceCat fetches the whole table in one request
+      and sorts and pages it in memory, so the page carries an exact `total`
+      and an exact `hasMore`. When the table is over the full-fetch caps
+      (5,000 rows or 4 MiB) or the full fetch times out, the page comes from
+      server paging instead: `total` is omitted and `hasMore` is true when
+      the raw upstream page filled the requested limit.
     operationId: listSerenityCompetitorPerformanceTopBrandsByPrompt
     security:
       - session_token: []
@@ -8305,7 +8349,20 @@ v2-serenity-competitor-performance-top-brands-by-tag:
     description: |
       Returns a bounded page of tags, each with up to five top brands ranked
       by the selected `metric`. Empty Semrush slots are dropped, so a row can
-      have fewer than five brands. No exact total is returned.
+      have fewer than five brands.
+
+      Rows form the Semrush UI's tag tree: a tag's parent is the tag minus its
+      last `__` segment. Without `parentTag` the page holds the root rows;
+      with it, that tag's direct children. Each row carries `level` and
+      `hasChildren`. Under a tag filter, an ancestor of a matching tag that
+      has no row of its own is returned as a filler row with no brands. A row
+      whose `tag` is null or empty has no place in the tree and is left out
+      of the page and of `total`.
+
+      SpaceCat fetches the whole table in one request and sorts and pages the
+      sibling set in memory, so the page carries an exact `total`. Over the
+      full-fetch caps (5,000 rows or 4 MiB) the route fails with 502
+      `tagTreeUnavailable`; it never returns a flat page.
     operationId: listSerenityCompetitorPerformanceTopBrandsByTag
     security:
       - session_token: []
@@ -8325,11 +8382,14 @@ v2-serenity-competitor-performance-top-brands-by-tag:
         required: false
         description: Ranking metric. Defaults to `visibility`.
         schema: { type: string, enum: [visibility, sov, mentions], default: visibility }
+      - *competitorPerformanceParentTagParameter
       - name: sortBy
         in: query
         required: false
         description: |
-          Omitted uses `tag asc`, the Semrush UI default (byte order). Brands
+          Sorts within the sibling set. Omitted keeps the Semrush UI order:
+          siblings in the order their subtree first appears in the vendor's
+          flat rows, which Semrush returns by `tag asc` (byte order). Brands
           within a row stay ranked by `metric`.
         schema: { type: string, enum: [tag] }
       - *sentimentAnalysisSortDirectionParameter

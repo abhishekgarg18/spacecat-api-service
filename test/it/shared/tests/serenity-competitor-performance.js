@@ -170,9 +170,18 @@ function defaultElementResponses() {
         ['k_0', 'Test Brand', 'sum', 'mentions'],
         ['k_1', 'Test Brand', 'avg', 'visibility'],
       ],
-      [{
-        tag: 'category__Brand', prompts: 4, k_0: 9, k_1: 0.5,
-      }],
+      // The vendor's flat order: a root can first appear through a descendant.
+      [
+        {
+          tag: 'category__Brand', prompts: 4, k_0: 9, k_1: 0.5,
+        },
+        {
+          tag: 'origin', prompts: 2, k_0: 1, k_1: 0.1,
+        },
+        {
+          tag: 'category', prompts: 6, k_0: 12, k_1: 0.6,
+        },
+      ],
     )],
     [ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_VISIBILITY, {
       blocks: {
@@ -197,17 +206,30 @@ function defaultElementResponses() {
           top_1_brand: 'Test Brand',
           top_1_brand_domain: 'test-brand.com',
           top_1_brand_pm: 7,
+        }, {
+          prompt: 'Does Rival work?',
+          top_1_brand: 'Rival',
+          top_1_brand_domain: 'rival.com',
+          top_1_brand_pm: 3,
         }],
       },
     }],
     [ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_VISIBILITY, {
       blocks: {
-        data: [{
-          tag: 'category__Brand',
-          top_1_brand: 'Test Brand',
-          top_1_brand_domain: 'test-brand.com',
-          top_1_brand_visibility: 0.9,
-        }],
+        data: [
+          {
+            tag: 'category',
+            top_1_brand: 'Test Brand',
+            top_1_brand_domain: 'test-brand.com',
+            top_1_brand_visibility: 0.8,
+          },
+          {
+            tag: 'category__Brand',
+            top_1_brand: 'Test Brand',
+            top_1_brand_domain: 'test-brand.com',
+            top_1_brand_visibility: 0.9,
+          },
+        ],
       },
     }],
   ]);
@@ -258,7 +280,12 @@ export default function competitorPerformanceIntegrationTests(
         if (!elementResponses.has(elementId)) {
           return new Response('Element fixture not found', { status: 404 });
         }
-        return new Response(JSON.stringify(elementResponses.get(elementId)), {
+        // A function fixture answers the full fetch and the paged fallback differently.
+        const fixture = elementResponses.get(elementId);
+        const responseBody = typeof fixture === 'function'
+          ? fixture(requestBody.render_data ?? requestBody)
+          : fixture;
+        return new Response(JSON.stringify(responseBody), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -278,7 +305,7 @@ export default function competitorPerformanceIntegrationTests(
       }
     });
 
-    it('returns every dashboard block from one request with ten-row tables', async () => {
+    it('returns every dashboard block from one request with ten-row tables and totals', async () => {
       const dashboard = await getHttpClient().s2sSentimentRead.get(`${base}/dashboard`);
       expect(dashboard.status).to.equal(200);
       expect(dashboard.body.partial).to.equal(false);
@@ -290,28 +317,32 @@ export default function competitorPerformanceIntegrationTests(
         .to.deep.equal(['Test Brand', 'Rival']);
       expect(dashboard.body.topBrandsByPrompt.rows[0].brands.map((b) => b.brand))
         .to.deep.equal(['Test Brand', 'Rival']);
+      expect(dashboard.body.brandRankings).to.include({
+        offset: 0, limit: 10, total: 1, hasMore: false,
+      });
+      expect(dashboard.body.topBrandsByPrompt).to.include({ total: 1, hasMore: false });
+      // The tag blocks are the root level of the tag tree.
+      expect(dashboard.body.tagPerformance.rows.map((r) => [r.tag, r.level, r.hasChildren]))
+        .to.deep.equal([['category', 1, true], ['origin', 1, false]]);
+      expect(dashboard.body.tagPerformance.total).to.equal(2);
+      expect(dashboard.body.topBrandsByTag.rows.map((r) => [r.tag, r.level, r.hasChildren]))
+        .to.deep.equal([['category', 1, true]]);
+      expect(dashboard.body.topBrandsByTag.total).to.equal(1);
       for (const elementId of [
         ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_DATE_RANGE,
         ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE,
         ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_VISIBILITY,
         ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_VISIBILITY,
       ]) {
-        const [request] = requestsFor(elementId);
-        expect(request, elementId).to.exist;
-        expect(request.body.pagination.limit, elementId).to.equal(10);
-        expect(request.body.pagination.offset, elementId).to.equal(0);
+        // One unpaginated full fetch per table, sorted and paged in memory.
+        const requests = requestsFor(elementId);
+        expect(requests, elementId).to.have.lengthOf(1);
+        const [request] = requests;
+        expect(request.body, elementId).to.not.have.property('pagination');
         // Semrush rejects `filters.typed_simple` with 422 on these Elements.
         expect(request.body.filters, elementId).to.have.all.keys('simple', 'advanced');
         expect(request.body.filters.simple.project_id, elementId).to.equal(request.body.project_id);
       }
-      // Brand Rankings follows the Semrush order: domain-type group, then share of voice.
-      expect(requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_DATE_RANGE)[0]
-        .body.pagination.sort_columns).to.deep.equal(['order asc', 'sov desc', 'brand asc', 'domain asc']);
-      // The Top 5 defaults match the Semrush UI order and are sent explicitly.
-      expect(requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_VISIBILITY)[0]
-        .body.pagination.sort_columns).to.deep.equal(['prompt desc']);
-      expect(requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_VISIBILITY)[0]
-        .body.pagination.sort_columns).to.deep.equal(['tag asc']);
       // The performance chart merges both scatters.
       expect(requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_SOV_CHANGES)).to.have.lengthOf(1);
       expect(requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_SHARE_OF_VOICE)).to.have.lengthOf(1);
@@ -350,16 +381,17 @@ export default function competitorPerformanceIntegrationTests(
       expect(elementRequests).to.have.lengthOf(0);
     });
 
-    it('forwards the page and the allowlisted sort to Semrush', async () => {
+    it('sorts and pages a full fetch in memory with an exact total', async () => {
       const page = await getHttpClient().s2sSentimentRead.get(
-        `${base}/top-brands-by-prompt?metric=mentions&limit=5&offset=5&sortBy=prompt&sortDirection=desc`,
+        `${base}/top-brands-by-prompt?metric=mentions&limit=1&offset=1&sortBy=prompt&sortDirection=asc`,
       );
       expect(page.status).to.equal(200);
-      expect(page.body.metric).to.equal('mentions');
-      expect(page.body.rows[0].brands).to.have.lengthOf(1);
+      expect(page.body).to.include({
+        metric: 'mentions', offset: 1, limit: 1, total: 2, hasMore: false,
+      });
+      expect(page.body.rows.map((r) => r.prompt)).to.deep.equal(['Is Test Brand good?']);
       const [request] = requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_MENTIONS);
-      expect(request.body.pagination).to.include({ limit: 5, offset: 5 });
-      expect(request.body.pagination.sort_columns[0]).to.equal('prompt desc');
+      expect(request.body).to.not.have.property('pagination');
 
       const rankings = await getHttpClient().s2sSentimentRead.get(
         `${base}/brand-rankings?view=start-end`,
@@ -368,15 +400,17 @@ export default function competitorPerformanceIntegrationTests(
       expect(requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_START_END))
         .to.have.lengthOf(1);
 
-      // Tag Performance fetches the whole table once and pages it in memory.
+      // Tag Performance pages the root level of the tag tree in vendor order.
       const tags = await getHttpClient().s2sSentimentRead.get(
         `${base}/tag-performance?limit=1&offset=0`,
       );
       expect(tags.status).to.equal(200);
       expect(tags.body).to.include({
-        offset: 0, limit: 1, total: 1, hasMore: false,
+        offset: 0, limit: 1, total: 2, hasMore: true, nextOffset: 1,
       });
-      expect(tags.body.rows[0]).to.include({ tag: 'category__Brand', prompts: 4 });
+      expect(tags.body.rows[0]).to.include({
+        tag: 'category', level: 1, hasChildren: true, prompts: 6,
+      });
       const [tagRequest] = requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE);
       expect(tagRequest.body).to.not.have.property('pagination');
 
@@ -386,6 +420,110 @@ export default function competitorPerformanceIntegrationTests(
       );
       expect(invalid.status).to.equal(400);
       expect(elementRequests).to.have.lengthOf(0);
+    });
+
+    it('returns the children of parentTag on both tag routes', async () => {
+      const tags = await getHttpClient().s2sSentimentRead.get(
+        `${base}/tag-performance?parentTag=category`,
+      );
+      expect(tags.status).to.equal(200);
+      expect(tags.body).to.include({ total: 1, hasMore: false });
+      expect(tags.body.rows[0]).to.include({
+        tag: 'category__Brand', label: 'Brand', level: 2, hasChildren: false, prompts: 4,
+      });
+
+      const top = await getHttpClient().s2sSentimentRead.get(
+        `${base}/top-brands-by-tag?parentTag=category`,
+      );
+      expect(top.status).to.equal(200);
+      expect(top.body.rows.map((r) => [r.tag, r.level, r.hasChildren]))
+        .to.deep.equal([['category__Brand', 2, false]]);
+
+      const leaf = await getHttpClient().s2sSentimentRead.get(
+        `${base}/tag-performance?parentTag=category__Brand`,
+      );
+      expect(leaf.status).to.equal(200);
+      expect(leaf.body).to.include({ total: 0, hasMore: false });
+      expect(leaf.body.rows).to.deep.equal([]);
+    });
+
+    it('returns a missing ancestor as a filler row with null values', async () => {
+      // Under a tag filter, Tag Performance returns only the matching tags.
+      elementResponses.set(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TAG_PERFORMANCE, pivot(
+        [['k_0', 'Test Brand', 'sum', 'mentions']],
+        [{ tag: 'category__Brand', prompts: 4, k_0: 9 }],
+      ));
+      const roots = await getHttpClient().s2sSentimentRead.get(`${base}/tag-performance`);
+      expect(roots.status).to.equal(200);
+      expect(roots.body.rows).to.deep.equal([{
+        tag: 'category',
+        label: 'category',
+        level: 1,
+        hasChildren: true,
+        prompts: null,
+        brands: [{
+          brand: 'Test Brand',
+          mentions: null,
+          prompts: null,
+          shareOfVoice: null,
+          visibility: null,
+          position: null,
+        }],
+      }]);
+    });
+
+    it('rejects an invalid parentTag before any Elements request', async () => {
+      for (const route of ['tag-performance', 'top-brands-by-tag']) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await getHttpClient().s2sSentimentRead.get(
+          `${base}/${route}?parentTag=`,
+        );
+        expect(response.status, route).to.equal(400);
+        expect(response.body.error, route).to.equal('invalidParentTag');
+      }
+      expect(elementRequests).to.have.lengthOf(0);
+    });
+
+    it('falls back to server paging without a total over the row cap', async () => {
+      const row = (index) => ({
+        brand: `Brand ${index}`, domain: `b${index}.com`, order: 2, sov: 0.1,
+      });
+      elementResponses.set(
+        ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_DATE_RANGE,
+        (body) => ({
+          blocks: {
+            data: body.pagination
+              ? [row(0), row(1)]
+              : Array.from({ length: 5001 }, (_, index) => row(index)),
+          },
+        }),
+      );
+      const response = await getHttpClient().s2sSentimentRead.get(
+        `${base}/brand-rankings?limit=2`,
+      );
+      expect(response.status).to.equal(200);
+      expect(response.body).to.include({
+        offset: 0, limit: 2, hasMore: true, nextOffset: 2,
+      });
+      expect(response.body).to.not.have.property('total');
+      expect(response.body.rows.map((r) => r.brand)).to.deep.equal(['Brand 0', 'Brand 1']);
+      const requests = requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_BRAND_RANKINGS_DATE_RANGE);
+      expect(requests).to.have.lengthOf(2);
+      expect(requests[0].body).to.not.have.property('pagination');
+      expect(requests[1].body.pagination).to.include({ limit: 2, offset: 0 });
+      expect(requests[1].body.pagination.sort_columns)
+        .to.deep.equal(['order asc', 'sov desc', 'brand asc', 'domain asc']);
+    });
+
+    it('returns 502 tagTreeUnavailable over the row cap with no flat fallback', async () => {
+      elementResponses.set(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_VISIBILITY, {
+        blocks: { data: Array.from({ length: 5001 }, (_, index) => ({ tag: `tag__${index}` })) },
+      });
+      const response = await getHttpClient().s2sSentimentRead.get(`${base}/top-brands-by-tag`);
+      expect(response.status).to.equal(502);
+      expect(response.body.error).to.equal('tagTreeUnavailable');
+      expect(requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_TAG_VISIBILITY))
+        .to.have.lengthOf(1);
     });
 
     it('forbids an S2S caller without brand:read before any Elements request', async () => {

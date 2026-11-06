@@ -38,8 +38,8 @@ import {
  *    (Semrush returns 422 on one).
  *  - `auto_bucketing` is sent only for the three Historical Elements, which honour it.
  *  - `pagination` (`sort_columns` as `"column dir"` strings; the object form returns 422) is
- *    sent only for the paginated tables. The Historical, scatter and Concept Mentions
- *    Elements are fetched unpaginated.
+ *    sent only for the server-paged fallback of Brand Rankings and Top 5 Brands by Prompt.
+ *    Every other request, including the table full fetches, is unpaginated, as in the UI.
  */
 
 /** @typedef {'rankings'|'sources'|'sentiment'} CompetitorPerformanceHistoricalView */
@@ -190,7 +190,9 @@ export function buildCompetitorPerformanceSortColumns(route, sortBy, direction =
  * @typedef {object} CompetitorPerformancePage
  * @property {number} limit
  * @property {number} offset
- * @property {string[]} sortColumns
+ * @property {string[]} sortColumns - The route's resolved `sort_columns`.
+ * @property {boolean} [defaultSort] - True when the caller gave no `sortBy`; a full fetch
+ *   then keeps the vendor order (see {@link fullFetchSortColumns}).
  */
 
 function orFilter(values, column) {
@@ -443,6 +445,225 @@ export function normalizeCompetitorPerformanceHistorical(view, raw, granularity,
   };
 }
 
+// ─── Full fetch ─────────────────────────────────────────────────────────────
+
+/**
+ * Row cap for a table full fetch. At or below it, SpaceCat downloads the whole table (as
+ * the Semrush UI does), sorts and pages it in memory and returns an exact `total`. Above
+ * it, Brand Rankings and Top 5 Brands by Prompt fall back to server paging without
+ * `total`, and the tag tree routes fail with `tagTreeUnavailable`.
+ */
+export const COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_ROWS = 5000;
+
+/**
+ * Byte limit on an unpaginated table request. Measured on 2026-11-06 for Comsol: Brand
+ * Rankings date-range 1,121 rows / 278 KiB, start/end 402 rows / 188 KiB, Top 5 Brands by
+ * Prompt 702 rows / 460 KiB, Top 5 Brands by Tag 212 rows / 109 KiB and Tag Performance
+ * 210 rows / 390 KiB (about 1.9 KiB per row; the pivot is about 40 brands wide, so this
+ * limit binds near 2,200 Tag Performance rows, before the row cap). A body over the limit
+ * is cancelled and treated like a row-cap overflow.
+ */
+export const COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * In-memory order of a full fetch without `sortBy`. The Semrush UI requests the tables
+ * without `sort_columns` and shows the rows in the vendor's default order. For Brand
+ * Rankings and Top 5 Brands by Prompt that order equals the route's primary default
+ * columns. Brand Rankings also applies the server-paged tie-break (`brand`, `domain`), so
+ * full ties are deterministic rather than dependent on the vendor order. The tag routes
+ * keep the tree's first-appearance order (see {@link competitorPerformanceTagTree}).
+ */
+const FULL_FETCH_DEFAULT_SORT_COLUMNS = Object.freeze({
+  dateRangeRankings: Object.freeze(['order asc', 'sov desc', 'brand asc', 'domain asc']),
+  startEndRankings: Object.freeze(['order asc', 'sov_end desc', 'brand asc', 'domain asc']),
+  tagPerformance: Object.freeze([]),
+  topBrandsByPrompt: Object.freeze(['prompt desc']),
+  topBrandsByTag: Object.freeze([]),
+});
+
+function sortValueType(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return 0;
+  }
+  return typeof value === 'string' ? 1 : 2;
+}
+
+/**
+ * Compares two raw values in one sort direction: numbers numerically, strings by code
+ * unit (locale-independent, like the Semrush server). Numbers sort before strings, and a
+ * missing or non-finite value sorts last in either direction.
+ */
+function compareSortValues(x, y, direction) {
+  const typeX = sortValueType(x);
+  const typeY = sortValueType(y);
+  if (typeX !== typeY) {
+    return typeX - typeY;
+  }
+  if (typeX === 2 || x === y) {
+    return 0;
+  }
+  let ascending = x < y ? -1 : 1;
+  if (typeX === 0) {
+    ascending = x - y;
+  }
+  return direction === 'desc' ? -ascending : ascending;
+}
+
+/**
+ * Sorts raw rows in memory by Semrush `sort_columns` (`"column dir"` strings), so a
+ * full-fetch page has the order a server-paged request with the same columns would have.
+ * The sort is stable, so full ties keep the server order. Returns a new array.
+ *
+ * @param {object[]} rows
+ * @param {string[]} sortColumns
+ * @returns {object[]}
+ */
+export function sortCompetitorPerformanceRows(rows, sortColumns) {
+  const keys = sortColumns.map((entry) => {
+    const split = entry.lastIndexOf(' ');
+    return { column: entry.slice(0, split), direction: entry.slice(split + 1) };
+  });
+  return [...rows].sort((a, b) => {
+    for (const { column, direction } of keys) {
+      const result = compareSortValues(a[column], b[column], direction);
+      if (result !== 0) {
+        return result;
+      }
+    }
+    return 0;
+  });
+}
+
+/**
+ * The in-memory sort columns of a full-fetch page: the vendor order without `sortBy`
+ * (`page.defaultSort`), else the route's resolved `sort_columns`.
+ *
+ * @param {CompetitorPerformanceSortRoute} route
+ * @param {CompetitorPerformancePage} page
+ * @returns {string[]}
+ */
+function fullFetchSortColumns(route, page) {
+  return page.defaultSort ? FULL_FETCH_DEFAULT_SORT_COLUMNS[route] : page.sortColumns;
+}
+
+/**
+ * The rows of an unpaginated table response, or `undefined` over
+ * {@link COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_ROWS}.
+ */
+function fullFetchRows(raw) {
+  const rows = dataRows(raw);
+  return rows.length > COMPETITOR_PERFORMANCE_FULL_FETCH_MAX_ROWS ? undefined : rows;
+}
+
+/**
+ * Slices one page from a fully loaded, already ordered row set. `total` is the exact row
+ * count, `hasMore` is `offset + rows.length < total`, and `nextOffset` is present only
+ * when `hasMore`.
+ *
+ * @param {object[]} rows
+ * @param {CompetitorPerformancePage} page
+ * @returns {{rows: object[], offset: number, limit: number, total: number,
+ *   hasMore: boolean, nextOffset?: number}}
+ */
+function fullFetchEnvelope(rows, page) {
+  const { offset, limit } = page;
+  const slice = rows.slice(offset, offset + limit);
+  const hasMore = offset + slice.length < rows.length;
+  return {
+    rows: slice,
+    offset,
+    limit,
+    total: rows.length,
+    hasMore,
+    ...(hasMore ? { nextOffset: offset + slice.length } : {}),
+  };
+}
+
+function tagParent(segments) {
+  return segments.length > 1 ? segments.slice(0, -1).join(SEP) : undefined;
+}
+
+/**
+ * Builds the Semrush UI tag tree from a flat tag table and returns one sibling set. A
+ * row's parent is its tag minus the last `__` segment; rows without a non-empty string
+ * `tag` are dropped. Without `parentTag` the set is the root rows (no `__`), else the
+ * rows whose parent is exactly `parentTag` (an unknown or leaf `parentTag` yields none).
+ * A missing ancestor becomes a filler row `{ tag }` with no values, as in the UI.
+ *
+ * Sibling order is the UI's: the first appearance of any node of the sibling's subtree
+ * (itself or a descendant) in the vendor's flat order, so a root first seen through
+ * `category__Events` comes before `tag` even when its own row is later. Verified live on
+ * 2026-11-06 for both tag tables.
+ *
+ * @param {object[]} rows - Raw rows in the vendor order.
+ * @param {string} [parentTag]
+ * @returns {{siblings: object[], hasChildren: (tag: string) => boolean,
+ *   level: (tag: string) => number}}
+ */
+export function competitorPerformanceTagTree(rows, parentTag) {
+  const tagged = rows.filter((row) => typeof row.tag === 'string' && row.tag.length > 0);
+  const firstSeen = new Map();
+  const parents = new Set();
+  const segmentsOf = new Map();
+  tagged.forEach((row, index) => {
+    const segments = row.tag.split(SEP);
+    segmentsOf.set(row.tag, segments);
+    let prefix = '';
+    for (let depth = 1; depth <= segments.length; depth += 1) {
+      prefix = depth === 1 ? segments[0] : `${prefix}${SEP}${segments[depth - 1]}`;
+      if (!firstSeen.has(prefix)) {
+        firstSeen.set(prefix, index);
+      }
+      if (depth < segments.length) {
+        parents.add(prefix);
+      }
+    }
+  });
+  // A tag filter can drop an ancestor row (Tag Performance returns only the matching
+  // tags). The UI then shows the ancestor as a filler row without values; do the same.
+  const fillers = [...firstSeen.keys()]
+    .filter((prefix) => !segmentsOf.has(prefix))
+    .map((prefix) => {
+      segmentsOf.set(prefix, prefix.split(SEP));
+      return { tag: prefix };
+    });
+  const siblings = [...tagged, ...fillers]
+    .filter((row) => tagParent(segmentsOf.get(row.tag)) === parentTag)
+    .map((row) => ({ row, order: firstSeen.get(row.tag) }))
+    .sort((a, b) => a.order - b.order)
+    .map(({ row }) => row);
+  return {
+    siblings,
+    // Only a tag the caller can send back as `parentTag` can be expanded: an empty tag
+    // (a filler for a leading `__`) is not a valid `parentTag`, and a longer one is
+    // returned truncated.
+    hasChildren: (tag) => tag.length > 0 && tag.length <= MAX_LABEL_LENGTH && parents.has(tag),
+    level: (tag) => segmentsOf.get(tag).length,
+  };
+}
+
+/**
+ * One page of a tag tree from the UNPAGINATED response: the sibling set of `parentTag`
+ * (roots when absent), sorted within the set, paged with an exact `total`, each row with
+ * `level` and `hasChildren`. Returns `undefined` over the row cap.
+ */
+function tagTreePage(raw, page, route, parentTag, mapRow) {
+  const rows = fullFetchRows(raw);
+  if (!rows) {
+    return undefined;
+  }
+  const tree = competitorPerformanceTagTree(rows, parentTag);
+  const sorted = sortCompetitorPerformanceRows(tree.siblings, fullFetchSortColumns(route, page));
+  const envelope = fullFetchEnvelope(sorted, page);
+  return {
+    ...envelope,
+    rows: envelope.rows.map((row) => mapRow(row, {
+      level: tree.level(row.tag),
+      hasChildren: tree.hasChildren(row.tag),
+    })),
+  };
+}
+
 // ─── Brand Rankings ─────────────────────────────────────────────────────────
 
 function rankingIdentity(row, rank) {
@@ -485,13 +706,32 @@ function normalizeStartEndRankingRow(row, rank) {
   };
 }
 
+function rankingsShape(view) {
+  return {
+    normalize: view === 'start-end' ? normalizeStartEndRankingRow : normalizeDateRangeRankingRow,
+    evaluatedWindow: (raw) => (view === 'start-end' ? sentimentChangesWindow(raw) : undefined),
+  };
+}
+
+function rankingsBody(view, raw, envelope, offset) {
+  const { normalize, evaluatedWindow } = rankingsShape(view);
+  const window = evaluatedWindow(raw);
+  return {
+    view,
+    ...envelope,
+    rows: envelope.rows.map((row, index) => normalize(row, offset + index + 1)),
+    ...(window ? { window } : {}),
+  };
+}
+
 /**
- * Normalizes one Brand Rankings page. `rank` is the row's 1-based position in the
- * returned order (`offset + index + 1`); Semrush's `order` column is a domain-type group
- * (1 = main, 2 = benchmark, 3 = other), not a rank. Start/end values are returned as
- * Semrush sends them: `visibility` there is a whole percentage, unlike the date-range fraction. A
- * start/end page carries `window` only when Semrush reports a valid evaluated window
- * (the Sentiment Analysis LLMO-8524 rule).
+ * Normalizes one server-paged Brand Rankings page (the over-cap fallback; no `total`).
+ * `rank` is the row's 1-based position in the returned order (`offset + index + 1`);
+ * Semrush's `order` column is a domain-type group (1 = main, 2 = benchmark, 3 = other),
+ * not a rank. Start/end values are returned as Semrush sends them: `visibility` there is
+ * a whole percentage, unlike the date-range fraction. A start/end page carries `window`
+ * only when Semrush reports a valid evaluated window (the Sentiment Analysis LLMO-8524
+ * rule).
  *
  * @param {CompetitorPerformanceRankingsView} view
  * @param {object} raw
@@ -499,15 +739,28 @@ function normalizeStartEndRankingRow(row, rank) {
  * @returns {object}
  */
 export function normalizeCompetitorPerformanceRankingsPage(view, raw, page) {
-  const envelope = pageEnvelope(raw, page);
-  const normalize = view === 'start-end' ? normalizeStartEndRankingRow : normalizeDateRangeRankingRow;
-  const evaluatedWindow = view === 'start-end' ? sentimentChangesWindow(raw) : undefined;
-  return {
-    view,
-    ...envelope,
-    rows: envelope.rows.map((row, index) => normalize(row, page.offset + index + 1)),
-    ...(evaluatedWindow ? { window: evaluatedWindow } : {}),
-  };
+  return rankingsBody(view, raw, pageEnvelope(raw, page), page.offset);
+}
+
+/**
+ * Builds a Brand Rankings page from the UNPAGINATED response: sorted in memory (see
+ * {@link fullFetchSortColumns}), sliced, with an exact `total`. `rank` is the 1-based
+ * position in the sorted full set. Returns `undefined` over the row cap, so the caller
+ * falls back to server paging.
+ *
+ * @param {CompetitorPerformanceRankingsView} view
+ * @param {object} raw
+ * @param {CompetitorPerformancePage} page
+ * @returns {object|undefined}
+ */
+export function normalizeCompetitorPerformanceRankingsFullFetch(view, raw, page) {
+  const rows = fullFetchRows(raw);
+  if (!rows) {
+    return undefined;
+  }
+  const route = view === 'start-end' ? 'startEndRankings' : 'dateRangeRankings';
+  const sorted = sortCompetitorPerformanceRows(rows, fullFetchSortColumns(route, page));
+  return rankingsBody(view, raw, fullFetchEnvelope(sorted, page), page.offset);
 }
 
 // ─── Pivots ─────────────────────────────────────────────────────────────────
@@ -654,114 +907,24 @@ function tagPerformanceRowMapper(raw) {
 }
 
 /**
- * Normalizes one server-paged Tag Performance page (a tag × brand pivot). A malformed
+ * Builds one Tag Performance tree page (a tag × brand pivot) from the UNPAGINATED
+ * response: the sibling set of `parentTag` (roots when absent) with an exact `total`, each
+ * row with `level` and `hasChildren`. Returns `undefined` over the row cap. A malformed
  * pivot throws.
  *
  * @param {object} raw
  * @param {CompetitorPerformancePage} page
- * @returns {object}
- */
-export function normalizeCompetitorPerformanceTagPerformancePage(raw, page) {
-  const mapRow = tagPerformanceRowMapper(raw);
-  const envelope = pageEnvelope(raw, page);
-  return { ...envelope, rows: envelope.rows.map(mapRow) };
-}
-
-/**
- * Row cap for the Tag Performance full fetch. At or below it, SpaceCat downloads the whole
- * table and returns an exact `total`; above it, the route falls back to server paging.
- */
-export const COMPETITOR_PERFORMANCE_TAG_FULL_FETCH_MAX_ROWS = 1000;
-
-/**
- * Byte limit on the unpaginated Tag Performance request. Measured on 2026-11-07: 210 tag
- * rows were 400 KB (about 1.9 KB per row; the pivot is about 40 brands wide), so 2 MiB
- * covers the row cap for a pivot of that width. A body over the limit is cancelled and the
- * route falls back to server paging.
- */
-export const COMPETITOR_PERFORMANCE_TAG_FULL_FETCH_MAX_BYTES = 2 * 1024 * 1024;
-
-function sortValueType(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return 0;
-  }
-  return typeof value === 'string' ? 1 : 2;
-}
-
-/**
- * Compares two raw values in one sort direction: numbers numerically, strings by code
- * unit (locale-independent, like the Semrush server). Numbers sort before strings, and a
- * missing or non-finite value sorts last in either direction.
- */
-function compareSortValues(x, y, direction) {
-  const typeX = sortValueType(x);
-  const typeY = sortValueType(y);
-  if (typeX !== typeY) {
-    return typeX - typeY;
-  }
-  if (typeX === 2 || x === y) {
-    return 0;
-  }
-  let ascending = x < y ? -1 : 1;
-  if (typeX === 0) {
-    ascending = x - y;
-  }
-  return direction === 'desc' ? -ascending : ascending;
-}
-
-/**
- * Sorts raw rows in memory by Semrush `sort_columns` (`"column dir"` strings), so a
- * full-fetch page has the order a server-paged request with the same columns would have.
- * The sort is stable, so full ties keep the server order. Returns a new array.
- *
- * @param {object[]} rows
- * @param {string[]} sortColumns
- * @returns {object[]}
- */
-export function sortCompetitorPerformanceRows(rows, sortColumns) {
-  const keys = sortColumns.map((entry) => {
-    const split = entry.lastIndexOf(' ');
-    return { column: entry.slice(0, split), direction: entry.slice(split + 1) };
-  });
-  return [...rows].sort((a, b) => {
-    for (const { column, direction } of keys) {
-      const result = compareSortValues(a[column], b[column], direction);
-      if (result !== 0) {
-        return result;
-      }
-    }
-    return 0;
-  });
-}
-
-/**
- * Builds a Tag Performance page from the UNPAGINATED Element response: the rows sorted in
- * memory by `page.sortColumns`, then sliced by `offset`/`limit`. The whole table is in
- * memory, so `total` and `hasMore` are exact. Returns `undefined` when upstream returned
- * more than {@link COMPETITOR_PERFORMANCE_TAG_FULL_FETCH_MAX_ROWS} rows, so the caller
- * falls back to server paging. A malformed pivot throws.
- *
- * @param {object} raw
- * @param {CompetitorPerformancePage} page
+ * @param {string} [parentTag]
  * @returns {object|undefined}
  */
-export function normalizeCompetitorPerformanceTagPerformanceFullFetch(raw, page) {
-  const rows = dataRows(raw);
-  if (rows.length > COMPETITOR_PERFORMANCE_TAG_FULL_FETCH_MAX_ROWS) {
-    return undefined;
-  }
+export function normalizeCompetitorPerformanceTagPerformanceTree(raw, page, parentTag) {
   const mapRow = tagPerformanceRowMapper(raw);
-  const sorted = sortCompetitorPerformanceRows(rows, page.sortColumns);
-  const { offset, limit } = page;
-  const hasMore = offset + limit < sorted.length;
-  return {
-    rows: sorted.slice(offset, offset + limit).map(mapRow),
-    offset,
-    limit,
-    total: sorted.length,
-    hasMore,
-    ...(hasMore ? { nextOffset: offset + limit } : {}),
-  };
+  return tagTreePage(raw, page, 'tagPerformance', parentTag, (row, tree) => {
+    const { tag, label, ...rest } = mapRow(row);
+    return {
+      tag, label, ...tree, ...rest,
+    };
+  });
 }
 
 // ─── Top 5 ──────────────────────────────────────────────────────────────────
@@ -786,26 +949,66 @@ function topBrands(row, metric) {
   return brands;
 }
 
+function topPromptRow(metric) {
+  return (row) => ({ prompt: text(row.prompt, MAX_PROMPT_LENGTH), brands: topBrands(row, metric) });
+}
+
 /**
- * Normalizes one Top 5 page. Empty brand slots (many rows have fewer than five brands) are
- * dropped; each kept brand keeps its Semrush rank.
+ * Normalizes one server-paged Top 5 Brands by Prompt page (the over-cap fallback; no
+ * `total`). Empty brand slots (many rows have fewer than five brands) are dropped; each
+ * kept brand keeps its Semrush rank.
  *
- * @param {'prompt'|'tag'} dimension
  * @param {CompetitorPerformanceTopMetric} metric
  * @param {object} raw
  * @param {CompetitorPerformancePage} page
  * @returns {object}
  */
-export function normalizeCompetitorPerformanceTopPage(dimension, metric, raw, page) {
+export function normalizeCompetitorPerformanceTopByPromptPage(metric, raw, page) {
   const envelope = pageEnvelope(raw, page);
-  const normalize = dimension === 'prompt'
-    ? (row) => ({ prompt: text(row.prompt, MAX_PROMPT_LENGTH), brands: topBrands(row, metric) })
-    : (row) => ({
-      tag: text(row.tag),
-      label: competitorPerformanceTagLabel(row.tag),
-      brands: topBrands(row, metric),
-    });
-  return { metric, ...envelope, rows: envelope.rows.map(normalize) };
+  return { metric, ...envelope, rows: envelope.rows.map(topPromptRow(metric)) };
+}
+
+/**
+ * Builds a Top 5 Brands by Prompt page from the UNPAGINATED response, sorted in memory
+ * and sliced with an exact `total`. Returns `undefined` over the row cap.
+ *
+ * @param {CompetitorPerformanceTopMetric} metric
+ * @param {object} raw
+ * @param {CompetitorPerformancePage} page
+ * @returns {object|undefined}
+ */
+export function normalizeCompetitorPerformanceTopByPromptFullFetch(metric, raw, page) {
+  const rows = fullFetchRows(raw);
+  if (!rows) {
+    return undefined;
+  }
+  const sorted = sortCompetitorPerformanceRows(
+    rows,
+    fullFetchSortColumns('topBrandsByPrompt', page),
+  );
+  const envelope = fullFetchEnvelope(sorted, page);
+  return { metric, ...envelope, rows: envelope.rows.map(topPromptRow(metric)) };
+}
+
+/**
+ * Builds one Top 5 Brands by Tag tree page from the UNPAGINATED response: the sibling set
+ * of `parentTag` (roots when absent) with an exact `total`, each row with `level` and
+ * `hasChildren`. Returns `undefined` over the row cap.
+ *
+ * @param {CompetitorPerformanceTopMetric} metric
+ * @param {object} raw
+ * @param {CompetitorPerformancePage} page
+ * @param {string} [parentTag]
+ * @returns {object|undefined}
+ */
+export function normalizeCompetitorPerformanceTopByTagTree(metric, raw, page, parentTag) {
+  const body = tagTreePage(raw, page, 'topBrandsByTag', parentTag, (row, tree) => ({
+    tag: text(row.tag),
+    label: competitorPerformanceTagLabel(row.tag),
+    ...tree,
+    brands: topBrands(row, metric),
+  }));
+  return body && { metric, ...body };
 }
 
 // ─── Performance chart ──────────────────────────────────────────────────────
