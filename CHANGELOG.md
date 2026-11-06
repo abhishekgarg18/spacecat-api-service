@@ -1,3 +1,10 @@
+## [1.927.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.2...v1.927.3) (2026-11-06)
+
+
+### Bug Fixes
+
+* **security:** block SSRF in proxy and edge-optimize-status | LLMO-8729 ([#367](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/367)) ([a80d774](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a80d7749c3b6f5e386734268c2bbfaea0545e173)), closes [#345](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/345) [#345](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/345) [#345](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/345) [#345](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/345) [#345](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/345) [#345](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/345)
+
 ## [1.927.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.1...v1.927.2) (2026-11-06)
 
 
