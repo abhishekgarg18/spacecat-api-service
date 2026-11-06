@@ -1,3 +1,16 @@
+# [1.928.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.4...v1.928.0) (2026-11-06)
+
+
+### Bug Fixes
+
+* **serenity:** prompt-rankings validates platform (CSV, all), typed upstream errors, per-model fan-out for all-models requests (LLMO-9185) ([#394](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/394)) ([da36af5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/da36af595e9367d76cf9c66952520dc882c9788a))
+
+
+### Features
+
+* add geo experiment prompt results route (LLMO-8978) ([#372](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/372)) ([fcd83d6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fcd83d604ad07d9f70e1b940780451dc997ee3a0)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **serenity:** add Competitor Performance dashboard endpoints (LLMO-9023) ([#395](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/395)) ([55ca41a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/55ca41ad810415f5e3ac97f57b877b8a04e7781f)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.927.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.3...v1.927.4) (2026-11-06)
 
 
