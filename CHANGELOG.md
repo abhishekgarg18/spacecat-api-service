@@ -1,3 +1,10 @@
+## [1.927.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.1...v1.927.2) (2026-11-06)
+
+
+### Bug Fixes
+
+* use native RustFS for PostgreSQL integration tests ([0bedd04](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0bedd04b86a3e82d31588b132f7edcfbc3e7dbfe))
+
 ## [1.927.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.0...v1.927.1) (2026-11-06)
 
 
