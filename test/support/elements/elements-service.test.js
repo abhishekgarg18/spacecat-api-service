@@ -18,6 +18,9 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { createElementsService } from '../../../src/support/elements/elements-service.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 import { ElementsTransportError } from '../../../src/support/elements/errors.js';
+import { ElementsResponseTooLargeError } from '../../../src/support/elements/response-too-large-error.js';
+import { ELEMENT_MODELS } from '../../../src/support/elements/constants.js';
+import { PromptRankingsModelsError } from '../../../src/support/elements/prompt-rankings-models-error.js';
 import {
   RAW_SENTIMENT_WEEK,
   SENTIMENT_MENTIONS_TOTAL,
@@ -1973,7 +1976,7 @@ describe('createElementsService', () => {
       transport.fetchElement.callsFake(async (workspaceId, elementId) => {
         callOrder.push(elementId);
         if (elementId === ELEMENT_IDS.BRAND_URLS) {
-          return { blocks: { value: [{ value: 'lovesac.com' }] } };
+          return { blocks: { value: [{ value: 'example.com' }] } };
         }
         return {
           blocks: {
@@ -1984,8 +1987,8 @@ describe('createElementsService', () => {
         };
       });
       const result = await service.getPromptRankings('ws-1', {
-        brandName: 'Lovesac',
-        platform: 'search-gpt',
+        brandName: 'Example Brand',
+        models: ['search-gpt'],
         startDate: '2026-09-03',
         endDate: '2026-10-02',
         projectId: 'p1',
@@ -2008,22 +2011,27 @@ describe('createElementsService', () => {
       const [urlsCall, heavyCall] = transport.fetchElement.getCalls();
       // Light BRAND_URLS hop: 7s, no retry. Heavy PROMPTS_BY_TOPIC hop: 20s, no retry, 8 MiB.
       expect(urlsCall.args[3]).to.deep.equal({ timeoutMs: 7_000, maxRetries: 0 });
-      expect(heavyCall.args[3]).to.deep.equal({
+      expect(heavyCall.args[3]).to.include({
         timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 8 * 1024 * 1024,
       });
+      expect(heavyCall.args[3].onResponseBytes).to.be.a('function');
     });
 
-    it('passes the caller-configured maxUpstreamBytes to the heavy fetch only', async () => {
+    it('passes the caller-configured maxUpstreamBytes to every model call, never to BRAND_URLS', async () => {
       transport.fetchElement.callsFake(async (workspaceId, elementId) => (
         elementId === ELEMENT_IDS.BRAND_URLS ? { blocks: { value: [] } } : { blocks: { data: [] } }
       ));
       await service.getPromptRankings('ws-1', {
-        brandName: 'Lovesac', startDate: '2026-09-03', endDate: '2026-10-02', maxUpstreamBytes: 1234,
+        brandName: 'Example Brand', startDate: '2026-09-03', endDate: '2026-10-02', maxUpstreamBytes: 1234,
       });
-      expect(transport.fetchElement.firstCall.args[3])
-        .to.deep.equal({ timeoutMs: 7_000, maxRetries: 0 });
-      expect(transport.fetchElement.secondCall.args[3]).to.deep.equal({
-        timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 1234,
+      const [urlsCall, ...modelCalls] = transport.fetchElement.getCalls();
+      expect(urlsCall.args[3]).to.deep.equal({ timeoutMs: 7_000, maxRetries: 0 });
+      expect(modelCalls).to.have.lengthOf(ELEMENT_MODELS.length);
+      modelCalls.forEach((modelCall) => {
+        expect(modelCall.args[3]).to.include({
+          timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 1234,
+        });
+        expect(modelCall.args[3].onResponseBytes).to.be.a('function');
       });
     });
 
@@ -2033,12 +2041,187 @@ describe('createElementsService', () => {
         transport.fetchElement.resetHistory();
         // eslint-disable-next-line no-await-in-loop
         await service.getPromptRankings('ws-1', {
-          brandName, startDate: '2026-09-03', endDate: '2026-10-02',
+          brandName, models: ['search-gpt'], startDate: '2026-09-03', endDate: '2026-10-02',
         });
         expect(transport.fetchElement).to.have.been.calledOnce;
         expect(transport.fetchElement.firstCall.args[1]).to.equal(ELEMENT_IDS.PROMPTS_BY_TOPIC);
         expect(JSON.stringify(transport.fetchElement.firstCall.args[2])).to.not.include('CBF_brand');
       }
+    });
+
+    describe('one call per model for every model or several models (LLMO-9185)', () => {
+      const modelsIn = (payload) => payload.filters.advanced.filters
+        .find((filter) => filter.op === 'or' && filter.filters[0].col === 'CBF_model')
+        .filters.map(({ val }) => val);
+      const rowsFor = (model) => ({
+        blocks: { data: [{ prompt: `prompt for ${model}`, model: `label ${model}`, project_title: 'US-en' }] },
+      });
+      // Successful calls settle on a later macrotask, so a failure is always recorded first.
+      const later = (value) => new Promise((resolve) => {
+        setImmediate(() => resolve(value));
+      });
+      const echoRows = async (workspaceId, elementId, payload) => (
+        later(rowsFor(modelsIn(payload)[0]))
+      );
+      const call = (params = {}) => service.getPromptRankings('ws-1', {
+        startDate: '2026-09-03', endDate: '2026-10-02', projectIds: ['p1'], ...params,
+      });
+
+      it('fetches one single-model table per catalog model and concatenates the rows in model order', async () => {
+        transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+          elementId === ELEMENT_IDS.BRAND_URLS
+            ? { blocks: { value: [{ value: 'example.com' }] } }
+            : later(rowsFor(modelsIn(payload)[0]))
+        ));
+        const result = await call({ brandName: 'Example Brand', models: null });
+        const [urlsCall, ...modelCalls] = transport.fetchElement.getCalls();
+        expect(urlsCall.args[1]).to.equal(ELEMENT_IDS.BRAND_URLS);
+        expect(modelCalls.map((c) => modelsIn(c.args[2])))
+          .to.deep.equal(ELEMENT_MODELS.map((m) => [m]));
+        modelCalls.forEach((modelCall) => {
+          expect(modelCall.args[1]).to.equal(ELEMENT_IDS.PROMPTS_BY_TOPIC);
+          expect(modelCall.args[3]).to.include({
+            timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 8 * 1024 * 1024,
+          });
+          expect(modelCall.args[3].onResponseBytes).to.be.a('function');
+        });
+        // Every per-model call keeps the brand, brand-URL and project scope of a single call.
+        expect(modelCalls[0].args[2].filters.advanced.filters).to.deep.equal([
+          { op: 'eq', val: 'Example Brand', col: 'CBF_brand' },
+          { op: 'or', filters: [{ op: 'url_match', val: 'example.com', col: 'CBF_brand_urls' }] },
+          { op: 'or', filters: [{ op: 'eq', val: ELEMENT_MODELS[0], col: 'CBF_model' }] },
+          { op: 'or', filters: [{ op: 'eq', val: 'p1', col: 'CBF_project' }] },
+        ]);
+        expect(result.rows.map((row) => row.prompt))
+          .to.deep.equal(ELEMENT_MODELS.map((m) => `prompt for ${m}`));
+        expect(result).to.include({ comparisonStartDate: '2026-08-04', comparisonEndDate: '2026-09-02' });
+      });
+
+      it('treats an empty model list as every model', async () => {
+        transport.fetchElement.callsFake(echoRows);
+        await call({ models: [] });
+        expect(transport.fetchElement.callCount).to.equal(ELEMENT_MODELS.length);
+      });
+
+      it('fetches one table per selected model, codes outside the catalog included', async () => {
+        transport.fetchElement.callsFake(echoRows);
+        const result = await call({ models: ['gemini-2.5-flash', 'new-semrush-model-1'] });
+        expect(transport.fetchElement.getCalls().map((c) => modelsIn(c.args[2])))
+          .to.deep.equal([['gemini-2.5-flash'], ['new-semrush-model-1']]);
+        expect(result.rows.map((row) => row.prompt))
+          .to.deep.equal(['prompt for gemini-2.5-flash', 'prompt for new-semrush-model-1']);
+      });
+
+      it('runs at most 8 model calls at once', async () => {
+        let active = 0;
+        let peak = 0;
+        transport.fetchElement.callsFake(async () => {
+          active += 1;
+          peak = Math.max(peak, active);
+          await later();
+          active -= 1;
+          return { blocks: { data: [] } };
+        });
+        await call();
+        expect(peak).to.equal(8);
+        expect(transport.fetchElement.callCount).to.equal(ELEMENT_MODELS.length);
+      });
+
+      it('fails closed: names the failed model, requests no further model and returns no rows', async () => {
+        const failure = new ElementsTransportError(504, 'timed out');
+        transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => {
+          if (modelsIn(payload)[0] === ELEMENT_MODELS[1]) {
+            throw failure;
+          }
+          return echoRows(workspaceId, elementId, payload);
+        });
+        const err = await call().then(() => null, (e) => e);
+        expect(err).to.be.instanceOf(PromptRankingsModelsError);
+        expect(err.message).to.equal(`Prompt rankings failed for models: ${ELEMENT_MODELS[1]}`);
+        expect(err.failures).to.deep.equal([{ model: ELEMENT_MODELS[1], error: failure }]);
+        expect(err.skippedModels).to.deep.equal(ELEMENT_MODELS.slice(8));
+        expect(transport.fetchElement.callCount).to.equal(8);
+      });
+
+      it('collects every model that fails while the others are in flight, in model order', async () => {
+        const failing = new Map([[ELEMENT_MODELS[3], new Error('three')], [ELEMENT_MODELS[0], new Error('zero')]]);
+        transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => {
+          const [model] = modelsIn(payload);
+          if (failing.has(model)) {
+            throw failing.get(model);
+          }
+          return echoRows(workspaceId, elementId, payload);
+        });
+        const err = await call().then(() => null, (e) => e);
+        expect(err.failures.map(({ model, error }) => [model, error.message])).to.deep.equal([
+          [ELEMENT_MODELS[0], 'zero'], [ELEMENT_MODELS[3], 'three'],
+        ]);
+        expect(err.skippedModels).to.deep.equal(ELEMENT_MODELS.slice(8));
+      });
+
+      it('fails a model whose body is not a JSON object instead of counting it as zero rows', async () => {
+        // The first model to complete resolves with an empty body, so no further model is started.
+        transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+          modelsIn(payload)[0] === ELEMENT_MODELS[0]
+            ? later(null)
+            : echoRows(workspaceId, elementId, payload)
+        ));
+        const err = await call().then(() => null, (e) => e);
+        expect(err).to.be.instanceOf(PromptRankingsModelsError);
+        expect(err.failures.map(({ model }) => model)).to.deep.equal([ELEMENT_MODELS[0]]);
+        expect(err.failures[0].error).to.be.instanceOf(ElementsTransportError);
+        expect(err.failures[0].error.status).to.equal(502);
+        expect(err.failures[0].error.message).to.include('unusable response (null)');
+        expect(err.skippedModels).to.deep.equal(ELEMENT_MODELS.slice(8));
+      });
+
+      it('rejects a single selected model whose body is not a JSON object, never an empty table', async () => {
+        transport.fetchElement.resolves('<html>maintenance</html>');
+        const err = await call({ models: ['perplexity'] }).then(() => null, (e) => e);
+        expect(err).to.be.instanceOf(ElementsTransportError);
+        expect(err.status).to.equal(502);
+        expect(err.message).to.include('unusable response (string)');
+      });
+
+      it('bounds the sum of the per-model bodies: the model that crosses it fails with responseTooLarge', async () => {
+        transport.fetchElement.callsFake(async (workspaceId, elementId, payload, opts) => {
+          opts.onResponseBytes(7 * 1024 * 1024);
+          return echoRows(workspaceId, elementId, payload);
+        });
+        const err = await call().then(() => null, (e) => e);
+        expect(err).to.be.instanceOf(PromptRankingsModelsError);
+        // Three 7 MiB bodies fit the 24 MiB default; the fourth body to arrive crosses it. The
+        // three completions before it each freed a slot for one more model (8, 9, 10), the
+        // calls in flight finish without being reported, and the last model is never started.
+        expect(err.failures.map(({ model }) => model)).to.deep.equal([ELEMENT_MODELS[3]]);
+        expect(err.failures[0].error).to.be.instanceOf(ElementsResponseTooLargeError);
+        expect(err.failures[0].error.limit).to.equal(24 * 1024 * 1024);
+        expect(err.failures[0].error.message).to.include('aggregate 25165824-byte limit');
+        expect(err.skippedModels).to.deep.equal([ELEMENT_MODELS[11]]);
+        expect(transport.fetchElement.callCount).to.equal(11);
+      });
+
+      it('honours maxAggregateUpstreamBytes and reports only the crossing model', async () => {
+        transport.fetchElement.callsFake(async (workspaceId, elementId, payload, opts) => {
+          opts.onResponseBytes(6);
+          return echoRows(workspaceId, elementId, payload);
+        });
+        const err = await call({
+          models: ['search-gpt', 'perplexity', 'gemini-2.5-flash'], maxAggregateUpstreamBytes: 10,
+        }).then(() => null, (e) => e);
+        expect(err).to.be.instanceOf(PromptRankingsModelsError);
+        expect(err.failures.map(({ model }) => model)).to.deep.equal(['perplexity']);
+        expect(err.failures[0].error.limit).to.equal(10);
+        expect(err.skippedModels).to.deep.equal([]);
+      });
+
+      it('keeps a single selected model on one call, whose failure is not wrapped', async () => {
+        const failure = new ElementsTransportError(429, 'rate limited');
+        transport.fetchElement.rejects(failure);
+        const err = await call({ models: ['perplexity'] }).then(() => null, (e) => e);
+        expect(err).to.equal(failure);
+        expect(transport.fetchElement).to.have.been.calledOnce;
+      });
     });
 
     describe('28s route time budget', () => {
@@ -2054,7 +2237,7 @@ describe('createElementsService', () => {
         });
       };
       const call = () => service.getPromptRankings('ws-1', {
-        brandName: 'Lovesac', startDate: '2026-09-03', endDate: '2026-10-02',
+        brandName: 'Example Brand', models: ['search-gpt'], startDate: '2026-09-03', endDate: '2026-10-02',
       });
 
       beforeEach(() => {
@@ -2069,7 +2252,7 @@ describe('createElementsService', () => {
       it('gives the heavy hop its full 20s after a BRAND_URLS hop within its 7s budget', async () => {
         slowBrandUrls(7_000);
         await call();
-        expect(transport.fetchElement.secondCall.args[3]).to.deep.equal({
+        expect(transport.fetchElement.secondCall.args[3]).to.include({
           timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 8 * 1024 * 1024,
         });
       });
@@ -2077,7 +2260,7 @@ describe('createElementsService', () => {
       it('clamps the heavy hop to the remaining budget after a slow BRAND_URLS hop', async () => {
         slowBrandUrls(15_000);
         await call();
-        expect(transport.fetchElement.secondCall.args[3]).to.deep.equal({
+        expect(transport.fetchElement.secondCall.args[3]).to.include({
           timeoutMs: 13_000, maxRetries: 0, maxResponseBytes: 8 * 1024 * 1024,
         });
       });
@@ -2096,6 +2279,29 @@ describe('createElementsService', () => {
         expect(err.code).to.equal('upstreamTimeoutBudgetExceeded');
         expect(transport.fetchElement).to.have.been.calledOnce;
       });
+
+      it('clamps each model call of a fan-out and fails the models that cannot start in time', async () => {
+        // No brand name, so no BRAND_URLS hop; each model call uses 3s of the budget as it starts.
+        const timeouts = [];
+        transport.fetchElement.callsFake(async (workspaceId, elementId, payload, options) => {
+          timeouts.push(options.timeoutMs);
+          now += 3_000;
+          return { blocks: { data: [] } };
+        });
+        const err = await service.getPromptRankings('ws-1', {
+          startDate: '2026-09-03', endDate: '2026-10-02',
+        }).then(() => null, (e) => e);
+        expect(timeouts).to.deep.equal([
+          20_000, 20_000, 20_000, 19_000, 16_000, 13_000, 10_000, 7_000,
+        ]);
+        expect(err).to.be.instanceOf(PromptRankingsModelsError);
+        // 24s are gone when the ninth model is due: it, and any model started with it, fail
+        // without an upstream call; the rest are skipped.
+        expect(err.failures[0].model).to.equal(ELEMENT_MODELS[8]);
+        err.failures.forEach(({ error }) => expect(error.code).to.equal('upstreamTimeoutBudgetExceeded'));
+        expect([...err.failures.map(({ model }) => model), ...err.skippedModels])
+          .to.deep.equal(ELEMENT_MODELS.slice(8));
+      });
     });
 
     it('omits the brand URL filter when the brand has none and handles no project scope', async () => {
@@ -2103,13 +2309,14 @@ describe('createElementsService', () => {
         elementId === ELEMENT_IDS.BRAND_URLS ? { blocks: { value: [] } } : { blocks: { data: [] } }
       ));
       const result = await service.getPromptRankings('ws-1', {
-        brandName: 'Lovesac', startDate: '2026-09-03', endDate: '2026-10-02',
+        brandName: 'Example Brand', models: ['search-gpt'], startDate: '2026-09-03', endDate: '2026-10-02',
       });
       expect(result.rows).to.deep.equal([]);
       const promptsCall = transport.fetchElement.getCalls()
         .find((c) => c.args[1] === ELEMENT_IDS.PROMPTS_BY_TOPIC);
       expect(promptsCall.args[2].filters.advanced.filters).to.deep.equal([
-        { op: 'eq', val: 'Lovesac', col: 'CBF_brand' },
+        { op: 'eq', val: 'Example Brand', col: 'CBF_brand' },
+        { op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }] },
       ]);
     });
   });

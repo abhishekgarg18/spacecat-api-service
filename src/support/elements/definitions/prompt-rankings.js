@@ -10,7 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { buildModelFilter } from '../constants.js';
+import {
+  ELEMENT_MODELS, buildModelOrFilter, isValidModelSelection, resolvePromptModels,
+} from '../constants.js';
 import { derivePreviousPeriod } from './kpi-headlines.js';
 import { buildFacetedTagFilters } from './prompts.js';
 
@@ -69,6 +71,54 @@ function orFilter(col, values, op = 'eq') {
   return { op: 'or', filters: values.map((val) => ({ op, val, col })) };
 }
 
+const PLATFORM_FORMAT_ERROR = 'platform must contain comma-separated model codes or platform aliases, or all';
+
+/**
+ * Most distinct models one Prompt Rankings request may select explicitly (LLMO-9185): the size
+ * of the {@link ELEMENT_MODELS} catalog, 12. Every selected model costs one PROMPTS_BY_TOPIC
+ * call (the fan-out in `getPromptRankings`), and an S2S caller's calls all draw on the shared
+ * admin key, so the selection needs a count bound before any upstream I/O: the width of 8
+ * bounds the calls in flight, not their number, and an unknown code returns a small empty
+ * body that never trips the aggregate byte budget. The catalog size is the natural bound
+ * because `all` (or no `platform`) already fans out to exactly that many calls, so no explicit
+ * list can cost more than every model; unknown well-formed codes stay allowed within it.
+ */
+export const PROMPT_RANKINGS_MAX_SELECTED_MODELS = ELEMENT_MODELS.length;
+
+/**
+ * Validates and resolves the `platform` query value with the vocabulary of the prompt routes
+ * (`parsePromptQuery` in prompt-executions.js): one model code, a platform alias, a
+ * comma-separated list of them, or `all`. Aliases are translated and duplicates removed by
+ * {@link resolvePromptModels}; a well-formed code outside {@link ELEMENT_MODELS} is forwarded
+ * unchanged (no rows when Semrush has none for it), never replaced by `search-gpt`. A display
+ * name, a blank value or list member, a repeated `platform` key, or more than
+ * {@link PROMPT_RANKINGS_MAX_SELECTED_MODELS} distinct models after alias resolution and
+ * deduplication is an error.
+ *
+ * @param {string|string[]} [platform] - Raw query value; an array means the key was repeated.
+ * @returns {{ error: string } | { models: string[]|null }} `models` is `null` for every model
+ *   (absent, or `all` anywhere in the list), else the deduplicated, non-empty codes, at most
+ *   {@link PROMPT_RANKINGS_MAX_SELECTED_MODELS} of them.
+ */
+export function parsePromptRankingsPlatform(platform) {
+  if (platform === undefined) {
+    return { models: null };
+  }
+  if (typeof platform !== 'string') {
+    return { error: 'platform must be supplied exactly once' };
+  }
+  if (!isValidModelSelection(platform)) {
+    return { error: PLATFORM_FORMAT_ERROR };
+  }
+  const models = resolvePromptModels(platform);
+  if (models?.length > PROMPT_RANKINGS_MAX_SELECTED_MODELS) {
+    return {
+      error: `platform must select at most ${PROMPT_RANKINGS_MAX_SELECTED_MODELS} distinct models, or all`,
+    };
+  }
+  return { models };
+}
+
 /**
  * Builds the PROMPTS_BY_TOPIC payload for the Prompt Rankings table.
  *
@@ -77,16 +127,18 @@ function orFilter(col, values, op = 'eq') {
  *   sensitive). Blank → omitted (brand-agnostic counts, see topic-prompts.js).
  * @param {string[]} [params.brandUrls] - Brand URLs (`CBF_brand_urls` url_match). Empty →
  *   omitted.
- * @param {string} [params.platform] - Upstream AI model slug (e.g. `search-gpt`). Absent
- *   or `all` → `CBF_model` omitted, so rows come back per model (see the row display-name
- *   `model` field, filterable via `rowModel` in {@link selectPromptRankingsPage}).
+ * @param {string[]|null} [params.models] - Resolved model codes from
+ *   {@link parsePromptRankingsPlatform}, sent as one `CBF_model` OR group (a single model is a
+ *   one-member group). `null` or empty → `CBF_model` omitted, so rows come back per model (see
+ *   the row display-name `model` field, filterable via `rowModel` in
+ *   {@link selectPromptRankingsPage}).
  * @param {string} params.startDate / params.endDate - YYYY-MM-DD current period.
  * @param {string[]} [params.projectIds] - Semrush project UUIDs OR-ed on `CBF_project`.
  * @param {string[]} [params.tagPaths] / [params.category] - Faceted tag filters.
  * @returns {object} Elements API request payload.
  */
 export function buildPromptRankingsPayload({
-  brandName, brandUrls = [], platform, startDate, endDate, projectIds = [],
+  brandName, brandUrls = [], models = null, startDate, endDate, projectIds = [],
   tagPaths, category,
 } = {}) {
   const { comparisonStartDate, comparisonEndDate } = derivePreviousPeriod(startDate, endDate);
@@ -100,9 +152,8 @@ export function buildPromptRankingsPayload({
   if (urls.length > 0) {
     filters.push(orFilter('CBF_brand_urls', urls, 'url_match'));
   }
-  const modelFilter = buildModelFilter(platform);
-  if (modelFilter) {
-    filters.push(modelFilter);
+  if (Array.isArray(models) && models.length > 0) {
+    filters.push(buildModelOrFilter(models));
   }
   if (Array.isArray(projectIds) && projectIds.length > 0) {
     filters.push(orFilter('CBF_project', projectIds));

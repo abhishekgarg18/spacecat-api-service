@@ -178,6 +178,29 @@ semrush-admin-rate-limited:
       examples:
         rateLimited:
           $ref: './examples.yaml#/SemrushAdminRateLimited'
+serenity-prompt-rankings-rate-limited:
+  description: |
+    Prompt Rankings was rate limited upstream. `semrushAdminRateLimited`: the
+    S2S admin-key Semrush request was rate-limited, or this warm Lambda is
+    still in its execution-local cooldown. `upstreamRateLimited` (LLMO-9185):
+    the caller's own Semrush request was still rate-limited after the
+    transport's retries; for a per-model fan-out, `details` names the models
+    and Retry-After is the longest delay among them. Honor Retry-After when
+    present; otherwise back off with jitter. This is not missing input.
+  headers:
+    Retry-After:
+      $ref: './headers.yaml#/elementsRetryAfter'
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/SerenityPromptRankingsUpstreamError'
+      examples:
+        rateLimited:
+          $ref: './examples.yaml#/SemrushAdminRateLimited'
+        upstreamRateLimited:
+          $ref: './examples.yaml#/ElementsUpstreamRateLimited'
+        modelsRateLimited:
+          $ref: './examples.yaml#/SerenityPromptRankingsModelsRateLimited'
 semrush-admin-rate-limited-head:
   description: |
     The S2S admin-key Semrush request was rate-limited, or this warm Lambda is

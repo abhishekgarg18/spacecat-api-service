@@ -131,9 +131,11 @@ function buildS2SHeaders(apiKey) {
  * @param {number} [maxResponseBytes]
  * @param {() => object} requestInfo - builds the request descriptor of the thrown error.
  * @param {string} [source] - how the upstream is named in the error message.
+ * @param {(bytes: number) => void} [onBytes] - receives the decoded body's byte count once the
+ *   body was read in full (never for a body that exceeded the limit).
  * @returns {Promise<string>}
  */
-export async function readBoundedText(response, maxResponseBytes, requestInfo, source = 'Elements API') {
+export async function readBoundedText(response, maxResponseBytes, requestInfo, source = 'Elements API', onBytes = undefined) {
   const limit = Number.isSafeInteger(maxResponseBytes) && maxResponseBytes > 0
     ? maxResponseBytes
     : undefined;
@@ -177,6 +179,7 @@ export async function readBoundedText(response, maxResponseBytes, requestInfo, s
       }
       chunks.push(value);
     }
+    onBytes?.(total);
     const bytes = new Uint8Array(total);
     let offset = 0;
     chunks.forEach((chunk) => {
@@ -187,18 +190,22 @@ export async function readBoundedText(response, maxResponseBytes, requestInfo, s
   }
 
   const text = await response.text();
-  if (limit && new TextEncoder().encode(text).byteLength > limit) {
-    throw new ElementsResponseTooLargeError(
-      limit,
-      `${source} response exceeds configured ${limit}-byte limit`,
-      requestInfo(),
-    );
+  if (limit || onBytes) {
+    const { byteLength } = new TextEncoder().encode(text);
+    if (limit && byteLength > limit) {
+      throw new ElementsResponseTooLargeError(
+        limit,
+        `${source} response exceeds configured ${limit}-byte limit`,
+        requestInfo(),
+      );
+    }
+    onBytes?.(byteLength);
   }
   return text;
 }
 
-async function parseBody(response, maxResponseBytes, requestInfo) {
-  const text = await readBoundedText(response, maxResponseBytes, requestInfo);
+async function parseBody(response, maxResponseBytes, requestInfo, onBytes = undefined) {
+  const text = await readBoundedText(response, maxResponseBytes, requestInfo, undefined, onBytes);
   if (!text) {
     return null;
   }
@@ -240,6 +247,19 @@ function parseRetryAfterMs(response) {
     return null;
   }
   return Math.max(0, epochMs - Date.now());
+}
+
+/**
+ * The `Retry-After` of a final 429 as whole delta-seconds, for a route to forward to its
+ * caller (LLMO-9185); `undefined` when the upstream sent none, or one that
+ * {@link parseRetryAfterMs} cannot read or that is not a safe integer number of seconds.
+ * @param {Response} response
+ * @returns {string | undefined}
+ */
+function retryAfterSecondsOf(response) {
+  const delayMs = parseRetryAfterMs(response);
+  const seconds = delayMs === null ? Number.NaN : Math.ceil(delayMs / 1000);
+  return Number.isSafeInteger(seconds) ? String(seconds) : undefined;
 }
 
 /**
@@ -324,6 +344,9 @@ async function discardRateLimitBody(response, log, requestContext) {
  *   error's request descriptor for the structured upstream-error log line (SITES-49993)
  * @param {string} [opts.elementId] id of the element being called, ditto
  * @param {number} [opts.maxResponseBytes] maximum decompressed upstream response bytes
+ * @param {(bytes: number) => void} [opts.onResponseBytes] receives the byte count of an
+ *   attempt's decoded body once it was read in full, so a caller fanning out several calls
+ *   can bound their sum (LLMO-9185)
  * @param {boolean} [opts.redactWorkspaceInErrors] omit workspace identifiers from errors
  * @returns {Promise<*>} parsed response body on success
  */
@@ -334,6 +357,7 @@ async function request(url, headers, body, {
   workspaceId = undefined,
   elementId = undefined,
   maxResponseBytes = undefined,
+  onResponseBytes = undefined,
   redactWorkspaceInErrors = false,
   adminKey = undefined,
   cooldown = sharedAdminCooldown,
@@ -426,7 +450,7 @@ async function request(url, headers, body, {
       // when response headers arrive, so clearing the timer before this read would leave a stalled
       // or slow body unbounded even though callers supplied timeoutMs.
       // eslint-disable-next-line no-await-in-loop
-      parsed = await parseBody(response, maxResponseBytes, requestInfo);
+      parsed = await parseBody(response, maxResponseBytes, requestInfo, onResponseBytes);
     } catch (e) {
       let outcome = 'request_error';
       if (e instanceof AdminRateLimitError) {
@@ -468,7 +492,10 @@ async function request(url, headers, body, {
         response.status,
         `Elements API POST ${errorUrl} failed: ${response.status}`,
         parsed,
-        requestInfo(),
+        {
+          ...requestInfo(),
+          ...(response.status === 429 ? { retryAfter: retryAfterSecondsOf(response) } : {}),
+        },
       );
     }
   }
@@ -546,6 +573,8 @@ export function createElementsTransport({
      * @param {number} [callOpts.timeoutMs]
      * @param {number} [callOpts.maxRetries]
      * @param {number} [callOpts.maxResponseBytes]
+     * @param {(bytes: number) => void} [callOpts.onResponseBytes] - receives the decoded body's
+     *   byte count once it was read in full (see `request`).
      * @param {boolean} [callOpts.redactWorkspaceInErrors]
      */
     async fetchElement(workspaceId, elementId, payload, callOpts = {}) {
@@ -563,6 +592,7 @@ export function createElementsTransport({
         workspaceId,
         elementId,
         maxResponseBytes: callOpts.maxResponseBytes,
+        onResponseBytes: callOpts.onResponseBytes,
         redactWorkspaceInErrors: callOpts.redactWorkspaceInErrors,
         adminKey: isS2SConsumer ? env.SEMRUSH_ADMIN_ELEMENT_API_KEY : undefined,
         cooldown,

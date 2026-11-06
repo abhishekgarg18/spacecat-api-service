@@ -21,6 +21,7 @@ import {
   buildModelOrFilter,
   resolveElementModels,
   isKnownModel,
+  isValidModelSelection,
   buildAdvancedFilters,
 } from '../../../src/support/elements/constants.js';
 
@@ -212,6 +213,27 @@ describe('elements constants', () => {
 
     it('is case-sensitive (canonical lowercase vocabulary)', () => {
       expect(isKnownModel('OPENAI')).to.equal(false);
+    });
+  });
+
+  describe('isValidModelSelection (LLMO-9185)', () => {
+    it('accepts one code, an alias, all, and comma-separated lists with spaces', () => {
+      [
+        'search-gpt', 'gemini-2.5-flash', 'chatgpt', 'all', 'all,deepseek',
+        'search-gpt,perplexity', ' chatgpt , gemini ', 'new-semrush-model-1', 'constructor',
+      ].forEach((value) => expect(isValidModelSelection(value), value).to.equal(true));
+    });
+
+    it('rejects display names, case changes, blanks, empty members and doubled separators', () => {
+      [
+        '', ' ', 'Chat GPT', 'ALL', 'Search-GPT', 'search-gpt,', ',search-gpt',
+        'search-gpt,,perplexity', 'gemini..flash', 'search--gpt', '-search', 'search_gpt',
+      ].forEach((value) => expect(isValidModelSelection(value), value).to.equal(false));
+    });
+
+    it('rejects non-string values, including a repeated query key (array)', () => {
+      [undefined, null, 42, ['search-gpt', 'perplexity']]
+        .forEach((value) => expect(isValidModelSelection(value)).to.equal(false));
     });
   });
 

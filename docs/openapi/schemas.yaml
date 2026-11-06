@@ -15917,6 +15917,51 @@ SerenityErrorResponse:
     fieldErrors: { type: object }
     details: { type: object }
 
+SerenityPromptRankingsUpstreamError:
+  description: |
+    Error envelope of the Prompt Rankings upstream failures (LLMO-9185). When
+    every model or several models were requested, the route makes one upstream
+    call per model and any failed model fails the whole request, never
+    returning partial rows: `details.failedModels` lists each failed model with
+    its own code, and `details.skippedModels` the models not requested after
+    the first failure. `error`, the HTTP status and the message follow the
+    first code present in this order: `responseTooLarge`,
+    `upstreamRateLimited`, `upstreamTimeout`, `upstreamTimeoutBudgetExceeded`,
+    `elementsUpstreamError`. A model whose body is not a JSON object fails as
+    `elementsUpstreamError` instead of counting as zero rows, and the model
+    whose body makes the request's bodies exceed
+    `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES` fails as `responseTooLarge`.
+    A failure that is not about one model (upstream auth, not found,
+    configuration) keeps its own status, token and message and still carries
+    `details`, with that model's `error` set to `null`. A single-model request
+    carries no `details`.
+  allOf:
+    - $ref: '#/SerenityErrorResponse'
+    - type: object
+      properties:
+        details:
+          type: object
+          required: [failedModels, skippedModels]
+          properties:
+            failedModels:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [model, error]
+                properties:
+                  model:
+                    type: string
+                    description: Model code, from the catalog or the caller's `platform`.
+                  error:
+                    type: [string, 'null']
+                    description: The model's failure code; `null` for a failure that is not about the model (its mapping sets the response).
+                    enum: [responseTooLarge, upstreamRateLimited, upstreamTimeout, upstreamTimeoutBudgetExceeded, elementsUpstreamError, null]
+            skippedModels:
+              type: array
+              description: Models not requested because another model had already failed.
+              items: { type: string }
+
 SerenityMessageResponse:
   type: object
   description: |

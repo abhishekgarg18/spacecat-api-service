@@ -14,6 +14,18 @@ semrushAdminRetryAfter:
     type: string
   example: '60'
 
+elementsRetryAfter:
+  description: |
+    Optional. On `semrushAdminRateLimited`, as `semrushAdminRetryAfter`: the
+    admin-key upstream delay-seconds or HTTP-date forwarded unchanged, or the
+    remaining warm-Lambda cooldown in seconds. On `upstreamRateLimited`, the
+    upstream 429's Retry-After converted to whole delay-seconds. Absent when
+    the upstream supplied no usable hint; callers must then use jittered
+    backoff.
+  schema:
+    type: string
+  example: '30'
+
 location:
   description: The redirect location
   schema:

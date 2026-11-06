@@ -380,18 +380,49 @@ count date ranges inclusively (`endDate - startDate + 1` days).
     category or tag filter, so `category`/`tagPath` are rejected as unsupported.
   - The route is scoped to the brand's own (or a caller-selected, owned) Semrush projects and never runs unscoped.
 - **Prompt Rankings:** returns one row per prompt × model × project.
-  - The light `BRAND_URLS` hop is a single attempt with a 7s timeout. The heavy `PROMPTS_BY_TOPIC`
+  - The light `BRAND_URLS` hop is a single attempt with a 7s timeout. Each heavy `PROMPTS_BY_TOPIC`
     comparison fetch gets up to 20s with no retries, clamped to what remains of a 28s route budget
-    (API Gateway's ~29-30s ceiling). If less than 5s remains, the route fails fast with 504
-    `upstreamTimeoutBudgetExceeded` instead of starting a doomed fetch.
+    (API Gateway's ~29-30s ceiling). If less than 5s remains, that fetch fails fast with 504
+    `upstreamTimeoutBudgetExceeded` instead of starting a doomed call.
   - A brand with no resolvable name skips the `BRAND_URLS` hop and sends `[]` (never an
     unfiltered URL lookup).
-  - The heavy response is read with `maxResponseBytes` = `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES`
-    (default 8 MiB); a larger body fails with 502.
+  - One selected model is one `PROMPTS_BY_TOPIC` call. Every model (`platform` omitted or `all`)
+    and several models fan out one call per model (LLMO-9185): the `ELEMENT_MODELS` catalog or the
+    selected codes, at most 8 at a time (`PROMPT_RANKINGS_MODEL_CONCURRENCY`), rows concatenated in
+    model order. The unfiltered all-models table of a large brand exceeded the byte cap (a
+    1386-prompt brand has ~13.7k rows across 10 models, about 10 MB); one model's table is about a
+    tenth of it. A model outside the catalog is read only when named in `platform`.
+  - Any failed model fails the request closed, never with partial rows: no further model is
+    requested, and the typed error names the failed models (`details.failedModels`, each with its
+    code) and the unrequested ones (`details.skippedModels`).
+  - Each heavy response is read with `maxResponseBytes` = `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES`
+    (default 8 MiB per call); a larger body fails with 502 `responseTooLarge`. The bodies of one
+    request are also summed against `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES` (default 24 MiB,
+    three per-call caps); the model whose body crosses it fails with 502 `responseTooLarge`, the
+    calls already in flight finish unreported and the unrequested models are skipped. Each body is
+    transformed to rows and dropped as it arrives, so retained memory is the rows plus at most 8
+    bodies in flight.
+  - A body that resolves but is not a JSON object (empty, text, an array) fails that call with a
+    502 (`fetchUsableElement`) instead of counting as an empty table; this also holds for the
+    single-model call.
+  - Upstream failures are typed (see [Typed upstream errors](#typed-upstream-errors-llmo-9185)).
   - The current window is at most 183 days inclusive, so current + comparison stay within 366 days.
   - Each row has current and comparison values, the comparison being the preceding equal-length period. The fields are mentions, citations, visibility, position (raw `-1` → `null`), sentiment and executions, plus each `*Diff`, along with `model` and `region`.
-  - `platform` is the upstream model slug. `rowModel` filters the returned rows by their display
-    name (`model`). There is no `model` alias on this route.
+  - `platform` selects the upstream models with the prompt routes' vocabulary
+    (`resolvePromptModels`, LLMO-9185): one model code, a UI platform alias, a comma-separated list
+    of them (trimmed, translated, deduplicated), or `all`. Omitted, or `all` anywhere in the list,
+    means every model. A well-formed code outside `ELEMENT_MODELS` is forwarded unchanged (no rows
+    when Semrush has none), never replaced by `search-gpt`. A display name, an upper-case value, a
+    blank value or list member, or a repeated `platform` key is a 400. There is no `model` alias
+    on this route.
+  - A list selects at most `PROMPT_RANKINGS_MAX_SELECTED_MODELS` = 12 distinct models (the size
+    of `ELEMENT_MODELS`), counted after alias translation and deduplication; a longer list is a 400
+    (`platform must select at most 12 distinct models, or all`) before any upstream call. Each
+    selected model costs one call, on the shared admin key for S2S callers, and an unknown code's
+    empty body never trips the byte budgets, so the count needs its own bound; at the catalog
+    size no explicit list costs more calls than `all`.
+  - `rowModel` filters the already-fetched rows by their display name (`model`, e.g. `Chat GPT`).
+    It is a local post-filter: it never narrows the upstream query or its size.
   - Semrush has no server-side paging, so the server filters, sorts and pages the rows. The supported query params are `intent`, `topic`, `rowModel`, `search`, `sortBy` and `sortOrder`.
   - Validation is strict: an unknown `sortBy`, a `sortOrder` other than `asc`/`desc`, a `page`
     that is not an integer >= 0, or a `pageSize` outside 1..200 is a 400 (no clamping or fallback).
@@ -557,6 +588,31 @@ Source: `src/support/elements/element-ids.js`
 
 Upstream error bodies are **never forwarded to clients** — they are logged server-side only via `log.error`.
 
+### Typed upstream errors (LLMO-9185)
+
+`mapError` gives a client one `502 elementsUpstreamError` for a timeout, a rate limit and an
+oversized body alike. A route opts into `mapTypedUpstreamError` to tell them apart; only
+`prompt-rankings` does today, every other route keeps the table above.
+
+| Failure | Response |
+|---|---|
+| `ElementsTimeoutError` (SpaceCat's own per-call timeout) or an upstream 504 | 504 `upstreamTimeout` |
+| Upstream 429 left after the transport's retries | 429 `upstreamRateLimited`, `Retry-After` in whole seconds when Semrush sent a usable one, `Cache-Control: no-store` |
+| `ElementsResponseTooLargeError` (the route's own byte cap) | 502 `responseTooLarge`, with a message naming the parameters that narrow the request |
+| Anything else | as `mapError` (including 502 `elementsUpstreamError`, 404 `elementsNotFound` and the S2S admin-key 429 `semrushAdminRateLimited`) |
+
+Messages are fixed strings; workspace ids, upstream URLs and bodies stay in the structured log line.
+
+When a Prompt Rankings fan-out fails (`PromptRankingsModelsError`), each failed model gets its own
+code (the table above, plus `upstreamTimeoutBudgetExceeded` for a call that could not start in
+the budget and `elementsUpstreamError` for any other upstream status) and is logged with its model.
+The response takes the first code present in the order `responseTooLarge`, `upstreamRateLimited`,
+`upstreamTimeout`, `upstreamTimeoutBudgetExceeded`, `elementsUpstreamError`, names the models with
+that code in its message, lists every failure in `details.failedModels` and the unrequested models
+in `details.skippedModels`; a 429 carries the longest `Retry-After` among the rate-limited models.
+A failure that is not about one model (upstream auth, not found, configuration, the S2S admin-key
+rate limit, an internal error) keeps its `mapError` response.
+
 ---
 
 ## Environment Variables
@@ -567,7 +623,8 @@ Upstream error bodies are **never forwarded to clients** — they are logged ser
 | `SEO_API_BASE_URL` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `s2sBaseUrl()` — the v4-raw external-api host (`https://api.semrush.com`) used for S2S-consumer calls |
 | `SEMRUSH_ADMIN_ELEMENT_API_KEY` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `buildS2SHeaders()` — the `Apikey` credential used to authenticate S2S-consumer calls to the Elements API |
 | `BRAND_CLAIMS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed `ba1264b1` response body read before the transport cancels and fails with 502 |
-| `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed Prompt Rankings `PROMPTS_BY_TOPIC` response body read before the transport cancels and fails with 502 |
+| `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES` | Optional environment override; default 24 MiB | Bound on the sum of the per-model `PROMPTS_BY_TOPIC` bodies read for one all-models or multi-model Prompt Rankings request; the model whose body crosses it fails the request with 502 `responseTooLarge` |
+| `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed Prompt Rankings `PROMPTS_BY_TOPIC` response body read per call (one call per model for all-models requests) before the transport cancels and fails with 502 `responseTooLarge` |
 | `BRAND_CLAIMS_MAX_OUTBOUND_BYTES` | Optional environment override; default 5 MiB | Maximum serialized Brand Claims API envelope before the controller fails with 502 |
 
 The Elements transport reuses the same `SEMRUSH_PROJECTS_BASE_URL` already configured for the Serenity (prompts/markets) transport for regular callers. S2S consumers (see [S2S Elements Access](#s2s-elements-access) below) use a different upstream gateway and credential entirely.

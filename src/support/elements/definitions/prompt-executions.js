@@ -13,7 +13,9 @@
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { isYmdDate } from '../../../utils/date-utils.js';
 import { ErrorWithStatusCode } from '../../utils.js';
-import { buildModelOrFilter, resolvePromptModels } from '../constants.js';
+import {
+  buildModelOrFilter, isValidModelSelection, resolvePromptModels,
+} from '../constants.js';
 
 export const PROMPT_EXECUTIONS_QUERY_KEYS = Object.freeze([
   'startDate', 'endDate', 'promptText', 'projectId', 'model', 'platform',
@@ -54,9 +56,7 @@ function parsePromptQuery(query, allowedKeys, promptRequired) {
     throw new ErrorWithStatusCode('projectId is required and must be a single UUIDv4', 400);
   }
   const requestedModel = model || platform;
-  if ((model !== undefined || platform !== undefined)
-    && (!requestedModel
-      || requestedModel.split(',').some((value) => !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(value.trim())))) {
+  if ((model !== undefined || platform !== undefined) && !isValidModelSelection(requestedModel)) {
     throw new ErrorWithStatusCode('model/platform must contain comma-separated model codes or platform aliases, or all', 400);
   }
   return {

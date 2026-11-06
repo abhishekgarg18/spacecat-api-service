@@ -73,8 +73,11 @@ function makeStreamingResponse(status, chunks) {
 describe('createElementsTransport', () => {
   let fetchStub;
   let originalFetch;
+  // Per-test sandbox for the fakes of newer tests (docs/testing.md); restored after each test.
+  let sandbox;
 
   beforeEach(() => {
+    sandbox = sinon.createSandbox();
     originalFetch = globalThis.fetch;
     fetchStub = sinon.stub();
     globalThis.fetch = fetchStub;
@@ -82,6 +85,7 @@ describe('createElementsTransport', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    sandbox.restore();
   });
 
   describe('baseUrl validation', () => {
@@ -243,6 +247,42 @@ describe('createElementsTransport', () => {
         maxResponseBytes: new TextEncoder().encode(body).byteLength,
       });
       expect(result).to.deep.equal({ ok: true });
+    });
+
+    it('reports the decoded byte count of a streamed body to onResponseBytes', async () => {
+      const body = JSON.stringify({ ok: true, pad: 'x'.repeat(100) });
+      fetchStub.resolves(makeStreamingResponse(200, [body.slice(0, 40), body.slice(40)]));
+      const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
+      const onResponseBytes = sandbox.stub();
+      const result = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+        maxResponseBytes: 1024, onResponseBytes,
+      });
+      expect(result).to.deep.equal(JSON.parse(body));
+      expect(onResponseBytes).to.have.been
+        .calledOnceWithExactly(new TextEncoder().encode(body).byteLength);
+    });
+
+    it('reports the decoded byte count of a text body to onResponseBytes, also without a byte cap', async () => {
+      const body = JSON.stringify({ ok: true, note: 'h\u00e9llo' });
+      fetchStub.resolves(makeResponse(200, body));
+      const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
+      const onResponseBytes = sandbox.stub();
+      const result = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+        onResponseBytes,
+      });
+      expect(result).to.deep.equal(JSON.parse(body));
+      expect(onResponseBytes).to.have.been
+        .calledOnceWithExactly(new TextEncoder().encode(body).byteLength);
+    });
+
+    it('does not report bytes for a streamed body that exceeded the cap', async () => {
+      fetchStub.resolves(makeStreamingResponse(200, ['1234', '5678']));
+      const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
+      const onResponseBytes = sandbox.stub();
+      await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+        maxResponseBytes: 4, onResponseBytes,
+      })).to.be.rejectedWith(ElementsResponseTooLargeError);
+      expect(onResponseBytes).to.not.have.been.called;
     });
 
     it('cancels and rejects a streamed response above the decompressed byte ceiling', async () => {
@@ -628,6 +668,43 @@ describe('createElementsTransport', () => {
       await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}))
         .to.be.rejectedWith(ElementsTransportError);
       expect(fetchStub.callCount).to.equal(1);
+    });
+
+    describe('Retry-After on the final 429 (LLMO-9185)', () => {
+      const finalError = async (status, headers) => {
+        fetchStub.resolves(makeResponse(status, { error: 'rate limited' }, headers));
+        return fastTransport({ maxRetries: 0 })
+          .fetchElement(WORKSPACE_ID, ELEMENT_ID, {})
+          .then(() => null, (e) => e);
+      };
+
+      it('carries delta-seconds, rounded up to whole seconds', async () => {
+        expect((await finalError(429, { 'Retry-After': '30' })).retryAfter).to.equal('30');
+        expect((await finalError(429, { 'Retry-After': '1.2' })).retryAfter).to.equal('2');
+      });
+
+      it('converts an HTTP-date into the remaining delta-seconds', async () => {
+        const now = Date.UTC(2026, 10, 6, 12, 0, 0);
+        sandbox.stub(Date, 'now').returns(now);
+        const err = await finalError(429, { 'Retry-After': new Date(now + 45_000).toUTCString() });
+        expect(err.retryAfter).to.equal('45');
+      });
+
+      it('leaves retryAfter unset when the header is absent, unreadable or not a safe integer', async () => {
+        for (const headers of [{}, { 'Retry-After': 'soon' }, { 'Retry-After': '-5' }, { 'Retry-After': '1e308' }]) {
+          // eslint-disable-next-line no-await-in-loop
+          const err = await finalError(429, headers);
+          expect(err).to.be.instanceOf(ElementsTransportError);
+          expect(err.status).to.equal(429);
+          expect(err).to.not.have.property('retryAfter');
+        }
+      });
+
+      it('never carries a Retry-After on a non-429 failure', async () => {
+        const err = await finalError(503, { 'Retry-After': '30' });
+        expect(err.status).to.equal(503);
+        expect(err).to.not.have.property('retryAfter');
+      });
     });
 
     it('negative maxRetries ⇒ single attempt on a 429', async () => {

@@ -156,6 +156,89 @@ SemrushAdminRateLimited:
     error: semrushAdminRateLimited
     message: Semrush admin-key capacity is temporarily unavailable
 
+ElementsUpstreamRateLimited:
+  summary: The caller's own Semrush request was rate-limited (LLMO-9185)
+  value:
+    error: upstreamRateLimited
+    message: Upstream rate limit reached; retry after the Retry-After delay
+
+ElementsUpstreamTimeout:
+  summary: The upstream call timed out (SpaceCat's per-call timeout or an upstream 504)
+  value:
+    error: upstreamTimeout
+    message: Upstream request timed out
+
+ElementsUpstreamError:
+  summary: Any other upstream failure
+  value:
+    error: elementsUpstreamError
+    message: Upstream request failed
+
+SerenityPromptRankingsPlatformOneModel:
+  summary: One model code
+  value: search-gpt
+
+SerenityPromptRankingsPlatformAlias:
+  summary: A UI platform alias (gemini-2.5-flash)
+  value: gemini
+
+SerenityPromptRankingsPlatformList:
+  summary: Several models (at most 12 distinct after alias translation)
+  value: search-gpt,gemini-2.5-flash,perplexity
+
+SerenityPromptRankingsPlatformAllModels:
+  summary: Every model (same as omitting platform)
+  value: all
+
+SerenityPromptRankingsTimeBudgetExceeded:
+  summary: Too little of the request budget remained to start the table fetch
+  value:
+    error: upstreamTimeoutBudgetExceeded
+    message: Prompt rankings upstream time budget exhausted before the rankings fetch
+
+SerenityPromptRankingsResponseTooLarge:
+  summary: One model's upstream body exceeded PROMPT_RANKINGS_MAX_UPSTREAM_BYTES
+  value:
+    error: responseTooLarge
+    message: Prompt rankings exceed the upstream response size limit. Narrow the request with projectId, category or tagPath.
+
+SerenityPromptRankingsModelsTimedOut:
+  summary: Every-model request; two model calls timed out, four models were not requested
+  value:
+    error: upstreamTimeout
+    message: 'Upstream request timed out for models: gemini-2.5-flash, claude-sonnet-4'
+    details:
+      failedModels:
+        - model: gemini-2.5-flash
+          error: upstreamTimeout
+        - model: claude-sonnet-4
+          error: upstreamTimeout
+      skippedModels: [deepseek, search-gpt, perplexity, chatgpt-paid]
+
+SerenityPromptRankingsModelsRateLimited:
+  summary: Multi-model request; one model call was rate-limited upstream
+  value:
+    error: upstreamRateLimited
+    message: 'Upstream rate limit reached for models: grok-3; retry after the Retry-After delay'
+    details:
+      failedModels:
+        - model: grok-3
+          error: upstreamRateLimited
+      skippedModels: []
+
+SerenityPromptRankingsModelsResponseTooLarge:
+  summary: Every-model request; one model's body exceeded the cap and another call failed
+  value:
+    error: responseTooLarge
+    message: 'Prompt rankings exceed the upstream response size limit for models: search-gpt. Narrow the request with projectId, category or tagPath.'
+    details:
+      failedModels:
+        - model: deepseek
+          error: elementsUpstreamError
+        - model: search-gpt
+          error: responseTooLarge
+      skippedModels: []
+
 GeoExperimentSourceBaseline:
   description: Response to type=baseline&sources=all, with complete frozen attribution and combined BP; other sources were not configured.
   value:

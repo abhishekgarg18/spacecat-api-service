@@ -6451,8 +6451,27 @@ v2-serenity-prompt-rankings:
       so filtering by `intent`/`topic`/`rowModel`/`search`, sorting and paging
       are applied here after the upstream fetch. The response is always bounded:
       `pageSize` defaults to 20 and must be 1..200; exports must page with `page`
-      until `hasMore` is false. The upstream body is capped at
-      `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` (default 8 MiB).
+      until `hasMore` is false. Each upstream body is capped at
+      `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` (default 8 MiB), and the sum of the
+      per-model bodies of one request at
+      `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES` (default 24 MiB).
+
+      Models (LLMO-9185): one selected model is one upstream table call. Every
+      model (`platform` omitted or `all`) or several models are one upstream
+      call per model, at most 8 at a time, each under the byte cap, all within
+      the request budget below; the rows are concatenated (they are already one
+      per prompt × model × project). Every model means the service's model
+      catalog: `google-ai-mode`, `grok-3`, `google-ai-overview`,
+      `microsoft-copilot`, `open-evidence`, `gemini-2.5-flash`,
+      `claude-sonnet-4`, `gpt-5`, `deepseek`, `search-gpt`, `perplexity`,
+      `chatgpt-paid`; a model outside it is read only when named in
+      `platform`. A `platform` list selects at most 12 distinct models (the
+      catalog size), so no request makes more model calls than every model
+      does; a longer list is a 400 before any upstream call. Any failed model
+      fails the request, never returning partial
+      rows; the error names the failed models (`details.failedModels`) and the
+      models left unrequested (`details.skippedModels`). A body that is not a
+      JSON object fails its model instead of counting as zero rows.
 
       Paging and exports: the response echoes the resolved `startDate`/`endDate`
       and `comparisonStartDate`/`comparisonEndDate`. Clients paging through the
@@ -6477,9 +6496,16 @@ v2-serenity-prompt-rankings:
       here is a 400.
 
       Upstream latency budget: the brand-URL lookup is a single attempt with a
-      7 s timeout; the heavy table fetch gets up to 20 s. If too little of the
-      request budget remains to start the table fetch, the request fails fast
-      with a 504 `upstreamTimeoutBudgetExceeded`.
+      7 s timeout; each table call gets up to 20 s, clamped to what remains of
+      a 28 s request budget. If less than 5 s remains to start a table call,
+      it fails with a 504 `upstreamTimeoutBudgetExceeded` instead.
+
+      Upstream failures are typed (LLMO-9185) so a client can act on them:
+      504 `upstreamTimeout` (retry), 429 `upstreamRateLimited` with
+      `Retry-After` when Semrush sent one (wait), 502 `responseTooLarge` with
+      the parameters that narrow the request, and 502 `elementsUpstreamError`
+      for anything else (see `SerenityPromptRankingsUpstreamError`). Messages
+      never carry workspace ids or upstream URLs.
     operationId: listSerenityBrandPresencePromptRankings
     security:
       - session_token: []
@@ -6512,12 +6538,31 @@ v2-serenity-prompt-rankings:
         in: query
         required: false
         description: |
-          Upstream AI model slug (Semrush model name such as `search-gpt`, or a
-          SpaceCat/UI platform code translated server-side). Omitted or `all`
-          returns rows for every model. This filters the upstream query; to
-          filter the returned rows by their display name use `rowModel`.
+          Upstream model selection, with the same vocabulary as the prompt
+          routes (`listSerenityPromptExecutions`): one Semrush model code
+          (`search-gpt`, `gemini-2.5-flash`), a UI platform alias translated
+          server-side (`chatgpt`, `openai`, `gemini`, `copilot`, `grok`,
+          `anthropic`), a comma-separated list of codes and aliases (trimmed,
+          translated and deduplicated), or `all`. Omitted, or `all` anywhere
+          in the list, returns rows for every catalog model. Every model and
+          a list of several models are one upstream call per model. A
+          well-formed code outside the service's model catalog is forwarded
+          unchanged and returns no rows when Semrush has none for it; it is
+          never replaced by `search-gpt`. A list may select at most 12
+          distinct models (the size of the service's model catalog, so no
+          list costs more upstream calls than `all`), counted after aliases
+          are translated and duplicates removed; a longer list is a 400
+          (`platform must select at most 12 distinct models, or all`), sent
+          before any upstream call. A display name (`Chat GPT`), an
+          upper-case value, a blank value or list member, or a repeated
+          `platform` key is a 400. This filters the upstream query; to filter
+          the returned rows by their display name use `rowModel`.
         schema: { type: string }
-        example: search-gpt
+        examples:
+          oneModel: { $ref: './examples.yaml#/SerenityPromptRankingsPlatformOneModel' }
+          alias: { $ref: './examples.yaml#/SerenityPromptRankingsPlatformAlias' }
+          list: { $ref: './examples.yaml#/SerenityPromptRankingsPlatformList' }
+          allModels: { $ref: './examples.yaml#/SerenityPromptRankingsPlatformAllModels' }
       - name: projectId
         in: query
         required: false
@@ -6605,7 +6650,7 @@ v2-serenity-prompt-rankings:
         schema: { type: string }
     responses:
       '429':
-        $ref: './responses.yaml#/semrush-admin-rate-limited'
+        $ref: './responses.yaml#/serenity-prompt-rankings-rate-limited'
       '200':
         description: One page of Prompt Rankings rows, with the pinned current and comparison windows.
         content:
@@ -6654,7 +6699,7 @@ v2-serenity-prompt-rankings:
       '403':
         description: Caller lacks access to the organization, or a requested projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, or Serenity not active for the brand. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        description: Organization not found, brand not found for this organization, or Serenity not active for the brand. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element). In a per-model fan-out the body then also carries `details` (the failed models, this one with `error` `null`, and the skipped models).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -6664,15 +6709,36 @@ v2-serenity-prompt-rankings:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response other than 404 or an oversized body.
+        description: |
+          `responseTooLarge`: an upstream table body exceeded
+          `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` (default 8 MiB, per model call),
+          or the per-model bodies of one request together exceeded
+          `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES` (default 24 MiB); the
+          message names the parameters that narrow it.
+          `elementsUpstreamError`: any other upstream failure (a non-2xx other
+          than 404, 429 and 504). A failed per-model fan-out also names the
+          models in `details`.
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+            schema: { $ref: './schemas.yaml#/SerenityPromptRankingsUpstreamError' }
+            examples:
+              responseTooLarge: { $ref: './examples.yaml#/SerenityPromptRankingsResponseTooLarge' }
+              upstreamError: { $ref: './examples.yaml#/ElementsUpstreamError' }
+              modelsResponseTooLarge: { $ref: './examples.yaml#/SerenityPromptRankingsModelsResponseTooLarge' }
       '504':
-        description: Upstream timed out, or too little request budget remained to start the table fetch (`upstreamTimeoutBudgetExceeded`).
+        description: |
+          `upstreamTimeout`: an upstream call timed out (SpaceCat's own per-call
+          timeout or an upstream 504); retrying may succeed.
+          `upstreamTimeoutBudgetExceeded`: too little of the request budget
+          remained to start a table call. A failed per-model fan-out also names
+          the models in `details`.
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+            schema: { $ref: './schemas.yaml#/SerenityPromptRankingsUpstreamError' }
+            examples:
+              upstreamTimeout: { $ref: './examples.yaml#/ElementsUpstreamTimeout' }
+              budgetExceeded: { $ref: './examples.yaml#/SerenityPromptRankingsTimeBudgetExceeded' }
+              modelsTimedOut: { $ref: './examples.yaml#/SerenityPromptRankingsModelsTimedOut' }
       '500': { $ref: './responses.yaml#/500' }
 
 v2-serenity-competitor-summary:

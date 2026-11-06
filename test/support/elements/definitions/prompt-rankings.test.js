@@ -14,12 +14,15 @@ import { expect } from 'chai';
 import {
   DEFAULT_PROMPT_RANKINGS_PAGE_SIZE,
   MAX_PROMPT_RANKINGS_PAGE_SIZE,
+  PROMPT_RANKINGS_MAX_SELECTED_MODELS,
   PROMPT_RANKINGS_SORT_FIELDS,
   buildPromptRankingsPayload,
+  parsePromptRankingsPlatform,
   validatePromptRankingsPaging,
   transformPromptRankingsResponse,
   selectPromptRankingsPage,
 } from '../../../../src/support/elements/definitions/prompt-rankings.js';
+import { ELEMENT_MODELS } from '../../../../src/support/elements/constants.js';
 
 const PROJECT_US_EN = '11111111-1111-4111-8111-111111111111';
 
@@ -52,12 +55,97 @@ const rawRow = (overrides = {}) => ({
 });
 
 describe('prompt-rankings definitions', () => {
+  describe('parsePromptRankingsPlatform (LLMO-9185)', () => {
+    it('resolves absent and all (anywhere in a list) to every model', () => {
+      [undefined, 'all', ' all ', 'all,deepseek', 'search-gpt, all'].forEach((platform) => {
+        expect(parsePromptRankingsPlatform(platform), String(platform))
+          .to.deep.equal({ models: null });
+      });
+    });
+
+    it('resolves one code or alias to a one-member model list', () => {
+      expect(parsePromptRankingsPlatform('search-gpt')).to.deep.equal({ models: ['search-gpt'] });
+      expect(parsePromptRankingsPlatform('gemini')).to.deep.equal({ models: ['gemini-2.5-flash'] });
+      expect(parsePromptRankingsPlatform('openai')).to.deep.equal({ models: ['chatgpt-paid'] });
+    });
+
+    it('resolves a CSV of codes and aliases, trimmed and deduplicated, in request order', () => {
+      expect(parsePromptRankingsPlatform(' gemini-2.5-flash , chatgpt,search-gpt,gemini ')).to.deep.equal({
+        models: ['gemini-2.5-flash', 'search-gpt'],
+      });
+    });
+
+    it('forwards well-formed codes outside the catalog instead of substituting search-gpt', () => {
+      expect(parsePromptRankingsPlatform('gemni')).to.deep.equal({ models: ['gemni'] });
+      expect(parsePromptRankingsPlatform('search-gpt,new-semrush-model-1')).to.deep.equal({
+        models: ['search-gpt', 'new-semrush-model-1'],
+      });
+    });
+
+    it('rejects display names, case changes, blanks and malformed lists', () => {
+      ['', ' ', 'Chat GPT', 'ALL', 'Search-GPT', 'search-gpt,', 'search-gpt,,gemini', 'gemini..flash']
+        .forEach((platform) => {
+          expect(parsePromptRankingsPlatform(platform), platform).to.deep.equal({
+            error: 'platform must contain comma-separated model codes or platform aliases, or all',
+          });
+        });
+    });
+
+    it('rejects a repeated platform key instead of keeping one of its values', () => {
+      expect(parsePromptRankingsPlatform(['search-gpt', 'perplexity'])).to.deep.equal({
+        error: 'platform must be supplied exactly once',
+      });
+    });
+
+    describe('selection size bound', () => {
+      const unknownCodes = (n) => Array.from({ length: n }, (_, i) => `new-semrush-model-${i + 1}`);
+
+      it('is the catalog size, the number of calls every model already costs', () => {
+        expect(PROMPT_RANKINGS_MAX_SELECTED_MODELS).to.equal(ELEMENT_MODELS.length);
+        expect(PROMPT_RANKINGS_MAX_SELECTED_MODELS).to.equal(12);
+      });
+
+      it('rejects more distinct models than the bound, known or not, naming the limit', () => {
+        [
+          [...ELEMENT_MODELS, 'new-semrush-model-1'],
+          unknownCodes(13),
+          unknownCodes(100),
+        ].forEach((codes) => {
+          expect(parsePromptRankingsPlatform(codes.join(',')), `${codes.length} codes`).to.deep.equal({
+            error: 'platform must select at most 12 distinct models, or all',
+          });
+        });
+      });
+
+      it('accepts exactly the bound, unknown codes included', () => {
+        expect(parsePromptRankingsPlatform(ELEMENT_MODELS.join(','))).to.deep.equal({
+          models: [...ELEMENT_MODELS],
+        });
+        expect(parsePromptRankingsPlatform(unknownCodes(12).join(','))).to.deep.equal({
+          models: unknownCodes(12),
+        });
+      });
+
+      it('counts models after alias resolution and deduplication, not raw list members', () => {
+        const platform = [...ELEMENT_MODELS, 'chatgpt', 'gemini', 'openai', 'search-gpt'].join(',');
+        expect(parsePromptRankingsPlatform(platform))
+          .to.deep.equal({ models: [...ELEMENT_MODELS] });
+      });
+
+      it('lets all anywhere in a list of any length mean every model', () => {
+        expect(parsePromptRankingsPlatform([...unknownCodes(20), 'all'].join(','))).to.deep.equal({
+          models: null,
+        });
+      });
+    });
+  });
+
   describe('buildPromptRankingsPayload', () => {
-    it('requests current + comparison windows with brand, brand URL, platform and project scope', () => {
+    it('requests current + comparison windows with brand, brand URL, model and project scope', () => {
       expect(buildPromptRankingsPayload({
-        brandName: ' Lovesac ',
-        brandUrls: ['lovesac.com', '', 'instagram.com/lovesac'],
-        platform: 'search-gpt',
+        brandName: ' Example Brand ',
+        brandUrls: ['example.com', '', 'social.example/example-brand'],
+        models: ['search-gpt'],
         startDate: '2026-09-03',
         endDate: '2026-10-02',
         projectIds: [PROJECT_US_EN],
@@ -73,12 +161,12 @@ describe('prompt-rankings definitions', () => {
           advanced: {
             op: 'and',
             filters: [
-              { op: 'eq', val: 'Lovesac', col: 'CBF_brand' },
+              { op: 'eq', val: 'Example Brand', col: 'CBF_brand' },
               {
                 op: 'or',
                 filters: [
-                  { op: 'url_match', val: 'lovesac.com', col: 'CBF_brand_urls' },
-                  { op: 'url_match', val: 'instagram.com/lovesac', col: 'CBF_brand_urls' },
+                  { op: 'url_match', val: 'example.com', col: 'CBF_brand_urls' },
+                  { op: 'url_match', val: 'social.example/example-brand', col: 'CBF_brand_urls' },
                 ],
               },
               { op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }] },
@@ -95,21 +183,32 @@ describe('prompt-rankings definitions', () => {
       expect(JSON.stringify(payload)).to.not.include('prompt_topic');
     });
 
-    it('uses platform as the CBF_model slug and appends tag filters', () => {
+    it('sends the resolved models as one CBF_model OR group and appends tag filters', () => {
       const payload = buildPromptRankingsPayload({
         brandUrls: 'not-an-array',
-        platform: 'search-gpt',
+        models: ['search-gpt', 'gemini-2.5-flash'],
         startDate: '2026-09-03',
         endDate: '2026-10-02',
         category: 'category__Sofas',
       });
-      expect(buildPromptRankingsPayload({
-        startDate: '2026-09-03', endDate: '2026-10-02', model: 'search-gpt',
-      }).filters).to.not.have.property('advanced');
       expect(payload.filters.advanced.filters).to.deep.equal([
-        { op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }] },
+        {
+          op: 'or',
+          filters: [
+            { op: 'eq', val: 'search-gpt', col: 'CBF_model' },
+            { op: 'eq', val: 'gemini-2.5-flash', col: 'CBF_model' },
+          ],
+        },
         { op: 'eq', val: 'category__Sofas', col: 'CBF_tags' },
       ]);
+    });
+
+    it('omits CBF_model for every model (null or empty list) and ignores a raw platform', () => {
+      [{ models: null }, { models: [] }, { platform: 'search-gpt' }].forEach((input) => {
+        expect(buildPromptRankingsPayload({
+          startDate: '2026-09-03', endDate: '2026-10-02', ...input,
+        }).filters).to.not.have.property('advanced');
+      });
     });
   });
 

@@ -34,6 +34,8 @@ export class ElementsTransportError extends Error {
    * @param {number} [requestInfo.durationMs] - wall time across all attempts.
    * @param {Record<string, string>} [requestInfo.upstreamRequestIds] - correlation
    *   ids the upstream returned (header name → value), quoted when escalating to Semrush.
+   * @param {string} [requestInfo.retryAfter] - the `Retry-After` of a final upstream 429,
+   *   normalized to whole delta-seconds; set only when the upstream sent a usable one.
    */
   constructor(status, message, body, requestInfo = {}) {
     super(message);
@@ -47,5 +49,8 @@ export class ElementsTransportError extends Error {
     this.attempts = requestInfo.attempts;
     this.durationMs = requestInfo.durationMs;
     this.upstreamRequestIds = requestInfo.upstreamRequestIds;
+    if (requestInfo.retryAfter !== undefined) {
+      this.retryAfter = requestInfo.retryAfter;
+    }
   }
 }

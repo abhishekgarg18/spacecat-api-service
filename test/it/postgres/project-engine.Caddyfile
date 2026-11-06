@@ -50,7 +50,8 @@ https://:8443 {
 	# Semrush Elements API fixtures for the Brand Presence elements ITs
 	# (test/it/shared/tests/serenity.js). The pinned PE mock image does not implement Elements,
 	# so authenticated POSTs on either Elements transport are rewritten to a fixture path keyed by
-	# element id and answered with deterministic JSON (the payload is not inspected):
+	# element id and answered with deterministic JSON (the payload is not inspected, except by the
+	# model-sensitive PROMPTS_BY_TOPIC fixture below):
 	#   user (IMS):  /enterprise/pages/api/v3/workspaces/{ws}/products/ai/elements/{id}/data  + Bearer
 	#   S2S:         /apis/v4-raw/external-api/v1/workspaces/{ws}/products/ai/elements/{id}   + Apikey
 	# `rewrite` runs before `handle` in Caddy's directive order, so these never reach the catch-all.
@@ -98,10 +99,20 @@ https://:8443 {
 		respond `{"blocks":{"lines":[{"x":"2026-09-04T00:00:00Z","y":9639},{"x":"2026-09-05T00:00:00Z","y":9700}]}}` 200
 	}
 
-	# PROMPTS_BY_TOPIC
+	# PROMPTS_BY_TOPIC, model-sensitive (LLMO-9185): every Prompt Rankings call carries one
+	# `{"op":"eq","val":"<code>","col":"CBF_model"}` filter (one call per model), and the fixture
+	# answers the same two prompts with that code as the row's `model` and `model_project_cbf`, so
+	# the fan-out ITs can assert which models were requested, not only how many rows came back. A
+	# payload without the filter gets the code `unfiltered`. The template reads the request body
+	# through the `http.request.body` placeholder; Sprig supplies regexFind/trimPrefix/trimSuffix.
+	# Keep the space inside `{{ $model }}`: Caddy reads an open brace directly followed by a dollar
+	# sign as a parse-time environment placeholder, even inside a backtick token.
 	handle /__it_elements/78864493-90a7-449a-89ab-1ba3d09a712e {
 		header Content-Type application/json
-		respond `{"blocks":{"data":[{"prompt":"best running shoes","prompt_topic":"Running","primary_intent":"Commercial","project_title":"US","model":"ChatGPT","model_project_cbf":"search-gpt","volume":1200,"mentions":8,"mentions_comparison":6,"mentions___diff":2,"citations":3,"citations_comparison":1,"citations___diff":2,"visibility":0.5,"visibility_comparison":0.4,"position":2,"position_comparison":3,"position___diff":-1,"sentiment":70,"sentiment_comparison":60,"sentiment___diff":10,"days":30,"days_comparison":30},{"prompt":"trail running shoes","prompt_topic":"Running","primary_intent":"Informational","project_title":"US","model":"Gemini","model_project_cbf":"gemini","volume":800,"mentions":4,"mentions_comparison":5,"mentions___diff":-1,"citations":1,"citations_comparison":2,"citations___diff":-1,"visibility":0.25,"visibility_comparison":0.3,"position":-1,"position_comparison":4,"position___diff":0,"sentiment":55,"sentiment_comparison":50,"sentiment___diff":5,"days":28,"days_comparison":30}]}}` 200
+		templates {
+			mime application/json
+		}
+		respond `{{- $model := "unfiltered" -}}{{- $hit := regexFind "\"val\":\"[^\"]+\",\"col\":\"CBF_model\"" (placeholder "http.request.body") -}}{{- if $hit -}}{{- $model = $hit | trimPrefix "\"val\":\"" | trimSuffix "\",\"col\":\"CBF_model\"" -}}{{- end -}}{"blocks":{"data":[{"prompt":"best running shoes","prompt_topic":"Running","primary_intent":"Commercial","project_title":"US","model":"{{ $model }}","model_project_cbf":"{{ $model }}","volume":1200,"mentions":8,"mentions_comparison":6,"mentions___diff":2,"citations":3,"citations_comparison":1,"citations___diff":2,"visibility":0.5,"visibility_comparison":0.4,"position":2,"position_comparison":3,"position___diff":-1,"sentiment":70,"sentiment_comparison":60,"sentiment___diff":10,"days":30,"days_comparison":30},{"prompt":"trail running shoes","prompt_topic":"Running","primary_intent":"Informational","project_title":"US","model":"{{ $model }}","model_project_cbf":"{{ $model }}","volume":800,"mentions":4,"mentions_comparison":5,"mentions___diff":-1,"citations":1,"citations_comparison":2,"citations___diff":-1,"visibility":0.25,"visibility_comparison":0.3,"position":-1,"position_comparison":4,"position___diff":0,"sentiment":55,"sentiment_comparison":50,"sentiment___diff":5,"days":28,"days_comparison":30}]}}` 200
 	}
 
 	# SENTIMENT (existing Brand Presence sentiment-overview element)

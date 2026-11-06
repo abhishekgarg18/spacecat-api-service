@@ -18,6 +18,7 @@ import esmock from 'esmock';
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
 import { parseShowTrends, parseUserIntent, parseSentimentMetric } from '../../src/controllers/elements.js';
 import { addDaysToDate } from '../../src/support/elements/week-utils.js';
+import { ELEMENT_MODELS } from '../../src/support/elements/constants.js';
 // Real error class (not a mock) so the controller's `instanceof SerenityTransportError`
 // check in checkAccess matches errors thrown by these tests — and so this file keeps a
 // single mock class (max-classes-per-file).
@@ -25,6 +26,7 @@ import { SerenityTransportError } from '../../src/support/serenity/rest-transpor
 import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
 import AdminRateLimitError from '../../src/support/elements/admin-rate-limit-error.js';
 import { ElementsResponseTooLargeError } from '../../src/support/elements/response-too-large-error.js';
+import { PromptRankingsModelsError } from '../../src/support/elements/prompt-rankings-models-error.js';
 import { PromptUsagePendingError } from '../../src/support/elements/prompt-usage-cache.js';
 
 use(chaiAsPromised);
@@ -4012,12 +4014,15 @@ describe('ElementsController', () => {
           startDate: '2026-09-03',
           endDate: '2026-10-02',
           maxUpstreamBytes: 8 * 1024 * 1024,
+          maxAggregateUpstreamBytes: 24 * 1024 * 1024,
         });
         expect(params).to.not.have.property('model');
+        expect(params).to.not.have.property('platform');
+        expect(params.models).to.equal(null);
         expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
       });
 
-      it('forwards platform as the upstream model slug and filters rows by rowModel/intent/search', async () => {
+      it('forwards platform as the resolved upstream model and filters rows by rowModel/intent/search', async () => {
         serviceStub.getPromptRankings.resolves({
           rows: RANKING_ROWS, comparisonStartDate: 'a', comparisonEndDate: 'b',
         });
@@ -4027,11 +4032,75 @@ describe('ElementsController', () => {
         );
         const controller = ElementsController(ctx, fakeLog(), ENV);
         const body = await readBody(await controller.listPromptRankings(ctx));
-        expect(serviceStub.getPromptRankings.firstCall.args[1].platform).to.equal('search-gpt');
+        expect(serviceStub.getPromptRankings.firstCall.args[1].models).to.deep.equal(['search-gpt']);
         expect(body.pageSize).to.equal(200);
         expect(body.sortBy).to.equal('position');
         expect(body.sortOrder).to.equal('asc');
         expect(body.prompts.map((r) => r.prompt)).to.deep.equal(['sectional couch']);
+      });
+
+      describe('platform validation (LLMO-9185)', () => {
+        [
+          ['all', null],
+          ['all,deepseek', null],
+          ['gemini', ['gemini-2.5-flash']],
+          [' search-gpt , gemini,perplexity,chatgpt ', ['search-gpt', 'gemini-2.5-flash', 'perplexity']],
+          ['gemni', ['gemni']],
+        ].forEach(([platform, models]) => {
+          it(`resolves platform=${platform.trim()} like the prompt routes`, async () => {
+            const ctx = bpCtx('prompt-rankings', `?${new URLSearchParams({ platform })}`);
+            const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+            expect(res.status).to.equal(200);
+            expect(serviceStub.getPromptRankings.firstCall.args[1].models).to.deep.equal(models);
+          });
+        });
+
+        [
+          ['a display name', '?platform=Chat%20GPT'],
+          ['an upper-case all', '?platform=ALL'],
+          ['a blank value', '?platform='],
+          ['an empty list member', '?platform=search-gpt,'],
+          ['a doubled separator', '?platform=gemini..flash'],
+        ].forEach(([label, query]) => {
+          it(`rejects ${label} with 400 naming the accepted forms`, async () => {
+            const ctx = bpCtx('prompt-rankings', query);
+            const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+            expect(res.status).to.equal(400);
+            expect((await readBody(res)).message).to.equal(
+              'platform must contain comma-separated model codes or platform aliases, or all',
+            );
+            expect(serviceStub.getPromptRankings.called).to.equal(false);
+          });
+        });
+
+        it('rejects a repeated platform key with 400 instead of keeping its last value', async () => {
+          const ctx = bpCtx('prompt-rankings', '?platform=gemini-2.5-flash&platform=perplexity');
+          const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+          expect(res.status).to.equal(400);
+          expect((await readBody(res)).message).to.equal('platform must be supplied exactly once');
+          expect(serviceStub.getPromptRankings.called).to.equal(false);
+        });
+
+        it('rejects more than 12 distinct models with 400 naming the limit, before any upstream call', async () => {
+          const platform = [...ELEMENT_MODELS, 'new-semrush-model-1'].join(',');
+          const ctx = bpCtx('prompt-rankings', `?${new URLSearchParams({ platform })}`);
+          const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+          expect(res.status).to.equal(400);
+          expect((await readBody(res)).message).to.equal(
+            'platform must select at most 12 distinct models, or all',
+          );
+          expect(serviceStub.getPromptRankings.called).to.equal(false);
+          expect(createElementsTransportStub.called).to.equal(false);
+        });
+
+        it('accepts exactly 12 distinct models, counted after aliases and duplicates collapse', async () => {
+          const models = [...ELEMENT_MODELS.slice(0, 11), 'new-semrush-model-1'];
+          const platform = [...models, 'chatgpt', 'gemini', models[0]].join(',');
+          const ctx = bpCtx('prompt-rankings', `?${new URLSearchParams({ platform })}`);
+          const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+          expect(res.status).to.equal(200);
+          expect(serviceStub.getPromptRankings.firstCall.args[1].models).to.deep.equal(models);
+        });
       });
 
       it('passes a configured PROMPT_RANKINGS_MAX_UPSTREAM_BYTES to the service', async () => {
@@ -4040,6 +4109,27 @@ describe('ElementsController', () => {
           ...ctx, env: { ...ctx.env, PROMPT_RANKINGS_MAX_UPSTREAM_BYTES: '4096' },
         });
         expect(serviceStub.getPromptRankings.firstCall.args[1].maxUpstreamBytes).to.equal(4096);
+      });
+
+      it('passes a configured PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES to the service, 24 MiB by default', async () => {
+        const ctx = bpCtx('prompt-rankings');
+        await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(serviceStub.getPromptRankings.firstCall.args[1].maxAggregateUpstreamBytes)
+          .to.equal(24 * 1024 * 1024);
+        await ElementsController(ctx, fakeLog(), ENV).listPromptRankings({
+          ...ctx, env: { ...ctx.env, PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES: '16384' },
+        });
+        expect(serviceStub.getPromptRankings.secondCall.args[1].maxAggregateUpstreamBytes)
+          .to.equal(16384);
+      });
+
+      it('fails closed with 503 for an invalid PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES', async () => {
+        const ctx = bpCtx('prompt-rankings');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings({
+          ...ctx, env: { ...ctx.env, PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES: '24MiB' },
+        });
+        expect(res.status).to.equal(503);
+        expect(serviceStub.getPromptRankings.called).to.equal(false);
       });
 
       it('fails closed with 503 for an invalid PROMPT_RANKINGS_MAX_UPSTREAM_BYTES', async () => {
@@ -4224,11 +4314,252 @@ describe('ElementsController', () => {
         expect(res.status).to.equal(400);
       });
 
-      it('maps an upstream failure through mapError', async () => {
-        serviceStub.getPromptRankings.rejects(new MockElementsTransportError(504, 'timeout'));
-        const ctx = bpCtx('prompt-rankings');
-        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
-        expect(res.status).to.be.at.least(400);
+      describe('typed upstream errors (LLMO-9185)', () => {
+        const PRIVATE_URL = `https://upstream.example/workspaces/${SUB_WORKSPACE_ID}/elements/x/data`;
+        const invoke = async (error) => {
+          serviceStub.getPromptRankings.rejects(error);
+          const ctx = bpCtx('prompt-rankings');
+          const log = fakeLog();
+          const res = await ElementsController(ctx, log, ENV).listPromptRankings(ctx);
+          const text = await res.text();
+          expect(text).to.not.include(SUB_WORKSPACE_ID);
+          expect(text).to.not.include('upstream.example');
+          return { res, body: JSON.parse(text), log };
+        };
+
+        it('maps a SpaceCat abort or an upstream 504 to 504 upstreamTimeout', async () => {
+          const { res, body, log } = await invoke(new MockElementsTransportError(
+            504,
+            `Elements API POST ${PRIVATE_URL} timed out after 20000ms`,
+          ));
+          expect(res.status).to.equal(504);
+          expect(body).to.deep.equal({ error: 'upstreamTimeout', message: 'Upstream request timed out' });
+          expect(res.headers.get('retry-after')).to.equal(null);
+          expect(log.error).to.have.been.calledOnce;
+          expect(log.error.firstCall.args[0]).to.match(/^Elements upstream error .*"status":504/);
+        });
+
+        it('maps an upstream 429 to 429 upstreamRateLimited and forwards its Retry-After', async () => {
+          const error = new MockElementsTransportError(429, `Elements API POST ${PRIVATE_URL} failed: 429`);
+          error.retryAfter = '17';
+          const { res, body } = await invoke(error);
+          expect(res.status).to.equal(429);
+          expect(body).to.deep.equal({
+            error: 'upstreamRateLimited',
+            message: 'Upstream rate limit reached; retry after the Retry-After delay',
+          });
+          expect(res.headers.get('retry-after')).to.equal('17');
+          expect(res.headers.get('cache-control')).to.equal('no-store');
+        });
+
+        it('omits Retry-After on a 429 when the upstream sent none', async () => {
+          const { res, body } = await invoke(new MockElementsTransportError(429, 'failed: 429'));
+          expect(res.status).to.equal(429);
+          expect(body.error).to.equal('upstreamRateLimited');
+          expect(res.headers.get('retry-after')).to.equal(null);
+        });
+
+        it('maps the service byte cap to 502 responseTooLarge with a narrowing hint', async () => {
+          const { res, body, log } = await invoke(new ElementsResponseTooLargeError(
+            8 * 1024 * 1024,
+            `Elements API response exceeds configured 8388608-byte limit at ${PRIVATE_URL}`,
+            { workspaceId: SUB_WORKSPACE_ID, attempts: 1 },
+          ));
+          expect(res.status).to.equal(502);
+          expect(body).to.deep.equal({
+            error: 'responseTooLarge',
+            message: 'Prompt rankings exceed the upstream response size limit. '
+              + 'Narrow the request with projectId, category or tagPath.',
+          });
+          // The workspace id stays in the server-side log line only.
+          expect(log.error).to.have.been.calledOnce;
+          expect(log.error.firstCall.args[0]).to.include(SUB_WORKSPACE_ID);
+        });
+
+        [500, 502, 503, 422].forEach((status) => {
+          it(`keeps 502 elementsUpstreamError for any other upstream status (${status})`, async () => {
+            const { res, body } = await invoke(new MockElementsTransportError(status, `failed: ${status}`));
+            expect(res.status).to.equal(502);
+            expect(body).to.deep.equal({ error: 'elementsUpstreamError', message: 'Upstream request failed' });
+          });
+        });
+
+        it('keeps the existing not-found, auth and admin-key rate-limit mappings', async () => {
+          expect((await invoke(new MockElementsTransportError(404, 'nf'))).body.error).to.equal('elementsNotFound');
+          const auth = await invoke(new MockElementsTransportError(401, 'auth'));
+          expect(auth.res.status).to.equal(401);
+          expect(auth.body.error).to.equal('authenticationRequired');
+          const admin = await invoke(new AdminRateLimitError('9'));
+          expect(admin.res.status).to.equal(429);
+          expect(admin.body.error).to.equal('semrushAdminRateLimited');
+          expect(admin.res.headers.get('retry-after')).to.equal('9');
+        });
+
+        it('keeps the 504 time-budget token raised before the table fetch', async () => {
+          const err = new ErrorWithStatusCode('budget', 504);
+          err.code = 'upstreamTimeoutBudgetExceeded';
+          const { res, body } = await invoke(err);
+          expect(res.status).to.equal(504);
+          expect(body.error).to.equal('upstreamTimeoutBudgetExceeded');
+        });
+
+        describe('a failed per-model fan-out', () => {
+          const budgetError = () => {
+            const err = new ErrorWithStatusCode('budget', 504);
+            err.code = 'upstreamTimeoutBudgetExceeded';
+            return err;
+          };
+          const rateLimited = (retryAfter) => {
+            const err = new MockElementsTransportError(429, `Elements API POST ${PRIVATE_URL} failed: 429`);
+            if (retryAfter) {
+              err.retryAfter = retryAfter;
+            }
+            return err;
+          };
+          const timedOut = () => new MockElementsTransportError(504, `Elements API POST ${PRIVATE_URL} timed out`);
+
+          it('names the failed and the unrequested models in a 504 upstreamTimeout', async () => {
+            const { res, body, log } = await invoke(new PromptRankingsModelsError([
+              { model: 'gemini-2.5-flash', error: timedOut() },
+              { model: 'perplexity', error: timedOut() },
+            ], ['search-gpt']));
+            expect(res.status).to.equal(504);
+            expect(body).to.deep.equal({
+              error: 'upstreamTimeout',
+              message: 'Upstream request timed out for models: gemini-2.5-flash, perplexity',
+              details: {
+                failedModels: [
+                  { model: 'gemini-2.5-flash', error: 'upstreamTimeout' },
+                  { model: 'perplexity', error: 'upstreamTimeout' },
+                ],
+                skippedModels: ['search-gpt'],
+              },
+            });
+            expect(res.headers.get('retry-after')).to.equal(null);
+            expect(log.error).to.have.been.calledTwice;
+            expect(log.error.firstCall.args[0]).to.match(/^Elements upstream error .*"model":"gemini-2\.5-flash"/);
+            expect(log.error.secondCall.args[0]).to.include('"model":"perplexity"');
+          });
+
+          it('keeps the not-found mapping of an untyped failure, logs its model and carries the same details', async () => {
+            const { res, body, log } = await invoke(new PromptRankingsModelsError([
+              { model: 'gemini-2.5-flash', error: timedOut() },
+              { model: 'perplexity', error: new MockElementsTransportError(404, 'not found') },
+            ], ['search-gpt']));
+            expect(res.status).to.equal(404);
+            expect(res.headers.get('content-type')).to.include('application/json');
+            expect(body).to.deep.equal({
+              error: 'elementsNotFound',
+              message: 'Upstream returned not found for this element',
+              details: {
+                failedModels: [
+                  { model: 'gemini-2.5-flash', error: 'upstreamTimeout' },
+                  { model: 'perplexity', error: null },
+                ],
+                skippedModels: ['search-gpt'],
+              },
+            });
+            expect(log.error).to.have.been.calledTwice;
+            expect(log.error.firstCall.args[0]).to.include('"model":"gemini-2.5-flash"');
+            expect(log.error.secondCall.args[0]).to.match(/^Elements upstream error .*"model":"perplexity"/);
+          });
+
+          it('answers with the most actionable code and lists every failure in details', async () => {
+            const { res, body } = await invoke(new PromptRankingsModelsError([
+              { model: 'google-ai-mode', error: timedOut() },
+              { model: 'grok-3', error: rateLimited('30') },
+              {
+                model: 'deepseek',
+                error: new ElementsResponseTooLargeError(8 * 1024 * 1024, `over the limit at ${PRIVATE_URL}`),
+              },
+              { model: 'perplexity', error: new MockElementsTransportError(500, 'failed: 500') },
+              { model: 'search-gpt', error: budgetError() },
+            ], []));
+            expect(res.status).to.equal(502);
+            expect(body.error).to.equal('responseTooLarge');
+            expect(body.message).to.equal('Prompt rankings exceed the upstream response size limit for '
+              + 'models: deepseek. Narrow the request with projectId, category or tagPath.');
+            expect(body.details).to.deep.equal({
+              failedModels: [
+                { model: 'google-ai-mode', error: 'upstreamTimeout' },
+                { model: 'grok-3', error: 'upstreamRateLimited' },
+                { model: 'deepseek', error: 'responseTooLarge' },
+                { model: 'perplexity', error: 'elementsUpstreamError' },
+                { model: 'search-gpt', error: 'upstreamTimeoutBudgetExceeded' },
+              ],
+              skippedModels: [],
+            });
+            expect(res.headers.get('retry-after')).to.equal(null);
+          });
+
+          it('answers 429 upstreamRateLimited with the longest Retry-After among the rate-limited models', async () => {
+            const { res, body } = await invoke(new PromptRankingsModelsError([
+              { model: 'grok-3', error: rateLimited('5') },
+              { model: 'perplexity', error: rateLimited('30') },
+              { model: 'deepseek', error: rateLimited() },
+              { model: 'google-ai-mode', error: timedOut() },
+            ], ['search-gpt']));
+            expect(res.status).to.equal(429);
+            expect(body.error).to.equal('upstreamRateLimited');
+            expect(body.message).to.equal('Upstream rate limit reached for models: grok-3, perplexity, deepseek; '
+              + 'retry after the Retry-After delay');
+            expect(res.headers.get('retry-after')).to.equal('30');
+            expect(res.headers.get('cache-control')).to.equal('no-store');
+          });
+
+          it('omits Retry-After when no rate-limited model carried one', async () => {
+            const { res } = await invoke(new PromptRankingsModelsError([
+              { model: 'grok-3', error: rateLimited() },
+            ], []));
+            expect(res.status).to.equal(429);
+            expect(res.headers.get('retry-after')).to.equal(null);
+          });
+
+          [
+            [budgetError, 504, 'upstreamTimeoutBudgetExceeded', 'Prompt rankings time budget exhausted before fetching models: perplexity'],
+            [() => new MockElementsTransportError(503, 'failed: 503'), 502, 'elementsUpstreamError', 'Upstream request failed for models: perplexity'],
+          ].forEach(([makeError, status, error, message]) => {
+            it(`answers ${status} ${error} naming the model`, async () => {
+              const { res, body } = await invoke(new PromptRankingsModelsError([
+                { model: 'perplexity', error: makeError() },
+              ], ['search-gpt']));
+              expect(res.status).to.equal(status);
+              expect(body).to.deep.equal({
+                error,
+                message,
+                details: { failedModels: [{ model: 'perplexity', error }], skippedModels: ['search-gpt'] },
+              });
+            });
+          });
+
+          it('keeps the mapError mapping of a failure that is not about one model, still logging the rest', async () => {
+            const { res, body, log } = await invoke(new PromptRankingsModelsError([
+              { model: 'google-ai-mode', error: timedOut() },
+              { model: 'grok-3', error: new MockElementsTransportError(401, 'upstream auth failed') },
+            ], ['deepseek']));
+            expect(res.status).to.equal(401);
+            expect(body.error).to.equal('authenticationRequired');
+            // The timed-out model is logged with its model; mapError logs the 401 itself.
+            expect(log.error).to.have.been.calledTwice;
+            expect(log.error.firstCall.args[0]).to.include('"model":"google-ai-mode"');
+          });
+
+          [
+            ['an admin-key rate limit', () => new AdminRateLimitError('9'), 429, 'semrushAdminRateLimited'],
+            ['a missing credential', () => new ErrorWithStatusCode('SEMRUSH_ADMIN_ELEMENT_API_KEY is not set', 503), 503, 'configurationError'],
+            ['an upstream 404', () => new MockElementsTransportError(404, 'not found'), 404, 'elementsNotFound'],
+            ['an upstream 403', () => new MockElementsTransportError(403, 'forbidden'), 403, 'forbidden'],
+            ['an internal error', () => new Error('unexpected'), 500, 'internalServerError'],
+          ].forEach(([label, makeCause, status, error]) => {
+            it(`keeps ${status} ${error} for ${label}, which is not about one model`, async () => {
+              const { res, body } = await invoke(new PromptRankingsModelsError([
+                { model: 'perplexity', error: makeCause() },
+              ], []));
+              expect(res.status).to.equal(status);
+              expect(body.error).to.equal(error);
+            });
+          });
+        });
       });
 
       it('denies when org authorization fails', async () => {

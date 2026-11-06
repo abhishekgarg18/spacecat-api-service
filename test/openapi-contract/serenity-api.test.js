@@ -27,6 +27,10 @@ import { ErrorWithStatusCode } from '../../src/support/utils.js';
 // Real class (not a mock) so the elements esmock block can pass it through without
 // adding a second class to this file (max-classes-per-file).
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
+import { ElementsTransportError } from '../../src/support/elements/errors.js';
+import { ElementsResponseTooLargeError } from '../../src/support/elements/response-too-large-error.js';
+import { ElementsTimeoutError } from '../../src/support/elements/timeout-error.js';
+import { PromptRankingsModelsError } from '../../src/support/elements/prompt-rankings-models-error.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -2109,6 +2113,141 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       throw new Error(`AJV validation failed for needsProjectSelection response:\n  ${detail}`);
     }
     expect(validBody).to.equal(true);
+  });
+
+  describe('listSerenityBrandPresencePromptRankings typed upstream errors (LLMO-9185)', () => {
+    const operationId = 'listSerenityBrandPresencePromptRankings';
+
+    it('documents every typed token with an example that conforms to its response schema', () => {
+      const op = opsByOperationId.get(operationId);
+      const documented = {
+        429: ['semrushAdminRateLimited', 'upstreamRateLimited'],
+        502: ['responseTooLarge', 'elementsUpstreamError'],
+        504: ['upstreamTimeout', 'upstreamTimeoutBudgetExceeded'],
+      };
+      Object.entries(documented).forEach(([status, tokens]) => {
+        const { examples } = op.operation.responses[status].content['application/json'];
+        const validate = responseValidator(operationId, status, op.responseSchema(status));
+        Object.values(examples).forEach(({ value }) => expect(validate(value), status).to.equal(true));
+        expect([...new Set(Object.values(examples).map(({ value }) => value.error))].sort(), status)
+          .to.deep.equal([...tokens].sort());
+      });
+      expect(op.operation.responses['429'].headers['Retry-After'].schema.type).to.equal('string');
+    });
+
+    it('rejects a per-model failure detail outside the documented codes', () => {
+      const validate = responseValidator(operationId, 504, opsByOperationId.get(operationId).responseSchema(504));
+      expect(validate({
+        error: 'upstreamTimeout',
+        message: 'Upstream request timed out for models: perplexity',
+        details: { failedModels: [{ model: 'perplexity', error: 'somethingElse' }], skippedModels: [] },
+      })).to.equal(false);
+    });
+
+    const modelsError = (cause) => new PromptRankingsModelsError(
+      [{ model: 'perplexity', error: cause }],
+      ['search-gpt'],
+    );
+    [
+      [new ElementsTimeoutError(20_000, 'timed out after 20000ms'), 504, 'upstreamTimeout'],
+      [new ElementsTransportError(429, 'failed: 429', null, { retryAfter: '30' }), 429, 'upstreamRateLimited'],
+      [new ElementsResponseTooLargeError(8 * 1024 * 1024, 'over the limit'), 502, 'responseTooLarge'],
+      [new ElementsTransportError(500, 'failed: 500'), 502, 'elementsUpstreamError'],
+      [modelsError(new ElementsTimeoutError(20_000, 'timed out')), 504, 'upstreamTimeout'],
+      [modelsError(new ElementsTransportError(429, 'failed: 429')), 429, 'upstreamRateLimited'],
+      [modelsError(new ElementsResponseTooLargeError(8 * 1024 * 1024, 'over')), 502, 'responseTooLarge'],
+      [modelsError(new ElementsTransportError(503, 'failed: 503')), 502, 'elementsUpstreamError'],
+    ].forEach(([error, status, token]) => {
+      it(`returns a documented ${status} ${token} body (${error.name})`, async () => {
+        const fixture = FIXTURES[operationId];
+        const { elementsServiceStubs } = activateFixture(fixture);
+        elementsServiceStubs.getPromptRankings.rejects(error);
+        const response = await elementsController.listPromptRankings(
+          fakeContext({ query: fixture.query }),
+        );
+        expect(response.status).to.equal(status);
+        const body = await readJsonBody(response);
+        expect(body.error).to.equal(token);
+        const validate = responseValidator(operationId, status, opsByOperationId.get(operationId).responseSchema(status));
+        expect(validate(body)).to.equal(true);
+      });
+    });
+
+    describe('real fan-out bodies against SerenityPromptRankingsUpstreamError', () => {
+      const validateDetailed = () => responseValidator(
+        'SerenityPromptRankingsUpstreamError',
+        'component',
+        spec.components.schemas.SerenityPromptRankingsUpstreamError,
+      );
+      const fanOutBody = async (error) => {
+        const fixture = FIXTURES[operationId];
+        const { elementsServiceStubs } = activateFixture(fixture);
+        elementsServiceStubs.getPromptRankings.rejects(error);
+        const response = await elementsController.listPromptRankings(
+          fakeContext({ query: fixture.query }),
+        );
+        return { status: response.status, body: await readJsonBody(response) };
+      };
+
+      it('validates an upstreamTimeoutBudgetExceeded fan-out body', async () => {
+        const budget = new ErrorWithStatusCode(
+          'Prompt rankings upstream time budget exhausted before the rankings fetch',
+          504,
+        );
+        budget.code = 'upstreamTimeoutBudgetExceeded';
+        const { status, body } = await fanOutBody(new PromptRankingsModelsError(
+          [{ model: 'perplexity', error: budget }],
+          ['chatgpt-paid'],
+        ));
+        expect(status).to.equal(504);
+        expect(body).to.deep.equal({
+          error: 'upstreamTimeoutBudgetExceeded',
+          message: 'Prompt rankings time budget exhausted before fetching models: perplexity',
+          details: {
+            failedModels: [{ model: 'perplexity', error: 'upstreamTimeoutBudgetExceeded' }],
+            skippedModels: ['chatgpt-paid'],
+          },
+        });
+        const validate = validateDetailed();
+        expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);
+        const validateOperation = responseValidator(operationId, 504, opsByOperationId.get(operationId).responseSchema(504));
+        expect(validateOperation(body), JSON.stringify(validateOperation.errors)).to.equal(true);
+      });
+
+      it('validates an untyped failure body whose failed model carries error null', async () => {
+        const { status, body } = await fanOutBody(new PromptRankingsModelsError(
+          [
+            { model: 'perplexity', error: new ElementsTransportError(404, 'failed: 404') },
+            { model: 'gpt-5', error: new ElementsTimeoutError(20_000, 'timed out') },
+          ],
+          ['chatgpt-paid'],
+        ));
+        expect(status).to.equal(404);
+        expect(body).to.deep.equal({
+          error: 'elementsNotFound',
+          message: 'Upstream returned not found for this element',
+          details: {
+            failedModels: [
+              { model: 'perplexity', error: null },
+              { model: 'gpt-5', error: 'upstreamTimeout' },
+            ],
+            skippedModels: ['chatgpt-paid'],
+          },
+        });
+        const validate = validateDetailed();
+        expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);
+        const validateOperation = responseValidator(operationId, 404, opsByOperationId.get(operationId).responseSchema(404));
+        expect(validateOperation(body), JSON.stringify(validateOperation.errors)).to.equal(true);
+      });
+
+      it('still rejects an empty failedModels list', () => {
+        expect(validateDetailed()({
+          error: 'elementsNotFound',
+          message: 'Upstream returned not found for this element',
+          details: { failedModels: [], skippedModels: [] },
+        })).to.equal(false);
+      });
+    });
   });
 
   it('SerenityPromptTag rejects a runtime tag that omits compatibility', () => {

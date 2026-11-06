@@ -25,6 +25,7 @@ import { isFacsRebacResource } from '../routes/facs-capabilities.js';
 import { createElementsTransport } from '../support/elements/elements-transport.js';
 import { ElementsTransportError } from '../support/elements/errors.js';
 import { ElementsResponseTooLargeError } from '../support/elements/response-too-large-error.js';
+import { PromptRankingsModelsError } from '../support/elements/prompt-rankings-models-error.js';
 import {
   createPromptUsageCache, PromptUsagePendingError,
 } from '../support/elements/prompt-usage-cache.js';
@@ -37,7 +38,8 @@ import { mapWithConcurrency } from '../support/elements/concurrency.js';
 import { addDaysToDate } from '../support/elements/week-utils.js';
 import {
   normalizeSentimentMetric, SENTIMENT_METRICS, CITATIONS_SORT_COLUMNS, performanceSortColumns,
-  selectPromptRankingsPage, validatePromptRankingsPaging, derivePreviousPeriod,
+  selectPromptRankingsPage, validatePromptRankingsPaging, parsePromptRankingsPlatform,
+  derivePreviousPeriod,
   parsePromptExecutionsQuery, PROMPT_EXECUTIONS_QUERY_KEYS,
   parsePromptCitationsQuery, PROMPT_CITATIONS_QUERY_KEYS,
 } from '../support/elements/definitions/index.js';
@@ -84,10 +86,15 @@ const BRAND_CLAIMS_MAX_OUTBOUND_BYTES = 5 * 1024 * 1024;
 const BRAND_CLAIMS_QUERY_KEYS = new Set([
   'geoTargetId', 'languageCode', 'date', 'offset', 'pageSize', 'latest',
 ]);
-// Prompt Rankings' PROMPTS_BY_TOPIC response is every prompt x model x project row for the
-// current AND comparison windows; bound it like brand-claims so a pathological workspace
-// fails with a 502 instead of exhausting Lambda memory. Env override: lower-only in practice.
+// Prompt Rankings' PROMPTS_BY_TOPIC response is every prompt x project row of one model (one
+// call per model for an all-models request, LLMO-9185) for the current AND comparison windows;
+// bound each call like brand-claims so a pathological workspace fails with a 502 instead of
+// exhausting Lambda memory. Env override: lower-only in practice.
 const PROMPT_RANKINGS_MAX_UPSTREAM_BYTES = 8 * 1024 * 1024;
+// Bound on the SUM of the per-model bodies of one all-models or multi-model request
+// (LLMO-9185): three per-call caps. Env override, lower-only in practice:
+// PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES.
+const PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES = 3 * PROMPT_RANKINGS_MAX_UPSTREAM_BYTES;
 // Inclusive maximum days for Total Responses (no comparison window) and Prompt Rankings'
 // CURRENT window. Prompt Rankings also fetches an equal-length comparison window, so its
 // current window is capped at 183 days to keep the combined upstream span <= 366 days.
@@ -240,6 +247,10 @@ function configuredByteLimit(env, name, fallback) {
   return parsed;
 }
 
+function rateLimitedHeaders(retryAfter) {
+  return { ...(retryAfter ? { 'Retry-After': retryAfter } : {}), 'Cache-Control': 'no-store' };
+}
+
 function mapError(e, log, reqCtx, onMappedError) {
   const requestContext = reqCtx ?? {};
   if (e instanceof PromptUsagePendingError) {
@@ -254,7 +265,7 @@ function mapError(e, log, reqCtx, onMappedError) {
     return createResponse(
       { error: errorToken, message: 'Semrush admin-key capacity is temporarily unavailable' },
       429,
-      { ...(e.retryAfter ? { 'Retry-After': e.retryAfter } : {}), 'Cache-Control': 'no-store' },
+      rateLimitedHeaders(e.retryAfter),
     );
   }
   if (e instanceof ErrorWithStatusCode) {
@@ -334,6 +345,209 @@ function mapPromptCitationsError(e, log, reqCtx) {
     }, 502);
   }
   return mapError(e, log, reqCtx);
+}
+
+// Typed upstream errors (LLMO-9185). mapError answers every non-auth, non-404 Elements failure
+// with one `502 elementsUpstreamError`, so a client cannot tell a timeout (retry), a rate limit
+// (wait) and an oversized body (narrow the request) apart. A route opts in through
+// mapTypedUpstreamError; every other mapError caller keeps its existing contract.
+const TYPED_UPSTREAM_STATUS = Object.freeze({
+  responseTooLarge: 502,
+  upstreamRateLimited: 429,
+  upstreamTimeout: 504,
+});
+
+// Fixed, sanitized messages: no workspace ids, upstream URLs or bodies (those reach the
+// structured log line only). Routes add their own `responseTooLarge` hint.
+const TYPED_UPSTREAM_MESSAGES = Object.freeze({
+  upstreamRateLimited: 'Upstream rate limit reached; retry after the Retry-After delay',
+  upstreamTimeout: 'Upstream request timed out',
+});
+
+/**
+ * The typed token for an Elements failure, or `null` when it keeps its {@link mapError}
+ * mapping (auth, not found, other upstream statuses, non-upstream errors):
+ *  - the service's own response byte cap (`ElementsResponseTooLargeError`, itself a 502
+ *    transport error, so it is checked first) → `responseTooLarge`;
+ *  - SpaceCat's own abort (`ElementsTimeoutError`, status 504) or an upstream 504 →
+ *    `upstreamTimeout`;
+ *  - an upstream 429 left after the transport's retries → `upstreamRateLimited`. The S2S
+ *    admin-key 429 is an `AdminRateLimitError` and keeps `semrushAdminRateLimited`.
+ *
+ * @param {unknown} e
+ * @returns {'responseTooLarge'|'upstreamTimeout'|'upstreamRateLimited'|null}
+ */
+function typedUpstreamErrorOf(e) {
+  if (e instanceof ElementsResponseTooLargeError) {
+    return 'responseTooLarge';
+  }
+  if (!(e instanceof ElementsTransportError)) {
+    return null;
+  }
+  if (e.status === 504) {
+    return 'upstreamTimeout';
+  }
+  return e.status === 429 ? 'upstreamRateLimited' : null;
+}
+
+/**
+ * {@link mapError} with typed upstream errors (LLMO-9185): `504 upstreamTimeout`,
+ * `429 upstreamRateLimited` (with `Retry-After` when the upstream sent one) and
+ * `502 responseTooLarge` (with the route's narrowing hint). Anything else keeps its
+ * {@link mapError} mapping, including `502 elementsUpstreamError`.
+ *
+ * @param {unknown} e
+ * @param {object} log
+ * @param {object} reqCtx - request context for the structured upstream-error log line.
+ * @param {string} responseTooLargeMessage - names the parameters that narrow the upstream body.
+ * @returns {Response}
+ */
+function mapTypedUpstreamError(e, log, reqCtx, responseTooLargeMessage) {
+  const error = typedUpstreamErrorOf(e);
+  if (!error) {
+    return mapError(e, log, reqCtx);
+  }
+  logUpstreamError(log, 'Elements upstream error', e, reqCtx);
+  return createResponse(
+    {
+      error,
+      message: error === 'responseTooLarge' ? responseTooLargeMessage : TYPED_UPSTREAM_MESSAGES[error],
+    },
+    TYPED_UPSTREAM_STATUS[error],
+    error === 'upstreamRateLimited' ? rateLimitedHeaders(e.retryAfter) : {},
+  );
+}
+
+// Every Prompt Rankings upstream call reads one model's table (LLMO-9185), so `platform` cannot
+// shrink an oversized body any further; these parameters can.
+const PROMPT_RANKINGS_NARROWING_HINT = 'Narrow the request with projectId, category or tagPath.';
+
+/**
+ * Failure codes of the Prompt Rankings per-model fan-out (LLMO-9185), in precedence order:
+ * when models fail differently, the first code present sets the status, token and message, so
+ * the client hears the most actionable condition first (narrow the request, then wait, then
+ * retry). `details.failedModels` still lists every failed model with its own code.
+ */
+const PROMPT_RANKINGS_MODEL_ERRORS = Object.freeze({
+  responseTooLarge: {
+    status: 502,
+    message: (models) => `Prompt rankings exceed the upstream response size limit for models: ${models}. ${PROMPT_RANKINGS_NARROWING_HINT}`,
+  },
+  upstreamRateLimited: {
+    status: 429,
+    message: (models) => `Upstream rate limit reached for models: ${models}; retry after the Retry-After delay`,
+  },
+  upstreamTimeout: {
+    status: 504,
+    message: (models) => `Upstream request timed out for models: ${models}`,
+  },
+  upstreamTimeoutBudgetExceeded: {
+    status: 504,
+    message: (models) => `Prompt rankings time budget exhausted before fetching models: ${models}`,
+  },
+  elementsUpstreamError: {
+    status: 502,
+    message: (models) => `Upstream request failed for models: ${models}`,
+  },
+});
+
+/**
+ * The code of one model's failure in the Prompt Rankings fan-out, or `null` when the failure is
+ * not about that model (upstream auth, not found, configuration, an internal error) and keeps
+ * its {@link mapError} mapping.
+ *
+ * @param {unknown} e
+ * @returns {string|null} A key of {@link PROMPT_RANKINGS_MODEL_ERRORS}, or null.
+ */
+function promptRankingsModelErrorOf(e) {
+  const typed = typedUpstreamErrorOf(e);
+  if (typed) {
+    return typed;
+  }
+  if (e instanceof ErrorWithStatusCode) {
+    return e.code === 'upstreamTimeoutBudgetExceeded' ? e.code : null;
+  }
+  return e instanceof ElementsTransportError && ![401, 403, 404].includes(e.status)
+    ? 'elementsUpstreamError'
+    : null;
+}
+
+function longestRetryAfter(errors) {
+  const seconds = errors.map(({ retryAfter }) => Number(retryAfter)).filter(Number.isSafeInteger);
+  return seconds.length > 0 ? String(Math.max(...seconds)) : undefined;
+}
+
+/**
+ * Re-emits an error response with a `details` block added to its JSON body, keeping its
+ * status, headers and the rest of the body.
+ *
+ * @param {Response} response
+ * @param {object} details
+ * @returns {Promise<Response>}
+ */
+async function withResponseDetails(response, details) {
+  const body = await response.json();
+  const headers = {};
+  response.headers.forEach((value, name) => {
+    headers[name] = value;
+  });
+  return createResponse({ ...body, details }, response.status, headers);
+}
+
+/**
+ * Maps a failed all-models or multi-model Prompt Rankings fan-out (LLMO-9185). The request
+ * fails closed: the body names the failed models (`details.failedModels`, each with its code)
+ * and the models left unrequested (`details.skippedModels`), never partial rows. A failure
+ * that is not about one model (upstream auth, not found, configuration, an internal error)
+ * keeps its {@link mapError} status, token and message, logged with its model and carrying
+ * the same `details`. Each failure is logged with its model; model codes are the caller's
+ * validated selection or the catalog, so the message stays free of upstream detail.
+ *
+ * @param {PromptRankingsModelsError} e
+ * @param {object} log
+ * @param {object} reqCtx
+ * @returns {Promise<Response>}
+ */
+async function mapPromptRankingsModelsError(e, log, reqCtx) {
+  const failedModels = e.failures.map(({ model, error }) => ({
+    model, error: promptRankingsModelErrorOf(error),
+  }));
+  const untyped = e.failures.find((failure, i) => failedModels[i].error === null);
+  e.failures.filter((failure) => failure !== untyped).forEach(({ model, error }) => {
+    logUpstreamError(log, 'Elements upstream error', error, { ...reqCtx, model });
+  });
+  const details = { failedModels, skippedModels: e.skippedModels };
+  if (untyped) {
+    const mapped = mapError(untyped.error, log, { ...reqCtx, model: untyped.model });
+    return withResponseDetails(mapped, details);
+  }
+  const error = Object.keys(PROMPT_RANKINGS_MODEL_ERRORS)
+    .find((code) => failedModels.some((failure) => failure.error === code));
+  const causes = e.failures.filter((failure, i) => failedModels[i].error === error);
+  const { status, message } = PROMPT_RANKINGS_MODEL_ERRORS[error];
+  return createResponse(
+    {
+      error,
+      message: message(causes.map(({ model }) => model).join(', ')),
+      details,
+    },
+    status,
+    error === 'upstreamRateLimited'
+      ? rateLimitedHeaders(longestRetryAfter(causes.map((cause) => cause.error)))
+      : {},
+  );
+}
+
+function mapPromptRankingsError(e, log, reqCtx) {
+  if (e instanceof PromptRankingsModelsError) {
+    return mapPromptRankingsModelsError(e, log, reqCtx);
+  }
+  return mapTypedUpstreamError(
+    e,
+    log,
+    reqCtx,
+    `Prompt rankings exceed the upstream response size limit. ${PROMPT_RANKINGS_NARROWING_HINT}`,
+  );
 }
 
 /**
@@ -3536,13 +3750,17 @@ export default function ElementsController(context, log, env) {
    * `requireSubWorkspace` switches auth to {@link authorizeBrandSubWorkspace} (404 for a
    * flat-mode brand, 409 when the sub-workspace equals the org parent) — required for
    * PROMPTS_BY_TOPIC-backed routes, like the topics / topic-prompts routes.
+   * `multiValueParams` names the query keys whose repetition the route must see (a repeated
+   * key becomes an array in `query` instead of keeping only its last value).
    *
    * @param {object} ctx - Request context.
-   * @param {{ requireSubWorkspace?: boolean }} [options]
+   * @param {{ requireSubWorkspace?: boolean, multiValueParams?: string[] }} [options]
    * @returns {Promise<{ workspaceId: string, brand: object, query: object }
    *   | { error: Response }>}
    */
-  async function resolveBrandPresenceScope(ctx, { requireSubWorkspace = false } = {}) {
+  async function resolveBrandPresenceScope(ctx, {
+    requireSubWorkspace = false, multiValueParams = [],
+  } = {}) {
     const auth = requireSubWorkspace
       ? await authorizeBrandSubWorkspace(ctx, log)
       : await authorizeOrg(ctx);
@@ -3550,7 +3768,7 @@ export default function ElementsController(context, log, env) {
       return auth;
     }
     const { workspaceId, brand } = auth;
-    const query = extractQuery(ctx);
+    const query = extractQuery(ctx, multiValueParams);
     const siteId = query.siteId || query.site_id;
     const membershipError = assertSiteMembership(brand, siteId);
     if (membershipError) {
@@ -3711,16 +3929,27 @@ export default function ElementsController(context, log, env) {
    *
    * Query params (all optional, anything else → 400): `startDate`/`endDate` (default
    * trailing window; current window max 183 days inclusive, so current + comparison stays
-   * <= 366 days), `platform` (upstream AI model slug), `projectId` (CSV, owned), `intent`,
+   * <= 366 days), `platform` (upstream model selection with the prompt routes' vocabulary:
+   * a model code, a platform alias, a CSV of them, or `all`; absent or `all` → every model;
+   * see `parsePromptRankingsPlatform`), `projectId` (CSV, owned), `intent`,
    * `topic`, `rowModel` (CSV allow-lists on the row's display-name `model`,
-   * case-insensitive exact), `search` (prompt substring), `sortBy` (one of
-   * PROMPT_RANKINGS_SORT_FIELDS, default `visibility`), `sortOrder` (`asc`|`desc`, default
-   * `desc`), `page` (integer >= 0), `pageSize` (integer 1..200, default 20),
-   * `category`/`categoryId` + `tagPath`/`tagFilterMode`, `siteId`. Invalid values → 400.
+   * case-insensitive exact, applied after the fetch), `search` (prompt substring), `sortBy`
+   * (one of PROMPT_RANKINGS_SORT_FIELDS, default `visibility`), `sortOrder` (`asc`|`desc`,
+   * default `desc`), `page` (integer >= 0), `pageSize` (integer 1..200, default 20),
+   * `category`/`categoryId` + `tagPath`/`tagFilterMode`, `siteId`. Invalid values, and a
+   * repeated `platform`, → 400.
+   *
+   * Every model, or several, is one upstream call per model (LLMO-9185, see
+   * `getPromptRankings`). Upstream failures are typed ({@link mapPromptRankingsError}): 504
+   * `upstreamTimeout`, 429 `upstreamRateLimited` (+ `Retry-After`), 502 `responseTooLarge`
+   * with a narrowing hint; any other upstream failure stays 502 `elementsUpstreamError`. A
+   * failed per-model call fails the request and is named in `details`, never partial rows.
    */
   const listPromptRankings = async (ctx) => {
     try {
-      const scope = await resolveBrandPresenceScope(ctx, { requireSubWorkspace: true });
+      const scope = await resolveBrandPresenceScope(ctx, {
+        requireSubWorkspace: true, multiValueParams: ['platform'],
+      });
       if (scope.error) {
         return scope.error;
       }
@@ -3738,10 +3967,19 @@ export default function ElementsController(context, log, env) {
       if (paging.error) {
         return badRequest(paging.error);
       }
+      const platform = parsePromptRankingsPlatform(query.platform);
+      if (platform.error) {
+        return badRequest(platform.error);
+      }
       const maxUpstreamBytes = configuredByteLimit(
         ctx?.env,
         'PROMPT_RANKINGS_MAX_UPSTREAM_BYTES',
         PROMPT_RANKINGS_MAX_UPSTREAM_BYTES,
+      );
+      const maxAggregateUpstreamBytes = configuredByteLimit(
+        ctx?.env,
+        'PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES',
+        PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES,
       );
 
       const service = await buildService(ctx);
@@ -3769,13 +4007,14 @@ export default function ElementsController(context, log, env) {
         workspaceId,
         {
           brandName: resolveBrandFilterName(brand, log, 'listPromptRankings'),
-          platform: query.platform,
+          models: platform.models,
           startDate,
           endDate,
           projectIds: projects.projectIds,
           category: query.categoryId || query.category,
           ...tagFilterParams(query),
           maxUpstreamBytes,
+          maxAggregateUpstreamBytes,
         },
       );
       return cachedOk({
@@ -3786,7 +4025,7 @@ export default function ElementsController(context, log, env) {
         comparisonEndDate,
       });
     } catch (e) {
-      return mapError(e, log, reqCtxOf(ctx));
+      return mapPromptRankingsError(e, log, reqCtxOf(ctx));
     }
   };
 

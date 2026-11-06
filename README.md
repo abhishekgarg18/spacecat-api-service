@@ -40,8 +40,8 @@ supplied together or omitted for all citations in the selected scope.
 The response echoes supplied filters as `prompt` and `topic`, omitting each when
 its corresponding filter is not supplied. Generated response types therefore
 treat `prompt` as optional; consumers must handle its absence when `promptText`
-is omitted. Optional `model` selects one canonical code (for example `search-gpt`);
-omit it for all models.
+is omitted. Optional `model` (alias `platform`) takes one code (for example `search-gpt`),
+a UI platform alias, a comma-separated list of them, or `all`; omit it for all models.
 As with prompt executions, `endDate - startDate` must be 0 through 56 days.
 Each request makes one upstream call with a 20-second timeout, no retries or
 pagination, and a 5 MiB (5,242,880 bytes) upstream response limit. Oversized results

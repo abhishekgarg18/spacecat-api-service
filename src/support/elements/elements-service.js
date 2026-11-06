@@ -20,7 +20,8 @@ import { ElementsResponseTooLargeError } from './response-too-large-error.js';
 import { ElementsTimeoutError } from './timeout-error.js';
 import { createProductAnalysisService } from './product-analysis-service.js';
 import { ErrorWithStatusCode } from '../utils.js';
-import { DEFAULT_ELEMENT_MODEL, SEP } from './constants.js';
+import { DEFAULT_ELEMENT_MODEL, ELEMENT_MODELS, SEP } from './constants.js';
+import { PromptRankingsModelsError } from './prompt-rankings-models-error.js';
 import { createConcurrencyLimiter, mapWithConcurrency } from './concurrency.js';
 import {
   fetchAllStatsPerUrlPages,
@@ -133,6 +134,7 @@ import {
   transformTotalResponsesResponse,
   buildPromptRankingsPayload,
   transformPromptRankingsResponse,
+  derivePreviousPeriod,
 } from './definitions/index.js';
 
 // Tightened per-call budget for getSourceVisibilityHeadline's two SEQUENTIAL
@@ -158,6 +160,23 @@ const PROMPT_RANKINGS_HEAVY_CALL_MAX_RETRIES = 0;
 const PROMPT_RANKINGS_TOTAL_BUDGET_MS = 28_000;
 const PROMPT_RANKINGS_MIN_HEAVY_TIMEOUT_MS = 5_000;
 const PROMPT_RANKINGS_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
+// All-models and multi-model rankings fetch one PROMPTS_BY_TOPIC table per model (LLMO-9185):
+// the unfiltered table of a 1386-prompt brand is ~13.7k rows, about 10 MB, over the 8 MiB cap,
+// while each model's table is about a tenth of it. Each call keeps the limits above (20s, no
+// retries, the byte cap) and starts only while >= 5s of the shared 28s budget remain. Width 8
+// is the service's per-project Elements fan-out width (cited domains, URL prompts, domain URLs)
+// and fits the 12 catalog models into two rounds: live single-model requests took 4.7-9.2s end
+// to end (2026-11-06), so a width of 4 (three rounds) would leave little of the 28s budget.
+const PROMPT_RANKINGS_MODEL_CONCURRENCY = 8;
+// Bound on the SUM of the per-model bodies of one all-models or multi-model request
+// (LLMO-9185): the per-call cap bounds one body, this bounds their total and the rows kept
+// from them. Three per-call caps (24 MiB): the largest brand measured on 2026-11-06 (1386
+// prompts, ten models with data) sums to about 10 MB over all models, so the budget leaves
+// 2.4x headroom while stopping a runaway workspace before its twelfth body. Each body is
+// transformed to rows inside the fetch and dropped, so retained memory is the rows plus at
+// most PROMPT_RANKINGS_MODEL_CONCURRENCY bodies in flight. Env override:
+// PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES (controller).
+const PROMPT_RANKINGS_AGGREGATE_MAX_BYTES = 3 * PROMPT_RANKINGS_UPSTREAM_MAX_BYTES;
 
 // Bounds parallel per-week upstream fan-out for the /stats trends array (up to
 // TRENDS_MAX_WEEKS=8 weeks x 4 element calls each) so a wide date range can't
@@ -201,6 +220,46 @@ const SENTIMENT_ANALYSIS_CALL_OPTIONS = Object.freeze({
   timeoutMs: SENTIMENT_ANALYSIS_CALL_TIMEOUT_MS,
   maxRetries: SENTIMENT_ANALYSIS_CALL_MAX_RETRIES,
 });
+
+/**
+ * Fetches each model's Prompt Rankings rows, at most {@link PROMPT_RANKINGS_MODEL_CONCURRENCY}
+ * at a time, and concatenates them in model order: rows are already one per prompt × model ×
+ * project, so there is nothing to merge (LLMO-9185). Fails closed, never with partial rows:
+ * once a failure is recorded, no further model is requested, the calls in flight finish, and
+ * a {@link PromptRankingsModelsError} names every failed model (with its error) and every
+ * model left unrequested.
+ *
+ * @param {string[]} models - Model codes, one PROMPTS_BY_TOPIC call each.
+ * @param {(model: string) => Promise<object[]>} fetchRows - One model's transformed rows.
+ * @returns {Promise<object[]>}
+ * @throws {PromptRankingsModelsError}
+ */
+async function fetchPromptRankingsPerModel(models, fetchRows) {
+  let failed = false;
+  const outcomes = await mapWithConcurrency(
+    models,
+    PROMPT_RANKINGS_MODEL_CONCURRENCY,
+    async (model) => {
+      if (failed) {
+        return { model, skipped: true };
+      }
+      try {
+        return { model, rows: await fetchRows(model) };
+      } catch (error) {
+        failed = true;
+        return { model, error };
+      }
+    },
+  );
+  if (failed) {
+    throw new PromptRankingsModelsError(
+      outcomes.filter((outcome) => Object.hasOwn(outcome, 'error'))
+        .map(({ model, error }) => ({ model, error })),
+      outcomes.filter((outcome) => outcome.skipped).map(({ model }) => model),
+    );
+  }
+  return outcomes.flatMap((outcome) => outcome.rows);
+}
 
 /**
  * True when a resolved transport value is NOT a usable element response envelope — `null`,
@@ -2028,32 +2087,47 @@ export function createElementsService(transport, log) {
      * Fetches the full Brand Presence "Prompt Rankings" table
      * (`GET .../brand-presence/prompt-rankings`): one row per prompt × model × project from
      * PROMPTS_BY_TOPIC (78864493) with current + comparison (preceding equal-length period)
-     * values. Sequential two-hop like {@link getSourceVisibilityHeadline}: the brand's URL
-     * list (BRAND_URLS) first, so citations are scoped by `CBF_brand_urls` exactly as the
-     * MFE does; a brand with no URLs (or no brand name, in which case the lookup is
-     * skipped) simply omits that filter. The light BRAND_URLS hop gets 7s with no retries;
-     * the heavy PROMPTS_BY_TOPIC hop gets up to 20s with no retries, clamped to the
-     * remainder of a 28s route budget (API Gateway ceiling) and bounded to
-     * `maxUpstreamBytes`. Less than 5s remaining → 504 `upstreamTimeoutBudgetExceeded`
-     * without starting the heavy call.
-     * Returns ALL rows — the
-     * controller filters/sorts/pages them (bounded) since the element has no server paging.
+     * values. Sequential like {@link getSourceVisibilityHeadline}: the brand's URL list
+     * (BRAND_URLS) first, so citations are scoped by `CBF_brand_urls` exactly as the MFE
+     * does; a brand with no URLs (or no brand name, in which case the lookup is skipped)
+     * simply omits that filter. The light BRAND_URLS hop gets 7s with no retries.
+     *
+     * One selected model is one PROMPTS_BY_TOPIC call. Every model (`models` null) or several
+     * models fan out one call per model (LLMO-9185): the catalog's {@link ELEMENT_MODELS} or
+     * the selected codes, at most {@link PROMPT_RANKINGS_MODEL_CONCURRENCY} at a time, rows
+     * concatenated in model order (they are already one per prompt × model × project). Each
+     * call gets up to 20s with no retries, clamped to the remainder of the 28s route budget
+     * (API Gateway ceiling), and is bounded to `maxUpstreamBytes`; a call that would start
+     * with less than 5s left fails with 504 `upstreamTimeoutBudgetExceeded` instead.
+     * A body that is not a JSON object (empty, text, an array) fails that model with a 502
+     * instead of counting as zero rows, and the sum of the bodies read for one request is
+     * bounded by `maxAggregateUpstreamBytes` (the first model to cross it fails with
+     * `responseTooLarge`). A failed model fails the request: see
+     * {@link fetchPromptRankingsPerModel}.
+     * Returns ALL rows — the controller filters/sorts/pages them (bounded) since the element
+     * has no server paging.
      *
      * @param {string} workspaceId - Semrush workspace UUID.
      * @param {object} params
      * @param {string} params.brandName - Brand display name (`CBF_brand`).
-     * @param {string} [params.platform] - Upstream model slug (`CBF_model`, e.g.
-     *   `search-gpt`); absent or `all` → rows per model.
+     * @param {string[]|null} [params.models] - Resolved model codes (from
+     *   `parsePromptRankingsPlatform`, which bounds them to `PROMPT_RANKINGS_MAX_SELECTED_MODELS`,
+     *   the catalog size, before any upstream call); `null` or empty → every catalog model.
      * @param {string} params.startDate / params.endDate - YYYY-MM-DD current period.
      * @param {string} [params.projectId] / [params.projectIds] - Semrush project UUIDs.
-     * @param {number} [params.maxUpstreamBytes=8 MiB] - Response-size bound for the heavy
-     *   PROMPTS_BY_TOPIC fetch (controller passes `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES`).
+     * @param {number} [params.maxUpstreamBytes=8 MiB] - Response-size bound for EACH
+     *   PROMPTS_BY_TOPIC call (controller passes `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES`).
+     * @param {number} [params.maxAggregateUpstreamBytes=24 MiB] - Bound on the SUM of the
+     *   per-model bodies of one request (controller passes
+     *   `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES`); crossing it fails the request closed.
      * @returns {Promise<{rows: Array<object>, comparisonStartDate: string,
      *   comparisonEndDate: string}>}
+     * @throws {PromptRankingsModelsError} when any model of a fan-out failed.
      */
     async getPromptRankings(workspaceId, {
-      brandName, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
+      brandName, models = null, startDate, endDate, projectId, projectIds, category, tagPaths,
       maxUpstreamBytes = PROMPT_RANKINGS_UPSTREAM_MAX_BYTES,
+      maxAggregateUpstreamBytes = PROMPT_RANKINGS_AGGREGATE_MAX_BYTES,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const startedAt = Date.now();
@@ -2073,41 +2147,62 @@ export function createElementsService(transport, log) {
         );
         brandUrls = transformBrandUrlsResponse(brandUrlsRaw);
       }
-      const remainingMs = PROMPT_RANKINGS_TOTAL_BUDGET_MS - (Date.now() - startedAt);
-      if (remainingMs < PROMPT_RANKINGS_MIN_HEAVY_TIMEOUT_MS) {
-        const err = new ErrorWithStatusCode(
-          'Prompt rankings upstream time budget exhausted before the rankings fetch',
-          504,
+      let aggregateBytes = 0;
+      let aggregateExceeded = false;
+      const fetchRows = async (model) => {
+        const remainingMs = PROMPT_RANKINGS_TOTAL_BUDGET_MS - (Date.now() - startedAt);
+        if (remainingMs < PROMPT_RANKINGS_MIN_HEAVY_TIMEOUT_MS) {
+          const err = new ErrorWithStatusCode(
+            'Prompt rankings upstream time budget exhausted before the rankings fetch',
+            504,
+          );
+          err.code = 'upstreamTimeoutBudgetExceeded';
+          throw err;
+        }
+        let bodyBytes = 0;
+        // A resolved body that is not a JSON object (empty, text, an array) is a failed call,
+        // never an empty table: fetchUsableElement rejects it with a 502.
+        const raw = await fetchUsableElement(
+          transport,
+          workspaceId,
+          ELEMENT_IDS.PROMPTS_BY_TOPIC,
+          buildPromptRankingsPayload({
+            brandName,
+            brandUrls,
+            models: [model],
+            startDate,
+            endDate,
+            projectIds: resolvedProjectIds,
+            category,
+            tagPaths,
+          }),
+          {
+            timeoutMs: Math.min(PROMPT_RANKINGS_HEAVY_CALL_TIMEOUT_MS, remainingMs),
+            maxRetries: PROMPT_RANKINGS_HEAVY_CALL_MAX_RETRIES,
+            maxResponseBytes: maxUpstreamBytes,
+            onResponseBytes: (bytes) => {
+              bodyBytes = bytes;
+            },
+          },
         );
-        err.code = 'upstreamTimeoutBudgetExceeded';
-        throw err;
-      }
-      const heavyTimeoutMs = Math.min(PROMPT_RANKINGS_HEAVY_CALL_TIMEOUT_MS, remainingMs);
-      const payload = buildPromptRankingsPayload({
-        brandName,
-        brandUrls,
-        platform,
-        startDate,
-        endDate,
-        projectIds: resolvedProjectIds,
-        category,
-        tagPaths,
-      });
-      const raw = await transport.fetchElement(
-        workspaceId,
-        ELEMENT_IDS.PROMPTS_BY_TOPIC,
-        payload,
-        {
-          timeoutMs: heavyTimeoutMs,
-          maxRetries: PROMPT_RANKINGS_HEAVY_CALL_MAX_RETRIES,
-          maxResponseBytes: maxUpstreamBytes,
-        },
-      );
-      return {
-        rows: transformPromptRankingsResponse(raw),
-        comparisonStartDate: payload.filters.simple.comparison_start_date,
-        comparisonEndDate: payload.filters.simple.comparison_end_date,
+        aggregateBytes += bodyBytes;
+        // Only the model that crosses the budget is reported; the calls already in flight
+        // finish normally and their rows are dropped with the failed request.
+        if (!aggregateExceeded && aggregateBytes > maxAggregateUpstreamBytes) {
+          aggregateExceeded = true;
+          throw new ElementsResponseTooLargeError(
+            maxAggregateUpstreamBytes,
+            `Prompt rankings per-model responses exceed the configured aggregate ${maxAggregateUpstreamBytes}-byte limit`,
+            { elementId: ELEMENT_IDS.PROMPTS_BY_TOPIC },
+          );
+        }
+        return transformPromptRankingsResponse(raw);
       };
+      const selected = models?.length > 0 ? models : ELEMENT_MODELS;
+      const rows = selected.length === 1
+        ? await fetchRows(selected[0])
+        : await fetchPromptRankingsPerModel(selected, fetchRows);
+      return { rows, ...derivePreviousPeriod(startDate, endDate) };
     },
 
     /**

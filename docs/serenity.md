@@ -1040,8 +1040,17 @@ instead of for an unmigrated brand.
 `GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/executions` returns one prompt
 and its execution rows with complete responses, citation/mention flags, canonical model codes,
 runs and sentiment. It requires `startDate`, `endDate`, exact `promptText` and one owned
-Semrush `projectId`; optional `model` selects one code, and omission includes all models.
+Semrush `projectId`. Optional `model` (alias `platform`; `model` wins when both are sent)
+takes one model code, a UI platform alias, a comma-separated list of them, or `all`; omission
+or `all` anywhere in the list includes all models, and a well-formed code outside the local
+catalog is forwarded unchanged rather than replaced by `search-gpt`.
 Same-day queries are allowed; the difference between dates cannot exceed 56 days.
+
+`GET .../serenity/brand-presence/prompt-rankings` validates its `platform` parameter with the
+same vocabulary and the same 400 rule (LLMO-9185), and also rejects a list of more than 12
+distinct models after alias translation (`PROMPT_RANKINGS_MAX_SELECTED_MODELS`, the catalog size),
+because it reads one upstream call per model; see
+[the Elements API reference](./elements/semrush-elements-api-reference.md#brand-presence-granularity-total-responses-and-prompt-rankings).
 
 The route uses the active brand's dedicated sub-workspace and
 non-deleted project ownership. It never falls back to an unscoped query, truncates responses

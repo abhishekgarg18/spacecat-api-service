@@ -197,6 +197,27 @@ export function resolveElementModels(value) {
 }
 
 /**
+ * One member of a model selection: a lowercase model code, platform alias or `all`, with
+ * single `-` or `.` separators (`search-gpt`, `gemini-2.5-flash`). Display names
+ * (`Chat GPT`), blanks and doubled separators do not match.
+ */
+const MODEL_SELECTION_MEMBER = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+
+/**
+ * True when `value` is a well-formed selection for {@link resolvePromptModels}: one or more
+ * comma-separated model codes, platform aliases or `all`, each with optional surrounding
+ * whitespace. Checks the form only, never membership in {@link ELEMENT_MODELS}: an unlisted
+ * code is forwarded as written, so a new Semrush model needs no release here.
+ *
+ * @param {unknown} value - Raw `model`/`platform` query value.
+ * @returns {boolean}
+ */
+export function isValidModelSelection(value) {
+  return typeof value === 'string' && value.length > 0
+    && value.split(',').every((member) => MODEL_SELECTION_MEMBER.test(member.trim()));
+}
+
+/**
  * Resolves validated prompt API selections without restricting Semrush codes to the local
  * catalog. Unlike dashboard resolution, unlisted codes are never dropped or substituted.
  *

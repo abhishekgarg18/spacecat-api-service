@@ -15,6 +15,7 @@ import {
   ORG_1_ID, ORG_3_ID, BRAND_1_ID, SITE_1_ID, SITE_2_ID, FLAT_MODE_BRAND_ID,
 } from '../seed-ids.js';
 import { INTENT_ROOT_NAME } from '../../../../src/support/serenity/prompt-tags.js';
+import { ELEMENT_MODELS } from '../../../../src/support/elements/constants.js';
 import { SERENITY_CLASSIFY_JOB_ID } from '../../postgres/seed-data/async-jobs.js';
 import { createSerenityTransport } from '../../../../src/support/serenity/rest-transport.js';
 import { pollProjectPublished, PUBLISH_OUTCOME } from '../../../../src/support/serenity/handlers/publish-status.js';
@@ -2568,9 +2569,17 @@ export default function serenityTests(
     });
 
     describe('GET prompt-rankings', () => {
+      // The PROMPTS_BY_TOPIC fixture (project-engine.Caddyfile) is model-sensitive: every call
+      // answers the same two prompts, each row's `model` echoing the call's CBF_model code. One
+      // selected model is one call, so these first tests see the two rows once; the fan-out tests
+      // below see one pair per requested model and assert which models those were.
+      const modelCounts = (prompts) => prompts.reduce(
+        (counts, { model }) => ({ ...counts, [model]: (counts[model] ?? 0) + 1 }),
+        {},
+      );
       it('returns 200 with the mocked rows and the pinned current + comparison dates', async () => {
         const res = await s2s().get(
-          `${base}/prompt-rankings?startDate=2026-09-01&endDate=2026-09-30&sortBy=volume&sortOrder=desc`,
+          `${base}/prompt-rankings?startDate=2026-09-01&endDate=2026-09-30&platform=search-gpt&sortBy=volume&sortOrder=desc`,
         );
         expect(res.status).to.equal(200);
         expect(res.body).to.include({
@@ -2588,19 +2597,51 @@ export default function serenityTests(
         expect(res.body.prompts.map((p) => p.prompt))
           .to.deep.equal(['best running shoes', 'trail running shoes']);
         expect(res.body.prompts[0]).to.include({
-          topic: 'Running', model: 'ChatGPT', volume: 1200, mentions: 8, citations: 3,
+          topic: 'Running', model: 'search-gpt', volume: 1200, mentions: 8, citations: 3,
         });
+        expect(modelCounts(res.body.prompts)).to.deep.equal({ 'search-gpt': 2 });
         // -1 is the element's "never ranked" sentinel → null, not a real position.
         expect(res.body.prompts[1].position).to.equal(null);
       });
 
       it('filters rows by their display-name model via rowModel', async () => {
         const res = await s2s().get(
-          `${base}/prompt-rankings?startDate=2026-09-01&endDate=2026-09-30&rowModel=gemini`,
+          `${base}/prompt-rankings?startDate=2026-09-01&endDate=2026-09-30&platform=search-gpt,gemini&rowModel=gemini-2.5-flash`,
         );
         expect(res.status).to.equal(200);
-        expect(res.body.total).to.equal(1);
-        expect(res.body.prompts[0].model).to.equal('Gemini');
+        expect(res.body.total).to.equal(2);
+        expect(modelCounts(res.body.prompts)).to.deep.equal({ 'gemini-2.5-flash': 2 });
+      });
+
+      // LLMO-9185: every model, or several, is one PROMPTS_BY_TOPIC call per model.
+      ['', '&platform=all'].forEach((qs) => {
+        it(`fetches one table per catalog model for every model (${qs || 'platform omitted'})`, async () => {
+          const res = await s2s().get(
+            `${base}/prompt-rankings?startDate=2026-09-01&endDate=2026-09-30&pageSize=200${qs}`,
+          );
+          expect(res.status).to.equal(200);
+          expect(res.body.total).to.equal(2 * ELEMENT_MODELS.length);
+          expect(modelCounts(res.body.prompts)).to.deep.equal(
+            Object.fromEntries(ELEMENT_MODELS.map((model) => [model, 2])),
+          );
+        });
+      });
+
+      it('fetches one table per model of a platform list, aliases translated and deduplicated', async () => {
+        const res = await s2s().get(
+          `${base}/prompt-rankings?startDate=2026-09-01&endDate=2026-09-30&platform=gemini,perplexity,gemini-2.5-flash`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.total).to.equal(4);
+        expect(modelCounts(res.body.prompts)).to.deep.equal({ 'gemini-2.5-flash': 2, perplexity: 2 });
+      });
+
+      it('forwards a well-formed code outside the catalog as its own call', async () => {
+        const res = await s2s().get(
+          `${base}/prompt-rankings?startDate=2026-09-01&endDate=2026-09-30&platform=search-gpt,new-semrush-model-1`,
+        );
+        expect(res.status).to.equal(200);
+        expect(modelCounts(res.body.prompts)).to.deep.equal({ 'search-gpt': 2, 'new-semrush-model-1': 2 });
       });
 
       [
@@ -2609,6 +2650,12 @@ export default function serenityTests(
         ['an unknown sortBy', 'sortBy=bogus', /sortBy must be one of/],
         ['an out-of-range pageSize', 'pageSize=201', /pageSize must be an integer/],
         ['the ambiguous model alias', 'model=search-gpt', /Unsupported query parameter: model/],
+        // LLMO-9185: a malformed platform used to fall back to search-gpt silently.
+        ['a display-name platform', 'platform=Chat%20GPT', /platform must contain comma-separated model codes or platform aliases, or all/],
+        ['a platform list with an empty member', 'platform=search-gpt,', /platform must contain comma-separated model codes/],
+        ['a repeated platform', 'platform=search-gpt&platform=gemini', /platform must be supplied exactly once/],
+        // Each selected model is one upstream call: at most the 12 catalog models per request.
+        ['13 distinct models', `platform=${[...ELEMENT_MODELS, 'new-semrush-model-1'].join(',')}`, /platform must select at most 12 distinct models, or all/],
       ].forEach(([label, qs, message]) => {
         it(`returns 400 for ${label}`, async () => {
           const res = await s2s().get(`${base}/prompt-rankings?${qs}`);

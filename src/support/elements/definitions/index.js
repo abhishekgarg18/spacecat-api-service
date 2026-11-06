@@ -104,7 +104,9 @@ export {
   transformPromptRankingsResponse,
   DEFAULT_PROMPT_RANKINGS_PAGE_SIZE,
   MAX_PROMPT_RANKINGS_PAGE_SIZE,
+  PROMPT_RANKINGS_MAX_SELECTED_MODELS,
   PROMPT_RANKINGS_SORT_FIELDS,
+  parsePromptRankingsPlatform,
   selectPromptRankingsPage,
   validatePromptRankingsPaging,
 } from './prompt-rankings.js';
