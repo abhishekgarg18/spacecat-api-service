@@ -31,15 +31,14 @@ services:
       retries: 30
 
   minio:
-    # MinIO removed the community image from Docker Hub (docker.io/minio/minio is
-    # gone entirely, not just :latest), which broke every it-postgres run. Pin to
-    # the still-published quay.io registry MinIO moved to, on an immutable RELEASE tag.
-    image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-minio:RELEASE.2025-09-07T16-13-09Z
+    # Keep the minio alias for existing consumers of this native S3-compatible image.
+    image: ghcr.io/rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
     container_name: spacecat-it-minio
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    command: server /data
+      RUSTFS_ACCESS_KEY: minioadmin
+      RUSTFS_SECRET_KEY: minioadmin
+      RUSTFS_CONSOLE_ENABLE: "false"
+    command: /data
     ports:
       - "${IT_MINIO_PORT:-9100}:9000"
     healthcheck:

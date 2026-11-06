@@ -4,6 +4,19 @@ End-to-end integration tests that validate the full API request lifecycle - from
 
 Tests run against **PostgreSQL** via PostgREST (Docker Compose), using `@adobe-aem-sites/spacecat-shared-data-access` with `DATA_SERVICE_PROVIDER=postgres`.
 
+The `minio` service runs RustFS 1.0.4 with the existing service name, ports and S3
+credentials. Docker selects the native ARM64 or AMD64 variant of its digest-pinned
+multiarchitecture image. The official image is pulled from GHCR using the same
+registry access as the vendor mocks; Docker Hub publishes the identical
+`rustfs/rustfs:1.0.4` image, but direct Docker Hub access fails on the managed CI runner.
+
+With dependencies installed and the registry access described below, verify the
+conditional-create and stale-ETag guarantees against the running stack:
+
+```sh
+npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres/s3-compat.test.js
+```
+
 ## Directory Structure
 
 ```
@@ -41,7 +54,7 @@ test/it/
     ├── harness.js                # Mocha root hooks (beforeAll/afterAll)
     ├── setup.js                  # Container stack startup/poll + Semrush mock reset/version-pinning
     ├── seed.js                   # Targeted DELETE + re-seed via PostgREST HTTP API
-    ├── docker-compose.yml        # PostgreSQL + PostgREST + MinIO + Semrush vendor mocks
+    ├── docker-compose.yml        # PostgreSQL + PostgREST + RustFS (minio service) + Semrush vendor mocks
     ├── .mocharc.postgres.yml     # Mocha config
     ├── seed-data/                # Seed data in snake_case
     │   ├── organizations.js
