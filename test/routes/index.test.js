@@ -1419,6 +1419,7 @@ describe('getRouteHandlers', () => {
       'PATCH /sites/:siteId/llmo/data/:dataSource/row',
       'PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row',
       'GET /sites/:siteId/llmo/gsc/data-source-status',
+      'GET /sites/:siteId/llmo/semrush/data-source-status',
       'POST /sites/:siteId/llmo/personas',
       'GET /sites/:siteId/llmo/config',
       'PATCH /sites/:siteId/llmo/config',

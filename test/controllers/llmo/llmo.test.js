@@ -9796,4 +9796,163 @@ describe('LlmoController', () => {
       expect(result.status).to.equal(403);
     });
   });
+
+  describe('getSemrushMystiqueDataSourceStatus', () => {
+    // Same fake PostgREST query-builder chain as getGscMystiqueDataSourceStatus's
+    // own suite above -- every storage function this handler composes bare-`await`s
+    // its filter chain, so one shape serves all of them.
+    function createChain({ bare }) {
+      const chain = {};
+      chain.select = sinon.stub().returns(chain);
+      chain.eq = sinon.stub().returns(chain);
+      chain.or = sinon.stub().returns(chain);
+      chain.order = sinon.stub().returns(chain);
+      chain.limit = sinon.stub().returns(chain);
+      chain.in = sinon.stub().returns(chain);
+      chain.then = (resolve) => Promise.resolve(bare).then(resolve);
+      return chain;
+    }
+
+    let featureFlagRows;
+    let brandBinding;
+    let brandSitesRows;
+
+    const wireFrom = () => {
+      mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+        if (table === 'feature_flags') {
+          return createChain({ bare: { data: featureFlagRows, error: null } });
+        }
+        if (table === 'brands') {
+          return createChain({ bare: brandBinding });
+        }
+        if (table === 'brand_sites') {
+          return createChain({ bare: { data: brandSitesRows, error: null } });
+        }
+        throw new Error(`Unexpected table in test: ${table}`);
+      });
+    };
+
+    beforeEach(() => {
+      featureFlagRows = [];
+      brandBinding = {
+        data: [{
+          id: TEST_BRAND_ID, name: 'Sample Brand', site_id: TEST_SITE_ID, status: 'active',
+        }],
+        count: 1,
+        error: null,
+      };
+      brandSitesRows = [{ site_id: TEST_SITE_ID }];
+      wireFrom();
+    });
+
+    it('serves drs when no flag row exists for the brand (default, today\'s behavior)', async () => {
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+    });
+
+    it('serves drs when the flag is explicitly false', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: false, brand_id: null,
+      }];
+      wireFrom();
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+    });
+
+    it('serves mystique as ready when the flag is on and the brand maps to exactly one site', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      wireFrom();
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({ dataSource: 'mystique', readiness: { status: 'ready' } });
+    });
+
+    it('respects a brand-level override of the org-level flag', async () => {
+      featureFlagRows = [
+        {
+          id: 'ff-org', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+        },
+        {
+          id: 'ff-brand', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: false, brand_id: TEST_BRAND_ID,
+        },
+      ];
+      wireFrom();
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+    });
+
+    it('is not ready with reason multi_site_brand when the cut-over brand maps to more than one site', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      brandSitesRows = [{ site_id: TEST_SITE_ID }, { site_id: 'another-site-id' }];
+      wireFrom();
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({
+        dataSource: 'mystique',
+        readiness: { status: 'not_ready', reason: 'multi_site_brand' },
+      });
+    });
+
+    it('is not ready with reason multi_site_brand when the site has no unique primary brand', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      brandBinding = { data: [], count: 0, error: null };
+      wireFrom();
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({
+        dataSource: 'mystique',
+        readiness: { status: 'not_ready', reason: 'multi_site_brand' },
+      });
+    });
+
+    it('fails closed to drs when PostgREST is unavailable, never a 503', async () => {
+      mockDataAccess.services.postgrestClient = undefined;
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+    });
+
+    it('fails closed to drs when a storage lookup throws unexpectedly', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+        if (table === 'feature_flags') {
+          return createChain({ bare: { data: featureFlagRows, error: null } });
+        }
+        throw new Error('simulated storage outage');
+      });
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+      expect(mockLog.error).to.have.been.called;
+    });
+
+    it('respects the shared getSiteAndValidateLlmo guard (403 when access is denied)', async () => {
+      const deniedController = controllerWithAccessDenied(mockContext);
+
+      const result = await deniedController.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(403);
+    });
+  });
 });

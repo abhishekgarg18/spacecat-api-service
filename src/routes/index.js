@@ -729,6 +729,7 @@ export default function getRouteHandlers(
     'PATCH /sites/:siteId/llmo/data/:dataSource/row': llmoController.patchLlmoDataRow,
     'PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row': llmoController.patchLlmoDataRow,
     'GET /sites/:siteId/llmo/gsc/data-source-status': llmoController.getGscMystiqueDataSourceStatus,
+    'GET /sites/:siteId/llmo/semrush/data-source-status': llmoController.getSemrushMystiqueDataSourceStatus,
     'POST /sites/:siteId/llmo/personas': llmoController.addCustomPersona,
     'GET /sites/:siteId/llmo/config': llmoController.getLlmoConfig,
     'PATCH /sites/:siteId/llmo/config': llmoController.updateLlmoConfig,
