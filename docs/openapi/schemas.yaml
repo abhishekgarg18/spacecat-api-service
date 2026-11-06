@@ -8864,8 +8864,9 @@ V2BrandProfileSource:
 V2BrandProfileTextField:
   type: object
   description: >-
-    A brand-profile text value with its provenance. Read-only; returned by GET brand and GET
-    list only, not by write responses.
+    A brand-profile text value with its provenance, returned by GET brand and GET list only,
+    not by write responses. Brand POST and PATCH ignore it; edit it with PATCH
+    /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context.
   properties:
     value:
       type:
@@ -8878,8 +8879,9 @@ V2BrandProfileTextField:
 V2BrandProfileListField:
   type: object
   description: >-
-    A brand-profile list value with its provenance. Read-only; returned by GET brand and GET
-    list only, not by write responses.
+    A brand-profile list value with its provenance, returned by GET brand and GET list only,
+    not by write responses. Brand POST and PATCH ignore it; edit it with PATCH
+    /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context.
   properties:
     value:
       type: array
@@ -8909,7 +8911,9 @@ V2BrandBuyerPersona:
 V2BrandBuyerPersonasField:
   type: object
   description: >-
-    Buyer personas with their provenance. Read-only; returned by GET brand and GET list only.
+    Buyer personas with their provenance, returned by GET brand and GET list only. Brand POST
+    and PATCH ignore them; edit them per persona with PATCH
+    /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context.
   properties:
     value:
       type: array
