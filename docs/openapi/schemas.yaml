@@ -28103,3 +28103,47 @@ BrandSemanticSearchResponse:
       description: Index status per requested target (`topic`, `claim`).
       additionalProperties:
         $ref: '#/BrandSemanticIndexStatus'
+
+MystiqueDataSourceStatus:
+  type: object
+  additionalProperties: false
+  required: [dataSource, readiness]
+  description: |
+    Resolves whether a brand has been cut over from DRS to Mystique for a given
+    prompt-generation pipeline (mysticat-architecture products/llmo/mystique-drs-ui-source-cutover.md).
+    Shared response shape across every per-pipeline data-source-status endpoint
+    (GSC, semrush, and any future pipeline); each pipeline reads its own,
+    independently-set backend flag, never a shared one.
+  properties:
+    dataSource:
+      type: string
+      enum: [drs, mystique]
+      description: Which backend the real customer-facing view should read from for this pipeline.
+    readiness:
+      description: |
+        Only meaningful when dataSource is "mystique" -- null whenever the brand has not
+        been cut over (today's default for every real brand, for every pipeline).
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status:
+              type: string
+              enum: [ready]
+        - type: object
+          additionalProperties: false
+          required: [status, reason]
+          properties:
+            status:
+              type: string
+              enum: [not_ready]
+            reason:
+              type: string
+              enum: [multi_site_brand, missing_data_folder, no_fact_computed, stale_fact, schema_gap]
+              description: |
+                Only multi_site_brand is implemented today. The others are part of the
+                design doc's full enumerated set, modeled here for forward compatibility;
+                a client must treat an unrecognized reason the same as multi_site_brand
+                (not ready, no further detail).
+        - type: 'null'

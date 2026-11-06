@@ -2850,8 +2850,11 @@ function LlmoController(ctx) {
       try {
         siteIdsForBrand = await listSiteIdsForBrands(organizationId, [brandId], postgrestClient);
       } catch (error) {
+        // Fail closed to drs, same as every other error path in this handler -- a
+        // transient storage error here is not evidence the brand is genuinely
+        // multi-site, and must not be reported as that permanent-sounding condition.
         log.error(`Error resolving sites for brand for GSC data-source status, site ${siteId}: ${error.message}`);
-        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+        return fallbackToDrs();
       }
       if (siteIdsForBrand.size > 1) {
         return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
@@ -2931,8 +2934,11 @@ function LlmoController(ctx) {
       try {
         siteIdsForBrand = await listSiteIdsForBrands(organizationId, [brandId], postgrestClient);
       } catch (error) {
+        // Fail closed to drs, same as every other error path in this handler -- a
+        // transient storage error here is not evidence the brand is genuinely
+        // multi-site, and must not be reported as that permanent-sounding condition.
         log.error(`Error resolving sites for brand for semrush data-source status, site ${siteId}: ${error.message}`);
-        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+        return fallbackToDrs();
       }
       if (siteIdsForBrand.size > 1) {
         return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });

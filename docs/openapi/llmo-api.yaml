@@ -8629,3 +8629,64 @@ akamai-property:
       type: array
       items:
         type: string
+
+llmo-gsc-data-source-status:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  get:
+    tags:
+      - llmo
+    summary: Get the GSC Mystique data-source cutover status
+    description: |
+      Resolves whether this site's brand has been cut over from DRS to Mystique for the
+      GSC prompt-generation pipeline (mysticat-architecture products/llmo/mystique-drs-ui-source-cutover.md).
+      Fails closed to `{dataSource: 'drs', readiness: null}` on any error -- a status-check
+      failure must never be the reason the real Prompt Strategy page goes blank.
+    operationId: getGscMystiqueDataSourceStatus
+    responses:
+      '200':
+        description: Data-source status resolved (fails closed to drs on any internal error; never a 5xx for that reason).
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MystiqueDataSourceStatus'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+    security:
+      - api_key: [ ]
+
+llmo-semrush-data-source-status:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  get:
+    tags:
+      - llmo
+    summary: Get the semrush Mystique data-source cutover status
+    description: |
+      Resolves whether this site's brand has been cut over from DRS to Mystique for the
+      semrush strategic-recommendations prompt-generation pipeline (mysticat-architecture
+      products/llmo/mystique-drs-ui-source-cutover.md). Fails closed to
+      `{dataSource: 'drs', readiness: null}` on any error -- a status-check failure must
+      never be the reason the real Prompt Strategy page goes blank. Mirrors the GSC
+      endpoint's contract exactly, under its own independent flag
+      (`mystique_semrush_data_source_enabled`).
+    operationId: getSemrushMystiqueDataSourceStatus
+    responses:
+      '200':
+        description: Data-source status resolved (fails closed to drs on any internal error; never a 5xx for that reason).
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MystiqueDataSourceStatus'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+    security:
+      - api_key: [ ]

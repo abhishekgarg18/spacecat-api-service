@@ -9788,12 +9788,52 @@ describe('LlmoController', () => {
       expect(mockLog.error).to.have.been.called;
     });
 
-    it('respects the shared getSiteAndValidateLlmo guard (403 when access is denied)', async () => {
+    it('fails closed to drs, not a stale multi_site_brand reason, when listSiteIdsForBrands itself throws', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_gsc_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+        if (table === 'feature_flags') {
+          return createChain({ bare: { data: featureFlagRows, error: null } });
+        }
+        if (table === 'brands') {
+          return createChain({ bare: brandBinding });
+        }
+        if (table === 'brand_sites') {
+          throw new Error('simulated brand_sites outage');
+        }
+        throw new Error(`Unexpected table in test: ${table}`);
+      });
+
+      const result = await controller.getGscMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+      expect(mockLog.error).to.have.been.called;
+    });
+
+    it('fails closed to drs when the feature-flags read itself rejects (outer catch)', async () => {
+      mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+        if (table === 'feature_flags') {
+          throw new Error('simulated feature_flags outage');
+        }
+        throw new Error(`Unexpected table in test: ${table}`);
+      });
+
+      const result = await controller.getGscMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+      expect(mockLog.error).to.have.been.called;
+    });
+
+    it('respects the shared getSiteAndValidateLlmo guard (403 when access is denied, zero storage I/O)', async () => {
       const deniedController = controllerWithAccessDenied(mockContext);
 
       const result = await deniedController.getGscMystiqueDataSourceStatus(mockContext);
 
       expect(result.status).to.equal(403);
+      expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
     });
   });
 
@@ -9947,12 +9987,52 @@ describe('LlmoController', () => {
       expect(mockLog.error).to.have.been.called;
     });
 
-    it('respects the shared getSiteAndValidateLlmo guard (403 when access is denied)', async () => {
+    it('fails closed to drs, not a stale multi_site_brand reason, when listSiteIdsForBrands itself throws', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+        if (table === 'feature_flags') {
+          return createChain({ bare: { data: featureFlagRows, error: null } });
+        }
+        if (table === 'brands') {
+          return createChain({ bare: brandBinding });
+        }
+        if (table === 'brand_sites') {
+          throw new Error('simulated brand_sites outage');
+        }
+        throw new Error(`Unexpected table in test: ${table}`);
+      });
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+      expect(mockLog.error).to.have.been.called;
+    });
+
+    it('fails closed to drs when the feature-flags read itself rejects (outer catch)', async () => {
+      mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+        if (table === 'feature_flags') {
+          throw new Error('simulated feature_flags outage');
+        }
+        throw new Error(`Unexpected table in test: ${table}`);
+      });
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+      expect(mockLog.error).to.have.been.called;
+    });
+
+    it('respects the shared getSiteAndValidateLlmo guard (403 when access is denied, zero storage I/O)', async () => {
       const deniedController = controllerWithAccessDenied(mockContext);
 
       const result = await deniedController.getSemrushMystiqueDataSourceStatus(mockContext);
 
       expect(result.status).to.equal(403);
+      expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
     });
   });
 });
