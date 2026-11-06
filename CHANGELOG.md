@@ -1,3 +1,10 @@
+# [1.932.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.931.0...v1.932.0) (2026-11-06)
+
+
+### Features
+
+* **serenity:** competitor performance tag tree and exact totals (LLMO-9023) ([#400](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/400)) ([b684e0b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b684e0b10617ed336ca761564286f827fa836df4)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.931.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.930.0...v1.931.0) (2026-11-06)
 
 
