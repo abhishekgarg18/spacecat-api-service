@@ -1,3 +1,15 @@
+# [1.931.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.930.0...v1.931.0) (2026-11-06)
+
+
+### Bug Fixes
+
+* fail closed to DRS on storage errors in Mystique data-source status checks ([#399](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/399)) ([051944e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/051944e06071bca9cf65436c08c9717a6908b3a0)), closes [#398](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/398) [Hi#level](https://github.com/Hi/issues/level) [#398](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/398)
+
+
+### Features
+
+* **llmo:** citation_attempt readiness-status endpoint for the Mystique data-source cutover ([#397](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/397)) ([0849994](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/084999457020830e8dbf2ffc6e9f948d6ad884e3)), closes [mysticat-architecture#207](https://github.com/mysticat-architecture/issues/207) [spacecat-api-service#386](https://github.com/spacecat-api-service/issues/386) [Hi#level](https://github.com/Hi/issues/level) [Adobe-AEM-Sites/project-elmo-ui#651](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/651) [#386](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/386) [#651](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/651)
+
 # [1.930.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.929.0...v1.930.0) (2026-11-06)
 
 
