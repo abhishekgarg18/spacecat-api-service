@@ -1225,6 +1225,232 @@ site-geo-experiment-results:
     security:
       - ims_key: [ ]
 
+site-geo-experiment-prompt-results:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+    - name: geoExperimentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: The GeoExperiment ID
+  get:
+    operationId: getGeoExperimentPromptResults
+    summary: Get the per-prompt before/after results of a geo experiment
+    description: |
+      Returns one row per tested prompt with its citation rate before (baseline) and after the
+      deployment, and the relative change. These are the rows of the LLMO UI "Citation improved"
+      table, built from the stored `prompt_performance` table of the requested insights window,
+      so clients do not download the raw table.
+
+      Rules: a row's status comes from the stored prompt list rows with the exact same text:
+      `improved` when one is improved, else `no_impact` when one is no_impact, else null (no
+      measured verdict). Rows are sorted by `change` (highest first; a missing change counts as
+      0), then merged by trimmed, case-insensitive text (the first improved row of a text wins,
+      else its first row), then filtered by `status`. Each text has one status, so the
+      `improved` and `no_impact` totals add up to the `all` total minus the rows without a
+      verdict. Rates and `change` are percentages.
+
+      Differences from `.../results`: without `type`, this route reads the `post_analysis`
+      window (the window the LLMO UI shows), while `.../results` serves the latest
+      post-deployment window. Once an experiment has been extended, the two can answer from
+      different windows; pass `type` to both to read the same one. `counts` are the headline
+      counts of the stored analysis summary, while `total` counts the rows that match `status`,
+      so the two can differ.
+
+      Storage links are never returned or presigned. When the analysis or its table is missing,
+      unreadable, too large or not measured for the source, returns 200 with no rows and
+      `unavailable.reason`. Returns 404 when the site or experiment does not exist, or when the
+      experiment has no insights of the requested type yet.
+    tags:
+      - geo-experiments
+    parameters:
+      - name: type
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: '^(baseline|post_analysis|post_extension_[1-9][0-9]*)$'
+          default: post_analysis
+        description: |
+          The `insightsList` entry type to read (`baseline`, `post_analysis`, or
+          `post_extension_{n}` for auto-extend window n+1); the latest window of that type is
+          used. Defaults to `post_analysis`, the window the LLMO UI shows.
+      - name: source
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [overall, brand_presence_combined]
+          default: overall
+        description: |
+          The report to read: `overall` (the measured prompts) or `brand_presence_combined`
+          (the customer's Brand Presence prompts).
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [improved, no_impact, all]
+          default: improved
+        description: The rows to return.
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+        description: The maximum number of rows to return.
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+        description: The number of rows to skip.
+      - name: includeTrend
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+        description: Add the citation-rate trend before and after the deployment.
+    responses:
+      '200':
+        description: Per-prompt results of the geo experiment
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [geoExperimentId, status, phase, window, type, source, counts, total, offset, limit, rows]
+              properties:
+                geoExperimentId:
+                  type: string
+                  format: uuid
+                status:
+                  type: string
+                  description: High-level experiment state at the time of the read (not the row filter)
+                phase:
+                  type: string
+                  description: Detailed lifecycle phase at the time of the read
+                window:
+                  type: integer
+                  description: The `insightsList` window the rows belong to
+                type:
+                  type: string
+                  pattern: '^(baseline|post_analysis|post_extension_[1-9][0-9]*)$'
+                  description: The `insightsList` entry type the rows belong to
+                source:
+                  type: string
+                  enum: [overall, brand_presence_combined]
+                counts:
+                  type: [object, 'null']
+                  description: |
+                    The headline counts of the analysis summary. Null when there is no
+                    `prompt_performance` analysis for the source.
+                  properties:
+                    promptsTested:
+                      type: [number, 'null']
+                    improved:
+                      type: [number, 'null']
+                    noImpact:
+                      type: [number, 'null']
+                total:
+                  type: integer
+                  description: |
+                    The number of rows that match `status`, before paging. Can differ from
+                    `counts`, which come from the stored analysis summary.
+                offset:
+                  type: integer
+                limit:
+                  type: integer
+                  description: The applied limit (the requested limit, or 100 when none is given)
+                rows:
+                  type: array
+                  items:
+                    type: object
+                    required: [promptId, prompt, status, baseline, after, change]
+                    properties:
+                      promptId:
+                        type: [string, 'null']
+                        description: Short prompt ID from the stored table, when present
+                      prompt:
+                        type: string
+                      status:
+                        type: [string, 'null']
+                        enum: [improved, no_impact, null]
+                        description: |
+                          The measured verdict. Null when the stored prompt list has no verdict
+                          for the text; such rows appear only with `status=all`.
+                      baseline:
+                        type: [number, 'null']
+                        description: Citation rate before the deployment, in percent
+                      after:
+                        type: [number, 'null']
+                        description: Citation rate after the deployment, in percent
+                      change:
+                        type: [number, 'null']
+                        description: Relative change from baseline to after, in percent
+                trend:
+                  type: [object, 'null']
+                  description: |
+                    Only with `includeTrend=true`. The citation-rate trend before (`pre`) and after
+                    (`post`) the deployment; null when the table has none.
+                  properties:
+                    pre:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          rate:
+                            type: [number, 'null']
+                            description: Citation rate, in percent
+                          date:
+                            type: [string, 'null']
+                    post:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          rate:
+                            type: [number, 'null']
+                            description: Citation rate, in percent
+                          date:
+                            type: [string, 'null']
+                unavailable:
+                  type: object
+                  description: Present only when there are no rows to read.
+                  required: [reason]
+                  properties:
+                    reason:
+                      type: string
+                      description: |
+                        Why there are no rows: `no_analyses`, `no_prompt_performance`, `no_table`,
+                        `source_not_measured`, `source_unavailable`, `table_location_rejected`,
+                        `table_missing`, `table_too_large`, `table_unreadable`, or the reason the
+                        measurement stored for the source (for example `not_selected`).
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: |
+          Not found. The site or the geo experiment does not exist, or the experiment has no
+          insights of the requested type yet (results not ready).
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - ims_key: [ ]
+
 site-geo-experiment-trigger-impact-measurement:
   parameters:
     - $ref: './parameters.yaml#/siteId'

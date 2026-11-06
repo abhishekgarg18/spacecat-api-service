@@ -27,6 +27,17 @@ import {
   getLatestEntryOfType,
   getInsightsEntryType,
   loadInsightsDocument,
+  readS3Json,
+  S3ObjectTooLargeError,
+  isS3NotFoundError,
+  isKeyUnderPrefix,
+  PROMPT_TABLE_MAX_BYTES,
+  PROMPT_RESULTS_DEFAULT_LIMIT,
+  parsePromptResultsQuery,
+  selectPromptPerformanceAnalysis,
+  buildPromptCounts,
+  buildPromptResultRows,
+  buildPromptTrend,
   IMPACT_MEASUREMENT_OUTCOME,
   INSIGHTS_TYPES,
   presignInsightsRawData,
@@ -1704,6 +1715,402 @@ describe('geo-experiment-helper', () => {
       applyAutoExtend(metadata, false, { phase: 'post_extension_started' });
 
       expect(metadata).to.deep.equal(snapshot);
+    });
+  });
+
+  describe('readS3Json', () => {
+    const s3With = (body, extra = {}) => {
+      const Body = {
+        transformToString: sandbox.stub().resolves(body),
+        destroy: sandbox.stub(),
+      };
+      return {
+        Body,
+        s3Client: { send: sandbox.stub().resolves({ ...extra, Body }) },
+        GetObjectCommand: StubGetObjectCommand,
+        getSignedUrl: sandbox.stub(),
+      };
+    };
+
+    it('reads and parses one object without presigning', async () => {
+      const s3Ctx = s3With('{"a":1}');
+      expect(await readS3Json('some/key.json', 'mb', s3Ctx)).to.deep.equal({ a: 1 });
+      expect(s3Ctx.s3Client.send.firstCall.args[0]).to.include({ Bucket: 'mb', Key: 'some/key.json' });
+      sinon.assert.notCalled(s3Ctx.getSignedUrl);
+    });
+
+    it('rejects when the object is not valid JSON', async () => {
+      await expect(readS3Json('k', 'mb', s3With('not json'))).to.be.rejectedWith(SyntaxError);
+    });
+
+    it('has no size cap without maxBytes', async () => {
+      const s3Ctx = s3With('{"a":1}', { ContentLength: Number.MAX_SAFE_INTEGER });
+      expect(await readS3Json('k', 'mb', s3Ctx)).to.deep.equal({ a: 1 });
+    });
+
+    it('reads an object at the cap', async () => {
+      expect(await readS3Json('k', 'mb', s3With('{"a":1}', { ContentLength: 7 }), { maxBytes: 7 }))
+        .to.deep.equal({ a: 1 });
+    });
+
+    it('rejects an object whose ContentLength is over the cap, without reading it', async () => {
+      const s3Ctx = s3With('{"a":1}', { ContentLength: 8 });
+      const error = await readS3Json('some/key.json', 'mb', s3Ctx, { maxBytes: 7 }).catch((e) => e);
+      expect(error).to.be.instanceOf(S3ObjectTooLargeError);
+      expect(error).to.include({
+        name: 'S3ObjectTooLargeError',
+        message: 'S3 object some/key.json is 8 bytes, over the 7-byte cap',
+      });
+      sinon.assert.notCalled(s3Ctx.Body.transformToString);
+      sinon.assert.calledOnce(s3Ctx.Body.destroy);
+    });
+
+    it('checks the bytes read when ContentLength is absent', async () => {
+      // 9 characters, 10 bytes: 'é' is two bytes in UTF-8.
+      const body = '{"a":"é"}';
+      await expect(readS3Json('k', 'mb', s3With(body), { maxBytes: 9 }))
+        .to.be.rejectedWith(S3ObjectTooLargeError, 'S3 object k is 10 bytes, over the 9-byte cap');
+      expect(await readS3Json('k', 'mb', s3With(body), { maxBytes: 10 })).to.deep.equal({ a: 'é' });
+    });
+
+    it('caps the prompt table at 10 MB', () => {
+      expect(PROMPT_TABLE_MAX_BYTES).to.equal(10 * 1024 * 1024);
+    });
+  });
+
+  describe('isS3NotFoundError', () => {
+    it('is true only for the S3 not-found error names', () => {
+      ['NoSuchKey', 'NotFound'].forEach((name) => {
+        expect(isS3NotFoundError(Object.assign(new Error('x'), { name }))).to.equal(true);
+      });
+      [new Error('NoSuchKey'), { name: 'AccessDenied' }, new SyntaxError('x'), null, undefined]
+        .forEach((error) => {
+          expect(isS3NotFoundError(error)).to.equal(false);
+        });
+    });
+  });
+
+  describe('isKeyUnderPrefix', () => {
+    const PREFIXES = ['geo-experiments/e1/', 'geo-experiments/s1/e1-insights/'];
+
+    [
+      'geo-experiments/e1/insights.json',
+      'geo-experiments/e1/sub/prompt_performance.json',
+      'geo-experiments/s1/e1-insights/insights-1.json',
+      'geo-experiments/e1/..json',
+    ].forEach((key) => {
+      it(`accepts ${key}`, () => {
+        expect(isKeyUnderPrefix(key, PREFIXES)).to.equal(true);
+      });
+    });
+
+    [
+      undefined,
+      null,
+      42,
+      '',
+      'geo-experiments/e1/',
+      'geo-experiments/e1',
+      'geo-experiments/e1-copy/insights.json',
+      'geo-experiments/e2/insights.json',
+      'geo-experiments/s2/e1-insights/insights-1.json',
+      'geo-experiments/e1/../e2/insights.json',
+      'geo-experiments/e1/./insights.json',
+      'geo-experiments/e1//insights.json',
+      'geo-experiments/e1/sub/',
+      'geo-experiments/s1/e1-insights/../../e2/insights.json',
+      '/geo-experiments/e1/insights.json',
+      'other/geo-experiments/e1/insights.json',
+    ].forEach((key) => {
+      it(`rejects ${JSON.stringify(key)}`, () => {
+        expect(isKeyUnderPrefix(key, PREFIXES)).to.equal(false);
+      });
+    });
+  });
+
+  describe('parsePromptResultsQuery', () => {
+    const DEFAULTS = {
+      type: 'post_analysis',
+      source: 'overall',
+      status: 'improved',
+      limit: 100,
+      offset: 0,
+      includeTrend: false,
+    };
+
+    it('defaults the limit to PROMPT_RESULTS_DEFAULT_LIMIT', () => {
+      expect(PROMPT_RESULTS_DEFAULT_LIMIT).to.equal(100);
+      expect(parsePromptResultsQuery({}).query.limit).to.equal(PROMPT_RESULTS_DEFAULT_LIMIT);
+    });
+
+    [undefined, null, [], {}, {
+      type: null, source: null, status: null, limit: null, offset: null, includeTrend: null,
+    }].forEach((data) => {
+      it(`applies the defaults for ${JSON.stringify(data)}`, () => {
+        expect(parsePromptResultsQuery(data)).to.deep.equal({ query: DEFAULTS });
+      });
+    });
+
+    it('accepts string values', () => {
+      expect(parsePromptResultsQuery({
+        type: 'post_extension_2',
+        source: 'brand_presence_combined',
+        status: 'all',
+        limit: '500',
+        offset: '20',
+        includeTrend: 'true',
+      })).to.deep.equal({
+        query: {
+          type: 'post_extension_2',
+          source: 'brand_presence_combined',
+          status: 'all',
+          limit: 500,
+          offset: 20,
+          includeTrend: true,
+        },
+      });
+      expect(parsePromptResultsQuery({ includeTrend: 'false', status: 'no_impact' }).query)
+        .to.include({ includeTrend: false, status: 'no_impact' });
+    });
+
+    it('accepts number and boolean values', () => {
+      expect(parsePromptResultsQuery({ limit: 1, offset: 0, includeTrend: true }).query)
+        .to.include({ limit: 1, offset: 0, includeTrend: true });
+      expect(parsePromptResultsQuery({ includeTrend: false }).query.includeTrend).to.equal(false);
+      expect(parsePromptResultsQuery({ type: 'baseline' }).query.type).to.equal('baseline');
+    });
+
+    [
+      [{ type: 'post_extension_0' }, 'type must be one of: baseline, post_analysis, post_extension_<n>'],
+      [{ type: 'latest' }, 'type must be one of'],
+      [{ source: 'brand_presence_top' }, 'source must be one of: overall, brand_presence_combined'],
+      [{ source: '' }, 'source must be one of'],
+      [{ status: 'improve' }, 'status must be one of: improved, no_impact, all'],
+      [{ limit: '0' }, 'limit must be an integer between 1 and 500'],
+      [{ limit: 0 }, 'limit must be an integer between 1 and 500'],
+      [{ limit: '501' }, 'limit must be an integer between 1 and 500'],
+      [{ limit: 501 }, 'limit must be an integer between 1 and 500'],
+      [{ limit: '1.5' }, 'limit must be an integer between 1 and 500'],
+      [{ limit: 1.5 }, 'limit must be an integer between 1 and 500'],
+      [{ limit: '' }, 'limit must be an integer between 1 and 500'],
+      [{ limit: '1234567890' }, 'limit must be an integer between 1 and 500'],
+      [{ limit: true }, 'limit must be an integer between 1 and 500'],
+      [{ offset: '-1' }, 'offset must be a non-negative integer'],
+      [{ offset: -1 }, 'offset must be a non-negative integer'],
+      [{ offset: 'x' }, 'offset must be a non-negative integer'],
+      [{ offset: 2.5 }, 'offset must be a non-negative integer'],
+      [{ includeTrend: 'yes' }, 'includeTrend must be true or false'],
+      [{ includeTrend: 1 }, 'includeTrend must be true or false'],
+    ].forEach(([data, message]) => {
+      it(`rejects ${JSON.stringify(data)}`, () => {
+        const result = parsePromptResultsQuery(data);
+        expect(result).not.to.have.property('query');
+        expect(result.error).to.include(message);
+      });
+    });
+  });
+
+  describe('selectPromptPerformanceAnalysis', () => {
+    const promptPerformance = { kind: 'prompt_performance', summary: { improved: 1 } };
+
+    it('finds the Overall analysis', () => {
+      expect(selectPromptPerformanceAnalysis({
+        analyses: [null, { kind: 'cited_text' }, promptPerformance],
+      }, 'overall')).to.deep.equal({ analysis: promptPerformance });
+    });
+
+    it('reports a missing Overall analysis list or analysis', () => {
+      expect(selectPromptPerformanceAnalysis(null, 'overall')).to.deep.equal({ reason: 'no_analyses' });
+      expect(selectPromptPerformanceAnalysis({ analyses: {} }, 'overall')).to.deep.equal({ reason: 'no_analyses' });
+      expect(selectPromptPerformanceAnalysis({ analyses: [{ kind: 'cited_text' }] }, 'overall'))
+        .to.deep.equal({ reason: 'no_prompt_performance' });
+    });
+
+    it('finds the analysis of an available source', () => {
+      expect(selectPromptPerformanceAnalysis({
+        analyses: [],
+        sourceAnalyses: {
+          brand_presence_combined: { status: 'available', analyses: [promptPerformance] },
+        },
+      }, 'brand_presence_combined')).to.deep.equal({ analysis: promptPerformance });
+      expect(selectPromptPerformanceAnalysis({
+        sourceAnalyses: { brand_presence_combined: { status: 'available' } },
+      }, 'brand_presence_combined')).to.deep.equal({ reason: 'no_analyses' });
+    });
+
+    it('reports a source that was not measured', () => {
+      [undefined, { sourceAnalyses: [] }, { sourceAnalyses: {} },
+        { sourceAnalyses: { brand_presence_combined: 'available' } }].forEach((insights) => {
+        expect(selectPromptPerformanceAnalysis(insights, 'brand_presence_combined'))
+          .to.deep.equal({ reason: 'source_not_measured' });
+      });
+    });
+
+    it('passes on a safe source reason and hides any other', () => {
+      const withEntry = (entry) => selectPromptPerformanceAnalysis(
+        { sourceAnalyses: { brand_presence_combined: entry } },
+        'brand_presence_combined',
+      );
+      expect(withEntry({ status: 'unavailable', reason: 'not_selected', analyses: [promptPerformance] }))
+        .to.deep.equal({ reason: 'not_selected' });
+      expect(withEntry({ status: 'unavailable', reason: 'see s3://bucket/key' }))
+        .to.deep.equal({ reason: 'source_unavailable' });
+      expect(withEntry({ status: 'unavailable', reason: 'x'.repeat(65) }))
+        .to.deep.equal({ reason: 'source_unavailable' });
+      expect(withEntry({ status: 'failed' })).to.deep.equal({ reason: 'source_unavailable' });
+    });
+  });
+
+  describe('buildPromptCounts', () => {
+    it('returns the finite counts and null for anything else', () => {
+      expect(buildPromptCounts({
+        promptsTested: 191, improved: 90, noImpact: 101, other: 3,
+      })).to.deep.equal({ promptsTested: 191, improved: 90, noImpact: 101 });
+      expect(buildPromptCounts({ promptsTested: '191', improved: Number.NaN }))
+        .to.deep.equal({ promptsTested: null, improved: null, noImpact: null });
+    });
+
+    it('returns null without a summary', () => {
+      [undefined, null, [], 'summary'].forEach((summary) => {
+        expect(buildPromptCounts(summary)).to.equal(null);
+      });
+    });
+  });
+
+  describe('buildPromptResultRows', () => {
+    const table = {
+      prompts: [
+        { prompt: 'A', status: 'improved' },
+        { prompt: 'B', status: 'no_impact' },
+        { prompt: ' c ', status: 'improved' },
+        null,
+        { prompt: 'D', status: 'improved' },
+      ],
+      promptRates: [
+        {
+          promptId: 'b1', prompt: 'B', baseline: 10, after: 10, change: 0,
+        },
+        {
+          promptId: 'f1', prompt: 'F', baseline: 20, after: 10, change: -50,
+        },
+        {
+          promptId: 'a1', prompt: 'A', baseline: 4, after: 79, change: 1875,
+        },
+        {
+          promptId: 'c1', prompt: ' c ', baseline: 1, after: 2, change: 100,
+        },
+        {
+          promptId: 'c2', prompt: 'C', baseline: 1, after: 3, change: 200,
+        },
+        {
+          promptId: 5, prompt: 'E', baseline: '4', after: null, change: null,
+        },
+        { prompt: 42 },
+        { prompt: '' },
+        null,
+      ],
+    };
+    const row = (promptId, prompt, status, baseline, after, change) => ({
+      promptId, prompt, status, baseline, after, change,
+    });
+
+    it('marks, sorts and merges every row for status all', () => {
+      expect(buildPromptResultRows(table, 'all')).to.deep.equal([
+        row('a1', 'A', 'improved', 4, 79, 1875),
+        // Status matches exact text only, so 'C' has no verdict; the improved ' c ' wins the
+        // 'c' merge although 'C' sorts first.
+        row('c1', ' c ', 'improved', 1, 2, 100),
+        row('b1', 'B', 'no_impact', 10, 10, 0),
+        // A rate row without a `prompts` row has no verdict.
+        row(null, 'E', null, null, null, null),
+        row('f1', 'F', null, 20, 10, -50),
+      ]);
+    });
+
+    it('merges before the status filter', () => {
+      expect(buildPromptResultRows(table, 'improved')).to.deep.equal([
+        row('a1', 'A', 'improved', 4, 79, 1875),
+        row('c1', ' c ', 'improved', 1, 2, 100),
+      ]);
+      expect(buildPromptResultRows(table, 'no_impact')).to.deep.equal([
+        row('b1', 'B', 'no_impact', 10, 10, 0),
+      ]);
+    });
+
+    it('lists a text under one status only, so the status totals add up', () => {
+      const twoStatuses = {
+        prompts: [
+          { prompt: 'Y', status: 'no_impact' },
+          { prompt: 'y', status: 'improved' },
+          { prompt: 'Z', status: 'no_impact' },
+          { prompt: 'Z', status: 'improved' },
+          { prompt: 'W', status: 'declined' },
+        ],
+        promptRates: [
+          { prompt: 'Y', change: 500 },
+          { prompt: 'y', change: 10 },
+          { prompt: 'Z', change: 20 },
+          { prompt: 'W', change: 5 },
+          { prompt: 'V', change: 1 },
+          { prompt: ' v', change: 0 },
+        ],
+      };
+      const all = buildPromptResultRows(twoStatuses, 'all');
+      expect(all.map((r) => [r.prompt, r.status])).to.deep.equal([
+        ['Z', 'improved'], ['y', 'improved'], ['W', null], ['V', null],
+      ]);
+      const improved = buildPromptResultRows(twoStatuses, 'improved');
+      const noImpact = buildPromptResultRows(twoStatuses, 'no_impact');
+      expect(improved.map((r) => r.prompt)).to.deep.equal(['Z', 'y']);
+      expect(noImpact).to.deep.equal([]);
+      expect(improved.length + noImpact.length + all.filter((r) => r.status === null).length)
+        .to.equal(all.length);
+    });
+
+    it('keeps the table order when every change is null', () => {
+      const promptRates = [{ prompt: 'P', change: null }, { prompt: 'Q' }, { prompt: 'R', change: null }];
+      expect(buildPromptResultRows({ prompts: [], promptRates }, 'all').map((r) => r.prompt))
+        .to.deep.equal(['P', 'Q', 'R']);
+    });
+
+    it('sorts a null change as 0 whichever side of the comparison it is on', () => {
+      const rates = [
+        { prompt: 'N', change: null },
+        { prompt: 'P', change: 5 },
+        { prompt: 'M', change: -5 },
+      ];
+      [rates, [...rates].reverse()].forEach((promptRates) => {
+        expect(buildPromptResultRows({ prompts: [], promptRates }, 'all').map((r) => r.prompt))
+          .to.deep.equal(['P', 'N', 'M']);
+      });
+    });
+
+    it('returns null for a malformed table', () => {
+      [null, [], { prompts: [] }, { promptRates: [] }, { prompts: {}, promptRates: [] }]
+        .forEach((malformed) => {
+          expect(buildPromptResultRows(malformed, 'all')).to.equal(null);
+        });
+      expect(buildPromptResultRows({ prompts: [], promptRates: [] }, 'all')).to.deep.equal([]);
+    });
+  });
+
+  describe('buildPromptTrend', () => {
+    it('keeps only the rate and date of each point', () => {
+      expect(buildPromptTrend({
+        citationRateTrend: {
+          pre: [{ rate: 63, date: '2026-01-01', runId: 'r1' }, null, { rate: '7', date: 3 }],
+          post: 'none',
+        },
+      })).to.deep.equal({
+        pre: [{ rate: 63, date: '2026-01-01' }, { rate: null, date: null }],
+        post: [],
+      });
+    });
+
+    it('returns null without a trend', () => {
+      [null, {}, { citationRateTrend: [] }].forEach((table) => {
+        expect(buildPromptTrend(table)).to.equal(null);
+      });
     });
   });
 });

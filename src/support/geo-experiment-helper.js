@@ -944,6 +944,70 @@ export async function presignInsightsRawData(insights, s3Ctx, log) {
   };
 }
 
+/** Thrown by readS3Json when an object is larger than its maxBytes cap. */
+export class S3ObjectTooLargeError extends Error {
+  constructor(key, size, maxBytes) {
+    super(`S3 object ${key} is ${size} bytes, over the ${maxBytes}-byte cap`);
+    this.name = 'S3ObjectTooLargeError';
+  }
+}
+
+/**
+ * True when an S3 read failed because the object does not exist.
+ *
+ * @param {*} error - the error thrown by the S3 client.
+ * @returns {boolean}
+ */
+export const isS3NotFoundError = (error) => ['NoSuchKey', 'NotFound'].includes(error?.name);
+
+/**
+ * True when an S3 key is an object under one of the prefixes. Rejects keys with an empty,
+ * `.` or `..` path segment, so that a key cannot leave its prefix.
+ *
+ * @param {*} key - S3 key.
+ * @param {string[]} prefixes - allowed key prefixes, each ending with '/'.
+ * @returns {boolean}
+ */
+export function isKeyUnderPrefix(key, prefixes) {
+  if (typeof key !== 'string') {
+    return false;
+  }
+  if (key.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    return false;
+  }
+  return prefixes.some((prefix) => key.startsWith(prefix));
+}
+
+/**
+ * Reads and parses one JSON object from S3, without presigning anything. Throws when the object
+ * is missing, is larger than `maxBytes` (S3ObjectTooLargeError) or is not valid JSON.
+ *
+ * @param {string} key - S3 key.
+ * @param {string} bucket - S3 bucket.
+ * @param {object} s3Ctx - context.s3 ({ s3Client, GetObjectCommand }).
+ * @param {object} [options]
+ * @param {number} [options.maxBytes] - size cap in bytes; no cap when absent.
+ * @returns {Promise<*>} the parsed JSON value.
+ */
+export async function readS3Json(key, bucket, s3Ctx, { maxBytes } = {}) {
+  const { s3Client, GetObjectCommand } = s3Ctx;
+  const response = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  if (maxBytes !== undefined && response.ContentLength > maxBytes) {
+    // Not read, so release the connection.
+    response.Body?.destroy?.();
+    throw new S3ObjectTooLargeError(key, response.ContentLength, maxBytes);
+  }
+  const body = await response.Body.transformToString();
+  // ContentLength can be absent, so the bytes read are checked too.
+  if (maxBytes !== undefined) {
+    const bytesRead = Buffer.byteLength(body);
+    if (bytesRead > maxBytes) {
+      throw new S3ObjectTooLargeError(key, bytesRead, maxBytes);
+    }
+  }
+  return JSON.parse(body);
+}
+
 /**
  * Reads one ExperimentInsights document from the Mystique assets bucket and presigns its
  * analyses' rawDataUrls. Throws when the object is missing or is not valid JSON; callers
@@ -957,8 +1021,210 @@ export async function presignInsightsRawData(insights, s3Ctx, log) {
  * @returns {Promise<object>} the insights document with presigned rawDataUrls.
  */
 export async function loadInsightsDocument(key, bucket, s3Ctx, log, sources = ['all']) {
-  const { s3Client, GetObjectCommand } = s3Ctx;
-  const response = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-  const insights = JSON.parse(await response.Body.transformToString());
+  const insights = await readS3Json(key, bucket, s3Ctx);
   return presignInsightsRawData(selectInsightsSources(insights, sources), s3Ctx, log);
+}
+
+// Per-prompt results (GET .../results/prompts): rows from the prompt_performance table that
+// Mystique stores in S3 (the analysis's rawDataUrl). The `improved` rows follow the rules of the
+// LLMO UI's "Citation improved" table (project-elmo-ui useImprovedPromptsFromInsights.ts).
+export const PROMPT_PERFORMANCE_KIND = 'prompt_performance';
+export const PROMPT_RESULTS_SOURCES = ['overall', 'brand_presence_combined'];
+export const PROMPT_RESULTS_STATUSES = ['improved', 'no_impact', 'all'];
+export const PROMPT_RESULTS_DEFAULT_LIMIT = 100;
+export const PROMPT_RESULTS_MAX_LIMIT = 500;
+export const PROMPT_TABLE_MAX_BYTES = 10 * 1024 * 1024;
+const PROMPT_STATUS_IMPROVED = 'improved';
+const PROMPT_STATUS_NO_IMPACT = 'no_impact';
+const UNAVAILABLE_REASON_PATTERN = /^[a-z0-9_]{1,64}$/;
+
+const finiteOrNull = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+
+const isAbsent = (value) => value === undefined || value === null;
+
+const parseNonNegativeInteger = (value) => {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  }
+  return typeof value === 'string' && /^\d{1,9}$/.test(value) ? Number(value) : undefined;
+};
+
+const parseBoolean = (value) => {
+  if (value === true || value === 'true') {
+    return true;
+  }
+  return value === false || value === 'false' ? false : undefined;
+};
+
+/**
+ * Validates the query of the per-prompt results route and applies its defaults.
+ *
+ * @param {object} [data] - context.data.
+ * @returns {{ query: { type: string, source: string, status: string, limit: number,
+ *   offset: number, includeTrend: boolean } } | { error: string }}
+ */
+export function parsePromptResultsQuery(data) {
+  const params = isPlainObject(data) ? data : {};
+  const type = isAbsent(params.type) ? INSIGHTS_TYPES.POST_ANALYSIS : params.type;
+  if (!isInsightsType(type)) {
+    return { error: `type must be one of: ${INSIGHTS_TYPE_VALUES.join(', ')}, ${POST_EXTENSION_TYPE_PREFIX}<n>` };
+  }
+  const source = isAbsent(params.source) ? 'overall' : params.source;
+  if (!PROMPT_RESULTS_SOURCES.includes(source)) {
+    return { error: `source must be one of: ${PROMPT_RESULTS_SOURCES.join(', ')}` };
+  }
+  const status = isAbsent(params.status) ? PROMPT_STATUS_IMPROVED : params.status;
+  if (!PROMPT_RESULTS_STATUSES.includes(status)) {
+    return { error: `status must be one of: ${PROMPT_RESULTS_STATUSES.join(', ')}` };
+  }
+  const limit = isAbsent(params.limit)
+    ? PROMPT_RESULTS_DEFAULT_LIMIT
+    : parseNonNegativeInteger(params.limit);
+  if (limit === undefined || limit === 0 || limit > PROMPT_RESULTS_MAX_LIMIT) {
+    return { error: `limit must be an integer between 1 and ${PROMPT_RESULTS_MAX_LIMIT}` };
+  }
+  const offset = isAbsent(params.offset) ? 0 : parseNonNegativeInteger(params.offset);
+  if (offset === undefined) {
+    return { error: 'offset must be a non-negative integer' };
+  }
+  const includeTrend = isAbsent(params.includeTrend) ? false : parseBoolean(params.includeTrend);
+  if (includeTrend === undefined) {
+    return { error: 'includeTrend must be true or false' };
+  }
+  return {
+    query: {
+      type, source, status, limit, offset, includeTrend,
+    },
+  };
+}
+
+/**
+ * Finds the prompt_performance analysis of a source in an (unsigned) insights document.
+ * `overall` reads `analyses`; any other source reads `sourceAnalyses[source].analyses`, only when
+ * that source's status is `available`.
+ *
+ * @param {object} insights - ExperimentInsights document.
+ * @param {string} source - one of PROMPT_RESULTS_SOURCES.
+ * @returns {{ analysis: object } | { reason: string }}
+ */
+export function selectPromptPerformanceAnalysis(insights, source) {
+  let analyses;
+  if (source === 'overall') {
+    analyses = insights?.analyses;
+  } else {
+    const entry = isPlainObject(insights?.sourceAnalyses)
+      ? insights.sourceAnalyses[source]
+      : undefined;
+    if (!isPlainObject(entry)) {
+      return { reason: 'source_not_measured' };
+    }
+    if (entry.status !== 'available') {
+      const { reason } = entry;
+      return {
+        reason: typeof reason === 'string' && UNAVAILABLE_REASON_PATTERN.test(reason)
+          ? reason
+          : 'source_unavailable',
+      };
+    }
+    analyses = entry.analyses;
+  }
+  if (!Array.isArray(analyses)) {
+    return { reason: 'no_analyses' };
+  }
+  const analysis = analyses.find(
+    (item) => isPlainObject(item) && item.kind === PROMPT_PERFORMANCE_KIND,
+  );
+  return analysis ? { analysis } : { reason: 'no_prompt_performance' };
+}
+
+/**
+ * The headline counts of a prompt_performance analysis summary. Each value is a finite number or
+ * null. Returns null when there is no summary.
+ *
+ * @param {object} summary - the analysis summary.
+ * @returns {{ promptsTested: number|null, improved: number|null, noImpact: number|null }|null}
+ */
+export function buildPromptCounts(summary) {
+  if (!isPlainObject(summary)) {
+    return null;
+  }
+  return {
+    promptsTested: finiteOrNull(summary.promptsTested),
+    improved: finiteOrNull(summary.improved),
+    noImpact: finiteOrNull(summary.noImpact),
+  };
+}
+
+/**
+ * Builds the per-prompt rows of a stored prompt_performance table:
+ * - the row base is `promptRates` (a prompt without a rate row has no row);
+ * - a row's status comes from the `prompts` rows with the exact same text: `improved` when one
+ *   is improved, else `no_impact` when one is no_impact, else null (no verdict; Mystique writes
+ *   `prompts` rows only for prompts tested after the deployment);
+ * - rows are sorted by `change` highest first (null counts as 0; the sort is stable), then merged
+ *   by trimmed, lowercase text: the first improved row of a text wins, else its first row;
+ * - the merged rows are filtered by status; rows without a verdict appear only for `all`.
+ * Each text is listed under one status only, so the status totals add up.
+ *
+ * @param {object} table - the stored prompt_performance table ({ prompts, promptRates }).
+ * @param {string} status - one of PROMPT_RESULTS_STATUSES.
+ * @returns {Array<object>|null} the rows, or null when the table is malformed.
+ */
+export function buildPromptResultRows(table, status) {
+  if (!isPlainObject(table) || !Array.isArray(table.prompts)
+    || !Array.isArray(table.promptRates)) {
+    return null;
+  }
+  const verdicts = new Map();
+  table.prompts.filter(isPlainObject).forEach((row) => {
+    if (row.status === PROMPT_STATUS_IMPROVED) {
+      verdicts.set(row.prompt, PROMPT_STATUS_IMPROVED);
+    } else if (row.status === PROMPT_STATUS_NO_IMPACT && !verdicts.has(row.prompt)) {
+      verdicts.set(row.prompt, PROMPT_STATUS_NO_IMPACT);
+    }
+  });
+  const rows = table.promptRates
+    .filter((row) => isPlainObject(row) && hasText(row.prompt))
+    .map((row) => ({
+      promptId: hasText(row.promptId) ? row.promptId : null,
+      prompt: row.prompt,
+      status: verdicts.get(row.prompt) ?? null,
+      baseline: finiteOrNull(row.baseline),
+      after: finiteOrNull(row.after),
+      change: finiteOrNull(row.change),
+    }))
+    .sort((a, b) => (b.change ?? 0) - (a.change ?? 0));
+  const winners = new Map();
+  rows.forEach((row) => {
+    const key = row.prompt.trim().toLowerCase();
+    const current = winners.get(key);
+    if (!current
+      || (current.status !== PROMPT_STATUS_IMPROVED && row.status === PROMPT_STATUS_IMPROVED)) {
+      winners.set(key, row);
+    }
+  });
+  const kept = new Set(winners.values());
+  return rows.filter((row) => kept.has(row) && (status === 'all' || row.status === status));
+}
+
+const toTrendPoints = (points) => (Array.isArray(points)
+  ? points.filter(isPlainObject).map((point) => ({
+    rate: finiteOrNull(point.rate),
+    date: hasText(point.date) ? point.date : null,
+  }))
+  : []);
+
+/**
+ * The citation-rate trend of a stored prompt_performance table, or null when it has none.
+ *
+ * @param {object} table - the stored prompt_performance table.
+ * @returns {{ pre: Array<{rate: number|null, date: string|null}>,
+ *   post: Array<{rate: number|null, date: string|null}> }|null}
+ */
+export function buildPromptTrend(table) {
+  const trend = isPlainObject(table) ? table.citationRateTrend : undefined;
+  if (!isPlainObject(trend)) {
+    return null;
+  }
+  return { pre: toTrendPoints(trend.pre), post: toTrendPoints(trend.post) };
 }

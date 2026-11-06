@@ -335,6 +335,167 @@ export default function geoExperimentTests(getHttpClient, resetData) {
         expect(response.status).to.equal(404);
       });
     }
+
+    describe('per-prompt results', () => {
+      const PROMPTS_PATH = (siteId = SITE_1_ID, id = GEO_EXP_1_ID) => `${PATH(siteId, id)}/results/prompts`;
+      const TABLE_KEY = `${PREFIX}/insights/post_analysis/prompt_performance.json`;
+      const COMBINED_TABLE_KEY = `${PREFIX}/insights/post_analysis/sources/brand_presence_combined/prompt_performance.json`;
+      const SUMMARY = { promptsTested: 3, improved: 2, noImpact: 1 };
+      const table = (label) => ({
+        prompts: [
+          { prompt: `${label} alpha`, status: 'improved' },
+          { prompt: `${label} beta`, status: 'improved' },
+          { prompt: `${label} gamma`, status: 'no_impact' },
+        ],
+        promptRates: [
+          {
+            promptId: 'p1', prompt: `${label} alpha`, baseline: 10, after: 20, change: 100,
+          },
+          {
+            promptId: 'p2', prompt: `${label} beta`, baseline: 4, after: 79, change: 1875,
+          },
+          {
+            promptId: 'p3', prompt: `${label} gamma`, baseline: 50, after: 50, change: 0,
+          },
+        ],
+        citationRateTrend: {
+          pre: [{ rate: 10, date: '2026-01-01' }],
+          post: [{ rate: 20, date: '2026-01-15' }],
+        },
+      });
+      const row = (label, name, promptId, baseline, after, change, status) => ({
+        promptId, prompt: `${label} ${name}`, status, baseline, after, change,
+      });
+      const withPromptPerformance = () => {
+        const original = document();
+        for (const item of [
+          ...original.analyses,
+          ...original.sourceAnalyses.brand_presence_combined.analyses,
+        ]) {
+          if (item.kind === 'prompt_performance') {
+            item.summary = SUMMARY;
+          }
+        }
+        return original;
+      };
+      const expectNoStorageLinks = (body) => {
+        const text = JSON.stringify(body);
+        expect(text).not.to.include('s3://');
+        expect(text).not.to.include('X-Amz-');
+        expect(text).not.to.include(BUCKET);
+      };
+
+      it('returns the improved rows sorted by change, with counts and no storage links', async () => {
+        await put(TABLE_KEY, table('overall'));
+        await put(POST_KEY, withPromptPerformance());
+        const response = await getHttpClient().user.get(PROMPTS_PATH());
+        expect(response.status).to.equal(200);
+        expect(response.body).to.deep.equal({
+          geoExperimentId: GEO_EXP_1_ID,
+          status: 'COMPLETED',
+          phase: 'impact_measurement_done',
+          window: 1,
+          type: 'post_analysis',
+          source: 'overall',
+          counts: SUMMARY,
+          total: 2,
+          offset: 0,
+          limit: 100,
+          rows: [
+            row('overall', 'beta', 'p2', 4, 79, 1875, 'improved'),
+            row('overall', 'alpha', 'p1', 10, 20, 100, 'improved'),
+          ],
+        });
+        expectNoStorageLinks(response.body);
+      });
+
+      it('pages all rows and adds the trend', async () => {
+        await put(TABLE_KEY, table('overall'));
+        await put(POST_KEY, withPromptPerformance());
+        const response = await getHttpClient().user.get(
+          `${PROMPTS_PATH()}?status=all&limit=2&offset=1&includeTrend=true`,
+        );
+        expect(response.status).to.equal(200);
+        expect(response.body).to.include({ total: 3, offset: 1, limit: 2 });
+        expect(response.body.rows).to.deep.equal([
+          row('overall', 'alpha', 'p1', 10, 20, 100, 'improved'),
+          row('overall', 'gamma', 'p3', 50, 50, 0, 'no_impact'),
+        ]);
+        expect(response.body.trend).to.deep.equal(table('overall').citationRateTrend);
+      });
+
+      it('reads the Brand Presence combined table', async () => {
+        await put(TABLE_KEY, table('overall'));
+        await put(COMBINED_TABLE_KEY, table('combined'));
+        await put(POST_KEY, withPromptPerformance());
+        const response = await getHttpClient().user.get(
+          `${PROMPTS_PATH()}?source=brand_presence_combined&status=no_impact`,
+        );
+        expect(response.status).to.equal(200);
+        expect(response.body).to.include({ source: 'brand_presence_combined', total: 1 });
+        expect(response.body.rows).to.deep.equal([
+          row('combined', 'gamma', 'p3', 50, 50, 0, 'no_impact'),
+        ]);
+        expectNoStorageLinks(response.body);
+      });
+
+      it('returns no rows with the stored reason when the source was not measured', async () => {
+        const original = withPromptPerformance();
+        Object.assign(original.sourceAnalyses.brand_presence_combined, {
+          status: 'unavailable', reason: 'not_selected', analyses: [],
+        });
+        await put(POST_KEY, original);
+        const response = await getHttpClient().user.get(
+          `${PROMPTS_PATH()}?source=brand_presence_combined&includeTrend=true`,
+        );
+        expect(response.status).to.equal(200);
+        expect(response.body).to.deep.include({
+          source: 'brand_presence_combined',
+          counts: null,
+          total: 0,
+          rows: [],
+          trend: null,
+          unavailable: { reason: 'not_selected' },
+        });
+      });
+
+      it('refuses a table outside the experiment prefix', async () => {
+        const foreignKey = `geo-experiments/${GEO_EXP_3_ID}/insights/post_analysis/prompt_performance.json`;
+        await put(foreignKey, table('foreign'));
+        const original = withPromptPerformance();
+        original.analyses.find((item) => item.kind === 'prompt_performance')
+          .rawDataUrl = `s3://${BUCKET}/${foreignKey}`;
+        await put(POST_KEY, original);
+        const response = await getHttpClient().user.get(PROMPTS_PATH());
+        expect(response.status).to.equal(200);
+        expect(response.body).to.deep.include({
+          counts: SUMMARY, total: 0, rows: [], unavailable: { reason: 'table_location_rejected' },
+        });
+        expectNoStorageLinks(response.body);
+      });
+
+      it('returns 404 when the requested window has no insights yet', async () => {
+        const response = await getHttpClient().user.get(`${PROMPTS_PATH()}?type=post_extension_1`);
+        expect(response.status).to.equal(404);
+      });
+
+      for (const query of ['limit=0', 'limit=501', 'offset=-1', 'status=bad', 'source=all', 'type=post_extension_0']) {
+        it(`rejects ${query}`, async () => {
+          const response = await getHttpClient().user.get(`${PROMPTS_PATH()}?${query}`);
+          expect(response.status).to.equal(400);
+        });
+      }
+
+      it('denies access to another tenant', async () => {
+        const response = await getHttpClient().user.get(PROMPTS_PATH(SITE_3_ID, GEO_EXP_3_ID));
+        expect(response.status).to.equal(403);
+      });
+
+      it('rejects an experiment belonging to another site', async () => {
+        const response = await getHttpClient().user.get(PROMPTS_PATH(SITE_2_ID));
+        expect(response.status).to.equal(404);
+      });
+    });
   });
 
   describe('Geo experiment create', () => {

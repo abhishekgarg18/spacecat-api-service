@@ -179,6 +179,7 @@ describe('Suggestions Controller', () => {
     'listGeoExperiments',
     'getGeoExperiment',
     'getGeoExperimentResults',
+    'getGeoExperimentPromptResults',
     'patchGeoExperiment',
     'enableGeoExperimentAutoExtend',
     'disableGeoExperimentAutoExtend',
@@ -13761,6 +13762,488 @@ describe('Suggestions Controller', () => {
         expect(response.status).to.equal(400);
         expect(response.headers.get('x-error')).to.include('type must be one of: baseline, post_analysis, post_extension_<n>');
       });
+    });
+  });
+
+  describe('getGeoExperimentPromptResults', () => {
+    const GEO_EXP_ID = 'b1b2c3d4-e5f6-7890-abcd-ef1234567890';
+    const MYSTIQUE_BUCKET = 'test-mystique-bucket';
+    const PREFIX = `geo-experiments/${GEO_EXP_ID}`;
+    const POST_ANALYSIS_KEY = `${PREFIX}/insights-1.json`;
+    const EXTENSION_KEY = `${PREFIX}/insights-2.json`;
+    const TABLE_KEY = `${PREFIX}/prompt_performance.json`;
+    const TABLE_URL = `s3://${MYSTIQUE_BUCKET}/${TABLE_KEY}`;
+    const SUMMARY = {
+      promptsTested: 3, improved: 2, noImpact: 1, topImproved: [{ promptId: 'a1' }],
+    };
+    const promptPerformance = (rawDataUrl = TABLE_URL) => ({
+      kind: 'prompt_performance', summary: SUMMARY, rawDataUrl,
+    });
+    const TABLE = {
+      prompts: [
+        { prompt: 'Best boats', status: 'improved' },
+        { prompt: 'Boat prices', status: 'improved' },
+        { prompt: 'Boat dealers', status: 'no_impact' },
+      ],
+      promptRates: [
+        {
+          promptId: 'c1', prompt: 'Boat dealers', baseline: 10, after: 10, change: 0,
+        },
+        {
+          promptId: 'b1', prompt: 'Boat prices', baseline: 10, after: 20, change: 100,
+        },
+        {
+          promptId: 'a1', prompt: 'Best boats', baseline: 4, after: 79, change: 1875,
+        },
+      ],
+      citationRateTrend: {
+        pre: [{ rate: 63, date: '2026-01-01' }],
+        post: [{ rate: 70, date: '2026-02-01' }],
+      },
+    };
+    const IMPROVED_ROWS = [
+      {
+        promptId: 'a1', prompt: 'Best boats', status: 'improved', baseline: 4, after: 79, change: 1875,
+      },
+      {
+        promptId: 'b1', prompt: 'Boat prices', status: 'improved', baseline: 10, after: 20, change: 100,
+      },
+    ];
+    const COUNTS = { promptsTested: 3, improved: 2, noImpact: 1 };
+
+    let mockGeoExperiment;
+    let send;
+
+    const s3Reply = (value) => ({
+      Body: { transformToString: sandbox.stub().resolves(JSON.stringify(value)) },
+    });
+    const respondWith = (...documents) => {
+      documents.forEach((document, index) => {
+        send.onCall(index).resolves(s3Reply(document));
+      });
+    };
+    const call = (data = {}, params = {}) => suggestionsController.getGeoExperimentPromptResults({
+      ...context,
+      data,
+      params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID, ...params },
+    });
+    const errorOf = (response) => response.headers.get('x-error');
+
+    beforeEach(() => {
+      class StubGetObjectCommand {
+        constructor(input) {
+          Object.assign(this, input);
+        }
+      }
+      send = sandbox.stub();
+      context.s3 = {
+        s3Client: { send },
+        s3Bucket: 'test-bucket',
+        GetObjectCommand: StubGetObjectCommand,
+        getSignedUrl: sandbox.stub().resolves('https://presigned.example/blob?X-Amz-Signature=x'),
+      };
+      context.env = { S3_MYSTIQUE_BUCKET: MYSTIQUE_BUCKET };
+      sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(true);
+
+      mockGeoExperiment = {
+        getId: () => GEO_EXP_ID,
+        getSiteId: () => SITE_ID,
+        getStatus: () => 'COMPLETED',
+        getPhase: () => 'impact_measurement_done',
+        getInsightsLocation: () => undefined,
+        getInsightsList: () => [
+          { window: 1, type: 'post_analysis', location: POST_ANALYSIS_KEY },
+          { window: 2, type: 'post_extension_1', location: EXTENSION_KEY },
+        ],
+      };
+      mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+    });
+
+    it('returns badRequest for an invalid siteId or geoExperimentId', async () => {
+      let response = await call({}, { siteId: 'not-a-uuid' });
+      expect(response.status).to.equal(400);
+      expect(errorOf(response)).to.equal('Site ID required');
+      response = await call({}, { geoExperimentId: 'bad' });
+      expect(response.status).to.equal(400);
+      expect(errorOf(response)).to.equal('GeoExperiment ID required');
+      sinon.assert.notCalled(send);
+    });
+
+    [
+      [{ limit: '0' }, 'limit must be an integer between 1 and 500'],
+      [{ status: 'better' }, 'status must be one of: improved, no_impact, all'],
+      [{ source: 'brand_presence_top' }, 'source must be one of: overall, brand_presence_combined'],
+      [{ type: 'post_extension_0' }, 'type must be one of: baseline, post_analysis, post_extension_<n>'],
+      [{ offset: '-1' }, 'offset must be a non-negative integer'],
+      [{ includeTrend: 'yes' }, 'includeTrend must be true or false'],
+    ].forEach(([data, message]) => {
+      it(`returns badRequest for ${JSON.stringify(data)} before any data access`, async () => {
+        const response = await call(data);
+        expect(response.status).to.equal(400);
+        expect(errorOf(response)).to.equal(message);
+        sinon.assert.notCalled(mockSuggestionDataAccess.GeoExperiment.findById);
+        sinon.assert.notCalled(send);
+      });
+    });
+
+    it('returns notFound when the site is missing', async () => {
+      const response = await call({}, { siteId: SITE_ID_NOT_FOUND });
+      expect(response.status).to.equal(404);
+      expect(errorOf(response)).to.equal('Site not found');
+    });
+
+    it('returns forbidden without site access and reads nothing', async () => {
+      AccessControlUtil.prototype.hasAccess.restore();
+      sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(false);
+      const response = await call();
+      expect(response.status).to.equal(403);
+      sinon.assert.notCalled(mockSuggestionDataAccess.GeoExperiment.findById);
+      sinon.assert.notCalled(send);
+    });
+
+    it('returns notFound when the GeoExperiment is missing or belongs to another site', async () => {
+      mockSuggestionDataAccess.GeoExperiment.findById.resolves(null);
+      let response = await call();
+      expect(response.status).to.equal(404);
+      expect(errorOf(response)).to.equal('GeoExperiment not found');
+      mockGeoExperiment.getSiteId = () => 'other-site-id';
+      mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+      response = await call();
+      expect(response.status).to.equal(404);
+      expect(errorOf(response)).to.equal('GeoExperiment not found');
+      sinon.assert.notCalled(send);
+    });
+
+    it('returns notFound (not ready) without an entry of the requested type', async () => {
+      const response = await call({ type: 'baseline' });
+      expect(response.status).to.equal(404);
+      expect(errorOf(response)).to.match(/^No results available for GeoExperiment .* \(phase 'impact_measurement_done', status 'COMPLETED'\)/);
+      sinon.assert.notCalled(send);
+    });
+
+    it('returns notFound (not ready) without insights entries', async () => {
+      mockGeoExperiment.getInsightsList = () => [];
+      const response = await call();
+      expect(response.status).to.equal(404);
+      expect(errorOf(response)).to.match(/No results available/);
+    });
+
+    it('returns notFound (not ready) without S3_MYSTIQUE_BUCKET', async () => {
+      context.env = {};
+      const response = await call();
+      expect(response.status).to.equal(404);
+      sinon.assert.notCalled(send);
+    });
+
+    ['NoSuchKey', 'NotFound'].forEach((name) => {
+      it(`returns notFound (not ready) when the insights object is missing (${name})`, async () => {
+        send.rejects(Object.assign(new Error('The specified key does not exist.'), { name }));
+        const response = await call();
+        expect(response.status).to.equal(404);
+        expect(errorOf(response)).to.match(/^No results available/);
+        expect(context.log.info.calledWithMatch(/Could not fetch results/)).to.equal(true);
+        sinon.assert.notCalled(context.log.error);
+      });
+    });
+
+    it('returns internalServerError when the insights read fails for another reason', async () => {
+      send.rejects(Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }));
+      const response = await call();
+      expect(response.status).to.equal(500);
+      expect(errorOf(response)).to.equal('Failed to read the geo experiment results');
+      expect(context.log.error.calledWithMatch(/Failed to read the insights of .*: Access Denied/))
+        .to.equal(true);
+    });
+
+    it('returns internalServerError when the insights are not valid JSON', async () => {
+      send.resolves({ Body: { transformToString: sandbox.stub().resolves('not json') } });
+      const response = await call();
+      expect(response.status).to.equal(500);
+      expect(context.log.error.calledWithMatch(/Failed to read the insights of/)).to.equal(true);
+    });
+
+    [
+      ['another experiment', 'geo-experiments/other-id/insights.json'],
+      ['a prefix look-alike', `geo-experiments/${GEO_EXP_ID}-copy/insights.json`],
+      ['a parent segment', `${PREFIX}/../other-id/insights.json`],
+      ['a current segment', `${PREFIX}/./insights.json`],
+      ['an empty segment', `${PREFIX}//insights.json`],
+      ['the engine prefix of another site', `geo-experiments/other-site/${GEO_EXP_ID}-insights/insights-1.json`],
+    ].forEach(([label, location]) => {
+      it(`refuses to read insights in ${label}`, async () => {
+        mockGeoExperiment.getInsightsList = () => [{ window: 1, type: 'post_analysis', location }];
+        const response = await call();
+        expect(response.status).to.equal(404);
+        expect(errorOf(response)).to.match(/^No results available/);
+        sinon.assert.notCalled(send);
+        expect(context.log.warn.calledWithMatch(/Refusing to read the insights of/)).to.equal(true);
+      });
+    });
+
+    it('reads insights stored under the experimentation engine prefix of the site', async () => {
+      const location = `geo-experiments/${SITE_ID}/${GEO_EXP_ID}-insights/insights-1.json`;
+      mockGeoExperiment.getInsightsList = () => [{ window: 1, type: 'post_analysis', location }];
+      respondWith({ analyses: [promptPerformance()] }, TABLE);
+      const response = await call();
+      expect(response.status).to.equal(200);
+      expect((await response.json()).rows).to.deep.equal(IMPROVED_ROWS);
+      expect(send.firstCall.args[0]).to.include({ Key: location });
+    });
+
+    it('returns the improved rows of the post-analysis window by default', async () => {
+      respondWith({ analyses: [{ kind: 'cited_text' }, promptPerformance()] }, TABLE);
+      const response = await call();
+      expect(response.status).to.equal(200);
+      const text = await response.text();
+      expect(JSON.parse(text)).to.deep.equal({
+        geoExperimentId: GEO_EXP_ID,
+        status: 'COMPLETED',
+        phase: 'impact_measurement_done',
+        window: 1,
+        type: 'post_analysis',
+        source: 'overall',
+        counts: COUNTS,
+        total: 2,
+        offset: 0,
+        limit: 100,
+        rows: IMPROVED_ROWS,
+      });
+      sinon.assert.calledTwice(send);
+      expect(send.firstCall.args[0]).to.include({ Bucket: MYSTIQUE_BUCKET, Key: POST_ANALYSIS_KEY });
+      expect(send.secondCall.args[0]).to.include({ Bucket: MYSTIQUE_BUCKET, Key: TABLE_KEY });
+      sinon.assert.notCalled(context.s3.getSignedUrl);
+      ['s3://', 'amazonaws', 'X-Amz-', 'rawDataUrl'].forEach((marker) => {
+        expect(text).not.to.include(marker);
+      });
+    });
+
+    it('reads the legacy insightsLocation as the post-analysis window', async () => {
+      mockGeoExperiment.getInsightsList = undefined;
+      mockGeoExperiment.getInsightsLocation = () => POST_ANALYSIS_KEY;
+      respondWith({ analyses: [promptPerformance()] }, TABLE);
+      const response = await call();
+      expect(response.status).to.equal(200);
+      expect((await response.json()).rows).to.deep.equal(IMPROVED_ROWS);
+      expect(send.firstCall.args[0]).to.include({ Key: POST_ANALYSIS_KEY });
+    });
+
+    it('reads the window of the requested type', async () => {
+      respondWith({ analyses: [promptPerformance()] }, TABLE);
+      const response = await call({ type: 'post_extension_1' });
+      const body = await response.json();
+      expect(body).to.include({ window: 2, type: 'post_extension_1' });
+      expect(send.firstCall.args[0]).to.include({ Key: EXTENSION_KEY });
+    });
+
+    it('pages all rows with limit and offset', async () => {
+      respondWith({ analyses: [promptPerformance()] }, TABLE);
+      const response = await call({
+        status: 'all', limit: '2', offset: '1',
+      });
+      const body = await response.json();
+      expect(body).to.include({ total: 3, offset: 1, limit: 2 });
+      expect(body.rows.map((row) => row.promptId)).to.deep.equal(['b1', 'c1']);
+      expect(body.rows[1]).to.include({ status: 'no_impact', change: 0 });
+    });
+
+    it('returns no rows for an offset past the end', async () => {
+      respondWith({ analyses: [promptPerformance()] }, TABLE);
+      const body = await (await call({ status: 'no_impact', offset: 5 })).json();
+      expect(body).to.include({ total: 1, offset: 5 });
+      expect(body.rows).to.deep.equal([]);
+
+      send.reset();
+      respondWith({ analyses: [promptPerformance()] }, TABLE);
+      const atEnd = await (await call({ status: 'all', offset: 3 })).json();
+      expect(atEnd).to.include({ total: 3, offset: 3, limit: 100 });
+      expect(atEnd.rows).to.deep.equal([]);
+    });
+
+    it('returns at most 100 rows when no limit is given', async () => {
+      const promptRates = Array.from({ length: 150 }, (_, index) => ({
+        promptId: `p${index}`, prompt: `Prompt ${index}`, baseline: 1, after: 2, change: 150 - index,
+      }));
+      const prompts = promptRates.map(({ prompt }) => ({ prompt, status: 'improved' }));
+      respondWith({ analyses: [promptPerformance()] }, { prompts, promptRates });
+      const body = await (await call()).json();
+      expect(body).to.include({ total: 150, offset: 0, limit: 100 });
+      expect(body.rows).to.have.length(100);
+      expect(body.rows[99].promptId).to.equal('p99');
+    });
+
+    it('lists a rate row without a verdict only for status all', async () => {
+      const table = {
+        ...TABLE,
+        promptRates: [...TABLE.promptRates, {
+          promptId: 'd1', prompt: 'Boat rentals', baseline: 5, after: 0, change: -100,
+        }],
+      };
+      respondWith({ analyses: [promptPerformance()] }, table);
+      const all = await (await call({ status: 'all' })).json();
+      expect(all.total).to.equal(4);
+      expect(all.rows[3]).to.deep.equal({
+        promptId: 'd1', prompt: 'Boat rentals', status: null, baseline: 5, after: 0, change: -100,
+      });
+
+      send.reset();
+      respondWith({ analyses: [promptPerformance()] }, table);
+      const noImpact = await (await call({ status: 'no_impact' })).json();
+      expect(noImpact.total).to.equal(1);
+      expect(noImpact.rows.map((row) => row.promptId)).to.deep.equal(['c1']);
+    });
+
+    it('adds the trend on request', async () => {
+      respondWith({ analyses: [promptPerformance()] }, TABLE);
+      let body = await (await call({ includeTrend: 'true', limit: 1 })).json();
+      expect(body.trend).to.deep.equal(TABLE.citationRateTrend);
+      expect(body.rows).to.have.length(1);
+
+      send.reset();
+      respondWith({ analyses: [promptPerformance()] }, { ...TABLE, citationRateTrend: undefined });
+      body = await (await call({ includeTrend: true })).json();
+      expect(body).to.have.property('trend', null);
+    });
+
+    it('reads the combined Brand Presence source', async () => {
+      respondWith({
+        analyses: [],
+        sourceAnalyses: {
+          brand_presence_combined: { status: 'available', analyses: [promptPerformance()] },
+        },
+      }, TABLE);
+      const body = await (await call({ source: 'brand_presence_combined' })).json();
+      expect(body).to.include({ source: 'brand_presence_combined', total: 2 });
+      expect(body.rows).to.deep.equal(IMPROVED_ROWS);
+    });
+
+    it('returns no rows and a reason when the source was not measured', async () => {
+      respondWith({
+        analyses: [promptPerformance()],
+        sourceAnalyses: {
+          brand_presence_combined: { status: 'unavailable', reason: 'not_selected', analyses: [] },
+        },
+      });
+      const response = await call({ source: 'brand_presence_combined', includeTrend: true });
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({
+        geoExperimentId: GEO_EXP_ID,
+        status: 'COMPLETED',
+        phase: 'impact_measurement_done',
+        window: 1,
+        type: 'post_analysis',
+        source: 'brand_presence_combined',
+        counts: null,
+        total: 0,
+        offset: 0,
+        limit: 100,
+        rows: [],
+        trend: null,
+        unavailable: { reason: 'not_selected' },
+      });
+      sinon.assert.calledOnce(send);
+    });
+
+    it('returns no rows and a reason without a prompt_performance analysis', async () => {
+      respondWith({ analyses: [{ kind: 'cited_text' }] });
+      const body = await (await call()).json();
+      expect(body).to.include({ counts: null, total: 0 });
+      expect(body).not.to.have.property('trend');
+      expect(body.unavailable).to.deep.equal({ reason: 'no_prompt_performance' });
+    });
+
+    it('returns the counts and no rows when the analysis has no table', async () => {
+      respondWith({ analyses: [{ kind: 'prompt_performance', summary: SUMMARY }] });
+      const body = await (await call()).json();
+      expect(body.counts).to.deep.equal(COUNTS);
+      expect(body.rows).to.deep.equal([]);
+      expect(body.unavailable).to.deep.equal({ reason: 'no_table' });
+      sinon.assert.calledOnce(send);
+    });
+
+    [
+      ['another bucket', `s3://other-bucket/${TABLE_KEY}`],
+      ['another experiment', `s3://${MYSTIQUE_BUCKET}/geo-experiments/other-id/prompt_performance.json`],
+      ['a prefix look-alike', `s3://${MYSTIQUE_BUCKET}/geo-experiments/${GEO_EXP_ID}-copy/table.json`],
+      ['a parent segment', `s3://${MYSTIQUE_BUCKET}/${PREFIX}/../other-id/prompt_performance.json`],
+      ['a current segment', `s3://${MYSTIQUE_BUCKET}/${PREFIX}/./prompt_performance.json`],
+      ['an empty segment', `s3://${MYSTIQUE_BUCKET}/${PREFIX}//prompt_performance.json`],
+      ['the engine prefix', `s3://${MYSTIQUE_BUCKET}/geo-experiments/${SITE_ID}/${GEO_EXP_ID}-insights/prompt_performance.json`],
+      ['a URL that is not s3', `https://${MYSTIQUE_BUCKET}.s3.amazonaws.com/${TABLE_KEY}`],
+    ].forEach(([label, rawDataUrl]) => {
+      it(`refuses to read a table in ${label}`, async () => {
+        respondWith({ analyses: [promptPerformance(rawDataUrl)] });
+        const response = await call();
+        const text = await response.text();
+        expect(response.status).to.equal(200);
+        expect(JSON.parse(text).unavailable).to.deep.equal({ reason: 'table_location_rejected' });
+        expect(text).not.to.include('amazonaws');
+        expect(text).not.to.include('other-bucket');
+        sinon.assert.calledOnce(send);
+        expect(context.log.warn.calledWithMatch(/Refusing to read the prompt table/)).to.equal(true);
+      });
+    });
+
+    ['NoSuchKey', 'NotFound'].forEach((name) => {
+      it(`returns no rows and table_missing when the table is missing (${name})`, async () => {
+        respondWith({ analyses: [promptPerformance()] });
+        send.onSecondCall().rejects(Object.assign(new Error('The specified key does not exist.'), { name }));
+        const response = await call();
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        expect(body.counts).to.deep.equal(COUNTS);
+        expect(body.rows).to.deep.equal([]);
+        expect(body.unavailable).to.deep.equal({ reason: 'table_missing' });
+        expect(context.log.warn.calledWithMatch(/The prompt table of .* is missing/)).to.equal(true);
+      });
+    });
+
+    it('returns no rows and table_unreadable when the table is not valid JSON', async () => {
+      respondWith({ analyses: [promptPerformance()] });
+      send.onSecondCall().resolves({ Body: { transformToString: sandbox.stub().resolves('not json') } });
+      const body = await (await call()).json();
+      expect(body.counts).to.deep.equal(COUNTS);
+      expect(body.unavailable).to.deep.equal({ reason: 'table_unreadable' });
+      expect(context.log.warn.calledWithMatch(/Could not parse the prompt table of/)).to.equal(true);
+    });
+
+    it('returns no rows and table_too_large when the table is over 10 MB, without reading it', async () => {
+      respondWith({ analyses: [promptPerformance()] });
+      const transformToString = sandbox.stub();
+      const destroy = sandbox.stub();
+      send.onSecondCall().resolves({
+        ContentLength: 10 * 1024 * 1024 + 1,
+        Body: { transformToString, destroy },
+      });
+      const body = await (await call()).json();
+      expect(body.counts).to.deep.equal(COUNTS);
+      expect(body.unavailable).to.deep.equal({ reason: 'table_too_large' });
+      sinon.assert.notCalled(transformToString);
+      sinon.assert.calledOnce(destroy);
+      expect(context.log.warn.calledWithMatch(/The prompt table of .* is too large/)).to.equal(true);
+    });
+
+    it('reads a table of exactly 10 MB', async () => {
+      respondWith({ analyses: [promptPerformance()] });
+      send.onSecondCall().resolves({ ...s3Reply(TABLE), ContentLength: 10 * 1024 * 1024 });
+      const body = await (await call()).json();
+      expect(body.rows).to.deep.equal(IMPROVED_ROWS);
+    });
+
+    it('returns internalServerError when the table read fails for another reason', async () => {
+      respondWith({ analyses: [promptPerformance()] });
+      send.onSecondCall().rejects(Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }));
+      const response = await call();
+      expect(response.status).to.equal(500);
+      expect(errorOf(response)).to.equal('Failed to read the geo experiment prompt table');
+      expect(context.log.error.calledWithMatch(/Failed to read the prompt table of .*: Access Denied/))
+        .to.equal(true);
+    });
+
+    it('returns no rows when the table has no prompt lists', async () => {
+      respondWith({ analyses: [promptPerformance()] }, { promptRates: [] });
+      const body = await (await call()).json();
+      expect(body.unavailable).to.deep.equal({ reason: 'table_unreadable' });
+      expect(context.log.warn.calledWithMatch(/has no prompts or promptRates list/)).to.equal(true);
     });
   });
 
