@@ -1,3 +1,11 @@
+## [1.927.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.3...v1.927.4) (2026-11-06)
+
+
+### Bug Fixes
+
+* **LLMO-8877:** enforce capabilities on the remaining org/brand-scoped writes ([#389](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/389)) ([d02b7fd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d02b7fd1fc23260a4b4a80b1ad27fff2df64fcd6)), closes [#319](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/319) [#319](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/319) [#319](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/319)
+* restore claims discovery fallback for inactive brands ([#390](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/390)) ([c2307b7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c2307b7f07de53a74d17f3fab93c403330aaf488)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.927.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.927.2...v1.927.3) (2026-11-06)
 
 
