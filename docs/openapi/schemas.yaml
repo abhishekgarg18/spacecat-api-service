@@ -3758,6 +3758,17 @@ SuggestionMinimal:
           type: string
         recommendations:
           type: array
+          description: |
+            For alt-text opportunities, each recommendation retains pageUrl,
+            isDecorative, isDecorativeByAgent, and hasAltAttribute when present.
+            Flags are passed through without coercion, including false, null, and
+            legacy string values; absent flags remain omitted. Only boolean true
+            in either decorative flag identifies a decorative image for UI filtering.
+          example:
+            - pageUrl: "https://example.com/image-page"
+              isDecorative: false
+              isDecorativeByAgent: true
+              hasAltAttribute: true
           items:
             type: object
         cves:
@@ -3811,7 +3822,11 @@ SuggestionSummary:
       $ref: '#/SuggestionStatus'
     data:
       type: object
-      description: URL-related fields from minimal view (same as SuggestionMinimal.data). Only present if any URL fields exist.
+      description: |
+        URL-related fields from minimal view (same as SuggestionMinimal.data).
+        Alt-text recommendations retain isDecorativeByAgent and the other minimal
+        recommendation fields when present, without coercing their values.
+        Only present if any projected data fields exist.
     opportunityId:
       description: UUID of the opportunity this suggestion belongs to
       $ref: '#/Id'

@@ -500,6 +500,50 @@ describe('Suggestion DTO', () => {
       });
     });
 
+    ['minimal', 'summary'].forEach((view) => {
+      describe(`${view} alt-text decorative flags`, () => {
+        [true, false, null, 'true', 'false'].forEach((isDecorativeByAgent) => {
+          it(`preserves the agent flag without coercing ${JSON.stringify(isDecorativeByAgent)}`, () => {
+            const pageUrl = 'https://example.com/image-page';
+            const suggestion = createMockSuggestion({
+              recommendations: [{
+                pageUrl,
+                isDecorative: false,
+                isDecorativeByAgent,
+                hasAltAttribute: true,
+                altText: 'Image description',
+              }],
+            });
+            const opportunity = { getType: () => 'alt-text' };
+
+            const json = SuggestionDto.toJSON(suggestion, view, opportunity);
+
+            expect(json.data.recommendations).to.deep.equal([{
+              pageUrl,
+              isDecorative: false,
+              isDecorativeByAgent,
+              hasAltAttribute: true,
+            }]);
+          });
+        });
+
+        it('preserves legacy recommendations without an agent flag', () => {
+          const recommendation = {
+            pageUrl: 'https://example.com/legacy-image-page',
+            isDecorative: true,
+            hasAltAttribute: false,
+          };
+          const suggestion = createMockSuggestion({ recommendations: [recommendation] });
+          const opportunity = { getType: () => 'alt-text' };
+
+          const json = SuggestionDto.toJSON(suggestion, view, opportunity);
+
+          expect(json.data.recommendations).to.deep.equal([recommendation]);
+          expect(json.data.recommendations[0]).to.not.have.property('isDecorativeByAgent');
+        });
+      });
+    });
+
     describe('summary view', () => {
       it('returns minimal fields plus metadata (superset of minimal)', () => {
         const suggestion = createMockSuggestion();
