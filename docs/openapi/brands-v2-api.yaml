@@ -439,10 +439,10 @@ v2-brand-for-org:
       decisions made while competitor writes were in flight. Later concurrent
       decisions are not transactionally serialized with downstream benchmark sync.
 
-      `brandContextStatus` is optional: send `active` when the customer edited `brandContext`
-      to end its pending (AI draft) state. Omit it, or echo back `pending` from a read, to leave
-      the status unchanged; any other value returns `400`. Clearing `brandContext` also sets it
-      to `active`.
+      Changing or clearing `brandContext` sets `brandContextStatus` to `active` (the customer
+      owns the text), whatever status is sent. `brandContextStatus` is optional: send `active`
+      to accept an unchanged draft as is; omit it or echo back `pending` to leave the status
+      unchanged; any other value returns `400`.
     operationId: updateBrandForOrgV2
     security:
       - session_token: []
@@ -1239,15 +1239,16 @@ v2-brand-context-prefill-for-org:
   post:
     tags:
       - brands
-    summary: Pre-fill a blank brandContext with a generated draft (v2)
+    summary: Pre-fill or re-draft an unreviewed brandContext with a generated draft (v2)
     description: |
-      Writes `brandContext` once per brand, only while the brand's current value is blank
-      (LLMO-8282: mystique pre-fills the Brands Management "Brand context" field from its
-      `a_brand_context` template). One conditional update writes the draft and stamps the
-      durable `brand_context_prefilled_at` marker, only while both are NULL. So a value the
-      customer saved first is never overwritten, and a customer who clears a pre-filled
-      draft never gets it back; the call then returns `{ "prefilled": false }` and changes
-      nothing. A deleted brand is 404.
+      Writes `brandContext` while the customer does not own it (LLMO-8282, LLMO-9424:
+      mystique pre-fills the Brands Management "Brand context" field from its
+      `a_brand_context` template). A blank brand that was never pre-filled gets the draft and
+      the durable `brand_context_prefilled_at` marker. A draft still `brandContextStatus:
+      pending` (no save has changed or cleared it) is replaced by a different text. A
+      customer save that lands first wins. A customer value (`active`), a cleared draft or
+      the same text is left alone: `{ "prefilled": false }`, nothing changes. A deleted brand
+      is 404. `brand_context_prefilled_at` holds the time of the last prefill write.
 
       Admin, or an S2S consumer holding `brand:write` (so the writer does not need
       `organization:write`). A successful write sets `brandContextStatus` to `pending` and

@@ -825,6 +825,7 @@ export function resolveBrandUpsertStatus(existing, requestedStatus) {
  * @param {object} log - Request logger
  * @param {object} [options]
  * @param {boolean} [options.includeDeleted=false] - Include writer resurrection candidates
+ * @param {boolean} [options.withBrandContext=false] - Also read brand_context (upsert only)
  * @returns {Promise<object|null>} Persisted identity/bindings, or null for a fresh create.
  */
 async function findExistingBrandByName(
@@ -832,11 +833,12 @@ async function findExistingBrandByName(
   name,
   postgrestClient,
   log,
-  { includeDeleted = false } = {},
+  { includeDeleted = false, withBrandContext = false } = {},
 ) {
+  const columns = 'id, site_id, status, semrush_sub_workspace_id, created_by, semrush_provisioning_status';
   let query = postgrestClient
     .from('brands')
-    .select('id, site_id, status, semrush_sub_workspace_id, created_by, semrush_provisioning_status')
+    .select(withBrandContext ? `${columns}, brand_context` : columns)
     .eq('organization_id', organizationId)
     .eq('name', name);
   if (!includeDeleted) {
@@ -2677,24 +2679,30 @@ export async function setBrandProfile({
 export const BRAND_CONTEXT_PREFILL_UPDATED_BY = 'brand-context-prefill';
 
 /**
- * Writes a generated `brand_context` once per brand (LLMO-8282).
+ * Writes a generated `brand_context` while the customer does not own it (LLMO-8282, LLMO-9424).
  *
- * One conditional UPDATE writes the draft and stamps `brand_context_prefilled_at`, only while
- * `brand_context IS NULL AND brand_context_prefilled_at IS NULL`. A customer value that lands
- * first is never overwritten, and a customer who clears a pre-filled draft never gets it back
- * (API writes store a blank value as NULL, so without the marker "never written" and "cleared"
- * would be the same state). Nothing clears the marker. Soft-deleted brands are skipped.
- * The update moves `updated_at` (BEFORE UPDATE trigger). A PATCH that sends `expectedUpdatedAt`
- * from before the prefill gets `409 brand_stale_write`; one without it overwrites the draft.
+ * First write: one conditional UPDATE writes the draft, only while
+ * `brand_context IS NULL AND brand_context_prefilled_at IS NULL`.
+ * Re-draft: a draft still `brand_context_status = 'pending'` is replaced by a different text.
+ * Any other save that changes the text sets `active` (see `updateBrand`/`upsertBrand`), so the
+ * re-draft UPDATE filtered on `pending` cannot overwrite customer text, even if a customer save
+ * lands between the read and the UPDATE. The read only skips identical text and tells the
+ * outcomes apart; comparing the text in the UPDATE filter would put up to 4000 characters in the
+ * PostgREST URL.
+ * A customer who clears a draft never gets it back: clearing sets `active`, and the marker keeps
+ * a cleared row apart from a never-written one. `brand_context_prefilled_at` holds the time of
+ * the last prefill write. Soft-deleted brands are skipped. A write moves `updated_at` (BEFORE
+ * UPDATE trigger), so a PATCH that sends `expectedUpdatedAt` from before it gets
+ * `409 brand_stale_write`.
  *
  * @param {object} params
  * @param {string} params.organizationId - SpaceCat organization UUID
  * @param {string} params.brandId - Brand UUID
  * @param {string} params.brandContext - Generated text (sanitized, trimmed and capped here too)
  * @param {object} params.postgrestClient - PostgREST client
- * @returns {Promise<{prefilled: boolean, found: boolean}>} `prefilled` is false when the brand
- *   already has a brand_context or was pre-filled before. `found` is false when the brand is
- *   deleted or not in the organization (nothing is written then either).
+ * @returns {Promise<{prefilled: boolean, found: boolean, reason: string}>} `found` is false when
+ *   the brand is deleted or not in the organization. `reason` is one of `first_draft`,
+ *   `redrafted`, `not_found`, `cleared`, `customer_text`, `same_text` or `saved_concurrently`.
  */
 export async function prefillBrandContext({
   organizationId,
@@ -2714,14 +2722,16 @@ export async function prefillBrandContext({
   // The PostgREST message can carry schema detail; keep it on `cause` (logged by the caller)
   // and out of the 500 body.
   const failed = (cause) => new Error('Failed to prefill brand context', { cause });
+  const draft = () => ({
+    brand_context: value,
+    brand_context_status: 'pending',
+    brand_context_prefilled_at: new Date().toISOString(),
+    updated_by: BRAND_CONTEXT_PREFILL_UPDATED_BY,
+  });
+  const wrote = (data) => Array.isArray(data) && data.length > 0;
   const { data, error } = await postgrestClient
     .from('brands')
-    .update({
-      brand_context: value,
-      brand_context_status: 'pending',
-      brand_context_prefilled_at: new Date().toISOString(),
-      updated_by: BRAND_CONTEXT_PREFILL_UPDATED_BY,
-    })
+    .update(draft())
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .neq('status', 'deleted')
@@ -2731,13 +2741,13 @@ export async function prefillBrandContext({
   if (error) {
     throw failed(error);
   }
-  if (Array.isArray(data) && data.length > 0) {
-    return { prefilled: true, found: true };
+  if (wrote(data)) {
+    return { prefilled: true, found: true, reason: 'first_draft' };
   }
-  // Nothing written: tell "has a value or was pre-filled before" apart from a deleted brand.
+  // Not blank: tell a pending draft apart from a customer value and from a deleted brand.
   const { data: live, error: readError } = await postgrestClient
     .from('brands')
-    .select('id')
+    .select('id, brand_context, brand_context_status')
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .neq('status', 'deleted')
@@ -2745,7 +2755,33 @@ export async function prefillBrandContext({
   if (readError) {
     throw failed(readError);
   }
-  return { prefilled: false, found: Boolean(live) };
+  if (!live) {
+    return { prefilled: false, found: false, reason: 'not_found' };
+  }
+  const skip = (reason) => ({ prefilled: false, found: true, reason });
+  if (!live.brand_context) {
+    return skip('cleared');
+  }
+  if (live.brand_context_status !== 'pending') {
+    return skip('customer_text');
+  }
+  if (live.brand_context === value) {
+    return skip('same_text');
+  }
+  const { data: redrafted, error: redraftError } = await postgrestClient
+    .from('brands')
+    .update(draft())
+    .eq('organization_id', organizationId)
+    .eq('id', brandId)
+    .neq('status', 'deleted')
+    .eq('brand_context_status', 'pending')
+    .select('id');
+  if (redraftError) {
+    throw failed(redraftError);
+  }
+  return wrote(redrafted)
+    ? { prefilled: true, found: true, reason: 'redrafted' }
+    : skip('saved_concurrently');
 }
 
 /**
@@ -3052,7 +3088,7 @@ export async function upsertBrand({
     brand.name,
     postgrestClient,
     log,
-    { includeDeleted: true },
+    { includeDeleted: true, withBrandContext: true },
   );
   const existing = persisted?.status === 'deleted' ? null : persisted;
   const resurrecting = persisted?.status === 'deleted'
@@ -3186,11 +3222,12 @@ export async function upsertBrand({
   if (brandContext !== undefined) {
     row.brand_context = brandContext;
   }
-  // Clearing the text leaves no draft to review.
+  // Clearing the text leaves no draft to review; changing it makes it the customer's (LLMO-9424).
   if (brand.brandContextStatus !== undefined
     && resolveBrandContextStatusWrite(brand.brandContextStatus) === 'active') {
     row.brand_context_status = 'active';
-  } else if (brandContext === null) {
+  } else if (brandContext === null
+    || (brandContext !== undefined && brandContext !== persisted?.brand_context)) {
     row.brand_context_status = 'active';
   }
 
@@ -3449,7 +3486,7 @@ export async function updateBrand({
   const wantsClearBaseSite = updates.baseSiteId === null;
   const { data: existing, error: currentError } = await postgrestClient
     .from('brands')
-    .select('name, site_id, status, updated_at, semrush_sub_workspace_id, competitors(*)')
+    .select('name, site_id, status, updated_at, semrush_sub_workspace_id, brand_context, competitors(*)')
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .maybeSingle();
@@ -3460,6 +3497,12 @@ export async function updateBrand({
       organizationId, brandId, error: currentError,
     });
     throw new Error('Failed to read current brand state');
+  }
+  // A save that changes the text makes it the customer's, whatever status the client sent
+  // (LLMO-9424): otherwise the next prefill would replace it as a pending draft. Not a
+  // concurrency guard: the read above is not part of the UPDATE filter.
+  if (typeof patch.brand_context === 'string' && patch.brand_context !== existing?.brand_context) {
+    patch.brand_context_status = 'active';
   }
   if (updates.competitors !== undefined && updates.competitors !== null) {
     updates.competitors = normalizeCompetitorInputs(updates.competitors, existing?.competitors);

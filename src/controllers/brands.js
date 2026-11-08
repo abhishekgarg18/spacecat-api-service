@@ -4425,12 +4425,14 @@ function BrandsController(ctx, log, env) {
 
   /**
    * POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill
-   * Writes a generated brandContext once per brand, only while the field is blank and the
-   * brand was never pre-filled (LLMO-8282: mystique pre-fills the Brands Management
-   * "Brand context" field from its a_brand_context template). Admin or an S2S consumer with
-   * brand:write, so the writer does not need organization:write. A brand that already has a
-   * value, or was pre-filled before (even if the customer cleared it since), is left
-   * untouched: 200 `{ prefilled: false }`. A missing or deleted brand is 404.
+   * Writes a generated brandContext while the customer does not own it (LLMO-8282, LLMO-9424:
+   * mystique pre-fills the Brands Management "Brand context" field from its a_brand_context
+   * template). A blank, never pre-filled brand gets the draft; a draft still `pending` (no save
+   * changed or cleared it) is replaced by a different text. Admin or an S2S consumer with
+   * brand:write, so the writer does not need organization:write. A customer value (`active`),
+   * a draft the customer cleared, or the same text is left untouched:
+   * 200 `{ prefilled: false, reason }`.
+   * A missing or deleted brand is 404.
    */
   const prefillBrandContextForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
@@ -4483,7 +4485,7 @@ function BrandsController(ctx, log, env) {
         return notFound('Brand not found');
       }
 
-      const { prefilled, found } = await prefillBrandContext({
+      const { prefilled, found, reason } = await prefillBrandContext({
         organizationId: spaceCatId,
         brandId: brandUuid,
         brandContext: value,
@@ -4492,8 +4494,9 @@ function BrandsController(ctx, log, env) {
       if (!found) {
         return notFound('Brand not found');
       }
-      log.info(`[brand-context-prefill] brand=${brandUuid} org=${spaceCatId} prefilled=${prefilled} actor=${actor} requestId=${requestId}`);
-      return ok(/** @type {any} */ ({ prefilled }));
+      log.info(`[brand-context-prefill] brand=${brandUuid} org=${spaceCatId} prefilled=${prefilled} `
+        + `reason=${reason} actor=${actor} requestId=${requestId}`);
+      return ok(/** @type {any} */ ({ prefilled, reason }));
     } catch (error) {
       const brandRef = brandUuid || JSON.stringify(brandId);
       const detail = error?.cause?.message ? ` (${error.cause.message})` : '';

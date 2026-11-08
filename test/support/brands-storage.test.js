@@ -5471,6 +5471,7 @@ describe('brands-storage', () => {
 
       const brandsUpsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.brand_context).to.equal('Context text');
+      expect(brandsUpsert.row.brand_context_status).to.equal('active');
       expect(brandsUpsert.row.mention_sentiment_guidance).to.equal(null);
       expect(brandsUpsert.row.business_goals).to.equal('Win the modular sofa business');
       expect(result.brandContext).to.equal('Context text');
@@ -5543,6 +5544,27 @@ describe('brands-storage', () => {
       }).catch((e) => e);
       expect(caught.status).to.equal(400);
       expect(caught.message).to.equal("brandContextStatus must be 'pending' or 'active'");
+    });
+
+    it('sets brand_context_status active on upsert only when brandContext changes (LLMO-9424)', async () => {
+      const upsertRow = async (brand) => {
+        const client = createCapturingClient({
+          brands: [
+            { data: { site_id: 'existing-site', brand_context: 'Draft' }, error: null },
+            { data: [], error: null },
+            { data: { id: BRAND_ID, name: 'Test' }, error: null },
+            { data: makeBrandRow({ name: 'Test' }), error: null },
+          ],
+        });
+        await upsertBrand({ organizationId: ORG_ID, brand, postgrestClient: client });
+        // The fake answers any select, so pin that the identity read asks for the text.
+        expect(client.capturedCalls.select[0].columns).to.match(/, brand_context$/);
+        return client.capturedCalls.update.find((c) => c.table === 'brands').row;
+      };
+      expect((await upsertRow({ name: 'Test', brandContext: 'Mine', brandContextStatus: 'pending' })).brand_context_status)
+        .to.equal('active');
+      expect(await upsertRow({ name: 'Test', brandContext: 'Draft', brandContextStatus: 'pending' }))
+        .to.not.have.property('brand_context_status');
     });
 
     it('sets brand_context_status active on upsert when brandContext is cleared', async () => {
@@ -7051,7 +7073,11 @@ describe('brands-storage', () => {
   });
 
   describe('prefillBrandContext (LLMO-8282)', () => {
-    function prefillClient(updateResult, readResult = { data: { id: BRAND_ID }, error: null }) {
+    function prefillClient(
+      updateResult,
+      readResult = { data: { id: BRAND_ID }, error: null },
+      redraftResult = { data: [], error: null },
+    ) {
       const updateQuery = {
         update: sinon.stub().returnsThis(),
         eq: sinon.stub().returnsThis(),
@@ -7065,11 +7091,26 @@ describe('brands-storage', () => {
         neq: sinon.stub().returnsThis(),
         maybeSingle: sinon.stub().resolves(readResult),
       };
+      const redraftQuery = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        select: sinon.stub().resolves(redraftResult),
+      };
       const from = sinon.stub();
       from.onFirstCall().returns(updateQuery);
       from.onSecondCall().returns(readQuery);
-      return { updateQuery, readQuery, postgrestClient: { from } };
+      from.onThirdCall().returns(redraftQuery);
+      return {
+        updateQuery, readQuery, redraftQuery, postgrestClient: { from },
+      };
     }
+
+    const PENDING_ROW = {
+      id: BRAND_ID,
+      brand_context: 'Old draft',
+      brand_context_status: 'pending',
+    };
 
     const prefill = (postgrestClient, brandContext = 'x') => prefillBrandContext({
       organizationId: ORG_ID, brandId: BRAND_ID, brandContext, postgrestClient,
@@ -7084,7 +7125,7 @@ describe('brands-storage', () => {
 
         const result = await prefill(postgrestClient, '  Who we are\u200B  ');
 
-        expect(result).to.deep.equal({ prefilled: true, found: true });
+        expect(result).to.deep.equal({ prefilled: true, found: true, reason: 'first_draft' });
         expect(postgrestClient.from).to.have.been.calledOnceWith('brands');
         expect(updateQuery.update).to.have.been.calledOnceWith({
           brand_context: 'Who we are',
@@ -7104,14 +7145,85 @@ describe('brands-storage', () => {
       }
     });
 
-    it('reports not prefilled when the live brand already has a value or was prefilled before', async () => {
-      const { readQuery, postgrestClient } = prefillClient({ data: [], error: null });
-      expect(await prefill(postgrestClient)).to.deep.equal({ prefilled: false, found: true });
+    it('reports not prefilled when the customer owns the value', async () => {
+      const { readQuery, postgrestClient } = prefillClient(
+        { data: [], error: null },
+        { data: { ...PENDING_ROW, brand_context_status: 'active' }, error: null },
+      );
+      expect(await prefill(postgrestClient)).to.deep.equal({ prefilled: false, found: true, reason: 'customer_text' });
       expect(postgrestClient.from).to.have.been.calledTwice;
-      expect(readQuery.select).to.have.been.calledOnceWith('id');
+      expect(readQuery.select).to.have.been.calledOnceWith('id, brand_context, brand_context_status');
       expect(readQuery.eq).to.have.been.calledWith('organization_id', ORG_ID);
       expect(readQuery.eq).to.have.been.calledWith('id', BRAND_ID);
       expect(readQuery.neq).to.have.been.calledOnceWith('status', 'deleted');
+    });
+
+    it('does not re-draft a cleared row, a legacy null status or the same text', async () => {
+      for (const [row, reason] of [
+        [{ ...PENDING_ROW, brand_context: null, brand_context_prefilled_at: '2026-01-01T00:00:00Z' }, 'cleared'],
+        [{ ...PENDING_ROW, brand_context_status: null }, 'customer_text'],
+        [{ ...PENDING_ROW, brand_context: 'x' }, 'same_text'],
+      ]) {
+        const { postgrestClient } = prefillClient(
+          { data: [], error: null },
+          { data: row, error: null },
+        );
+        // eslint-disable-next-line no-await-in-loop
+        expect(await prefill(postgrestClient))
+          .to.deep.equal({ prefilled: false, found: true, reason });
+        expect(postgrestClient.from).to.have.been.calledTwice;
+      }
+    });
+
+    it('re-drafts a pending draft, conditioned on pending', async () => {
+      const clock = sinon.useFakeTimers(new Date('2026-11-08T12:00:00.000Z'));
+      try {
+        const { redraftQuery, postgrestClient } = prefillClient(
+          { data: [], error: null },
+          { data: PENDING_ROW, error: null },
+          { data: [{ id: BRAND_ID }], error: null },
+        );
+
+        expect(await prefill(postgrestClient, 'New draft'))
+          .to.deep.equal({ prefilled: true, found: true, reason: 'redrafted' });
+        expect(redraftQuery.update).to.have.been.calledOnceWith({
+          brand_context: 'New draft',
+          brand_context_status: 'pending',
+          brand_context_prefilled_at: '2026-11-08T12:00:00.000Z',
+          updated_by: 'brand-context-prefill',
+        });
+        expect(redraftQuery.eq).to.have.been.calledWith('organization_id', ORG_ID);
+        expect(redraftQuery.eq).to.have.been.calledWith('id', BRAND_ID);
+        expect(redraftQuery.eq).to.have.been.calledWith('brand_context_status', 'pending');
+        expect(redraftQuery.eq).to.have.been.calledThrice;
+        expect(redraftQuery.neq).to.have.been.calledOnceWith('status', 'deleted');
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('reports not prefilled when a customer save lands between the read and the re-draft', async () => {
+      const { redraftQuery, postgrestClient } = prefillClient(
+        { data: [], error: null },
+        { data: PENDING_ROW, error: null },
+        { data: [], error: null },
+      );
+      expect(await prefill(postgrestClient, 'New draft')).to.deep.equal({ prefilled: false, found: true, reason: 'saved_concurrently' });
+      expect(redraftQuery.update).to.have.been.calledOnce;
+      expect(redraftQuery.eq).to.have.been.calledWith('brand_context_status', 'pending');
+      expect(redraftQuery.select).to.have.been.calledOnceWith('id');
+    });
+
+    it('throws a generic error when the re-draft fails', async () => {
+      const redraftError = { message: 'redraft boom' };
+      const { postgrestClient } = prefillClient(
+        { data: [], error: null },
+        { data: PENDING_ROW, error: null },
+        { data: null, error: redraftError },
+      );
+      const err = await prefill(postgrestClient, 'New draft').catch((e) => e);
+      expect(err.message).to.equal('Failed to prefill brand context');
+      expect(err.cause).to.equal(redraftError);
     });
 
     it('reports not found when nothing matched and the brand is deleted or gone', async () => {
@@ -7119,7 +7231,7 @@ describe('brands-storage', () => {
         { data: null, error: null },
         { data: null, error: null },
       );
-      expect(await prefill(postgrestClient)).to.deep.equal({ prefilled: false, found: false });
+      expect(await prefill(postgrestClient)).to.deep.equal({ prefilled: false, found: false, reason: 'not_found' });
     });
 
     it('throws a generic error and keeps the PostgREST detail on cause', async () => {
@@ -7754,7 +7866,7 @@ describe('brands-storage', () => {
     it('sets brand_context_status to active, ignores an echoed pending and rejects unknown values', async () => {
       const update = async (updates) => {
         const client = createCapturingClient({
-          brands: [{ data: makeBrandRow({ brand_context_status: 'pending' }), error: null }],
+          brands: [{ data: makeBrandRow({ brand_context: 'Same', brand_context_status: 'pending' }), error: null }],
         });
         await updateBrand({
           organizationId: ORG_ID, brandId: BRAND_ID, updates, postgrestClient: client,
@@ -7766,6 +7878,11 @@ describe('brands-storage', () => {
         .to.equal('active');
       expect(await update({ brandContext: 'Same', brandContextStatus: 'pending' }))
         .to.not.have.property('brand_context_status');
+      expect(await update({ brandContext: 'Same' })).to.not.have.property('brand_context_status');
+      // LLMO-9424: changed text is the customer's, whatever status is sent.
+      expect((await update({ brandContext: 'Edited' })).brand_context_status).to.equal('active');
+      expect((await update({ brandContext: 'Edited', brandContextStatus: 'pending' })).brand_context_status)
+        .to.equal('active');
 
       const caught = await updateBrand({
         organizationId: ORG_ID,

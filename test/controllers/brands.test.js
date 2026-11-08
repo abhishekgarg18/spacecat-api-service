@@ -12593,7 +12593,7 @@ describe('Brands Controller', () => {
       it('accepts an echoed pending alongside an unrelated edit and leaves the status untouched', async () => {
         const updates = captureBrandUpdates();
         const response = await update({
-          name: 'Updated Brand', brandContext: 'Draft', brandContextStatus: 'pending',
+          name: 'Updated Brand', brandContextStatus: 'pending',
         });
         expect(response.status).to.equal(200);
         expect(updates[0]).to.not.have.property('brand_context_status');
@@ -12964,7 +12964,7 @@ describe('Brands Controller', () => {
         hasAdminAccess = () => true,
         hasAccess = async () => true,
         hasS2SCapability = sinon.stub().resolves({ allowed: false, reason: 'no-capability' }),
-        prefillBrandContext = sinon.stub().resolves({ prefilled: true, found: true }),
+        prefillBrandContext = sinon.stub().resolves({ prefilled: true, found: true, reason: 'first_draft' }),
         resolveBrandUuid = sinon.stub().resolves(BRAND_UUID),
       } = {}) {
         const updateBrand = sinon.stub().resolves({ id: BRAND_UUID });
@@ -13012,7 +13012,7 @@ describe('Brands Controller', () => {
           prefillRequest(s2sAuth, { brandContext: DRAFT }),
         );
         expect(response.status).to.equal(200);
-        expect(await response.json()).to.deep.equal({ prefilled: true });
+        expect(await response.json()).to.deep.equal({ prefilled: true, reason: 'first_draft' });
         expect(hasS2SCapability).to.have.been.calledWith('brand:write');
         expect(prefillBrandContext).to.have.been.calledOnceWith(sinon.match({
           organizationId: ORGANIZATION_ID,
@@ -13022,7 +13022,7 @@ describe('Brands Controller', () => {
         expect(updateBrand).to.not.have.been.called;
         expect(loggerStub.info).to.have.been.calledWithMatch(/\[s2s\] POST .*brand-context-prefill granted clientId=mystique/);
         expect(loggerStub.info).to.have.been.calledWithMatch(
-          `[brand-context-prefill] brand=${BRAND_UUID} org=${ORGANIZATION_ID} prefilled=true actor=mystique requestId=req-1`,
+          `[brand-context-prefill] brand=${BRAND_UUID} org=${ORGANIZATION_ID} prefilled=true reason=first_draft actor=mystique requestId=req-1`,
         );
       });
 
@@ -13037,7 +13037,7 @@ describe('Brands Controller', () => {
         expect(response.status).to.equal(200);
         expect(hasS2SCapability).to.not.have.been.called;
         expect(prefillBrandContext).to.have.been.calledOnce;
-        expect(loggerStub.info).to.have.been.calledWithMatch(/\[brand-context-prefill\] .*prefilled=true actor=admin /);
+        expect(loggerStub.info).to.have.been.calledWithMatch(/\[brand-context-prefill\] .*prefilled=true reason=first_draft actor=admin /);
       });
 
       it('logs placeholders when the S2S grant carries no ids and there is no invocation id', async () => {
@@ -13055,13 +13055,13 @@ describe('Brands Controller', () => {
 
       it('returns prefilled false when the brand has a brandContext or was prefilled before', async () => {
         const { controller } = await buildPrefillController({
-          prefillBrandContext: sinon.stub().resolves({ prefilled: false, found: true }),
+          prefillBrandContext: sinon.stub().resolves({ prefilled: false, found: true, reason: 'customer_text' }),
         });
         const response = await controller.prefillBrandContextForOrg(
           prefillRequest(customerAuth, { brandContext: DRAFT }),
         );
         expect(response.status).to.equal(200);
-        expect(await response.json()).to.deep.equal({ prefilled: false });
+        expect(await response.json()).to.deep.equal({ prefilled: false, reason: 'customer_text' });
       });
 
       it('returns 403 for a customer', async () => {

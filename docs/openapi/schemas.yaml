@@ -7937,10 +7937,11 @@ CustomerConfigBrand:
       maxLength: 4000
       description: >-
         Optional claims extraction context for this brand. Blank values clear the stored value.
-        While it is blank, mystique may pre-fill it with a generated draft through
-        POST /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context-prefill, at most once per
-        brand: a customer who clears the draft does not get it back (`updatedBy` is then
-        `brand-context-prefill`).
+        While it is blank, or still an unreviewed draft (`brandContextStatus: pending`),
+        mystique may write a generated draft through
+        POST /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context-prefill (`updatedBy` is then
+        `brand-context-prefill`). A save that changes or clears the draft makes it the
+        customer's, and a cleared draft does not come back.
       example: "Adobe Photoshop is Adobe's image editing product for creative professionals."
     mentionSentimentGuidance:
       type:
@@ -8975,7 +8976,9 @@ V2Brand:
       readOnly: true
       description: >-
         `pending` while brandContext is an unreviewed generated draft, `active` once the
-        customer owns it. Set to `pending` only by the brand-context-prefill route.
+        customer owns it. Set by the server: only the brand-context-prefill route sets
+        `pending`; a save that changes or clears brandContext sets `active`. A write may send
+        `active` to accept an unchanged draft; `pending` is ignored.
     mentionSentimentGuidance:
       type:
         - string
@@ -9265,8 +9268,9 @@ V2BrandInput:
       type: string
       enum: [pending, active]
       description: >-
-        Send `active` when the customer edited brandContext. Omit it, or echo back `pending`
-        from a read, to leave the status unchanged. Clearing brandContext also sets `active`.
+        Changing or clearing brandContext sets `active` whatever is sent here. Send `active` to
+        accept an unchanged draft; omit it, or echo back `pending` from a read, to leave the
+        status unchanged.
     mentionSentimentGuidance:
       type:
         - string
@@ -9389,10 +9393,16 @@ V2BrandContextPrefillResult:
     prefilled:
       type: boolean
       description: >-
-        true when the draft was written; false when the brand already had a brandContext or
-        was pre-filled before (even if the customer cleared it since), and nothing changed.
+        true when the draft was written or a pending draft was replaced; false when the
+        customer owns the value (edited or cleared it) or the pending draft already has
+        this text, and nothing changed.
+    reason:
+      type: string
+      enum: [first_draft, redrafted, cleared, customer_text, same_text, saved_concurrently]
+      description: Why the call wrote or skipped (LLMO-9424).
   example:
     prefilled: true
+    reason: first_draft
 
 V2BrandUpdateInput:
   type: object
@@ -9432,8 +9442,9 @@ V2BrandUpdateInput:
       type: string
       enum: [pending, active]
       description: >-
-        Send `active` when the customer edited brandContext. Omit it, or echo back `pending`
-        from a read, to leave the status unchanged. Clearing brandContext also sets `active`.
+        Changing or clearing brandContext sets `active` whatever is sent here. Send `active` to
+        accept an unchanged draft; omit it, or echo back `pending` from a read, to leave the
+        status unchanged.
     mentionSentimentGuidance:
       type:
         - string

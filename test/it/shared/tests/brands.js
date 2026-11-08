@@ -505,27 +505,40 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
 
     const prefillUrl = (brandId) => `/v2/orgs/${ORG_1_ID}/brands/${brandId}/brand-context-prefill`;
 
-    it('fills a blank brandContext once and never overwrites an existing value', async () => {
+    it('fills a blank brandContext and re-drafts it only while it is a pending draft', async () => {
       const http = getHttpClient();
       const { id: brandId, updatedAt: createdAt } = await createBlankBrand(http, 'Brand Context Prefill Brand');
+      const brandUrl = `/v2/orgs/${ORG_1_ID}/brands/${brandId}`;
 
       const first = await http.admin.post(prefillUrl(brandId), { brandContext: '  Generated draft  ' });
       expect(first.status).to.equal(200);
-      expect(first.body).to.deep.equal({ prefilled: true });
+      expect(first.body).to.deep.equal({ prefilled: true, reason: 'first_draft' });
 
-      const afterFirst = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      const afterFirst = await http.admin.get(brandUrl);
       expect(afterFirst.body.brandContext).to.equal('Generated draft');
       expect(afterFirst.body.updatedBy).to.equal('brand-context-prefill');
       expect(afterFirst.body.brandContextStatus).to.equal('pending');
       expect(afterFirst.body.updatedAt).to.not.equal(createdAt);
 
-      const second = await http.admin.post(prefillUrl(brandId), { brandContext: 'Another draft' });
-      expect(second.status).to.equal(200);
-      expect(second.body).to.deep.equal({ prefilled: false });
+      const redraft = await http.admin.post(prefillUrl(brandId), { brandContext: 'Another draft' });
+      expect(redraft.status).to.equal(200);
+      expect(redraft.body).to.deep.equal({ prefilled: true, reason: 'redrafted' });
+      const afterRedraft = await http.admin.get(brandUrl);
+      expect(afterRedraft.body.brandContext).to.equal('Another draft');
+      expect(afterRedraft.body.brandContextStatus).to.equal('pending');
 
-      const afterSecond = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
-      expect(afterSecond.body.brandContext).to.equal('Generated draft');
-      expect(afterSecond.body.updatedAt).to.equal(afterFirst.body.updatedAt);
+      const same = await http.admin.post(prefillUrl(brandId), { brandContext: 'Another draft' });
+      expect(same.body).to.deep.equal({ prefilled: false, reason: 'same_text' });
+      const afterSame = await http.admin.get(brandUrl);
+      expect(afterSame.body.updatedAt).to.equal(afterRedraft.body.updatedAt);
+
+      const edited = await http.admin.patch(brandUrl, { brandContext: 'Customer text', brandContextStatus: 'active' });
+      expect(edited.status).to.equal(200);
+      const afterEdit = await http.admin.post(prefillUrl(brandId), { brandContext: 'Third draft' });
+      expect(afterEdit.body).to.deep.equal({ prefilled: false, reason: 'customer_text' });
+      const final = await http.admin.get(brandUrl);
+      expect(final.body.brandContext).to.equal('Customer text');
+      expect(final.body.updatedAt).to.equal(edited.body.updatedAt);
     });
 
     it('keeps a prefilled draft pending until the customer edits it', async () => {
@@ -556,12 +569,28 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(cleared.body.brandContextStatus).to.equal('active');
     });
 
+    it('keeps customer text saved without a status (LLMO-9424)', async () => {
+      const http = getHttpClient();
+      const { id: brandId } = await createBlankBrand(http, 'Brand Context Status Omitted Brand');
+      const brandUrl = `/v2/orgs/${ORG_1_ID}/brands/${brandId}`;
+      await http.admin.post(prefillUrl(brandId), { brandContext: 'Generated draft' });
+
+      const edited = await http.admin.patch(brandUrl, { brandContext: 'My text' });
+      expect(edited.status).to.equal(200);
+      expect(edited.body.brandContextStatus).to.equal('active');
+
+      const again = await http.admin.post(prefillUrl(brandId), { brandContext: 'Newer draft' });
+      expect(again.body).to.deep.equal({ prefilled: false, reason: 'customer_text' });
+      const after = await http.admin.get(brandUrl);
+      expect(after.body.brandContext).to.equal('My text');
+    });
+
     it('does not pre-fill again after the customer clears the draft', async () => {
       const http = getHttpClient();
       const { id: brandId } = await createBlankBrand(http, 'Brand Context Prefill Cleared Brand');
 
       const first = await http.admin.post(prefillUrl(brandId), { brandContext: 'Generated draft' });
-      expect(first.body).to.deep.equal({ prefilled: true });
+      expect(first.body).to.deep.equal({ prefilled: true, reason: 'first_draft' });
 
       const cleared = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`, { brandContext: '' });
       expect(cleared.status).to.equal(200);
@@ -569,7 +598,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
 
       const again = await http.admin.post(prefillUrl(brandId), { brandContext: 'Generated draft' });
       expect(again.status).to.equal(200);
-      expect(again.body).to.deep.equal({ prefilled: false });
+      expect(again.body).to.deep.equal({ prefilled: false, reason: 'cleared' });
 
       const after = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
       expect(after.body.brandContext).to.equal(null);
@@ -593,7 +622,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       // /auth/s2s/login session minted for ORG_1's imsOrgId (or one of its site baseURLs) does.
       const response = await http.s2sSentimentRead.post(prefillUrl(brandId), { brandContext: 'S2S draft' });
       expect(response.status).to.equal(200);
-      expect(response.body).to.deep.equal({ prefilled: true });
+      expect(response.body).to.deep.equal({ prefilled: true, reason: 'first_draft' });
 
       const after = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
       expect(after.body.brandContext).to.equal('S2S draft');
