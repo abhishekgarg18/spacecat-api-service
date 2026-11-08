@@ -1,3 +1,10 @@
+# [1.933.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.932.0...v1.933.0) (2026-11-08)
+
+
+### Features
+
+* **brands:** re-draft a pending brandContext on prefill (LLMO-9424) ([#401](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/401)) ([5c3f657](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5c3f6570b5e6f8a646d9a8107d5e72bfc641dabf)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.932.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.931.0...v1.932.0) (2026-11-06)
 
 
