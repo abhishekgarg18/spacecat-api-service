@@ -126,6 +126,7 @@ import StateAccessMappingsController from './controllers/state-access-mappings.j
 import AgenticCategoriesController from './controllers/agentic-categories.js';
 import AgenticPageTypesController from './controllers/agentic-page-types.js';
 import SerenityController from './controllers/serenity.js';
+import SerenityWorkspacesController, { workspaceManagementResponseWrapper } from './controllers/serenity-workspaces.js';
 import ElementsController from './controllers/elements.js';
 import SeoController from './controllers/seo.js';
 import ProxyController from './controllers/proxy.js';
@@ -318,6 +319,7 @@ async function run(request, context) {
     const agenticCategoriesController = AgenticCategoriesController();
     const agenticPageTypesController = AgenticPageTypesController();
     const serenityController = SerenityController(context, log, context.env);
+    const serenityWorkspacesController = SerenityWorkspacesController();
     const elementsController = ElementsController(context, log, context.env);
     const seoController = SeoController(context, log, context.env);
     const proxyController = ProxyController();
@@ -406,6 +408,7 @@ async function run(request, context) {
       seoController,
       customViewsController,
       brandSemanticIndexController,
+      serenityWorkspacesController,
     );
 
     const routeMatch = matchPath(method, suffix, routeHandlers);
@@ -584,6 +587,7 @@ export const main = wrappedMain
   .with(helixStatus)
   // Normalize this HEAD route even when an auth/FACS wrapper returns before its controller.
   .with(brandClaimsHeadResponseWrapper)
+  .with(workspaceManagementResponseWrapper)
   // OUTERMOST wrapper (runs LAST on the response path, just before helix-universal's
   // AWS Lambda adapter serializes the response). Guarantees the response reaching
   // `aws-adapter.js:254` — `splitHeaders(response.headers.raw(), ...)` — is an

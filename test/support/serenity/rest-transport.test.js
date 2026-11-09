@@ -81,6 +81,49 @@ async function callOf(stub, n = 0) {
   };
 }
 
+describe('Workspace management typed transport', () => {
+  let sandbox;
+  let fetchStub;
+  let transport;
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    fetchStub = sandbox.stub(global, 'fetch');
+    transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+  });
+  afterEach(() => sandbox.restore());
+
+  it('does not retry a create-once POST on 429', async () => {
+    fetchStub.callsFake(async () => fetchFail(429, { message: 'vendor private body' }));
+    await expect(transport.createSubworkspaceOnce(PARENT_WS, 'Title')).to.be.rejected;
+    expect(fetchStub.callCount).to.equal(1);
+    const call = await callOf(fetchStub);
+    expect(call.method).to.equal('POST');
+    expect(call.url).to.include(`/v2/workspaces/${PARENT_WS}/child`);
+    expect(JSON.parse(call.body)).to.deep.equal({ title: 'Title', resources: {} });
+  });
+
+  it('does not retry a timed-out create-once POST', async () => {
+    fetchStub.rejects(Object.assign(new Error('timeout'), { name: 'AbortError' }));
+    await expect(transport.createSubworkspaceOnce(PARENT_WS, 'Title')).to.be.rejected;
+    expect(fetchStub.callCount).to.equal(1);
+  });
+
+  it('makes only one status GET when the status service is unavailable', async () => {
+    fetchStub.callsFake(async () => fetchFail(503));
+    await expect(transport.getWorkspaceStatusOnce(WORKSPACE_ID)).to.be.rejected;
+    expect(fetchStub.callCount).to.equal(1);
+  });
+
+  it('renames through typed User Manager PUT with title only', async () => {
+    fetchStub.resolves(fetchOk({}));
+    await transport.renameWorkspace(WORKSPACE_ID, 'New title');
+    const call = await callOf(fetchStub);
+    expect(call.method).to.equal('PUT');
+    expect(call.url).to.include(`/v1/workspaces/${WORKSPACE_ID}`);
+    expect(JSON.parse(call.body)).to.deep.equal({ title: 'New title' });
+  });
+});
+
 describe('Semrush REST transport', () => {
   const sandbox = sinon.createSandbox();
   let fetchStub;

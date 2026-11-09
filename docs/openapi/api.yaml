@@ -104,6 +104,12 @@ tags:
       potential, portfolio) for a brand, over Semrush SEO Enterprise.
 
 paths:
+  /v2/orgs/{spaceCatId}/serenity/workspaces:
+    $ref: './serenity-api.yaml#/v2-serenity-workspaces'
+  /v2/orgs/{spaceCatId}/serenity/workspaces/{workspaceId}:
+    $ref: './serenity-api.yaml#/v2-serenity-workspace'
+  /v2/orgs/{spaceCatId}/serenity/workspaces/operations/{operationId}:
+    $ref: './serenity-api.yaml#/v2-serenity-workspace-operation'
   /v2/orgs/{spaceCatId}/custom-views:
     $ref: './custom-views-api.yaml#/collection'
   /v2/orgs/{spaceCatId}/custom-views/batch:

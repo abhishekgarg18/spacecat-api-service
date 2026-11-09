@@ -97,6 +97,8 @@ describe('Brand-user notification', () => {
         can_onboard: false,
         can_deploy: false,
         can_manage_users: false,
+        can_view_workspace: false,
+        can_edit_workspace: false,
       },
     })).to.equal(true);
   });

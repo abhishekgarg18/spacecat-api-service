@@ -13,6 +13,17 @@ hierarchy from the organization's authoritative User Manager family. It exposes 
 descendants, validates stored workspace IDs and does not add an HTTP endpoint or
 activate workspace-aware project resolution.
 
+### Organization Workspace Management
+
+The [workspace management API](docs/serenity-workspace-management.md) lists, creates
+and renames organization descendants. Viewing requires personal IMS-org membership,
+LLMO entitlement and an explicit org-level `serenity_v2` flag. Creation and operation
+monitoring require effective admin/owner authority on the organization's root;
+rename requires that authority on the selected descendant. Creates use permanent
+AsyncJob receipts, separate background workers and GET-only monitoring, without S3
+storage or vendor-create retries. Receipt retention and restricted deletion must be
+verified before activation; this change activates no customers.
+
 ### Brand Presence Tag Filtering
 
 The Serenity brand-presence `kpi-headlines`, `source-visibility-headline`,

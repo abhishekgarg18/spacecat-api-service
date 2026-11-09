@@ -40,7 +40,8 @@ const VENDOR_WRITE_METHODS = [
   'patchPromptsMetadataBatch', 'deletePromptsByIds', 'renamePrompt', 'updatePromptTagsByIds',
   'publishProject', 'createProjectTags', 'updateProjectTag', 'deleteProjectTags',
   'createProject', 'deleteProject', 'updateProject', 'addAiModel', 'deleteAiModelsByIds',
-  'createSubworkspace', 'deleteWorkspace', 'updateCiCompetitors', 'createBenchmarks',
+  'createSubworkspace', 'createSubworkspaceOnce', 'renameWorkspace', 'deleteWorkspace',
+  'updateCiCompetitors', 'createBenchmarks',
   'deleteBenchmarks', 'updateBenchmark', 'createBrandUrls', 'deleteBrandUrls',
 ];
 

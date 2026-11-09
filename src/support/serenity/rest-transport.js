@@ -234,7 +234,7 @@ export function usersBaseUrl(env) {
 }
 
 /**
- * Wraps global fetch with the transport's 15s ceiling and the
+ * Wraps global fetch with the transport's request ceiling (15s by default) and the
  * `Accept: application/json` header sent on every call — neither of which the
  * typed client imposes itself. openapi-fetch invokes this with a `Request`
  * object as `input`; the timeout signal is applied via the `init` argument
@@ -446,8 +446,11 @@ async function requestAioPublish(root, authToken, timedFetch, method, workspaceI
  *   projects host when the latter is unset).
  * @param {string} args.imsToken - IMS user bearer token (without 'Bearer ' prefix).
  * @param {AbortSignal} [args.signal] - Optional traversal-wide cancellation.
+ * @param {number} [args.timeoutMs] - Per-request ceiling; background workers may allow longer work.
  */
-export function createSerenityTransport({ env, imsToken, signal: workSignal }) {
+export function createSerenityTransport({
+  env, imsToken, signal: workSignal, timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
   const root = baseUrl(env);
   // User Manager has its OWN origin (SEMRUSH_USERS_BASE_URL), falling back to
   // `root` when unset — see usersBaseUrl(). Lets the sub-workspace lifecycle
@@ -482,7 +485,7 @@ export function createSerenityTransport({ env, imsToken, signal: workSignal }) {
   const projectEngineOptions = {
     baseUrl: root,
     authToken,
-    fetch: createTimeoutFetch(DEFAULT_TIMEOUT_MS, workSignal),
+    fetch: createTimeoutFetch(timeoutMs, workSignal),
   };
 
   // Shared Project Engine FACADE (ADR-0001); builds its own typed client over
@@ -500,7 +503,7 @@ export function createSerenityTransport({ env, imsToken, signal: workSignal }) {
   const projectsRaw = createSerenityProjectEngineApiClient(projectEngineOptions);
 
   // Endpoint-specific handling; no generic retry because POST 429 is a project/prompt limit.
-  const aioPublishFetch = createTimeoutFetch(DEFAULT_TIMEOUT_MS, workSignal);
+  const aioPublishFetch = createTimeoutFetch(timeoutMs, workSignal);
 
   // Typed User Manager client over the sub-workspace lifecycle gateway (same
   // retry/timeout contract as above); appends '/enterprise/users/api'. Uses
@@ -509,7 +512,13 @@ export function createSerenityTransport({ env, imsToken, signal: workSignal }) {
   const users = createSerenityUserManagerApiClient({
     baseUrl: usersRoot,
     authToken,
-    fetch: createTimeoutFetch(DEFAULT_TIMEOUT_MS, workSignal),
+    fetch: createTimeoutFetch(timeoutMs, workSignal),
+  });
+  const usersOnce = createSerenityUserManagerApiClient({
+    baseUrl: usersRoot,
+    authToken,
+    fetch: createTimeoutFetch(timeoutMs, workSignal),
+    maxRetries: 0,
   });
 
   return {
@@ -1210,6 +1219,42 @@ export function createSerenityTransport({ env, imsToken, signal: workSignal }) {
     },
 
     /**
+     * Create once, including on 429. Workspace management must never replay a POST.
+     * @param {string} parentWorkspaceId
+     * @param {string} title
+     */
+    async createSubworkspaceOnce(parentWorkspaceId, title) {
+      return unwrap('POST', await usersOnce.POST(
+        '/v2/workspaces/{id}/child',
+        { params: { path: { id: parentWorkspaceId } }, body: { title, resources: {} } },
+      ));
+    },
+
+    /**
+     * Effective caller role, including administrator/owner inheritance from a parent.
+     * @param {string} workspaceId
+     * @returns {Promise<UmSchemas['handlers.workspaceUserRole']>}
+     */
+    async getWorkspaceRole(workspaceId) {
+      return unwrap('GET', await usersOnce.GET(
+        '/v1/workspaces/{id}/role',
+        { params: { path: { id: workspaceId } } },
+      ));
+    },
+
+    /**
+     * Rename only; never change workspace ownership or projects.
+     * @param {string} workspaceId
+     * @param {string} title
+     */
+    async renameWorkspace(workspaceId, title) {
+      return unwrap('PUT', await users.PUT(
+        '/v1/workspaces/{id}',
+        { params: { path: { id: workspaceId } }, body: { title } },
+      ));
+    },
+
+    /**
      * GET /v1/workspaces/{ws}/status — poll until `created` after a subworkspace
      * create (creating projects against `not ready` can 500).
      *
@@ -1217,6 +1262,17 @@ export function createSerenityTransport({ env, imsToken, signal: workSignal }) {
      */
     async getWorkspaceStatus(workspaceId) {
       return unwrap('GET', await users.GET(
+        '/v1/workspaces/{id}/status',
+        { params: { path: { id: workspaceId } } },
+      ));
+    },
+
+    /**
+     * One explicit management status check, without transport retries.
+     * @param {string} workspaceId
+     */
+    async getWorkspaceStatusOnce(workspaceId) {
+      return unwrap('GET', await usersOnce.GET(
         '/v1/workspaces/{id}/status',
         { params: { path: { id: workspaceId } } },
       ));

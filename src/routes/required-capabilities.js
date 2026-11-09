@@ -43,6 +43,11 @@ import {
  * @type {string[]}
  */
 export const INTERNAL_ROUTES = [
+  // Personal IMS membership and controller-owned workspace authority; never S2S.
+  'GET /v2/orgs/:spaceCatId/serenity/workspaces',
+  'GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId',
+  'POST /v2/orgs/:spaceCatId/serenity/workspaces',
+  'PATCH /v2/orgs/:spaceCatId/serenity/workspaces/:workspaceId',
   // Definition writes also undergo the RO-admin ownership check; the controller denies RO.
   'POST /v2/orgs/:spaceCatId/custom-views',
   'POST /v2/orgs/:spaceCatId/custom-views/batch',

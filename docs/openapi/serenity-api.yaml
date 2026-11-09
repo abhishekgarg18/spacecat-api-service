@@ -37,6 +37,211 @@ x-tag-filter-mode-parameter: &tagFilterModeParameter
     Required when tagPath is supplied. This token selects the Elements path
     filter engine and is intentionally distinct from native prompt-id faceting.
 
+x-workspace-promise-token: &workspacePromiseToken
+  name: x-promise-token
+  in: header
+  required: true
+  schema: { type: string }
+  description: |
+    IMS-exchangeable promise token for the authenticated personal session.
+    A session token alone cannot authorize the caller's Semrush requests.
+    Select the matching promise pair with x-promise-audience.
+
+x-workspace-promise-audience: &workspacePromiseAudience
+  name: x-promise-audience
+  in: header
+  required: false
+  schema: { type: string, enum: [semrush] }
+  description: |
+    Send semrush for a promise minted with the dedicated Semrush pair.
+    Omit this header for a promise minted with the default pair.
+    Any other audience returns 400.
+
+v2-serenity-workspaces:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    - *workspacePromiseToken
+    - *workspacePromiseAudience
+  get:
+    tags: [serenity]
+    operationId: listSerenityWorkspaces
+    summary: List organization workspace descendants
+    description: |
+      Requires llmo/can_view_workspace: authenticated personal IMS-org membership
+      and a validated workspace binding to that organization or its descendants.
+      LLMO organization access and serenity_v2 explicitly true at org scope are mandatory.
+      Returns current Semrush titles, never the root. suggestedTitle is always the
+      organization name plus " workspace"; clients apply it only to an empty tree.
+      Root and per-row permissions.canEdit reflect current workspace admin/owner
+      authority, including inheritance. Manager and manually assigned claims do not grant it.
+      All responses are private and no-store.
+    security: [{ session_token: [] }]
+    responses:
+      '200':
+        description: Complete validated descendant tree
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityWorkspaceList' }
+            examples:
+              empty: { $ref: './examples.yaml#/SerenityWorkspaceList' }
+      '400': { $ref: '#/x-workspace-invalid' }
+      '401': { $ref: '#/x-workspace-unauthorized' }
+      '403': { $ref: '#/x-workspace-denied' }
+      '404': { $ref: '#/x-workspace-not-found' }
+      '503': { $ref: '#/x-workspace-unavailable' }
+  post:
+    tags: [serenity]
+    operationId: createSerenityWorkspace
+    summary: Accept asynchronous workspace creation
+    description: |
+      Requires llmo/can_edit_workspace on the organization's bound parent workspace:
+      current admin/owner authority, including inheritance, and the same org gates as GET.
+      Unknown fields are rejected. Reserves a permanent credential-free AsyncJob
+      receipt and enqueues one expiring worker job on the existing Serenity queue.
+      Returns before any vendor workspace creation. The worker resolves the parent
+      and rechecks admin/owner authority before its acknowledged atomic dispatch
+      barrier and sole vendor POST.
+      Duplicate requests never enqueue again. Monitor through GET operations/{operationId};
+      do not retry POST to check status. No S3 persistence, title adoption or create retries.
+      All responses are private and no-store.
+    security: [{ session_token: [] }]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: './schemas.yaml#/SerenityWorkspaceCreate' }
+          examples:
+            create: { $ref: './examples.yaml#/SerenityWorkspaceCreate' }
+    responses:
+      '202': { $ref: '#/x-workspace-operation' }
+      '400': { $ref: '#/x-workspace-invalid' }
+      '401': { $ref: '#/x-workspace-unauthorized' }
+      '403': { $ref: '#/x-workspace-denied' }
+      '404': { $ref: '#/x-workspace-not-found' }
+      '409':
+        description: OPERATION_INPUT_MISMATCH
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/SerenityWorkspaceError'
+      '503': { $ref: '#/x-workspace-unavailable' }
+
+v2-serenity-workspace:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    - name: workspaceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    - *workspacePromiseToken
+    - *workspacePromiseAudience
+  patch:
+    tags: [serenity]
+    operationId: renameSerenityWorkspace
+    summary: Rename an owned workspace descendant
+    description: |
+      Requires llmo/can_edit_workspace on the selected descendant: current
+      admin/owner authority, including inheritance, and the same org gates as GET.
+      The validated current tree must
+      contain the target as a descendant; root, foreign and missing targets are
+      rejected before vendor PUT. Only title is accepted. No project mutation.
+      Subsequent GET reads current Semrush titles. All responses are private and no-store.
+    security: [{ session_token: [] }]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: './schemas.yaml#/SerenityWorkspaceRename' }
+          examples:
+            rename: { $ref: './examples.yaml#/SerenityWorkspaceRename' }
+    responses:
+      '200':
+        description: Renamed descendant
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityWorkspaceResult' }
+      '400': { $ref: '#/x-workspace-invalid' }
+      '401': { $ref: '#/x-workspace-unauthorized' }
+      '403': { $ref: '#/x-workspace-denied' }
+      '404': { $ref: '#/x-workspace-not-found' }
+      '409': { $ref: '#/x-workspace-invalid' }
+      '503': { $ref: '#/x-workspace-unavailable' }
+
+v2-serenity-workspace-operation:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    - name: operationId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    - *workspacePromiseToken
+    - *workspacePromiseAudience
+  get:
+    tags: [serenity]
+    operationId: getSerenityWorkspaceOperation
+    summary: Read organization workspace creation status
+    description: |
+      Requires llmo/can_edit_workspace on the organization's current parent workspace.
+      Reauthorizes personal membership, workspace admin/owner authority, organization,
+      entitlement and org flag. Reads only an operation owned by this organization.
+      Never creates or enqueues. Vendor created is ready only after current-root
+      and descendant validation. Vendor creation_failed is terminal failed.
+      A failed status read is a dependency error, not proof creation failed.
+      An uncorrelated dispatched operation remains unknown; polling never authorizes
+      another creation. Generic worker completion is not proof of readiness.
+      All responses are private and no-store.
+    security: [{ session_token: [] }]
+    responses:
+      '200': { $ref: '#/x-workspace-operation' }
+      '400': { $ref: '#/x-workspace-invalid' }
+      '401': { $ref: '#/x-workspace-unauthorized' }
+      '403': { $ref: '#/x-workspace-denied' }
+      '404': { $ref: '#/x-workspace-not-found' }
+      '409': { $ref: '#/x-workspace-invalid' }
+      '503': { $ref: '#/x-workspace-unavailable' }
+
+x-workspace-operation:
+  description: Pending acceptance, or read-only pending, unknown, ready or terminal failed status
+  content:
+    application/json:
+      schema: { $ref: './schemas.yaml#/SerenityWorkspaceOperation' }
+      examples:
+        unknown: { $ref: './examples.yaml#/SerenityWorkspaceOperation' }
+x-workspace-invalid:
+  description: Invalid input or workspace scope
+  content:
+    application/json:
+      schema: { $ref: './schemas.yaml#/SerenityWorkspaceError' }
+x-workspace-unauthorized:
+  description: Invalid or expired promise token
+  content:
+    application/json:
+      schema: { $ref: './schemas.yaml#/SerenityWorkspaceError' }
+x-workspace-denied:
+  description: Personal organization membership, entitlement, workspace edit authority, or feature gate denied
+  content:
+    application/json:
+      schema: { $ref: './schemas.yaml#/SerenityWorkspaceError' }
+x-workspace-not-found:
+  description: Organization or organization-owned operation not found
+  content:
+    application/json:
+      schema: { $ref: './schemas.yaml#/SerenityWorkspaceError' }
+x-workspace-unavailable:
+  description: Storage, hierarchy, configuration or vendor unavailable; fails closed
+  content:
+    application/json:
+      schema: { $ref: './schemas.yaml#/SerenityWorkspaceError' }
+
 v2-serenity-prompt-executions:
   parameters:
     - name: spaceCatId

@@ -76,6 +76,10 @@ import {
   REAUTH_REQUIRED_MESSAGE,
 } from '../support/serenity/handlers/provision-workspace-job.js';
 import { promoteProvisioningFailed } from '../support/brands-storage.js';
+import { createWorkspaceHandler } from '../support/serenity/handlers/create-workspace-job.js';
+import {
+  failWorkspaceCreationBeforeDispatch, WORKSPACE_CREATE_JOB_TYPE,
+} from '../support/serenity/workspace-management.js';
 import { recordProvisioningTerminalFailure } from '../support/serenity/provisioning-metrics.js';
 import {
   activateBrandWorkspaceJobHandler,
@@ -162,6 +166,7 @@ export const vaultOpts = {
  *   accessToken: any) => Promise<object>>}
  */
 const HANDLERS = {
+  [WORKSPACE_CREATE_JOB_TYPE]: createWorkspaceHandler,
   [ALIAS_RECONCILIATION_PLAN_JOB_TYPE]: aliasReconciliationPlanHandler,
   [CLASSIFY_PROMPTS_JOB_TYPE]: classifyPromptsHandler,
   [BULK_TAGS_JOB_TYPE]: bulkTagsHandler,
@@ -191,6 +196,7 @@ const HANDLERS = {
  * job is deliberately absent: it is a read-only status report that never talks to Semrush.
  */
 const LEASE_REQUIRED_JOB_TYPES = new Set([
+  WORKSPACE_CREATE_JOB_TYPE,
   ALIAS_RECONCILIATION_PLAN_JOB_TYPE,
   SEMRUSH_MARKET_GENERATION_JOB_TYPE,
   PROVISION_WORKSPACE_JOB_TYPE,
@@ -805,6 +811,7 @@ export async function run(message, context) {
       }
     } catch (error) {
       if (error instanceof NeedsReauthError) {
+        await failWorkspaceCreationBeforeDispatch(context, job);
         if (isPromptImport) {
           log.warn(`[serenity-job-runner] Job ${jobId} needs re-authentication`, {
             jobId,
@@ -853,6 +860,7 @@ export async function run(message, context) {
       // redelivery can re-claim; the job stays IN_PROGRESS. A failed release is
       // logged (not swallowed silently): the stale lease then blocks redelivery
       // until its ~930s TTL, which on-call needs to be able to see.
+      await failWorkspaceCreationBeforeDispatch(context, job, { terminal: false });
       if (leaseToken) {
         clearJobLease(job);
         await job.save().catch((saveError) => {
@@ -935,6 +943,7 @@ export async function run(message, context) {
     } else {
       log.error(`[serenity-job-runner] Job ${jobId} failed: ${error.message}`);
     }
+    await failWorkspaceCreationBeforeDispatch(context, job);
     job.setStatus('FAILED');
     job.setError({
       code: error.code ?? 'JOB_FAILED',

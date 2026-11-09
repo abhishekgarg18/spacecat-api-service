@@ -1,3 +1,94 @@
+SerenityWorkspacePermissions:
+  type: object
+  additionalProperties: false
+  required: [canEdit]
+  properties:
+    canEdit:
+      type: boolean
+      description: Current caller is an administrator or owner of this workspace, including inherited authority.
+
+SerenityManagedWorkspace:
+  type: object
+  additionalProperties: false
+  required: [id, title, parentId, permissions]
+  properties:
+    id: { type: string, format: uuid }
+    title: { type: string }
+    parentId: { type: string, format: uuid }
+    permissions: { $ref: '#/SerenityWorkspacePermissions' }
+
+SerenityWorkspaceTitle:
+  type: string
+  minLength: 1
+  maxLength: 256
+  description: Trimmed title, 1–256 Unicode code points, without control characters. This is a local API limit.
+
+SerenityWorkspaceCreate:
+  type: object
+  additionalProperties: false
+  required: [operationId, title]
+  properties:
+    operationId: { type: string, format: uuid, description: UUIDv4 reused unchanged for manual checks. }
+    title: { $ref: '#/SerenityWorkspaceTitle' }
+
+SerenityWorkspaceRename:
+  type: object
+  additionalProperties: false
+  required: [title]
+  properties:
+    title: { $ref: '#/SerenityWorkspaceTitle' }
+
+SerenityWorkspaceList:
+  type: object
+  additionalProperties: false
+  required: [workspaces, suggestedTitle, permissions]
+  properties:
+    workspaces:
+      type: array
+      items: { $ref: '#/SerenityManagedWorkspace' }
+    suggestedTitle: { type: string }
+    permissions:
+      $ref: '#/SerenityWorkspacePermissions'
+      description: Edit authority on the organization parent, required for creation and operation monitoring.
+
+SerenityWorkspaceResult:
+  type: object
+  additionalProperties: false
+  required: [workspace]
+  properties:
+    workspace: { $ref: '#/SerenityManagedWorkspace' }
+
+SerenityWorkspaceErrorDetail:
+  type: object
+  additionalProperties: false
+  required: [code, message]
+  properties:
+    code: { type: string }
+    message: { type: string }
+
+SerenityWorkspaceError:
+  type: object
+  additionalProperties: false
+  required: [error]
+  properties:
+    error: { $ref: '#/SerenityWorkspaceErrorDetail' }
+
+SerenityWorkspaceOperation:
+  type: object
+  additionalProperties: false
+  required: [operationId, state, workspace, error]
+  properties:
+    operationId: { type: string, format: uuid }
+    state: { type: string, enum: [ready, pending, failed, unknown] }
+    workspace:
+      oneOf:
+        - $ref: '#/SerenityManagedWorkspace'
+        - type: 'null'
+    error:
+      oneOf:
+        - $ref: '#/SerenityWorkspaceErrorDetail'
+        - type: 'null'
+
 SerenityPromptOwnedCitations:
   type: object
   additionalProperties: false

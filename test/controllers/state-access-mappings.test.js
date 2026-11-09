@@ -359,6 +359,8 @@ describe('StateAccessMappingsController', () => {
           can_configure: true,
           can_deploy: true,
           can_manage_users: true,
+          can_view_workspace: false,
+          can_edit_workspace: false,
         },
       }]);
     });

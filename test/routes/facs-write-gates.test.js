@@ -42,6 +42,7 @@ const SCOPE = /^[A-Z]+ \/(organizations\/:organizationId|projects\/:projectId|v2
 // `requireOrgCapability`.
 const CAPABILITY_GATES = [
   'requireOrgCapability',
+  'requireWorkspaceEdit',
   'hasOrgCapability',
   'hasLlmoCapabilityForSite',
   'hasFacsPermission',
@@ -84,7 +85,8 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const identifierList = (text) => text.split(',').map((part) => part.trim()).filter(Boolean);
+const identifierList = (text) => text.split(',')
+  .map((part) => part.trim().replace(/\s*=.*$/, '')).filter(Boolean);
 
 /**
  * Maps each getRouteHandlers() parameter in src/routes/index.js to its controller source file,
@@ -94,7 +96,8 @@ function controllerFiles() {
   const indexSource = read('src/index.js');
   const routesSource = read('src/routes/index.js');
   const importPaths = {};
-  for (const [, name, path] of indexSource.matchAll(/^import (\w+) from '\.\/(controllers\/[^']+)';$/gm)) {
+  const imports = /^import (\w+)(?:,\s*\{[^}]+\})? from '\.\/(controllers\/[^']+)';$/gm;
+  for (const [, name, path] of indexSource.matchAll(imports)) {
     importPaths[name] = `src/${path}`;
   }
   const variableFiles = {};
@@ -151,7 +154,7 @@ function inScopeWriteRoutes() {
   const routes = new Set();
   for (const map of Object.values(facsCapabilities.PRODUCTS_ROUTES)) {
     for (const [route, capability] of Object.entries(map)) {
-      if (!capability.endsWith('/can_view') && SCOPE.test(route)) {
+      if (!/\/can_view(?:_workspace)?$/.test(capability) && SCOPE.test(route)) {
         routes.add(route);
       }
     }

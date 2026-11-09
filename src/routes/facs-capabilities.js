@@ -977,6 +977,10 @@ const routeFacsCapabilities = {
       'POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search': 'llmo/can_view',
       // Org-level Serenity catalog reads (no brandId).
       'GET /v2/orgs/:spaceCatId/serenity/models': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/serenity/workspaces': 'llmo/can_view_workspace',
+      'GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId': 'llmo/can_edit_workspace',
+      'POST /v2/orgs/:spaceCatId/serenity/workspaces': 'llmo/can_edit_workspace',
+      'PATCH /v2/orgs/:spaceCatId/serenity/workspaces/:workspaceId': 'llmo/can_edit_workspace',
       'GET /v2/orgs/:spaceCatId/serenity/languages': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/serenity/prompt-usage': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/filter-dimensions': 'llmo/can_view',
@@ -1495,11 +1499,11 @@ const routeFacsCapabilities = {
     // independently ReBAC-controlled.
     'connectionId', 'provider',
     'fixId', 'geoExperimentId', 'guidelineId', 'intentKey',
-    'jobId', 'jobType', 'onboardingId', 'opportunityId', 'plgOnboardingId',
+    'jobId', 'jobType', 'onboardingId', 'operationId', 'opportunityId', 'plgOnboardingId',
     'promptId', 'questionKey', 'reportId', 'suggestionId', 'tokenId',
     'topicId', 'trialUserId',
     // Custom View IDs are not ReBAC resources.
-    'customViewId',
+    'customViewId', 'workspaceId',
     // Resources not yet in any product's FACS scope (graduate to a product
     // map when ReBAC is added). `siteId` is omitted — it is the ASO ReBAC
     // anchor and lives in PRODUCTS_FACS_RESOURCE_PARAM_ALIASES.ASO above.
@@ -1571,6 +1575,8 @@ export const PRODUCTS_CAPABILITIES = {
     'llmo/can_configure',
     'llmo/can_onboard',
     'llmo/can_manage_users',
+    'llmo/can_view_workspace',
+    'llmo/can_edit_workspace',
   ],
   ASO: [
     'aso/can_view',

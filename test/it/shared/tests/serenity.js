@@ -20,6 +20,7 @@ import { SERENITY_CLASSIFY_JOB_ID } from '../../postgres/seed-data/async-jobs.js
 import { createSerenityTransport } from '../../../../src/support/serenity/rest-transport.js';
 import { pollProjectPublished, PUBLISH_OUTCOME } from '../../../../src/support/serenity/handlers/publish-status.js';
 import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
+import { createUserToken } from '../auth.js';
 
 async function readDefaultMarketState(brandId) {
   const base = `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`;
@@ -116,6 +117,42 @@ export default function serenityTests(
   // (The route-gate cases fire before any DB access, but the org-level reads
   // need ORG_1 present.) Mirrors every other postgres factory.
   before(() => resetData());
+
+  describe('Serenity workspace management — rollout and tenant boundaries', () => {
+    const base = `/v2/orgs/${ORG_1_ID}/serenity/workspaces`;
+    const operationId = 'c3ad6083-b3a1-4832-8584-8fdfe79b4bf1';
+
+    it('requires the organization rollout flag on reads and mutations', async () => {
+      const client = getHttpClient().trialUser;
+      const responses = [
+        await client.get(base),
+        await client.post(base, { operationId, title: 'Denied' }),
+        await client.patch(`${base}/${BRAND_1_ID}`, { title: 'Denied' }),
+      ];
+      for (const response of responses) {
+        expect(response.status, JSON.stringify(response.body)).to.equal(403);
+        expect(response.body.error.code).to.equal('FEATURE_DISABLED');
+        expect(response.headers.get('cache-control')).to.equal('private, no-store');
+      }
+    });
+
+    it('denies foreign organization access even with Manager permission', async () => {
+      const token = await createUserToken({ facsPermissions: ['llmo/can_manage_users'] });
+      const response = await getHttpClient().user.get(
+        `/v2/orgs/${ORG_3_ID}/serenity/workspaces`,
+        { Authorization: `Bearer ${token}` },
+      );
+      expect(response.status, JSON.stringify(response.body)).to.equal(403);
+      expect(response.body.error.code).to.equal('FORBIDDEN');
+      expect(response.headers.get('cache-control')).to.equal('private, no-store');
+    });
+
+    it('keeps route-validation errors private and non-cacheable', async () => {
+      const response = await getHttpClient().user.get('/v2/orgs/invalid/serenity/workspaces');
+      expect(response.status).to.equal(400);
+      expect(response.headers.get('cache-control')).to.equal('private, no-store');
+    });
+  });
 
   describe('Serenity API — route gate (fires before auth)', () => {
     it('400s on non-UUID spaceCatId', async () => {

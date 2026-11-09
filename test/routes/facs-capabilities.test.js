@@ -599,10 +599,11 @@ describe('routeFacsCapabilities', () => {
       });
     });
 
-    it('every PRODUCTS_ROUTES value belongs to its product\'s catalog', () => {
+    it('every PRODUCTS_ROUTES capability belongs to its product\'s catalog', () => {
       Object.entries(routeFacsCapabilities.PRODUCTS_ROUTES).forEach(([product, subMap]) => {
         const catalog = new Set(PRODUCTS_CAPABILITIES[product] || []);
-        const unknown = [...new Set(Object.values(subMap))].filter((cap) => !catalog.has(cap));
+        const unknown = [...new Set(Object.values(subMap))]
+          .filter((cap) => !catalog.has(cap));
         expect(
           unknown,
           `${product} routes reference capabilities not in PRODUCTS_CAPABILITIES.${product}: ${unknown.join(', ')}`,

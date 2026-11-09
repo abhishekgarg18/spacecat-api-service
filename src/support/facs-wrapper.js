@@ -33,7 +33,9 @@ export default function apiFacsWrapper(fn, options) {
         return false;
       }
     }]));
-  const protectedHandler = facsWrapper(fn, { ...options, secondaryResolvers: resolvers });
+  const protectedHandler = facsWrapper(fn, {
+    ...options, secondaryResolvers: resolvers,
+  });
   return async (request, context) => {
     try {
       const response = await protectedHandler(request, context);

@@ -1967,11 +1967,14 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
   const spec = loadBundledSpec();
   // Product Analysis's composed responses use JSON Schema 2020 and are validated
   // through the real controller in elements.product-analysis.test.js and its contract suite.
+  // Workspace responses use the real controller and receipt protocol in serenity-workspaces.test.js.
   const ops = operationsForTag(spec, 'serenity')
     .filter(({ operationId }) => ![
       'getSerenityProductAnalysisFilters', 'getSerenityProductAnalysisDashboard',
       'getSerenityProductAnalysisProductDetails',
       'getSerenityProductAnalysisPromptDetails',
+      'listSerenityWorkspaces', 'createSerenityWorkspace', 'renameSerenityWorkspace',
+      'getSerenityWorkspaceOperation',
     ].includes(operationId));
   const opsByOperationId = new Map(ops.map((o) => [o.operationId, o]));
   const ajv = makeAjv();

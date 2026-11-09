@@ -112,6 +112,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} launchDarklyController - Admin-only LaunchDarkly flags summary controller.
  * @param {Object} abvOnboardingController - The ABV FREE_TRIAL fact-intake controller.
  * @param {Object} seoController - SEO (organic search) read controller (Semrush SEO elements).
+ * @param {Object} serenityWorkspacesController - Organization workspace management.
  * @return {{staticRoutes: {}, dynamicRoutes: {}}} - An object with static and dynamic routes.
  */
 export default function getRouteHandlers(
@@ -190,6 +191,7 @@ export default function getRouteHandlers(
   seoController,
   customViewsController,
   brandSemanticIndexController,
+  serenityWorkspacesController,
 ) {
   const staticRoutes = {};
   const dynamicRoutes = {};
@@ -272,6 +274,10 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/analytics/metadata': analyticsController.getMetadata,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/analytics/query': analyticsController.runQuery,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': serenityController.listPrompts,
+    'GET /v2/orgs/:spaceCatId/serenity/workspaces': serenityWorkspacesController.listWorkspaces,
+    'GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId': serenityWorkspacesController.getWorkspaceOperation,
+    'POST /v2/orgs/:spaceCatId/serenity/workspaces': serenityWorkspacesController.createWorkspace,
+    'PATCH /v2/orgs/:spaceCatId/serenity/workspaces/:workspaceId': serenityWorkspacesController.renameWorkspace,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/executions': elementsController.listPromptExecutions,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/owned-citations': elementsController.listPromptOwnedCitations,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/third-party-citations': elementsController.listPromptThirdPartyCitations,

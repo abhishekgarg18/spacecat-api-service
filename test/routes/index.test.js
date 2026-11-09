@@ -731,11 +731,25 @@ describe('getRouteHandlers', () => {
     search: sinon.stub(),
   };
 
+  let mockSerenityWorkspacesController;
+  let workspaceSandbox;
+
   const mockOpportunityViewController = {};
 
   beforeEach(() => {
+    workspaceSandbox = sinon.createSandbox();
+    mockSerenityWorkspacesController = {
+      listWorkspaces: workspaceSandbox.stub(),
+      createWorkspace: workspaceSandbox.stub(),
+      getWorkspaceOperation: workspaceSandbox.stub(),
+      renameWorkspace: workspaceSandbox.stub(),
+    };
     mockOpportunityViewController.getView = sinon.stub();
     mockOpportunityViewController.getIndex = sinon.stub();
+  });
+
+  afterEach(() => {
+    workspaceSandbox.restore();
   });
 
   it('segregates static and dynamic routes', () => {
@@ -815,6 +829,7 @@ describe('getRouteHandlers', () => {
       mockSeoController,
       mockCustomViewsController,
       mockBrandSemanticIndexController,
+      mockSerenityWorkspacesController,
     );
 
     expect(staticRoutes).to.have.all.keys(
@@ -1121,6 +1136,10 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/models',
       'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/models',
       'GET /v2/orgs/:spaceCatId/serenity/models',
+      'GET /v2/orgs/:spaceCatId/serenity/workspaces',
+      'POST /v2/orgs/:spaceCatId/serenity/workspaces',
+      'GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId',
+      'PATCH /v2/orgs/:spaceCatId/serenity/workspaces/:workspaceId',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics',
@@ -1966,6 +1985,12 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/top-domains'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search'].handler).to.equal(mockBrandSemanticIndexController.search);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/serenity/workspaces'].handler).to.equal(mockSerenityWorkspacesController.listWorkspaces);
+    expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/serenity/workspaces'].handler).to.equal(mockSerenityWorkspacesController.createWorkspace);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId'].handler).to.equal(mockSerenityWorkspacesController.getWorkspaceOperation);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId'].paramNames).to.deep.equal(['spaceCatId', 'operationId']);
+    expect(dynamicRoutes['PATCH /v2/orgs/:spaceCatId/serenity/workspaces/:workspaceId'].handler).to.equal(mockSerenityWorkspacesController.renameWorkspace);
+    expect(dynamicRoutes['PATCH /v2/orgs/:spaceCatId/serenity/workspaces/:workspaceId'].paramNames).to.deep.equal(['spaceCatId', 'workspaceId']);
     expect(dynamicRoutes['PATCH /sites/:siteId/config/cdn-logs'].handler).to.equal(mockSitesController.updateCdnLogsConfig);
     expect(dynamicRoutes['PATCH /sites/:siteId/config/cdn-logs'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['GET /sites/:siteId/config/scraper'].handler).to.equal(mockSitesController.getScraperConfig);

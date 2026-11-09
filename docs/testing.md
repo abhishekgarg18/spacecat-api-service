@@ -183,6 +183,23 @@ expensive reseeding for every case without a demonstrated need. Reset stateful
 vendor mocks through their harness controls. Keep test-only credentials and
 transport/auth exceptions confined to that harness.
 
+### Selecting local endpoints
+
+The IT stack's host ports use `IT_SERVER_PORT`, `IT_POSTGRES_PORT`,
+`IT_POSTGREST_PORT`, `IT_POSTGREST_ADMIN_PORT`, `IT_MINIO_PORT`,
+`IT_PE_MOCK_PORT` and `IT_UM_MOCK_PORT`. Set them before starting the harness.
+Check listeners with `lsof -nP -iTCP -sTCP:LISTEN`; do not stop another session's
+server to reclaim a default port. Concurrent Compose stacks also need distinct
+project/container names and loopback port bindings.
+
+The workspace `local-validate` runner uses a separate authenticated local stack.
+Its `--base-url`, `--data-service-url` and `--api-checkout` flags override workspace
+defaults; forward the actual endpoints when starting services on other ports.
+Reuse an existing API only after matching its listener's working directory to the
+intended checkout and confirming its data-service endpoint. Reachability alone is
+not source provenance. The synthetic IT stack is not authenticated live-vendor
+validation.
+
 The deployed E2E and post-deploy scripts intentionally exercise real configured
 services and do not use the unit network guard. Do not run them as substitutes
 for isolated unit tests or describe mock-backed IT as proof of deployed behavior.
