@@ -1,3 +1,10 @@
+## [1.936.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.936.0...v1.936.1) (2026-11-09)
+
+
+### Bug Fixes
+
+* **workspaces:** admit verified personal internal administrators | LLMO-9097 ([#406](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/406)) ([3f92810](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3f928106a20df99d99f891b8db3776f2610fd7ff)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.936.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.935.0...v1.936.0) (2026-11-09)
 
 
