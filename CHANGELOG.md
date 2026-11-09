@@ -1,3 +1,17 @@
+# [1.935.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.934.0...v1.935.0) (2026-11-09)
+
+
+### Bug Fixes
+
+* admit qualified shared primary bindings (LLMO-8301) ([#241](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/241)) ([fd6e5c1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fd6e5c17bed55ba27a5ab5cf41d8a3676e072db2)), closes [Adobe-AEM-Sites/mysticat-data-service#145](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/145)
+* **serenity:** actionable ambiguousTagName conflict and fail-closed exact duplicates ([#384](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/384)) ([9b38c5a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9b38c5a84fe7df5498598f195280c48a97b7cf90))
+* **slack:** guard brand audit mutations (LLMO-8404) ([#239](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/239)) ([b1428c9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b1428c96e4c97a44acaf4a89d93b3db65bf98a58))
+
+
+### Features
+
+* **abv-onboarding:** A5 checks the fact's orgAdminId, falling back to subject (BE ADR-0008) ([#402](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/402)) ([36f44d8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/36f44d8f7602b11d1768c6d578616976fd078712))
+
 # [1.934.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.933.0...v1.934.0) (2026-11-09)
 
 
