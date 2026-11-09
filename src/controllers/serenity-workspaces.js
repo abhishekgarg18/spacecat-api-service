@@ -76,7 +76,9 @@ export function workspaceManagementResponseWrapper(fn) {
     }
     const responseHeaders = new Headers(response.headers);
     responseHeaders.set('cache-control', 'private, no-store');
-    return new Response(response.body, { status: response.status, headers: responseHeaders });
+    // Native 204 responses require null, not an empty platform response stream.
+    const body = response.status === 204 ? null : response.body;
+    return new Response(body, { status: response.status, headers: responseHeaders });
   };
 }
 

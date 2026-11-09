@@ -11,6 +11,7 @@
  */
 
 import { expect } from 'chai';
+import { Response as FetchResponse } from '@adobe/fetch';
 import sinon from 'sinon';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
@@ -621,6 +622,33 @@ describe('Serenity organization workspace API', () => {
     }
     expect(jobs.AsyncJob.create.callCount).to.equal(0);
     expect(fetchStub.args.some(([r]) => r.method !== 'GET')).to.equal(false);
+  });
+
+  it('preserves a bodyless CORS preflight from the platform response', async () => {
+    const origin = 'https://preview.example.test';
+    const allowedHeaders = 'authorization, x-promise-token, x-promise-audience';
+    const preflight = new FetchResponse('', {
+      status: 204,
+      headers: {
+        'access-control-allow-origin': origin,
+        'access-control-allow-headers': allowedHeaders,
+      },
+    });
+    const wrapper = workspaceManagementResponseWrapper(async () => preflight);
+    const response = await wrapper(new Request(`https://api.test/api/v1/v2/orgs/${ORG}/serenity/workspaces`, {
+      method: 'OPTIONS',
+      headers: {
+        origin,
+        'access-control-request-method': 'GET',
+        'access-control-request-headers': allowedHeaders,
+      },
+    }), {});
+    expect(response.status).to.equal(204);
+    expect(response.body).to.equal(null);
+    expect(await response.text()).to.equal('');
+    expect(response.headers.get('access-control-allow-origin')).to.equal(origin);
+    expect(response.headers.get('access-control-allow-headers')).to.equal(allowedHeaders);
+    expect(response.headers.get('cache-control')).to.equal('private, no-store');
   });
 
   it('adds no-store to middleware errors without changing other routes', async () => {

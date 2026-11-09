@@ -72,6 +72,10 @@ caller-selected parent IDs, are rejected. Operation IDs are canonical UUIDv4
 values. All responses, including middleware errors and status reads, are
 `Cache-Control: private, no-store`.
 
+Browser CORS preflights return bodyless `204` responses and preserve the platform's
+CORS headers. These `OPTIONS` requests require neither a session nor a promise
+token; the subsequent API request still enforces all authentication and authorization.
+
 ## Asynchronous creation
 
 The client saves the operation ID and normalized title before its sole POST.

@@ -194,6 +194,33 @@ export default function workspaceManagementTests(getContext, resetData) {
       return createWorkspaceHandler(context, job, 'it-workspace-ims');
     };
 
+    it('serves an unauthenticated browser preflight without vendor calls', async () => {
+      const previewOrigin = 'https://preview.example.test';
+      const requestedHeaders = [
+        'authorization', 'content-type', 'x-client-type', 'x-promise-token', 'x-promise-audience',
+      ];
+      const response = await originalFetch(`${getContext().baseUrl}${base}`, {
+        method: 'OPTIONS',
+        headers: {
+          origin: previewOrigin,
+          'access-control-request-method': 'GET',
+          'access-control-request-headers': requestedHeaders.join(', '),
+        },
+      });
+      expect(response.status).to.equal(204);
+      expect(response.headers.get('access-control-allow-origin')).to.be.oneOf(['*', previewOrigin]);
+      const allowedMethods = (response.headers.get('access-control-allow-methods') || '')
+        .split(',').map((method) => method.trim().toLowerCase());
+      expect(allowedMethods).to.include('get');
+      const allowedHeaders = (response.headers.get('access-control-allow-headers') || '')
+        .split(',').map((header) => header.trim().toLowerCase());
+      expect(allowedHeaders).to.include.members(requestedHeaders);
+      expect(await response.text()).to.equal('');
+      expect(response.headers.get('cache-control')).to.equal('private, no-store');
+      expect(calls).to.deep.equal([]);
+      expect(send).not.to.have.been.called;
+    });
+
     it('admits members without Manager and scopes edit authority to the selected workspace', async () => {
       roles.set(SERENITY_ORG_PARENT_WS_ID, 'role/workspace/viewer');
       const listed = await client.get(base, headers);
