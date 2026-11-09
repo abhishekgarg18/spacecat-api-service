@@ -16,8 +16,10 @@ activate workspace-aware project resolution.
 ### Organization Workspace Management
 
 The [workspace management API](docs/serenity-workspace-management.md) lists, creates
-and renames organization descendants. Viewing requires personal IMS-org membership,
-LLMO entitlement and an explicit org-level `serenity_v2` flag. Creation and operation
+and renames organization descendants. Viewing requires personal IMS-org membership
+or verified personal internal-administrator access, LLMO entitlement and an explicit
+org-level `serenity_v2` flag. Read-only administrators cannot create or rename, and
+their returned workspace edit permissions are false. Creation and operation
 monitoring require effective admin/owner authority on the organization's root;
 rename requires that authority on the selected descendant. Creates use permanent
 AsyncJob receipts, separate background workers and GET-only monitoring, without S3

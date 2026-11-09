@@ -82,10 +82,10 @@ export function workspaceManagementResponseWrapper(fn) {
 
 export default function SerenityWorkspacesController() {
   /**
-   * No admin, S2S or state-layer substitute for personal IMS-org membership.
+   * Personal customer membership or verified internal-admin organization access.
    * Every handler enters here before flag, storage, token exchange or vendor access.
    */
-  async function authorizeMember(ctx, setStage) {
+  async function authorizeOrganization(ctx, setStage, write = false) {
     const orgId = ctx.params?.spaceCatId;
     if (!isValidUUID(orgId)) {
       throw new WorkspaceManagementError('INVALID_ORGANIZATION_ID', 400, 'Invalid organization ID');
@@ -100,16 +100,20 @@ export default function SerenityWorkspacesController() {
       || typeof profile?.sub !== 'string' || !profile.sub.trim()
       || auth?.isS2SConsumer?.() === true || auth?.isS2SAdmin?.() === true
       || profile?.is_s2s_consumer === true || profile?.is_s2s_admin === true) {
-      throw new WorkspaceManagementError('FORBIDDEN', 403, 'Personal IMS-org membership required');
+      throw new WorkspaceManagementError('FORBIDDEN', 403, 'Personal authenticated session required');
+    }
+    if (write && auth.isReadOnlyAdmin?.() === true) {
+      throw new WorkspaceManagementError('WORKSPACE_EDIT_FORBIDDEN', 403, 'Read-only administrator cannot edit workspaces');
     }
     setStage('entitlement');
     const access = AccessControlUtil.fromContext(ctx);
-    if (!access.jwtClaimsBindTo(organization)
+    const internalAdmin = access.hasAdminReadAccess();
+    if ((!internalAdmin && !access.jwtClaimsBindTo(organization))
       || !await access.hasAccess(organization, '', 'LLMO')) {
       throw new WorkspaceManagementError('FORBIDDEN', 403, 'Organization access denied');
     }
-    // Shared admin access skips entitlements; workspace membership never does.
-    if (access.hasAdminReadAccess()) {
+    // Shared admin access skips entitlements; workspace access never does.
+    if (internalAdmin) {
       await access.validateEntitlement(organization, undefined, 'LLMO');
     }
     const product = ctx.pathInfo?.headers?.['x-product'];
@@ -175,15 +179,16 @@ export default function SerenityWorkspacesController() {
   const listWorkspaces = async (ctx) => {
     const trace = { action: 'listWorkspaces', stage: 'organization_lookup' };
     try {
-      const organization = await authorizeMember(ctx, (stage) => {
+      const organization = await authorizeOrganization(ctx, (stage) => {
         trace.stage = stage;
       });
       trace.stage = 'transport';
       const { transport } = await transportFor(ctx);
       trace.stage = 'tree';
       const tree = await readWorkspaceTree(organization, { transport });
+      const readOnly = ctx.attributes.authInfo.isReadOnlyAdmin?.() === true;
       return respond({
-        ...await readWorkspacePermissions(tree, transport),
+        ...await readWorkspacePermissions(tree, transport, readOnly),
         suggestedTitle: `${organization.getName()} workspace`,
       });
     } catch (error) {
@@ -194,9 +199,9 @@ export default function SerenityWorkspacesController() {
   const createWorkspace = async (ctx) => {
     const trace = { action: 'createWorkspace', stage: 'organization_lookup' };
     try {
-      const organization = await authorizeMember(ctx, (stage) => {
+      const organization = await authorizeOrganization(ctx, (stage) => {
         trace.stage = stage;
-      });
+      }, true);
       const title = bodyTitle(ctx, ['operationId', 'title']);
       if (typeof ctx.data.operationId !== 'string' || !UUID_V4_REGEX.test(ctx.data.operationId)) {
         throw new WorkspaceManagementError('INVALID_OPERATION_ID', 400, 'operationId must be UUIDv4');
@@ -246,7 +251,7 @@ export default function SerenityWorkspacesController() {
   const getWorkspaceOperation = async (ctx) => {
     const trace = { action: 'getWorkspaceOperation', stage: 'organization_lookup' };
     try {
-      const organization = await authorizeMember(ctx, (stage) => {
+      const organization = await authorizeOrganization(ctx, (stage) => {
         trace.stage = stage;
       });
       if (typeof ctx.params.operationId !== 'string'
@@ -272,7 +277,10 @@ export default function SerenityWorkspacesController() {
       return respond({
         ...result,
         workspace: result.workspace
-          ? { ...result.workspace, permissions: { canEdit: true } } : null,
+          ? {
+            ...result.workspace,
+            permissions: { canEdit: ctx.attributes.authInfo.isReadOnlyAdmin?.() !== true },
+          } : null,
       });
     } catch (error) {
       return handleError(error, ctx, trace);
@@ -282,9 +290,9 @@ export default function SerenityWorkspacesController() {
   const renameWorkspace = async (ctx) => {
     const trace = { action: 'renameWorkspace', stage: 'organization_lookup' };
     try {
-      const organization = await authorizeMember(ctx, (stage) => {
+      const organization = await authorizeOrganization(ctx, (stage) => {
         trace.stage = stage;
-      });
+      }, true);
       const title = bodyTitle(ctx, ['title']);
       if (!isValidUUID(ctx.params.workspaceId)) {
         throw new WorkspaceManagementError('INVALID_WORKSPACE_ID', 400, 'Invalid workspace ID');

@@ -51,14 +51,15 @@ export async function requireWorkspaceEdit(transport, workspaceId) {
 /**
  * @param {WorkspaceTree} tree - already validated against the caller's organization binding.
  * @param {SerenityTransport} transport
+ * @param {boolean} [readOnly=false]
  */
-export async function readWorkspacePermissions(tree, transport) {
-  const canEdit = await canEditWorkspace(transport, tree.rootWorkspaceId);
+export async function readWorkspacePermissions(tree, transport, readOnly = false) {
+  const canEdit = !readOnly && await canEditWorkspace(transport, tree.rootWorkspaceId);
   const workspaces = tree.workspaces.map((workspace) => ({
     ...workspace, permissions: { canEdit },
   }));
   // Parent admin/owner authority is inherited; otherwise resolve each child's effective role.
-  if (!canEdit) {
+  if (!canEdit && !readOnly) {
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(4, workspaces.length) }, async () => {
       while (next < workspaces.length) {

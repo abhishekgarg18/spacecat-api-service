@@ -59,15 +59,18 @@ async function signToken(payload, expiresIn = '24h') {
     .sign(keys.privateKey);
 }
 
-export async function createAdminToken() {
+export async function createAdminToken({
+  isS2SAdmin = true, imsOrgIdent = IMS_ORG_IDENT, trialEmail,
+} = {}) {
   return signToken({
     sub: 'test-admin@adobe.com',
     email: 'test-admin@adobe.com',
     is_admin: true,
     is_llmo_administrator: false,
-    is_s2s_admin: true,
+    is_s2s_admin: isS2SAdmin,
+    ...(trialEmail && { trial_email: trialEmail }),
     tenants: [{
-      id: IMS_ORG_IDENT,
+      id: imsOrgIdent,
       subServices: [],
       entitlement: {},
     }],
@@ -303,15 +306,16 @@ export async function createDelegatedUserNoSourceToken() {
  * and returns 403 for all routes. Use this persona to verify fail-closed behaviour
  * or in environments where the LD flag is enabled.
  */
-export async function createReadOnlyAdminToken() {
+export async function createReadOnlyAdminToken({ imsOrgIdent = IMS_ORG_IDENT, trialEmail } = {}) {
   return signToken({
     sub: 'test-readonly-admin@adobe.com',
     email: 'test-readonly-admin@adobe.com',
     is_admin: false,
     is_read_only_admin: true,
     is_llmo_administrator: false,
+    ...(trialEmail && { trial_email: trialEmail }),
     tenants: [{
-      id: IMS_ORG_IDENT,
+      id: imsOrgIdent,
       subServices: [],
       entitlement: {},
     }],

@@ -70,13 +70,15 @@ v2-serenity-workspaces:
     operationId: listSerenityWorkspaces
     summary: List organization workspace descendants
     description: |
-      Requires llmo/can_view_workspace: authenticated personal IMS-org membership
-      and a validated workspace binding to that organization or its descendants.
-      LLMO organization access and serenity_v2 explicitly true at org scope are mandatory.
+      Requires llmo/can_view_workspace: authenticated personal customer membership
+      or verified internal-admin access, and a validated organization workspace binding.
+      LLMO entitlement and serenity_v2 explicitly true at org scope are mandatory,
+      including for internal administrators.
       Returns current Semrush titles, never the root. suggestedTitle is always the
       organization name plus " workspace"; clients apply it only to an empty tree.
       Root and per-row permissions.canEdit reflect current workspace admin/owner
-      authority, including inheritance. Manager and manually assigned claims do not grant it.
+      authority, including inheritance. Read-only internal administrators receive
+      canEdit false. Manager and manually assigned claims do not grant edit authority.
       All responses are private and no-store.
     security: [{ session_token: [] }]
     responses:
@@ -99,6 +101,7 @@ v2-serenity-workspaces:
     description: |
       Requires llmo/can_edit_workspace on the organization's bound parent workspace:
       current admin/owner authority, including inheritance, and the same org gates as GET.
+      Read-only internal administrators cannot create, regardless of their vendor role.
       Unknown fields are rejected. Reserves a permanent credential-free AsyncJob
       receipt and enqueues one expiring worker job on the existing Serenity queue.
       Returns before any vendor workspace creation. The worker resolves the parent
@@ -148,6 +151,7 @@ v2-serenity-workspace:
     description: |
       Requires llmo/can_edit_workspace on the selected descendant: current
       admin/owner authority, including inheritance, and the same org gates as GET.
+      Read-only internal administrators cannot rename, regardless of their vendor role.
       The validated current tree must
       contain the target as a descendant; root, foreign and missing targets are
       rejected before vendor PUT. Only title is accepted. No project mutation.
@@ -190,9 +194,11 @@ v2-serenity-workspace-operation:
     operationId: getSerenityWorkspaceOperation
     summary: Read organization workspace creation status
     description: |
-      Requires llmo/can_edit_workspace on the organization's current parent workspace.
-      Reauthorizes personal membership, workspace admin/owner authority, organization,
-      entitlement and org flag. Reads only an operation owned by this organization.
+      Requires current effective workspace admin/owner authority on the organization's
+      bound parent and the personal organization-admission gates described for the list.
+      Reauthorizes organization, entitlement and org flag, including for internal admins.
+      Read-only internal admins can monitor with that vendor authority, but returned
+      workspace permissions remain non-editable. Reads only this organization's operation.
       Never creates or enqueues. Vendor created is ready only after current-root
       and descendant validation. Vendor creation_failed is terminal failed.
       A failed status read is a dependency error, not proof creation failed.

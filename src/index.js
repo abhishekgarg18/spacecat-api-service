@@ -112,7 +112,9 @@ import FeatureFlagsController from './controllers/feature-flags.js';
 import AutofixChecksController from './controllers/autofix-checks.js';
 import DrsBpPgAuditController from './controllers/drs-bp-pg-audit.js';
 import LaunchDarklyController from './controllers/launchdarkly.js';
-import routeRequiredCapabilities, { INTERNAL_ROUTES } from './routes/required-capabilities.js';
+import routeRequiredCapabilities, {
+  INTERNAL_ROUTES, routeReadOnlyAdminCapabilities,
+} from './routes/required-capabilities.js';
 import routeFacsCapabilities from './routes/facs-capabilities.js';
 import facsExemptRoutes from './routes/facs-exempt-routes.js';
 import { secondaryResolvers } from './support/facs-secondary-resolvers.js';
@@ -546,7 +548,7 @@ const wrappedMain = wrap(run)
     routeFacsCapabilities, secondaryResolvers, compositeResolvers, facsExemptRoutes,
   })
   .with(readOnlyAdminWrapper, {
-    routeCapabilities: routeRequiredCapabilities,
+    routeCapabilities: routeReadOnlyAdminCapabilities,
     internalRoutes: INTERNAL_ROUTES,
   })
   .with(authWrapper, {

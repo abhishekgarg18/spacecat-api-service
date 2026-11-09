@@ -43,7 +43,7 @@ import {
  * @type {string[]}
  */
 export const INTERNAL_ROUTES = [
-  // Personal IMS membership and controller-owned workspace authority; never S2S.
+  // Personal customer/internal-admin access and controller-owned workspace authority; never S2S.
   'GET /v2/orgs/:spaceCatId/serenity/workspaces',
   'GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId',
   'POST /v2/orgs/:spaceCatId/serenity/workspaces',
@@ -1027,6 +1027,13 @@ const routeRequiredCapabilities = {
   // consumers under a dedicated capability rather than left admin-only. The tier
   // is re-derived server-side; the caller cannot supply it.
   'POST /sites/:siteId/prompt-suggestion-schedules': CAP_PROMPT_SUGGESTION_SCHEDULE_WRITE,
+};
+
+// Read-only admin reads use their own classification; S2S omissions remain deny-by-default.
+export const routeReadOnlyAdminCapabilities = {
+  ...routeRequiredCapabilities,
+  'GET /v2/orgs/:spaceCatId/serenity/workspaces': CAP_ORG_READ_ALL,
+  'GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId': CAP_ORG_READ_ALL,
 };
 
 export default routeRequiredCapabilities;

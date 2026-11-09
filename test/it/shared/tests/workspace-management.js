@@ -20,7 +20,7 @@ import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import {
   ORG_1_ID, ORG_3_ID, SERENITY_ORG_PARENT_WS_ID, SERENITY_MOCK_WORKSPACE_ID,
 } from '../seed-ids.js';
-import { createFacsSubjectToken } from '../auth.js';
+import { createAdminToken, createFacsSubjectToken, createReadOnlyAdminToken } from '../auth.js';
 import { createHttpClient } from '../http-client.js';
 import { SQS } from '../../../../src/support/sqs.js';
 import { createWorkspaceHandler } from '../../../../src/support/serenity/handlers/create-workspace-job.js';
@@ -227,6 +227,66 @@ export default function workspaceManagementTests(getContext, resetData) {
       expect(calls).to.have.lengthOf(callsBeforeForeign);
       expect(send).not.to.have.been.called;
       expect(calls.filter((call) => call.method === 'POST')).to.have.lengthOf(0);
+    });
+
+    it('admits different-tenant personal internal admins without substituting vendor authority or rollout', async () => {
+      const { baseUrl, tokens } = getContext();
+      client = createHttpClient(baseUrl, {
+        ...tokens,
+        user: await createAdminToken({
+          isS2SAdmin: false, imsOrgIdent: 'INTERNAL@AdobeOrg', trialEmail: 'test-admin@adobe.com',
+        }),
+      }).user;
+      const listed = await client.get(base, headers);
+      expect(listed.status, JSON.stringify(listed.body)).to.equal(200);
+      expect(listed.body.permissions.canEdit).to.equal(true);
+      expect((await submit()).status).to.equal(202);
+      expect((await monitor()).status).to.equal(200);
+      const renamed = await client.patch(`${base}/${SERENITY_MOCK_WORKSPACE_ID}`, { title: 'Admin rename' }, headers);
+      expect(renamed.status, JSON.stringify(renamed.body)).to.equal(200);
+      expect(family[1].title).to.equal('Admin rename');
+      const writes = calls.filter((call) => call.method !== 'GET').length;
+      roles.set(SERENITY_ORG_PARENT_WS_ID, 'role/workspace/viewer');
+      roles.set(SERENITY_MOCK_WORKSPACE_ID, 'role/workspace/viewer');
+      expect((await submit()).status).to.equal(403);
+      expect((await client.patch(`${base}/${SERENITY_MOCK_WORKSPACE_ID}`, { title: 'Denied' }, headers)).status).to.equal(403);
+      expect(calls.filter((call) => call.method !== 'GET')).to.have.lengthOf(writes);
+      expect(family[1].title).to.equal('Admin rename');
+      expect(send).to.have.been.calledOnce;
+      const s2s = createHttpClient(baseUrl, tokens).admin;
+      expect((await s2s.get(base, headers)).status).to.equal(403);
+      const disabled = await context.dataAccess.services.postgrestClient.from('feature_flags')
+        .update({ flag_value: false }).eq('organization_id', ORG_1_ID)
+        .eq('product', 'LLMO')
+        .eq('flag_name', 'serenity_v2');
+      expect(disabled.error).to.equal(null);
+      expect((await client.get(base, headers)).status).to.equal(403);
+    });
+
+    it('allows different-tenant read-only admin HTTP reads without workspace mutations', async () => {
+      const { baseUrl, tokens } = getContext();
+      client = createHttpClient(baseUrl, {
+        ...tokens,
+        user: await createReadOnlyAdminToken({
+          imsOrgIdent: 'INTERNAL@AdobeOrg', trialEmail: 'test-readonly-admin@adobe.com',
+        }),
+      }).user;
+      const listed = await client.get(base, headers);
+      expect(listed.status, JSON.stringify(listed.body)).to.equal(200);
+      expect(listed.body.permissions.canEdit).to.equal(false);
+      expect(listed.body.workspaces[0].permissions.canEdit).to.equal(false);
+      expect((await submit()).status).to.equal(403);
+      expect((await client.patch(`${base}/${SERENITY_MOCK_WORKSPACE_ID}`, { title: 'Denied' }, headers)).status).to.equal(403);
+      expect(await receipt()).not.to.exist;
+      expect(send).not.to.have.been.called;
+      expect(calls.every((call) => call.method === 'GET' && call.path.endsWith('/family'))).to.equal(true);
+      await reserve();
+      const pending = await monitor();
+      expect(pending.status, JSON.stringify(pending.body)).to.equal(200);
+      expect(pending.body.state).to.equal('pending');
+      expect(pending.body.workspace).to.equal(null);
+      expect(calls.every((call) => call.method === 'GET')).to.equal(true);
+      expect(send).not.to.have.been.called;
     });
 
     it('returns 202 while creation exceeds 15s, dispatches once and survives worker deletion', async () => {

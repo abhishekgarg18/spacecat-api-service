@@ -17,25 +17,33 @@ All routes start at `/v2/orgs/:spaceCatId/serenity/workspaces`.
 | GET | `/operations/:operationId` | none | Current operation status |
 | PATCH | `/:workspaceId` | `{title}` | Renamed descendant |
 
-`llmo/can_view_workspace` requires personal IMS-org membership and a server-verified
-binding between that organization and the selected workspace or its descendants.
-The list uses this permission; Manager is not required.
+`llmo/can_view_workspace` requires personal customer IMS-org membership or verified
+personal internal-admin access, plus a server-verified binding between the selected
+organization and its workspace family. The list uses this permission; Manager is
+not required. SitesInternal membership alone is not an administrator grant.
 
 `llmo/can_edit_workspace` additionally requires the caller's current effective
 `role/workspace/admin` or `role/workspace/owner` role. The typed User Manager
 `GET /v1/workspaces/{id}/role` endpoint includes inherited parent admin/owner authority.
 Creation and operation monitoring check the organization's parent workspace;
-renaming checks the selected descendant. A child-only administrator cannot create
+renaming checks the selected descendant. Read-only internal administrators cannot
+create or rename regardless of their vendor role. A child-only administrator cannot create
 under the root or edit a sibling. The worker rechecks parent authority before dispatch.
 
 Every handler requires an authenticated personal JWT, a nonempty subject, LLMO
-organization access, verified tenant binding and an org-row boolean `serenity_v2: true`.
-Manager, global/legacy administrator, S2S, delegated access and state-layer brand
-grants cannot substitute for these checks. Direct claims for the workspace
-capabilities do not bypass their membership, binding or role requirements.
+organization entitlement and an org-row boolean `serenity_v2: true`. Ordinary
+customers must have matching tenant binding; verified full and read-only internal
+administrators use the established organization-admission exception. This exception
+does not bypass entitlement, rollout, workspace-family validation or vendor edit
+authority. Manager, legacy LLMO administrator, S2S, delegated access and state-layer
+brand grants cannot substitute for these checks. Direct workspace capability claims
+do not bypass the organization or role requirements.
 Brand flag overrides cannot enable the routes. The separate
 `required-capabilities.js` internal-route inventory excludes these personal UI
 routes from S2S consumer access; they remain FACS-governed LLMO product routes.
+Read-only-admin middleware classifies the two GET routes separately as organization
+reads. Its feature-flag gate remains in place; this classification does not add
+either route to the S2S capability inventory.
 
 The route map declares these capabilities directly. The shared FACS wrapper
 delegates these routes without a modeled brand/site ReBAC resource to the controller;
@@ -45,9 +53,12 @@ There is no permission alias, route-map rewriting or FACS exemption.
 List responses include `permissions.canEdit` for the parent and each descendant.
 Root administrators inherit edit authority on descendants; other callers' child
 roles are resolved with at most four concurrent requests under the shared deadline.
+Read-only internal administrators receive `canEdit: false` without vendor role
+lookups for the list. Operation monitoring retains its vendor root admin/owner check,
+and a ready-operation response remains non-editable for a read-only administrator.
 Dependency outages return unavailable rather than an invented authorization result.
 Rename and ready-operation responses also include the confirmed workspace permission.
-The UI uses these server decisions and preserves read-only view-as restrictions;
+The UI uses these server decisions and preserves read-only admin and view-as restrictions;
 view-as never implies a workspace grant. API checks remain authoritative.
 
 GET returns current Semrush titles without root metadata. `suggestedTitle` is the

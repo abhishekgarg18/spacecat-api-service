@@ -225,11 +225,54 @@ describe('Serenity organization workspace API', () => {
     expect(writes[0][0].url.endsWith(`/${CHILD}`)).to.equal(true);
   });
 
+  it('admits a different-tenant personal internal admin for all handlers with vendor authority', async () => {
+    access.restore();
+    auth.withProfile({
+      ...auth.getProfile(), tenants: [{ id: 'INTERNAL@AdobeOrg' }], is_admin: true,
+    });
+    expect((await controller.listWorkspaces(ctx)).status).to.equal(200);
+    expect((await controller.createWorkspace(ctx)).status).to.equal(202);
+    expect((await controller.getWorkspaceOperation(ctx)).status).to.equal(200);
+    ctx.data = { title: 'Internal admin rename' };
+    expect((await controller.renameWorkspace(ctx)).status).to.equal(200);
+    sinon.assert.calledOnce(ctx.sqs.sendMessage);
+    expect(fetchStub.args.filter(([request]) => request.method === 'PUT')).to.have.lengthOf(1);
+  });
+
+  it('keeps different-tenant read-only admins non-editable even with vendor admin authority', async () => {
+    await controller.createWorkspace(ctx);
+    jobs.rows.get(OP).result = { nonce: 'delivery', parentId: ROOT, workspaceId: CHILD };
+    jobs.AsyncJob.create.resetHistory();
+    ctx.sqs.sendMessage.resetHistory();
+    fetchStub.resetHistory();
+    access.restore();
+    auth.withProfile({
+      ...auth.getProfile(), tenants: [{ id: 'INTERNAL@AdobeOrg' }], is_read_only_admin: true,
+    });
+    const listed = await controller.listWorkspaces(ctx);
+    expect(listed.status).to.equal(200);
+    const body = await documentedBody('listSerenityWorkspaces', listed);
+    expect(body.permissions.canEdit).to.equal(false);
+    expect(body.workspaces[0].permissions.canEdit).to.equal(false);
+    expect(fetchStub.args.some(([request]) => request.url.endsWith('/role'))).to.equal(false);
+    const operation = await controller.getWorkspaceOperation(ctx);
+    expect(operation.status).to.equal(200);
+    expect((await documentedBody('getSerenityWorkspaceOperation', operation)).workspace.permissions.canEdit)
+      .to.equal(false);
+    expect((await controller.createWorkspace(ctx)).status).to.equal(403);
+    ctx.data = { title: 'Denied rename' };
+    expect((await controller.renameWorkspace(ctx)).status).to.equal(403);
+    sinon.assert.notCalled(jobs.AsyncJob.create);
+    sinon.assert.notCalled(ctx.sqs.sendMessage);
+    expect(fetchStub.args.every(([request]) => request.method === 'GET')).to.equal(true);
+  });
+
   it('does not replace workspace admin authority with Manager, global admin or direct capability claims', async () => {
     roles.set(ROOT, 'role/workspace/viewer');
     roles.set(CHILD, 'role/workspace/viewer');
     auth.withProfile({
       ...auth.getProfile(),
+      tenants: [{ id: 'INTERNAL@AdobeOrg' }],
       is_admin: true,
       is_llmo_administrator: true,
       facs_permissions: ['llmo/can_manage_users', 'llmo/can_edit_workspace'],
@@ -249,7 +292,9 @@ describe('Serenity organization workspace API', () => {
 
   it('requires LLMO entitlement even when the real access helper recognizes a global admin', async () => {
     access.restore();
-    auth.withProfile({ ...auth.getProfile(), is_admin: true });
+    auth.withProfile({
+      ...auth.getProfile(), tenants: [{ id: 'INTERNAL@AdobeOrg' }], is_admin: true,
+    });
     entitlement.rejects(new EntitlementDenialError('Missing entitlement for organization'));
     const response = await controller.listWorkspaces(ctx);
     expect(response.status).to.equal(403);
@@ -328,7 +373,7 @@ describe('Serenity organization workspace API', () => {
       { tenants: [] },
       { is_s2s_admin: true },
       { is_s2s_consumer: true },
-      { is_admin: true, tenants: [] },
+      { is_llmo_administrator: true, tenants: [] },
     ]) {
       auth.withProfile({ ...profile, ...change });
       // eslint-disable-next-line no-await-in-loop
@@ -461,7 +506,7 @@ describe('Serenity organization workspace API', () => {
       const changes = [
         { tenants: [{ id: 'FOREIGN@AdobeOrg' }] },
         { tenants: [] }, { sub: '' }, { is_s2s_admin: true },
-        { is_s2s_consumer: true }, { tenants: [], is_admin: true },
+        { is_s2s_consumer: true },
         { tenants: [], is_llmo_administrator: true },
       ];
       for (const change of changes) {
