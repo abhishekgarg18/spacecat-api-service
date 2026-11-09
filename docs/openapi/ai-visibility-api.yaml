@@ -1054,12 +1054,35 @@ ai-visibility-prompts-responses:
         (`error` means the relation call failed and `response` fell back to the excerpt;
         `skipped` means the prompt lacked the identity needed to issue the call).
       - `date`: execution date normalized to ISO `YYYY-MM-DD` (null when absent).
+
+      `topicId`, when provided, restricts the returned prompts to that one topic (matched
+      against each prompt's own `topicId`). Must be a non-negative integer string (400
+      `invalid_topic_ids` otherwise -- same validation as the other topic-filtered AI
+      Visibility endpoints, e.g. `research-topics`). Applied to the fixed
+      `PROMPTS_RESPONSES_PROMPTS_SCAN_LIMIT` scan window, not a server-side topic-scoped
+      query -- a topic whose prompts fall outside that scan (ordered by topic volume) will
+      not be found even with this filter set.
     operationId: getAiVisibilityPromptsResponses
     parameters:
       - *domainParam
       - *countryParam
       - *regionParam
       - *engineParam
+      - name: topicId
+        in: query
+        required: false
+        description: |
+          When set, restricts the returned prompts to this topic (matched against each
+          prompt's own `topicId`). Applied CLIENT-SIDE over the fixed
+          `PROMPTS_RESPONSES_PROMPTS_SCAN_LIMIT` scan window -- unlike the shared
+          `x-ai-vis-topic-id-optional` anchor's usual semantics (a `topic_hash` filter sent
+          to Semrush), this route has no server-side topic-scoped query, so a topic whose
+          prompts fall outside that scan (ordered by topic volume) will not be found even
+          with this set. Digits only (400 `invalid_topic_ids` otherwise).
+        schema:
+          type: string
+          pattern: '^\d+$'
+          example: '12345'
       - *limitParam
       - *offsetParam
     responses:

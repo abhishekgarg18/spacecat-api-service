@@ -29,6 +29,7 @@ import {
   deriveResponse,
   normalizeAiVisibilityTarget,
   resolveSearchType,
+  resolveTopicIds,
 } from '../grpc-utils.js';
 
 export async function handlePromptsResponses(sp, clients) {
@@ -37,6 +38,25 @@ export async function handlePromptsResponses(sp, clients) {
   const country = resolveCountryForFts(sp);
   const { limit, offset } = parseLimitOffset(sp);
   const promptQuery = (sp.get('prompt') ?? '').trim();
+  // Restricts the scanned+returned set to one topic's prompts (same topicId family as the
+  // brand-topic endpoints), so a caller doing a topic + date-window citation join isn't
+  // stuck post-filtering the whole PROMPTS_RESPONSES_PROMPTS_SCAN_LIMIT scan by topicName
+  // client-side for every request. Applied to the same raw prompts.topicId this file
+  // already reads below (p.topicId) — no new upstream field. Reuses the shared digits-only
+  // validation (`resolveTopicIds`) so a malformed value is rejected with a 400 instead of
+  // silently matching nothing — the same contract the sibling topic-filtered endpoints
+  // (e.g. handleTopicsResearchPrompts) already enforce.
+  //
+  // Deliberately singular-only: this endpoint's contract is one topicId, not a batch. A
+  // bare `resolveTopicIds(sp)` would ALSO read repeated `topicIds` values (it's the shared
+  // validator for both), silently turning on undocumented multi-topic filtering for any
+  // caller who happened to send that param — so only `topicId` is forwarded into it here.
+  const topicOnlySp = new URLSearchParams();
+  const rawTopicId = sp.get('topicId');
+  if (rawTopicId !== null) { topicOnlySp.set('topicId', rawTopicId); }
+  const topicFilter = resolveTopicIds(topicOnlySp);
+  if (!topicFilter.ok) { return { status: topicFilter.status, body: topicFilter.body }; }
+  const topicIdStrs = new Set(topicFilter.topicIds.map(String));
   const llm = requiredLlmFromQuery(sp);
   const raw = await clients.promptClient.prompts({
     country,
@@ -49,6 +69,9 @@ export async function handlePromptsResponses(sp, clients) {
   let prompts = raw.prompts || [];
   if (promptQuery) {
     prompts = prompts.filter((p) => promptMatchesResponsesQuery(p.prompt, promptQuery));
+  }
+  if (topicIdStrs.size > 0) {
+    prompts = prompts.filter((p) => topicIdStrs.has(String(p.topicId ?? '')));
   }
   const total = prompts.length;
   const page = prompts.slice(offset, offset + limit);

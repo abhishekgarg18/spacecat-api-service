@@ -149,6 +149,65 @@ describe('AI Visibility – prompts handlers', () => {
       expect(res.body.total).to.equal(1);
     });
 
+    it('handles topicId filter', async () => {
+      clients.promptClient.prompts.resolves({
+        prompts: [
+          {
+            prompt: 'best seo tools for 2026', promptHash: 'h1', serpId: 's1', topicName: 'SEO', topicId: '111', llm: 1, mentionedBrandsCount: 1, sourcesCount: 1,
+          },
+          {
+            prompt: 'weather forecast', promptHash: 'h2', serpId: 's2', topicName: 'Weather', topicId: '222', llm: 1, mentionedBrandsCount: 1, sourcesCount: 1,
+          },
+        ],
+      });
+      clients.prRelationsClient.prompt.resolves({ value: null });
+      const sp = new URLSearchParams('domain=example.com&topicId=111');
+      const res = await handlePromptsResponses(sp, clients);
+      expect(res.status).to.equal(200);
+      expect(res.body.data).to.have.length(1);
+      expect(res.body.data[0].topicId).to.equal('111');
+      expect(res.body.total).to.equal(1);
+      // Guards the relation-call reduction this filter exists for: filtering must happen
+      // BEFORE the relation fan-out, not after — both fixture prompts have a complete
+      // relation identity, so an implementation that fetched relations for both and only
+      // filtered the RESPONSE afterward would still pass the assertions above.
+      expect(clients.prRelationsClient.prompt.callCount).to.equal(1);
+      expect(clients.prRelationsClient.prompt.getCall(0).args[0]).to.include({
+        promptHash: 'h1', serpId: 's1', topicId: '111',
+      });
+    });
+
+    it('rejects a malformed topicId instead of silently matching nothing', async () => {
+      const sp = new URLSearchParams('domain=example.com&topicId=abc');
+      const res = await handlePromptsResponses(sp, clients);
+      expect(res.status).to.equal(400);
+      expect(res.body.error).to.equal('invalid_topic_ids');
+      expect(clients.promptClient.prompts.called).to.be.false;
+    });
+
+    // This endpoint's contract is singular topicId only, not a batch. resolveTopicIds (the
+    // shared validator) ALSO reads repeated topicIds -- if that param were forwarded to it
+    // bare, a caller sending topicIds would silently turn on undocumented multi-topic
+    // filtering. Confirms only the singular topicId is honored.
+    it('ignores repeated topicIds and filters by the singular topicId only', async () => {
+      clients.promptClient.prompts.resolves({
+        prompts: [
+          {
+            prompt: 'best seo tools for 2026', promptHash: 'h1', serpId: 's1', topicName: 'SEO', topicId: '111', llm: 1, mentionedBrandsCount: 1, sourcesCount: 1,
+          },
+          {
+            prompt: 'weather forecast', promptHash: 'h2', serpId: 's2', topicName: 'Weather', topicId: '222', llm: 1, mentionedBrandsCount: 1, sourcesCount: 1,
+          },
+        ],
+      });
+      clients.prRelationsClient.prompt.resolves({ value: null });
+      const sp = new URLSearchParams('domain=example.com&topicId=111&topicIds=222');
+      const res = await handlePromptsResponses(sp, clients);
+      expect(res.status).to.equal(200);
+      expect(res.body.data).to.have.length(1);
+      expect(res.body.data[0].topicId).to.equal('111');
+    });
+
     it('skips relation fetch when promptHash/serpId/topicId missing', async () => {
       clients.promptClient.prompts.resolves({
         prompts: [{
