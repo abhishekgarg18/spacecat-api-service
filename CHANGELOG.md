@@ -1,3 +1,10 @@
+# [1.938.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.937.1...v1.938.0) (2026-11-09)
+
+
+### Features
+
+* **serenity:** add topic -> cited-source-domains endpoint ([#16](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/16)) ([58964a6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/58964a6a0f276d01d4ba85f885f01948f4ec3206))
+
 ## [1.937.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.937.0...v1.937.1) (2026-11-09)
 
 
