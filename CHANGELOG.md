@@ -1,3 +1,10 @@
+# [1.937.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.936.1...v1.937.0) (2026-11-09)
+
+
+### Features
+
+* **llmo:** accept topicId filter on ai-visibility prompts/responses ([#15](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/15)) ([180edf0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/180edf037f73eb7ccb4661f640754b6dca9dd771))
+
 ## [1.936.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.936.0...v1.936.1) (2026-11-09)
 
 
