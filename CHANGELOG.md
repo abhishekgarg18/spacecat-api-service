@@ -1,3 +1,11 @@
+# [1.939.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.938.0...v1.939.0) (2026-11-09)
+
+
+### Features
+
+* **feature-flags:** add bulk enable/disable for every organization on a product ([#412](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/412)) ([9f07fbe](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9f07fbe1bfaff61c2cef1eb41d81852a281c7e17)), closes [mysticat-architecture#207](https://github.com/mysticat-architecture/issues/207) [Hi#level](https://github.com/Hi/issues/level) [mysticat-architecture#207](https://github.com/mysticat-architecture/issues/207)
+* **llmo:** redirect dismiss/approve write-back to Mystique once a brand is cut over ([#411](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/411)) ([b61d87c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b61d87cbf1891bfed35558b12616aeb6976b77f9)), closes [Hi#level](https://github.com/Hi/issues/level) [mysticat-architecture#207](https://github.com/mysticat-architecture/issues/207)
+
 # [1.938.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.937.1...v1.938.0) (2026-11-09)
 
 
