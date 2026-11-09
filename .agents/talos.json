@@ -3,6 +3,9 @@
     "comments": "concise",
     "theme": "off"
   },
+  "test-quality": {
+    "enabled": true
+  },
   "ai-approval": {
     "ineligible-paths": [
       "!**/AGENTS.md",
