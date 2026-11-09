@@ -1,3 +1,10 @@
+# [1.936.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.935.0...v1.936.0) (2026-11-09)
+
+
+### Features
+
+* **geo-experiments:** expose IME publishing authority (LLMO-9449) ([#405](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/405)) ([2dd1c90](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2dd1c904d324b2040f7429c30a4a3d5db9b8d632)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.935.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.934.0...v1.935.0) (2026-11-09)
 
 
