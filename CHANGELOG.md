@@ -1,3 +1,10 @@
+## [1.937.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.937.0...v1.937.1) (2026-11-09)
+
+
+### Bug Fixes
+
+* preserve workspace CORS preflights (LLMO-9097) ([0040676](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/004067626b4d8992212b8e75ba68fbf07e396201))
+
 # [1.937.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.936.1...v1.937.0) (2026-11-09)
 
 
