@@ -1,3 +1,10 @@
+# [1.934.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.933.0...v1.934.0) (2026-11-09)
+
+
+### Features
+
+* **serenity:** add workspace-scoped async management | LLMO-9097 ([#393](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/393)) ([c2e5116](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c2e5116b933ad17bb5d9d2e4bfd7ebff48b462cf)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.933.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.932.0...v1.933.0) (2026-11-08)
 
 
