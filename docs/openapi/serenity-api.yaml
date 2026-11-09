@@ -2421,6 +2421,20 @@ v2-serenity-activate:
       sharing-policy and site-ownership conflicts return specific HTTP 409 responses
       instead of suggesting a blind retry. An already-active brand re-supplying
       markets is never downgraded (other incomplete outcomes are reported as 207).
+
+      Shared-primary admission runs before workspace or project mutation and is
+      revalidated by the final transactional writer. Eligible same-organization
+      siblings may share an occupied primary site only with organization-only
+      `LLMO/shared_primary_sites=true`, effective Serenity, distinct Semrush
+      workspaces and current environment/org/site qualification for the exact
+      owner cohort. This is point-in-time admission, not a vendor reservation.
+      Preflight rejects disabled/ineligible sharing with 409 and unavailable
+      qualification/admission with 503, before vendor work.
+      Late failures retain the existing 409 or pending/502 and active/207
+      partial-state contracts, including per-market outcomes. A sub-workspace-only
+      activation may report `provisioningPending` and `semrushSubWorkspaceId`
+      while the brand stays pending. Reload before recovery; upstream work is not
+      automatically deleted. Binding admission does not retire execution guards.
     operationId: activateSerenityBrand
     security:
       - session_token: []
@@ -2474,9 +2488,8 @@ v2-serenity-activate:
         description: Organization, brand, or parent workspace not found, or serenity is not active for the organization.
       '409':
         description: >-
-          Either (a) the primary domain is already another brand's primary
-          site (legacy `brand_base_site_conflict` or current `siteUrlTaken`,
-          including `brands_base_site_unique`): the brand retains its status and
+          Either (a) a legacy storage contract reports `brand_base_site_conflict`
+          or `siteUrlTaken`: the brand retains its status and
           the body carries `error: serenityActivationSiteConflict` plus the per-market
           outcomes — the operator must choose a different primary URL; or (b)
           an active brand already has the same normalized name
@@ -2487,7 +2500,9 @@ v2-serenity-activate:
           (`error: shared_sites_not_enabled`) or its eligibility requirements are
           not met (`error: shared_site_not_eligible`), preserving the typed policy
           message rather than returning partial success or suggesting a blind retry.
-          These storage conflicts retain the brand's status and per-market outcomes.
+          Qualified occupied targets are not rejected solely for having a sibling.
+          Preflight policy denials precede vendor work. Late storage conflicts
+          retain the brand's status and per-market outcomes.
           Also returned for
           misconfiguration: the brand's sub-workspace equals the organization parent
           workspace (refused to avoid acting on the shared parent pool). Also returned
@@ -2519,10 +2534,17 @@ v2-serenity-activate:
                 - { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '503':
         description: >-
+          Admission failed closed before vendor work because current qualification
+          is unavailable (`shared_site_qualification_unavailable`) or the
+          transactional admission service is unavailable
+          (`shared_site_admission_unavailable`). Transient admission failures
+          include `retryable: true`; absent RPC capability includes
+          `retryable: false` and requires a compatible deployment.
+          Qualification must be restored before retrying a qualification rejection.
           Provisioning is paused by the operator (`SERENITY_ASYNC_PROVISIONING_PAUSED`) and
           this request would have started an async provisioning attempt (error
           `semrushProvisioningPaused`). Returned before any write; retry after the
-          `Retry-After` header. Never served by the synchronous path.
+          `Retry-After` header. The paused response is never served by the synchronous path.
           Also returned when the capability store could not be read to authorize the write (body
           message: "Authorization service unavailable").
         headers:
@@ -2531,7 +2553,21 @@ v2-serenity-activate:
             schema: { type: integer }
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityProvisioningPaused' }
+            schema:
+              anyOf:
+                - { $ref: './schemas.yaml#/SerenityProvisioningPaused' }
+                - { $ref: './schemas.yaml#/SerenityErrorResponse' }
+            examples:
+              missingAdmissionCapability:
+                value:
+                  message: Primary-site admission capability is unavailable.
+                  error: shared_site_admission_unavailable
+                  retryable: false
+              transientAdmissionUnavailable:
+                value:
+                  message: Primary-site admission is temporarily unavailable.
+                  error: shared_site_admission_unavailable
+                  retryable: true
       '504':
         description: >-
           The sub-workspace remained in a transient provisioning state until the

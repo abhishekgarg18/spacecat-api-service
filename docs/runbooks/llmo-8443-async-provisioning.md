@@ -166,23 +166,32 @@ A user Retry keeps its fresh budget. The pause switch still answers 503 before a
 
 ## Metrics
 
-Emitted as CloudWatch EMF from the worker and, for `ProvisioningRequestRefused`, from the request path; namespace `Mysticat/SerenityProvisioning`, all `Count`,
+Emitted as CloudWatch EMF from the worker and its pre-dispatch runner and, for `ProvisioningRequestRefused`, from the request path; namespace `Mysticat/SerenityProvisioning`, all `Count`,
 dimension `Environment` plus the listed one. Dimensions are fixed vocabularies; brand, organization,
 attempt and workspace ids appear only in log fields.
 
 | Metric | Dimension | Meaning |
 |---|---|---|
-| `ProvisioningTerminalFailure` | `Reason`: `workspace-terminal`, `admission-refused`, `pointer-refused`, `requeue-exhausted`, `repair-pointer-changed`, `unexpected-error`, `candidate-persist-lost-existing-pointer`, `candidate-persist-lost-pre-poll`, `workspace-id-conflict`, `dead-pointer-not-cleared`, `candidate-persist-lost-replacement` | An attempt was failed. A stand-down whose failure write misses (a newer attempt owns the row) is not counted. |
+| `ProvisioningTerminalFailure` | `Reason`: `workspace-terminal`, `admission-refused`, `qualification-unavailable`, `pre-dispatch-reauth`, `pointer-refused`, `requeue-exhausted`, `repair-pointer-changed`, `unexpected-error`, `candidate-persist-lost-existing-pointer`, `candidate-persist-lost-pre-poll`, `workspace-id-conflict`, `dead-pointer-not-cleared`, `candidate-persist-lost-replacement` | An attempt failed or the outer catch attempted its guarded failure write; the counter alone does not prove that write won its CAS, except `pre-dispatch-reauth`, emitted only after a successful guarded write. Stand-down paths: a stand-down whose failure write misses (a newer attempt owns the row) is not counted. |
 | `ProvisioningRequeueExhausted` | none | The attempt reached `MAX_PROVISION_REQUEUE_DEPTH` without settling (also counted above as `requeue-exhausted`). |
 | `ProvisioningCleanupFailed` | `Phase` (the cleanup phase literal) | Emptying a sub-workspace failed and was swallowed (`emptyWorkspaceBestEffort`). A shell may be leaking. The log line is `serenity: failed to empty sub-workspace`. |
 | `ProvisioningGuardUnreadable` | none | A chained job gave up after 5 unreadable brand-state reads (`brand_state_unreadable`). |
 | `ProvisioningSuperseded` | `Reason`: the table above | A worker stood down. |
 | `ProvisioningReplacement` | none | The worker replaced a dead sub-workspace pointer with a fresh candidate (a budgeted replacement attempt). |
+| `ProvisioningCandidateHeld` | none | A typed pre-vendor admission failure retained an existing later-hop candidate without cleanup. Unclassified throws also retain the candidate but log `provision-workspace-job: unclassified admission error; candidate retained`, not this counter. There is no automatic requeue or cleanup permission implied by this metric. |
 | `ProvisioningRequestRefused` | `Reason`: `paused`, `replay-not-ready`, `missing-audience-header`, `live-attempt`, `repair-conflict-pre-check`, `repair-conflict-post-mint` | EMITTED FROM THE REQUEST PATH, not the worker: a provisioning request was refused before it started an attempt. |
 
-`unexpected-error` is counted when the outer catch records failure, which also rethrows so the async
-job goes `FAILED`. A chained-job enqueue failure after a successful promotion is not a provisioning
-failure and is not counted.
+Before successful promotion, and when the writer is available, the outer catch attempts the guarded
+failure write and counts `qualification-unavailable` for `shared_site_qualification_unavailable`,
+`admission-refused` for other typed admission errors with a 4xx status, and `unexpected-error` for all
+other errors (including infrastructure 503s). It rethrows the original error so the async job goes
+`FAILED`; the counter does not prove the failure write's CAS succeeded. A qualification gap needs
+authorized qualification publication/correction followed by an explicit Retry, not repeated hops
+against the same missing qualification. A chained-job enqueue failure after a successful promotion
+is not a provisioning failure and is not counted.
+
+`pre-dispatch-reauth` comes from the job runner before worker dispatch, only after its guarded
+failure write succeeds. It does not imply the provisioning worker ran.
 
 ### Alarms
 
@@ -194,11 +203,32 @@ repository, so none were created or verified. Suggested names:
 | `serenity-provisioning-terminal-failure` | `ProvisioningTerminalFailure` | Any sustained failures; split by `Reason` for triage. |
 | `serenity-provisioning-requeue-exhausted` | `ProvisioningRequeueExhausted` | Semrush is not settling workspaces in time. |
 | `serenity-provisioning-cleanup-failed` | `ProvisioningCleanupFailed` | A workspace shell may be orphaned and consuming allocation. |
+| `serenity-provisioning-candidate-held` | `ProvisioningCandidateHeld` | Proposed alert on any held-candidate event; dashboard by `Environment` alongside terminal failures. Investigate retained Semrush allocations rather than waiting for an explicit Retry. |
 | `serenity-provisioning-guard-unreadable` | `ProvisioningGuardUnreadable` | A chained job failed because brand state could not be read. |
 | `serenity-provisioning-superseded-volume` | `ProvisioningSuperseded` | A spike in `workspace-id-conflict` or `candidate-persist-lost-pre-poll` suggests duplicate delivery or racing attempts. `redelivery` and `attempt-no-longer-current` are expected at low volume. |
 
+`ProvisioningCandidateHeld` counts hold events, not the current backlog or its age. Its proposed
+alarm/dashboard must also surface the unclassified-admission warning above, which emits no held
+counter. Reconcile the logged brand/attempt/candidate identities against current authoritative
+state before any recovery or cleanup; the event alone grants neither permission. No automatic
+drainer or reconciliation owner/cadence is established here. Assign that ownership and cadence,
+and verify the infrastructure alarm/dashboard, before rollout; the open decisions are tracked in
+[Adobe-AEM-Sites/spacecat-api-service#327](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/327).
+
+Search for `[serenity-job-runner]` to isolate the pre-dispatch path. Two additional alertable log
+lines have no `ProvisioningTerminalFailure` counter:
+
+- `[serenity-job-runner] cannot record provisioning failure: attempt identifiers missing`
+- `[serenity-job-runner] failed to record provisioning failure on the brand row`
+
+These indicate the runner could not record the scoped brand failure, not a successful
+`pre-dispatch-reauth` write. Correlate the logged job and available attempt/brand identifiers with
+authoritative state before recovery; a terminal job alone does not prove the brand left `pending`.
+Counter splitting and the expected-customer-reauth versus IMS paging policy remain owner decisions
+tracked in issue 327; no threshold or deployed log alarm is established here.
+
 The log token `SEMRUSH_PROVISIONING_CANCEL_FAILED` (emitted by `cancelProvisioningAttemptWithRetry` in
-`brands-storage.js` when all 3 cancel tries fail) is the other alertable signal. It still embeds the
+`brands-storage.js` when all 3 cancel tries fail) is an additional alertable signal. It still embeds the
 brand id in the message text and has no metric.
 
 ## Pausing async provisioning (`SERENITY_ASYNC_PROVISIONING_PAUSED`)

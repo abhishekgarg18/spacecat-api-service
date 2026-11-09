@@ -14,17 +14,8 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import esmock from 'esmock';
+import realEsmock from 'esmock';
 
-import {
-  handleListMarketsSubworkspace,
-  handleGetMarketSubworkspace,
-  handleCreateMarketSubworkspace,
-  handleDeleteMarketSubworkspace,
-  handleListTagsSubworkspace,
-  handleListModelsSubworkspace,
-  handleUpdateModelsSubworkspace,
-} from '../../../../src/support/serenity/handlers/markets-subworkspace.js';
 import { clearTagCache } from '../../../../src/support/serenity/handlers/markets.js';
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
 import { ERROR_CODES, MainBrandBenchmarkInvariantError } from '../../../../src/support/serenity/errors.js';
@@ -32,6 +23,22 @@ import { TAG_IDS, dimensionTreeLevels, makeListProjectTagsStub } from '../fixtur
 
 use(chaiAsPromised);
 use(sinonChai);
+
+const esmock = (path, mocks, ...args) => realEsmock(path, {
+  '../../../../src/support/data-access.js': {
+    createWriterPostgrestClient: (ctx) => ctx.dataAccess?.services?.postgrestClient,
+  },
+  ...mocks,
+}, ...args);
+const {
+  handleListMarketsSubworkspace,
+  handleGetMarketSubworkspace,
+  handleCreateMarketSubworkspace,
+  handleDeleteMarketSubworkspace,
+  handleListTagsSubworkspace,
+  handleListModelsSubworkspace,
+  handleUpdateModelsSubworkspace,
+} = await esmock('../../../../src/support/serenity/handlers/markets-subworkspace.js', {});
 
 // Every generated prompt carries origin/ai and the seeded default intent
 // (Informational) plus the producing
@@ -123,6 +130,94 @@ function makeBrand({ workspaceId = WS } = {}) {
 const createBody = {
   market: 'us', languageCode: 'en', brandDomain: 'example.com', brandNames: ['B'], brandDisplayName: 'B',
 };
+
+describe('market workspace binding capability', () => {
+  it('provisions an unpersisted brand through the real handler without a binding write', async () => {
+    const transport = makeTransport({
+      listWorkspaceFamily: sinon.stub().resolves({ items: [] }),
+      createSubworkspace: sinon.stub().resolves({ id: WS }),
+    });
+    const rpc = sinon.stub().rejects(new Error('Premature binding write'));
+    const { provisionBrandSubworkspace } = await esmock('../../../../src/support/serenity/brand-provisioning.js', {
+      '../../../../src/support/serenity/workspace-resolver.js': {
+        resolveWorkspaceId: sinon.stub().resolves(PARENT),
+      },
+      '../../../../src/support/serenity/rest-transport.js': {
+        createSerenityTransport: () => transport,
+      },
+      '../../../../src/support/serenity/handlers/markets-subworkspace.js': {
+        handleCreateMarketSubworkspace,
+      },
+      '../../../../src/support/utils.js': {
+        resolveSemrushImsToken: sinon.stub().resolves('ims-token'),
+      },
+    });
+    const result = await provisionBrandSubworkspace({
+      env: { SERENITY_DEFER_PUBLISH: 'true' },
+      dataAccess: { services: { postgrestClient: { rpc } } },
+    }, {
+      spaceCatId: 'org-1',
+      brandId: BRAND,
+      brandName: 'Adobe Express',
+      market: 'us',
+      languageCode: 'en',
+      brandDomain: 'example.com',
+      modelIds: ['model-1'],
+      generateTopics: false,
+    }, log);
+    expect(result).to.include({ semrushSubWorkspaceId: WS, createdByThisRequest: true });
+    expect(transport.createSubworkspace).to.have.been.calledOnce;
+    expect(transport.createProject).to.have.been.calledOnce;
+    expect(rpc).not.to.have.been.called;
+  });
+
+  it('refuses missing RPC capability before any vendor mutation or model save', async () => {
+    const transport = makeTransport({
+      createSubworkspace: sinon.stub().resolves({ id: WS }),
+    });
+    const brand = makeBrand({ workspaceId: null });
+    const error = await handleCreateMarketSubworkspace(transport, brand, PARENT, createBody, log, null, null, { organizationId: 'org-1' }).catch((failure) => failure);
+    expect(error).to.include({
+      status: 503, code: 'shared_site_admission_unavailable', retryable: false,
+    });
+    expect(transport.createSubworkspace).not.to.have.been.called;
+    expect(transport.createProject).not.to.have.been.called;
+    expect(brand.save).not.to.have.been.called;
+  });
+  it('rejects missing explicit organization before writer capability or vendor work', async () => {
+    const sandbox = sinon.createSandbox();
+    try {
+      const transport = makeTransport({ createSubworkspace: sandbox.stub() });
+      const brand = makeBrand({ workspaceId: null });
+      const writer = sandbox.spy(() => {
+        throw new Error('Writer must not be constructed');
+      });
+      const dataAccess = {
+        get services() {
+          return writer();
+        },
+      };
+      const error = await handleCreateMarketSubworkspace(
+        transport,
+        brand,
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        { dataAccess, orgId: 'ims-org-is-not-spacecat-scope' },
+      ).catch((failure) => failure);
+      expect(error).to.include({ status: 500 });
+      expect(error.message).to.equal('Organization scope is required for workspace binding');
+      expect(writer).not.to.have.been.called;
+      expect(transport.createSubworkspace).not.to.have.been.called;
+      expect(transport.createProject).not.to.have.been.called;
+      expect(brand.save).not.to.have.been.called;
+    } finally {
+      sandbox.restore();
+    }
+  });
+});
 
 // A BrandSemrushProject mapping row stub for siteId-enrichment tests.
 function bspRow({
@@ -346,6 +441,249 @@ describe('markets-subworkspace handlers', () => {
   });
 
   describe('handleCreateMarketSubworkspace', () => {
+    const ROUTE_ORG = '11111111-1111-4111-8111-111111111111';
+    const PRIMARY_SITE = '22222222-2222-4222-8222-222222222222';
+    const SAVED_VERSION = '2026-10-20T12:00:00.000Z';
+
+    function admissionClient(error = null) {
+      const current = {
+        id: BRAND,
+        organization_id: ROUTE_ORG,
+        site_id: PRIMARY_SITE,
+        status: 'pending',
+        updated_at: SAVED_VERSION,
+        semrush_sub_workspace_id: null,
+      };
+      const brandQuery = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: current, error: null }),
+      };
+      const siteQuery = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: { id: PRIMARY_SITE }, error: null }),
+      };
+      const rpc = sinon.stub().resolves({
+        data: error ? null : {
+          admitted: true,
+          expected_updated_at: SAVED_VERSION,
+          qualification_revision: 'qualified-market-revision',
+        },
+        error,
+      });
+      const client = {
+        from: sinon.stub().callsFake((table) => {
+          expect(['brands', 'sites']).to.include(table);
+          return table === 'brands' ? brandQuery : siteQuery;
+        }),
+        rpc,
+      };
+      return {
+        client, brandQuery, siteQuery,
+      };
+    }
+
+    ['pending', 'active'].forEach((brandStatus) => {
+      [
+        ['shared_site_not_eligible', 'PT409', 409],
+        ['shared_site_qualification_unavailable', 'PT503', 503],
+      ].forEach(([code, sqlCode, status]) => {
+        it(`denies ${brandStatus} single-market provisioning on ${code} before any vendor call`, async () => {
+          const transport = makeTransport();
+          const brand = Object.assign(makeBrand({ workspaceId: null }), {
+            getStatus: () => brandStatus,
+            getOrganizationId: () => 'untrusted-model-org',
+          });
+          const { client, brandQuery, siteQuery } = admissionClient({
+            code: sqlCode, message: code,
+          });
+          await expect(handleCreateMarketSubworkspace(
+            transport,
+            brand,
+            PARENT,
+            createBody,
+            log,
+            null,
+            null,
+            {
+              organizationId: ROUTE_ORG,
+              env: { AWS_ENV: 'stage' },
+              dataAccess: { services: { postgrestClient: client } },
+            },
+          )).to.be.rejected.and.eventually.include({ status, code });
+          expect(client.rpc).to.have.been.calledOnceWith(
+            'wrpc_admit_brand_primary_binding',
+            sinon.match({
+              p_organization_id: ROUTE_ORG,
+              p_brand_id: BRAND,
+              p_site_id: PRIMARY_SITE,
+              p_status: brandStatus,
+              p_environment: 'stage',
+              p_provisioning: true,
+              p_expected_updated_at: SAVED_VERSION,
+            }),
+          );
+          expect(brandQuery.eq).to.have.been.calledWithExactly('organization_id', ROUTE_ORG);
+          expect(siteQuery.eq).to.have.been.calledWithExactly('organization_id', ROUTE_ORG);
+          Object.values(transport).forEach((method) => expect(method).not.to.have.been.called);
+          expect(brand.save).not.to.have.been.called;
+        });
+      });
+    });
+
+    it('fails closed before RPC or vendor calls when single-market organization scope is missing', async () => {
+      const transport = makeTransport();
+      const brand = makeBrand({ workspaceId: null });
+      const { client } = admissionClient();
+      await expect(handleCreateMarketSubworkspace(
+        transport,
+        brand,
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        { dataAccess: { services: { postgrestClient: client } } },
+      )).to.be.rejectedWith('Organization scope is required for workspace binding')
+        .and.eventually.include({ status: 500 });
+      expect(client.from).not.to.have.been.called;
+      expect(client.rpc).not.to.have.been.called;
+      Object.values(transport).forEach((method) => expect(method).not.to.have.been.called);
+      expect(brand.save).not.to.have.been.called;
+    });
+
+    it('never uses an alert-only IMS organization as the binding organization scope', async () => {
+      const transport = makeTransport();
+      const brand = makeBrand({ workspaceId: null });
+      const { client } = admissionClient();
+      const error = await handleCreateMarketSubworkspace(
+        transport,
+        brand,
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        {
+          orgId: '1234567890ABCDEF12345678@AdobeOrg',
+          dataAccess: { services: { postgrestClient: client } },
+        },
+      ).catch((failure) => failure);
+      expect(error).to.include({ status: 500, message: 'Organization scope is required for workspace binding' });
+      expect(client.from).not.to.have.been.called;
+      expect(client.rpc).not.to.have.been.called;
+      Object.values(transport).forEach((method) => expect(method).not.to.have.been.called);
+      expect(brand.save).not.to.have.been.called;
+    });
+
+    it('enriches writer-construction diagnostics without changing the exact typed failure', async () => {
+      const transport = makeTransport();
+      const brand = makeBrand({ workspaceId: null });
+      const bindingLog = { ...log, error: sinon.stub() };
+      const failure = Object.assign(new Error('Writer-consistent PostgREST routing is unsupported'), {
+        status: 503, code: 'shared_site_admission_unavailable', retryable: false,
+      });
+      const { handleCreateMarketSubworkspace: createMarket } = await esmock(
+        '../../../../src/support/serenity/handlers/markets-subworkspace.js',
+        {
+          '../../../../src/support/data-access.js': {
+            createWriterPostgrestClient: sinon.stub().throws(failure),
+          },
+        },
+      );
+      const error = await createMarket(
+        transport,
+        brand,
+        PARENT,
+        createBody,
+        bindingLog,
+        null,
+        null,
+        { organizationId: ROUTE_ORG },
+      ).catch((thrown) => thrown);
+      expect(error).to.equal(failure);
+      expect(error).to.include({ status: 503, code: failure.code, retryable: false });
+      expect(bindingLog.error).to.have.been.calledOnceWithExactly(
+        '[llmo-8301] writer unavailable at market binding boundary',
+        {
+          organizationId: ROUTE_ORG,
+          brandId: BRAND,
+          siteId: null,
+          code: failure.code,
+          status: 503,
+        },
+      );
+      Object.values(transport).forEach((method) => expect(method).not.to.have.been.called);
+      expect(brand.save).not.to.have.been.called;
+    });
+
+    it('persists the single-market pointer using route scope and the admitted revision and version', async () => {
+      const transport = makeTransport();
+      const brand = Object.assign(makeBrand({ workspaceId: null }), {
+        getStatus: () => 'pending',
+        getOrganizationId: () => 'untrusted-model-org',
+      });
+      const { client } = admissionClient();
+      const bindingResult = {
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({
+          data: { semrush_sub_workspace_id: WS, updated_at: '2026-10-20T12:00:01.000Z' },
+          error: null,
+        }),
+      };
+      client.rpc.withArgs('wrpc_write_brand_primary_binding').returns(bindingResult);
+      const stopAfterPointer = new Error('stop after pointer persistence');
+      const ensureSubworkspace = sinon.stub().callsFake(async (...args) => {
+        await args[6].persistBinding(brand, WS);
+        throw stopAfterPointer;
+      });
+      const { handleCreateMarketSubworkspace: createMarket } = await esmock(
+        '../../../../src/support/serenity/handlers/markets-subworkspace.js',
+        {
+          '../../../../src/support/serenity/workspace-lifecycle.js': { ensureSubworkspace },
+        },
+      );
+      await expect(createMarket(
+        transport,
+        brand,
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        {
+          organizationId: ROUTE_ORG,
+          env: { AWS_ENV: 'stage' },
+          dataAccess: { services: { postgrestClient: client } },
+        },
+      )).to.be.rejectedWith(stopAfterPointer);
+      expect(ensureSubworkspace).to.have.been.calledOnce;
+      expect(client.rpc).to.have.been.calledTwice;
+      expect(client.rpc.secondCall.args).to.deep.equal([
+        'wrpc_write_brand_primary_binding',
+        {
+          p_organization_id: ROUTE_ORG,
+          p_brand_id: BRAND,
+          p_site_id: PRIMARY_SITE,
+          p_status: 'pending',
+          p_expected_updated_at: SAVED_VERSION,
+          p_qualification_revision: 'qualified-market-revision',
+          p_environment: 'stage',
+          p_metadata: { semrush_sub_workspace_id: WS },
+          p_updated_by: 'serenity-activate',
+          p_operation: 'update',
+        },
+      ]);
+      expect(bindingResult.select).to.have.been.calledOnceWithExactly(
+        'semrush_sub_workspace_id, updated_at',
+      );
+      expect(brand.getSemrushSubWorkspaceId()).to.equal(WS);
+      expect(brand.save).not.to.have.been.called;
+      Object.values(transport).forEach((method) => expect(method).not.to.have.been.called);
+    });
+
     it('reports an accepted start as pending without claiming publication', async () => {
       const transport = makeTransport();
       const brand = makeBrand();

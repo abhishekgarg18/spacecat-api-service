@@ -10,6 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
+import { randomUUID } from 'node:crypto';
 import { composeBaseURL, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from './utils.js';
@@ -29,6 +30,10 @@ import {
 import { sanitizeRegions } from './customer-config-mapper.js';
 import { dedupeAliases } from './serenity/aliases.js';
 import { normalizeCompetitorInputs, normalizeCompetitorUrl } from './competitor-url.js';
+import {
+  admitPrimarySiteBinding, isPrimarySiteAdmissionError, primarySiteAdmissionError,
+  writePrimarySiteBinding,
+} from './primary-site-admission.js';
 
 export const BRAND_SITE_AMBIGUOUS_CODE = 'brand_site_ambiguous';
 export const BRAND_SITE_AMBIGUOUS_MESSAGE = 'Multiple active primary brands; an explicit brand ID is required';
@@ -50,10 +55,116 @@ const CONFIGURATION_COLLECTIONS = [
   'brandAliases', 'competitors', 'relatedBrands', 'socialAccounts', 'earnedContent',
 ];
 
+// Ordinary p_metadata contract: mysticat-data-service migration
+// 20261020160000_brand_primary_binding_admission.sql; binding/provisioning keys are RPC-owned.
+const ORDINARY_BINDING_METADATA_KEYS = new Set([
+  'name', 'origin', 'description', 'vertical', 'regions', 'earned_sources', 'social',
+  'created_by', 'semrush_sub_workspace_id', 'brand_context', 'brand_context_status',
+  'mention_sentiment_guidance', 'business_goals',
+]);
+
+export function ordinaryBindingMetadata(row) {
+  return Object.fromEntries(Object.entries(row).filter(
+    ([key]) => ORDINARY_BINDING_METADATA_KEYS.has(key),
+  ));
+}
+
 function brandLookupError(message, cause) {
   return Object.assign(new Error(message, { cause }), {
     brandLookupCategory: 'postgrest_failure',
   });
+}
+
+/**
+ * Persist the Semrush pointer without changing customer configuration geography,
+ * then refresh the shared Brand model for subsequent status saves.
+ *
+ * @param {object} brand
+ * @param {string} workspaceId
+ * @param {object} postgrestClient
+ * @param {object} [options]
+ * @param {string} [options.organizationId]
+ * @param {string} [options.environment]
+ * @param {string|null} [options.qualificationRevision]
+ * @param {string|null} [options.expectedUpdatedAt]
+ * @param {object} [options.log]
+ */
+export async function persistSemrushBrandBinding(
+  brand,
+  workspaceId,
+  postgrestClient,
+  {
+    organizationId, environment, qualificationRevision, expectedUpdatedAt, log = console,
+  } = {},
+) {
+  if (!hasText(organizationId)) {
+    throw new ErrorWithStatusCode('Organization scope is required for workspace binding', 500);
+  }
+  if (!hasText(workspaceId) || !/^[\w-]+$/.test(workspaceId)) {
+    throw new Error('Failed to persist brand binding: workspace id has an unexpected shape');
+  }
+  const { data: current, error: readError } = await postgrestClient.from('brands')
+    .select('organization_id, site_id, status, updated_at, semrush_sub_workspace_id')
+    .eq('organization_id', organizationId).eq('id', brand.getId())
+    .neq('status', 'deleted')
+    .maybeSingle();
+  if (readError) {
+    throw primarySiteAdmissionError({
+      organizationId,
+      brandId: brand.getId(),
+      siteId: null,
+      log,
+      diagnostic: 'workspace-binding snapshot unavailable',
+    }, readError);
+  }
+  if (!current) {
+    throw primarySiteAdmissionError({
+      organizationId, brandId: brand.getId(), siteId: null, log,
+    }, new Error('brand_not_found'));
+  }
+  if (current.semrush_sub_workspace_id != null
+    && current.semrush_sub_workspace_id !== workspaceId) {
+    throw Object.assign(new Error('The brand was bound to a different Semrush workspace in the meantime - reload and retry.'), {
+      status: 409, code: 'brand_binding_conflict',
+    });
+  }
+  const { data, error } = await writePrimarySiteBinding({
+    organizationId,
+    brandId: brand.getId(),
+    siteId: current.site_id,
+    status: current.status,
+    expectedUpdatedAt: expectedUpdatedAt === undefined ? current.updated_at : expectedUpdatedAt,
+    metadata: { semrush_sub_workspace_id: workspaceId },
+    operation: 'update',
+    updatedBy: 'serenity-activate',
+    environment,
+    qualificationRevision,
+    postgrestClient,
+    log,
+    select: 'semrush_sub_workspace_id, updated_at',
+  });
+  if (error?.code === '23505' && error.message?.includes('brands_base_site_unique')) {
+    // Compatibility only: supported older schemas can still report this legacy constraint.
+    throw Object.assign(new Error('This site is already the primary URL for another brand'), {
+      status: 409, code: 'siteUrlTaken',
+    });
+  }
+  if (error?.code === '23505' && error.message?.includes('semrush_sub_workspace_id')) {
+    throw Object.assign(new Error('Workspace id already claimed by another brand/attempt'), {
+      status: 409, code: 'semrush_workspace_id_conflict',
+    });
+  }
+  if (error?.code === '23514' && error.message?.includes('chk_active_brand_has_site_id')) {
+    // eslint-disable-next-line no-use-before-define -- hoisted function declaration
+    rethrowCheckViolation(error, 'Cannot persist workspace binding');
+  }
+  if (error || !data?.updated_at || data.semrush_sub_workspace_id !== workspaceId) {
+    throw primarySiteAdmissionError({
+      organizationId, brandId: brand.getId(), siteId: current.site_id, log,
+    }, error || new Error('Workspace binding was not confirmed by the writer'));
+  }
+  brand.setSemrushSubWorkspaceId(data.semrush_sub_workspace_id);
+  return data;
 }
 
 /**
@@ -734,10 +845,13 @@ async function assertSiteBelongsToOrg(postgrestClient, siteId, organizationId, b
     .eq('organization_id', organizationId)
     .maybeSingle();
   if (anchorSiteError) {
-    log.error('[llmo-8295] primary-site organization lookup failed', {
-      organizationId, siteId, brandLabel, error: anchorSiteError.message,
-    });
-    throw new Error('Failed to verify primary-site organization', { cause: anchorSiteError });
+    throw primarySiteAdmissionError({
+      organizationId,
+      brandId: brandLabel,
+      siteId,
+      log,
+      diagnostic: 'primary-site organization lookup failed',
+    }, anchorSiteError);
   }
   if (!anchorSite) {
     // Plain ASCII (no em dash) to match this file's other thrown, client-facing
@@ -749,7 +863,7 @@ async function assertSiteBelongsToOrg(postgrestClient, siteId, organizationId, b
     // ASCII too rather than leaning on that alone.
     const err = new Error(
       `Cannot anchor brand "${brandLabel}" to site ${siteId}: that site `
-      + `does not exist, or does not belong to organization ${organizationId}.`,
+      + 'does not exist, or does not belong to the requested organization.',
     );
     err.status = 409;
     err.code = BRAND_SITE_ORG_MISMATCH;
@@ -835,7 +949,7 @@ async function findExistingBrandByName(
   log,
   { includeDeleted = false, withBrandContext = false } = {},
 ) {
-  const columns = 'id, site_id, status, semrush_sub_workspace_id, created_by, semrush_provisioning_status';
+  const columns = 'id, site_id, status, semrush_sub_workspace_id, created_by, updated_at, semrush_provisioning_status';
   let query = postgrestClient
     .from('brands')
     .select(withBrandContext ? `${columns}, brand_context` : columns)
@@ -894,8 +1008,8 @@ export async function prepareBrandCompetitors({
 }
 
 /**
- * Temporary pre-vendor guard until LLMO-8301 removes uniqueness with transactional
- * enforcement. The rollout flag alone must never admit an occupied target.
+ * Authoritative point-in-time admission before vendor preparation; the final
+ * transaction must revalidate the returned qualification revision and version.
  * By-name upserts preserve an existing anchor; promotions still require admission.
  *
  * @param {object} params
@@ -907,55 +1021,106 @@ export async function prepareBrandCompetitors({
  * @param {boolean} [params.provisioning=false] - May establish a first Semrush workspace
  * @param {object} params.postgrestClient
  * @param {object} params.log - Structured request logger
- * @returns {Promise<object|null>} Existing by-name identity for create-only provisioning.
+ * @param {string} [params.environment] - Trusted backend environment.
+ * @param {string} [params.candidateBrandId] - Server-generated create identity.
+ * @param {boolean} [params.withAdmission=false] - Include the final-write admission snapshot.
+ * @param {string} [params.expectedUpdatedAt] - Caller version, checked before vendor work.
  */
 export async function assertPrimarySiteAvailable({
   organizationId, siteId, brandId, brandName, brandStatus,
   provisioning = false, postgrestClient, log,
+  environment, candidateBrandId = brandId || randomUUID(), withAdmission = false,
+  expectedUpdatedAt,
 }) {
   requirePrimarySiteLogger(log);
   let candidateId = brandId;
   let effectiveSiteId = siteId;
   let existing = null;
+  let restoringBrand = null;
   if (hasText(brandName)) {
-    existing = await findExistingBrandByName(organizationId, brandName, postgrestClient, log);
+    const persisted = await findExistingBrandByName(
+      organizationId,
+      brandName,
+      postgrestClient,
+      log,
+      { includeDeleted: true },
+    );
+    existing = persisted?.status === 'deleted' ? null : persisted;
+    restoringBrand = persisted?.status === 'deleted' && !provisioning ? persisted : null;
     if (hasText(existing?.site_id)) {
       // Unknown internal statuses still require admission; persisted Slack drafts stay pending.
       const requestedPending = resolveBrandUpsertStatus(existing, brandStatus) === 'pending';
       const promotion = existing.status === 'pending' && !requestedPending;
-      // LLMO-8301 must remove this guard with the uniqueness-index transition.
       const firstWorkspace = provisioning && !requestedPending && existing.status === 'active'
         && existing.semrush_sub_workspace_id == null;
       if (!promotion && !firstWorkspace) {
         // Preserve legacy re-saves; upsertBrand still rejects active-to-pending demotion.
-        return existing;
+        return withAdmission
+          ? {
+            existing, candidateId: existing.id, siteId: existing.site_id, admission: null,
+          } : existing;
       }
       // Upsert preserves the saved anchor, so admission must not use a different request siteId.
       effectiveSiteId = existing.site_id;
     }
-    candidateId = existing?.id;
+    candidateId = existing?.id || restoringBrand?.id || candidateBrandId;
+  } else if (hasText(brandId)) {
+    const { data, error } = await postgrestClient.from('brands')
+      .select('id, site_id, status, semrush_sub_workspace_id, updated_at')
+      .eq('organization_id', organizationId).eq('id', brandId)
+      .neq('status', 'deleted')
+      .maybeSingle();
+    if (error) {
+      throw brandLookupError('Failed to read brand before primary-site admission', error);
+    }
+    if (!data) {
+      throw Object.assign(new Error('Brand not found'), { status: 404, code: 'brand_not_found' });
+    }
+    existing = data;
+    effectiveSiteId = siteId ?? data.site_id;
   }
   if (!hasText(effectiveSiteId)) {
-    return existing;
+    return withAdmission
+      ? {
+        existing,
+        candidateId: restoringBrand ? null : candidateId || candidateBrandId,
+        siteId: null,
+        admission: null,
+      } : existing;
   }
   const brandLabel = brandName || candidateId;
   await assertSiteBelongsToOrg(postgrestClient, effectiveSiteId, organizationId, brandLabel, log);
-  const owners = await listPrimarySiteOwners(organizationId, effectiveSiteId, postgrestClient, log);
-  if (owners.some((owner) => owner.id !== candidateId)) {
-    log.warn('[llmo-8295] rejected occupied primary site before vendor mutation', {
-      organizationId, siteId: effectiveSiteId, brandId: candidateId,
-    });
-    const error = new Error('This site is already the primary URL for another brand');
-    error.status = 409;
-    error.code = 'siteUrlTaken';
-    throw error;
-  }
-  return existing;
+  const admission = await admitPrimarySiteBinding({
+    organizationId,
+    brandId: candidateId || candidateBrandId,
+    siteId: effectiveSiteId,
+    status: hasText(brandName) ? resolveBrandUpsertStatus(existing, brandStatus)
+      : (brandStatus || 'active'),
+    expectedUpdatedAt: expectedUpdatedAt
+      ?? existing?.updated_at ?? restoringBrand?.updated_at ?? null,
+    metadata: {
+      ...(hasText(brandName) ? { name: brandName } : {}),
+      ...(existing ? { semrush_sub_workspace_id: existing.semrush_sub_workspace_id } : {}),
+    },
+    provisioning,
+    environment,
+    postgrestClient,
+    log,
+  });
+  return withAdmission
+    ? {
+      existing,
+      candidateId: restoringBrand ? null : candidateId || candidateBrandId,
+      siteId: effectiveSiteId,
+      admission,
+    }
+    : existing;
 }
 
 /**
- * Preflight for shared primary bindings, including pending owners. The DB must
- * enforce the same policy transactionally before brands_base_site_unique is dropped.
+ * Legacy diagnostic preflight, including pending owners; not a sharing authorization.
+ * @deprecated Binding writers must use the transactional admission/write seam.
+ * Legacy export/test removal: Adobe-AEM-Sites/spacecat-api-service#325.
  *
  * @param {object} params
  * @param {string} params.organizationId
@@ -3066,6 +3231,9 @@ export async function assertNoDuplicateActiveBrandName({
  *   pointer to persist atomically; null preserves an existing workspace binding.
  * @param {string|null} [params.expectedSemrushSubWorkspaceId] - Trusted pre-vendor
  *   binding snapshot; omitted for metadata-only callers.
+ * @param {string} [params.environment] - Trusted backend environment.
+ * @param {object} [params.admission] - Authoritative pre-vendor snapshot.
+ * @param {boolean} [params.provisioningStage=false] - Pending/no-pointer async sentinel staging.
  * @returns {Promise<object>} Created/updated brand in V2 config shape
  */
 export async function upsertBrand({
@@ -3085,6 +3253,9 @@ export async function upsertBrand({
   forceBrandId = null,
   semrushSubWorkspaceId = null,
   expectedSemrushSubWorkspaceId,
+  environment,
+  admission,
+  provisioningStage = false,
 }) {
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
@@ -3226,7 +3397,7 @@ export async function upsertBrand({
     updated_by: updatedBy,
   };
   // Creation provenance survives subsequent Brandalf upserts and operator edits.
-  if (!existing && hasText(createdBy)) {
+  if (!existing && !resurrecting && hasText(createdBy)) {
     row.created_by = createdBy;
   }
 
@@ -3317,50 +3488,43 @@ export async function upsertBrand({
     row.site_id = existing.site_id;
   }
 
-  // Disabling new sharing must not reject re-saves of an unchanged binding.
-  const needsSharedSiteAdmission = wantsNewAnchor
-    || (status === 'active' && existing?.status !== 'active')
-    || changingWorkspace;
-  if (status !== 'deleted' && needsSharedSiteAdmission) {
-    await assertSharedPrimarySiteEligible({
-      organizationId,
-      siteId: row.site_id,
-      brandId: existing?.id || forceBrandId,
-      semrushSubWorkspaceId: row.semrush_sub_workspace_id ?? binding,
-      postgrestClient,
-      log,
-    });
-  }
-
   const target = existing || (resurrecting ? persisted : null);
-  const writeExisting = (bound) => {
-    let query = postgrestClient.from('brands')
-      .update(row)
-      .eq('organization_id', organizationId).eq('id', target.id)
-      .eq('name', brand.name)
-      .eq('status', target.status);
-    if ((changingWorkspace || guardedProvisioning) && bound) {
-      query = query.eq('semrush_sub_workspace_id', target.semrush_sub_workspace_id);
-    } else {
-      query = bound
-        ? query.not('semrush_sub_workspace_id', 'is', null)
-        : query.is('semrush_sub_workspace_id', null);
-    }
-    return query.select(BRAND_SELECT).maybeSingle();
-  };
-  // INSERT never replaces an identity hidden by replica lag. A visible deleted
-  // row can still be resurrected, fenced by its deleted status on the writer.
-  let { data: upserted, error } = target
-    ? await writeExisting(binding != null)
-    : await postgrestClient.from('brands').insert(row).select(BRAND_SELECT).maybeSingle();
-  // A requested workspace change must not retry against a newly claimed binding.
-  if (target && !error && !upserted && !changingWorkspace && !guardedProvisioning) {
-    log.debug?.('upsertBrand: retrying opposite binding class', { organizationId, brandId: target.id });
-    ({ data: upserted, error } = await writeExisting(binding == null));
+  if (target && admission?.expected_updated_at === null) {
+    throw primarySiteAdmissionError({
+      organizationId, brandId: target.id, siteId: row.site_id, log,
+    }, new Error('brand_stale_write'));
   }
+  const metadata = ordinaryBindingMetadata(row);
+  let operation = target ? 'update' : 'create';
+  if (resurrecting) {
+    operation = 'upsert';
+  }
+  const resultingWorkspaceId = Object.hasOwn(metadata, 'semrush_sub_workspace_id')
+    ? metadata.semrush_sub_workspace_id : target?.semrush_sub_workspace_id;
+  if (provisioningStage && status === 'pending' && resultingWorkspaceId == null
+    && (!target || target.status === 'pending')) {
+    operation = 'provision_stage';
+  }
+  const { data: upserted, error } = await writePrimarySiteBinding({
+    organizationId,
+    brandId: target?.id || forceBrandId || randomUUID(),
+    siteId: row.site_id,
+    status,
+    expectedUpdatedAt: admission?.expected_updated_at === undefined
+      ? target?.updated_at ?? null : admission.expected_updated_at,
+    qualificationRevision: admission?.qualification_revision,
+    operation,
+    metadata,
+    updatedBy,
+    environment,
+    postgrestClient,
+    log,
+    select: BRAND_SELECT,
+  });
 
   if (error) {
     if (error.code === '23505' && error.message?.includes('brands_base_site_unique')) {
+      // Compatibility only: qualified admission uses its own domain-error taxonomy.
       const err = new Error('This site is already the primary URL for another brand');
       err.status = 409;
       err.code = 'siteUrlTaken';
@@ -3452,6 +3616,8 @@ export async function upsertBrand({
  * @param {object} params.postgrestClient - PostgREST client
  * @param {string} [params.updatedBy] - User performing the operation
  * @param {object} [params.log] - Logger (defaults to console).
+ * @param {string} [params.environment] - Trusted backend environment.
+ * @param {object} [params.admission] - Authoritative pre-vendor snapshot.
  * @returns {Promise<object|null>} Updated brand or null if not found
  */
 export async function updateBrand({
@@ -3461,6 +3627,8 @@ export async function updateBrand({
   postgrestClient,
   updatedBy = 'system',
   log = console,
+  environment,
+  admission,
 }) {
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
@@ -3667,19 +3835,6 @@ export async function updateBrand({
     });
   }
 
-  if (existing && (patch.site_id || isPromotion) && patch.status !== 'deleted') {
-    // Re-read at the write seam: the controller's temporary availability gate protects
-    // vendor mutations, while this eligibility check also protects direct storage callers.
-    await assertSharedPrimarySiteEligible({
-      organizationId,
-      siteId: patch.site_id || existing.site_id,
-      brandId,
-      semrushSubWorkspaceId: existing.semrush_sub_workspace_id,
-      postgrestClient,
-      log,
-    });
-  }
-
   if (updates.region !== undefined) {
     patch.regions = sanitizeRegions(updates.region);
   }
@@ -3697,7 +3852,32 @@ export async function updateBrand({
   // succeeding. Equality is Postgres's own timestamptz comparison, not a JS
   // string compare, so it isn't sensitive to textual formatting differences
   // between what the client echoes back and what's stored.
+  const writesBinding = Object.hasOwn(patch, 'site_id') || patch.status !== undefined;
   const writeParent = (bound) => {
+    if (writesBinding) {
+      if (admission?.expected_updated_at === null) {
+        throw primarySiteAdmissionError({
+          organizationId, brandId, siteId: existing?.site_id, log,
+        }, new Error('brand_stale_write'));
+      }
+      return writePrimarySiteBinding({
+        organizationId,
+        brandId,
+        siteId: Object.hasOwn(patch, 'site_id') ? patch.site_id : existing?.site_id,
+        status: patch.status ?? existing?.status,
+        expectedUpdatedAt: admission?.expected_updated_at === undefined
+          ? updates.expectedUpdatedAt ?? existing?.updated_at ?? null
+          : admission.expected_updated_at,
+        qualificationRevision: admission?.qualification_revision,
+        operation: 'update',
+        metadata: ordinaryBindingMetadata(patch),
+        updatedBy,
+        environment,
+        postgrestClient,
+        log,
+        select: BRAND_SELECT,
+      });
+    }
     let query = postgrestClient
       .from('brands')
       .update(patch)
@@ -3735,10 +3915,9 @@ export async function updateBrand({
   // second, possibly-stale GET at all.
   const bound = existing?.semrush_sub_workspace_id != null;
   let { data, error } = await writeParent(bound);
-  // A lagging GET can report the wrong binding class or omit a newly-created row.
-  // The opposite writer predicate is safe to try once; both retain the same CAS.
-  // A genuine CAS miss therefore costs two writer requests.
-  if (!error && !data) {
+  // Only legacy nonbinding edits retry the opposite binding-class predicate after a lagging
+  // GET; both requests retain the same CAS. Transactional binding writes never retry this way.
+  if (!writesBinding && !error && !data) {
     log.debug?.('updateBrand: retrying opposite binding class', { organizationId, brandId });
     ({ data, error } = await writeParent(!bound));
   }
@@ -4043,6 +4222,8 @@ export async function deleteBrand(organizationId, brandId, postgrestClient, upda
  * @param {string} params.status - Target status ('active' | 'pending')
  * @param {object} params.postgrestClient - PostgREST client
  * @param {string} [params.updatedBy] - User performing the operation
+ * @param {object} [params.log] - Logger (defaults to console).
+ * @param {string} [params.environment] - Trusted backend environment.
  * @returns {Promise<object|null>} Updated brand in V2 shape, or null if not found
  */
 export async function setBrandStatus({
@@ -4052,6 +4233,7 @@ export async function setBrandStatus({
   postgrestClient,
   updatedBy = 'system',
   log = console,
+  environment,
 }) {
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
@@ -4060,45 +4242,39 @@ export async function setBrandStatus({
   // LLMO-7284 (AC13): promoting a brand to active via the intentful status-transition
   // path must also refuse to create a second active brand with the same normalized name
   // in this org (parity with updateBrand's promotion guard). Fetch the row first for its
-  // name and current status, skip a no-op re-approval of an already-active brand, and let
-  // a missing/soft-deleted brand fall through to the UPDATE below (which 404s on no row).
-  if (status === 'active') {
-    const { data: current, error: currentError } = await postgrestClient
-      .from('brands')
-      .select('name, status, site_id, semrush_sub_workspace_id')
-      .eq('organization_id', organizationId)
-      .eq('id', brandId)
-      .neq('status', 'deleted')
-      .maybeSingle();
-    if (currentError) {
-      throw new Error(`Failed to read brand before status transition: ${currentError.message}`);
-    }
-    if (current && current.status !== 'active') {
-      await assertNoDuplicateActiveBrandName({
-        postgrestClient, organizationId, name: current.name, excludeBrandId: brandId, log,
-      });
-      await assertSharedPrimarySiteEligible({
-        organizationId,
-        siteId: current.site_id,
-        brandId,
-        semrushSubWorkspaceId: current.semrush_sub_workspace_id,
-        postgrestClient,
-        log,
-      });
-    }
-  }
-
-  const { data, error } = await postgrestClient
+  // name, status and exact version. A missing/soft-deleted snapshot returns null;
+  // existing rows use the versioned writer after the active-name promotion guard.
+  const { data: current, error: currentError } = await postgrestClient
     .from('brands')
-    .update({ status, updated_by: updatedBy })
+    .select('name, status, site_id, semrush_sub_workspace_id, updated_at')
     .eq('organization_id', organizationId)
     .eq('id', brandId)
-    // Do not resurrect a soft-deleted brand via a status transition — a deleted
-    // brand matches no row here, so the caller gets a 404 (use a dedicated
-    // undelete flow if reactivation is ever needed).
     .neq('status', 'deleted')
-    .select('id')
     .maybeSingle();
+  if (currentError) {
+    throw new Error(`Failed to read brand before status transition: ${currentError.message}`);
+  }
+  if (!current) {
+    return null;
+  }
+  if (status === 'active' && current.status !== 'active') {
+    await assertNoDuplicateActiveBrandName({
+      postgrestClient, organizationId, name: current.name, excludeBrandId: brandId, log,
+    });
+  }
+  const { data, error } = await writePrimarySiteBinding({
+    organizationId,
+    brandId,
+    siteId: current.site_id,
+    status,
+    expectedUpdatedAt: current.updated_at,
+    operation: 'update',
+    updatedBy,
+    environment,
+    postgrestClient,
+    log,
+    select: BRAND_SELECT,
+  });
 
   if (error) {
     // Lifted from Igor Grubic's PR #2504 (LLMO-5183): the data layer enforces
@@ -4115,7 +4291,7 @@ export async function setBrandStatus({
   if (!data) {
     return null;
   }
-  return getBrandById(organizationId, brandId, postgrestClient);
+  return mapDbBrandToV2(data);
 }
 
 /**
@@ -4193,6 +4369,19 @@ function requirePostgrest(postgrestClient) {
   }
 }
 
+/** @param {Parameters<typeof writePrimarySiteBinding>[0]} params */
+async function writeProvisioningBinding(params) {
+  try {
+    return await writePrimarySiteBinding(params);
+  } catch (error) {
+    // A competing delivery must stand down, not fail the current provisioning attempt.
+    if (isPrimarySiteAdmissionError(error) && error.code === 'brand_stale_write') {
+      return { data: null, error: null };
+    }
+    throw error;
+  }
+}
+
 /**
  * Reads a brand's async-provisioning state. Plain read (no CAS).
  *
@@ -4244,45 +4433,6 @@ function requireOrganizationId(organizationId, fnName) {
   if (!hasText(organizationId)) {
     throw new Error(`organizationId is required for ${fnName}`);
   }
-}
-
-/**
- * Persist the Semrush pointer without changing customer configuration geography,
- * then refresh the shared Brand model for subsequent status saves.
- */
-export async function persistSemrushBrandBinding(
-  brand,
-  workspaceId,
-  postgrestClient,
-  organizationId,
-) {
-  // The brand entity maps no organization_id (brand.schema.js), so the tenant comes from the
-  // caller; a missing one must fail closed rather than fall back to a brand-id-only write.
-  requireOrganizationId(organizationId, 'persistSemrushBrandBinding');
-  // The id is interpolated into an `or=` filter; Semrush returns it, so it is shape-checked.
-  if (!isFilterSafeWorkspaceId(workspaceId)) {
-    throw new Error('Failed to persist brand binding: workspace id has an unexpected shape');
-  }
-  // Write-once: the async worker promotes the canonical pointer under a CAS, and this path must
-  // not clobber a pointer another writer bound meanwhile. Re-binding the same id is a no-op.
-  const { data, error } = await postgrestClient
-    .from('brands')
-    .update({ semrush_sub_workspace_id: workspaceId })
-    .eq('id', brand.getId())
-    .eq('organization_id', organizationId)
-    .or(`semrush_sub_workspace_id.is.null,semrush_sub_workspace_id.eq.${workspaceId}`)
-    .select('semrush_sub_workspace_id')
-    .maybeSingle();
-  if (error) {
-    throw new Error(`Failed to persist brand binding: ${error.message}`);
-  }
-  if (!data) {
-    const err = new Error('The brand was bound to a different Semrush workspace in the meantime - reload and retry.');
-    err.status = 409;
-    err.code = 'brand_binding_conflict';
-    throw err;
-  }
-  brand.setSemrushSubWorkspaceId(data.semrush_sub_workspace_id);
 }
 
 /**
@@ -4472,6 +4622,7 @@ export async function rotateProvisioningAttemptForReplacement({
  */
 export async function disconnectProvisioningPointer({
   brandId, organizationId, attemptId, workspaceId, reason, postgrestClient, updatedBy = 'system',
+  environment = undefined, log = console,
 }) {
   requirePostgrest(postgrestClient);
   requireOrganizationId(organizationId, 'disconnectProvisioningPointer');
@@ -4482,28 +4633,51 @@ export async function disconnectProvisioningPointer({
     throw new Error(`Unknown disconnect reason: ${reason}`);
   }
 
-  const patch = {
-    semrush_sub_workspace_id: null,
-    updated_by: updatedBy,
-    // The dead pointer may also be recorded as this attempt's candidate (existing-pointer fast
-    // path); leaving it would make the replacement's own persist refuse a different id.
-    semrush_provisioning_candidate_workspace_id: null,
-  };
-
-  const { data, error } = await postgrestClient
+  const { data: current, error: snapshotError } = await postgrestClient
     .from('brands')
-    .update(patch)
+    .select('site_id, status, updated_at')
     .eq('id', brandId)
     .eq('organization_id', organizationId)
     .eq('semrush_provisioning_attempt_id', attemptId)
     .eq('semrush_provisioning_status', 'pending')
     .in('status', ['pending', 'active'])
     .eq('semrush_sub_workspace_id', workspaceId)
-    .select('id')
     .maybeSingle();
 
+  if (snapshotError || (current && !hasText(current.updated_at))) {
+    throw primarySiteAdmissionError({
+      organizationId,
+      brandId,
+      siteId: null,
+      log,
+      diagnostic: 'provisioning-disconnect snapshot unavailable',
+    }, snapshotError || new Error('Provisioning snapshot has no version'));
+  }
+  if (!current) {
+    return false;
+  }
+  const { data, error } = await writeProvisioningBinding({
+    organizationId,
+    brandId,
+    siteId: current.site_id,
+    status: current.status,
+    expectedUpdatedAt: current.updated_at,
+    metadata: {
+      semrush_sub_workspace_id: null,
+      semrush_provisioning_candidate_workspace_id: null,
+    },
+    operation: 'provision_disconnect',
+    environment,
+    updatedBy,
+    postgrestClient,
+    log,
+    select: 'id',
+  });
   if (error) {
-    throw new Error(`Failed to disconnect provisioning pointer: ${error.message}`);
+    rethrowCheckViolation(error, 'Cannot disconnect provisioning pointer');
+    throw primarySiteAdmissionError({
+      organizationId, brandId, siteId: current.site_id, log,
+    }, error);
   }
   return Boolean(data);
 }
@@ -4651,6 +4825,8 @@ export async function updateProvisioningJobId({
  * @param {object} params.postgrestClient
  * @param {string} [params.updatedBy]
  * @param {object} [params.log] - structured logger for the admission asserts (default console).
+ * @param {string} [params.environment] - Qualification selector environment.
+ * @param {string|null} [params.qualificationRevision] - Worker pre-vendor admission revision.
  * @returns {Promise<'promoted'|'superseded'|'admission-refused'|'pointer-refused'>}
  *   - `'promoted'`: the CAS landed.
  *   - `'superseded'`: the attempt was superseded/cancelled, or the brand is deleted/in another
@@ -4669,7 +4845,7 @@ export async function updateProvisioningJobId({
  */
 export async function promoteProvisioningReady({
   brandId, organizationId, attemptId, workspaceId, parentWorkspaceId, hasSiteAnchor,
-  postgrestClient, updatedBy = 'system', log = console,
+  postgrestClient, updatedBy = 'system', log = console, environment, qualificationRevision,
 }) {
   requirePostgrest(postgrestClient);
   if (!hasText(organizationId) || !hasText(parentWorkspaceId)) {
@@ -4681,7 +4857,7 @@ export async function promoteProvisioningReady({
 
   const { data: owned, error: ownedError } = await postgrestClient
     .from('brands')
-    .select('name, status, site_id')
+    .select('name, status, site_id, updated_at, semrush_sub_workspace_id, semrush_provisioning_candidate_workspace_id')
     .eq('id', brandId)
     .eq('organization_id', organizationId)
     .eq('semrush_provisioning_attempt_id', attemptId)
@@ -4693,6 +4869,15 @@ export async function promoteProvisioningReady({
   }
   if (!owned) {
     return 'superseded';
+  }
+  if (!hasText(owned.updated_at)) {
+    throw primarySiteAdmissionError({
+      organizationId,
+      brandId,
+      siteId: owned.site_id,
+      log,
+      diagnostic: 'provisioning-ready snapshot unavailable',
+    }, new Error('Provisioning snapshot has no version'));
   }
 
   const { data: org, error: orgError } = await postgrestClient
@@ -4718,14 +4903,6 @@ export async function promoteProvisioningReady({
       await assertNoDuplicateActiveBrandName({
         postgrestClient, organizationId, name: owned.name, excludeBrandId: brandId, log,
       });
-      await assertSharedPrimarySiteEligible({
-        organizationId,
-        siteId: owned.site_id,
-        brandId,
-        semrushSubWorkspaceId: workspaceId,
-        postgrestClient,
-        log,
-      });
     } catch (admissionError) {
       if (!admissionError?.status) {
         throw admissionError;
@@ -4746,26 +4923,34 @@ export async function promoteProvisioningReady({
     }
   }
 
-  const { data, error } = await postgrestClient
-    .from('brands')
-    .update({
+  if (owned.semrush_provisioning_candidate_workspace_id !== workspaceId) {
+    return 'superseded';
+  }
+  if (owned.semrush_sub_workspace_id != null
+    && owned.semrush_sub_workspace_id !== workspaceId) {
+    return hasText(owned.semrush_sub_workspace_id) ? 'pointer-refused' : 'superseded';
+  }
+  const { data, error } = await writeProvisioningBinding({
+    organizationId,
+    brandId,
+    siteId: owned.site_id,
+    status: hasSiteAnchor ? 'active' : owned.status,
+    expectedUpdatedAt: owned.updated_at,
+    metadata: {
       semrush_sub_workspace_id: workspaceId,
       semrush_provisioning_status: 'ready',
       semrush_provisioning_started_at: null,
       semrush_provisioning_candidate_workspace_id: null,
       semrush_provisioning_error: null,
-      ...(hasSiteAnchor ? { status: 'active' } : {}),
-      updated_by: updatedBy,
-    })
-    .eq('id', brandId)
-    .eq('organization_id', organizationId)
-    .eq('semrush_provisioning_attempt_id', attemptId)
-    .eq('semrush_provisioning_status', 'pending')
-    .in('status', ['pending', 'active'])
-    .eq('semrush_provisioning_candidate_workspace_id', workspaceId)
-    .or(`semrush_sub_workspace_id.is.null,semrush_sub_workspace_id.eq.${workspaceId}`)
-    .select('id')
-    .maybeSingle();
+    },
+    operation: 'provision_ready',
+    environment,
+    qualificationRevision,
+    updatedBy,
+    postgrestClient,
+    log,
+    select: 'id',
+  });
 
   if (error) {
     if (error.code === POSTGRES_UNIQUE_VIOLATION

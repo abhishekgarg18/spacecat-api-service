@@ -21,9 +21,8 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon, { stub } from 'sinon';
-import esmock from 'esmock';
+import realEsmock from 'esmock';
 
-import BrandsController from '../../src/controllers/brands.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
 import { deriveIdempotentBrandId } from '../../src/support/brand-idempotency.js';
 import { BRAND_SITE_AMBIGUOUS_MESSAGE, updateBrand as persistBrand } from '../../src/support/brands-storage.js';
@@ -33,6 +32,14 @@ import * as promptRemovalFeedback from '../../src/support/prompt-removal-feedbac
 
 use(chaiAsPromised);
 use(sinonChai);
+
+const esmock = (path, mocks, ...args) => realEsmock(path, {
+  '../../src/support/data-access.js': {
+    createWriterPostgrestClient: (ctx) => ctx.dataAccess.services.postgrestClient,
+  },
+  ...mocks,
+}, ...args);
+const { default: BrandsController } = await esmock('../../src/controllers/brands.js', {});
 
 describe('Brands Controller', () => {
   const sandbox = sinon.createSandbox();
@@ -138,6 +145,35 @@ describe('Brands Controller', () => {
   let context;
   const SEMRUSH_PAIR_HEADER = { 'x-promise-audience': 'semrush' };
 
+  function stubBindingRpc(client) {
+    const rpc = sandbox.stub().callsFake((name, params) => {
+      if (name === 'wrpc_admit_brand_primary_binding') {
+        return Promise.resolve({
+          data: {
+            admitted: true,
+            expected_updated_at: params.p_expected_updated_at,
+            qualification_revision: null,
+          },
+          error: null,
+        });
+      }
+      expect(name).to.equal('wrpc_write_brand_primary_binding');
+      const row = {
+        ...params.p_metadata,
+        organization_id: params.p_organization_id,
+        site_id: params.p_site_id,
+        status: params.p_status,
+        updated_by: params.p_updated_by,
+      };
+      const query = client.from('brands');
+      return params.p_operation === 'create'
+        ? query.insert({ ...row, id: params.p_brand_id })
+        : query.update(row).eq('organization_id', params.p_organization_id)
+          .eq('id', params.p_brand_id).eq('updated_at', params.p_expected_updated_at);
+    });
+    return { ...client, rpc };
+  }
+
   beforeEach(() => {
     Object.values(loggerStub).forEach((logger) => logger.resetHistory());
     mockDataAccess = {
@@ -158,6 +194,9 @@ describe('Brands Controller', () => {
         },
       },
     };
+    mockDataAccess.services.postgrestClient = stubBindingRpc(
+      mockDataAccess.services.postgrestClient,
+    );
 
     mockEnv = {
       BRAND_IMS_HOST: 'https://ims-na1.adobelogin.com',
@@ -193,6 +232,80 @@ describe('Brands Controller', () => {
 
   afterEach(() => {
     sandbox.restore();
+  });
+
+  describe('distinct writer routing at binding boundaries', () => {
+    const brandId = 'a1111111-1111-4111-b111-111111111111';
+    const failure = Object.assign(new Error('The brand changed; reload before retrying.'), {
+      status: 409, code: 'brand_stale_write',
+    });
+
+    ['createBrandForOrg', 'activateBrandForOrg', 'transitionBrandStatusForOrg'].forEach((method) => {
+      it(`${method} uses a distinct writer at the binding boundary`, async () => {
+        const reader = { from: sinon.stub().throws(new Error('Replica must not be used')), rpc: sinon.stub() };
+        const writer = { name: 'writer' };
+        const factory = sinon.stub().returns(writer);
+        const upsert = sinon.stub().rejects(failure);
+        const getBrand = sinon.stub().rejects(failure);
+        const resolve = sinon.stub().resolves(brandId);
+        const setStatus = sinon.stub().rejects(failure);
+        const prepare = sinon.stub().resolves({ candidateId: brandId, admission: {} });
+        const { default: Controller } = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/data-access.js': { createWriterPostgrestClient: factory },
+          '../../src/support/brands-storage.js': {
+            upsertBrand: upsert,
+            getBrandById: getBrand,
+            setBrandStatus: setStatus,
+            cancelProvisioningAttemptWithRetry: sinon.stub().resolves(),
+            assertPrimarySiteAvailable: prepare,
+            readSerenityFlagScopes: sinon.stub().resolves({ orgRow: null, brandRows: new Map() }),
+          },
+          '../../src/support/prompts-storage.js': { resolveBrandUuid: resolve },
+          '../../src/support/serenity/serenity-active.js': {
+            isSerenityActiveForOrg: sinon.stub().resolves(false),
+          },
+        });
+        const controller = Controller(context, loggerStub, mockEnv);
+        const response = await controller[method]({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId },
+          data: { name: 'Writer brand', status: 'pending', generatePrompts: false },
+          dataAccess: { ...mockDataAccess, services: { postgrestClient: reader } },
+        });
+        expect(response.status).to.equal(409);
+        expect((await response.json()).code).to.equal('brand_stale_write');
+        expect(factory).to.have.been.calledOnce;
+        if (method === 'createBrandForOrg') {
+          expect(prepare.firstCall.args[0].postgrestClient).to.equal(writer);
+          expect(upsert.firstCall.args[0].postgrestClient).to.equal(writer);
+        } else {
+          expect((method === 'activateBrandForOrg' ? getBrand : resolve).firstCall.args[2])
+            .to.equal(writer);
+          if (method === 'transitionBrandStatusForOrg') {
+            expect(setStatus.firstCall.args[0].postgrestClient).to.equal(writer);
+          }
+        }
+        expect(reader.from).not.to.have.been.called;
+        expect(reader.rpc).not.to.have.been.called;
+      });
+    });
+
+    it('returns a typed sanitized request failure when writer routing cannot be constructed', async () => {
+      const { createWriterPostgrestClient } = await import('../../src/support/data-access.js');
+      const { default: Controller } = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/data-access.js': { createWriterPostgrestClient },
+      });
+      const response = await Controller(context, loggerStub, mockEnv).createBrandForOrg({
+        ...context,
+        env: { AWS_ENV: 'prod', POSTGREST_URL: 'invalid URL with private-key' },
+        params: { spaceCatId: ORGANIZATION_ID },
+        data: { name: 'Writer failure', status: 'pending' },
+      });
+      expect(response.status).to.equal(503);
+      const body = await response.json();
+      expect(body.code).to.equal('shared_site_admission_unavailable');
+      expect(JSON.stringify(body)).not.to.include('private-key');
+    });
   });
 
   it('throws an error if context is not an object', () => {
@@ -333,10 +446,13 @@ describe('Brands Controller', () => {
         sinon.match(new RegExp(`^\\[acl\\] Denied .+ - reason=\\S+ capability=${capability} organizationId=${ORGANIZATION_ID}`)),
       );
     };
-    // Fixtures are minimal, so an admitted handler may still answer 404/409/500 from
-    // its own business logic. Admission is proven by reaching a tenant-data table.
-    const expectAdmitted = (response) => {
-      expect(response.status).to.not.be.oneOf([401, 403, 503]);
+    // Minimal fixtures may reach a business error, including the missing binding RPC.
+    // An authorization-store 503 must still fail this assertion.
+    const expectAdmitted = async (response) => {
+      expect(response.status).to.not.be.oneOf([401, 403]);
+      if (response.status === 503) {
+        expect(await response.json()).to.include({ code: 'shared_site_admission_unavailable' });
+      }
       expect(
         tablesQueried.filter((t) => t !== 'facs_access_mappings' && t !== 'feature_flags'),
         'handler reached tenant data',
@@ -371,11 +487,13 @@ describe('Brands Controller', () => {
       });
 
       it(`${method} admits a FACS member holding ${capability}`, async () => {
-        expectAdmitted(await call({ ...viewOnlyProfile, facs_permissions: [capability] }, spec));
+        await expectAdmitted(await call({
+          ...viewOnlyProfile, facs_permissions: [capability],
+        }, spec));
       });
 
       it(`${method} admits a legacy LLMO administrator`, async () => {
-        expectAdmitted(await call({ ...memberProfile, is_llmo_administrator: true }, spec));
+        await expectAdmitted(await call({ ...memberProfile, is_llmo_administrator: true }, spec));
       });
     });
 
@@ -416,7 +534,7 @@ describe('Brands Controller', () => {
 
       it(`${method} admits a member whose state grant covers this brand`, async () => {
         mappings = [{ resource_id: GATE_BRAND_UUID, granted_capabilities: ['llmo/can_configure'] }];
-        expectAdmitted(await call(viewOnlyProfile, spec));
+        await expectAdmitted(await call(viewOnlyProfile, spec));
       });
 
       it(`${method} denies a member whose state grant covers another brand`, async () => {
@@ -9184,7 +9302,7 @@ describe('Brands Controller', () => {
     const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
 
     beforeEach(() => {
-      mockDataAccess.services.postgrestClient = {
+      mockDataAccess.services.postgrestClient = stubBindingRpc({
         from: sandbox.stub().callsFake(() => ({
           then: (resolve) => resolve({ data: [], error: null, count: 0 }),
           select: sandbox.stub().returnsThis(),
@@ -9194,6 +9312,7 @@ describe('Brands Controller', () => {
           order: sandbox.stub().returnsThis(),
           limit: sandbox.stub().returnsThis(),
           update: sandbox.stub().returnsThis(),
+          insert: sandbox.stub().returnsThis(),
           is: sandbox.stub().returnsThis(),
           upsert: sandbox.stub().returnsThis(),
           delete: sandbox.stub().returnsThis(),
@@ -9221,7 +9340,7 @@ describe('Brands Controller', () => {
             error: null,
           }),
         })),
-      };
+      });
       brandsController = BrandsController(context, loggerStub, mockEnv);
     });
 
@@ -9476,16 +9595,51 @@ describe('Brands Controller', () => {
         });
       });
 
+      it('reads create rollout policy through the uncached boundary writer', async () => {
+        const gate = sinon.stub().resolves(false);
+        const controller = await buildController({
+          provisionBrandSubworkspace: sinon.stub(),
+          isSerenityActiveForOrg: gate,
+          upsertBrand: sinon.stub().resolves({ id: BRAND_UUID, status: 'pending', name: 'Writer policy' }),
+        });
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { name: 'Writer policy', status: 'pending' },
+          dataAccess: mockDataAccess,
+        });
+        expect(response.status).to.equal(201);
+        expect(gate.firstCall.args[3]).to.deep.equal({
+          bypassCache: true,
+          failClosed: true,
+          postgrestClient: mockDataAccess.services.postgrestClient,
+        });
+      });
+
       function anchoredCreateClient(existing = null, owners = [
         { id: 'sibling', semrush_sub_workspace_id: 'sibling-ws' },
       ]) {
         return {
+          rpc: sandbox.stub().callsFake((name, params) => {
+            expect(name).to.equal('wrpc_admit_brand_primary_binding');
+            return Promise.resolve(owners.some((owner) => owner.id !== params.p_brand_id)
+              ? { data: null, error: { message: 'shared_site_not_eligible' } }
+              : {
+                data: {
+                  admitted: true,
+                  expected_updated_at: params.p_expected_updated_at,
+                  qualification_revision: 'qualification-v1',
+                },
+                error: null,
+              });
+          }),
           from: sinon.stub().callsFake((table) => ({
             select: sinon.stub().returnsThis(),
             eq: sinon.stub().returnsThis(),
             neq: sinon.stub().returnsThis(),
             maybeSingle: sinon.stub().resolves({
-              data: table === 'sites' ? { id: 'b2222222-2222-4222-b222-222222222222' } : existing,
+              data: table === 'sites' ? { id: 'b2222222-2222-4222-b222-222222222222' }
+                : existing && { updated_at: '2026-01-01T00:00:00Z', ...existing },
               error: null,
             }),
             then: (resolve) => resolve({
@@ -9718,7 +9872,7 @@ describe('Brands Controller', () => {
               }
               expect(upsert).to.have.been.calledOnce;
               expect(upsert.firstCall.args[0]).to.include({
-                forceBrandId: null, semrushSubWorkspaceId: null,
+                forceBrandId: BRAND_UUID, semrushSubWorkspaceId: null,
               });
               const diagnostic = loggerStub.info.withArgs(
                 '[llmo-8295] brand upsert skips create-only market provisioning',
@@ -9788,7 +9942,7 @@ describe('Brands Controller', () => {
               expect(response.status).to.equal(anchor === 'occupied' ? 409 : 201);
               const body = await response.json();
               if (anchor === 'occupied') {
-                expect(body.code).to.equal('siteUrlTaken');
+                expect(body.code).to.equal('shared_site_not_eligible');
                 expect(upsert).to.not.have.been.called;
               } else {
                 expect(body).to.include({
@@ -9803,13 +9957,15 @@ describe('Brands Controller', () => {
               expect(siteReads).to.have.lengthOf(anchor === 'none' ? 0 : 1);
               if (siteReads.length) {
                 expect(siteReads[0].returnValue.eq).to.have.been.calledWith('id', SITE_ID);
-                const ownerReads = client.from.getCalls().filter(({ args, returnValue }) => (
-                  args[0] === 'brands'
-                  && returnValue.eq.calledWith('site_id', SITE_ID)
-                ));
-                expect(ownerReads).to.have.lengthOf(1);
-                expect(ownerReads[0].returnValue.eq)
-                  .to.have.been.calledWith('organization_id', ORGANIZATION_ID);
+                expect(client.rpc).to.have.been.calledOnceWith(
+                  'wrpc_admit_brand_primary_binding',
+                  sinon.match({
+                    p_organization_id: ORGANIZATION_ID,
+                    p_site_id: SITE_ID,
+                    p_brand_id: BRAND_UUID,
+                    p_expected_updated_at: '2026-01-01T00:00:00Z',
+                  }),
+                );
               }
             });
           });
@@ -9882,7 +10038,7 @@ describe('Brands Controller', () => {
             expect(mirror.callCount).to.equal(!pending && withMarket ? 1 : 0);
             expect(link.callCount).to.equal(!pending && withMarket ? 1 : 0);
             expect(upsert.firstCall.args[0]).to.include({
-              forceBrandId: pending ? null : BRAND_UUID,
+              forceBrandId: BRAND_UUID,
               semrushSubWorkspaceId: pending || !withMarket ? null : 'ordinary-workspace',
             });
             if (pending || !withMarket) {
@@ -10003,7 +10159,7 @@ describe('Brands Controller', () => {
               attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
             });
             expect(response.status).to.equal(409);
-            expect(await response.json()).to.have.property('code', 'siteUrlTaken');
+            expect(await response.json()).to.have.property('code', 'shared_site_not_eligible');
             expect(provision).to.not.have.been.called;
             expect(provisionBare).to.not.have.been.called;
             expect(upsert).to.not.have.been.called;
@@ -10037,7 +10193,7 @@ describe('Brands Controller', () => {
             attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
           });
           expect(response.status).to.equal(409);
-          expect(await response.json()).to.have.property('code', 'siteUrlTaken');
+          expect(await response.json()).to.have.property('code', 'shared_site_not_eligible');
           expect(provision).to.not.have.been.called;
           expect(provisionBare).to.not.have.been.called;
           expect(upsert).to.not.have.been.called;
@@ -10093,6 +10249,7 @@ describe('Brands Controller', () => {
             status: 'active',
             site_id: SITE_ID,
             semrush_sub_workspace_id: 'existing-workspace',
+            updated_at: '2026-01-01T00:00:00Z',
           };
           const sibling = {
             id: 'c1111111-1111-4111-b111-111111111111',
@@ -10170,7 +10327,7 @@ describe('Brands Controller', () => {
               return query;
             }),
           };
-          mockDataAccess.services.postgrestClient = client;
+          mockDataAccess.services.postgrestClient = stubBindingRpc(client);
           const provision = sandbox.stub().resolves({ semrushSubWorkspaceId: 'replacement-workspace' });
           const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'replacement-workspace' });
           const mirror = sandbox.stub().resolves(SITE_ID);
@@ -10185,6 +10342,7 @@ describe('Brands Controller', () => {
           const infoCallsBefore = loggerStub.info.callCount;
           const response = await controller.createBrandForOrg({
             ...context,
+            env: { ...context.env, AWS_ENV: 'test' },
             params: { spaceCatId: ORGANIZATION_ID },
             data: {
               name: existing.name,
@@ -10209,7 +10367,7 @@ describe('Brands Controller', () => {
           });
           expect(persisted).to.include(existing);
           expect(writes).to.have.been.calledOnce;
-          expect(upsert.firstCall.args[0]).to.not.have.property('forceBrandId');
+          expect(upsert.firstCall.args[0]).to.have.property('forceBrandId', BRAND_UUID);
           expect(upsert.firstCall.args[0]).to.not.have.property('semrushSubWorkspaceId');
           expect(provision).to.not.have.been.called;
           expect(bare).to.not.have.been.called;
@@ -10230,10 +10388,18 @@ describe('Brands Controller', () => {
           }
           expect(filters).to.deep.include(['brands', 'organization_id', ORGANIZATION_ID]);
           expect(filters).to.deep.include(['brands', 'name', existing.name]);
-          expect(filters).to.deep.include(['brands', 'status', 'deleted']);
           expect(filters).to.deep.include(['brands', 'id', BRAND_UUID]);
-          expect(filters).to.deep.include(['brands', 'status', 'active']);
-          expect(filters).to.deep.include(['brands', 'NOT', 'semrush_sub_workspace_id', 'is', null]);
+          expect(mockDataAccess.services.postgrestClient.rpc).to.have.been.calledOnceWith(
+            'wrpc_write_brand_primary_binding',
+            sinon.match({
+              p_brand_id: BRAND_UUID,
+              p_organization_id: ORGANIZATION_ID,
+              p_site_id: SITE_ID,
+              p_status: 'active',
+              p_expected_updated_at: existing.updated_at,
+              p_environment: 'test',
+            }),
+          );
           expect(filters.some(([table, column]) => table === 'brands' && column === 'site_id'))
             .to.equal(false);
         });
@@ -10292,7 +10458,7 @@ describe('Brands Controller', () => {
         });
         expect(response.status).to.equal(500);
         expect(upsert).to.have.been.calledOnce;
-        expect(upsert.firstCall.args[0]).to.not.have.property('forceBrandId');
+        expect(upsert.firstCall.args[0]).to.have.property('forceBrandId', BRAND_UUID);
         expect(upsert.firstCall.args[0]).to.not.have.property('semrushSubWorkspaceId');
         expect(bare).to.not.have.been.called;
         expect(provision).to.not.have.been.called;
@@ -10444,7 +10610,7 @@ describe('Brands Controller', () => {
           if (requestedStatus === 'pending') {
             expect((await response.json()).code).to.equal('brand_status_demotion_not_allowed');
           } else {
-            expect(upsert.firstCall.args[0]).to.not.have.property('forceBrandId');
+            expect(upsert.firstCall.args[0]).to.have.property('forceBrandId', BRAND_UUID);
             expect(upsert.firstCall.args[0]).to.not.have.property('semrushSubWorkspaceId');
           }
           expect(upsert).to.have.been.calledOnce;
@@ -10572,6 +10738,7 @@ describe('Brands Controller', () => {
             });
             const response = await controller.createBrandForOrg({
               ...context,
+              env: { ...context.env, AWS_ENV: 'test' },
               params: { spaceCatId: ORGANIZATION_ID },
               data: {
                 name: 'New Brand',
@@ -10601,14 +10768,26 @@ describe('Brands Controller', () => {
               forceBrandId: BRAND_UUID,
               semrushSubWorkspaceId: withMarket ? 'new-workspace' : null,
             });
+            expect(client.from.withArgs('brands')).to.have.been.calledOnce;
+            expect(client.rpc).to.have.been.calledOnceWith(
+              'wrpc_admit_brand_primary_binding',
+              sinon.match({
+                p_site_id: SITE_ID,
+                p_brand_id: BRAND_UUID,
+                p_expected_updated_at: '2026-01-01T00:00:00Z',
+                p_provisioning: true,
+                p_environment: 'test',
+              }),
+            );
+            expect(upsert.firstCall.args[0].admission).to.include({
+              expected_updated_at: '2026-01-01T00:00:00Z',
+              qualification_revision: 'qualification-v1',
+            });
             if (!withMarket) {
               // An existing active row keeps its status; no pointer is written before readiness.
               expect(upsert.firstCall.args[0].brand.status).to.not.equal('pending');
               expect(startEnqueueStub.firstCall.args[1].freshRow).to.equal(false);
             }
-            expect(client.from.withArgs('brands')).to.have.been.calledTwice;
-            const ownerQuery = client.from.withArgs('brands').getCalls()[1].returnValue;
-            expect(ownerQuery.eq).to.have.been.calledWith('site_id', SITE_ID);
             expect(client.from.withArgs('sites')).to.have.been.calledOnce;
             expect(client.from.withArgs('sites').firstCall.returnValue.eq)
               .to.have.been.calledWith('id', SITE_ID);
@@ -10616,13 +10795,8 @@ describe('Brands Controller', () => {
         });
       });
 
-      [
-        { withMarket: false, lookupError: false },
-        { withMarket: true, lookupError: false },
-        { withMarket: false, lookupError: true },
-        { withMarket: true, lookupError: true },
-      ].forEach(({ withMarket, lookupError }) => {
-        it(`fails closed on a ${lookupError ? 'failed' : 'foreign or missing'} saved-site lookup before ${withMarket ? 'market' : 'bare'} provisioning`, async () => {
+      [false, true].forEach((withMarket) => {
+        async function createWithSavedSiteError(siteError) {
           const existing = {
             id: BRAND_UUID, site_id: SITE_ID, status: 'active', semrush_sub_workspace_id: null,
           };
@@ -10632,7 +10806,7 @@ describe('Brands Controller', () => {
             const query = originalFrom(table);
             if (table === 'sites') {
               query.maybeSingle.resolves({
-                data: null, error: lookupError ? { message: 'private-site-lookup-detail' } : null,
+                data: null, error: siteError,
               });
             }
             return query;
@@ -10657,15 +10831,41 @@ describe('Brands Controller', () => {
             },
             dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
           });
-          expect(response.status).to.equal(lookupError ? 500 : 409);
+          return {
+            response, client, provision, bare, upsert,
+          };
+        }
+
+        it(`rejects a foreign or missing saved site before ${withMarket ? 'market' : 'bare'} provisioning`, async () => {
+          const {
+            response, client, provision, bare, upsert,
+          } = await createWithSavedSiteError(null);
+          expect(response.status).to.equal(409);
           const body = await response.json();
-          if (lookupError) {
-            expect(body.message).to.equal('Internal server error');
-            expect(response.headers.get('x-error')).to.equal('Internal server error');
-          } else {
-            expect(body.code).to.equal('brand_site_org_mismatch');
-            expect(body.message).to.include('brand "New Brand"');
-          }
+          expect(body.code).to.equal('brand_site_org_mismatch');
+          expect(body.message).to.include('brand "New Brand"');
+          expect(client.from.withArgs('sites')).to.have.been.calledOnce;
+          expect(client.from.withArgs('brands')).to.have.been.calledOnce;
+          expect(provision).not.to.have.been.called;
+          expect(bare).not.to.have.been.called;
+          expect(upsert).not.to.have.been.called;
+        });
+
+        it(`sanitizes a saved-site lookup failure before ${withMarket ? 'market' : 'bare'} provisioning`, async () => {
+          const {
+            response, client, provision, bare, upsert,
+          } = await createWithSavedSiteError({
+            message: 'private-site-lookup-detail',
+            details: 'private-site-lookup-detail',
+            hint: 'private-site-lookup-detail',
+          });
+          expect(response.status).to.equal(503);
+          const body = await response.json();
+          expect(body).to.include({ code: 'shared_site_admission_unavailable', retryable: true });
+          expect(body.message).to.equal('Primary-site admission is temporarily unavailable.');
+          expect(response.headers.get('x-error')).to.equal(body.message);
+          expect(JSON.stringify(body)).not.to.include('private-site-lookup-detail');
+          expect(JSON.stringify(loggerStub.error.args)).not.to.include('private-site-lookup-detail');
           expect(client.from.withArgs('sites')).to.have.been.calledOnce;
           expect(client.from.withArgs('brands')).to.have.been.calledOnce;
           expect(provision).to.not.have.been.called;
@@ -10700,7 +10900,7 @@ describe('Brands Controller', () => {
             dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
           });
           expect(response.status).to.equal(409);
-          expect((await response.json()).code).to.equal('siteUrlTaken');
+          expect((await response.json()).code).to.equal('shared_site_not_eligible');
           expect(provision).to.not.have.been.called;
           expect(bare).to.not.have.been.called;
           expect(upsert).to.not.have.been.called;
@@ -11775,7 +11975,7 @@ describe('Brands Controller', () => {
         expect(response.headers.get('x-error') || '').to.not.contain('gw.internal');
       });
 
-      it('releases the orphaned sub-workspace when the brand row write fails after provisioning', async () => {
+      it('preserves a freshly provisioned workspace after a rejected brand write', async () => {
         const provisionStub = sinon.stub().resolves({
           semrushSubWorkspaceId: 'ws-orphan',
           createdByThisRequest: true,
@@ -11801,13 +12001,107 @@ describe('Brands Controller', () => {
           attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
         });
 
-        // The DB write failed, so the create still errors out...
-        expect(response.status).to.not.equal(201);
+        expect(response.status).to.equal(500);
         expect(provisionStub.calledOnce).to.equal(true);
-        // ...but the provisioned-yet-unreferenced sub-workspace is released back
-        // to the parent pool, not leaked.
-        expect(releaseStub.calledOnce).to.equal(true);
-        expect(releaseStub.firstCall.args[1]).to.equal('ws-orphan');
+        // A concurrent request may already have claimed even a newly created workspace.
+        expect(releaseStub).to.not.have.been.called;
+        const body = await response.json();
+        expect(body).to.have.property('provisioningPending', true);
+        expect(body.recovery).to.include({
+          brandId: BRAND_UUID,
+          semrushSubWorkspaceId: 'ws-orphan',
+          bindingState: 'unverified',
+          workspaceDisposition: 'created_by_request',
+        });
+      });
+
+      [true, false].forEach((createdByThisRequest) => {
+        it(`reports a final binding denial without destructive cleanup (created=${createdByThisRequest})`, async () => {
+          const provision = sandbox.stub().resolves({
+            semrushSubWorkspaceId: 'prepared-workspace', createdByThisRequest,
+          });
+          const empty = sandbox.stub();
+          const mapping = sandbox.stub();
+          const link = sandbox.stub();
+          const mirror = sandbox.stub();
+          const upsert = sandbox.stub().rejects(Object.assign(
+            new Error('The brand changed; reload before retrying.'),
+            { status: 409, code: 'brand_stale_write' },
+          ));
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            upsertBrand: upsert,
+            emptyProvisionedWorkspace: empty,
+            upsertMappingRow: mapping,
+            linkSiteToLiveRows: link,
+            ensureMarketSite: mirror,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: { ...semrushData, baseSiteId: SITE_ID },
+            dataAccess: mockDataAccess,
+          });
+          expect(response.status).to.equal(409);
+          const body = await response.json();
+          expect(body).to.include({ code: 'brand_stale_write', provisioningPending: true });
+          expect(body.recovery).to.include({
+            brandId: BRAND_UUID,
+            siteId: SITE_ID,
+            semrushSubWorkspaceId: 'prepared-workspace',
+            workspaceDisposition: createdByThisRequest ? 'created_by_request' : 'adopted',
+            bindingState: 'unverified',
+          });
+          expect(loggerStub.error).to.have.been.calledWith(
+            '[llmo-8301] primary-site binding persistence unverified',
+            sinon.match({
+              operation: 'createBrand',
+              organizationId: ORGANIZATION_ID,
+              brandId: BRAND_UUID,
+              siteId: SITE_ID,
+              semrushSubWorkspaceId: 'prepared-workspace',
+              workspaceDisposition: createdByThisRequest ? 'created_by_request' : 'adopted',
+              code: 'brand_stale_write',
+            }),
+          );
+          expect(provision).to.have.been.calledBefore(upsert);
+          for (const effect of [empty, mapping, link, mirror]) {
+            expect(effect).to.not.have.been.called;
+          }
+        });
+      });
+
+      it('reports the saved anchor rather than the request site after first-workspace persistence fails', async () => {
+        const existing = {
+          id: BRAND_UUID,
+          site_id: SITE_ID,
+          status: 'active',
+          semrush_sub_workspace_id: null,
+          updated_at: '2026-01-01T00:00:00Z',
+        };
+        const client = anchoredCreateClient(existing, []);
+        const provision = sandbox.stub().resolves({
+          semrushSubWorkspaceId: 'prepared-workspace', createdByThisRequest: true,
+        });
+        const upsert = sandbox.stub().rejects(Object.assign(new Error('Binding changed'), {
+          status: 409, code: 'brand_stale_write',
+        }));
+        const controller = await buildController({
+          provisionBrandSubworkspace: provision, upsertBrand: upsert,
+        });
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: {
+            ...semrushData, baseSiteId: 'f1111111-1111-4111-8111-111111111111',
+          },
+          dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+        });
+        expect(response.status).to.equal(409);
+        const body = await response.json();
+        expect(body).to.have.property('provisioningPending', true);
+        expect(body.recovery).to.include({ brandId: BRAND_UUID, siteId: SITE_ID });
+        expect(provision).to.have.been.calledBefore(upsert);
       });
 
       it('does NOT release a sub-workspace that provisioning only ADOPTED', async () => {
@@ -12073,7 +12367,7 @@ describe('Brands Controller', () => {
         expect(upsertArgs.brand.pendingSemrushProvisioning).to.equal(undefined);
         // A draft is never bound to a workspace at create time.
         expect(upsertArgs.semrushSubWorkspaceId).to.equal(null);
-        expect(upsertArgs.forceBrandId).to.equal(null);
+        expect(upsertArgs.forceBrandId).to.equal(BRAND_UUID);
       });
 
       it('still requires market and languageCode even for a pending draft', async () => {
@@ -12690,6 +12984,99 @@ describe('Brands Controller', () => {
       return Mocked.default(context, loggerStub, mockEnv);
     }
 
+    describe('writer-consistent binding snapshots', () => {
+      const currentVersion = '2026-10-27T12:00:00.000Z';
+
+      async function invoke({
+        replicaMissing = false, explicitVersion, concurrentChange = false,
+      } = {}) {
+        const row = {
+          id: BRAND_UUID,
+          organization_id: ORGANIZATION_ID,
+          name: 'Current brand',
+          status: 'pending',
+          site_id: SITE_ID,
+          updated_at: currentVersion,
+          semrush_sub_workspace_id: null,
+        };
+        const reader = {
+          from: sinon.stub().returns({
+            select: sinon.stub().returnsThis(),
+            eq: sinon.stub().returnsThis(),
+            maybeSingle: sinon.stub().resolves({
+              data: replicaMissing ? null : { ...row, updated_at: '2026-10-26T12:00:00.000Z' },
+              error: null,
+            }),
+          }),
+        };
+        const query = {
+          select: sinon.stub().returnsThis(),
+          eq: sinon.stub().returnsThis(),
+          neq: sinon.stub().returnsThis(),
+          maybeSingle: sinon.stub().resolves({ data: row, error: null }),
+        };
+        const writer = {
+          from: sinon.stub().returns(query),
+          rpc: sinon.stub().callsFake((name, params) => {
+            expect(name).to.equal('wrpc_write_brand_primary_binding');
+            const stale = concurrentChange || params.p_expected_updated_at !== currentVersion;
+            return {
+              select: sinon.stub().returnsThis(),
+              maybeSingle: sinon.stub().resolves({
+                data: stale ? null : row,
+                error: stale ? { code: 'PT409', message: 'brand_stale_write' } : null,
+              }),
+            };
+          }),
+        };
+        const factory = sinon.stub().returns(writer);
+        const controller = await buildUpdateController({
+          updateBrand: persistBrand,
+          createWriterPostgrestClient: factory,
+          getBrandById: sinon.stub().resolves({
+            id: BRAND_UUID, status: 'pending', name: row.name, baseSiteId: SITE_ID,
+          }),
+          readSerenityFlagScopes: sinon.stub().resolves({ orgRow: null, brandRows: new Map() }),
+          isSerenityActiveForBrand: sinon.stub().resolves(false),
+        });
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { status: 'pending', ...(explicitVersion ? { expectedUpdatedAt: explicitVersion } : {}) },
+          dataAccess: { ...mockDataAccess, services: { postgrestClient: reader } },
+        });
+        return {
+          response, reader, writer, factory,
+        };
+      }
+
+      [false, true].forEach((replicaMissing) => {
+        it(`uses the current writer snapshot when the replica is ${replicaMissing ? 'missing' : 'stale'}`, async () => {
+          const {
+            response, reader, writer, factory,
+          } = await invoke({ replicaMissing });
+          expect(response.status).to.equal(200);
+          expect(reader.from).not.to.have.been.called;
+          expect(factory).to.have.been.calledOnce;
+          expect(writer.rpc.firstCall.args[1].p_expected_updated_at).to.equal(currentVersion);
+        });
+      });
+
+      it('does not erase an explicit stale version with the fresh writer version', async () => {
+        const { response, writer } = await invoke({ explicitVersion: '2026-10-26T12:00:00.000Z' });
+        expect(response.status).to.equal(409);
+        expect((await response.json()).code).to.equal('brand_stale_write');
+        expect(writer.rpc).not.to.have.been.called;
+      });
+
+      it('retains the real stale-write rejection when another writer wins after the snapshot', async () => {
+        const { response, writer } = await invoke({ concurrentChange: true });
+        expect(response.status).to.equal(409);
+        expect((await response.json()).code).to.equal('brand_stale_write');
+        expect(writer.rpc.firstCall.args[1].p_expected_updated_at).to.equal(currentVersion);
+      });
+    });
+
     it('drops echoed review candidates before saving (LLMO-7617)', async () => {
       const updateBrand = sinon.stub().resolves({ id: BRAND_UUID, name: 'Updated Brand' });
       const controller = await buildUpdateController({ updateBrand });
@@ -13256,6 +13643,19 @@ describe('Brands Controller', () => {
         targetError = null,
       } = {}) {
         return {
+          rpc: sandbox.stub().callsFake((name, params) => {
+            expect(name).to.equal('wrpc_admit_brand_primary_binding');
+            return Promise.resolve({
+              data: ownersError || primaryOwners.length ? null : {
+                admitted: true,
+                expected_updated_at: params.p_expected_updated_at,
+                qualification_revision: 'qualification-v1',
+              },
+              error: ownersError || (primaryOwners.length
+                ? { message: sharingEnabled ? 'shared_site_not_eligible' : 'shared_sites_not_enabled' }
+                : null),
+            });
+          }),
           from: sinon.stub().callsFake((table) => ({
             then: (resolve) => resolve({
               data: table === 'brands' ? primaryOwners : [{ flag_value: sharingEnabled }],
@@ -13278,7 +13678,15 @@ describe('Brands Controller', () => {
         updateBrand = sinon.stub().resolves({
           ...current, baseSiteId: NEW_SITE, baseUrl: NEW_BASE_URL,
         }),
-        assertPrimarySiteAvailable = sinon.stub().resolves(),
+        assertPrimarySiteAvailable = sinon.stub().resolves({
+          existing: null,
+          candidateId: BRAND_UUID,
+          admission: {
+            admitted: true,
+            expected_updated_at: '2026-01-01T00:00:00Z',
+            qualification_revision: null,
+          },
+        }),
         propagateSiteUrlToSemrush = sinon.stub().resolves({ projectsUpdated: 1 }),
         projectsForSite = sinon.stub().resolves([{ getSemrushProjectId: () => 'proj-1' }]),
         relinkSiteForRows = sinon.stub().resolves(),
@@ -13348,38 +13756,54 @@ describe('Brands Controller', () => {
           });
           const response = await controller.updateBrandForOrg(repointRequest(postgrestClient));
           expect(response.status).to.equal(409);
-          expect(await response.json()).to.have.property('code', 'siteUrlTaken');
+          expect(await response.json()).to.have.property(
+            'code',
+            sharingEnabled ? 'shared_site_not_eligible' : 'shared_sites_not_enabled',
+          );
           expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
           expect(stubs.relinkSiteForRows).to.not.have.been.called;
           expect(stubs.updateBrand).to.not.have.been.called;
         });
       });
 
-      it('returns a sanitized owner-read 500 without vendor or brand mutation', async () => {
-        const storage = await import('../../src/support/brands-storage.js');
-        const { controller, stubs } = await buildRepointController({
-          current: {
-            id: BRAND_UUID,
-            name: 'Acme',
-            status: 'active',
-            baseSiteId: OLD_SITE,
-            semrushSubWorkspaceId: 'ws-9',
-          },
-          assertPrimarySiteAvailable: storage.assertPrimarySiteAvailable,
+      [
+        [undefined, true],
+        ['PGRST202', false],
+        ['42883', false],
+      ].forEach(([code, retryable]) => {
+        it(`returns sanitized admission retryability ${retryable} for ${code ?? 'transient failure'}`, async () => {
+          const storage = await import('../../src/support/brands-storage.js');
+          const { controller, stubs } = await buildRepointController({
+            current: {
+              id: BRAND_UUID,
+              name: 'Acme',
+              status: 'active',
+              baseSiteId: OLD_SITE,
+              semrushSubWorkspaceId: 'ws-9',
+            },
+            assertPrimarySiteAvailable: storage.assertPrimarySiteAvailable,
+          });
+          const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest({
+            ownersError: { code, message: 'private-db-detail' },
+          })));
+          expect(response.status).to.equal(503);
+          const body = await response.json();
+          expect(body).to.include({ code: 'shared_site_admission_unavailable', retryable });
+          expect(JSON.stringify(body)).to.not.include('private-db-detail');
+          expect(loggerStub.error).to.have.been.calledWith(
+            '[llmo-8301] primary-site admission unavailable',
+            sinon.match({
+              organizationId: ORGANIZATION_ID,
+              siteId: NEW_SITE,
+              code: 'shared_site_admission_unavailable',
+              causeCode: code ?? '',
+            }),
+          );
+          expect(JSON.stringify(loggerStub.error.args)).not.to.include('private-db-detail');
+          expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
+          expect(stubs.relinkSiteForRows).to.not.have.been.called;
+          expect(stubs.updateBrand).to.not.have.been.called;
         });
-        const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest({
-          ownersError: { message: 'private-db-detail' },
-        })));
-        expect(response.status).to.equal(500);
-        expect(await response.json()).to.deep.equal({ message: 'Internal server error' });
-        expect(response.headers.get('x-error')).to.equal('Internal server error');
-        expect(loggerStub.error).to.have.been.calledWith(
-          '[llmo-8295] primary-site owner lookup failed',
-          sinon.match({ organizationId: ORGANIZATION_ID, siteId: NEW_SITE, error: 'private-db-detail' }),
-        );
-        expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
-        expect(stubs.relinkSiteForRows).to.not.have.been.called;
-        expect(stubs.updateBrand).to.not.have.been.called;
       });
 
       it('sanitizes the target-site lookup failure before any repoint mutation', async () => {
@@ -13405,6 +13829,28 @@ describe('Brands Controller', () => {
         expect(stubs.updateBrand).to.not.have.been.called;
         expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
         expect(stubs.relinkSiteForRows).to.not.have.been.called;
+      });
+
+      ['23505', '23514'].forEach((code) => {
+        it(`keeps untyped ${code} diagnostics out of the public response`, async () => {
+          const { controller, stubs } = await buildRepointController({
+            current: {
+              id: BRAND_UUID,
+              name: 'Acme',
+              status: 'active',
+              baseSiteId: OLD_SITE,
+              semrushSubWorkspaceId: 'ws-9',
+            },
+          });
+          stubs.updateBrand.rejects(Object.assign(new Error('private constraint detail'), { code }));
+          const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest()));
+          expect(response.status).to.equal(500);
+          const body = await response.json();
+          expect(body.message).to.equal('Internal server error');
+          expect(body).not.to.have.property('code');
+          expect(JSON.stringify(body)).not.to.include('private constraint detail');
+          expect(response.headers.get('x-error')).to.equal(null);
+        });
       });
 
       it('re-points an active Semrush brand: propagates new URL, re-links rows, returns 200', async () => {
@@ -13442,6 +13888,7 @@ describe('Brands Controller', () => {
           NEW_SITE,
         );
         expect(stubs.propagateSiteUrlToSemrush).to.have.been.calledBefore(stubs.relinkSiteForRows);
+        expect(stubs.updateBrand).to.have.been.calledBefore(stubs.relinkSiteForRows);
       });
 
       it('re-links and saves the new primary site despite pending publication', async () => {
@@ -13464,6 +13911,84 @@ describe('Brands Controller', () => {
         expect(stubs.relinkSiteForRows).to.have.been.calledOnce;
         expect(stubs.updateBrand).to.have.been.calledOnce;
         expect(await response.json()).to.include({ baseSiteId: NEW_SITE, publishPending: true });
+      });
+
+      it('preserves the final binding denial after vendor preparation without re-linking rows', async () => {
+        const current = {
+          id: BRAND_UUID,
+          name: 'Acme',
+          status: 'active',
+          baseSiteId: OLD_SITE,
+          semrushSubWorkspaceId: 'ws-9',
+        };
+        const { controller, stubs } = await buildRepointController({
+          current,
+          updateBrand: sandbox.stub().rejects(Object.assign(
+            new Error('The brand changed; reload before retrying.'),
+            { status: 409, code: 'brand_stale_write' },
+          )),
+        });
+        const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest()));
+        expect(response.status).to.equal(409);
+        const body = await response.json();
+        expect(body).to.include({
+          code: 'brand_stale_write',
+          primarySiteUpdateIncomplete: true,
+          semrushSyncPending: true,
+        });
+        expect(body.recovery).to.include({
+          brandId: BRAND_UUID,
+          previousSiteId: OLD_SITE,
+          siteId: NEW_SITE,
+          semrushSubWorkspaceId: 'ws-9',
+          bindingState: 'unverified',
+        });
+        expect(stubs.propagateSiteUrlToSemrush).to.have.been.calledBefore(stubs.updateBrand);
+        expect(stubs.updateBrand.firstCall.args[0].admission).to.include({
+          expected_updated_at: '2026-01-01T00:00:00Z',
+        });
+        expect(stubs.relinkSiteForRows).to.not.have.been.called;
+        expect(loggerStub.error).to.have.been.calledWith(
+          '[llmo-8301] primary-site binding persistence unverified',
+          sinon.match({
+            operation: 'updateBrand',
+            organizationId: ORGANIZATION_ID,
+            brandId: BRAND_UUID,
+            siteId: NEW_SITE,
+            code: 'brand_stale_write',
+          }),
+        );
+      });
+
+      it('retains scoped recovery when persistence returns null after URL propagation', async () => {
+        const { controller, stubs } = await buildRepointController({
+          current: {
+            id: BRAND_UUID,
+            name: 'Acme',
+            status: 'active',
+            baseSiteId: OLD_SITE,
+            semrushSubWorkspaceId: 'ws-9',
+          },
+          updateBrand: sandbox.stub().resolves(null),
+        });
+        const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest()));
+        expect(response.status).to.equal(503);
+        const body = await response.json();
+        expect(body).to.include({
+          code: 'shared_site_admission_unavailable',
+          retryable: true,
+          primarySiteUpdateIncomplete: true,
+          semrushSyncPending: true,
+        });
+        expect(body.recovery).to.include({
+          brandId: BRAND_UUID,
+          previousSiteId: OLD_SITE,
+          siteId: NEW_SITE,
+          semrushSubWorkspaceId: 'ws-9',
+          bindingState: 'unverified',
+        });
+        expect(stubs.propagateSiteUrlToSemrush).to.have.been.calledBefore(stubs.updateBrand);
+        expect(stubs.relinkSiteForRows).not.to.have.been.called;
       });
 
       it('passes through an occupied-target conflict before Semrush propagation or persistence', async () => {
@@ -13503,7 +14028,7 @@ describe('Brands Controller', () => {
           ],
         })));
         expect(response.status).to.equal(409);
-        expect((await response.json()).code).to.equal('siteUrlTaken');
+        expect((await response.json()).code).to.equal('shared_site_not_eligible');
         expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
         expect(stubs.relinkSiteForRows).to.not.have.been.called;
         expect(stubs.updateBrand).to.not.have.been.called;
@@ -14941,7 +15466,7 @@ describe('Brands Controller', () => {
 
       async function invoke({
         state, scopes, sync, conflict = true, workspace = 'owned-workspace',
-        createWriterPostgrestClient, getIgnoredBrandCompetitors,
+        createWriterPostgrestClient, getIgnoredBrandCompetitors, expectedStatus = 409,
       }) {
         const error = Object.assign(new Error('Competitor configuration changed; retry'), {
           code: 'brand_stale_write',
@@ -14956,8 +15481,9 @@ describe('Brands Controller', () => {
         });
         const projects = [{ id: 'fresh-project', country: 'us' }];
         const transport = { listProjects: sinon.stub().resolves({ items: projects }) };
+        const update = sinon.stub().rejects(error);
         const controller = await buildUpdateController({
-          updateBrand: sinon.stub().rejects(error),
+          updateBrand: update,
           getBrandById: sinon.stub().resolves(current),
           getBrandCompetitorRecoveryState: state,
           readSerenityFlagScopes: scopes,
@@ -14973,8 +15499,10 @@ describe('Brands Controller', () => {
           data: { competitors: [] },
           attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
         });
-        expect(response.status).to.equal(409);
-        return { body: await response.json(), transport, projects };
+        expect(response.status).to.equal(expectedStatus);
+        return {
+          body: await response.json(), transport, projects, update,
+        };
       }
 
       it('uses current active competitors and own URLs, fresh projects and the original baseline', async () => {
@@ -15104,23 +15632,26 @@ describe('Brands Controller', () => {
         });
         expect(body).to.include({ partialSave: true, semrushSyncPending: false });
         expect(state).not.to.have.been.called;
-        expect(writer).not.to.have.been.called;
+        expect(writer).to.have.been.calledOnce;
         expect(sync).not.to.have.been.called;
       });
 
-      it('reports unsupported recovery routing as incomplete without publishing', async () => {
+      it('refuses unsupported writer routing before persistence or publishing without falling back', async () => {
         const state = sinon.stub();
         const scopes = sinon.stub().resolves(activeScopes);
         const sync = sinon.stub();
-        const { body } = await invoke({
+        const { body, update } = await invoke({
           state,
           scopes,
           sync,
+          expectedStatus: 500,
           createWriterPostgrestClient: sinon.stub().throws(
             new Error('Writer-consistent PostgREST routing is unsupported for competitor recovery'),
           ),
         });
-        expect(body).to.include({ partialSave: true, semrushSyncPending: true });
+        expect(body).not.to.have.property('partialSave');
+        expect(body).not.to.have.property('semrushSyncPending');
+        expect(update).not.to.have.been.called;
         expect(state).not.to.have.been.called;
         expect(sync).not.to.have.been.called;
       });
@@ -18077,7 +18608,7 @@ describe('Brands Controller', () => {
     const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
 
     beforeEach(() => {
-      mockDataAccess.services.postgrestClient = {
+      mockDataAccess.services.postgrestClient = stubBindingRpc({
         from: sandbox.stub().callsFake(() => ({
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
@@ -18103,7 +18634,7 @@ describe('Brands Controller', () => {
             error: null,
           }),
         })),
-      };
+      });
       brandsController = BrandsController(context, loggerStub, mockEnv);
     });
 
@@ -18118,48 +18649,56 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(200);
     });
 
-    const recordingClient = (writes) => ({
-      from: sandbox.stub().callsFake(() => {
-        const q = { payload: null };
-        const chain = {
-          select: sandbox.stub().returnsThis(),
-          eq: sandbox.stub().returnsThis(),
-          neq: sandbox.stub().returnsThis(),
-          in: sandbox.stub().returnsThis(),
-          is: sandbox.stub().returnsThis(),
-          or: sandbox.stub().returnsThis(),
-          order: sandbox.stub().returnsThis(),
-          limit: sandbox.stub().returnsThis(),
-          ilike: sandbox.stub().returnsThis(),
-          update: sandbox.stub().callsFake((payload) => {
-            q.payload = payload;
-            return chain;
-          }),
-          maybeSingle: sandbox.stub().callsFake(async () => {
-            if (q.payload) {
-              writes.push(q.payload);
-            }
-            return {
-              data: {
-                id: BRAND_UUID,
-                name: 'Express',
-                status: q.payload?.status || 'pending',
-                origin: 'human',
-                updated_at: '2026-01-02T00:00:00Z',
-                updated_by: 'user@test.com',
-                brand_aliases: [],
-                brand_social_accounts: [],
-                brand_earned_sources: [],
-                competitors: [],
-                brand_sites: [],
-              },
-              error: null,
-            };
-          }),
-        };
-        return chain;
-      }),
-    });
+    const recordingClient = (writes) => {
+      const client = {
+        from: sandbox.stub().callsFake(() => {
+          const q = { payload: null };
+          const chain = {
+            select: sandbox.stub().returnsThis(),
+            eq: sandbox.stub().returnsThis(),
+            neq: sandbox.stub().returnsThis(),
+            in: sandbox.stub().returnsThis(),
+            is: sandbox.stub().returnsThis(),
+            or: sandbox.stub().returnsThis(),
+            order: sandbox.stub().returnsThis(),
+            limit: sandbox.stub().returnsThis(),
+            ilike: sandbox.stub().returnsThis(),
+            update: sandbox.stub().callsFake((payload) => {
+              q.payload = payload;
+              return chain;
+            }),
+            maybeSingle: sandbox.stub().callsFake(async () => {
+              if (q.payload) {
+                writes.push(q.payload);
+              }
+              return {
+                data: {
+                  id: BRAND_UUID,
+                  name: 'Express',
+                  status: q.payload?.status || 'pending',
+                  origin: 'human',
+                  updated_at: '2026-01-02T00:00:00Z',
+                  updated_by: 'user@test.com',
+                  brand_aliases: [],
+                  brand_social_accounts: [],
+                  brand_earned_sources: [],
+                  competitors: [],
+                  brand_sites: [],
+                },
+                error: null,
+              };
+            }),
+          };
+          return chain;
+        }),
+      };
+      client.rpc = sandbox.stub().callsFake((name, params) => {
+        expect(name).to.equal('wrpc_write_brand_primary_binding');
+        writes.push({ status: params.p_status });
+        return client.from('brands');
+      });
+      return client;
+    };
 
     it('F3: a demotion to pending cancels the in-flight attempt BEFORE the status write', async () => {
       const writes = [];
@@ -18353,7 +18892,12 @@ describe('Brands Controller', () => {
       maybeSingleStub.onFirstCall().resolves({ data: { id: BRAND_UUID }, error: null });
       // LLMO-7284 pre-transition read (status→active): a pending brand with a
       // unique name, so the duplicate-active check passes and the write proceeds.
-      maybeSingleStub.onSecondCall().resolves({ data: { name: 'Test Brand', status: 'pending' }, error: null });
+      maybeSingleStub.onSecondCall().resolves({
+        data: {
+          id: BRAND_UUID, name: 'Test Brand', status: 'pending', updated_at: '2026-01-02T00:00:00Z',
+        },
+        error: null,
+      });
       // ...then setBrandStatus hits the DB constraint on the update.
       maybeSingleStub.onThirdCall().resolves({
         data: null,
@@ -18363,7 +18907,7 @@ describe('Brands Controller', () => {
         },
       });
 
-      mockDataAccess.services.postgrestClient = {
+      mockDataAccess.services.postgrestClient = stubBindingRpc({
         from: sandbox.stub().callsFake(() => ({
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
@@ -18374,7 +18918,7 @@ describe('Brands Controller', () => {
           ilike: sandbox.stub().returnsThis(),
           maybeSingle: maybeSingleStub,
         })),
-      };
+      });
       brandsController = BrandsController(context, loggerStub, mockEnv);
 
       const response = await brandsController.transitionBrandStatusForOrg({

@@ -249,6 +249,7 @@ export async function provisionBrandSubworkspace(context, {
         publishMode,
         confirmPublish: true,
         brandCollection: context?.dataAccess?.Brand,
+        captureOnly: true,
         onWorkspaceCreated: (id) => { createdWorkspaceId = id; },
         // Caller identity for the created_* stamp on generated prompts (LLMO-6289),
         // resolved from the request auth profile — never the forwarded upstream

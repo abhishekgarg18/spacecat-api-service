@@ -14,6 +14,7 @@
 
 import { expect, use } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
+import { addBindingRpc } from './serenity/handlers/provisioning-fake-postgrest.js';
 import {
   PROVISIONING_CANCELLED_ERROR,
   PROVISIONING_STALE_THRESHOLD_MS,
@@ -128,7 +129,7 @@ function createFakeClient({
       return b;
     },
   };
-  return client;
+  return addBindingRpc(client);
 }
 
 const pendingBrand = (over = {}) => ({
@@ -337,6 +338,31 @@ describe('brands-storage provisioning state machine', () => {
       semrush_provisioning_candidate_workspace_id: 'ws-1', ...over,
     });
 
+    it('commits readiness and binding in one versioned provisioning RPC', async () => {
+      const client = createFakeClient({ brand: readyBrand() });
+      const version = row(client).updated_at;
+      expect(await promote(client, { environment: 'dev' })).to.equal('promoted');
+      const write = client.calls.find((call) => call.name === 'wrpc_write_brand_primary_binding');
+      expect(write?.params).to.include({
+        p_operation: 'provision_ready', p_expected_updated_at: version, p_environment: 'dev',
+      });
+      expect(write.params.p_metadata).to.deep.equal({
+        semrush_sub_workspace_id: 'ws-1',
+        semrush_provisioning_status: 'ready',
+        semrush_provisioning_started_at: null,
+        semrush_provisioning_candidate_workspace_id: null,
+        semrush_provisioning_error: null,
+      });
+    });
+
+    it('does not directly promote when the binding RPC is unavailable', async () => {
+      const client = createFakeClient({ brand: readyBrand() });
+      delete client.rpc;
+      await expect(promote(client)).to.be.rejectedWith('Primary-site admission capability is unavailable');
+      expect(row(client).semrush_sub_workspace_id).to.equal(null);
+      expect(row(client).semrush_provisioning_status).to.equal('pending');
+    });
+
     it('promotes, flips active, and clears the candidate and started_at', async () => {
       const client = createFakeClient({ brand: readyBrand() });
       expect(await promote(client)).to.equal('promoted');
@@ -460,18 +486,47 @@ describe('brands-storage provisioning state machine', () => {
       });
     });
 
-    it('F2: refuses a shared primary site while the shared_primary_sites flag is off - terminal failure', async () => {
+    it('leaves qualified shared-site readiness to the pinned RPC, not the legacy diagnostic', async () => {
       const client = createFakeClient({
         brand: readyBrand({ name: 'Acme', site_id: 'site-1' }),
         extraBrands: [{
           id: '44444444-4444-4444-8444-444444444444', organization_id: ORG, status: 'active', name: 'Other', site_id: 'site-1',
         }],
       });
-      expect(await promote(client, { log: { warn() {}, error() {} } })).to.equal('admission-refused');
-      expect(row(client).semrush_provisioning_status).to.equal('failed');
-      expect(row(client).semrush_provisioning_error).to.equal('Brand activation was refused after provisioning');
-      expect(row(client).semrush_sub_workspace_id).to.equal(null);
-      expect(row(client).status).to.equal('pending');
+      client.failNext('feature_flags', { message: 'legacy diagnostic unavailable' });
+      const version = row(client).updated_at;
+      const sibling = { ...client.tables.brands[1] };
+      expect(await promote(client, {
+        environment: 'test', qualificationRevision: 'reviewed-r1', log: { warn() {}, error() {} },
+      })).to.equal('promoted');
+      expect(row(client)).to.include({
+        semrush_provisioning_status: 'ready', semrush_sub_workspace_id: 'ws-1', status: 'active',
+      });
+      expect(client.tables.brands[1]).to.deep.equal(sibling);
+      expect(client.calls.some((call) => call.table === 'feature_flags')).to.equal(false);
+      expect(client.calls.find((call) => call.name === 'wrpc_write_brand_primary_binding').params)
+        .to.include({
+          p_operation: 'provision_ready',
+          p_expected_updated_at: version,
+          p_environment: 'test',
+          p_qualification_revision: 'reviewed-r1',
+        });
+    });
+
+    it('preserves the pending row when the authoritative ready RPC rejects qualification', async () => {
+      const client = createFakeClient({ brand: readyBrand({ site_id: 'site-1' }) });
+      const before = { ...row(client) };
+      client.failNext('brands', {
+        code: 'PT503', message: 'shared_site_qualification_unavailable',
+      }, 'update');
+      await expect(promote(client, {
+        environment: 'test', qualificationRevision: 'reviewed-r1', log: { warn() {}, error() {} },
+      })).to.be.rejected.and.eventually.include({
+        code: 'shared_site_qualification_unavailable', status: 503,
+      });
+      expect(row(client)).to.deep.equal(before);
+      expect(client.calls.find((call) => call.name === 'wrpc_write_brand_primary_binding').params)
+        .to.include({ p_operation: 'provision_ready', p_qualification_revision: 'reviewed-r1' });
     });
 
     it('F2: the asserts run only on the path that flips the brand active', async () => {
@@ -508,6 +563,40 @@ describe('brands-storage provisioning state machine', () => {
       const client = createFakeClient({ brand: pendingBrand({ semrush_provisioning_attempt_id: A2 }) });
       expect(await promote(client)).to.equal('superseded');
       expect(row(client).semrush_sub_workspace_id).to.equal(null);
+    });
+
+    ['ready', 'disconnect'].forEach((operation) => {
+      it(`stands down when ${operation} loses its exact-version RPC race`, async () => {
+        const pointer = operation === 'disconnect' ? 'dead-ws' : null;
+        const client = createFakeClient({
+          brand: readyBrand({ semrush_sub_workspace_id: pointer }),
+        });
+        client.rpc = () => {
+          row(client).semrush_provisioning_attempt_id = A2;
+          return {
+            select: () => ({
+              maybeSingle: async () => ({
+                data: null, error: { code: 'PT409', message: 'brand_binding_changed' },
+              }),
+            }),
+          };
+        };
+        const result = operation === 'ready' ? await promote(client)
+          : await disconnectProvisioningPointer({
+            brandId: BRAND,
+            organizationId: ORG,
+            attemptId: A1,
+            workspaceId: pointer,
+            reason: 'replacement',
+            postgrestClient: client,
+          });
+        expect(result).to.equal(operation === 'ready' ? 'superseded' : false);
+        expect(row(client)).to.include({
+          semrush_provisioning_attempt_id: A2,
+          semrush_provisioning_status: 'pending',
+          semrush_sub_workspace_id: pointer,
+        });
+      });
     });
 
     it('refuses a non-pending provisioning status (e.g. cancelled)', async () => {
@@ -1016,6 +1105,19 @@ describe('brands-storage provisioning state machine', () => {
       brand: pendingBrand({ semrush_sub_workspace_id: 'dead-ws', ...over }),
     });
 
+    it('disconnects pointer and candidate through the exact-version RPC without changing lifecycle', async () => {
+      const client = bound({ semrush_provisioning_candidate_workspace_id: 'dead-ws' });
+      const version = row(client).updated_at;
+      expect(await disconnect(client)).to.equal(true);
+      const write = client.calls.find((call) => call.name === 'wrpc_write_brand_primary_binding');
+      expect(write?.params).to.include({
+        p_operation: 'provision_disconnect', p_expected_updated_at: version, p_status: 'pending',
+      });
+      expect(write.params.p_metadata).to.deep.equal({
+        semrush_sub_workspace_id: null, semrush_provisioning_candidate_workspace_id: null,
+      });
+    });
+
     it('replacement: clears only the pointer and leaves the attempt pending', async () => {
       const client = bound();
       expect(await disconnect(client)).to.equal(true);
@@ -1073,7 +1175,7 @@ describe('brands-storage provisioning state machine', () => {
       await expect(disconnect(client, { reason: 'other' })).to.be.rejectedWith(/Unknown disconnect reason/);
       await expect(disconnect(client, { organizationId: undefined })).to.be.rejectedWith(/organizationId is required/);
       client.failNext('brands', { message: 'boom' });
-      await expect(disconnect(client)).to.be.rejectedWith(/Failed to disconnect provisioning pointer: boom/);
+      await expect(disconnect(client)).to.be.rejectedWith('Primary-site admission is temporarily unavailable');
     });
   });
 

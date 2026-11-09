@@ -62,6 +62,9 @@ describe('startAndEnqueueProvisioning: on-request repair of a failed pointer', (
     ({ startAndEnqueueProvisioning } = await esmock(
       '../../../src/support/serenity/start-provisioning.js',
       {
+        '../../../src/support/data-access.js': {
+          createWriterPostgrestClient: (ctx) => ctx.dataAccess.services.postgrestClient,
+        },
         '../../../src/support/brands-storage.js': {
           startProvisioningAttempt: async (...args) => {
             const result = await realStartProvisioningAttempt(...args);
@@ -76,6 +79,9 @@ describe('startAndEnqueueProvisioning: on-request repair of a failed pointer', (
     ({ provisionWorkspaceHandler } = await esmock(
       '../../../src/support/serenity/handlers/provision-workspace-job.js',
       {
+        '../../../src/support/data-access.js': {
+          createWriterDataAccess: (ctx) => ctx.dataAccess,
+        },
         '../../../src/support/serenity/rest-transport.js': {
           createSerenityTransport: () => h.semrush.transport,
         },
@@ -135,6 +141,17 @@ describe('startAndEnqueueProvisioning: on-request repair of a failed pointer', (
   });
 
   const siblingRow = () => h.db.tables.brands[1];
+
+  it('uses the supplied writer for both pre-mint and post-mint repair snapshots', async () => {
+    const writer = h.context.dataAccess.services.postgrestClient;
+    h.context.dataAccess = {
+      ...h.context.dataAccess,
+      services: { postgrestClient: { from: () => { throw new Error('replica must not be read'); } } },
+    };
+    await start({ postgrestClient: writer });
+    expect(h.enqueued).to.have.lengthOf(1);
+    expect(h.db.brand().semrush_provisioning_status).to.equal('pending');
+  });
 
   it('(a) an empty failed shell is abandoned BY THE WORKER, creating exactly ONE replacement', async () => {
     const siblingBefore = { ...siblingRow() };

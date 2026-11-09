@@ -2175,6 +2175,10 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     const SerenityController = (await esmock(
       '../../src/controllers/serenity.js',
       {
+        '../../src/support/data-access.js': {
+          createWriterDataAccess: (ctx) => ctx.dataAccess,
+          createWriterPostgrestClient: (ctx) => ctx.dataAccess.services.postgrestClient,
+        },
         '../../src/support/serenity/rest-transport.js': {
           createSerenityTransport: () => ({}),
           SerenityTransportError,
@@ -2306,6 +2310,13 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
             urls: [], socialAccounts: [], earnedContent: [],
           }),
           getBrandCompetitors: () => Promise.resolve([]),
+          assertPrimarySiteAvailable: () => Promise.resolve({
+            existing: null,
+            candidateId: BRAND,
+            admission: {
+              admitted: true, expected_updated_at: null, qualification_revision: null,
+            },
+          }),
           updateBrand: () => Promise.resolve({ getId: () => 'brand-x' }),
           listBrands: () => Promise.resolve([]),
         },

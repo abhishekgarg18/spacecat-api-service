@@ -57,6 +57,9 @@ describe('runActivateMarkets: unresolved workspace gate (LLMO-8443 C1)', () => {
       dataAccess: { Brand: {}, services: { postgrestClient: {} } },
     };
     deps = {
+      createWriterPostgrestClient: sinon.stub().returns(ctx.dataAccess.services.postgrestClient),
+      assertPrimarySiteAvailable: sinon.stub().resolves({ admission: null }),
+      updateBrand: sinon.stub().resolves({ status: 'active' }),
       loadBrand: sinon.stub().callsFake(async () => brand),
       brandPointerReloader: sinon.stub().returns(sinon.stub()),
       getBrandBaseSiteId: sinon.stub().resolves('site-1'),

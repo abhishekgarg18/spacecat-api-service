@@ -12,6 +12,8 @@
 
 /* eslint-disable max-len, max-statements-per-line -- compact in-memory PostgREST fake */
 
+import { addBindingRpc } from './provisioning-fake-postgrest.js';
+
 /**
  * Test world for the async provisioning worker: an in-memory PostgREST fake that really evaluates
  * the filters (eq/is/in/or, NULL semantics) so the CAS predicates run for real, plus a stateful
@@ -125,7 +127,7 @@ export function createFakeDb({ brand, org = { id: ORG, semrush_workspace_id: PAR
       return b;
     },
   };
-  return client;
+  return addBindingRpc(client);
 }
 
 /** Matches the worker's own state read (PROVISIONING_SELECT), as opposed to the ownership read. */

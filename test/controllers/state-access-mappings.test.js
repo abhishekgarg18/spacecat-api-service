@@ -66,14 +66,9 @@ function makeContext({
   facsGrps = [],
   isAdmin = false,
   organization,
-  awsEnv = 'dev',
 } = {}) {
   return {
-    // The state-layer management endpoints are kept dev-only for now (handlers
-    // 404 elsewhere). Default to 'dev' so the behavioural tests exercise the real
-    // handlers; the dev-only gate itself is covered by the dedicated
-    // "dev-env blocker" block.
-    env: { AWS_ENV: awsEnv },
+    env: { AWS_ENV: 'prod' },
     imsClient: {
       getImsAdminOrganizations: sinon.stub().resolves([
         { orgRef: imsOrgId?.includes('@') ? imsOrgId : `${imsOrgId}@AdobeOrg` },

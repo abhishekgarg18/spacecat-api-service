@@ -68,6 +68,9 @@ JOBS.forEach((spec) => {
         },
       });
       mod = await esmock(`${SRC}/${spec.file}`, {
+        [`${SRC}/../../data-access.js`]: {
+          createWriterDataAccess: (ctx) => ctx.writerDataAccess ?? ctx.dataAccess,
+        },
         [`${SRC}/../rest-transport.js`]: { createSerenityTransport: (...a) => transportStub(...a) },
         [`${SRC}/${spec.orchestration}`]: { [spec.runName]: (...a) => runStub(...a) },
         [`${SRC}/chained-job-guard.js`]: { assertChainedJobStillApplies: (...a) => guardStub(...a) },

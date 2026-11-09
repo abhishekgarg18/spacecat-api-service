@@ -13,18 +13,22 @@
 // @ts-check
 
 /**
- * CloudWatch EMF counters for the async Semrush provisioning worker (LLMO-8443, AC10;
- * namespace `Mysticat/SerenityProvisioning`). Thin wrapper over `../metrics-emf.js`; best-effort
+ * CloudWatch EMF counters for the async Semrush provisioning worker and pre-dispatch runner
+ * (LLMO-8443, AC10; namespace `Mysticat/SerenityProvisioning`). Thin wrapper over
+ * `../metrics-emf.js`; best-effort
  * and never throws. Dimensions are deliberately low-cardinality fixed vocabularies: never a
  * brand, organization, workspace or attempt id (those belong in log fields only).
  *
  * Metric catalog (all Count):
  * - `ProvisioningTerminalFailure` (Reason=workspace-terminal|admission-refused|pointer-refused|
- *   unexpected-error) — an attempt was failed.
+ *   qualification-unavailable|pre-dispatch-reauth|unexpected-error) — an attempt failed or the
+ *   outer catch attempted its guarded failure write; the counter does not prove that write won
+ *   its CAS, except pre-dispatch-reauth, emitted only after a successful guarded write.
  * - `ProvisioningRequeueExhausted` — the attempt hit MAX_PROVISION_REQUEUE_DEPTH without settling.
  * - `ProvisioningCleanupFailed` (Phase) — emptying a sub-workspace failed and was swallowed.
  * - `ProvisioningGuardUnreadable` — a chained job failed terminally (`brand_state_unreadable`).
  * - `ProvisioningReplacement` — the operation's single replacement child was allocated.
+ * - `ProvisioningCandidateHeld` — pre-vendor admission refused a later-hop candidate; no cleanup.
  * - `ProvisioningSuperseded` (Reason) — the worker stood down; Reason is the value returned in
  *   the job result.
  * - `ProvisioningRequestRefused` (Reason=paused|replay-not-ready|missing-audience-header|
@@ -65,6 +69,10 @@ export function recordProvisioningGuardUnreadable() {
 
 export function recordProvisioningReplacement() {
   emit({ name: 'ProvisioningReplacement' });
+}
+
+export function recordProvisioningCandidateHeld() {
+  emit({ name: 'ProvisioningCandidateHeld' });
 }
 
 /** @param {string} reason */

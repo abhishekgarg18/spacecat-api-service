@@ -28,6 +28,7 @@
   },
   "include": [
     "src/support/serenity/rest-transport.js",
+    "src/support/primary-site-admission.js",
     "src/support/elements/definitions/product-analysis.js",
     "src/support/elements/product-analysis-query.js",
     "src/support/elements/product-analysis-service.js",

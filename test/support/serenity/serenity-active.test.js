@@ -93,6 +93,30 @@ describe('isSerenityActiveForOrg', () => {
     expect(await isSerenityActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(false);
   });
 
+  it('uses the supplied writer instead of cached or replica rollout state for creates', async () => {
+    const ctx = fakeCtx();
+    const writer = { from: () => ({}) };
+    readScopesStub.resolves(scopes({ org: true }));
+    await isSerenityActiveForOrg(ctx, ORG, fakeLog());
+    readScopesStub.callsFake(async ({ postgrestClient }) => (
+      scopes({ org: postgrestClient !== writer })
+    ));
+    expect(await isSerenityActiveForOrg(ctx, ORG, fakeLog(), {
+      bypassCache: true, failClosed: true, postgrestClient: writer,
+    })).to.equal(false);
+    expect(readScopesStub.secondCall.args[0].postgrestClient).to.equal(writer);
+  });
+
+  it('fails closed on a create policy read failure without using the reader cache', async () => {
+    const ctx = fakeCtx();
+    readScopesStub.resolves(scopes({ org: true }));
+    await isSerenityActiveForOrg(ctx, ORG, fakeLog());
+    readScopesStub.rejects(new Error('writer unavailable'));
+    await expect(isSerenityActiveForOrg(ctx, ORG, fakeLog(), {
+      bypassCache: true, failClosed: true, postgrestClient: ctx.dataAccess.services.postgrestClient,
+    })).to.be.rejectedWith('could not read the serenity flag');
+  });
+
   it('returns false when the org has no row, defaulting OFF', async () => {
     readScopesStub.resolves(scopes());
     expect(await isSerenityActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(false);
@@ -298,6 +322,26 @@ describe('isSerenityActiveForBrand', () => {
   it('resolves the org row for a brand with no override', async () => {
     readScopesStub.resolves(scopes({ org: true }));
     expect(await isSerenityActiveForBrand(fakeCtx(), ORG, BRAND, fakeLog())).to.equal(true);
+  });
+
+  it('bypasses a cached rollout for binding writes without populating the reader cache', async () => {
+    readScopesStub.resolves(scopes({ org: true }));
+    expect(await isSerenityActiveForBrand(fakeCtx(), ORG, BRAND, fakeLog())).to.equal(true);
+    readScopesStub.resolves(scopes({ org: false }));
+    expect(await isSerenityActiveForBrand(fakeCtx(), ORG, BRAND, fakeLog(), {
+      bypassCache: true, failClosed: true,
+    })).to.equal(false);
+    expect(await isSerenityActiveForBrand(fakeCtx(), ORG, BRAND, fakeLog())).to.equal(true);
+    expect(readScopesStub).to.have.been.calledTwice;
+  });
+
+  it('does not fall back to a cached rollout when the binding writer fails', async () => {
+    readScopesStub.resolves(scopes({ org: true }));
+    await isSerenityActiveForBrand(fakeCtx(), ORG, BRAND, fakeLog());
+    readScopesStub.rejects(new Error('writer unavailable'));
+    await expect(isSerenityActiveForBrand(fakeCtx(), ORG, BRAND, fakeLog(), {
+      bypassCache: true, failClosed: true,
+    })).to.be.rejectedWith('could not read the serenity flag');
   });
 
   it('lets a brand override hold one brand back from an active organization', async () => {

@@ -13,6 +13,7 @@
 // @ts-check
 
 import { computeWriteDeadline } from '../intent-classification.js';
+import { createWriterDataAccess } from '../../data-access.js';
 import { createSerenityTransport } from '../rest-transport.js';
 import { assertChainedJobStillApplies } from './chained-job-guard.js';
 import { ACTIVATE_MARKETS_JOB_TYPE } from '../job-types.js';
@@ -50,9 +51,12 @@ export { ACTIVATE_MARKETS_JOB_TYPE };
  *   enqueued generation job now owns this job's promise token (the runner strips it).
  */
 export async function activateMarketsJobHandler(context, job, accessToken) {
-  const { dataAccess, env, log } = context;
   const metadata = job.getMetadata() ?? {};
   assertChainedMarketMetadata(metadata, 'activate-markets-job');
+  const writerContext = {
+    ...context, dataAccess: createWriterDataAccess(context, context.log),
+  };
+  const { dataAccess, env, log } = writerContext;
   const { brandId, workspaceId, callerId } = metadata;
 
   // See chained-job-guard.js: the pre-resolved workspace bypasses the orchestration's own read.
@@ -70,7 +74,7 @@ export async function activateMarketsJobHandler(context, job, accessToken) {
   }
 
   const transport = createSerenityTransport({ env, imsToken: accessToken });
-  const { ctx, auth } = buildChainedMarketInputs(context, metadata);
+  const { ctx, auth } = buildChainedMarketInputs(writerContext, metadata);
   const handoff = createTokenHandoff(metadata);
   const deps = buildChainedMarketDeps({
     workspaceId, callerId, enqueueGeneration: handoff.enqueue,
@@ -80,7 +84,13 @@ export async function activateMarketsJobHandler(context, job, accessToken) {
     // The worker never opts into 'enqueue', so a sentinel can only surface as a thrown error.
     run: async () => {
       const result = await runActivateMarkets({
-        ctx, auth, transport, writeDeadline: computeWriteDeadline(), log, deps,
+        ctx,
+        auth,
+        transport,
+        writeDeadline: computeWriteDeadline(),
+        log,
+        deps,
+        postgrestClient: dataAccess.services.postgrestClient,
       });
       return /** @type {{ status: number, body: any }} */ (result);
     },

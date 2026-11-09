@@ -1316,33 +1316,37 @@ export default function serenityTests(
     });
 
     [
-      { sharing: false, ownerEligible: true, error: 'shared_sites_not_enabled' },
-      { sharing: true, ownerEligible: false, error: 'shared_site_not_eligible' },
       {
-        sharing: true, ownerEligible: true, error: 'serenityActivationSiteConflict', pending: true,
+        scenario: 'sharing disabled', sharing: false, status: 409, error: 'shared_sites_not_enabled',
+      },
+      {
+        scenario: 'unqualified environment', sharing: true, status: 503, error: 'shared_site_qualification_unavailable',
       },
     ].forEach(({
-      sharing, ownerEligible, error, pending,
+      scenario, sharing, status, error,
     }) => {
-      // pending LLMO-8301 qualified admission (#241); it re-enables this case
-      (pending ? it.skip : it)(`POST /serenity/activate preserves terminal ${error} after provisioning an occupied target`, async () => {
-        const ownerId = await mockControls.seedActivationSiteConflict({ ownerEligible });
+      it(`POST /serenity/activate rejects an occupied target without persisted vendor changes (${scenario})`, async () => {
+        const ownerId = await mockControls.seedActivationSiteConflict();
         const gatePath = `/organizations/${ORG_1_ID}/feature-flags/llmo/shared_primary_sites`;
         const gate = sharing
           ? await getHttpClient().admin.put(gatePath, { value: true })
           : await getHttpClient().admin.delete(gatePath);
         expect(gate.status).to.be.oneOf([200, 201]);
         expect(gate.body.flagValue).to.equal(sharing);
+        const vendorsBefore = await Promise.all([
+          mockControls.dumpUmMock(), mockControls.dumpPeMock(),
+        ]);
         const response = await getHttpClient().admin.post(`${base}/activate`, {
           brandDomain: 'site2.example.com',
           brandNames: ['Test Brand'],
           markets: [{ market: 'US', languageCode: 'en' }],
         });
-        expect(response.status).to.equal(409);
-        expect(response.body).to.include({ error, status: 'active' });
-        expect(response.body.markets).to.have.length(1);
-        expect(response.body.markets[0].status).to.equal(201);
-        expect(response.body.markets[0].body.published).to.equal(true);
+        expect(response.status).to.equal(status);
+        expect(response.body.error).to.equal(error);
+        expect(response.body).not.to.have.property('markets');
+        expect(await Promise.all([
+          mockControls.dumpUmMock(), mockControls.dumpPeMock(),
+        ])).to.deep.equal(vendorsBefore);
         const brand = await getHttpClient().admin.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`);
         const owner = await getHttpClient().admin.get(`/v2/orgs/${ORG_1_ID}/brands/${ownerId}`);
         expect(brand.status).to.equal(200);

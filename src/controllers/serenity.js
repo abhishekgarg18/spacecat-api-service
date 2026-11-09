@@ -19,6 +19,7 @@ import {
   hasText, isNonEmptyObject, isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
+import { createWriterDataAccess, createWriterPostgrestClient } from '../support/data-access.js';
 
 import { createSerenityTransport, redactUpstreamMessage } from '../support/serenity/rest-transport.js';
 import {
@@ -186,8 +187,10 @@ import {
   clearBrandDefaultMarketIfMatches,
   listBrands,
   persistSemrushBrandBinding,
+  assertPrimarySiteAvailable,
   SLACK_ONBOARDING_CREATED_BY,
 } from '../support/brands-storage.js';
+import { isPrimarySiteAdmissionError } from '../support/primary-site-admission.js';
 import {
   ErrorWithStatusCode,
   resolveSemrushImsToken as resolveImsTokenViaPromise,
@@ -588,7 +591,7 @@ function reqCtxOf(ctx, auth) {
 }
 
 function mapError(e, log, reqCtx = {}) {
-  if (e instanceof ErrorWithStatusCode) {
+  if (e instanceof ErrorWithStatusCode || isPrimarySiteAdmissionError(e)) {
     const status = Number.isInteger(e.status) ? e.status : 400;
     // Handlers can set `e.code` (e.g. 'marketNotFound') to pin a specific
     // error token in the response envelope; falls back to the status-based
@@ -614,6 +617,9 @@ function mapError(e, log, reqCtx = {}) {
       {
         error: errorToken,
         message: safeError(e.message),
+        ...(isPrimarySiteAdmissionError(e)
+          && (e.retryable === true || (status === 503 && e.retryable === false))
+          ? { retryable: e.retryable } : {}),
         ...(details ? { details } : {}),
       },
       status,
@@ -911,8 +917,11 @@ function SerenityController(context, log, env) {
    *   instead of resolving it flat to the org parent workspace. Pass it from every
    *   handler that mutates upstream state, except activate/deactivate, which ARE the
    *   provisioning/disconnect path and must run flat. Reads degrade as before.
+   * @param {boolean} [options.bindingWrite=false] - Bypass read caches on writer-bound context.
    */
-  async function authorize(ctx, { requireLlmoWrite = false, fenceFlat = false } = {}) {
+  async function authorize(ctx, {
+    requireLlmoWrite = false, fenceFlat = false, bindingWrite = false,
+  } = {}) {
     const spaceCatId = ctx?.params?.spaceCatId;
     const brandId = ctx?.params?.brandId;
     if (!isValidUUID(brandId)) {
@@ -1000,7 +1009,11 @@ function SerenityController(context, log, env) {
         return { error: denied };
       }
     }
-    if (!await isSerenityActiveForBrand(ctx, spaceCatId, brandUuid, log)) {
+    const bindingPolicy = { bypassCache: true, failClosed: true };
+    const serenityActive = bindingWrite
+      ? await isSerenityActiveForBrand(ctx, spaceCatId, brandUuid, log, bindingPolicy)
+      : await isSerenityActiveForBrand(ctx, spaceCatId, brandUuid, log);
+    if (!serenityActive) {
       return { error: notFound('Serenity is not active for this brand') };
     }
     // resolveBrandWorkspace resolves the parent workspace once and returns it
@@ -1014,6 +1027,7 @@ function SerenityController(context, log, env) {
       resolved = await resolveBrandWorkspace(ctx, spaceCatId, brandUuid, {
         allowFlat: !fenceFlat,
         log,
+        ...(bindingWrite ? { bypassCache: true } : {}),
       });
     } catch (e) {
       if (e instanceof BrandNotProvisionedError) {
@@ -1099,6 +1113,7 @@ function SerenityController(context, log, env) {
   };
 
   const activateMarketsDeps = {
+    createWriterPostgrestClient,
     loadBrand,
     brandPointerReloader,
     reqCtxOf,
@@ -1110,6 +1125,7 @@ function SerenityController(context, log, env) {
     getBrandCompetitors,
     updateBrand,
     persistSemrushBrandBinding,
+    assertPrimarySiteAvailable,
     isAsyncPromptGenEnabled,
     normalizeLanguageCode,
     ensureSubworkspace,
@@ -2524,7 +2540,8 @@ function SerenityController(context, log, env) {
    * markets: [{ market, languageCode }] }. Markets are supplied by the caller (reactivation
    * re-supplies them — there is no stored memory).
    */
-  const activate = async (ctx) => {
+  const activate = async (requestCtx) => {
+    let ctx = requestCtx;
     let auth;
     try {
       // Shared write-budget deadline, computed once at request entry so intent
@@ -2532,7 +2549,10 @@ function SerenityController(context, log, env) {
       // the true request start rather than per-market function entry
       // (serenity-docs#32).
       const writeDeadline = computeWriteDeadline();
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      // Authorize against writer-backed models: replica authorization/model snapshots
+      // must not supply the identity or version used by the binding write.
+      ctx = { ...ctx, dataAccess: createWriterDataAccess(ctx, log) };
+      auth = await authorize(ctx, { bindingWrite: true, requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
@@ -2572,6 +2592,7 @@ function SerenityController(context, log, env) {
         writeDeadline,
         log,
         deps: activateMarketsDeps,
+        postgrestClient: ctx.dataAccess.services.postgrestClient,
         onUnresolvedWorkspace: 'enqueue',
       });
       if (isProvisioningSentinel(result)) {
@@ -2587,6 +2608,7 @@ function SerenityController(context, log, env) {
           sentinel: result,
           callerId: resolveCallerId(ctx),
           updatedBy: 'serenity-activate',
+          postgrestClient: ctx.dataAccess.services.postgrestClient,
           // ROTATED, not raw -- the exchange above consumed the caller's original token.
           promiseToken: rotatedPromiseToken,
         });

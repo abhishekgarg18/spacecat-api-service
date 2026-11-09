@@ -1040,8 +1040,9 @@ async function summarizationGA(context, site, siteEntity) {
   const environment = context.env?.AWS_ENV;
   const baseUrl = site.baseURL ?? site.baseUrl;
   const organizationId = siteEntity?.getOrganizationId?.() ?? site.organizationId;
+  // 'test' is the synthetic IT flag context, not a deployable environment.
   if (!Array.isArray(tenants) || tenants.length !== 1 || !hasText(tenants[0])
-    || !isIdentifier(organizationId) || !['dev', 'stage', 'prod'].includes(environment)) {
+    || !isIdentifier(organizationId) || !['dev', 'stage', 'prod', 'test'].includes(environment)) {
     throw sourceError(SOURCE_STATES.UNAVAILABLE, 'Experiment flag context unavailable');
   }
   const enabled = await LaunchDarklyClient.createFrom(context).variation(SUMMARIZATION_GA_FLAG, {

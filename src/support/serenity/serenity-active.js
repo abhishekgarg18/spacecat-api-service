@@ -132,15 +132,20 @@ function evictIfNeeded() {
  * @param {string} flagName - Feature-flag name within the LLMO product.
  * @param {object} [log] - Optional logger (used to surface a missing client /
  *   a read error without throwing on this hot path).
+ * @param {object} [options]
+ * @param {boolean} [options.bypassCache=false]
+ * @param {any} [options.postgrestClient] - An explicit write-boundary client.
  * @returns {Promise<{orgRow: object|null, brandRows: Map<string, object>}|null>}
  *   Both scopes of the flag, or `null` when they could not be read.
  */
-async function readCachedFlagScopes(ctx, spaceCatId, flagName, log) {
+async function readCachedFlagScopes(ctx, spaceCatId, flagName, log, options = {}) {
+  const { bypassCache = false } = options;
   if (!hasText(spaceCatId)) {
     return null;
   }
 
-  const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
+  const postgrestClient = Object.hasOwn(options, 'postgrestClient')
+    ? options.postgrestClient : ctx?.dataAccess?.services?.postgrestClient;
   if (!postgrestClient?.from) {
     log?.warn?.(`[serenity] readCachedFlagScopes: PostgREST client unavailable — treating ${flagName} as off`);
     return null;
@@ -149,7 +154,7 @@ async function readCachedFlagScopes(ctx, spaceCatId, flagName, log) {
   const now = Date.now();
   const cacheKey = flagCacheKey(spaceCatId, flagName);
   const cached = flagCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
+  if (!bypassCache && cached && cached.expiresAt > now) {
     return cached.scopes;
   }
 
@@ -171,6 +176,9 @@ async function readCachedFlagScopes(ctx, spaceCatId, flagName, log) {
     return null;
   }
 
+  if (bypassCache) {
+    return scopes;
+  }
   // Refresh insertion order so size eviction stays meaningful under churn.
   flagCache.delete(cacheKey);
   evictIfNeeded();
@@ -196,11 +204,24 @@ async function readCachedFlagScopes(ctx, spaceCatId, flagName, log) {
  * @param {string} spaceCatId - SpaceCat organization UUID.
  * @param {object} [log] - Optional logger (used to surface a missing client /
  *   a read error without throwing on this hot path).
+ * @param {object} [options]
+ * @param {boolean} [options.bypassCache=false]
+ * @param {boolean} [options.failClosed=false]
+ * @param {any} [options.postgrestClient] - Existing writer for binding-write policy.
  * @returns {Promise<boolean>} `true` only when the organization's own serenity
  *   row is on.
  */
-export async function isSerenityActiveForOrg(ctx, spaceCatId, log) {
-  const scopes = await readCachedFlagScopes(ctx, spaceCatId, SERENITY_FEATURE_FLAG_NAME, log);
+export async function isSerenityActiveForOrg(ctx, spaceCatId, log, options = {}) {
+  const scopes = await readCachedFlagScopes(
+    ctx,
+    spaceCatId,
+    SERENITY_FEATURE_FLAG_NAME,
+    log,
+    options,
+  );
+  if (!scopes && options.failClosed) {
+    throw new Error(`could not read the ${SERENITY_FEATURE_FLAG_NAME} flag for org ${spaceCatId}`);
+  }
   return scopes?.orgRow?.flag_value === true;
 }
 
@@ -269,11 +290,18 @@ export async function isSerenityActiveForOrgOrThrow(ctx, spaceCatId) {
  * @param {boolean} [options.failClosed=false] - Throw instead of resolving
  *   `false` when the flag cannot be read. For a caller whose safe default is to
  *   skip a write rather than proceed with it.
+ * @param {boolean} [options.bypassCache=false] - Read authoritative write-boundary policy.
  * @returns {Promise<boolean>} `true` only when serenity resolves on for that brand.
  * @throws {Error} When `options.failClosed` is set and the flag cannot be read.
  */
 export async function isSerenityActiveForBrand(ctx, spaceCatId, brandUuid, log, options = {}) {
-  const scopes = await readCachedFlagScopes(ctx, spaceCatId, SERENITY_FEATURE_FLAG_NAME, log);
+  const scopes = await readCachedFlagScopes(
+    ctx,
+    spaceCatId,
+    SERENITY_FEATURE_FLAG_NAME,
+    log,
+    options,
+  );
   if (!scopes) {
     if (options.failClosed) {
       throw new Error(`could not read the ${SERENITY_FEATURE_FLAG_NAME} flag for org ${spaceCatId}`);

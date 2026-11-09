@@ -11,7 +11,8 @@
  */
 
 /* eslint-disable no-await-in-loop */
-import { execFileSync, execSync, spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
+import { POSTGRES_CONTAINER } from './setup.js';
 
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import { scrapeJobAgeFixture } from './seed-data/scrape-job-age.js';
@@ -129,7 +130,7 @@ import {
 
 const POSTGREST_PORT = process.env.IT_POSTGREST_PORT || '3300';
 const POSTGREST_URL = `http://localhost:${POSTGREST_PORT}`;
-export const POSTGRES_CONTAINER = 'spacecat-it-db';
+export { POSTGRES_CONTAINER };
 export const POSTGRES_DB = 'mysticat';
 
 /**
@@ -197,13 +198,12 @@ export async function seedAliasReconciliationPlanFixture() {
  * by the opportunity fixtures) go first; the two agentic traffic tables are cleared
  * explicitly as well.
  * serenity_prompt_deletion has no FKs at all, so it is cleared explicitly. The DO block skips it
- * on a data-service image that predates the table; its single-quoted body keeps `$` out of the
- * double-quoted shell command.
+ * on a data-service image that predates the table.
  */
 function clearData() {
-  execSync(
-    `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -c "`
-    + 'DELETE FROM access_grant_logs;'
+  execFileSync('docker', [
+    'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', POSTGRES_DB, '-c',
+    'DELETE FROM access_grant_logs;'
     + 'DELETE FROM facs_access_mappings;'
     + 'DELETE FROM facs_access_mapping_audit_events;'
     + 'DELETE FROM site_ims_org_accesses;'
@@ -220,12 +220,11 @@ function clearData() {
     + 'DELETE FROM agentic_traffic_weekly;'
     + 'DELETE FROM agentic_traffic;'
     + 'DELETE FROM offsite_brand_context;'
+    + 'DELETE FROM brand_primary_binding_qualifications;'
     + "DO 'BEGIN IF to_regclass(''public.serenity_prompt_deletion'') IS NOT NULL THEN "
     + "DELETE FROM serenity_prompt_deletion; END IF; END';"
-    + 'DELETE FROM organizations;'
-    + '"',
-    { stdio: 'pipe', timeout: 10_000 },
-  );
+    + 'DELETE FROM organizations;',
+  ], { stdio: 'pipe', timeout: 10_000 });
 }
 
 const REFERRAL_SOURCE_TABLES = {
@@ -326,10 +325,10 @@ export function seedSiteTraffic(rows = []) {
         + `${r.pageviews}, ${r.entries ?? 0}, ${r.bounces ?? 0}, ${r.visitors ?? 0}${extra.map(([, v]) => `, ${v}`).join('')});`;
     }),
   ];
-  execSync(
-    `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -v ON_ERROR_STOP=1 -c "${statements.join(' ')}"`,
-    { stdio: 'pipe', timeout: 10_000 },
-  );
+  execFileSync('docker', [
+    'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', POSTGRES_DB,
+    '-v', 'ON_ERROR_STOP=1', '-c', statements.join(' '),
+  ], { stdio: 'pipe', timeout: 10_000 });
 }
 
 /**
@@ -349,10 +348,10 @@ export function seedSiteTrafficBreakdown(rows = []) {
       + `VALUES ('${r.siteId}', '${r.date}', '${r.trafficType ?? 'all'}', '${r.dimension}', '${r.value}', `
       + `${r.pageviews}, ${r.entries ?? 0}, ${r.bounces ?? 0});`),
   ];
-  execSync(
-    `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -v ON_ERROR_STOP=1 -c "${statements.join(' ')}"`,
-    { stdio: 'pipe', timeout: 10_000 },
-  );
+  execFileSync('docker', [
+    'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', POSTGRES_DB,
+    '-v', 'ON_ERROR_STOP=1', '-c', statements.join(' '),
+  ], { stdio: 'pipe', timeout: 10_000 });
 }
 
 /**
@@ -570,14 +569,14 @@ export async function seedActivationDuplicateNameFixture() {
   }]);
 }
 
-export async function seedActivationSiteConflictFixture({ ownerEligible = true } = {}) {
+export async function seedActivationSiteConflictFixture() {
   const ownerId = 'af829500-0000-4000-8000-000000000010';
   await insertRows('brands', [{
     id: ownerId,
     organization_id: ORG_1_ID,
     name: 'Occupied Activation Target',
     site_id: SITE_2_ID,
-    semrush_sub_workspace_id: ownerEligible ? 'af829500-0000-4000-8000-000000000011' : null,
+    semrush_sub_workspace_id: 'af829500-0000-4000-8000-000000000011',
     status: 'active',
     origin: 'human',
     regions: ['us'],

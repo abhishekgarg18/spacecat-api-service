@@ -140,11 +140,12 @@ v2-brands-for-org:
       reads continue to expose historical nullable URLs.
 
       An active anchored brand without a workspace uses its persisted UUID and
-      primary site for the pre-vendor occupancy check before first provisioning.
-      Its own binding is not a conflict. Another owner returns 409 siteUrlTaken
-      before market or bare workspace provisioning; the rollout flag alone does
-      not bypass this temporary guard. Flat re-saves and existing workspace reuse
-      are unchanged.
+      primary site for transactional admission before first provisioning.
+      Another owner is not by itself a conflict: qualified same-organization
+      siblings may share the site. The preflight is a point-in-time check, not
+      a reservation over vendor calls. Final persistence revalidates the
+      candidate identity, version, rollout and qualification in one transaction.
+      Flat re-saves and existing workspace reuse are unchanged.
 
       Ownership admission uses the saved anchor. The initial market's domain and
       normalized primary URL still come from the request's `urls`; a different
@@ -160,12 +161,21 @@ v2-brands-for-org:
       take precedence over the organization Serenity flag. Sharing also requires
       the separate organization-only `LLMO/shared_primary_sites=true` rollout
       flag; it defaults off and brand overrides do not enable it. Enable it only
-      after the coordinated database migration and pipeline guards are deployed.
+      after the successor database RPCs and required pipeline guards are deployed.
       An unchanged existing shared upsert remains allowed when the rollout flag
-      is disabled; new anchors, changed sub-workspaces and promotions remain guarded.
-      This API preflight does not
-      replace transactional database enforcement. The existing uniqueness index
-      continues to reject a second binding until the coordinated migration.
+      is disabled; new sharing admissions and promotions remain guarded.
+      Sharing additionally requires the current backend-published qualification
+      for the exact environment, organization, site and non-deleted owner cohort,
+      with approved classic-workload retirement evidence. A rollout flag or a
+      removed uniqueness index alone does not authorize admission. Provisioning
+      preflight may precede a candidate workspace; final active persistence may not.
+
+      Vendor success does not guarantee persistence. If final persistence fails
+      after a workspace was prepared, the error response includes
+      `provisioningPending: true` and scoped `recovery` with the candidate brand,
+      site, workspace and created/adopted disposition. Reload before recovery;
+      the response does not promise rollback or automatic workspace deletion.
+      Binding admission does not retire shared/linked execution-consumer guards.
 
       **Idempotent retries (`Idempotency-Key`).** Send an optional `Idempotency-Key`
       header so a retry of a create whose response was lost does not create a second
@@ -298,14 +308,10 @@ v2-brands-for-org:
           - The supplied `baseSiteId` is a fresh anchor (the brand has no
             persisted primary site yet) but that site belongs to a different
             organization (`code: brand_site_org_mismatch`).
-          - A new/first primary anchor or a by-name promotion's persisted anchor
-            is already owned by another non-deleted
-            brand (`code: siteUrlTaken`). Until LLMO-8301 this is rejected before
-            any Semrush provisioning, regardless of the sharing flag. Unchanged
-            by-name upserts preserve existing anchors.
           - Shared primary-site eligibility is not met
             (`code: shared_site_not_eligible`), including an unprovisioned pending
-            draft or an existing classic-only owner.
+            owner or an existing classic-only owner. Qualified siblings are admitted;
+            the candidate may provision its workspace after preflight.
           - A create/upsert that resolves to `active` would produce a second
             active brand with the same normalized name (case- and
             whitespace-insensitive) in this organization
@@ -313,8 +319,8 @@ v2-brands-for-org:
           - Semrush provisioning collides with an existing same-name identity
             (`code: brand_name_conflict`), including a deleted identity that
             reserves the name. Provisioned creates do not resurrect deleted rows.
-            Ownership-scoped compensation empties only a sub-workspace created
-            by the rejected request.
+            A prepared workspace is not automatically emptied or deleted:
+            another request may already have adopted it.
           - The existing brand changed during a by-name write
             (`code: brand_stale_write`). Reload the current brand before retrying.
           - The by-name upsert would promote a `pending` brand whose async
@@ -329,8 +335,15 @@ v2-brands-for-org:
         $ref: './responses.yaml#/500'
       '503':
         description: |
-          Either PostgREST is unavailable (DATA_SERVICE_PROVIDER=postgres required), or
-          async provisioning is paused by the operator (`SERENITY_ASYNC_PROVISIONING_PAUSED`;
+          PostgREST or transactional admission is unavailable. Missing, revoked
+          or changed qualification returns `code: shared_site_qualification_unavailable`;
+          unavailable RPCs or uncertain admission state return
+          `code: shared_site_admission_unavailable`. Admission fails closed.
+          Transient admission failures include `retryable: true`; absent RPC
+          capability includes `retryable: false` and requires a compatible
+          deployment. Qualification must be restored before retrying its rejection.
+          Postgres is required (DATA_SERVICE_PROVIDER=postgres).
+          Async provisioning may also be paused by the operator (`SERENITY_ASYNC_PROVISIONING_PAUSED`;
           `error: semrushProvisioningPaused`, with a `Retry-After` header). The paused
           response is returned before any write. An `Idempotency-Key` replay whose
           provisioning job id is not persisted yet also answers 503
@@ -341,7 +354,15 @@ v2-brands-for-org:
             schema: { type: integer }
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityProvisioningPaused' }
+            schema:
+              anyOf:
+                - { $ref: './schemas.yaml#/SerenityProvisioningPaused' }
+                - type: object
+                  required: [message]
+                  properties:
+                    message: { type: string }
+                    code: { type: string }
+                    retryable: { type: boolean }
 
 v2-brand-for-org:
   parameters:
@@ -443,6 +464,17 @@ v2-brand-for-org:
       owns the text), whatever status is sent. `brandContextStatus` is optional: send `active`
       to accept an unchanged draft as is; omit it or echo back `pending` to leave the status
       unchanged; any other value returns `400`.
+
+      A primary-site re-point uses transactional admission before vendor URL
+      propagation and revalidates the exact brand version, organization sharing
+      rollout, owner eligibility and qualification at persistence. Eligible
+      same-organization siblings may share an occupied site. Admission is not
+      a reservation over external calls. If propagation was attempted but the
+      binding write is rejected or uncertain, the error includes
+      `primarySiteUpdateIncomplete: true`, `semrushSyncPending: true` and scoped
+      `recovery`; reload the binding before corrective action. Mapping-row relink
+      follows parent persistence. Neither external rollback nor blind retry is
+      guaranteed. Shared/linked execution-consumer guards remain in place.
     operationId: updateBrandForOrgV2
     security:
       - session_token: []
@@ -560,15 +592,12 @@ v2-brand-for-org:
             persisted primary site, or is `pending` and re-pointing) but that
             site belongs to a different organization
             (`code: brand_site_org_mismatch`).
-          - The requested primary site is already owned by another non-deleted
-            brand (`code: siteUrlTaken`). Until LLMO-8301 this is rejected before
-            Semrush propagation or project relinking, regardless of the sharing flag.
           - A primary-site re-point or promotion would leave an ineligible shared
             binding (`code: shared_site_not_eligible`). The rule includes pending
             owners and requires each owner's effective Serenity flag and distinct
             sub-workspace, plus an organization workspace. Storage eligibility is
-            re-read at the write seam; the temporary occupied-target guard is
-            checked before Semrush URL propagation.
+            revalidated transactionally at the write seam. Qualified occupied
+            targets are admitted before Semrush URL propagation.
           - A `pending -> active` promotion, or a rename of an active brand,
             would produce a second active brand with the same normalized name
             (case- and whitespace-insensitive) in this organization
@@ -619,8 +648,16 @@ v2-brand-for-org:
           the Semrush side does not reflect the edit.
       '503':
         description: |
-          PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required), or
-          guarded reconciliation planning was not accepted after the brand was saved.
+          PostgREST or transactional admission is unavailable. Missing, revoked
+          or changed qualification returns `code: shared_site_qualification_unavailable`;
+          unavailable RPCs or uncertain admission state return
+          `code: shared_site_admission_unavailable`. Admission fails closed.
+          Transient admission failures include `retryable: true`; absent RPC
+          capability includes `retryable: false` and requires a compatible
+          deployment. Qualification must be restored before retrying its rejection.
+          A response after vendor preparation may include incomplete-update recovery.
+          Postgres is required (DATA_SERVICE_PROVIDER=postgres).
+          A 503 can also mean guarded reconciliation planning was not accepted after the brand was saved.
           The latter returns `error: reconciliationNotAccepted`, `brandSaved: true`,
           `brandId`, and `semrushSyncPending: true`; no job ID is claimed.
           Reload the saved brand before retrying. Save-to-dispatch is not transactional.
@@ -642,6 +679,17 @@ v2-brand-for-org:
                   properties:
                     message:
                       type: string
+            examples:
+              missingAdmissionCapability:
+                value:
+                  message: Primary-site admission capability is unavailable.
+                  code: shared_site_admission_unavailable
+                  retryable: false
+              transientAdmissionUnavailable:
+                value:
+                  message: Primary-site admission is temporarily unavailable.
+                  code: shared_site_admission_unavailable
+                  retryable: true
   delete:
     tags:
       - brands
@@ -1025,6 +1073,12 @@ v2-brand-for-org-activate:
       generation; the response then includes a `promptGenerationJobId`. When a
       brand-presence schedule is created or ensured, the response includes a
       `scheduleId`.
+
+      A shared primary site requires qualified same-organization owners,
+      organization-only `LLMO/shared_primary_sites=true`, effective Serenity and
+      distinct Semrush workspaces, plus current environment/org/site qualification.
+      The transactional writer validates the exact candidate version and current
+      admission state; an occupied site alone is not a conflict.
     operationId: activateBrandForOrg
     security:
       - session_token: []
@@ -1059,10 +1113,9 @@ v2-brand-for-org-activate:
           body, where present):
           - Shared-site rollout is disabled for the organization
             (`code: shared_sites_not_enabled`).
-          - The brand's primary URL is already the primary URL (base site) of
-            another brand in this organization (`code: siteUrlTaken`).
           - Shared primary-site eligibility is not met
             (`code: shared_site_not_eligible`).
+          - The candidate changed before persistence (`code: brand_stale_write`).
           - Activation (a `pending -> active` promotion) would produce a second
             active brand with the same normalized name (case- and
             whitespace-insensitive) in this organization
@@ -1076,7 +1129,14 @@ v2-brand-for-org-activate:
         $ref: './responses.yaml#/500'
       '503':
         description: |
-          PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required).
+          PostgREST or transactional admission is unavailable. Missing, revoked
+          or changed qualification returns `code: shared_site_qualification_unavailable`;
+          unavailable RPCs or uncertain admission state return
+          `code: shared_site_admission_unavailable`. Admission fails closed.
+          Transient admission failures include `retryable: true`; absent RPC
+          capability includes `retryable: false` and requires a compatible
+          deployment. Qualification must be restored before retrying its rejection.
+          Postgres is required (DATA_SERVICE_PROVIDER=postgres).
           Also returned when the capability store could not be read to authorize the
           write (body message: "Authorization service unavailable").
 
@@ -1107,6 +1167,11 @@ v2-brand-status-for-org:
       active -> pending demotion. Once the companion demotion guard ships
       (LLMO-5587 PR3), the generic
       `PATCH /v2/orgs/{spaceCatId}/brands/{brandId}` will refuse that transition.
+
+      Sharing-sensitive promotion uses the common transactional writer with
+      organization sharing rollout, Serenity/workspace eligibility, exact-version
+      fencing and current qualification. Unchanged shared and unshared legacy
+      writes retain their compatibility behavior.
     operationId: transitionBrandStatusForOrgV2
     security:
       - session_token: []
@@ -1159,11 +1224,19 @@ v2-brand-status-for-org:
           - The transition would leave an ineligible shared primary binding
             (`code: shared_site_not_eligible`), or sharing is disabled by the
             organization rollout flag (`code: shared_sites_not_enabled`).
+          - The candidate changed before persistence (`code: brand_stale_write`).
       '500':
         $ref: './responses.yaml#/500'
       '503':
         description: |
-          PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required).
+          PostgREST or transactional admission is unavailable. Missing, revoked
+          or changed qualification returns `code: shared_site_qualification_unavailable`;
+          unavailable RPCs or uncertain admission state return
+          `code: shared_site_admission_unavailable`. Admission fails closed.
+          Transient admission failures include `retryable: true`; absent RPC
+          capability includes `retryable: false` and requires a compatible
+          deployment. Qualification must be restored before retrying its rejection.
+          Postgres is required (DATA_SERVICE_PROVIDER=postgres).
           Also returned when the capability store could not be read to authorize the
           write (body message: "Authorization service unavailable").
 

@@ -41,6 +41,9 @@ describe('handlers/provision-workspace-job.js (redelivery and concurrency)', () 
     ({ provisionWorkspaceHandler } = await esmock(
       '../../../../src/support/serenity/handlers/provision-workspace-job.js',
       {
+        '../../../../src/support/data-access.js': {
+          createWriterDataAccess: (ctx) => ctx.dataAccess,
+        },
         '../../../../src/support/serenity/rest-transport.js': {
           createSerenityTransport: () => h.semrush.transport,
         },

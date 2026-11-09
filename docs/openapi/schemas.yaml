@@ -15198,6 +15198,23 @@ SerenityActivateResponse:
         Present on incomplete activation (HTTP 502) or a permanent guard conflict
         (HTTP 409): a human-readable summary and corrective action.
         Never leaks the upstream gateway URL.
+    code:
+      type: string
+      enum: [shared_site_admission_unavailable, shared_site_qualification_unavailable]
+      description: |
+        Admission failure after upstream work when final binding persistence is
+        unconfirmed. Existing partial HTTP statuses remain 502 (pending) or 207
+        (already active); this code does not report successful activation.
+    retryable:
+      type: boolean
+      description: |
+        Admission retryability after upstream work. False for absent RPC capability;
+        a compatible deployment is required before that request can succeed.
+    provisioningPending:
+      type: boolean
+      description: |
+        Final primary binding/status persistence is unconfirmed. This is not a
+        promise that a background reconciliation job has been queued.
     markets:
       type: array
       description: Per-market outcome, in request order.

@@ -14,7 +14,7 @@
     "test:files": "mocha --parallel --jobs 4 --no-exit --require test/unit-network-guard.js --node-option max-old-space-size=3072 --timeout 10000 -i -g 'Post-Deploy' --ignore=test/it/**",
     "test:serial": "c8 --skip-full mocha --no-parallel --exit --require test/unit-network-guard.js --node-option max-old-space-size=8192 --timeout 10000 -i -g 'Post-Deploy' --spec=test/**/*.test.js --ignore=test/it/**",
     "test:bundle": "HELIX_TEST_BUNDLE_NAME=dist/spacecat-services/api-service@$(npm pkg get version | tr -d \\\")-bundle.mjs mocha --spec=test/index.test.js",
-    "test-postdeploy": "mocha -g 'Post-Deploy' --spec=test/**/*.test.js",
+    "test-postdeploy": "mocha -g 'Post-Deploy' --spec=test/**/*.test.js --ignore=test/it/**",
     "test-e2e": "mocha --timeout 30s --spec=test/**/*.e2e.js",
     "lint": "eslint .",
     "lint:fix": "eslint --fix .",

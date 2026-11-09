@@ -4,6 +4,66 @@ End-to-end integration tests that validate the full API request lifecycle - from
 
 Tests run against **PostgreSQL** via PostgREST (Docker Compose), using `@adobe-aem-sites/spacecat-shared-data-access` with `DATA_SERVICE_PROVIDER=postgres`.
 
+## Primary-site admission (LLMO-8301)
+
+The ordinary Compose stack pins `mysticat-data-service:v5.191.0`, which supplies
+`wrpc_admit_brand_primary_binding` and `wrpc_write_brand_primary_binding`.
+The sites/brands suites cover rollout-disabled `409 shared_sites_not_enabled`,
+unqualified `503 shared_site_qualification_unavailable`, accepted qualified
+sharing, and final-write refusal after a pinned qualification is revoked or
+superseded. Missing RPCs fail closed; they are not an occupied-site conflict.
+
+The synthetic server uses `AWS_ENV=test` so loopback writer construction works;
+qualification fixtures use the same environment.
+Deployed `dev`, `stage` and `prod` loopback writers remain refused.
+The separate `qualified-binding/run.py` gate uses owned companion-source
+PostgreSQL/PostgREST and is not released-image/full-schema or deployed proof.
+Local released-image results do not replace hosted CI, human contract/schema
+approval or deployed rollout/backout evidence.
+
+### Required qualified-binding pre-merge receipt
+
+The ordinary Serenity cases distinguish disabled sharing from an unqualified
+environment; they do not prove owner-eligibility discrimination. The separate
+real SQL/HTTP gate proves that discrimination and post-vendor ready refusal.
+Run it before merge and attach its command/results to the PR. Ordinary unit CI
+and the PostgreSQL CI job do not invoke this separate runner.
+
+Use a **dedicated clean** data-service v5.184.0 checkout at immutable commit
+`ca59fc77b7f53e1575ddba998faffe9708809a4a`, not an admission-only PR checkout.
+The runner rejects a different HEAD/root, tracked modifications, untracked or
+ignored artifacts, and mismatched migration bytes before importing fixtures or
+starting containers. This pins `schema.sql` and imported fixture source as well as the
+migration; it does not turn the partial fixture into released-image/full-schema
+or deployed proof.
+
+From the API worktree, using the existing database fixture Python environment
+**outside** the clean release checkout (ignored caches/env files are refused too):
+
+```sh
+export PYTHONDONTWRITEBYTECODE=1
+export MYSTICAT_BINDING_DB_WORKTREE=/path/to/clean-v5.184.0-worktree
+/path/to/database/.venv/bin/python -m unittest discover \
+  -s test/it/qualified-binding -p 'test_*.py'
+/path/to/database/.venv/bin/python test/it/qualified-binding/run.py
+```
+
+Both must pass; the SQL/HTTP runner forbids skipped/pending cases. A collection-only
+or zero-test postdeploy run is not this receipt. Hosted qualification and all
+human/deployment/rollout holds remain; this adds no deployment-capable workflow.
+
+### Isolated local runs
+
+Set `IT_CONTAINER_PREFIX` and `COMPOSE_PROJECT_NAME` to the same unique,
+lowercase Docker-compatible name. The harness refuses a missing or different
+project name before any container lifecycle; a prefix alone is not isolation.
+Override `IT_POSTGRES_PORT`, `IT_POSTGREST_PORT`, `IT_POSTGREST_ADMIN_PORT`,
+`IT_MINIO_PORT`, `IT_PE_MOCK_PORT`, `IT_UM_MOCK_PORT` and `IT_SERVER_PORT` with
+distinct available ports. All five container names and SQL helpers follow the
+prefix; teardown is scoped to the selected Compose project.
+Unset values retain the existing default stack, which must not be used when
+that stack belongs to another run.
+
 The `minio` service runs RustFS 1.0.4 with the existing service name, ports and S3
 credentials. Docker selects the native ARM64 or AMD64 variant of its digest-pinned
 multiarchitecture image. The official image is pulled from GHCR using the same

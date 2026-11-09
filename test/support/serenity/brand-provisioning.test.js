@@ -252,6 +252,7 @@ describe('provisionBrandSubworkspace', () => {
       env: { SEMRUSH_PROJECTS_BASE_URL: 'https://gw.example' },
       publishMode: 'require',
       confirmPublish: true,
+      captureOnly: true,
       // Caller identity for the created_* stamp (LLMO-6289); the test context
       // has no auth profile → the `unknown` sentinel.
       callerId: 'unknown',

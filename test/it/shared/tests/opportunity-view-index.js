@@ -431,7 +431,7 @@ export default function opportunityViewIndexTests(getHttpClient, resetData) {
       expect(fallback).to.equal(null);
       expect(context).to.deep.equal({
         kind: 'multi',
-        environment: { key: 'dev', name: 'dev' },
+        environment: { key: 'test', name: 'test' },
         organization: { key: ORG_1_ID, name: ORG_1_ID, identityProviderId: ORG_1_IMS_ORG_ID },
       });
     });

@@ -448,6 +448,13 @@ docker compose -f test/it/postgres/docker-compose.yml down -v
 If you don't want to run Docker locally, you can point the API service directly at the dev environment's PostgREST instance via CloudFront. This requires VPN access from a supported Adobe office (Basel, Dublin, San Jose).
 
 > **Limitations**: The anonymous PostgREST role only supports **SELECT** and **INSERT**. UPDATE and DELETE operations require a `POSTGREST_API_KEY` JWT signed with the dev environment's secret (stored in Vault).
+>
+> Binding-sensitive brand writes additionally require a verified writer-consistent
+> endpoint. The direct CloudFront option below has no verified writer-read topology
+> in this API and is rejected with a typed 503 for those writes; other read-only
+> development remains available. Use the local Docker PostgREST option for binding
+> development until the contract owner confirms a supported direct-dev writer route.
+> Production accepts only the supported internal writer topology, never loopback.
 
 1. Copy the `.env.example` and update the PostgREST URL to the dev CloudFront URL:
 

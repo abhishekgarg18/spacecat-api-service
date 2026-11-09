@@ -30,6 +30,12 @@ describe('provision-workspace-job: lease-aware queue on chained and self-requeue
     ({ provisionWorkspaceHandler } = await esmock(
       '../../../../src/support/serenity/handlers/provision-workspace-job.js',
       {
+        '../../../../src/support/data-access.js': {
+          createWriterDataAccess: (ctx) => ctx.dataAccess,
+        },
+        '../../../../src/support/primary-site-admission.js': {
+          admitPrimarySiteBinding: async () => ({}),
+        },
         '../../../../src/support/serenity/rest-transport.js': {
           createSerenityTransport: () => transport,
         },

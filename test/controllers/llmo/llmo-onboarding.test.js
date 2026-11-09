@@ -13,11 +13,18 @@
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import esmock from 'esmock';
+import realEsmock from 'esmock';
 import { llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
 import { testDetermineOverrideBaseURL } from './test-helpers.js';
 
 use(sinonChai);
+
+const esmock = (path, mocks, ...args) => realEsmock(path, {
+  '../../../src/support/data-access.js': {
+    createWriterPostgrestClient: (ctx) => ctx.dataAccess.services.postgrestClient,
+  },
+  ...mocks,
+}, ...args);
 
 describe('LLMO Onboarding Functions', () => {
   let mockDataAccess;
@@ -2117,131 +2124,142 @@ describe('LLMO Onboarding Functions', () => {
       expect(mockLog.info).to.have.been.calledWith('Created site site123 for https://example.com using LLMO onboarding mode v2');
     });
 
-    it('LLMO-7369: continues onboarding but reports warnings when upsertBrand fails '
-      + '(brandWriteSkipped, not a silent success)', async () => {
-      const mockOrganization = {
-        getId: sinon.stub().returns('org123'),
-        getImsOrgId: sinon.stub().returns('ABC123@AdobeOrg'),
-      };
-      const mockSite = {
-        getId: sinon.stub().returns('site123'),
-        getOrganizationId: sinon.stub().returns('org123'),
-        getConfig: sinon.stub().returns({
-          updateLlmoBrand: sinon.stub(),
-          updateLlmoDataFolder: sinon.stub(),
-          getImports: sinon.stub().returns([]),
-          enableImport: sinon.stub(),
-          getFetchConfig: sinon.stub().returns({}),
-          updateFetchConfig: sinon.stub(),
-          getBrandProfile: sinon.stub().returns(null),
-        }),
-        setConfig: sinon.stub(),
-        save: sinon.stub().resolves(),
-      };
-      const mockConfiguration = {
-        enableHandlerForSite: sinon.stub(),
-        disableHandlerForSite: sinon.stub(),
-        isHandlerEnabledForSite: sinon.stub().returns(false),
-        getEnabledSiteIdsForHandler: sinon.stub().returns([]),
-        save: sinon.stub().resolves(),
-        getQueues: sinon.stub().returns({ audits: 'audit-queue' }),
-      };
+    ['upsertBrand', 'writer acquisition'].forEach((failureBoundary) => {
+      it(`continues onboarding but reports warnings when ${failureBoundary} fails`, async () => {
+        const mockOrganization = {
+          getId: sinon.stub().returns('org123'),
+          getImsOrgId: sinon.stub().returns('ABC123@AdobeOrg'),
+        };
+        const mockSite = {
+          getId: sinon.stub().returns('site123'),
+          getOrganizationId: sinon.stub().returns('org123'),
+          getConfig: sinon.stub().returns({
+            updateLlmoBrand: sinon.stub(),
+            updateLlmoDataFolder: sinon.stub(),
+            getImports: sinon.stub().returns([]),
+            enableImport: sinon.stub(),
+            getFetchConfig: sinon.stub().returns({}),
+            updateFetchConfig: sinon.stub(),
+            getBrandProfile: sinon.stub().returns(null),
+          }),
+          setConfig: sinon.stub(),
+          save: sinon.stub().resolves(),
+        };
+        const mockConfiguration = {
+          enableHandlerForSite: sinon.stub(),
+          disableHandlerForSite: sinon.stub(),
+          isHandlerEnabledForSite: sinon.stub().returns(false),
+          getEnabledSiteIdsForHandler: sinon.stub().returns([]),
+          save: sinon.stub().resolves(),
+          getQueues: sinon.stub().returns({ audits: 'audit-queue' }),
+        };
 
-      mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
-      mockDataAccess.Site.findByBaseURL.resolves(null);
-      mockDataAccess.Site.create.resolves(mockSite);
-      mockDataAccess.Site.findById.resolves(mockSite);
-      mockDataAccess.Configuration.findLatest.resolves(mockConfiguration);
+        mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
+        mockDataAccess.Site.findByBaseURL.resolves(null);
+        mockDataAccess.Site.create.resolves(mockSite);
+        mockDataAccess.Site.findById.resolves(mockSite);
+        mockDataAccess.Configuration.findLatest.resolves(mockConfiguration);
 
-      // Feature flag postgrest mock
-      const eqFlag = sinon.stub().resolves({ data: [], error: null });
-      const eqProduct = sinon.stub().returns({ eq: eqFlag });
-      const eqOrg = sinon.stub().returns({ eq: eqProduct });
-      const selectRead = sinon.stub().returns({ eq: eqOrg });
-      const upsertSingle = sinon.stub().resolves({ data: { flag_value: true }, error: null });
-      const upsertSelect = sinon.stub().returns({ single: upsertSingle });
-      const upsertStub = sinon.stub().returns({ select: upsertSelect });
-      mockDataAccess.services.postgrestClient.from.withArgs('feature_flags').returns({
-        select: selectRead,
-        insert: upsertStub,
-      });
+        // Feature flag postgrest mock
+        const eqFlag = sinon.stub().resolves({ data: [], error: null });
+        const eqProduct = sinon.stub().returns({ eq: eqFlag });
+        const eqOrg = sinon.stub().returns({ eq: eqProduct });
+        const selectRead = sinon.stub().returns({ eq: eqOrg });
+        const upsertSingle = sinon.stub().resolves({ data: { flag_value: true }, error: null });
+        const upsertSelect = sinon.stub().returns({ single: upsertSingle });
+        const upsertStub = sinon.stub().returns({ select: upsertSelect });
+        mockDataAccess.services.postgrestClient.from.withArgs('feature_flags').returns({
+          select: selectRead,
+          insert: upsertStub,
+        });
 
-      // upsertBrand throws — should not block onboarding
-      const failingUpsertBrand = sinon.stub().rejects(new Error('PostgREST unavailable'));
-      const mockConfig = createMockConfig();
-      const mockTierClient = createMockTierClient();
-      const mockTracingFetch = createMockTracingFetch();
-      // Real (fake) timers, not mockSetTimeoutImmediate: the latter fires settleWithin's
-      // timeout branch synchronously, forcing a false schedule-registration timeout that
-      // flips requiredWorkFailed — a fixture artifact unrelated to the brand-write branch
-      // under test. tickAsync fast-forwards the real caps once the fast stubs resolve.
-      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const mockComposeBaseURL = createMockComposeBaseURL();
-      const { mockClient: sharePointClient } = createMockSharePointClient(
-        sinon,
-        { folderExists: false },
-      );
-      const mockOctokit = createMockOctokit();
-      const mockDrsClient = createMockDrsClient();
-      const mockCustomerConfigV2Storage = createMockCustomerConfigV2Storage();
-
-      const { performLlmoOnboarding: onboardWithMocks } = await esmockOnboarding(
-        createCommonEsmockDependencies({
-          mockTierClient,
-          mockTracingFetch,
-          mockConfig,
-          mockComposeBaseURL,
-          mockSharePointClient: sharePointClient,
-          mockOctokit,
-          mockDrsClient,
-          mockCustomerConfigV2Storage,
-          mockUpsertBrand: failingUpsertBrand,
-        }),
-      );
-
-      const context = {
-        dataAccess: mockDataAccess,
-        log: mockLog,
-        env: mockEnv,
-        s3: createMockLlmoS3(),
-        sqs: { sendMessage: sinon.stub().resolves() },
-      };
-
-      const say = sinon.stub();
-      let result;
-      try {
-        const pending = onboardWithMocks(
-          {
-            domain: 'example.com',
-            imsOrgId: 'ABC123@AdobeOrg',
-            brandName: 'Test Brand',
-          },
-          context,
-          say,
+        // upsertBrand throws — should not block onboarding
+        const failingUpsertBrand = sinon.stub().rejects(new Error('PostgREST unavailable'));
+        const mockConfig = createMockConfig();
+        const mockTierClient = createMockTierClient();
+        const mockTracingFetch = createMockTracingFetch();
+        // Real (fake) timers, not mockSetTimeoutImmediate: the latter fires settleWithin's
+        // timeout branch synchronously, forcing a false schedule-registration timeout that
+        // flips requiredWorkFailed — a fixture artifact unrelated to the brand-write branch
+        // under test. tickAsync fast-forwards the real caps once the fast stubs resolve.
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const mockComposeBaseURL = createMockComposeBaseURL();
+        const { mockClient: sharePointClient } = createMockSharePointClient(
+          sinon,
+          { folderExists: false },
         );
-        await clock.tickAsync(60000);
-        result = await pending;
-      } finally {
-        clock.restore();
-      }
+        const mockOctokit = createMockOctokit();
+        const mockDrsClient = createMockDrsClient();
+        const mockCustomerConfigV2Storage = createMockCustomerConfigV2Storage();
 
-      // LLMO-7369: the initial brand write is no longer purely best-effort for a
-      // Serenity-active org — a rejected upsertBrand must not be swallowed as if
-      // onboarding fully succeeded (no brand row, no resume hand-off offered).
-      // brandWriteSkipped flips requiredWorkFailed, and the final message reports
-      // warnings instead of an unconditional "completed successfully".
-      expect(result.message).to.equal(
-        'LLMO onboarding completed with warnings: required brand/prompt-generation work failed',
-      );
-      expect(result.brandActivation?.requiredWorkFailed).to.be.true;
-      expect(result.brandActivation?.brandWriteSkipped).to.be.true;
-      expect(failingUpsertBrand).to.have.been.calledOnce;
-      expect(mockLog.error).to.have.been.calledWith(
-        sinon.match(/Failed to upsert initial brand.*PostgREST unavailable/),
-      );
-      // Brandalf job should still be submitted
-      expect(mockDrsClient.createFrom().submitJob)
-        .to.have.been.called;
+        const { performLlmoOnboarding: onboardWithMocks } = await esmockOnboarding({
+          ...createCommonEsmockDependencies({
+            mockTierClient,
+            mockTracingFetch,
+            mockConfig,
+            mockComposeBaseURL,
+            mockSharePointClient: sharePointClient,
+            mockOctokit,
+            mockDrsClient,
+            mockCustomerConfigV2Storage,
+            mockUpsertBrand: failingUpsertBrand,
+          }),
+          ...(failureBoundary === 'writer acquisition' ? {
+            '../../../src/support/data-access.js': {
+              createWriterPostgrestClient: sinon.stub().throws(new Error('Writer unavailable')),
+            },
+          } : {}),
+        });
+
+        const context = {
+          dataAccess: mockDataAccess,
+          log: mockLog,
+          env: mockEnv,
+          s3: createMockLlmoS3(),
+          sqs: { sendMessage: sinon.stub().resolves() },
+        };
+
+        const say = sinon.stub();
+        let result;
+        try {
+          const pending = onboardWithMocks(
+            {
+              domain: 'example.com',
+              imsOrgId: 'ABC123@AdobeOrg',
+              brandName: 'Test Brand',
+            },
+            context,
+            say,
+          );
+          await clock.tickAsync(60000);
+          result = await pending;
+        } finally {
+          clock.restore();
+        }
+
+        // LLMO-7369: the initial brand write is no longer purely best-effort for a
+        // Serenity-active org — a rejected upsertBrand must not be swallowed as if
+        // onboarding fully succeeded (no brand row, no resume hand-off offered).
+        // brandWriteSkipped flips requiredWorkFailed, and the final message reports
+        // warnings instead of an unconditional "completed successfully".
+        expect(result.message).to.equal(
+          'LLMO onboarding completed with warnings: required brand/prompt-generation work failed',
+        );
+        expect(result.brandActivation?.requiredWorkFailed).to.be.true;
+        expect(result.brandActivation?.brandWriteSkipped).to.be.true;
+        if (failureBoundary === 'writer acquisition') {
+          expect(failingUpsertBrand).to.not.have.been.called;
+          expect(mockLog.warn).to.have.been.calledWith('Initial brand write failed: Writer unavailable');
+        } else {
+          expect(failingUpsertBrand).to.have.been.calledOnce;
+          expect(mockLog.error).to.have.been.calledWith(
+            sinon.match(/Failed to upsert initial brand.*PostgREST unavailable/),
+          );
+        }
+        // Brandalf job should still be submitted
+        expect(mockDrsClient.createFrom().submitJob)
+          .to.have.been.called;
+      });
     });
 
     it('skips the initial brand write when the brand name already exists on a different site (LLMO-5556)', async () => {

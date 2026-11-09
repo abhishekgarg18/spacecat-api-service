@@ -198,11 +198,15 @@ export async function runCreateMarket({
       // Narrowed to the one model the mapping-row helpers touch (defense
       // in depth: this options bag flows into markets-subworkspace.js and
       // shouldn't carry access to unrelated tables).
-      dataAccess: { BrandSemrushProject: ctx.dataAccess.BrandSemrushProject },
+      dataAccess: {
+        BrandSemrushProject: ctx.dataAccess.BrandSemrushProject,
+        services: { postgrestClient: ctx.dataAccess.services.postgrestClient },
+      },
       // Sub-workspace titles are bare brand names, so ensureSubworkspace needs the Brand
       // collection to tell this brand's own interrupted create from a same-named sibling
       // brand's workspace. Only consulted when this brand has no sub-workspace yet.
       brandCollection: ctx.dataAccess.Brand,
+      organizationId: ctx?.params?.spaceCatId,
       // serenity-docs#72 §5: feeds the quota-rejection Slack alert (opt-in via
       // SERENITY_QUOTA_ALERTS_ENABLED) — never required, a no-op when unset.
       orgId: ctx?.params?.spaceCatId,

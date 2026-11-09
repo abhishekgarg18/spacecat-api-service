@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { ctx } from './harness.js';
-import { resetPostgres } from './seed.js';
+import { POSTGRES_CONTAINER, resetPostgres } from './seed.js';
 import { createBrandManagerToken, createS2SConsumerToken } from '../shared/auth.js';
 import { createHttpClient } from '../shared/http-client.js';
 import {
@@ -31,7 +31,7 @@ describe('Primary-site brand discovery (LLMO-8295 / LLMO-8308)', () => {
   let ldStub;
   let LaunchDarklyClient;
   const query = (sql) => execFileSync('docker', [
-    'exec', 'spacecat-it-db', 'psql', '-U', 'postgres', '-d', 'mysticat',
+    'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', 'mysticat',
     '-v', 'ON_ERROR_STOP=1', '-At', '-c', sql,
   ], { encoding: 'utf8', timeout: 10_000 }).trim();
 
@@ -40,7 +40,7 @@ describe('Primary-site brand discovery (LLMO-8295 / LLMO-8308)', () => {
     const require = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
     ({ LaunchDarklyClient } = await import(require.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client')));
     const project = execFileSync('docker', [
-      'inspect', 'spacecat-it-db', '--format',
+      'inspect', POSTGRES_CONTAINER, '--format',
       '{{index .Config.Labels "com.docker.compose.project"}}',
     ], { encoding: 'utf8', timeout: 10_000 }).trim();
     expect(project).to.equal(process.env.COMPOSE_PROJECT_NAME || 'spacecat-api-service-it');

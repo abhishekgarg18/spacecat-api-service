@@ -88,6 +88,7 @@ export const SERENITY_BRAND_SITE_TYPE = 'serenity';
  *   `brand_to_semrush_projects` (the DTO's source of truth), which is independent
  *   of the secondary raw-PostgREST mirror.
  * @param {object} [opts.log] - logger.
+ * @param {boolean} [opts.resolveOnly=false] - Resolve the target before admission, without linking.
  * @returns {Promise<string|null>} the resolved market Site id, or null. With
  *   `requireLink=true` a non-null return means the brand_sites link was
  *   established; with `requireLink=false` it means the Site was ensured (found/
@@ -102,6 +103,7 @@ export async function ensureMarketSite(ctx, {
   siteId,
   updatedBy = 'serenity-market',
   requireLink = true,
+  resolveOnly = false,
   log,
 } = {}) {
   if (!organizationId || !hasText(organizationId) || !brandId || !hasText(brandId)) {
@@ -182,6 +184,9 @@ export async function ensureMarketSite(ctx, {
           brandOrg: organizationId,
         });
         return null;
+      }
+      if (resolveOnly) {
+        return site.getId();
       }
       const linked = await writeBrandSiteLink(site.getId());
       // When requireLink is false (market-create, LLMO-6405), return the resolved
@@ -311,6 +316,9 @@ export async function ensureMarketSite(ctx, {
 
     // See the fast-path note: requireLink=false returns the resolved id even if
     // the best-effort brand_sites mirror write failed (LLMO-6405).
+    if (resolveOnly) {
+      return resolvedSiteId;
+    }
     const linked = await writeBrandSiteLink(resolvedSiteId);
     return (linked || !requireLink) ? resolvedSiteId : null;
   } catch (e) {

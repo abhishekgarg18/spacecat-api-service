@@ -14,6 +14,8 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { createWriterDataAccess } from '../../data-access.js';
+import { admitPrimarySiteBinding, isPrimarySiteAdmissionError } from '../../primary-site-admission.js';
 import { createSerenityTransport } from '../rest-transport.js';
 import { createAndEnqueueJob, PROMISE_PAIR_SEMRUSH } from '../async-job-runner.js';
 import { SEMRUSH_MARKET_JOBS_QUEUE_ENV } from './semrush-market-generation-job.js';
@@ -41,6 +43,7 @@ import {
   recordProvisioningSuperseded,
   recordProvisioningTerminalFailure,
   recordProvisioningRequeueExhausted,
+  recordProvisioningCandidateHeld,
 } from '../provisioning-metrics.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
@@ -249,6 +252,8 @@ async function cleanupGuarded(
 // retries covers the common transient case without meaningfully extending this hop's runtime.
 export const CHAINED_JOB_ENQUEUE_ATTEMPTS = 3;
 const CHAINED_JOB_ENQUEUE_RETRY_DELAYS_MS = [250, 750];
+const ADMISSION_RETRY_DELAYS_MS = [250, 750];
+const ADMISSION_ATTEMPTS = ADMISSION_RETRY_DELAYS_MS.length + 1;
 const defaultSleep = (ms) => new Promise((resolve) => {
   setTimeout(resolve, ms);
 });
@@ -498,8 +503,9 @@ async function failBestEffort({
  *   does not redeliver, unchanged from every other handler's contract).
  */
 export async function provisionWorkspaceHandler(context, job, accessToken) {
-  const { dataAccess, env, log } = context;
-  const { postgrestClient } = dataAccess.services;
+  const { env, log } = context;
+  let dataAccess;
+  let postgrestClient;
   const metadata = job.getMetadata() ?? {};
   const {
     brandId, organizationId, parentWorkspaceId, title, requeueDepth = 0,
@@ -599,6 +605,8 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
   // workspace, not an orphan. If the chained-job enqueue then throws (Finding 12), the outer
   // catch must NOT clean it up — emptying the canonical workspace would delete live data.
   let candidatePromoted = false;
+  let admissionPending = false;
+  let { qualificationRevision } = metadata;
 
   // Declared above the try (LLMO-7418 external-review Finding 5) so the catch below can reach it
   // for cleanupIfOwned — but ASSIGNED inside the try (external-review Finding N3): its
@@ -612,6 +620,8 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
   let transport;
 
   try {
+    dataAccess = createWriterDataAccess(context, log);
+    ({ postgrestClient } = dataAccess.services);
     transport = createSerenityTransport({ env, imsToken: accessToken });
     // Re-check FIRST, before any Semrush call: a newer attempt (a retry) or a terminal write
     // from a raced-ahead hop may have already superseded this one. Stand down as a clean no-op
@@ -691,6 +701,44 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
         return { ...superseded(reason), chainedJobId };
       }
       return superseded(reason);
+    }
+
+    const admissionParams = {
+      organizationId,
+      brandId,
+      siteId: state.siteId,
+      status: hasText(state.siteId) ? 'active' : state.status,
+      expectedUpdatedAt: state.updatedAt,
+      qualificationRevision,
+      metadata: { semrush_sub_workspace_id: state.semrushSubWorkspaceId ?? null },
+      provisioning: true,
+      environment: env?.AWS_ENV,
+      postgrestClient,
+      log,
+    };
+    let admission;
+    admissionPending = true;
+    for (let attempt = 0; attempt < ADMISSION_ATTEMPTS; attempt += 1) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        admission = await admitPrimarySiteBinding(admissionParams);
+        break;
+      } catch (error) {
+        if (!isPrimarySiteAdmissionError(error) || error.retryable !== true
+          || error.code === 'shared_site_qualification_unavailable'
+          || attempt === ADMISSION_ATTEMPTS - 1) {
+          throw error;
+        }
+        log?.warn?.('provision-workspace-job: transient admission failure; retrying before vendor work', {
+          brandId, attemptId, attempt: attempt + 1, code: error.code,
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await defaultSleep(ADMISSION_RETRY_DELAYS_MS[attempt]);
+      }
+    }
+    admissionPending = false;
+    if (!Object.hasOwn(metadata, 'qualificationRevision')) {
+      qualificationRevision = admission.qualification_revision;
     }
 
     // The operation's ONE replacement child. Spent iff the persisted marker equals the CURRENT
@@ -854,6 +902,8 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
           hasSiteAnchor: hasText(state.siteId),
           postgrestClient,
           updatedBy: 'serenity-provision-worker',
+          environment: env?.AWS_ENV,
+          qualificationRevision,
         });
       } catch (error) {
         if (error?.code === 'semrush_workspace_id_conflict') {
@@ -868,7 +918,7 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
           });
           return standDownOrFail('workspace-id-conflict');
         }
-        // Any OTHER promotion failure (LLMO-7418 external-review Finding 5 — most notably a
+        // Other promotion failures, including typed SQL admission denials (LLMO-7418 Finding 5;
         // chk_active_brand_has_site_id 23514, though `hasSiteAnchor` above should make that
         // unreachable now; kept generic for any other unexpected write failure too) means this
         // candidate was CONFIRMED ready upstream but never became the canonical pointer — clean
@@ -1025,6 +1075,7 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
           attemptId,
           workspaceId: state.semrushSubWorkspaceId,
           reason: 'replacement',
+          environment: env?.AWS_ENV,
           postgrestClient,
           updatedBy: 'serenity-provision-worker',
         });
@@ -1164,6 +1215,7 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
         parentWorkspaceId,
         title,
         requeueDepth: nextDepth,
+        qualificationRevision,
         // Omitted when this hop abandoned a terminally-failed canonical pointer: the next hop
         // must create-or-adopt a fresh workspace, not carry the dead one forward.
         ...(candidate ? {
@@ -1244,8 +1296,23 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
     // it itself. Without this, an unexpected error anywhere before that point (a Postgres read
     // failure, create-or-adopt throwing mid-flow, ...) left a freshly-created candidate an
     // orphan: this attempt is about to be marked failed, so nothing else will ever revisit it.
-    if (transport && candidate && !requeueEnqueued && !candidateAlreadyCleanedUp
-      && !candidatePromoted) {
+    // Ownership is not qualification permission: pre-vendor admission denial suppresses cleanup.
+    // A subsequently admitted explicit retry may drain the retained candidate under fresh guards.
+    if (admissionPending && candidate) {
+      if (isPrimarySiteAdmissionError(error)) {
+        recordProvisioningCandidateHeld();
+      } else {
+        log?.warn?.('provision-workspace-job: unclassified admission error; candidate retained', {
+          brandId,
+          attemptId,
+          candidateWorkspaceId: candidate.workspaceId,
+          errorName: error instanceof Error && typeof error.name === 'string'
+            ? error.name.slice(0, 64) : typeof error,
+        });
+      }
+    }
+    if (!admissionPending && transport && candidate && !requeueEnqueued
+      && !candidateAlreadyCleanedUp && !candidatePromoted) {
       await cleanupIfOwned(transport, candidate, parentWorkspaceId, log, 'provision-worker-unexpected-error');
     }
     // Skip the failure-record when the attempt already reached `ready` (Finding 12): the only way
@@ -1253,7 +1320,11 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
     // ready/active — its provisioning attempt SUCCEEDED. Marking it `failed` would be wrong
     // intent (its CAS no-ops on a non-pending row anyway). Re-throw so the JOB goes FAILED and
     // the caller learns the chained work did not run, without defacing the ready brand.
-    if (!candidatePromoted) {
+    if (!postgrestClient) {
+      log?.error?.('provision-workspace-job: writer unavailable; cannot record provisioning failure', {
+        brandId, attemptId,
+      });
+    } else if (!candidatePromoted) {
       await failBestEffort({
         brandId,
         organizationId,
@@ -1261,7 +1332,15 @@ export async function provisionWorkspaceHandler(context, job, accessToken) {
         postgrestClient,
         demoteIfUnbound: abandonedCanonicalPointer || abandonedPointerThisHop,
       }, log);
-      recordProvisioningTerminalFailure('unexpected-error');
+      let reason = 'unexpected-error';
+      if (isPrimarySiteAdmissionError(error)) {
+        if (error.code === 'shared_site_qualification_unavailable') {
+          reason = 'qualification-unavailable';
+        } else if (error.status >= 400 && error.status < 500) {
+          reason = 'admission-refused';
+        }
+      }
+      recordProvisioningTerminalFailure(reason);
     }
     throw error;
   }

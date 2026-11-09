@@ -18,6 +18,8 @@ import {
   ERROR_CODES, isSemrushTransportError, unwrapTransportCause,
 } from '../errors.js';
 import { ErrorWithStatusCode } from '../../utils.js';
+import { isPrimarySiteAdmissionError } from '../../primary-site-admission.js';
+import { createWriterPostgrestClient } from '../../data-access.js';
 import { ACTIVATE_MARKETS_JOB_TYPE } from '../job-types.js';
 import { resolveUnresolvedWorkspace } from '../provisioning-sentinel.js';
 import { ACTIVATE_BRAND_WORKSPACE_JOB_TYPE } from './activate-brand-workspace-job.js';
@@ -55,6 +57,7 @@ import { ACTIVATE_BRAND_WORKSPACE_JOB_TYPE } from './activate-brand-workspace-jo
  * @param {any} params.writeDeadline Shared write-budget deadline from request entry.
  * @param {any} params.log Logger.
  * @param {Record<string, any>} params.deps Injected helper functions / constants.
+ * @param {any} [params.postgrestClient] Writer client already constructed at the caller boundary.
  * @param {'enqueue'|'fail'} [params.onUnresolvedWorkspace] What to do when the brand has no
  *   bound sub-workspace and the path would have to create one (the three sub-workspace-only /
  *   completeOnboarding paths). 'enqueue' returns a {@link ProvisioningSentinel} for the caller to
@@ -66,8 +69,10 @@ import { ACTIVATE_BRAND_WORKSPACE_JOB_TYPE } from './activate-brand-workspace-jo
  */
 export async function runActivateMarkets({
   ctx, auth, transport, writeDeadline, log, deps, onUnresolvedWorkspace = 'fail',
+  postgrestClient: writerPostgrestClient,
 }) {
   const {
+    createWriterPostgrestClient: writerClientFactory = createWriterPostgrestClient,
     loadBrand,
     brandPointerReloader,
     reqCtxOf,
@@ -79,6 +84,7 @@ export async function runActivateMarkets({
     getBrandCompetitors,
     updateBrand,
     persistSemrushBrandBinding,
+    assertPrimarySiteAvailable,
     isAsyncPromptGenEnabled,
     normalizeLanguageCode,
     ensureSubworkspace,
@@ -106,6 +112,7 @@ export async function runActivateMarkets({
   // eslint-disable-next-line prefer-destructuring
   const brandUuid = /** @type {string} */ (auth.brandUuid);
   const body = ctx.data || {};
+  const postgrestClient = writerPostgrestClient ?? writerClientFactory(ctx, log);
   const brand = await loadBrand(ctx, brandUuid);
   // SITES-49448: brands.pending_semrush_provisioning (the wizard's "Save as
   // pending" stash) is retired — markets, primary URL, and generatePrompts
@@ -126,7 +133,7 @@ export async function runActivateMarkets({
     const identity = await getBrandIdentity(
       ctx?.params?.spaceCatId,
       brandUuid,
-      ctx.dataAccess.services.postgrestClient,
+      postgrestClient,
     );
     if (identity?.createdBy !== slackOnboardingCreatedBy) {
       throw new ErrorWithStatusCode('Full pending-brand onboarding is only available for Slack-onboarded brands', 400);
@@ -156,6 +163,65 @@ export async function runActivateMarkets({
   const brandPrimaryUrl = hasText(body.primaryUrl)
     ? body.primaryUrl
     : brandDomainFallback;
+  let bindingAdmission;
+  let workspaceAdmission;
+  const prepareBinding = async (siteId) => {
+    const prepared = await assertPrimarySiteAvailable({
+      organizationId: ctx.params.spaceCatId,
+      brandId: brandUuid,
+      siteId,
+      brandStatus: 'active',
+      provisioning: true,
+      environment: ctx.env?.AWS_ENV,
+      postgrestClient,
+      log,
+      withAdmission: true,
+    });
+    bindingAdmission = prepared.admission;
+    if (prepared.existing?.site_id && prepared.existing.site_id !== siteId) {
+      const workspacePreparation = await assertPrimarySiteAvailable({
+        organizationId: ctx.params.spaceCatId,
+        brandId: brandUuid,
+        siteId: prepared.existing.site_id,
+        brandStatus: prepared.existing.status,
+        provisioning: true,
+        environment: ctx.env?.AWS_ENV,
+        postgrestClient,
+        log,
+        withAdmission: true,
+      });
+      workspaceAdmission = workspacePreparation.admission;
+    } else {
+      workspaceAdmission = bindingAdmission;
+    }
+  };
+  const persistBinding = async (model, id) => {
+    const snapshot = await persistSemrushBrandBinding(
+      model,
+      id,
+      postgrestClient,
+      {
+        organizationId: ctx.params.spaceCatId,
+        environment: ctx.env?.AWS_ENV,
+        qualificationRevision: workspaceAdmission?.qualification_revision,
+        expectedUpdatedAt: workspaceAdmission?.expected_updated_at,
+        log,
+      },
+    );
+    if (bindingAdmission && snapshot?.updated_at) {
+      bindingAdmission = { ...bindingAdmission, expected_updated_at: snapshot.updated_at };
+    }
+  };
+  const activateBinding = (siteId) => updateBrand({
+    organizationId: ctx.params.spaceCatId,
+    brandId: brandUuid,
+    updates: { status: 'active', baseSiteId: siteId },
+    postgrestClient,
+    updatedBy: 'serenity-activate',
+    environment: ctx.env?.AWS_ENV,
+    admission: bindingAdmission,
+    log,
+  });
 
   // Ordinary pending approval creates only the sub-workspace. Slack completion
   // opts into the project path below. Both paths require a primary site before
@@ -171,14 +237,9 @@ export async function runActivateMarkets({
         brandPointerReloader(ctx, auth.brandUuid),
         {
           brandCollection: ctx?.dataAccess?.Brand,
+          persistBinding,
           env: ctx?.env,
-          postgrestClient: ctx?.dataAccess?.services?.postgrestClient,
-          persistBinding: (model, id) => persistSemrushBrandBinding(
-            model,
-            id,
-            ctx.dataAccess.services.postgrestClient,
-            ctx?.params?.spaceCatId,
-          ),
+          postgrestClient,
         },
       );
     } catch (e) {
@@ -215,7 +276,7 @@ export async function runActivateMarkets({
       return false;
     }
     const failed = await findFailedProvisioningPointer(
-      ctx.dataAccess.services.postgrestClient,
+      postgrestClient,
       { organizationId: ctx?.params?.spaceCatId, brandId: brandUuid },
     );
     // Only the pointer this request loaded may be repaired.
@@ -259,11 +320,12 @@ export async function runActivateMarkets({
     const existingSiteId = await getBrandBaseSiteId(
       /** @type {string} */ (ctx?.params?.spaceCatId),
       brandUuid,
-      ctx.dataAccess.services.postgrestClient,
+      postgrestClient,
     );
     if (!existingSiteId) {
       throw new ErrorWithStatusCode(`Brand has no onboarded primary site: ${brandUuid}`, 400);
     }
+    await prepareBinding(existingSiteId);
     if (await needsProvisioning()) {
       return unresolvedWorkspaceOutcome(
         ACTIVATE_BRAND_WORKSPACE_JOB_TYPE,
@@ -281,11 +343,10 @@ export async function runActivateMarkets({
     }
     const pendingWorkspaceId = pendingEnsured.workspaceId;
     let pendingActivateSucceeded = true;
-    if (typeof brand.setStatus === 'function') {
-      brand.setStatus('active');
-    }
     try {
-      await brand.save();
+      if (!await activateBinding(existingSiteId)) {
+        throw new Error('Activation status was not persisted');
+      }
     } catch (saveError) {
       pendingActivateSucceeded = false;
       log.error('serenity activate: SERENITY_ACTIVATE_SAVE_DIVERGENCE — sub-workspace ensured upstream but failed to persist active status', {
@@ -315,6 +376,8 @@ export async function runActivateMarkets({
         error: 'serenityActivationIncomplete',
         message: 'Sub-workspace provisioned but the active status could not be persisted.',
         markets: [],
+        semrushSubWorkspaceId: pendingWorkspaceId,
+        provisioningPending: true,
       },
     };
   }
@@ -338,6 +401,15 @@ export async function runActivateMarkets({
         { brandId: brandUuid, wasPending: false },
       );
     }
+    const bareSiteId = await getBrandBaseSiteId(
+      ctx.params.spaceCatId,
+      brandUuid,
+      postgrestClient,
+    );
+    if (!bareSiteId) {
+      throw new ErrorWithStatusCode(`Brand has no onboarded primary site: ${brandUuid}`, 400);
+    }
+    await prepareBinding(bareSiteId);
     // Bare reactivation of an already-active brand is sub-workspace-only (no project/prompts).
     // The workspace is bound here, so this only settles it.
     const bareEnsured = await ensureOrRepair(
@@ -351,13 +423,8 @@ export async function runActivateMarkets({
         {
           brandCollection: ctx?.dataAccess?.Brand,
           env: ctx?.env,
-          postgrestClient: ctx?.dataAccess?.services?.postgrestClient,
-          persistBinding: (model, id) => persistSemrushBrandBinding(
-            model,
-            id,
-            ctx.dataAccess.services.postgrestClient,
-            ctx?.params?.spaceCatId,
-          ),
+          postgrestClient,
+          persistBinding,
         },
       ),
       ACTIVATE_BRAND_WORKSPACE_JOB_TYPE,
@@ -368,11 +435,10 @@ export async function runActivateMarkets({
     }
     const bareWorkspaceId = bareEnsured.workspaceId;
     let bareSucceeded = true;
-    if (typeof brand.setStatus === 'function') {
-      brand.setStatus('active');
-    }
     try {
-      await brand.save();
+      if (!await activateBinding(bareSiteId)) {
+        throw new Error('Activation status was not persisted');
+      }
     } catch (saveError) {
       // An already-active brand's re-flip failed transiently; it stays active
       // (the flip was a no-op anyway). Log and return 207.
@@ -416,18 +482,31 @@ export async function runActivateMarkets({
   // Read brand-level configuration once and apply it to every market.
   const brandAliases = await getBrandAliases(
     brandUuid,
-    ctx.dataAccess.services.postgrestClient,
+    postgrestClient,
   );
   // Brand URLs are brand-level: read once, push per market.
   const brandUrlSources = await getBrandUrlSources(
     brandUuid,
-    ctx.dataAccess.services.postgrestClient,
+    postgrestClient,
   );
   // Competitors are brand-level too: read once, merge per market.
   const competitors = await getBrandCompetitors(
     brandUuid,
-    ctx.dataAccess.services.postgrestClient,
+    postgrestClient,
   );
+  const activationSiteId = await ensureMarketSite(ctx, {
+    organizationId: ctx.params.spaceCatId,
+    brandId: brandUuid,
+    domain: brandPrimaryUrl,
+    ...(onboardingBaseSiteId ? { siteId: onboardingBaseSiteId } : {}),
+    resolveOnly: true,
+    updatedBy: 'serenity-activate',
+    log,
+  });
+  if (!activationSiteId) {
+    throw new ErrorWithStatusCode('The primary site could not be resolved before activation', 503);
+  }
+  await prepareBinding(activationSiteId);
 
   // Ensure the sub-workspace ONCE for the whole batch, then create each market against the
   // resolved workspace. (Calling ensureSubworkspace per market would re-poll N times —
@@ -453,14 +532,9 @@ export async function runActivateMarkets({
       brandPointerReloader(ctx, auth.brandUuid),
       {
         brandCollection: ctx?.dataAccess?.Brand,
+        persistBinding,
         env: ctx?.env,
-        postgrestClient: ctx?.dataAccess?.services?.postgrestClient,
-        persistBinding: (model, id) => persistSemrushBrandBinding(
-          model,
-          id,
-          ctx.dataAccess.services.postgrestClient,
-          ctx?.params?.spaceCatId,
-        ),
+        postgrestClient,
       },
     );
   }
@@ -625,7 +699,7 @@ export async function runActivateMarkets({
       brandId: auth.brandUuid,
       domain: brandPrimaryUrl,
       // Slack completion must retain the site already onboarded for this brand.
-      ...(onboardingBaseSiteId ? { siteId: onboardingBaseSiteId } : {}),
+      siteId: activationSiteId,
       updatedBy: 'serenity-activate',
       log,
     });
@@ -684,6 +758,7 @@ export async function runActivateMarkets({
   }
 
   let fullySucceeded = allMarketsLive && siteLinked;
+  let bindingFailure;
 
   if (fullySucceeded) {
     try {
@@ -695,22 +770,19 @@ export async function runActivateMarkets({
       // brand. updateBrand's own guard rejects activating without a base site,
       // so this is where an active Serenity brand becomes site-anchored — same
       // authoritative brands.site_id contract as the brandalf activate path.
-      const activatedBrand = await updateBrand({
-        organizationId: ctx?.params?.spaceCatId,
-        brandId: brandUuid,
-        updates: {
-          status: 'active',
-          baseSiteId: linkedSiteId,
-        },
-        postgrestClient: ctx.dataAccess.services.postgrestClient,
-        updatedBy: 'serenity-activate',
-        log,
-      });
+      const activatedBrand = await activateBinding(linkedSiteId);
       if (!activatedBrand) {
         throw new Error('Activation status was not persisted');
       }
     } catch (saveError) {
       fullySucceeded = false;
+      if (isPrimarySiteAdmissionError(saveError)) {
+        bindingFailure = {
+          code: saveError.code,
+          ...(typeof saveError.retryable === 'boolean' ? { retryable: saveError.retryable } : {}),
+          ...(saveError.status === 503 ? { provisioningPending: true } : {}),
+        };
+      }
       // A primary-site collision requires a different URL, not a blind retry.
       // Retain the brand's status and the upstream market results.
       if (saveError?.status === 409
@@ -810,6 +882,7 @@ export async function runActivateMarkets({
         error: 'serenityActivationIncomplete',
         message: 'Activation could not be completed. Check the per-market results and retry onboarding.',
       } : {}),
+      ...bindingFailure,
       markets: results,
     },
   };

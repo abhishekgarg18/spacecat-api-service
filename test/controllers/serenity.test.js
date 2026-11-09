@@ -221,6 +221,7 @@ describe('SerenityController', () => {
   let getBrandUrlSourcesStub;
   let getBrandCompetitorsStub;
   let updateBrandStub;
+  let assertPrimarySiteAvailableStub;
   let accessControlHasAccessStub;
   // LLMO-8182 / LLMO-8877: write capability, separate from org membership (`hasAccess`).
   let accessControlHasOrgCapabilityStub;
@@ -252,6 +253,11 @@ describe('SerenityController', () => {
     (...args) => handlers[name](...args),
   ]));
   const controllerMocks = {
+    '../../src/support/data-access.js': {
+      createWriterDataAccess: (ctx) => ctx.writerDataAccess ?? ctx.dataAccess,
+      createWriterPostgrestClient: (ctx) => ctx.writerClient
+        ?? ctx.dataAccess.services.postgrestClient,
+    },
     '../../src/support/serenity/rest-transport.js': {
       createSerenityTransport: callCurrent(() => createTransportStub),
       SerenityTransportError: RealSerenityTransportError,
@@ -352,6 +358,7 @@ describe('SerenityController', () => {
       getBrandUrlSources: callCurrent(() => getBrandUrlSourcesStub),
       getBrandCompetitors: callCurrent(() => getBrandCompetitorsStub),
       updateBrand: callCurrent(() => updateBrandStub),
+      assertPrimarySiteAvailable: callCurrent(() => assertPrimarySiteAvailableStub),
       getBrandBaseSiteId: callCurrent(() => getBrandBaseSiteIdStub),
       listBrands: callCurrent(() => listBrandsStub),
     },
@@ -473,6 +480,15 @@ describe('SerenityController', () => {
     // (the Brand model has no site_id setter). Resolves by default; specific
     // tests override it to reject (409 conflict / transient divergence).
     updateBrandStub = sinon.stub().resolves({ getId: () => BRAND, getStatus: () => 'active' });
+    assertPrimarySiteAvailableStub = sinon.stub().resolves({
+      existing: { id: BRAND },
+      candidateId: BRAND,
+      admission: {
+        admitted: true,
+        expected_updated_at: '2026-01-01T00:00:00.000Z',
+        qualification_revision: 'qualified-fixture-revision',
+      },
+    });
     accessControlHasAccessStub = sinon.stub().resolves(true);
     accessControlHasOrgCapabilityStub = sinon.stub().resolves({
       allowed: true, reason: 'jwt', capability: 'llmo/can_configure',
@@ -515,6 +531,86 @@ describe('SerenityController', () => {
   });
 
   afterEach(() => sinon.restore());
+
+  describe('authoritative activation boundary', () => {
+    function writerContext({ missingReplica = false, onboarding = false } = {}) {
+      const ctx = fakeContext({
+        brand: missingReplica ? null : makeBrandModel({ getSemrushSubWorkspaceId: () => null }),
+        data: onboarding ? {
+          completeOnboarding: true,
+          brandDomain: 'example.com',
+          markets: [{ market: 'US', languageCode: 'en' }],
+        } : {},
+      });
+      const writer = { from: ctx.dataAccess.services.postgrestClient.from };
+      ctx.writerDataAccess = {
+        ...ctx.dataAccess,
+        Brand: {
+          findById: sinon.stub().resolves(makeBrandModel({
+            getStatus: () => 'active', getSemrushSubWorkspaceId: () => 'writer-child',
+          })),
+        },
+        services: { postgrestClient: writer },
+      };
+      getBrandIdentityStub.callsFake(async (org, id, client) => {
+        if (client === writer) {
+          return { id: BRAND, baseSiteId: 'site-uuid-1', createdBy: 'llmo-slack-onboarding' };
+        }
+        return missingReplica ? null : { id: BRAND };
+      });
+      isSerenityActiveStub.callsFake(async (received, org, id, log, options) => (
+        received.dataAccess === ctx.writerDataAccess && options?.bypassCache === true
+      ));
+      resolveBrandWorkspaceStub.callsFake(async (received, org, id, options) => {
+        expect(received.dataAccess).to.equal(ctx.writerDataAccess);
+        expect(options.bypassCache).to.equal(true);
+        return { mode: 'subworkspace', workspaceId: 'writer-child', parentWorkspaceId: WORKSPACE };
+      });
+      ensureSubworkspaceStub.resolves('writer-child');
+      handlers.handleCreateMarketSubworkspace.resolves({
+        status: 201, body: { publishStatus: 'done' },
+      });
+      getBrandBaseSiteIdStub.resolves('site-uuid-1');
+      updateBrandStub.resolves({ id: BRAND, status: 'active' });
+      return { ctx, writer };
+    }
+
+    [false, true].forEach((missingReplica) => {
+      it(`activates against authoritative models when the replica is ${missingReplica ? 'missing' : 'stale'}`, async () => {
+        const { ctx, writer } = writerContext({ missingReplica });
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+        expect(response.status).to.equal(200);
+        expect(ctx.dataAccess.Brand.findById).to.not.have.been.called;
+        expect(ctx.writerDataAccess.Brand.findById).to.have.been.calledWith(BRAND);
+        expect(getBrandIdentityStub.firstCall.args[2]).to.equal(writer);
+        expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
+      });
+    });
+
+    it('uses writer identity for the complete-onboarding origin and primary-site decision', async () => {
+      const { ctx, writer } = writerContext({ onboarding: true });
+      const log = fakeLog();
+      const response = await SerenityController({ env: {} }, log, {}).activate(ctx);
+      expect(response.status, JSON.stringify({
+        body: await readBody(response),
+        errors: log.error.args.map(([, details]) => details?.error?.stack),
+      })).to.equal(200);
+      expect(getBrandIdentityStub).to.have.been.calledTwice;
+      expect(getBrandIdentityStub.secondCall.args[2]).to.equal(writer);
+    });
+
+    it('does not fall back to replica models or mutate vendors when writer construction fails', async () => {
+      const { ctx } = writerContext();
+      Object.defineProperty(ctx, 'writerDataAccess', {
+        get: () => { throw new Error('Writer unavailable'); },
+      });
+      const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+      expect(response.status).to.equal(500);
+      expect(ctx.dataAccess.Brand.findById).to.not.have.been.called;
+      expect(getBrandIdentityStub).to.not.have.been.called;
+      expect(ensureSubworkspaceStub).to.not.have.been.called;
+    });
+  });
 
   describe('constructor', () => {
     it('requires a context', () => {
@@ -3470,6 +3566,7 @@ describe('SerenityController', () => {
       expect(handlers.handleCreateMarketSubworkspace).to.have.been.calledOnce;
       const { args } = handlers.handleCreateMarketSubworkspace.firstCall;
       expect(args[2]).to.equal(WORKSPACE); // parentWorkspaceId
+      expect(args[7].organizationId).to.equal(ORG);
     });
 
     it('createMarket mirrors the new market as a Site (+ brand_sites link) on 201', async () => {
@@ -3804,9 +3901,13 @@ describe('SerenityController', () => {
           brandUrlSources: { urls: [], socialAccounts: [], earnedContent: [] },
           competitors: [],
           env: {},
-          dataAccess: { BrandSemrushProject: ctx.dataAccess.BrandSemrushProject },
+          dataAccess: {
+            BrandSemrushProject: ctx.dataAccess.BrandSemrushProject,
+            services: { postgrestClient: ctx.dataAccess.services.postgrestClient },
+          },
           // serenity-docs#72 §5: threaded through for the (opt-in) quota-rejection Slack alert.
           orgId: ORG,
+          organizationId: ORG,
           // Caller identity for the created_* stamp (LLMO-6289); the test context
           // has no auth profile, so it resolves to the `unknown` sentinel.
           callerId: 'unknown',
@@ -4622,8 +4723,15 @@ describe('SerenityController', () => {
         eq: sinon.stub().returnsThis(),
         or: sinon.stub().returnsThis(),
         select: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
         maybeSingle: sinon.stub().resolves({
-          data: { semrush_sub_workspace_id: SUBWS }, error: null,
+          data: {
+            semrush_sub_workspace_id: SUBWS,
+            site_id: 'site-uuid-1',
+            status: 'active',
+            updated_at: '2026-01-02T00:00:00.000Z',
+          },
+          error: null,
         }),
       };
       const ctx = fakeContext({
@@ -4634,7 +4742,8 @@ describe('SerenityController', () => {
           markets: [{ market: 'us', languageCode: 'en' }],
         },
       });
-      ctx.dataAccess.services.postgrestClient = { from: sinon.stub().returns(query) };
+      const rpc = sinon.stub().returns(query);
+      ctx.dataAccess.services.postgrestClient = { from: sinon.stub().returns(query), rpc };
       ensureSubworkspaceStub.callsFake(async (...args) => {
         await args[6].persistBinding(brand, SUBWS);
         return SUBWS;
@@ -4645,9 +4754,16 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(200);
       expect(ensureSubworkspaceStub).to.have.been.calledOnce;
       expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
-      expect(query.update).to.have.been.calledOnceWithExactly({
-        semrush_sub_workspace_id: SUBWS,
-      });
+      expect(query.update).to.not.have.been.called;
+      expect(rpc).to.have.been.calledOnceWith(
+        'wrpc_write_brand_primary_binding',
+        sinon.match({
+          p_organization_id: ORG,
+          p_brand_id: BRAND,
+          p_metadata: { semrush_sub_workspace_id: SUBWS },
+          p_expected_updated_at: '2026-01-01T00:00:00.000Z',
+        }),
+      );
       expect(query.eq).to.have.been.calledWithExactly('id', BRAND);
       expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUBWS);
     });
@@ -4696,7 +4812,8 @@ describe('SerenityController', () => {
 
       it('keeps pre-202 validation as a 400 for completeOnboarding with no workspace (no attempt started)', async () => {
         const brand = makeBrandModel({ getSemrushSubWorkspaceId: () => null });
-        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(fakeContext({
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.activate(fakeContext({
           brand, data: { ...data, markets: [] },
         }));
         expect(response.status).to.equal(400);
@@ -4726,7 +4843,8 @@ describe('SerenityController', () => {
           expect(call.args[3].primaryUrl).to.equal(data.primaryUrl);
           expect(call.args[7]).to.include({ generateTopics: true, confirmPublish: true });
         }
-        expect(ensureMarketSiteStub).to.have.been.calledOnce;
+        expect(ensureMarketSiteStub).to.have.been.calledTwice;
+        expect(ensureMarketSiteStub.firstCall.args[1].resolveOnly).to.equal(true);
         expect(ensureMarketSiteStub.firstCall.args[1].siteId).to.equal('site-uuid-1');
         expect(linkSiteToLiveRowsStub).to.have.been.calledOnce;
         expect(updateBrandStub.firstCall.args[0].updates).to.include({
@@ -4775,6 +4893,49 @@ describe('SerenityController', () => {
         );
       });
 
+      ['pending', 'active'].forEach((status) => {
+        [true, false].forEach((retryable) => {
+          it(`retains admission retryability ${retryable} after live markets for ${status}`, async () => {
+            const code = 'shared_site_admission_unavailable';
+            updateBrandStub.rejects(Object.assign(new Error('Admission capability unavailable'), {
+              status: 503, code, retryable,
+            }));
+            const controller = SerenityController({ env: {} }, fakeLog(), {});
+            const response = await controller.activate(fakeContext({
+              brand: makeBrandModel({ getStatus: () => status }),
+              data,
+            }));
+            expect(response.status).to.equal(status === 'pending' ? 502 : 207);
+            const body = await readBody(response);
+            expect(body).to.include({
+              status, code, retryable, provisioningPending: true,
+            });
+            expect(body.markets).to.have.length(2);
+            expect(body.markets.every((market) => market.status === 201)).to.equal(true);
+          });
+        });
+      });
+
+      ['pending', 'active'].forEach((status) => {
+        [[404, 'brand_not_found'], [409, 'brand_stale_write'], [409, 'brand_name_conflict']]
+          .forEach(([failureStatus, code]) => {
+            it(`retains ${code} after live markets for ${status}`, async () => {
+              updateBrandStub.rejects(Object.assign(new Error('Sanitized admission rejection'), {
+                status: failureStatus, code, retryable: false,
+              }));
+              const controller = SerenityController({ env: {} }, fakeLog(), {});
+              const response = await controller.activate(fakeContext({
+                brand: makeBrandModel({ getStatus: () => status }), data,
+              }));
+              expect(response.status).to.equal(status === 'pending' ? 502 : 207);
+              const body = await readBody(response);
+              expect(body).to.include({ status, code, retryable: false });
+              expect(body.markets).to.have.length(2);
+              expect(body.markets.every((market) => market.status === 201)).to.equal(true);
+            });
+          });
+      });
+
       [BRAND_DUPLICATE_ACTIVE_NAME, BRAND_SITE_ORG_MISMATCH].forEach((code) => {
         it(`returns a corrective 409 for a permanent Slack activation conflict (${code})`, async () => {
           const conflict = Object.assign(new Error('Private storage details'), { status: 409, code });
@@ -4813,7 +4974,8 @@ describe('SerenityController', () => {
         expect(first.status).to.equal(502);
         expect((await readBody(first)).status).to.equal('pending');
         expect(updateBrandStub).not.to.have.been.called;
-        expect(ensureMarketSiteStub).not.to.have.been.called;
+        expect(ensureMarketSiteStub).to.have.been.calledOnce;
+        expect(ensureMarketSiteStub.firstCall.args[1].resolveOnly).to.equal(true);
 
         handlers.handleCreateMarketSubworkspace.onCall(2).resolves({
           status: 409, body: { publishStatus: 'done' },
@@ -4828,7 +4990,7 @@ describe('SerenityController', () => {
       });
 
       it('does not activate when site linking fails', async () => {
-        ensureMarketSiteStub.resolves(null);
+        ensureMarketSiteStub.onSecondCall().resolves(null);
         const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(
           fakeContext({ data }),
         );
@@ -4966,10 +5128,125 @@ describe('SerenityController', () => {
         data: { brandDomain: 'x.com', brandNames: ['X'], markets: [{ market: 'us', languageCode: 'en' }, { market: 'de', languageCode: 'de' }] },
       }));
       expect(response.status).to.equal(200);
-      // All markets share the brand domain, so exactly one ensure for two markets.
-      expect(ensureMarketSiteStub).to.have.been.calledOnce;
+      // Resolve before vendor calls, then link that exact identity once for the batch.
+      expect(ensureMarketSiteStub).to.have.been.calledTwice;
       const opts = ensureMarketSiteStub.firstCall.args[1];
-      expect(opts).to.include({ organizationId: ORG, brandId: BRAND, domain: 'x.com' });
+      expect(opts).to.include({
+        organizationId: ORG, brandId: BRAND, domain: 'x.com', resolveOnly: true,
+      });
+      expect(ensureMarketSiteStub.secondCall.args[1].siteId).to.equal('site-uuid-1');
+    });
+
+    it('rejects an unresolved activation site before admission or vendor work', async () => {
+      ensureMarketSiteStub.onFirstCall().resolves(null);
+      const brand = makeBrandModel({ getStatus: () => 'active' });
+      const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(fakeContext({
+        brand,
+        data: { brandDomain: 'x.com', markets: [{ market: 'US', languageCode: 'en' }] },
+      }));
+      expect(response.status).to.equal(503);
+      expect((await readBody(response)).message)
+        .to.equal('The primary site could not be resolved before activation');
+      expect(ensureMarketSiteStub).to.have.been.calledOnce;
+      expect(ensureMarketSiteStub.firstCall.args[1].resolveOnly).to.equal(true);
+      expect(assertPrimarySiteAvailableStub).not.to.have.been.called;
+      expect(ensureSubworkspaceStub).not.to.have.been.called;
+      expect(handlers.handleCreateMarketSubworkspace).not.to.have.been.called;
+      expect(updateBrandStub).not.to.have.been.called;
+      expect(brand.save).not.to.have.been.called;
+    });
+
+    it('keeps anchor workspace admission separate from target activation admission', async () => {
+      const initialVersion = '2026-01-01T00:00:00.000Z';
+      const updatedVersion = '2026-01-02T00:00:00.000Z';
+      const targetAdmission = {
+        admitted: true, expected_updated_at: initialVersion, qualification_revision: 'target-revision',
+      };
+      assertPrimarySiteAvailableStub.onFirstCall().resolves({
+        existing: { site_id: 'anchor-site', status: 'active' }, admission: targetAdmission,
+      }).onSecondCall().resolves({
+        admission: {
+          admitted: true, expected_updated_at: initialVersion, qualification_revision: 'anchor-revision',
+        },
+      });
+      ensureMarketSiteStub.resolves('target-site');
+      handlers.handleCreateMarketSubworkspace.resolves({
+        status: 201, body: { publishStatus: 'done' },
+      });
+      const brand = makeBrandModel({
+        getStatus: () => 'active', getSemrushSubWorkspaceId: () => null,
+      });
+      const query = {
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().onFirstCall().resolves({
+          data: { site_id: 'anchor-site', status: 'active', updated_at: initialVersion },
+          error: null,
+        }).onSecondCall()
+          .resolves({
+            data: { semrush_sub_workspace_id: SUBWS, updated_at: updatedVersion }, error: null,
+          }),
+      };
+      const ctx = fakeContext({
+        brand,
+        env: { AWS_ENV: 'test' },
+        data: { brandDomain: 'x.com', markets: [{ market: 'US', languageCode: 'en' }] },
+      });
+      const rpc = sinon.stub().returns(query);
+      ctx.dataAccess.services.postgrestClient = { from: sinon.stub().returns(query), rpc };
+      ensureSubworkspaceStub.callsFake(async (...args) => {
+        await args[6].persistBinding(brand, SUBWS);
+        return SUBWS;
+      });
+      const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+      expect(response.status).to.equal(200);
+      expect(assertPrimarySiteAvailableStub).to.have.been.calledTwice;
+      expect(assertPrimarySiteAvailableStub.firstCall.args[0])
+        .to.include({ organizationId: ORG, brandId: BRAND, siteId: 'target-site' });
+      expect(assertPrimarySiteAvailableStub.secondCall.args[0])
+        .to.include({ organizationId: ORG, brandId: BRAND, siteId: 'anchor-site' });
+      expect(rpc).to.have.been.calledOnceWith('wrpc_write_brand_primary_binding', sinon.match({
+        p_site_id: 'anchor-site',
+        p_qualification_revision: 'anchor-revision',
+        p_expected_updated_at: initialVersion,
+      }));
+      expect(updateBrandStub).to.have.been.calledOnce;
+      expect(updateBrandStub.firstCall.args[0]).to.include({ organizationId: ORG, brandId: BRAND });
+      expect(updateBrandStub.firstCall.args[0].updates).to.include({ baseSiteId: 'target-site' });
+      expect(updateBrandStub.firstCall.args[0].admission).to.deep.equal({
+        ...targetAdmission, expected_updated_at: updatedVersion,
+      });
+      expect(brand.save).not.to.have.been.called;
+    });
+
+    [
+      [409, 'shared_site_not_eligible', undefined],
+      [503, 'shared_site_qualification_unavailable', true],
+      [503, 'shared_site_admission_unavailable', false],
+    ].forEach(([status, code, retryable]) => {
+      it(`rejects ${code} on the existing anchor before any vendor work`, async () => {
+        assertPrimarySiteAvailableStub.onFirstCall().resolves({
+          existing: { site_id: 'anchor-site', status: 'active' },
+          admission: { expected_updated_at: '2026-01-01T00:00:00.000Z' },
+        }).onSecondCall().rejects(Object.assign(new Error('Anchor admission rejected'), {
+          status, code, retryable,
+        }));
+        const brand = makeBrandModel({ getStatus: () => 'active' });
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(fakeContext({
+          brand,
+          data: { brandDomain: 'x.com', markets: [{ market: 'US', languageCode: 'en' }] },
+        }));
+        expect(response.status).to.equal(status);
+        const result = await readBody(response);
+        expect(result.error).to.equal(code);
+        expect(result.retryable).to.equal(retryable);
+        expect(assertPrimarySiteAvailableStub).to.have.been.calledTwice;
+        expect(ensureSubworkspaceStub).not.to.have.been.called;
+        expect(handlers.handleCreateMarketSubworkspace).not.to.have.been.called;
+        expect(updateBrandStub).not.to.have.been.called;
+        expect(brand.save).not.to.have.been.called;
+      });
     });
 
     it('activate resolves the organization from the route, not from the Brand entity', async () => {
@@ -5042,7 +5319,8 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(207);
       const { status } = await readBody(response);
       expect(status).to.equal('active');
-      expect(ensureMarketSiteStub).to.not.have.been.called;
+      expect(ensureMarketSiteStub).to.have.been.calledOnce;
+      expect(ensureMarketSiteStub.firstCall.args[1].resolveOnly).to.equal(true);
       expect(brand.setStatus).to.not.have.been.called;
     });
 
@@ -5094,9 +5372,43 @@ describe('SerenityController', () => {
       expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
       expect(ensureSubworkspaceStub.firstCall.args[6]).to.not.have.property('createReadiness');
       expect(handlers.handleCreateMarketSubworkspace).to.not.have.been.called;
-      expect(updateBrandStub).to.not.have.been.called;
-      expect(brand.setStatus).to.have.been.calledWith('active');
-      expect(brand.save).to.have.been.calledOnce;
+      expect(updateBrandStub).to.have.been.calledOnce;
+      expect(updateBrandStub.firstCall.args[0].updates).to.include({ status: 'active' });
+      expect(brand.setStatus).to.not.have.been.called;
+      expect(brand.save).to.not.have.been.called;
+    });
+
+    [
+      ['brand_not_found', 404, undefined],
+      ['shared_site_not_eligible', 409, undefined],
+      ['shared_site_qualification_unavailable', 503, true],
+    ].forEach(([code, status, retryable]) => {
+      it(`rejects ${code} before provisioning or model saves`, async () => {
+        getBrandBaseSiteIdStub.resolves('primary-site');
+        assertPrimarySiteAvailableStub.rejects(Object.assign(new Error('Admission rejected'), {
+          status, code, retryable,
+        }));
+        const brand = makeBrandModel();
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(
+          fakeContext({ brand, data: {} }),
+        );
+        expect(response.status).to.equal(status);
+        const body = await readBody(response);
+        expect(body.error).to.equal(code);
+        expect(body.retryable).to.equal(retryable);
+        expect(assertPrimarySiteAvailableStub.firstCall.args[0]).to.include({
+          organizationId: ORG,
+          brandId: BRAND,
+          siteId: 'primary-site',
+          brandStatus: 'active',
+          provisioning: true,
+          withAdmission: true,
+        });
+        expect(ensureSubworkspaceStub).to.not.have.been.called;
+        expect(handlers.handleCreateMarketSubworkspace).to.not.have.been.called;
+        expect(updateBrandStub).to.not.have.been.called;
+        expect(brand.save).to.not.have.been.called;
+      });
     });
 
     it('activate of a pending brand returns 502 (stays pending) when the sub-workspace flip fails to persist', async () => {
@@ -5105,6 +5417,7 @@ describe('SerenityController', () => {
       handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
       getBrandBaseSiteIdStub.resolves('primary-site');
       const brand = makeBrandModel({ save: sinon.stub().rejects(new Error('db down')) });
+      updateBrandStub.rejects(new Error('db down'));
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
       const response = await controller.activate(fakeContext({ brand, data: { brandNames: ['X'] } }));
@@ -5120,6 +5433,8 @@ describe('SerenityController', () => {
     });
 
     it('activate sub-workspace-only on an already-active brand returns 207 (not downgraded) when the save fails', async () => {
+      getBrandBaseSiteIdStub.resolves('primary-site');
+      updateBrandStub.rejects(new Error('db down'));
       const brand = makeBrandModel({
         getStatus: () => 'active',
         save: sinon.stub().rejects(new Error('db down')),
@@ -5501,7 +5816,8 @@ describe('SerenityController', () => {
           data: { brandDomain: 'x.com', brandNames: ['X'], markets: [{ market: 'us', languageCode: 'en' }] },
         }));
         expect(response.status).to.equal(207);
-        expect(ensureMarketSiteStub).to.not.have.been.called;
+        expect(ensureMarketSiteStub).to.have.been.calledOnce;
+        expect(ensureMarketSiteStub.firstCall.args[1].resolveOnly).to.equal(true);
         expect(updateBrandStub).to.not.have.been.called;
       });
     });
@@ -5849,7 +6165,7 @@ describe('SerenityController', () => {
       // already-active brand is not downgraded → 207. ensureMarketSite returns
       // null on failure.
       handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
-      ensureMarketSiteStub.resolves(null);
+      ensureMarketSiteStub.onSecondCall().resolves(null);
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
@@ -5861,7 +6177,7 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(207);
       const { status } = await readBody(response);
       expect(status).to.equal('active');
-      expect(ensureMarketSiteStub).to.have.been.calledOnce;
+      expect(ensureMarketSiteStub).to.have.been.calledTwice;
       // Not fully succeeded → not re-flipped.
       expect(updateBrandStub).to.not.have.been.called;
       expect(brand.setStatus).to.not.have.been.calledWith('active');

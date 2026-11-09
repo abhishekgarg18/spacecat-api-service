@@ -13,12 +13,15 @@
 import { execFileSync } from 'node:child_process';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { stubProvisioningEnqueue, SEMRUSH_AUDIENCE_HEADERS as SEMRUSH_AUDIENCE } from '../shared/helpers/provisioning-enqueue-stub.js';
+import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 
 import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
-import { resetSemrushMocks } from './setup.js';
+import { POSTGRES_CONTAINER, resetSemrushMocks } from './setup.js';
 import { clearSerenityFlagCache } from '../../../src/support/serenity/serenity-active.js';
+import { admitPrimarySiteBinding, writePrimarySiteBinding } from '../../../src/support/primary-site-admission.js';
 import siteTests from '../shared/tests/sites.js';
 import {
   ORG_1_ID, ORG_2_ID, SITE_1_ID, SITE_1_BASE_URL, SITE_2_ID, SITE_2_BASE_URL, BRAND_1_ID,
@@ -27,13 +30,13 @@ import {
 siteTests(() => ctx.httpClient, resetPostgres);
 
 const query = (sql) => execFileSync('docker', [
-  'exec', 'spacecat-it-db', 'psql', '-U', 'postgres', '-d', 'mysticat',
+  'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', 'mysticat',
   '-v', 'ON_ERROR_STOP=1', '-At', '-c', sql,
 ], { encoding: 'utf8', timeout: 10_000 }).trim();
 
 function assertOwnedDatabase() {
   const project = execFileSync('docker', [
-    'inspect', 'spacecat-it-db', '--format',
+    'inspect', POSTGRES_CONTAINER, '--format',
     '{{index .Config.Labels "com.docker.compose.project"}}',
   ], { encoding: 'utf8', timeout: 10_000 }).trim();
   expect(project).to.equal(process.env.COMPOSE_PROJECT_NAME || 'spacecat-api-service-it');
@@ -133,7 +136,7 @@ describe('Shared primary-site URL safety (LLMO-8295)', () => {
       name: 'Rejected After Backout', status: 'pending', baseSiteId: SITE_1_ID,
     });
     expect(newBinding.status).to.equal(409);
-    expect(newBinding.body.code).to.equal('siteUrlTaken');
+    expect(newBinding.body.code).to.equal('shared_sites_not_enabled');
     expect(query("SELECT count(*) FROM brands WHERE name = 'Rejected After Backout'")).to.equal('0');
   });
 
@@ -196,6 +199,119 @@ describe('Shared primary-site URL safety (LLMO-8295)', () => {
   });
 });
 
+describe('Qualified primary-site admission (LLMO-8301)', () => {
+  let candidateId;
+
+  before(() => assertOwnedDatabase());
+
+  beforeEach(async () => {
+    await resetPostgres();
+    const enabled = await ctx.httpClient.admin.put(
+      `/organizations/${ORG_1_ID}/feature-flags/llmo/shared_primary_sites`,
+      { value: true },
+    );
+    expect(enabled.status).to.be.oneOf([200, 201]);
+    const created = await ctx.httpClient.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+      name: 'Qualified Shared Candidate', status: 'pending',
+    });
+    expect(created.status, JSON.stringify(created.body)).to.equal(201);
+    candidateId = created.body.id;
+    query(`UPDATE brands SET semrush_sub_workspace_id = 'qualified-candidate-workspace'
+      WHERE id = '${candidateId}'`);
+    const owners = [BRAND_1_ID, candidateId];
+    const evidence = Object.fromEntries(owners.map((owner) => [
+      owner,
+      Object.fromEntries(['weekly', 'daily', 'manual', 'queued', 'retry'].map((slot) => [
+        slot, { disposition: 'disabled', evidence: `it/${owner}/${slot}` },
+      ])),
+    ]));
+    query(`INSERT INTO brand_primary_binding_qualifications
+      (environment, organization_id, site_id, revision, owner_brand_ids,
+       classic_workload_evidence, approvals)
+      VALUES ('test', '${ORG_1_ID}', '${SITE_1_ID}', 'it-qualified-r1',
+        ARRAY['${BRAND_1_ID}', '${candidateId}']::uuid[],
+        '${JSON.stringify(evidence)}'::jsonb,
+        '[{"owner":"it-classic-owner","decision":"approved","evidence":"it/approval"}]'::jsonb)`);
+  });
+
+  it('persists a qualified shared binding through the HTTP handler without changing its sibling', async () => {
+    const siblingSql = `SELECT site_id, status, semrush_sub_workspace_id
+      FROM brands WHERE id = '${BRAND_1_ID}'`;
+    const before = query(siblingSql);
+    const response = await ctx.httpClient.admin.patch(
+      `/v2/orgs/${ORG_1_ID}/brands/${candidateId}`,
+      { baseSiteId: SITE_1_ID },
+    );
+    expect(response.status, JSON.stringify(response.body)).to.equal(200);
+    expect(response.body).to.include({ baseSiteId: SITE_1_ID, status: 'pending' });
+    expect(query(`SELECT site_id FROM brands WHERE id = '${candidateId}'`)).to.equal(SITE_1_ID);
+    expect(query(siblingSql)).to.equal(before);
+  });
+
+  ['revoked', 'superseded'].forEach((change) => {
+    it(`rejects the final write when its pinned qualification is ${change}`, async () => {
+      const { postgrestClient } = createDataAccess({
+        postgrestUrl: `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`,
+        postgrestApiKey: POSTGREST_WRITER_JWT,
+      }).services;
+      const current = await postgrestClient.from('brands').select('updated_at')
+        .eq('id', candidateId).single();
+      expect(current.error).to.equal(null);
+      const params = {
+        organizationId: ORG_1_ID,
+        brandId: candidateId,
+        siteId: SITE_1_ID,
+        status: 'pending',
+        expectedUpdatedAt: current.data.updated_at,
+        environment: 'test',
+        postgrestClient,
+        log: console,
+      };
+      const qualificationScope = `WHERE environment = 'test'
+        AND organization_id = '${ORG_1_ID}' AND site_id = '${SITE_1_ID}'
+        AND revision = 'it-qualified-r1'`;
+      query(`INSERT INTO brand_primary_binding_qualifications
+        (environment, organization_id, site_id, revision, owner_brand_ids,
+         classic_workload_evidence, approvals)
+        SELECT 'test-unrelated', organization_id, site_id, revision, owner_brand_ids,
+          classic_workload_evidence, approvals FROM brand_primary_binding_qualifications
+          ${qualificationScope}`);
+      const unrelatedSql = `SELECT jsonb_agg(to_jsonb(q) ORDER BY publication_order)
+        FROM brand_primary_binding_qualifications q WHERE environment = 'test-unrelated'`;
+      const unrelatedBefore = query(unrelatedSql);
+      const admission = await admitPrimarySiteBinding(params);
+      expect(admission.qualification_revision).to.equal('it-qualified-r1');
+      expect(admission.expected_updated_at).to.be.a('string');
+      if (change === 'revoked') {
+        query(`UPDATE brand_primary_binding_qualifications SET revoked_at = now()
+          ${qualificationScope}`);
+      } else {
+        query(`INSERT INTO brand_primary_binding_qualifications
+          (environment, organization_id, site_id, revision, owner_brand_ids,
+           classic_workload_evidence, approvals)
+          SELECT environment, organization_id, site_id, 'it-qualified-r2', owner_brand_ids,
+            classic_workload_evidence, approvals FROM brand_primary_binding_qualifications
+            ${qualificationScope}`);
+      }
+      expect(query(unrelatedSql)).to.equal(unrelatedBefore);
+      const before = query(`SELECT to_jsonb(b) FROM brands b WHERE id = '${candidateId}'`);
+      let error;
+      try {
+        await writePrimarySiteBinding({
+          ...params,
+          expectedUpdatedAt: admission.expected_updated_at,
+          qualificationRevision: admission.qualification_revision,
+          operation: 'update',
+        });
+      } catch (cause) {
+        error = cause;
+      }
+      expect(error).to.include({ status: 503, code: 'shared_site_qualification_unavailable' });
+      expect(query(`SELECT to_jsonb(b) FROM brands b WHERE id = '${candidateId}'`)).to.equal(before);
+    });
+  });
+});
+
 describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
   const targetOwnerId = 'af829500-0000-4000-8000-000000000004';
   let enqueueSandbox;
@@ -238,8 +354,8 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
         data.semrushMarket = { market: 'us', languageCode: 'en' };
       }
       const response = await ctx.httpClient.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, data);
-      expect(response.status).to.equal(409);
-      expect(response.body.code).to.equal('siteUrlTaken');
+      expect(response.status).to.equal(503);
+      expect(response.body.code).to.equal('shared_site_qualification_unavailable');
       expect(query("SELECT count(*) FROM brands WHERE name = 'Occupied Anchor Rejected'")).to.equal('0');
       expect(await vendorState()).to.deep.equal(before);
     });
@@ -259,8 +375,8 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
           semrushMarket: { market: 'us', languageCode: 'en' },
         } : {}),
       });
-      expect(response.status).to.equal(409);
-      expect(response.body.code).to.equal('siteUrlTaken');
+      expect(response.status).to.equal(503);
+      expect(response.body.code).to.equal('shared_site_qualification_unavailable');
       expect(query(`SELECT site_id FROM brands WHERE id = '${targetOwnerId}'`)).to.equal(SITE_1_ID);
       expect(query(`SELECT semrush_sub_workspace_id IS NULL FROM brands
         WHERE id = '${targetOwnerId}'`)).to.equal('t');
@@ -405,9 +521,9 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
               semrushModelIds: ['chatgpt'],
             } : {}),
           });
-          expect(response.status).to.equal(anchor === 'occupied' ? 409 : 201);
+          expect(response.status).to.equal(anchor === 'occupied' ? 503 : 201);
           if (anchor === 'occupied') {
-            expect(response.body.code).to.equal('siteUrlTaken');
+            expect(response.body.code).to.equal('shared_site_qualification_unavailable');
             expect(query(bindingSql)).to.equal(persistedBefore);
           } else {
             expect(response.body).to.include({
@@ -584,8 +700,8 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
       `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`,
       { baseSiteId: SITE_2_ID },
     );
-    expect(response.status).to.equal(409);
-    expect(response.body.code).to.equal('siteUrlTaken');
+    expect(response.status).to.equal(503);
+    expect(response.body.code).to.equal('shared_site_qualification_unavailable');
     expect(query(bindingSql)).to.equal(beforeBinding);
     expect(query(mappingsSql)).to.equal(beforeMappings);
     expect(await vendorState()).to.deep.equal(beforeVendors);

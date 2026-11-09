@@ -82,7 +82,7 @@ All brand endpoints return and accept the same shape:
 ```
 
 **Field notes:**
-- `baseSiteId` — UUID of the brand's primary site in the same organization. Optional on create; an upsert preserves an existing anchor, while an explicit PATCH can re-point it. Brands created without an anchor are forced to `pending`. Shared bindings follow the eligibility rule below; the existing database index still rejects a second binding until the coordinated migration.
+- `baseSiteId` — UUID of the brand's primary site in the same organization. Optional on create; an upsert preserves an existing anchor, while an explicit PATCH can re-point it. Brands created without an anchor are forced to `pending`. Qualified siblings may share a primary through the transactional admission contract below; index removal alone is not authorization.
 - `baseUrl` — read-only, resolved from `baseSiteId` (the site's `base_url`). Not accepted on write.
 - `status` — `active` (default), `pending`, or `deleted`; use `pending` for brands awaiting review. Forced to `pending` if `baseSiteId` is not provided on create.
 - `origin` — `human` (default) or `ai`
@@ -143,23 +143,18 @@ HTTP 409 with `error: shared_sites_not_enabled` or `error: shared_site_not_eligi
 and the policy's corrective message. These
 terminal conflicts preserve the brand's status and per-market results; an
 already-active brand is not reported as pending.
-The pointer-only model-save fallback without the binding writer emits
-`SERENITY_BINDING_WRITER_MISSING`; it saves the pointer without clearing regions.
-PATCH writes fence the observed binding class through writer-side binding
-predicates. A mismatched replica binding triggers one attempt with the opposite
-predicate, retaining the same `expectedUpdatedAt` constraint. The writer response
-provides the authoritative parent snapshot and returned timestamp; replica lag in the
-binding class alone does not cause a stale-write conflict. Echoed status/name
-fields remain subject to the guard-snapshot fence. A timestamp conflict or a
-binding transition between both attempts is rejected with `409 brand_stale_write` before replacing
-child rows. By-name upserts use the same bounded binding-class writer attempts
-and preserve supplied child scopes. Fresh identities use INSERT,
-so a same-name row hidden by replica lag is not overwritten; ordinary creates
-return `409 brand_stale_write` and provisioned creates return
-`409 brand_name_conflict`. Only unprovisioned creates resurrect visible deleted
-rows, with fresh anchoring and a deleted-status writer fence. A provisioned create
-conflicting with a deleted row's reserved name returns `409 brand_name_conflict`;
-ownership-scoped compensation empties only its request-created workspace.
+Binding-sensitive parent writes use the common transactional admission/writer
+seam, including scoped workspace-pointer persistence. There is no model-save
+fallback or opposite-binding retry. The writer fences the exact candidate UUID
+and observed `updatedAt`; a concurrent identity/version change returns
+`409 brand_stale_write`. Fresh identities are create-only, so a same-name winner
+cannot be silently overwritten (`409 brand_name_conflict`). Only unprovisioned
+creates may restore a visible deleted identity through exact-version upsert;
+restoration does not admit it into an occupied shared site. Parent and child
+collection writes remain independent transactions.
+A prepared workspace is never automatically emptied or deleted: another request
+may already have adopted it. Late create failure reports `provisioningPending`
+and scoped `recovery`, not complete rollback.
 Primary-key and workspace-pointer unique violations are not classified as name
 conflicts.
 Create/by-name upsert URL responses combine committed customer rows with untouched
@@ -180,8 +175,8 @@ the reader reflects that status write.
 
 Fresh Semrush provisioning inserts its pre-generated identity without replacing a
 same-name winner. A conflicting identity returns `409 brand_name_conflict` before
-child writes, allowing the existing ownership-scoped provisioning compensation to
-empty only the workspace created by that request.
+child writes. Recovery identifies the candidate, site and prepared workspace,
+including whether it was created by the request or adopted.
 
 ---
 
@@ -189,37 +184,53 @@ empty only the workspace created by that request.
 
 Sharing is off by default. An organization must explicitly enable
 `LLMO/shared_primary_sites`; brand overrides do not enable this org-only gate.
-While off, storage admission of new shared bindings, changed sub-workspaces and
-promotions returns `409` with `code: shared_sites_not_enabled`.
-Until LLMO-8301, controller create/first-anchor, by-name promotion,
-first-workspace provisioning on an existing active anchor, and explicit
-re-point requests onto another non-deleted owner's site instead return `409`
-with `code: siteUrlTaken`
-before either provisioning path, URL propagation or project relinking, regardless
-of the sharing flag. Unchanged existing shared upserts preserve their bindings,
-including pending brands that remain pending. Enable it for reviewed canary orgs only
-after LLMO-8301 and the required pipeline guards are deployed. This flag is read
-without a TTL cache.
+While off, storage admission of new shared bindings, active-brand sub-workspace
+changes and promotions returns `409` with `code: shared_sites_not_enabled`.
+Qualified occupied targets are admitted through create/first-anchor, by-name
+promotion, first-workspace provisioning and explicit re-point APIs, rather than
+unconditionally rejected as `siteUrlTaken`. Unchanged existing shared upserts
+preserve their bindings, including pending brands that remain pending.
+Enable sharing only after the successor RPCs are released and deployed and
+the required operational and pipeline proofs are approved.
 
-Before a new binding, sub-workspace change, re-point or promotion is admitted, every
+Before a new binding, active-brand sub-workspace change, re-point or promotion is admitted, every
 non-deleted primary owner must have effective `LLMO/serenity=true` and a distinct
 `semrush_sub_workspace_id`. The organization must have a `semrush_workspace_id`.
-Brand-scoped flags override the organization flag. Pending owners count, so an
-unprovisioned draft cannot bind an already-owned site. Deleted owners and arbitrary
+Brand-scoped Serenity flags override the organization Serenity flag, not the
+organization-only sharing switch. Pending owners count. Provisioning preflight
+may admit a candidate before it receives a workspace; final active persistence
+requires the candidate's distinct workspace. Deleted owners and arbitrary
 `brand_sites` citation links do not determine primary ownership.
 
 An ineligible request returns `409` with `code: shared_site_not_eligible`.
-Failed policy reads are server errors; no owner is guessed. Re-point preflight
-runs before Semrush URL propagation. Single-owner legacy bindings remain allowed.
+New sharing additionally requires a current backend-published qualification for
+the exact environment, organization, site and existing-owner cohort, including
+approved classic weekly/daily/manual/queued/retry retirement evidence.
+Missing, revoked or changed qualification returns
+`503 shared_site_qualification_unavailable`; an unavailable RPC or unreadable
+admission state returns `503 shared_site_admission_unavailable`. No owner is
+guessed and there is no direct-write fallback.
+Transient admission failures include `retryable: true`. Missing RPC functions
+or an RPC-incapable client instead return `shared_site_admission_unavailable`
+with explicit `retryable: false`; deploy compatible capability before retrying.
+Missing or revoked qualification does not recover automatically: restore
+qualification before retrying, and follow partial-state recovery instructions
+rather than blindly repeating vendor preparation.
 
-The API check is not a concurrency or administrative-write guarantee. LLMO-8301
-must install transactional enforcement before dropping `brands_base_site_unique`.
-Until that migration, the temporary controller availability guard prevents an
-eligible second binding from reaching vendor mutation and then the existing
-database conflict. LLMO-8301 must remove that guard only together with transactional
-enforcement and index removal; turning on the flag is not sufficient. Storage
-eligibility is intentionally re-read at the write seam for direct callers.
-Shared-site UI creation and unsafe pipelines are not enabled by this API change.
+Preflight runs before vendor provisioning or Semrush URL propagation. It is
+point-in-time admission, not a reservation across vendor HTTP calls. The common
+transactional writer revalidates admission and the exact candidate identity/version
+before persisting the binding. This opt-in API seam does not narrow the broad
+same-organization direct database policy or replace the legacy RPC.
+Single-owner legacy and genuinely site-only eligibility policy is retained;
+their binding writes still require compatible RPC capability and exact versions.
+
+An unchanged-site/status pending workspace-pointer checkpoint can persist after
+vendor creation without reauthorizing activation. The subsequent active
+transition independently revalidates rollout and qualification; rejection
+retains truthful pending recovery, not activation success. First-workspace
+provisioning on an already-active shared brand is not an unchanged re-save and
+must pass admission before vendor work.
 
 Primary-owner verification includes pending rows and uses a minimal projection.
 The subsequent active-brand lookup for single-owner URL propagation supplies
@@ -228,53 +239,47 @@ Shared URL immutability remains the safety policy until a separately reviewed
 fan-out design exists. Rollout owners must verify LLMO-8301 and pipeline guards
 before enablement; no production rollout or backfill is part of this change.
 
-### Collision codes and LLMO-8301 entry criteria
+### Admission codes and rollout criteria
 
 Clients must distinguish the rejection reason, not key on one generic "taken site" code:
 
 | Code | Contract |
 | --- | --- |
-| `siteUrlTaken` | Exclusive-site collision, including a race at the current unique index; both create and update storage backstops use it. |
+| `siteUrlTaken` | Retained legacy exclusive-site conflict mapping; not the admission rule for qualified occupied targets. |
 | `shared_sites_not_enabled` | A new shared admission or relevant promotion requires an org rollout gate that is off. |
 | `shared_site_not_eligible` | Sharing policy rejects owner Serenity/workspace eligibility. |
+| `brand_stale_write` | The candidate identity/version changed; reload before retrying. |
+| `brand_name_conflict` | A fresh/provisioned create conflicts with an existing identity. |
+| `shared_site_qualification_unavailable` | HTTP 503: qualification is missing, revoked, changed or cannot be read. |
+| `shared_site_admission_unavailable` | HTTP 503: the transactional admission service or state is unavailable. |
+| `siteUrlTaken` | Retained legacy unique-constraint compatibility denial, not the qualified-sharing policy or a fallback write. |
 
-LLMO-8301 must map transactional policy rejections to the same rollout/eligibility
-codes, rather than collapsing them into an exclusive-site collision.
-
-After uniqueness removal, eligible sharing must succeed rather than produce a
-collision. The coordinated [LLMO-8301](https://jira.corp.adobe.com/browse/LLMO-8301)
-API/DB change must prove positive create, re-point and promotion with an occupied
-eligible site through real HTTP/PostgreSQL, plus concurrent/direct-write policy
-rejection and gate-off preservation of unchanged active re-POSTs. Positive admission
-tests must fail while the temporary blanket sibling rejection remains; do not couple
-the gate to a helper's name or remove its shared by-name identity-resolution contract.
-Do not retire the guard by detecting a missing index at runtime.
-The same pre-vendor admission/reservation contract must cover an active, anchored
-brand receiving its first workspace; legacy anchor preservation alone is not
-sufficient before that provisioning operation.
-
-LLMO-8301's acceptance criteria must also soft-delete a pending Slack draft
-between the pre-vendor identity read and the write-time lookup, after the
-controller has deferred provisioning. Reject the stale identity or restart the
-full admission/provisioning flow coherently: never commit an active replacement
-brand whose workspace provisioning was skipped. Assert persisted identity/status/
-workspace and vendor state at the real API/database seam. The current uniqueness
-index is an ownership backstop, not a lifecycle guarantee for this race.
+The source-only [LLMO-8301 admission matrix](../llmo-8301-binding-admission.md)
+records the real controller/PostgREST/PostgreSQL proof, exact dependencies and
+remaining release holds. Acceptance includes positive sibling create, activation
+and re-point, disabled-rollout vendor non-mutation, qualification/identity changes
+during vendor work and compatibility of unchanged shared writes. A deleted or
+replaced draft cannot silently become a fresh active identity after provisioning
+was skipped: the writer rejects the stale identity/version.
 
 Already-provisioned re-saves continue to accept valid legacy market/prompt inputs
 without creating a market or prompts, with an informational diagnostic and no
 market/project/prompt-generation result. This preserves re-save compatibility
 rather than adding a new `400`/`409`; the market-creation endpoint owns that work.
 
-Serenity `/serenity/activate` has a separate existing partial-success contract:
-its final storage conflict can leave markets live upstream while the brand stays
-pending (`serenityActivationSiteConflict`). That path is **not repaired here** and
-is not covered by the generic DRS/audit pipeline guards. LLMO-8301's coordinated
-API activation follow-up must establish admission/reservation before vendor writes,
-preserve typed rejection reasons and define durable recovery for a race after
-provisioning. This is a canary entry criterion, with adversarial activation/vendor
-seam proof required before enablement; the API and database rollout owners must
-approve the recovery/backout contract.
+Late create rejection after provisioning includes `provisioningPending: true`
+and scoped `recovery`. Late re-point failure includes
+`primarySiteUpdateIncomplete: true`, `semrushSyncPending: true` and scoped
+`recovery`; the binding is unverified until reloaded. Neither response promises
+external rollback, automatic workspace cleanup or successful binding.
+Serenity `/serenity/activate` performs pre-vendor admission and preserves its
+existing late 409 and pending/502 or active/207 partial-state responses, including
+per-market results and any prepared workspace. Post-vendor admission failures
+also preserve `code`, boolean `retryable` and `provisioningPending: true`.
+Reload authoritative state before scoped recovery; the envelope does not queue
+a primary-binding retry job or guarantee a matching UI action.
+Shared/linked execution guards remain until compatible deployed consumers and
+durable A-only/B-unchanged evidence are qualified under LLMO-8403.
 
 ---
 
@@ -329,11 +334,12 @@ provisioning. Its UUID, primary site and sub-workspace are preserved, including
 when shared-primary-site admission is disabled. Re-saving it does not provision a
 new sub-workspace or initial market; use the market API to add markets. First
 anchors, promotions and genuine workspace changes still require admission.
-An active anchored brand without a workspace must pass the existing pre-vendor
-occupancy check using its persisted site/UUID before either provisioning path.
-Its own binding is not a conflict. Another owner returns `409 siteUrlTaken`
-without vendor mutation, even with the rollout flag enabled, until separately
-approved transactional sharing admission replaces that temporary guard.
+An active anchored brand without a workspace must pass transactional admission
+using its persisted site/UUID before either provisioning path. Its own binding
+is not a conflict. Sharing with another owner requires organization-scoped
+`LLMO/shared_primary_sites=true`, eligible Semrush identities and current
+qualification. Rejected preflight admission performs no vendor mutation; the
+final write independently revalidates eligibility and the binding snapshot.
 Flat re-saves and already-provisioned workspace reuse are unchanged.
 The upstream writer's binding class is non-null, including legacy blank pointers:
 such pointers are preserved rather than repaired or replaced by by-name POST.
@@ -383,11 +389,9 @@ The persisted response `status: pending` is the machine-readable signal that no
 activation happened: `201` confirms the enrichment write, not activation or a
 queued provisioning job. No additional deferred flag is added to the response.
 
-The pre-vendor identity snapshot is not a lock. Concurrent soft deletion can make
-the write-time lookup resolve a fresh identity. A fresh binding still rechecks
-organization and shared-site eligibility, including owners, but those reads and
-the write are not atomic. LLMO-8301 must enforce effective status and owner
-admission in one transactional write before removing `brands_base_site_unique`.
+The pre-vendor identity snapshot is not a lock over vendor work. Concurrent soft
+deletion, replacement or eligibility changes are rejected by the final atomic
+identity/version/admission check, rather than resolving a fresh active identity.
 
 Post-LLMO-8301 follow-up: evaluate whether all lifecycle changes on existing rows
 should move from by-name POST to the dedicated status endpoint. That requires a
@@ -609,8 +613,8 @@ Prompt management endpoints are documented separately. See [Prompts Management A
 | 400 | Missing or invalid `spaceCatId` (not a UUID); missing `brandId` or `name` |
 | 403 | User does not have access to the organization |
 | 404 | Organization not found; brand not found |
-| 409 | Sharing is disabled (`shared_sites_not_enabled`), eligibility is not met (`shared_site_not_eligible`), or the existing uniqueness index rejects another primary binding |
-| 503 | PostgREST service unavailable (V2 config requires Postgres) |
+| 409 | Sharing is disabled (`shared_sites_not_enabled`), eligibility is not met (`shared_site_not_eligible`), or identity/version/name conflicts require reload or correction |
+| 503 | PostgREST/admission unavailable, including missing or changed qualification; admission fails closed |
 | 500 | Unexpected storage error |
 
 ---

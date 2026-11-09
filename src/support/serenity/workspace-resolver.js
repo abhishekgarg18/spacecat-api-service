@@ -113,18 +113,20 @@ function evictIfNeeded() {
  *
  * @param {object} ctx - Request context (uses ctx.dataAccess.Organization).
  * @param {string} spaceCatId - SpaceCat organization UUID.
+ * @param {object} [options]
+ * @param {boolean} [options.bypassCache=false] - Read the write-boundary organization model.
  * @returns {Promise<string|null>} The workspace ID, or null if the org is
  *   missing or has no `semrush_workspace_id` set. Controllers map null to
  *   HTTP 404.
  */
-export async function resolveWorkspaceId(ctx, spaceCatId) {
+export async function resolveWorkspaceId(ctx, spaceCatId, { bypassCache = false } = {}) {
   if (!hasText(spaceCatId)) {
     return null;
   }
 
   const now = Date.now();
   const cached = cache.get(spaceCatId);
-  if (cached && cached.expiresAt > now) {
+  if (!bypassCache && cached && cached.expiresAt > now) {
     return cached.value;
   }
 
@@ -138,6 +140,9 @@ export async function resolveWorkspaceId(ctx, spaceCatId) {
     ? (org.getSemrushWorkspaceId() ?? null)
     : null;
 
+  if (bypassCache) {
+    return workspaceId;
+  }
   // Refresh insertion order so size eviction stays meaningful under churn.
   cache.delete(spaceCatId);
   evictIfNeeded();
@@ -236,6 +241,7 @@ async function resolveBrandSubworkspaceId(ctx, brandId, { bypassCache = false } 
  *   themselves; the call site then shows the exemption.
  *   Setting `SERENITY_FLAT_FENCE_DISABLED=true` disables the fence for every caller.
  * @param {object} [options.log] - Optional logger.
+ * @param {boolean} [options.bypassCache=false] - Read writer-bound models without cached pointers.
  * @returns {Promise<{mode: 'subworkspace'|'flat', workspaceId: string|null,
  *   parentWorkspaceId: string|null}>}
  * @throws {BrandNotProvisionedError} When fenced. Also propagates a failure to
@@ -246,14 +252,20 @@ export async function resolveBrandWorkspace(ctx, spaceCatId, brandId, options = 
   // Independent reads (brand subworkspace + org parent) — resolve concurrently
   // so a cold cache costs one round-trip, not two, on this hot-path predicate.
   const [subworkspaceId, parentWorkspaceId] = await Promise.all([
-    resolveBrandSubworkspaceId(ctx, brandId),
-    resolveWorkspaceId(ctx, spaceCatId),
+    resolveBrandSubworkspaceId(ctx, brandId, options),
+    resolveWorkspaceId(ctx, spaceCatId, options),
   ]);
   if (hasText(subworkspaceId)) {
     return { mode: 'subworkspace', workspaceId: subworkspaceId, parentWorkspaceId };
   }
   if (!options.allowFlat && isFlatFenceDisabled(ctx?.env)) {
-    const wouldRefuse = await isSerenityActiveForBrand(ctx, spaceCatId, brandId, options.log);
+    const wouldRefuse = await isSerenityActiveForBrand(
+      ctx,
+      spaceCatId,
+      brandId,
+      options.log,
+      options.bypassCache ? { bypassCache: true } : undefined,
+    );
     if (wouldRefuse) {
       options.log?.warn?.(
         `${FLAT_FENCE_DISABLED_FLAG} is letting a serenity-active brand with no sub-workspace resolve to the org workspace`,
@@ -266,7 +278,7 @@ export async function resolveBrandWorkspace(ctx, spaceCatId, brandId, options = 
       spaceCatId,
       brandId,
       options.log,
-      { failClosed: true },
+      { failClosed: true, ...(options.bypassCache ? { bypassCache: true } : {}) },
     );
     if (eligible) {
       // The negative cache can hold a NULL pointer for up to BRAND_CACHE_TTL_MS after the worker

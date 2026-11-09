@@ -10,8 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { expect } from 'chai';
+import { expect, use } from 'chai';
 import sinon from 'sinon';
+import sinonChai from 'sinon-chai';
 import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
 import {
   ORG_1_ID,
@@ -25,6 +26,8 @@ import {
   MARKET_SITE_1_BASE_URL,
 } from '../seed-ids.js';
 import { stubProvisioningEnqueue, SEMRUSH_AUDIENCE_HEADERS } from '../helpers/provisioning-enqueue-stub.js';
+
+use(sinonChai);
 
 /**
  * @param {Function} getHttpClient
@@ -1316,8 +1319,8 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       const conflict = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${brandBId}`, {
         baseSiteId: SITE_2_ID,
       });
-      expect(conflict.status).to.equal(409);
-      expect(conflict.body.code).to.equal('siteUrlTaken');
+      expect(conflict.status).to.equal(503);
+      expect(conflict.body.code).to.equal('shared_site_qualification_unavailable');
 
       // 4. Clearing brand A's primary URL (pending -> baseSiteId: null) frees the site.
       const clearA = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${brandAId}`, {
@@ -1532,7 +1535,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(repoint.body.status).to.equal('active');
     });
 
-    it('rejects an occupied target with 409 siteUrlTaken even when sharing is enabled', async () => {
+    it('rejects an unqualified occupied target with 503 when sharing is enabled', async () => {
       const http = getHttpClient();
       const enabled = await http.admin.put(
         `/organizations/${ORG_1_ID}/feature-flags/llmo/shared_primary_sites`,
@@ -1540,9 +1543,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       );
       expect(enabled.status).to.be.oneOf([200, 201]);
 
-      // A fresh pending brand in ORG_1 that tries to claim SITE_1 — still the
-      // seeded ACTIVE BRAND_1's primary — must be refused before vendor mutation
-      // with the existing collision code until LLMO-8301.
+      // The rollout flag alone cannot authorize sharing without published qualification.
       const create = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
         name: 'Wants An Active Brand Site', region: ['US'], status: 'pending',
       });
@@ -1552,22 +1553,22 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       const res = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`, {
         baseSiteId: SITE_1_ID,
       });
-      expect(res.status).to.equal(409);
-      expect(res.body.code).to.equal('siteUrlTaken');
+      expect(res.status).to.equal(503);
+      expect(res.body.code).to.equal('shared_site_qualification_unavailable');
 
       // No partial write — the brand keeps its (absent) anchor.
       const getRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
       expect(getRes.body.baseSiteId == null).to.equal(true);
     });
 
-    it('rejects occupied-site draft creation with the existing collision code while the gate is off', async () => {
+    it('rejects occupied-site draft creation with shared_sites_not_enabled while the gate is off', async () => {
       const http = getHttpClient();
       const name = 'Unprovisioned Shared Draft';
       const res = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
         name, status: 'pending', baseSiteId: SITE_1_ID,
       });
       expect(res.status).to.equal(409);
-      expect(res.body.code).to.equal('siteUrlTaken');
+      expect(res.body.code).to.equal('shared_sites_not_enabled');
       const listed = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands`);
       expect(listed.body.brands.some((brand) => brand.name === name)).to.equal(false);
       const sibling = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`);

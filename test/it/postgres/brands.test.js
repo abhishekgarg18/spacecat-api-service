@@ -11,7 +11,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { expect } from 'chai';
+import { expect, use } from 'chai';
+import chaiAsPromised from 'chai-as-promised';
 import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { ctx } from './harness.js';
 import {
@@ -35,6 +36,8 @@ import {
 } from '../../../src/support/brands-storage.js';
 import { createWriterPostgrestClient } from '../../../src/support/data-access.js';
 
+use(chaiAsPromised);
+
 brandsTests(() => ctx.httpClient, resetPostgres, {
   reviewCandidates: seedBrandReviewCandidatesFixture,
   candidateLifecycle: seedBrandCandidateLifecycleFixture,
@@ -46,6 +49,7 @@ brandsTests(() => ctx.httpClient, resetPostgres, {
 describe('Brands v2 competitor URL validation boundaries', () => {
   const client = () => createWriterPostgrestClient({
     env: {
+      AWS_ENV: 'test',
       POSTGREST_URL: `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`,
       POSTGREST_API_KEY: POSTGREST_WRITER_JWT,
     },
@@ -303,7 +307,7 @@ describe('Brand configuration writer predicates', () => {
       brandId: owned.id,
       semrushSubWorkspaceId: saved.semrushSubWorkspaceId,
       postgrestClient: createWriterPostgrestClient({
-        env: { POSTGREST_URL: baseUrl, POSTGREST_API_KEY: POSTGREST_WRITER_JWT },
+        env: { AWS_ENV: 'test', POSTGREST_URL: baseUrl, POSTGREST_API_KEY: POSTGREST_WRITER_JWT },
       }),
     };
     const first = await getBrandCompetitorRecoveryState(stateArgs);
@@ -423,24 +427,29 @@ describe('Brand configuration writer predicates', () => {
         name: winner.name, status: 'pending', region: ['US'], brandAliases: [],
       },
       postgrestClient: lagging,
-    })).to.be.rejected.and.eventually.include({ status: 409, code: 'brand_stale_write' });
+    })).to.be.rejected.and.eventually.include({ status: 409, code: 'brand_name_conflict' });
     const kept = await getBrandById(ORG_1_ID, winner.id, client());
     expect(kept.updatedAt).to.equal(before.updatedAt);
     expect(kept.brandAliases).to.deep.equal(before.brandAliases);
     expect(kept.semrushSubWorkspaceId).to.equal(before.semrushSubWorkspaceId);
   });
 
-  it('preserves by-name upsert scopes despite an unbound replica snapshot', async () => {
+  it('preserves a bound by-name winner through the writer RPC despite an unbound replica snapshot', async () => {
+    const before = await getBrandById(ORG_1_ID, winner.id, client());
     const writes = [];
     const lagging = client((url, options) => {
       const query = new URL(url);
       if (options.method === 'GET' && query.searchParams.has('name')) {
         return Promise.resolve(new Response(JSON.stringify([{
-          id: winner.id, site_id: null, status: 'pending', semrush_sub_workspace_id: null,
+          id: winner.id,
+          site_id: null,
+          status: 'pending',
+          semrush_sub_workspace_id: null,
+          updated_at: before.updatedAt,
         }]), { status: 200, headers: { 'content-type': 'application/json' } }));
       }
-      if (options.method === 'PATCH' && query.pathname.endsWith('/brands')) {
-        writes.push(query.searchParams.get('semrush_sub_workspace_id'));
+      if (options.method === 'POST' && query.pathname.endsWith('/rpc/wrpc_write_brand_primary_binding')) {
+        writes.push(JSON.parse(options.body));
       }
       return fetch(url, options);
     });
@@ -454,7 +463,13 @@ describe('Brand configuration writer predicates', () => {
       },
       postgrestClient: lagging,
     });
-    expect(writes).to.deep.equal(['is.null', 'not.is.null']);
+    expect(writes).to.have.lengthOf(1);
+    expect(writes[0]).to.include({
+      p_organization_id: ORG_1_ID,
+      p_brand_id: winner.id,
+      p_expected_updated_at: before.updatedAt,
+      p_operation: 'update',
+    });
     expect(saved.region).to.deep.equal(['US']);
     expect(saved.brandAliases).to.deep.equal([{ name: 'US-tagged writer alias', regions: ['US'] }]);
     expect(saved.semrushSubWorkspaceId).to.equal(winner.semrushSubWorkspaceId);
@@ -492,7 +507,7 @@ describe('Brand configuration writer predicates', () => {
             await persistSemrushBrandBinding({
               getId: () => brand.id,
               setSemrushSubWorkspaceId: () => {},
-            }, `snapshot-${table}`, client(), ORG_1_ID);
+            }, `snapshot-${table}`, client(), { organizationId: ORG_1_ID });
             activated = true;
           }
         }

@@ -232,6 +232,22 @@ describe('resolveBrandWorkspace', () => {
     });
   });
 
+  it('bypasses cached brand and parent pointers at a binding-write boundary', async () => {
+    const brandFindById = sandbox.stub().resolves(makeBrand(SUB_WS));
+    const orgFindById = sandbox.stub().resolves(makeOrg('old-parent'));
+    const ctx = makeDualCtx({ brandFindById, orgFindById });
+    await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID);
+    brandFindById.resolves(makeBrand('writer-child'));
+    orgFindById.resolves(makeOrg('writer-parent'));
+    expect(await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID, {
+      bypassCache: true,
+    })).to.deep.equal({
+      mode: 'subworkspace', workspaceId: 'writer-child', parentWorkspaceId: 'writer-parent',
+    });
+    expect(brandFindById).to.have.been.calledTwice;
+    expect(orgFindById).to.have.been.calledTwice;
+  });
+
   it('returns flat mode with the org parent workspace when the column is absent', async () => {
     const brandFindById = sandbox.stub().resolves(makeBrand(null));
     const orgFindById = sandbox.stub().resolves(makeOrg('parent-ws'));

@@ -15,6 +15,8 @@
 import { hasText, siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
+import { createWriterPostgrestClient } from '../../data-access.js';
+import { primarySiteAdmissionError } from '../../primary-site-admission.js';
 import {
   ERROR_CODES, isUpstreamGone, isPublishQuotaExceeded, toQuotaExceededError,
 } from '../errors.js';
@@ -38,7 +40,9 @@ import {
   listMarkets, resolveProject, mapPublishStatus, projectToSlice, primaryUrlOf,
 } from '../subworkspace-projects.js';
 import { ensureSubworkspace } from '../workspace-lifecycle.js';
-import { persistSemrushBrandBinding } from '../../brands-storage.js';
+import {
+  assertPrimarySiteAvailable, persistSemrushBrandBinding,
+} from '../../brands-storage.js';
 import {
   DIMENSION, STANDARD_PROMPT_TAG_VALUES, INTENT_VALUE, GENERATED_PROMPT_SOURCE_VALUE,
 } from '../prompt-tags.js';
@@ -560,6 +564,9 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   `ensureSubworkspace` on the single-market POST path so its claim filter can tell this
  *   brand's own interrupted create from a same-named sibling brand's sub-workspace (titles are
  *   bare brand names). Unused when `preResolvedWorkspaceId` is supplied.
+ * @param {boolean} [options.captureOnly=false] - only for the unpersisted brand-create stub;
+ *   captures the workspace without admission or a database pointer write. The caller must
+ *   admit the final persisted binding.
  * @param {function} [options.onWorkspaceCreated] - forwarded to `ensureSubworkspace`; called
  *   only when the sub-workspace was FRESHLY CREATED here, so the caller's failure compensation
  *   never tears down a workspace that was merely adopted.
@@ -571,7 +578,7 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   to a fresh {@link computeWriteDeadline} for direct/test callers.
  * @param {string | null} [options.orgId] - IMS org id, for the Slack alert payload only.
  * @param {string | null} [options.organizationId] - SpaceCat organization id; required for the
- *   tenant-scoped pointer write when `dataAccess.services.postgrestClient` is supplied.
+ *   tenant-scoped pointer write using a writer-backed transactional client.
  * @param {string} [options.callerId='unknown'] - resolved caller id (see
  *   `resolveCallerId`) stamped as `created_by`/`updated_by` on any AI-generated
  *   prompt this create attaches (LLMO-6289). Defaults to the `unknown` sentinel
@@ -596,6 +603,7 @@ export async function handleCreateMarketSubworkspace(
     confirmPublish = false,
     dataAccess = null,
     brandCollection = undefined,
+    captureOnly = false,
     onWorkspaceCreated = undefined,
     env = null,
     writeDeadline = computeWriteDeadline(),
@@ -619,6 +627,50 @@ export async function handleCreateMarketSubworkspace(
   // the persisted `{ name, regions }` shape or bare strings (collectAliasNames
   // treats a string as region-less).
   const aliasNames = collectAliasNames(brandAliases);
+  let bindingAdmission;
+  const bindingOrganizationId = organizationId || undefined;
+  const needsBinding = !captureOnly
+    && !(typeof preResolvedWorkspaceId === 'string' && hasText(preResolvedWorkspaceId))
+    && !hasText(brand.getSemrushSubWorkspaceId?.());
+  let postgrestClient;
+  if (needsBinding) {
+    if (!bindingOrganizationId) {
+      throw new ErrorWithStatusCode('Organization scope is required for workspace binding', 500);
+    }
+    try {
+      postgrestClient = createWriterPostgrestClient({ env, dataAccess }, log);
+    } catch (error) {
+      log?.error?.('[llmo-8301] writer unavailable at market binding boundary', {
+        organizationId: bindingOrganizationId,
+        brandId: brand.getId(),
+        siteId: null,
+        code: error?.code,
+        status: error?.status,
+      });
+      throw error;
+    }
+    if (typeof postgrestClient?.rpc !== 'function') {
+      throw primarySiteAdmissionError({
+        organizationId: bindingOrganizationId ?? '',
+        brandId: brand.getId(),
+        siteId: null,
+        log,
+      }, Object.assign(new Error('Transactional binding client is unavailable'), {
+        code: 'RPC_CLIENT_UNAVAILABLE',
+      }));
+    }
+    const prepared = await assertPrimarySiteAvailable({
+      organizationId: bindingOrganizationId,
+      brandId: brand.getId(),
+      brandStatus: brand.getStatus?.() || 'pending',
+      provisioning: true,
+      environment: env?.AWS_ENV,
+      postgrestClient,
+      log,
+      withAdmission: true,
+    });
+    bindingAdmission = prepared.admission;
+  }
 
   // activate() ensures the sub-workspace once for the whole batch and passes it in here. The
   // single-market POST /markets path passes nothing, so we ensure on the spot.
@@ -635,15 +687,21 @@ export async function handleCreateMarketSubworkspace(
         brandCollection,
         onWorkspaceCreated,
         env,
-        postgrestClient: dataAccess?.services?.postgrestClient,
-        persistBinding: dataAccess?.services?.postgrestClient
-          ? (model, id) => persistSemrushBrandBinding(
+        postgrestClient,
+        persistBinding: captureOnly
+          ? (model, id) => model.setSemrushSubWorkspaceId(id)
+          : (model, id) => persistSemrushBrandBinding(
             model,
             id,
-            dataAccess.services.postgrestClient,
-            organizationId,
-          )
-          : undefined,
+            postgrestClient,
+            {
+              organizationId: bindingOrganizationId,
+              environment: env?.AWS_ENV,
+              qualificationRevision: bindingAdmission?.qualification_revision,
+              expectedUpdatedAt: bindingAdmission?.expected_updated_at,
+              log,
+            },
+          ),
       },
     );
 

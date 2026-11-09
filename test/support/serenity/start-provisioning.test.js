@@ -85,6 +85,9 @@ describe('startAndEnqueueProvisioning', () => {
     ({ startAndEnqueueProvisioning } = await esmock(
       '../../../src/support/serenity/start-provisioning.js',
       {
+        '../../../src/support/data-access.js': {
+          createWriterPostgrestClient: (context) => context.dataAccess.services.postgrestClient,
+        },
         '../../../src/support/brands-storage.js': {
           startProvisioningAttempt: (...a) => startProvisioningAttempt(...a),
           recordFreshBrandProvisioningStartFailure:

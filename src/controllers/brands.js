@@ -12,8 +12,6 @@
 
 // @ts-check
 
-import { randomUUID } from 'crypto';
-
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import BrandClient, { BrandGovernanceClient } from '@adobe-aem-sites/spacecat-shared-brand-client';
 import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
@@ -40,6 +38,7 @@ import {
 } from '../support/utils.js';
 import { hostnameFromUrlString } from '../support/url-utils.js';
 import { createWriterPostgrestClient } from '../support/data-access.js';
+import { primarySiteAdmissionError } from '../support/primary-site-admission.js';
 import {
   BRAND_GUIDANCE_MAX_LENGTH,
   codePointLength,
@@ -126,7 +125,7 @@ import {
   resolveSubjectGroupIds,
 } from '../support/state-access-mapping-utils.js';
 import { isFacsRebacResource } from '../routes/facs-capabilities.js';
-import { provisionBrandSubworkspace, provisionBrandSubworkspaceBare, emptyProvisionedWorkspace } from '../support/serenity/brand-provisioning.js';
+import { provisionBrandSubworkspace, provisionBrandSubworkspaceBare } from '../support/serenity/brand-provisioning.js';
 import { isAsyncPromptGenEnabled, maybeEnqueueMarketGeneration } from '../support/serenity/async-prompt-gen.js';
 import {
   startAndEnqueueProvisioning, failedPointerOfRow, assertRepairPointerStillFailed,
@@ -552,6 +551,15 @@ function BrandsController(ctx, log, env) {
     return hasText(include) && include.split(',').map((v) => v.trim()).includes('candidates');
   }
 
+  function emitPrimaryBindingDivergence(context, operation, recovery, error) {
+    log.error('[llmo-8301] primary-site binding persistence unverified', {
+      operation,
+      organizationId: context.params?.spaceCatId,
+      ...recovery,
+      code: errorDiagnosticFields(error).code,
+    });
+  }
+
   /**
    * @param {unknown} error
    * @param {Record<string, unknown>} [reqCtx] - tenant ids for the structured
@@ -583,7 +591,7 @@ function BrandsController(ctx, log, env) {
     // mirror the original any-typed access to `.status`/`.message` on the (unwrapped) error.
     /** @typedef {{
       status?: number; message?: string; code?: string;
-      competitorRecovery?: object; semrushSyncPending?: boolean;
+      competitorRecovery?: object; semrushSyncPending?: boolean; retryable?: boolean;
       semrushRejectedAliases?: object[]
     }} BrandAppError */
     const appErr = /** @type {BrandAppError} */ (err);
@@ -605,6 +613,8 @@ function BrandsController(ctx, log, env) {
         {
           message: appErr.message,
           ...(appErr.code ? { code: appErr.code } : {}),
+          ...(appErr.retryable === true || (appErr.status === 503 && appErr.retryable === false)
+            ? { retryable: appErr.retryable } : {}),
           ...(appErr.competitorRecovery ? {
             partialSave: true,
             semrushSyncPending: appErr.semrushSyncPending,
@@ -2934,17 +2944,13 @@ function BrandsController(ctx, log, env) {
     // rather than function-entry time deep in the call stack (serenity-docs#32).
     const writeDeadline = computeWriteDeadline();
 
-    // Hoisted above the try so the catch can run compensation: if a Semrush
-    // sub-workspace was provisioned but the brand row failed to persist, the
-    // catch releases the orphaned allocation (see below).
+    // Retain prepared identities for truthful, non-destructive recovery if
+    // eligibility changes before the final transaction.
     let provisionedWorkspaceId = null;
-    // True only when provisioning CREATED the sub-workspace upstream. Sub-workspace titles are
-    // bare brand display names, which are not unique within an org, so provisioning may instead
-    // ADOPT an existing same-title workspace — possibly one belonging to a same-named sibling
-    // brand whose own create is still in flight and has not persisted its claim yet. The
-    // compensation in the catch below tears the workspace down, so it must fire only for a
-    // workspace this request actually created.
+    // Titles are not unique; recovery must distinguish creation from adoption.
     let provisionedWorkspaceWasCreated = false;
+    let bindingPreparation = null;
+    let brandPersisted = false;
 
     try {
       if (!hasText(spaceCatId)) {
@@ -2996,7 +3002,7 @@ function BrandsController(ctx, log, env) {
         return unavailable;
       }
 
-      const { postgrestClient } = context.dataAccess.services;
+      const postgrestClient = createWriterPostgrestClient(context, log);
       const updatedBy = context.attributes?.authInfo?.profile?.email || 'system';
 
       // Idempotent create (LLMO-8443). Opt-in by header: with no (or a blank) key every
@@ -3159,7 +3165,9 @@ function BrandsController(ctx, log, env) {
       // DECIDES the mode. A flat (brandalf) org is never serenity-active, so its creates
       // stay flat and untouched. (Effective gate is still flag AND workspace, same as
       // /serenity/* — resolveWorkspaceId inside provisioning 400s a workspace-less org.)
-      const serenityActive = await isSerenityActiveForOrg(context, spaceCatId, log);
+      const serenityActive = await isSerenityActiveForOrg(context, spaceCatId, log, {
+        bypassCache: true, failClosed: true, postgrestClient,
+      });
       // Safety: a non-serenity org must never be pulled into Semrush provisioning by a
       // stray body field — reject an ACTUAL provisioning request (a supplied market, or
       // generatePrompts:true). A bare generatePrompts:false from a flat caller is
@@ -3195,7 +3203,7 @@ function BrandsController(ctx, log, env) {
           }
         }
       }
-      const existing = await assertPrimarySiteAvailable({
+      const preparedBinding = await assertPrimarySiteAvailable({
         organizationId: spaceCatId,
         siteId: brandData.baseSiteId,
         brandName: brandData.name,
@@ -3203,7 +3211,13 @@ function BrandsController(ctx, log, env) {
         provisioning: isSemrushMode && !isPendingBrand,
         postgrestClient,
         log,
+        environment: context.env?.AWS_ENV,
+        withAdmission: true,
+        candidateBrandId: isSemrushMode && !isPendingBrand
+          ? idempotentBrandId || undefined : undefined,
       });
+      const { existing } = preparedBinding;
+      bindingPreparation = preparedBinding;
       const deferProvisioning = resolveBrandUpsertStatus(existing, brandData.status) === 'pending';
       // A bound but FAILED child is repaired (disconnect + one replacement) instead of being
       // skipped as already provisioned. Only on the sub-workspace-only create path.
@@ -3255,7 +3269,7 @@ function BrandsController(ctx, log, env) {
             socialAccounts: brandData.socialAccounts,
             earnedContent: brandData.earnedContent,
           };
-          provisionedBrandId = existing?.id || idempotentBrandId || randomUUID();
+          provisionedBrandId = preparedBinding.candidateId;
           const provisioned = await provisionBrandSubworkspace(context, {
             spaceCatId,
             brandId: provisionedBrandId,
@@ -3321,7 +3335,7 @@ function BrandsController(ctx, log, env) {
           // no project is provisioned. Markets are added afterwards from the Markets
           // tab. The brand is anchored by its primary site (baseSiteId, persisted by
           // upsertBrand below) AND by its Semrush sub-workspace.
-          provisionedBrandId = existing?.id || idempotentBrandId || randomUUID();
+          provisionedBrandId = preparedBinding.candidateId;
           // LLMO-8443: the sub-workspace is created and settled by the provisioning worker, not
           // here. Validates inputs / the org workspace (400s stay pre-202) and returns the
           // sentinel; the brand row is persisted below WITHOUT a pointer, then the attempt starts.
@@ -3423,14 +3437,21 @@ function BrandsController(ctx, log, env) {
         postgrestClient,
         updatedBy,
         log,
+        admission: preparedBinding.admission,
+        environment: context.env?.AWS_ENV,
+        provisioningStage: !!provisioningSentinel && existing?.status !== 'active',
+        ...(alreadyProvisioned && idempotentReplay ? {} : {
+          forceBrandId: idempotencyKey && isPendingBrand && !preparedBinding.admission
+            ? null : preparedBinding.candidateId,
+        }),
         ...(alreadyProvisioned ? {} : {
-          forceBrandId: provisionedBrandId,
           semrushSubWorkspaceId: provisionedWorkspaceId,
           ...(provisionedWorkspaceId !== null && hasText(provisionedWorkspaceId) ? {
             expectedSemrushSubWorkspaceId: existing?.semrush_sub_workspace_id ?? null,
           } : {}),
         }),
       });
+      brandPersisted = true;
 
       if (skipReason && (hasSemrushMarket || generatePrompts)) {
         log.info('[llmo-8295] brand upsert skips create-only market provisioning', {
@@ -3493,6 +3514,7 @@ function BrandsController(ctx, log, env) {
         // orchestration module, mints it.
         const callerPromiseToken = getRawPromiseToken(context);
         const job = await startAndEnqueueProvisioning(context, {
+          postgrestClient,
           organizationId: spaceCatId,
           brandId: created.id,
           parentWorkspaceId: provisioningSentinel.parentWorkspaceId,
@@ -3528,30 +3550,35 @@ function BrandsController(ctx, log, env) {
         emitBrandDemotionBlocked(context, 'createBrand');
       }
       log.error(`Error creating brand for organization ${spaceCatId}:`, errorDiagnosticFields(error));
-      // Compensation: a sub-workspace was CREATED upstream but the brand row failed to
-      // persist (e.g. a unique-constraint 409 or transient PostgREST error). Nothing
-      // references that workspace, so empty its projects (best-effort) rather than leaving
-      // them stranded on a shell nothing points at.
-      //
-      // Gated on having created it. A workspace that provisioning ADOPTED is not ours to
-      // tear down: titles are bare brand display names, so an adopted workspace can be a
-      // same-named sibling brand's, and the unique-constraint failure that lands us here is
-      // itself the signal that the sibling won the race and legitimately owns it. Emptying
-      // it would delete that live brand's projects.
-      if (provisionedWorkspaceId && hasText(provisionedWorkspaceId)
-        && provisionedWorkspaceWasCreated) {
-        log.error('serenity: brand-create failed after subworkspace provision; emptying orphaned sub-workspace', {
-          semrushWorkspaceId: provisionedWorkspaceId,
-        });
-        await emptyProvisionedWorkspace(context, provisionedWorkspaceId, spaceCatId, log);
+      // Another request can claim even a freshly created workspace before this
+      // transaction rejects. Recovery must not empty a potentially live sibling.
+      const response = createErrorResponse(error, reqCtxOf(context));
+      if (!brandPersisted && bindingPreparation && typeof provisionedWorkspaceId === 'string'
+        && hasText(provisionedWorkspaceId)) {
+        const recovery = {
+          brandId: bindingPreparation.candidateId,
+          siteId: bindingPreparation.siteId,
+          semrushSubWorkspaceId: provisionedWorkspaceId,
+          workspaceDisposition: provisionedWorkspaceWasCreated ? 'created_by_request' : 'adopted',
+          bindingState: 'unverified',
+          action: 'reload_and_retry_scoped_brand_create',
+        };
+        emitPrimaryBindingDivergence(context, 'createBrand', recovery, error);
+        return createResponse({
+          ...await response.json(),
+          provisioningPending: true,
+          recovery,
+        }, response.status);
       }
-      return createErrorResponse(error, reqCtxOf(context));
+      return response;
     }
   };
 
   const updateBrandForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
     const updates = withoutReviewCandidates(context.data || {}, { preserveCompetitors: true });
+    let bindingPreparation = null;
+    let postgrestClient;
 
     try {
       if (!hasText(spaceCatId)) {
@@ -3584,7 +3611,7 @@ function BrandsController(ctx, log, env) {
         return unavailable;
       }
 
-      const { postgrestClient } = context.dataAccess.services;
+      postgrestClient = createWriterPostgrestClient(context, log);
       const updatedBy = context.attributes?.authInfo?.profile?.email || 'system';
 
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
@@ -3902,6 +3929,8 @@ function BrandsController(ctx, log, env) {
       let repointOldSiteId = null;
       let repointRequested = false;
       let sitePublishPending = false;
+      let bindingAdmission;
+      let repointRows;
       if (hasText(updates.baseSiteId)) {
         const current = await getBrandById(spaceCatId, brandUuid, postgrestClient);
         const oldSiteId = current?.baseSiteId || null;
@@ -3936,21 +3965,32 @@ function BrandsController(ctx, log, env) {
           }
 
           if (targetSite && targetSite.organization_id === spaceCatId) {
-            // LLMO-8301 must remove this guard with the uniqueness-index transition.
-            // Even eligible sharing must not mutate vendors before today's DB rejection.
-            await assertPrimarySiteAvailable({
+            const preparedBinding = await assertPrimarySiteAvailable({
               organizationId: spaceCatId,
               siteId: updates.baseSiteId,
               brandId: brandUuid,
               postgrestClient,
               log,
+              brandStatus: current.status,
+              environment: context.env?.AWS_ENV,
+              expectedUpdatedAt: updates.expectedUpdatedAt,
+              withAdmission: true,
             });
+            bindingAdmission = preparedBinding.admission;
 
             // Active + Semrush sub-workspace brand: the tracked projects follow the new
             // site's URL. Read the mapping rows against the OLD site, propagate to Semrush
             // FIRST (propagate-before-persist), then re-link the rows to the new site.
             if (current.status === 'active' && hasText(current.semrushSubWorkspaceId)) {
               const rows = await projectsForSite(context.dataAccess, brandUuid, oldSiteId);
+              bindingPreparation = {
+                brandId: brandUuid,
+                previousSiteId: oldSiteId,
+                siteId: updates.baseSiteId,
+                semrushSubWorkspaceId: current.semrushSubWorkspaceId,
+                bindingState: 'unverified',
+                action: 'reload_and_retry_scoped_primary_site_update',
+              };
               try {
                 const propagation = await propagateSiteUrlToSemrush({
                   dataAccess: context.dataAccess,
@@ -3981,17 +4021,24 @@ function BrandsController(ctx, log, env) {
                 if (isSemrushTransportError(err)) {
                   // Never echo an upstream message (embeds the gateway host + workspace/
                   // project UUIDs) — mirrors the sites.js #349 error hygiene.
-                  return createResponse({ message: 'Failed to update the tracked URL in Semrush' }, 502);
+                  return createResponse({
+                    message: 'Failed to update the tracked URL in Semrush',
+                    primarySiteUpdateIncomplete: true,
+                    semrushSyncPending: true,
+                    recovery: bindingPreparation,
+                  }, 502);
                 }
                 const status = err?.status || 500;
                 // toQuotaExceededError() sets status=409, code='quotaExceeded' — passes through.
                 return createResponse({
                   message: status === 500 ? 'Failed to update the tracked URL in Semrush' : err.message,
                   ...(err?.code ? { code: err.code } : {}),
+                  primarySiteUpdateIncomplete: true,
+                  semrushSyncPending: true,
+                  recovery: bindingPreparation,
                 }, status);
               }
-              // Semrush is now ahead of SpaceCat — safe to move the SpaceCat-side links.
-              await relinkSiteForRows(context.dataAccess, rows, updates.baseSiteId, log);
+              repointRows = rows;
             }
           }
         }
@@ -4004,10 +4051,20 @@ function BrandsController(ctx, log, env) {
         postgrestClient,
         updatedBy,
         log,
+        admission: bindingAdmission,
+        environment: context.env?.AWS_ENV,
       });
 
       if (!updatedRow) {
+        if (bindingPreparation) {
+          throw primarySiteAdmissionError({
+            organizationId: spaceCatId, brandId: brandUuid, siteId: updates.baseSiteId, log,
+          }, new Error('Primary-site update returned no persisted brand'));
+        }
         return notFound(`Brand not found: ${brandId}`);
+      }
+      if (repointRows) {
+        await relinkSiteForRows(context.dataAccess, repointRows, updates.baseSiteId, log);
       }
 
       // serenity-docs#349 hardening: a re-point that was actually eligible (passed
@@ -4255,7 +4312,7 @@ function BrandsController(ctx, log, env) {
         error.semrushSyncPending = hasText(recovery.semrushSubWorkspaceId);
         if (error.semrushSyncPending) {
           try {
-            const recoveryClient = createWriterPostgrestClient(context, log);
+            const recoveryClient = postgrestClient;
             const stateArgs = {
               organizationId: spaceCatId,
               brandId: recovery.brandId,
@@ -4326,7 +4383,17 @@ function BrandsController(ctx, log, env) {
         }
       }
       log.error(`Error updating brand ${brandId} for organization ${spaceCatId}:`, errorDiagnosticFields(error));
-      return createErrorResponse(error, reqCtxOf(context));
+      const response = createErrorResponse(error, reqCtxOf(context));
+      if (bindingPreparation) {
+        emitPrimaryBindingDivergence(context, 'updateBrand', bindingPreparation, error);
+        return createResponse({
+          ...await response.json(),
+          primarySiteUpdateIncomplete: true,
+          semrushSyncPending: true,
+          recovery: bindingPreparation,
+        }, response.status);
+      }
+      return response;
     }
   };
 
@@ -4643,7 +4710,7 @@ function BrandsController(ctx, log, env) {
         return unavailable;
       }
 
-      const { postgrestClient } = context.dataAccess.services;
+      const postgrestClient = createWriterPostgrestClient(context, log);
       const updatedBy = context.attributes?.authInfo?.profile?.email || 'system';
 
       // brandId is UUID-validated by the shared param guard in index.js before the
@@ -4747,6 +4814,7 @@ function BrandsController(ctx, log, env) {
         postgrestClient,
         updatedBy,
         log,
+        environment: context.env?.AWS_ENV,
       });
       if (!updated) {
         return notFound(`Brand not found: ${brandId}`);
@@ -5061,7 +5129,7 @@ function BrandsController(ctx, log, env) {
         return unavailable;
       }
 
-      const { postgrestClient } = context.dataAccess.services;
+      const postgrestClient = createWriterPostgrestClient(context, log);
       const updatedBy = context.attributes?.authInfo?.profile?.email || 'system';
 
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
@@ -5117,6 +5185,8 @@ function BrandsController(ctx, log, env) {
         status,
         postgrestClient,
         updatedBy,
+        log,
+        environment: context.env?.AWS_ENV,
       });
 
       if (!updated) {

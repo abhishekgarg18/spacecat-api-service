@@ -1899,6 +1899,28 @@ describe('lean Opportunity view native sources', () => {
     }, null]);
   });
 
+  it('evaluates summarization flags in the synthetic test environment without a deployed alias', async () => {
+    summarizationExperiments();
+    context.env.AWS_ENV = 'test';
+    const result = await loadViewSources(context, input);
+    expect(result.states.geoExperiments).to.equal(SOURCE_STATES.OK);
+    expect(result.values.geoExperiments.isGAExperience).to.equal(true);
+    expect(gaFlag.firstCall.args[1].environment).to.deep.equal({ key: 'test', name: 'test' });
+    expect(context.dataAccess.GeoExperiment.allBySiteId.calledOnce).to.equal(true);
+  });
+
+  ['local', 'preview', 'TEST', null, undefined].forEach((environment) => {
+    it(`refuses non-deploy flag environment ${String(environment)} without evaluating or reading experiments`, async () => {
+      summarizationExperiments();
+      context.env.AWS_ENV = environment;
+      const result = await loadViewSources(context, input);
+      expect(result.states.geoExperiments).to.equal(SOURCE_STATES.UNAVAILABLE);
+      expect(result.values.geoExperiments).to.equal(null);
+      expect(gaFlag.called).to.equal(false);
+      expect(context.dataAccess.GeoExperiment.allBySiteId.called).to.equal(false);
+    });
+  });
+
   it('reads a non-terminal status such as GENERATING_BASELINE as in progress', async () => {
     summarizationExperiments();
     gaFlag.resolves(false);

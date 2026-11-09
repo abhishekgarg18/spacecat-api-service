@@ -30,6 +30,8 @@ const STALE_WS = 'stale-ws-0';
 
 describe('handlers/provision-workspace-job.js (org-scoped port + hop-0 drain)', () => {
   let provisionWorkspaceHandler;
+  let admitBinding;
+  let writerFactory;
   let stubs;
   let transport;
   let context;
@@ -41,6 +43,12 @@ describe('handlers/provision-workspace-job.js (org-scoped port + hop-0 drain)', 
     ({ provisionWorkspaceHandler } = await esmock(
       '../../../../src/support/serenity/handlers/provision-workspace-job.js',
       {
+        '../../../../src/support/data-access.js': {
+          createWriterDataAccess: (...args) => writerFactory(...args),
+        },
+        '../../../../src/support/primary-site-admission.js': {
+          admitPrimarySiteBinding: (...args) => admitBinding(...args),
+        },
         '../../../../src/support/serenity/rest-transport.js': {
           createSerenityTransport: () => transport,
         },
@@ -95,6 +103,8 @@ describe('handlers/provision-workspace-job.js (org-scoped port + hop-0 drain)', 
   });
 
   beforeEach(() => {
+    writerFactory = sinon.stub().callsFake((ctx) => ctx.writerDataAccess ?? ctx.dataAccess);
+    admitBinding = sinon.stub().resolves({});
     transport = { getWorkspaceStatus: sinon.stub().resolves({ status: 'ready' }) };
     stubs = {
       getState: sinon.stub().resolves(state()),
@@ -118,6 +128,165 @@ describe('handlers/provision-workspace-job.js (org-scoped port + hop-0 drain)', 
       },
       dataAccess: { services: { postgrestClient: {} } },
     };
+  });
+
+  it('uses writer state even when the replica has not received the provisioning claim', async () => {
+    const writer = {};
+    context.writerDataAccess = { services: { postgrestClient: writer } };
+    stubs.getState.callsFake(async (id, client) => (client === writer ? state() : null));
+    const result = await provisionWorkspaceHandler(context, makeJob(), 'token');
+    expect(result.provisioningStatus).to.equal('ready');
+    expect(stubs.getState.firstCall.args[1]).to.equal(writer);
+    expect(admitBinding.firstCall.args[0].postgrestClient).to.equal(writer);
+    expect(stubs.promoteReady.firstCall.args[0].postgrestClient).to.equal(writer);
+  });
+
+  it('reports inability to record failure when writer construction fails, without reader fallback', async () => {
+    const failure = Object.assign(new Error('Writer routing is unsupported'), {
+      status: 503, code: 'shared_site_admission_unavailable', retryable: false,
+    });
+    writerFactory.throws(failure);
+    await expect(provisionWorkspaceHandler(context, makeJob(), 'token')).to.be.rejectedWith(failure);
+    expect(stubs.getState).not.to.have.been.called;
+    expect(stubs.promoteFailed).not.to.have.been.called;
+    expect(stubs.createOrAdopt).not.to.have.been.called;
+    expect(context.log.error).to.have.been.calledWithMatch(
+      'provision-workspace-job: writer unavailable; cannot record provisioning failure',
+    );
+  });
+
+  [0, 1].forEach((depth) => {
+    [false, true].forEach((retryable) => {
+      it(`fails closed without vendor cleanup on ${retryable ? 'transient' : 'terminal'} admission denial at hop ${depth}`, async () => {
+        const failure = Object.assign(new Error('Admission denied'), {
+          code: 'shared_site_admission_unavailable', status: 503, retryable,
+        });
+        admitBinding.rejects(failure);
+        const sandbox = sinon.createSandbox();
+        try {
+          const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          const outcome = provisionWorkspaceHandler(context, makeJob({
+            requeueDepth: depth,
+            ...(depth ? { candidateWorkspaceId: CANDIDATE_WS, freshlyCreated: true } : {}),
+          }), 'token').catch((error) => error);
+          await clock.tickAsync(0);
+          expect(admitBinding.callCount).to.equal(1);
+          if (retryable) {
+            await clock.tickAsync(249);
+            expect(admitBinding.callCount).to.equal(1);
+            await clock.tickAsync(1);
+            expect(admitBinding.callCount).to.equal(2);
+            await clock.tickAsync(749);
+            expect(admitBinding.callCount).to.equal(2);
+            await clock.tickAsync(1);
+          }
+          expect(await outcome).to.equal(failure);
+          expect(clock.countTimers()).to.equal(0);
+        } finally {
+          sandbox.restore();
+        }
+        expect(stubs.createOrAdopt).not.to.have.been.called;
+        expect(transport.getWorkspaceStatus).not.to.have.been.called;
+        expect(stubs.empty).not.to.have.been.called;
+        expect(stubs.disconnect).not.to.have.been.called;
+        expect(stubs.promoteReady).not.to.have.been.called;
+        expect(stubs.promoteFailed).to.have.been.calledOnce;
+        expect(admitBinding.callCount).to.equal(retryable ? 3 : 1);
+      });
+    });
+  });
+
+  it('recovers a transient later-hop admission failure without discarding its candidate or revision', async () => {
+    admitBinding.onFirstCall().rejects(Object.assign(new Error('Transient admission failure'), {
+      code: 'shared_site_admission_unavailable', status: 503, retryable: true,
+    }));
+    admitBinding.resolves({ qualification_revision: 'reviewed-r1' });
+    const sandbox = sinon.createSandbox();
+    let result;
+    try {
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const pending = provisionWorkspaceHandler(context, makeJob({
+        requeueDepth: 1,
+        candidateWorkspaceId: CANDIDATE_WS,
+        freshlyCreated: true,
+        qualificationRevision: 'reviewed-r1',
+      }), 'token');
+      await clock.tickAsync(249);
+      expect(admitBinding.callCount).to.equal(1);
+      await clock.tickAsync(1);
+      result = await pending;
+      expect(clock.countTimers()).to.equal(0);
+    } finally {
+      sandbox.restore();
+    }
+    expect(result.provisioningStatus).to.equal('ready');
+    expect(admitBinding.callCount).to.equal(2);
+    expect(admitBinding.secondCall.args[0]).to.include({ qualificationRevision: 'reviewed-r1' });
+    expect(stubs.promoteReady.firstCall.args[0]).to.include({ qualificationRevision: 'reviewed-r1' });
+    expect(stubs.empty).not.to.have.been.called;
+    expect(stubs.createOrAdopt).not.to.have.been.called;
+  });
+
+  it('carries the original qualification revision through a settling requeue', async () => {
+    admitBinding.resolves({ qualification_revision: 'reviewed-r1' });
+    transport.getWorkspaceStatus.resolves({ status: 'not ready' });
+    await provisionWorkspaceHandler(context, makeJob(), 'token');
+    expect(stubs.createAndEnqueueJob.firstCall.args[1].metadata).to.include({
+      qualificationRevision: 'reviewed-r1',
+    });
+  });
+
+  it('retains the original revision across replacement rotation and a divergent later admission', async () => {
+    admitBinding.onFirstCall().resolves({ qualification_revision: 'reviewed-r1' });
+    admitBinding.onSecondCall().resolves({ qualification_revision: 'reviewed-r2' });
+    stubs.getState.resolves(state({ semrushSubWorkspaceId: CANDIDATE_WS }));
+    transport.getWorkspaceStatus.resolves({ status: 'creation_failed' });
+    transport.listProjects = sinon.stub().resolves({ items: [] });
+
+    expect(await provisionWorkspaceHandler(context, makeJob(), 'token'))
+      .to.deep.equal({ requeuedJobId: 'job-2' });
+    expect(stubs.rotate).to.have.been.calledOnce;
+    const next = stubs.createAndEnqueueJob.firstCall.args[1].metadata;
+    expect(next).to.include({ qualificationRevision: 'reviewed-r1', replacementConsumed: true });
+    expect(next.attemptId).not.to.equal(ATTEMPT_ID);
+    expect(stubs.rotate.firstCall.args[0].newAttemptId).to.equal(next.attemptId);
+
+    stubs.getState.resolves(state({ provisioningAttemptId: next.attemptId }));
+    stubs.createOrAdopt.resolves({ workspaceId: 'replacement-ws', freshlyCreated: true });
+    transport.getWorkspaceStatus.resolves({ status: 'ready' });
+    expect(await provisionWorkspaceHandler(context, makeJob(next), 'token'))
+      .to.deep.equal({ provisioningStatus: 'ready' });
+    expect(admitBinding.secondCall.args[0].qualificationRevision).to.equal('reviewed-r1');
+    expect(stubs.promoteReady.firstCall.args[0]).to.include({
+      attemptId: next.attemptId, workspaceId: 'replacement-ws', qualificationRevision: 'reviewed-r1',
+    });
+  });
+
+  it('pins final promotion to the worker admission revision before vendor allocation', async () => {
+    admitBinding.resolves({ qualification_revision: 'reviewed-r1' });
+    const result = await provisionWorkspaceHandler(context, makeJob(), 'token');
+    expect(result.provisioningStatus).to.equal('ready');
+    expect(admitBinding).to.have.been.calledBefore(stubs.createOrAdopt);
+    expect(stubs.promoteReady.firstCall.args[0]).to.include({
+      attemptId: ATTEMPT_ID, qualificationRevision: 'reviewed-r1',
+    });
+  });
+
+  it('refuses missing transactional capability before allocating or polling a workspace', async () => {
+    const { admitPrimarySiteBinding } = await import('../../../../src/support/primary-site-admission.js');
+    admitBinding.callsFake(admitPrimarySiteBinding);
+    const error = await provisionWorkspaceHandler(context, makeJob(), 'token').catch((e) => e);
+    expect(error).to.include({
+      status: 503, code: 'shared_site_admission_unavailable', retryable: false,
+    });
+    expect(error).not.to.have.property('cause');
+    expect(context.log.error).to.have.been.calledWith(
+      '[llmo-8301] primary-site admission unavailable',
+      sinon.match({ causeCode: 'RPC_CLIENT_UNAVAILABLE' }),
+    );
+    expect(stubs.createOrAdopt).to.not.have.been.called;
+    expect(transport.getWorkspaceStatus).to.not.have.been.called;
+    expect(stubs.disconnect).to.not.have.been.called;
   });
 
   describe('hop-0 drain', () => {
@@ -359,6 +528,7 @@ describe('handlers/provision-workspace-job.js (org-scoped port + hop-0 drain)', 
     };
 
     it('disconnects the dead pointer (replacement), clears the cache, then requeues', async () => {
+      context.env.AWS_ENV = 'prod';
       const result = await provisionWorkspaceHandler(context, deadPointerHop(), 'token');
 
       expect(result).to.deep.equal({ requeuedJobId: 'job-2' });
@@ -376,6 +546,7 @@ describe('handlers/provision-workspace-job.js (org-scoped port + hop-0 drain)', 
         attemptId: rotateArgs.newAttemptId,
         workspaceId: CANDIDATE_WS,
         reason: 'replacement',
+        environment: 'prod',
         postgrestClient: context.dataAccess.services.postgrestClient,
         updatedBy: 'serenity-provision-worker',
       });
@@ -653,6 +824,9 @@ describe('handlers/provision-workspace-job.js (org-scoped port + hop-0 drain)', 
       ({ provisionWorkspaceHandler: realHandler } = await esmock(
         '../../../../src/support/serenity/handlers/provision-workspace-job.js',
         {
+          '../../../../src/support/data-access.js': {
+            createWriterDataAccess: (ctx) => ctx.dataAccess,
+          },
           '../../../../src/support/serenity/rest-transport.js': {
             createSerenityTransport: () => transport,
           },
@@ -671,10 +845,116 @@ describe('handlers/provision-workspace-job.js (org-scoped port + hop-0 drain)', 
     });
 
     const brandRow = () => db.tables.brands[0];
-    const withDb = (brand, extraBrands) => {
-      db = createFakeClient({ brand, extraBrands });
+    const withDb = (brand, extraBrands, qualificationRevision = null) => {
+      db = createFakeClient({ brand, extraBrands, qualificationRevision });
       context.dataAccess.services.postgrestClient = db;
     };
+
+    it('retains a denied candidate until an explicitly restarted, admitted attempt safely drains it', async () => {
+      withDb(pendingBrandRow({ semrush_provisioning_candidate_workspace_id: STALE_WS }));
+      const rpc = sinon.stub(db, 'rpc').callThrough();
+      rpc.withArgs('wrpc_admit_brand_primary_binding').resolves({
+        data: null, error: { code: 'PT409', message: 'shared_sites_not_enabled' },
+      });
+      const denied = await realHandler(context, makeJob({
+        requeueDepth: 1, candidateWorkspaceId: STALE_WS, freshlyCreated: true,
+      }), 'token').catch((error) => error);
+      expect(denied).to.include({ status: 409, code: 'shared_sites_not_enabled' });
+      expect(brandRow()).to.include({
+        semrush_provisioning_status: 'failed',
+        semrush_provisioning_candidate_workspace_id: STALE_WS,
+      });
+      expect(stubs.empty).not.to.have.been.called;
+      expect(stubs.createOrAdopt).not.to.have.been.called;
+
+      rpc.restore();
+      const admission = sinon.spy(db, 'rpc');
+      const { startProvisioningAttempt } = await import('../../../../src/support/brands-storage.js');
+      const restarted = await startProvisioningAttempt({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        attemptId: 'explicit-retry',
+        postgrestClient: db,
+        log: context.log,
+      });
+      expect(restarted.staleCandidateWorkspaceId).to.equal(STALE_WS);
+      expect(await realHandler(context, makeJob({
+        attemptId: 'explicit-retry', ...restarted,
+      }), 'token')).to.deep.equal({ provisioningStatus: 'ready' });
+      expect(admission.firstCall.args[0]).to.equal('wrpc_admit_brand_primary_binding');
+      expect(admission).to.have.been.calledBefore(stubs.empty);
+      expect(stubs.empty).to.have.been.calledOnce;
+      expect(stubs.empty.firstCall.args[1]).to.equal(STALE_WS);
+      expect(stubs.empty.firstCall.args[4]).to.equal('provision-worker-drained-stale-candidate');
+      expect(brandRow()).to.include({
+        semrush_sub_workspace_id: CANDIDATE_WS,
+        semrush_provisioning_status: 'ready',
+        semrush_provisioning_candidate_workspace_id: null,
+      });
+    });
+
+    [0, 1].forEach((depth) => {
+      [
+        ['revoked qualification', { message: 'shared_sites_not_enabled' }, 409, false],
+        ['changed qualification revision', { message: 'shared_site_qualification_unavailable' }, 503, true],
+        ['missing admission RPC', { code: 'PGRST202', message: 'missing function' }, 503, false],
+      ].forEach(([reason, error, status, retryable]) => {
+        it(`rejects ${reason} at hop ${depth} through real admission/storage without vendor mutation`, async () => {
+          withDb(pendingBrandRow({
+            site_id: 'site-1',
+            semrush_provisioning_candidate_workspace_id: depth ? CANDIDATE_WS : null,
+          }));
+          const rpc = sinon.stub(db, 'rpc').callThrough();
+          rpc.withArgs('wrpc_admit_brand_primary_binding').resolves({ data: null, error });
+          const sandbox = sinon.createSandbox();
+          let failure;
+          try {
+            const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            const outcome = realHandler(context, makeJob({
+              requeueDepth: depth,
+              qualificationRevision: 'reviewed-r1',
+              ...(depth ? { candidateWorkspaceId: CANDIDATE_WS, freshlyCreated: true } : {}),
+            }), 'token').catch((e) => e);
+            const admissions = () => rpc.getCalls()
+              .filter((call) => call.args[0] === 'wrpc_admit_brand_primary_binding');
+            await clock.tickAsync(0);
+            expect(admissions()).to.have.lengthOf(1);
+            expect(clock.countTimers()).to.equal(0);
+            failure = await outcome;
+            expect(admissions()).to.have.lengthOf(1);
+            expect(clock.countTimers()).to.equal(0);
+          } finally {
+            sandbox.restore();
+          }
+          expect(failure).to.include({ status, retryable });
+          expect(brandRow().semrush_provisioning_status).to.equal('failed');
+          expect(brandRow().semrush_sub_workspace_id).to.equal(null);
+          expect(stubs.createOrAdopt).not.to.have.been.called;
+          expect(transport.getWorkspaceStatus).not.to.have.been.called;
+          expect(stubs.empty).not.to.have.been.called;
+          expect(stubs.createAndEnqueueJob).not.to.have.been.called;
+          expect(rpc.firstCall.args[1].p_qualification_revision).to.equal('reviewed-r1');
+        });
+      });
+    });
+
+    it('pins a configured non-null revision through the real storage requeue and ready write', async () => {
+      withDb(pendingBrandRow(), [], 'reviewed-r1');
+      transport.getWorkspaceStatus.resolves({ status: 'not ready' });
+      await realHandler(context, makeJob(), 'token');
+      const next = stubs.createAndEnqueueJob.firstCall.args[1].metadata;
+      expect(next.qualificationRevision).to.equal('reviewed-r1');
+      transport.getWorkspaceStatus.resolves({ status: 'ready' });
+      expect(await realHandler(context, makeJob(next), 'token'))
+        .to.deep.equal({ provisioningStatus: 'ready' });
+      const admissions = db.calls.filter((call) => call.name === 'wrpc_admit_brand_primary_binding');
+      expect(admissions.map((call) => call.params.p_qualification_revision))
+        .to.deep.equal([null, 'reviewed-r1']);
+      const writes = db.calls.filter((call) => call.name === 'wrpc_write_brand_primary_binding');
+      expect(writes).to.have.lengthOf(1);
+      expect(writes[0].params.p_qualification_revision).to.equal('reviewed-r1');
+      expect(brandRow().semrush_provisioning_status).to.equal('ready');
+    });
 
     it('drains the stale candidate, persists the new one and promotes: the pointer ends on the new workspace', async () => {
       withDb(pendingBrandRow({ semrush_provisioning_candidate_workspace_id: STALE_WS }));

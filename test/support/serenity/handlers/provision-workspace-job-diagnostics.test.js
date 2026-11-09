@@ -40,11 +40,19 @@ describe('handlers/provision-workspace-job.js (AC10 diagnostics and metrics)', (
   let transport;
   let context;
   let logSpy;
+  let admitBinding;
+  let sandbox;
 
   before(async () => {
     ({ provisionWorkspaceHandler } = await esmock(
       '../../../../src/support/serenity/handlers/provision-workspace-job.js',
       {
+        '../../../../src/support/data-access.js': {
+          createWriterDataAccess: (ctx) => ctx.dataAccess,
+        },
+        '../../../../src/support/primary-site-admission.js': {
+          admitPrimarySiteBinding: (...args) => admitBinding(...args),
+        },
         '../../../../src/support/serenity/rest-transport.js': {
           createSerenityTransport: () => transport,
         },
@@ -108,6 +116,8 @@ describe('handlers/provision-workspace-job.js (AC10 diagnostics and metrics)', (
   const metric = (name) => emitted().filter((m) => name in m);
 
   beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    admitBinding = sandbox.stub().resolves({});
     logSpy = sinon.stub(console, 'log');
     transport = { getWorkspaceStatus: sinon.stub().resolves({ status: 'ready' }) };
     stubs = {
@@ -134,7 +144,136 @@ describe('handlers/provision-workspace-job.js (AC10 diagnostics and metrics)', (
   });
 
   afterEach(() => {
+    sandbox.restore();
     sinon.restore();
+  });
+
+  [false, true].forEach((held) => {
+    it(`counts an admission hold only when a later-hop candidate exists (${held})`, async () => {
+      admitBinding.rejects(Object.assign(new Error('Admission denied'), {
+        code: 'shared_sites_not_enabled', status: 409, retryable: false,
+      }));
+      await expect(run(held ? {
+        requeueDepth: 1, candidateWorkspaceId: CANDIDATE_WS, freshlyCreated: true,
+      } : {})).to.be.rejectedWith('Admission denied');
+      const holds = metric('ProvisioningCandidateHeld');
+      expect(holds).to.have.lengthOf(held ? 1 : 0);
+      if (held) {
+        expect(holds[0]).to.include({ ProvisioningCandidateHeld: 1 });
+        // eslint-disable-next-line no-underscore-dangle
+        expect(holds[0]._aws.CloudWatchMetrics[0]).to.include({ Namespace: NAMESPACE });
+        // eslint-disable-next-line no-underscore-dangle
+        expect(holds[0]._aws.CloudWatchMetrics[0].Dimensions).to.deep.equal([['Environment']]);
+        expect(JSON.stringify(holds[0])).not.to.match(/brand-1|attempt-1|org-1|candidate-ws-1/);
+      }
+      expect(metric('ProvisioningTerminalFailure')).to.have.lengthOf(1);
+      expect(metric('ProvisioningTerminalFailure')[0].Reason).to.equal('admission-refused');
+      expect(stubs.empty).not.to.have.been.called;
+      expect(stubs.createOrAdopt).not.to.have.been.called;
+    });
+  });
+
+  it('does not count an unclassified admission exception as a known candidate hold', async () => {
+    admitBinding.rejects(new TypeError('Unclassified failure'));
+    await expect(run({
+      requeueDepth: 1, candidateWorkspaceId: CANDIDATE_WS, freshlyCreated: true,
+    })).to.be.rejectedWith('Unclassified failure');
+    expect(metric('ProvisioningCandidateHeld')).to.be.empty;
+    expect(metric('ProvisioningTerminalFailure')).to.have.lengthOf(1);
+    expect(metric('ProvisioningTerminalFailure')[0].Reason).to.equal('unexpected-error');
+    expect(stubs.empty).not.to.have.been.called;
+    expect(stubs.createOrAdopt).not.to.have.been.called;
+    expect(context.log.warn).to.have.been.calledWith(
+      'provision-workspace-job: unclassified admission error; candidate retained',
+      {
+        brandId: BRAND_ID,
+        attemptId: ATTEMPT_ID,
+        candidateWorkspaceId: CANDIDATE_WS,
+        errorName: 'TypeError',
+      },
+    );
+    expect(JSON.stringify(context.log.warn.args)).not.to.include('Unclassified failure');
+  });
+
+  it('bounds an unclassified error name without exposing its message', async () => {
+    const failure = new Error('private upstream row');
+    failure.name = 'X'.repeat(128);
+    admitBinding.rejects(failure);
+    expect(await run({
+      requeueDepth: 1, candidateWorkspaceId: CANDIDATE_WS, freshlyCreated: true,
+    }).catch((error) => error)).to.equal(failure);
+    expect(context.log.warn.lastCall.args[1].errorName).to.equal('X'.repeat(64));
+    expect(JSON.stringify(context.log.warn.args)).not.to.include('private upstream row');
+    expect(stubs.empty).not.to.have.been.called;
+  });
+
+  it('keeps a non-Error admission throw intact without logging its payload', async () => {
+    const failure = { name: null, message: 'private upstream row' };
+    admitBinding.rejects(failure);
+    expect(await run({
+      requeueDepth: 1, candidateWorkspaceId: CANDIDATE_WS, freshlyCreated: true,
+    }).catch((error) => error)).to.equal(failure);
+    expect(context.log.warn.lastCall.args[1].errorName).to.equal('object');
+    expect(JSON.stringify(context.log.warn.args)).not.to.include('private upstream row');
+    expect(stubs.empty).not.to.have.been.called;
+  });
+
+  it('holds a qualification gap without retrying the same pinned admission in this hop', async () => {
+    const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const failure = Object.assign(new Error('Qualification temporarily unavailable'), {
+      code: 'shared_site_qualification_unavailable', status: 503, retryable: true,
+    });
+    admitBinding.rejects(failure);
+    const result = run({
+      requeueDepth: 1, candidateWorkspaceId: CANDIDATE_WS, freshlyCreated: true,
+    }).catch((error) => error);
+    await clock.tickAsync(0);
+    expect(clock.countTimers()).to.equal(0);
+    expect(await result).to.equal(failure);
+    expect(admitBinding).to.have.been.calledOnce;
+    expect(metric('ProvisioningCandidateHeld')).to.have.lengthOf(1);
+    expect(metric('ProvisioningTerminalFailure')).to.have.lengthOf(1);
+    expect(metric('ProvisioningTerminalFailure')[0].Reason).to.equal('qualification-unavailable');
+    expect(stubs.promoteFailed).to.have.been.calledOnce;
+    expect(stubs.empty).not.to.have.been.called;
+    expect(stubs.createOrAdopt).not.to.have.been.called;
+  });
+
+  it('counts one held candidate after retryable admission exhausts its three attempts', async () => {
+    const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const failure = Object.assign(new Error('Admission temporarily unavailable'), {
+        code: 'shared_site_admission_unavailable', status: 503, retryable: true,
+      });
+      admitBinding.rejects(failure);
+      const result = run({
+        requeueDepth: 1, candidateWorkspaceId: CANDIDATE_WS, freshlyCreated: true,
+      }).catch((error) => error);
+      await clock.tickAsync(0);
+      expect(admitBinding.callCount).to.equal(1);
+      await clock.tickAsync(250);
+      expect(admitBinding.callCount).to.equal(2);
+      await clock.tickAsync(750);
+      expect(await result).to.equal(failure);
+      expect(admitBinding.callCount).to.equal(3);
+      expect(context.log.warn).to.have.been.calledWith(
+        'provision-workspace-job: transient admission failure; retrying before vendor work',
+        {
+          brandId: BRAND_ID,
+          attemptId: ATTEMPT_ID,
+          attempt: 1,
+          code: 'shared_site_admission_unavailable',
+        },
+      );
+      expect(metric('ProvisioningCandidateHeld')).to.have.lengthOf(1);
+      expect(metric('ProvisioningTerminalFailure')).to.have.lengthOf(1);
+      expect(metric('ProvisioningTerminalFailure')[0].Reason).to.equal('unexpected-error');
+      expect(stubs.empty).not.to.have.been.called;
+      expect(stubs.createOrAdopt).not.to.have.been.called;
+      expect(clock.countTimers()).to.equal(0);
+    } finally {
+      sandbox.restore();
+    }
   });
 
   describe('superseded reasons', () => {
@@ -264,6 +403,43 @@ describe('handlers/provision-workspace-job.js (AC10 diagnostics and metrics)', (
         sinon.match('refused by admission'),
         { brandId: BRAND_ID, attemptId: ATTEMPT_ID, semrushWorkspaceId: CANDIDATE_WS },
       );
+    });
+
+    it('counts a typed post-vendor 409 as admission-refused and rethrows after owned cleanup', async () => {
+      const failure = Object.assign(new Error('Sharing disabled'), {
+        code: 'shared_sites_not_enabled', status: 409, retryable: false,
+      });
+      stubs.promoteReady.rejects(failure);
+      expect(await run().catch((error) => error)).to.equal(failure);
+      expectFailure('admission-refused');
+      expect(stubs.createOrAdopt).to.have.been.calledOnce;
+      expect(stubs.empty).to.have.been.calledOnce;
+      expect(stubs.promoteFailed).to.have.been.calledOnce;
+      expect(metric('ProvisioningCandidateHeld')).to.be.empty;
+    });
+
+    it('counts a post-vendor qualification gap without changing cleanup or public retryability', async () => {
+      const failure = Object.assign(new Error('Qualification changed'), {
+        code: 'shared_site_qualification_unavailable', status: 503, retryable: true,
+      });
+      stubs.promoteReady.rejects(failure);
+      expect(await run().catch((error) => error)).to.equal(failure);
+      expectFailure('qualification-unavailable');
+      expect(stubs.empty).to.have.been.calledOnce;
+      expect(stubs.promoteFailed).to.have.been.calledOnce;
+      expect(metric('ProvisioningCandidateHeld')).to.be.empty;
+      expect(failure).to.include({ status: 503, retryable: true });
+    });
+
+    it('keeps infrastructure admission failure under unexpected-error after vendor work', async () => {
+      const failure = Object.assign(new Error('Writer unavailable'), {
+        code: 'shared_site_admission_unavailable', status: 503, retryable: true,
+      });
+      stubs.promoteReady.rejects(failure);
+      expect(await run().catch((error) => error)).to.equal(failure);
+      expectFailure('unexpected-error');
+      expect(stubs.empty).to.have.been.calledOnce;
+      expect(stubs.promoteFailed).to.have.been.calledOnce;
     });
 
     it('pointer-refused: counts the failure', async () => {

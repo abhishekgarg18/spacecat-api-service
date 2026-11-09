@@ -12,7 +12,7 @@ services:
     # Needs the `vector` extension (semantic index), which mysticat-postgres:16-alpine lacks; this is
     # the image the data-service's own compose uses.
     image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-pgvector:pg16
-    container_name: spacecat-it-db
+    container_name: "${IT_CONTAINER_PREFIX:-spacecat-it}-db"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -33,7 +33,7 @@ services:
   minio:
     # Keep the minio alias for existing consumers of this native S3-compatible image.
     image: ghcr.io/rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
-    container_name: spacecat-it-minio
+    container_name: "${IT_CONTAINER_PREFIX:-spacecat-it}-minio"
     environment:
       RUSTFS_ACCESS_KEY: minioadmin
       RUSTFS_SECRET_KEY: minioadmin
@@ -49,7 +49,7 @@ services:
 
   data-service:
     image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.191.0
-    container_name: spacecat-it-data-service
+    container_name: "${IT_CONTAINER_PREFIX:-spacecat-it}-data-service"
     depends_on:
       db:
         condition: service_healthy
@@ -94,7 +94,7 @@ services:
   # `docker compose up` (which would have no tag set).
   project-engine-mock:
     image: ghcr.io/adobe-aem-sites/spacecat-shared-project-engine-client-mock:${SERENITY_PE_MOCK_TAG:?must be set to the installed @adobe-aem-sites/spacecat-shared-project-engine-client version (exported by test/it/postgres/setup.js)}
-    container_name: spacecat-it-pe-mock
+    container_name: "${IT_CONTAINER_PREFIX:-spacecat-it}-pe-mock"
     environment:
       MOCK_SEED: workspace-with-data
     ports:
@@ -110,7 +110,7 @@ services:
 
   user-manager-mock:
     image: ghcr.io/adobe-aem-sites/spacecat-shared-user-manager-client-mock:${SERENITY_UM_MOCK_TAG:?must be set to the installed @adobe-aem-sites/spacecat-shared-user-manager-client version (exported by test/it/postgres/setup.js)}
-    container_name: spacecat-it-um-mock
+    container_name: "${IT_CONTAINER_PREFIX:-spacecat-it}-um-mock"
     environment:
       MOCK_SEED: parent-with-child
     ports:

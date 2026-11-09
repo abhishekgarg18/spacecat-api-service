@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'crypto';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { createWriterPostgrestClient } from '../data-access.js';
 
 import {
   getBrandProvisioningState,
@@ -108,10 +109,9 @@ export async function assertRepairPointerStillFailed(
  * pointer the attempt is failed (best-effort; its own CAS no-ops if settled) and 409 thrown.
  */
 async function assertRepairPointerUnchanged(ctx, {
-  organizationId, brandId, attemptId, failedWorkspaceId,
+  organizationId, brandId, attemptId, failedWorkspaceId, postgrestClient,
 }) {
   const { log } = ctx;
-  const { postgrestClient } = ctx.dataAccess.services;
   const state = await getBrandProvisioningState(brandId, postgrestClient);
   if (state?.organizationId === organizationId
     && state.provisioningAttemptId === attemptId
@@ -157,6 +157,7 @@ async function assertRepairPointerUnchanged(ctx, {
  * @param {ProvisioningSentinel} params.sentinel
  * @param {string|undefined} params.callerId
  * @param {string} params.updatedBy
+ * @param {any} [params.postgrestClient] - Existing writer client from the request boundary.
  * @param {boolean} [params.freshRow] - the brand row was written moments ago in this request, so
  *   a failure to start the attempt is recorded on it (it has no attempt for the worker to fail).
  * @param {{ promise_token: string, expires_in?: number, token_type?: string }}
@@ -180,15 +181,16 @@ async function assertRepairPointerUnchanged(ctx, {
 export async function startAndEnqueueProvisioning(ctx, {
   organizationId, brandId, parentWorkspaceId, sentinel, callerId, updatedBy, freshRow = false,
   promiseToken,
+  postgrestClient: writerPostgrestClient,
 }) {
   const { log } = ctx;
-  const { postgrestClient } = ctx.dataAccess.services;
   if (resolvePromisePair(ctx) !== PROMISE_PAIR_SEMRUSH) {
     throw new ErrorWithStatusCode(
       'Semrush provisioning requires the x-promise-audience: semrush header',
       400,
     );
   }
+  const postgrestClient = writerPostgrestClient ?? createWriterPostgrestClient(ctx, log);
 
   const { repairWorkspaceId } = sentinel;
   const repairing = typeof repairWorkspaceId === 'string' && hasText(repairWorkspaceId);
@@ -224,7 +226,11 @@ export async function startAndEnqueueProvisioning(ctx, {
 
   if (repairing) {
     await assertRepairPointerUnchanged(ctx, {
-      organizationId, brandId, attemptId, failedWorkspaceId: repairWorkspaceId,
+      postgrestClient,
+      organizationId,
+      brandId,
+      attemptId,
+      failedWorkspaceId: repairWorkspaceId,
     });
   }
 

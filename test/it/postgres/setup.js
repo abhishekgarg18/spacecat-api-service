@@ -20,6 +20,13 @@ import { S3Client, CreateBucketCommand, HeadBucketCommand } from '@aws-sdk/clien
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const COMPOSE_FILE = path.join(__dirname, 'docker-compose.yml');
 const REPO_ROOT = path.join(__dirname, '..', '..', '..');
+const CONTAINER_PREFIX = process.env.IT_CONTAINER_PREFIX || 'spacecat-it';
+if (process.env.IT_CONTAINER_PREFIX
+  && (!/^[a-z0-9][a-z0-9_-]*$/.test(CONTAINER_PREFIX)
+    || process.env.COMPOSE_PROJECT_NAME !== CONTAINER_PREFIX)) {
+  throw new Error('IT_CONTAINER_PREFIX must be a safe Compose name matching COMPOSE_PROJECT_NAME');
+}
+export const POSTGRES_CONTAINER = `${CONTAINER_PREFIX}-db`;
 
 /**
  * Reads the INSTALLED version of a dependency from its package.json. The mock

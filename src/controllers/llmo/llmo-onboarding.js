@@ -20,6 +20,7 @@ import SeoClient from '@adobe-aem-sites/mysticat-shared-seo-client';
 import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import { parse as parseDomain } from 'tldts';
 import { isBrandTargetError } from '../../support/brand-target-error.js';
+import { createWriterPostgrestClient } from '../../support/data-access.js';
 import { readBrandProfile } from '../../support/brand-profile-storage.js';
 import { postSlackMessage } from '../../utils/slack/base.js';
 import {
@@ -1430,8 +1431,6 @@ export async function activateBrandAndGeneratePrompts({
   let initialBrandWriteIntentionallySkipped = false;
 
   if (onboardingMode === LLMO_ONBOARDING_MODE_V2) {
-    const postgrestClient = context.dataAccess?.services?.postgrestClient;
-
     // Write initial brand to normalized brands table so DRS prompt sync can
     // find it via GET /v2/orgs/{orgId}/brands before the Brandalf job finishes.
     // Brandalf will upsert over this with LLM-identified sub-brands later.
@@ -1444,6 +1443,7 @@ export async function activateBrandAndGeneratePrompts({
     // initial-brand write — the brand already exists so DRS sync still resolves
     // it; a human then decides whether the new site is a sub-brand or a URL.
     try {
+      const postgrestClient = createWriterPostgrestClient(context, log);
       let flagError;
       const { data: existingBrand, error: lookupError } = await postgrestClient
         .from('brands')
@@ -1548,6 +1548,7 @@ export async function activateBrandAndGeneratePrompts({
               },
               postgrestClient,
               updatedBy: 'llmo-onboarding',
+              environment: context.env?.AWS_ENV,
               ...(onboardingSource === 'slack' ? { createdBy: SLACK_ONBOARDING_CREATED_BY } : {}),
               log,
             });
@@ -1572,6 +1573,7 @@ export async function activateBrandAndGeneratePrompts({
         }
       }
     } catch (brandError) {
+      brandWriteSkipped = true;
       log.warn(`Initial brand write failed: ${brandError.message}`);
       say(':warning: Initial brand write failed; the brand may be unchanged or partially written. Check the onboarding logs.');
     }

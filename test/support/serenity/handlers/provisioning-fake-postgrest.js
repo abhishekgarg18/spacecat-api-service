@@ -15,12 +15,44 @@
 export const FAKE_ORG = 'org-1';
 export const FAKE_PARENT = 'parent-ws-1';
 
+export function addBindingRpc(client, { qualificationRevision = null } = {}) {
+  let versionClock = Date.now();
+  // Qualification policy is exercised against real SQL by the owned integration runner.
+  const rpc = (name, params) => {
+    client.calls.push({ op: 'rpc', name, params });
+    if (name === 'wrpc_admit_brand_primary_binding') {
+      return Promise.resolve({
+        data: {
+          admitted: true,
+          expected_updated_at: params.p_expected_updated_at,
+          qualification_revision: qualificationRevision,
+        },
+        error: null,
+      });
+    }
+    if (name !== 'wrpc_write_brand_primary_binding') {
+      throw new Error(`Unexpected RPC: ${name}`);
+    }
+    versionClock += 1;
+    return client.from('brands').update({
+      ...params.p_metadata,
+      site_id: params.p_site_id,
+      status: params.p_status,
+      updated_by: params.p_updated_by,
+      updated_at: new Date(versionClock).toISOString(),
+    }).eq('id', params.p_brand_id).eq('organization_id', params.p_organization_id)
+      .eq('updated_at', params.p_expected_updated_at);
+  };
+  return Object.assign(client, { rpc });
+}
+
 /**
  * In-memory PostgREST fake that really evaluates the filters (eq/is/in/or) against rows, so the
  * CAS predicates are exercised for real instead of asserted as strings. Records the call log.
  */
 export function createFakeClient({
   brand, org = { id: FAKE_ORG, semrush_workspace_id: FAKE_PARENT }, extraBrands = [],
+  qualificationRevision = null,
 } = {}) {
   const tables = {
     brands: [...(brand ? [{ ...brand }] : []), ...extraBrands.map((r) => ({ ...r }))],
@@ -95,7 +127,7 @@ export function createFakeClient({
       return b;
     },
   };
-  return client;
+  return addBindingRpc(client, { qualificationRevision });
 }
 
 export const pendingBrandRow = (over = {}) => ({

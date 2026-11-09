@@ -665,9 +665,8 @@ export default function getRouteHandlers(
     // Hybrid permission model — state-layer management + capability
     // introspection endpoints. Self-gated at the controller level
     // (`<product>/can_manage_users` for CRUD, `<product>/can_view` for
-    // capability introspection). Until `facsWrapper` is attached in
-    // api-service, the controller additionally restricts these endpoints to
-    // the dev environment (AWS_ENV === 'dev'); they 404 elsewhere. See:
+    // capability introspection). Internal (no S2S capability); FACS-mapped in
+    // facs-capabilities.js; controller authorization applies in every environment. See:
     //   - platform/decisions/mac-state-layer.md §"State Layer Management Endpoints"
     //   - platform/decisions/rebac-hybrid-permission-model.md
     'GET /state/access-mappings': stateAccessMappingsController.listMappings,

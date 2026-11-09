@@ -38,9 +38,9 @@
  */
 
 /* eslint-disable no-console */
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
+import { POSTGRES_CONTAINER } from '../setup.js';
 
-const POSTGRES_CONTAINER = 'spacecat-it-db';
 const POSTGRES_DB = 'mysticat';
 
 /**
@@ -121,10 +121,10 @@ NOTIFY pgrst, 'reload schema';
  * once the IT DB image is bumped (mirrors seed.js's psql escape hatch).
  */
 export function seedAbvOnboardingClaimsSchema() {
-  execSync(
-    `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -v ON_ERROR_STOP=1 -c "${ABV_ONBOARDING_CLAIMS_DDL.replace(/"/g, '\\"')}"`,
-    { stdio: 'pipe', timeout: 15_000 },
-  );
+  execFileSync('docker', [
+    'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', POSTGRES_DB,
+    '-v', 'ON_ERROR_STOP=1', '-c', ABV_ONBOARDING_CLAIMS_DDL,
+  ], { stdio: 'pipe', timeout: 15_000 });
 }
 
 /**
@@ -132,8 +132,8 @@ export function seedAbvOnboardingClaimsSchema() {
  * baseline `clearData` set, which only knows the released schema).
  */
 export function clearAbvOnboardingClaims() {
-  execSync(
-    `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -c "TRUNCATE abv_onboarding_claims;"`,
-    { stdio: 'pipe', timeout: 10_000 },
-  );
+  execFileSync('docker', [
+    'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', POSTGRES_DB,
+    '-c', 'TRUNCATE abv_onboarding_claims;',
+  ], { stdio: 'pipe', timeout: 10_000 });
 }
