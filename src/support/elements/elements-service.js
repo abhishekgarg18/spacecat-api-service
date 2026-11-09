@@ -10,7 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
+import { buildFacetedTagFilters } from './definitions/prompts.js';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
 import { PromptExecutionsDto } from '../../dto/prompt-executions.js';
@@ -32,6 +33,7 @@ import {
   STATS_PER_URL_MAX_PAGE_BYTES,
 } from './stats-per-url-pagination.js';
 import { splitDateRangeIntoWeeksBackward } from './week-utils.js';
+import { hostnameFromUrlString } from '../url-utils.js';
 import { capTrendPoints } from './granularity.js';
 import {
   DIMENSION,
@@ -72,6 +74,9 @@ import {
   buildTopicPromptsPayload,
   transformTopicPromptsResponse,
   aggregateTopicsFromPrompts,
+  buildResponseSourcesPayload,
+  transformResponseSourcesResponse,
+  DEFAULT_RESPONSE_PAGE_SIZE,
   transformPromptTopicsToFilterDimensions,
   buildSentimentOverviewPayload,
   transformSentimentOverviewResponse,
@@ -146,6 +151,60 @@ import {
 // (~12s + one jittered backoff) x 2 safely under that ceiling.
 const SOURCE_VISIBILITY_CALL_TIMEOUT_MS = 12_000;
 const SOURCE_VISIBILITY_CALL_MAX_RETRIES = 1;
+
+// getTopicCitedSources scans Response Sources rows to match against the topic's prompt set
+// client-side (the element has no topic filter of its own — see the method doc). Pinned to
+// the element's OWN measured-safe default (prompt-responses.js: ~12.8s @ 5,000 rows,
+// verified live), not its 20,000-row ceiling: that ceiling measures ~41.6s, which exceeds
+// both this transport's own 30s timeout and the API Gateway's ~29-30s hard integration
+// ceiling for a synchronous route — a request at the ceiling would routinely time out
+// rather than degrade gracefully.
+const TOPIC_CITED_SOURCES_SCAN_LIMIT = DEFAULT_RESPONSE_PAGE_SIZE;
+// Response Sources takes ONE project per call (same shape as Cited Domains) — mirrors
+// CITED_DOMAINS_PROJECT_CONCURRENCY's bound for the same reason (a caller-selected fan-out
+// width, not a Semrush-imposed one).
+const TOPIC_CITED_SOURCES_PROJECT_CONCURRENCY = 8;
+
+/**
+ * Derives a bare, lowercase, `www.`-stripped domain from a citation URL, matching the
+ * convention `cited-domains.js`'s own element rows already use. Returns null for an
+ * unparseable/empty URL so callers can drop it rather than aggregate under an empty key.
+ * @param {string} url
+ * @returns {string|null}
+ */
+function normalizeCitedDomain(url) {
+  const hostname = hostnameFromUrlString(url);
+  return hostname ? hostname.replace(/^www\./, '').toLowerCase() : null;
+}
+
+/**
+ * Client-side equivalent of {@link module:prompts.buildFacetedTagFilters}'s
+ * family-grouped OR/AND semantics, applied against a Response Sources row's raw
+ * comma-joined `tags` string. Needed because that element has no server-side tag filter
+ * of its own (unlike PROMPTS_BY_TOPIC, which applies `tagPaths`/`category` via
+ * `buildFacetedTagFilters` server-side) — see {@link getTopicCitedSources}'s own comment
+ * for why this must be re-checked per row rather than trusted from the topic-prompts side.
+ *
+ * Mirrors the family grouping exactly: paths sharing the same first-two `__`-segments are
+ * OR'd together (any one match in that family is enough); different families are AND'd
+ * (every family must have at least one match). No well-formed (>= 2 segments) path at all
+ * — same as `buildFacetedTagFilters` returning an empty filter list — means no tag filter
+ * was actually requested, so every row matches.
+ *
+ * @param {string} rowTags - The row's raw `tags` field (comma-joined tag path values).
+ * @param {object} [params] - The same params object the caller passed to
+ *   {@link getTopicCitedSources} (`tagPaths`/`category`).
+ * @returns {boolean}
+ */
+function matchesTagFilter(rowTags, { tagPaths, category } = {}) {
+  const contains = ({ val }) => {
+    const escaped = String(val).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|,)\\s*${escaped}\\s*(?=__|,|$)`).test(String(rowTags ?? ''));
+  };
+  return buildFacetedTagFilters({ tagPaths, category }).every(
+    (filter) => (filter.op === 'or' ? filter.filters.some(contains) : contains(filter)),
+  );
+}
 
 // getPromptRankings budget. The light BRAND_URLS hop is capped at 7s with NO retries so
 // the heavy PROMPTS_BY_TOPIC comparison fetch (every prompt x model x project row, current
@@ -1146,6 +1205,189 @@ export function createElementsService(transport, log) {
         .sort((a, b) => (Number(b.volume) || 0) - (Number(a.volume) || 0));
     },
     /* c8 ignore stop */
+
+    /**
+     * Fetches the cited source DOMAINS for one topic's prompts — the join `CITED_DOMAINS`
+     * (98b91d00) cannot do: `CBF_topic` is a confirmed no-op there (live-verified against a
+     * real Semrush workspace — identical `totalCount` and identical top domains with and
+     * without the filter). This method instead:
+     *   1. Fetches the topic's own prompt list via PROMPTS_BY_TOPIC (see
+     *      {@link module:elements-service.getTopicPrompts}).
+     *   2. Fetches citation rows from the Response Sources element (404fb017,
+     *      `SOURCES_DATES`), which has no topic filter either but DOES carry the cited URL
+     *      per prompt.
+     *   3. Joins the two by project UUID and exact prompt TEXT (there is no shared prompt
+     *      id between the two Semrush planes), then aggregates matched URLs into domains.
+     *      Each topic row must identify exactly one project in `model_project_cbf`;
+     *      missing or ambiguous project provenance fails the request with 502.
+     *
+     * ⚠️ Response Sources has NO server-side date-range start (only an `endDate` upper
+     * bound over a ROLLING ~50-day window — see `response-sources.js`), so this can only see
+     * citations within that rolling window regardless of how wide a `startDate`/`endDate`
+     * the caller passes for the topic-prompts side. A topic with real citations older than
+     * the rolling window will show fewer (or zero) cited domains here even though
+     * {@link getTopicPrompts} reports nonzero citations for the same request.
+     *
+     * Project scoping: like {@link getCitedDomains}, Response Sources accepts only ONE
+     * project per call, so a caller-selected `projectId`/`projectIds` fans out one call per
+     * project (bounded concurrency). The project-aware join also excludes citations from
+     * another project's identical-text prompt, including when no project is selected.
+     * Both fetch stages use the same selected models; the join itself is not model-specific.
+     * `promptsInTopic` and `promptsCiting` count distinct prompt texts across projects.
+     *
+     * Tag scoping: `tagPaths`/`category` scope the topic-prompts side server-side (via
+     * `buildFacetedTagFilters`, same as `getTopicPrompts`), but Response Sources has no
+     * server-side tag filter of its own — so the SAME filter is re-applied client-side (see
+     * {@link matchesTagFilter}) against each matched row's own `tags`. Without this, a
+     * Response Sources row for a tag-filtered prompt's TEXT but carrying a different tag
+     * value (a different execution) would still be counted.
+     *
+     * @param {string} workspaceId - Semrush sub-workspace UUID.
+     * @param {object} params - Same shape as {@link getTopicPrompts}'s params (topic,
+     *   model/platform, startDate, endDate, projectId, projectIds, tagPaths, category,
+     *   brandName) — forwarded to it unchanged for the topic-prompts side; `projectId`/
+     *   `projectIds` additionally drive the Response Sources fan-out described above.
+     * ⚠️ Each Response Sources fetch is exactly ONE page (`TOPIC_CITED_SOURCES_SCAN_LIMIT`
+     * rows), never walked further — see that constant's own latency-risk rationale. A
+     * project whose rolling-window row count exceeds the limit therefore has its later
+     * (in `prompt asc` order) rows silently missing from `sourceRows`/the domain aggregate
+     * UNLESS that is surfaced explicitly: `truncated` is `true` when any one fetch came back
+     * at exactly the limit (the signal that more rows likely exist beyond that page), so a
+     * caller/consumer can say the totals are a lower bound rather than presenting a partial
+     * page as the complete aggregate.
+     *
+     * @returns {Promise<{
+     *   domains: Array<{domain: string, citations: number, promptsCiting: number}>,
+     *   promptsInTopic: number,
+     *   sourceRowsScanned: number,
+     *   sourceRowsMatched: number,
+     *   truncated: boolean,
+     * }>}
+     */
+    async getTopicCitedSources(workspaceId, params) {
+      const model = (params?.model || params?.platform)?.trim() || DEFAULT_ELEMENT_MODEL;
+      const deadline = Date.now() + PROMPT_RANKINGS_TOTAL_BUDGET_MS;
+      const fetchOptions = () => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new ElementsTimeoutError(
+            PROMPT_RANKINGS_TOTAL_BUDGET_MS,
+            'Topic cited sources exceeded the shared upstream time budget',
+          );
+        }
+        return { timeoutMs: remaining, maxRetries: 0 };
+      };
+      const topicPromptsRaw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.PROMPTS_BY_TOPIC,
+        buildTopicPromptsPayload({ ...params, model, multiModel: true }),
+        fetchOptions(),
+      );
+      const promptTexts = new Set(
+        transformTopicPromptsResponse(topicPromptsRaw).map((p) => p.prompt),
+      );
+      const promptsByProject = new Map();
+      for (const row of topicPromptsRaw?.blocks?.data ?? []) {
+        const selectors = String(row.model_project_cbf ?? '').split(';');
+        const projects = selectors.map((selector) => selector.match(/^[^:;]+:eq:([^:;]+)$/)?.[1])
+          .filter((value) => isValidUUID(value));
+        if (projects.length !== 1) {
+          throw new ElementsTransportError(502, 'Topic prompt has missing or ambiguous project membership');
+        }
+        const [id] = projects;
+        if (!promptsByProject.has(id)) {
+          promptsByProject.set(id, new Set());
+        }
+        promptsByProject.get(id).add(row.prompt);
+      }
+      // No prompts, no possible match — skip the (expensive, up-to-5,000-row) Response
+      // Sources scan entirely rather than paying for a call whose result can only be
+      // filtered down to nothing anyway (an empty/invalid topic, or one with zero prompts
+      // in the requested tag/project scope).
+      if (promptTexts.size === 0) {
+        return {
+          domains: [],
+          promptsInTopic: 0,
+          sourceRowsScanned: 0,
+          sourceRowsMatched: 0,
+          truncated: false,
+        };
+      }
+
+      const { projectId, projectIds } = params ?? {};
+      const ids = Array.isArray(projectIds)
+        ? [...new Set(projectIds.filter(hasText))]
+        : [projectId].filter(hasText);
+      const fetchSources = (id) => transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.SOURCES_DATES,
+        buildResponseSourcesPayload({
+          model,
+          endDate: params?.endDate,
+          limit: TOPIC_CITED_SOURCES_SCAN_LIMIT,
+          projectId: id,
+          multiModel: true,
+        }),
+        fetchOptions(),
+      );
+      const rawSourcesList = ids.length > 1
+        ? await mapWithConcurrency(ids, TOPIC_CITED_SOURCES_PROJECT_CONCURRENCY, fetchSources)
+        : [await fetchSources(ids[0])];
+      // Computed from the RAW blocks.data length, not the transformed rows: transforming
+      // drops rows missing `prompt`/`date` (see transformResponseSourcesResponse), so a raw
+      // full page containing even one such row would otherwise under-report both signals —
+      // sourceRowsScanned would read under the limit and truncated would read false, hiding
+      // exactly the "more rows exist beyond this page" case these signals exist to surface.
+      // Checked PER FETCH, before summing: a combined count could hit the limit purely from
+      // adding several under-the-limit projects together, which is not truncation — only a
+      // single fetch landing exactly on the limit is the real signal that page has more rows
+      // beyond it.
+      const rawRowCounts = rawSourcesList.map(
+        (raw) => (Array.isArray(raw?.blocks?.data) ? raw.blocks.data.length : 0),
+      );
+      const truncated = rawRowCounts.some((count) => count >= TOPIC_CITED_SOURCES_SCAN_LIMIT);
+      const sourceRowsScanned = rawRowCounts.reduce((sum, count) => sum + count, 0);
+      const sourceRows = rawSourcesList.flatMap((raw) => transformResponseSourcesResponse(raw));
+      // Join by project and prompt text; a tag/category filter must ALSO be re-applied:
+      // PROMPTS_BY_TOPIC
+      // already scoped the prompt SET by tag server-side, but a Response Sources row for that
+      // same prompt text can itself carry a different tag value (a different execution), and
+      // without this check it would be included in the aggregate despite not matching the
+      // caller's requested tag scope.
+      const matched = sourceRows.filter(
+        (row) => promptsByProject.get(row.projectId)?.has(row.prompt)
+          && matchesTagFilter(row.tags, params),
+      );
+
+      const byDomain = new Map();
+      matched.forEach((row) => {
+        const domain = normalizeCitedDomain(row.url);
+        if (!domain) {
+          return;
+        }
+        const existing = byDomain.get(domain);
+        if (existing) {
+          existing.citations += 1;
+          existing.prompts.add(row.prompt);
+        } else {
+          byDomain.set(domain, { citations: 1, prompts: new Set([row.prompt]) });
+        }
+      });
+
+      const domains = [...byDomain.entries()]
+        .map(([domain, { citations, prompts }]) => ({
+          domain, citations, promptsCiting: prompts.size,
+        }))
+        .sort((a, b) => b.citations - a.citations);
+
+      return {
+        domains,
+        promptsInTopic: promptTexts.size,
+        sourceRowsScanned,
+        sourceRowsMatched: matched.length,
+        truncated,
+      };
+    },
 
     /**
      * Fetches the URL Inspector details drill-down: the prompts that cited a specific

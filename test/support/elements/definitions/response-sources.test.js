@@ -27,8 +27,10 @@ const sourceRow = (overrides = {}) => ({
   prompt: 'best running shoes',
   date: '2026-08-24',
   model: 'chatgpt-paid',
-  source: 'runnersworld.com',
-  url_cbf: 'https://runnersworld.com/best-shoes',
+  // Shapes match live-verified data (2026-09-22, Lovesac): `source` is the real citation
+  // URL, `url_cbf` is Semrush's own internal composite filter-key encoding — never a URL.
+  source: 'https://runnersworld.com/best-shoes',
+  url_cbf: '59bfcb03-11df-44ff-867a-ac2b30c49578:eq:https_C0L_//runnersworld.com/best-shoes;8c46bcae-f24b-4640-a465-d5dee7b30003:eq:chatgpt-paid',
   position: 1,
   domain_type: 'Earned',
   tags: '$abv_tags$type__branded',
@@ -135,7 +137,7 @@ describe('response-sources definitions', () => {
         model: 'chatgpt-paid',
         date: '2026-08-24',
         url: 'https://runnersworld.com/best-shoes',
-        source: 'runnersworld.com',
+        source: 'https://runnersworld.com/best-shoes',
         position: 1,
         domainType: 'Earned',
         executionId: 'proj-1|2026-08-24|chatgpt-paid|best running shoes',
@@ -166,9 +168,14 @@ describe('response-sources definitions', () => {
       expect(row.date).to.equal('');
     });
 
-    it('falls back to source when url_cbf is absent', () => {
-      const [row] = transformResponseSourcesResponse(rawWith(sourceRow({ url_cbf: null })));
-      expect(row.url).to.equal('runnersworld.com');
+    it('prefers source (the real URL) over url_cbf (an internal composite key, not a URL)', () => {
+      const [row] = transformResponseSourcesResponse(rawWith(sourceRow()));
+      expect(row.url).to.equal('https://runnersworld.com/best-shoes');
+    });
+
+    it('falls back to url_cbf when source is absent', () => {
+      const [row] = transformResponseSourcesResponse(rawWith(sourceRow({ source: null })));
+      expect(row.url).to.equal(sourceRow().url_cbf);
     });
 
     it('drops rows missing either join-key component', () => {

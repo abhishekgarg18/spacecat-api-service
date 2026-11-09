@@ -20,12 +20,13 @@ import { parseShowTrends, parseUserIntent, parseSentimentMetric } from '../../sr
 import { addDaysToDate } from '../../src/support/elements/week-utils.js';
 import { ELEMENT_MODELS } from '../../src/support/elements/constants.js';
 // Real error class (not a mock) so the controller's `instanceof SerenityTransportError`
-// check in checkAccess matches errors thrown by these tests — and so this file keeps a
-// single mock class (max-classes-per-file).
+// check in checkAccess matches errors thrown by these tests.
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
 import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
 import AdminRateLimitError from '../../src/support/elements/admin-rate-limit-error.js';
 import { ElementsResponseTooLargeError } from '../../src/support/elements/response-too-large-error.js';
+import { ElementsTransportError as MockElementsTransportError } from '../../src/support/elements/errors.js';
+import { ElementsTimeoutError } from '../../src/support/elements/timeout-error.js';
 import { PromptRankingsModelsError } from '../../src/support/elements/prompt-rankings-models-error.js';
 import { PromptUsagePendingError } from '../../src/support/elements/prompt-usage-cache.js';
 
@@ -222,7 +223,6 @@ describe('ElementsController', () => {
   let createElementsServiceStub;
   let createElementsTransportStub;
   let exchangePromiseTokenStub;
-  let MockElementsTransportError;
   let getWorkspaceResourcesStub;
   let createSerenityTransportStub;
   let ElementsController;
@@ -234,15 +234,6 @@ describe('ElementsController', () => {
 
   before(async function loadElementsController() {
     this.timeout(10000);
-    MockElementsTransportError = class ElementsTransportError extends Error {
-      constructor(status, message, body) {
-        super(message);
-        this.name = 'ElementsTransportError';
-        this.status = status;
-        this.body = body;
-      }
-    };
-
     const MockAccessControlUtil = {
       default: {
         fromContext: () => ({ hasAccess: (...args) => accessControlHasAccessStub(...args) }),
@@ -272,9 +263,6 @@ describe('ElementsController', () => {
       },
       '../../src/support/elements/prompt-usage-cache.js': {
         createPromptUsageCache: (...args) => createPromptUsageCacheStub(...args),
-      },
-      '../../src/support/elements/errors.js': {
-        ElementsTransportError: MockElementsTransportError,
       },
       '../../src/support/brands-storage.js': {
         getBrandIdentity: (...args) => getBrandIdentityStub(...args),
@@ -2162,6 +2150,124 @@ describe('ElementsController', () => {
       const ctx = fakeContext({ url: weeksUrl() });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.listWeeks(ctx);
+      expect(res.status).to.equal(502);
+    });
+  });
+
+  // ─── listTopicCitedSources ─────────────────────────────────────────────────
+
+  describe('listTopicCitedSources', () => {
+    const CITED_SOURCES_RESULT = {
+      domains: [{ domain: 'reddit.com', citations: 2, promptsCiting: 1 }],
+      promptsInTopic: 3,
+      sourceRowsScanned: 10,
+      sourceRowsMatched: 2,
+      truncated: false,
+    };
+    // The real framework populates ctx.params.topicId from the route's :topicId path
+    // segment (enrichPathInfo); this harness doesn't parse the URL for it, so it must be
+    // passed explicitly alongside the matching URL-encoded url segment (mirrors the
+    // brandId-in-params pattern used throughout this file for other path params).
+    const citedSourcesCtx = (topic = 'Sofas', qs = '', overrides = {}) => fakeContext({
+      url: `https://api.example.com/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/serenity/brand-presence`
+        + `/topics/${encodeURIComponent(topic)}/cited-sources${qs}`,
+      params: { topicId: encodeURIComponent(topic) },
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      serviceStub.getTopicCitedSources = sinon.stub().resolves(CITED_SOURCES_RESULT);
+    });
+
+    it('rejects a decoded whitespace-only topic without fetching Elements', async () => {
+      const ctx = citedSourcesCtx(' \t ');
+      const res = await ElementsController(ctx, fakeLog(), ENV).listTopicCitedSources(ctx);
+      expect(res.status).to.equal(400);
+      expect(serviceStub.getTopicCitedSources).to.not.have.been.called;
+    });
+
+    it('returns 200 with the joined result, echoing the decoded topicId', async () => {
+      const ctx = citedSourcesCtx('Sofas');
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listTopicCitedSources(ctx);
+      expect(res.status).to.equal(200);
+      const body = await readBody(res);
+      expect(body).to.deep.equal({ topicId: 'Sofas', ...CITED_SOURCES_RESULT });
+    });
+
+    it('decodes a URL-encoded topic name and forwards it as the topic param', async () => {
+      const ctx = citedSourcesCtx('Living Room & Sofas');
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      await ctrl.listTopicCitedSources(ctx);
+      const [workspaceId, params] = serviceStub.getTopicCitedSources.firstCall.args;
+      expect(workspaceId).to.equal(SUB_WORKSPACE_ID);
+      expect(params.topic).to.equal('Living Room & Sofas');
+    });
+
+    it('returns 400 when the date range is malformed', async () => {
+      const ctx = citedSourcesCtx('Sofas', '?startDate=not-a-date&endDate=2026-08-29');
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listTopicCitedSources(ctx);
+      expect(res.status).to.equal(400);
+      expect(serviceStub.getTopicCitedSources).to.not.have.been.called;
+    });
+
+    it('returns 400 when startDate is after endDate', async () => {
+      const ctx = citedSourcesCtx('Sofas', '?startDate=2026-08-29&endDate=2026-07-01');
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listTopicCitedSources(ctx);
+      expect(res.status).to.equal(400);
+      expect(serviceStub.getTopicCitedSources).to.not.have.been.called;
+    });
+
+    it('returns 403 when a caller-supplied projectId is not owned by this brand', async () => {
+      const ctx = citedSourcesCtx('Sofas', `?projectId=${PROJECT_ID_A}`, {
+        withBrandSemrushProject: true,
+        brandSemrushProjects: brandSemrushProjectsFor([PROJECT_ID_B]),
+      });
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listTopicCitedSources(ctx);
+      expect(res.status).to.equal(403);
+      expect(serviceStub.getTopicCitedSources).to.not.have.been.called;
+    });
+
+    it('forwards model/date/projectIds/brandName to the service', async () => {
+      const ctx = citedSourcesCtx(
+        'Sofas',
+        `?model=perplexity&startDate=2026-07-01&endDate=2026-08-29&projectId=${PROJECT_ID_A}`,
+        {
+          withBrandSemrushProject: true,
+          brandSemrushProjects: brandSemrushProjectsFor([PROJECT_ID_A]),
+        },
+      );
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      await ctrl.listTopicCitedSources(ctx);
+      const [, params] = serviceStub.getTopicCitedSources.firstCall.args;
+      expect(params).to.include({ model: 'perplexity', startDate: '2026-07-01', endDate: '2026-08-29' });
+      expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
+    });
+
+    it('preserves a real shared-deadline timeout as a sanitized 504 response', async () => {
+      serviceStub.getTopicCitedSources.rejects(new ElementsTimeoutError(
+        28_000,
+        'Topic cited sources exceeded the shared upstream time budget',
+      ));
+      const ctx = citedSourcesCtx('Sofas');
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).listTopicCitedSources(ctx);
+      expect(serviceStub.getTopicCitedSources).to.have.been.calledOnce;
+      expect(res.status).to.equal(504);
+      expect(await readBody(res)).to.deep.equal({
+        error: 'upstreamTimeout', message: 'Upstream request timed out',
+      });
+      expect(log.error).to.have.been.calledOnce;
+    });
+
+    it('propagates upstream errors through mapError', async () => {
+      serviceStub.getTopicCitedSources.rejects(new MockElementsTransportError(503, 'upstream down'));
+      const ctx = citedSourcesCtx('Sofas');
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listTopicCitedSources(ctx);
       expect(res.status).to.equal(502);
     });
   });

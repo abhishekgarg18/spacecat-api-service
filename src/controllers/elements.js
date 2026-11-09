@@ -2879,6 +2879,76 @@ export default function ElementsController(context, log, env) {
   /* c8 ignore stop */
 
   /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/topics/:topicId/cited-sources
+   * Cited source DOMAINS for one topic's prompts. `listTopicPrompts` above answers "how many
+   * citations did this topic get"; this answers "which domains contributed them" — a join
+   * `getCitedDomains` cannot do, since `CBF_topic` is a confirmed no-op on the Cited Domains
+   * element (live-verified). See {@link module:elements-service.getTopicCitedSources} for the
+   * join mechanics and its rolling-window caveat.
+   */
+  const listTopicCitedSources = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { brandId, topicId } = ctx?.params ?? {};
+      const { workspaceId, brand } = auth;
+
+      let topic = topicId;
+      try {
+        topic = decodeURIComponent(topicId);
+      } catch { /* keep raw when not a valid encoding */ }
+      if (!hasText(topic?.trim())) {
+        return badRequest('topicId (topic name) is required');
+      }
+
+      const query = extractQuery(ctx);
+
+      const startDate = query.startDate || query.start_date;
+      const endDate = query.endDate || query.end_date;
+      if (hasText(startDate) || hasText(endDate)) {
+        if (!isYmdDate(startDate) || !isYmdDate(endDate)) {
+          return badRequest('startDate and endDate must be valid YYYY-MM-DD dates');
+        }
+        if (startDate > endDate) {
+          return badRequest('startDate must not be after endDate');
+        }
+      }
+
+      const service = await buildService(ctx);
+
+      const projectIds = extractProjectIds(query);
+      const { BrandSemrushProject } = ctx?.dataAccess ?? {};
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [{ id: brandId }],
+      );
+      const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
+      if (ownershipError) {
+        return ownershipError;
+      }
+
+      const result = await service.getTopicCitedSources(workspaceId, {
+        topic,
+        model: query.model || query.platform,
+        startDate: hasText(startDate) ? startDate : undefined,
+        endDate: hasText(endDate) ? endDate : undefined,
+        projectIds,
+        ...tagFilterParams(query),
+        brandName: resolveBrandFilterName(brand, log, 'listTopicCitedSources'),
+      });
+
+      return cachedOk({ topicId: topic, ...result });
+    } catch (e) {
+      if (typedUpstreamErrorOf(e) === 'upstreamTimeout') {
+        return mapTypedUpstreamError(e, log, reqCtxOf(ctx), PROMPT_RANKINGS_NARROWING_HINT);
+      }
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+
+  /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/url-prompts
    * URL Inspector details drill-down: the prompts that cited a specific URL. Backed by the
    * URL_PROMPTS element (b4f1ead7), scoped by `CBF_source` = the URL string (verified live).
@@ -5554,6 +5624,7 @@ export default function ElementsController(context, log, env) {
     listSentimentOverview,
     listTopics,
     listTopicPrompts,
+    listTopicCitedSources,
     listUrlPrompts,
     listOwnedUrls,
     listDomainUrls,

@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { buildAdvancedFilters, resolveElementModel } from '../constants.js';
+import { buildAdvancedFilters, buildModelFilter, resolveElementModel } from '../constants.js';
 import { clampLimit, clampOffset } from './prompt-responses.js';
 
 /**
@@ -74,23 +74,24 @@ const SOURCE_SORT_COLUMNS = Object.freeze(['prompt asc', 'position asc']);
  * @param {string} [params.model] - AI model filter (Semrush engine name or UI platform
  *   code). Translated + validated via {@link resolveElementModel}.
  * @param {string} [params.platform] - Legacy alias for `model`; `model` takes precedence.
+ * @param {boolean} [params.multiModel=false] - Accept all-models and CSV selections.
  * @param {string} [params.endDate] - ISO date (YYYY-MM-DD) upper bound.
  * @param {number} [params.limit] - Page size, clamped to [1, {@link MAX_RESPONSE_PAGE_SIZE}].
  * @param {number} [params.offset] - Row offset, floored at 0.
  * @returns {object} Elements API payload.
  */
 export function buildResponseSourcesPayload({
-  projectId, model, platform, endDate, limit, offset,
+  projectId, model, platform, endDate, limit, offset, multiModel = false,
 } = {}) {
-  const resolvedModel = resolveElementModel(model || platform);
+  const modelFilter = multiModel
+    ? buildModelFilter(model || platform, { multiModel: true })
+    : { op: 'or', filters: [{ op: 'eq', val: resolveElementModel(model || platform), col: 'CBF_model' }] };
   // `CBF_date__start` is ignored (upper bound only) — mirrored from `endDate` for the same
   // reason as in `prompt-responses.js`.
   const start = endDate;
   const end = endDate;
 
-  const advancedFilters = [
-    { op: 'or', filters: [{ op: 'eq', val: resolvedModel, col: 'CBF_model' }] },
-  ];
+  const advancedFilters = modelFilter ? [modelFilter] : [];
   if (end) {
     advancedFilters.push({ op: 'gte', val: start, col: 'CBF_date__start' });
     advancedFilters.push({ op: 'lte', val: end, col: 'CBF_date__end' });
@@ -121,7 +122,7 @@ export function buildResponseSourcesPayload({
  *   `model`       ← `model`
  *   `date`        ← `date`, TRUNCATED to `YYYY-MM-DD` (see {@link toCalendarDay} — the raw
  *                  cell is a full timestamp and would never match the join key otherwise)
- *   `url`         ← `url_cbf`, falling back to `source`
+ *   `url`         ← `source`, falling back to `url_cbf`
  *   `source`      ← `source`
  *   `position`    ← `position`
  *   `domainType`  ← `domain_type`
@@ -129,6 +130,18 @@ export function buildResponseSourcesPayload({
  *
  * Rows missing a `prompt` or a `date` are dropped — both are join-key components, so such a
  * row can never pair with an answer.
+ *
+ * ⚠️ CORRECTED live 2026-09-22 (Lovesac, real workspace, getTopicCitedSources' first real
+ * consumer of this element): `url_cbf` is NOT a usable URL. It is Semrush's own internal
+ * composite filter-value encoding for the column — e.g.
+ * `"59bfcb03-...:eq:https_C0L_//example.com/path;8c46bcae-...:eq:search-gpt"` (even the
+ * scheme is mangled, `https_C0L_//` not `https://`) — while `source` carries the real,
+ * directly usable citation URL (e.g. `"https://example.com/path"`). This file previously
+ * preferred `url_cbf`, on an assumption borrowed from a different element's column of the
+ * same name that was never verified against this element's own live shape; every domain
+ * derived from `url_cbf` came back unparseable, silently dropping every citation from the
+ * topic → cited-domains join. `url_cbf` is kept only as a last-resort fallback in case a row
+ * ever lacks `source`, not because it is expected to parse as a URL.
  *
  * @param {object} raw - Raw response from the Elements API.
  * @returns {Array<object>} Normalised source rows.
@@ -144,9 +157,10 @@ export function transformResponseSourcesResponse(raw) {
       // Truncated to the calendar day: the raw cell is `YYYY-MM-DDTHH:mm:ssZ` and the join
       // key's other side carries a bare `YYYY-MM-DD`. See {@link toCalendarDay}.
       date: toCalendarDay(row.date),
-      // `url_cbf` is the citation target; `source` is the display/domain form. Prefer the
-      // former and fall back so a row with only one populated still yields a usable URL.
-      url: row.url_cbf || row.source || '',
+      // `source` is the real citation URL; `url_cbf` is Semrush's internal composite filter
+      // key, not a URL — see the CORRECTED note above. Fall back to it only so a row with
+      // only `url_cbf` populated still yields *something* rather than an empty string.
+      url: row.source || row.url_cbf || '',
       source: row.source || '',
       position: Number(row.position) || 0,
       domainType: row.domain_type || '',

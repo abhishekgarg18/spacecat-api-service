@@ -4442,6 +4442,139 @@ v2-serenity-brand-presence-topic-prompts:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
 
+v2-serenity-brand-presence-topic-cited-sources:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema:
+        type: string
+        format: uuid
+    - name: topicId
+      in: path
+      required: true
+      description: |
+        The topic NAME (URL-encoded), same convention as `.../topics/{topicId}/prompts`.
+      schema: { type: string }
+  get:
+    tags: [serenity]
+    summary: Cited source domains for one topic's prompts
+    description: |
+      Answers "which domains drove this topic's citations" — a join `.../url-inspector/
+      cited-domains` cannot do, since that endpoint's `topic` scoping is a confirmed
+      no-op on the Cited Domains element (verified live: identical result with and
+      without the filter). This endpoint instead fetches the topic's prompt list
+      (same element as `.../topics/{topicId}/prompts`) and joins it, by project UUID
+      and exact prompt TEXT, to citation rows from the Response Sources element —
+      the only element that carries the cited URL per prompt. Project membership
+      comes from each topic row's `model_project_cbf`; a row with missing or
+      ambiguous project provenance fails the entire request with 502 rather than
+      attributing another project's identical-text prompt to the topic.
+      Both fetch stages use the same selected models; the join itself is not
+      model-specific. Prompt counts deduplicate identical texts across projects.
+
+      ⚠️ Response Sources has no server-side date-range start, only an `endDate`
+      upper bound over a ROLLING ~50-day window. So this can only see citations
+      within that rolling window regardless of how wide a `startDate`/`endDate` is
+      requested — a topic with real, older citations will show fewer (or zero)
+      cited domains here even when `.../topics/{topicId}/prompts` reports nonzero
+      citations for the same request. Compare `sourceRowsMatched` against
+      `sourceRowsScanned` in the response to gauge whether this happened.
+
+      ⚠️ Each Response Sources fetch is exactly ONE page (5,000 rows), never walked
+      further (a latency/timeout tradeoff — see `getTopicCitedSources`'s own doc). A
+      project whose rolling-window row count exceeds that silently omits later
+      (`prompt asc`-ordered) rows from the aggregate UNLESS `truncated` is checked:
+      `true` means at least one fetch came back at exactly the page limit, so treat
+      `domains`/`sourceRowsScanned`/`sourceRowsMatched` as a lower bound, not the
+      complete aggregate, for that window.
+    operationId: listSerenityBrandPresenceTopicCitedSources
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *tagFilterModeParameter
+      - name: startDate
+        in: query
+        required: false
+        description: >-
+          Inclusive range start (YYYY-MM-DD) for the topic-prompts side only (see the
+          rolling-window caveat above). Optional; both dates required together.
+        schema: { type: string, format: date }
+      - name: endDate
+        in: query
+        required: false
+        description: >-
+          Inclusive range end (YYYY-MM-DD). Also used as the Response Sources upper
+          bound. Optional; both dates required together.
+        schema: { type: string, format: date }
+      - name: model
+        in: query
+        required: false
+        description: |
+          AI model to scope to. Accepts a Semrush Elements model name directly, or a
+          SpaceCat/UI platform code (translated server-side). Also accepts `all`
+          or comma-separated models. Omitted or whitespace-only values default
+          to `search-gpt`; the same selection applies to both fetch stages.
+        schema: { type: string }
+      - name: platform
+        in: query
+        required: false
+        description: Legacy alias for `model`; `model` takes precedence when both are given.
+        schema: { type: string }
+      - name: projectId
+        in: query
+        required: false
+        description: |
+          Comma-separated Semrush project UUIDs to scope both the topic-prompts
+          query and the per-project Response Sources fan-out
+          (e.g. `projectId=<uuid1>,<uuid2>`). Alias `project_id`. Omitted → across
+          the brand's markets, still joined by project and prompt text.
+          Maximum 8 ids; each must be a valid UUID (400 otherwise).
+        schema: { type: string, pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(,[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}){0,7}$' }
+      - name: project_id
+        in: query
+        required: false
+        description: Snake_case alias for `projectId`.
+        schema: { type: string }
+    responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
+      '200':
+        description: Topic cited sources retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityTopicCitedSourcesResponse' }
+      '400': { $ref: './responses.yaml#/400' }
+      '403':
+        description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
+      '404':
+        description: Organization not found, brand not found for this organization, or the brand has no Semrush sub-workspace.
+      '502':
+        description: Upstream returned a non-2xx response, or a topic row has missing or ambiguous project provenance.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '503':
+        description: PostgREST client not available (required to resolve the brand's Semrush workspace before the element call).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '504':
+        description: The shared upstream time budget was exhausted.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '500': { $ref: './responses.yaml#/500' }
+
 v2-serenity-brand-presence-weeks:
   parameters:
     - name: spaceCatId

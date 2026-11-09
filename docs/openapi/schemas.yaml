@@ -16890,6 +16890,69 @@ SerenityBrandPresenceTopicPromptRow:
         `stats.total_executions` (which OMITS `CBF_model` on the default view, so it
         is an all-model figure — see `buildModelFilter`, LLMO-7093).
 
+SerenityTopicCitedSourcesResponse:
+  type: object
+  description: |
+    Cited source domains for one topic's prompts — joins the topic's prompt list
+    (Semrush "Prompts by Topic" element, 78864493) to citation rows from the
+    Response Sources element (404fb017) by project UUID and exact prompt TEXT,
+    since the two Semrush planes share no prompt id. Each topic row must identify
+    exactly one project in `model_project_cbf`; missing or ambiguous provenance
+    fails the request with 502. See `getTopicCitedSources` in `elements-service.js`
+    for the join mechanics and its rolling-window caveat (Response Sources only
+    covers a ~50-day rolling window regardless of the requested date range).
+  required: [topicId, domains, promptsInTopic, sourceRowsScanned, sourceRowsMatched, truncated]
+  properties:
+    topicId:
+      type: string
+      description: The topic name this result is scoped to (echoes the decoded `:topicId`).
+    domains:
+      type: array
+      description: One entry per distinct cited domain, sorted by `citations` descending.
+      items: { $ref: '#/SerenityTopicCitedSourceRow' }
+    promptsInTopic:
+      type: integer
+      description: Count of distinct prompt texts returned for this topic, deduplicated across projects.
+    sourceRowsScanned:
+      type: integer
+      description: >-
+        Total Response Sources rows scanned within the rolling window, before
+        filtering to this topic's prompts (the join's unfiltered right side).
+    sourceRowsMatched:
+      type: integer
+      description: >-
+        Of `sourceRowsScanned`, how many matched a prompt in this topic and the same project. A low
+        ratio against `sourceRowsScanned` can mean the topic's citations mostly
+        fall outside the Response Sources rolling window, not that the topic has
+        few real citations — cross-check against `listTopicPrompts`' own
+        `citations` figures for the same window before concluding "no citations".
+    truncated:
+      type: boolean
+      description: >-
+        True when any one Response Sources fetch came back at exactly the scanned-row
+        page limit — the signal that project's rolling window likely has more rows
+        beyond that single page, which are NOT included in `domains`/`sourceRowsScanned`/
+        `sourceRowsMatched`. When true, treat those figures as a lower bound, not the
+        complete aggregate for that window.
+
+SerenityTopicCitedSourceRow:
+  type: object
+  description: One cited domain's aggregate citation count within a topic's matched prompts.
+  required: [domain, citations, promptsCiting]
+  properties:
+    domain:
+      type: string
+      description: Bare, lowercase, `www.`-stripped domain (matches `SerenityCitedDomainRow.domain`'s convention).
+      example: apartmenttherapy.com
+    citations:
+      type: integer
+      description: Number of matched citation rows for this domain (one row per citing execution).
+      example: 12
+    promptsCiting:
+      type: integer
+      description: Count of distinct prompt texts within this topic that cited this domain at least once, deduplicated across projects.
+      example: 4
+
 SerenityFilterDimensionItem:
   type: object
   description: |

@@ -17,6 +17,7 @@ import sinonChai from 'sinon-chai';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { createElementsService } from '../../../src/support/elements/elements-service.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
+import { DEFAULT_RESPONSE_PAGE_SIZE } from '../../../src/support/elements/definitions/prompt-responses.js';
 import { ElementsTransportError } from '../../../src/support/elements/errors.js';
 import { ElementsResponseTooLargeError } from '../../../src/support/elements/response-too-large-error.js';
 import { ELEMENT_MODELS } from '../../../src/support/elements/constants.js';
@@ -2393,6 +2394,535 @@ describe('createElementsService', () => {
         service.getCitedDomains('ws-1', { projectIds: ['proj-a', 'proj-b'] }),
       ).to.be.rejectedWith(upstreamError);
       expect(transport.fetchElement).to.have.been.calledTwice;
+    });
+  });
+
+  describe('getTopicCitedSources', () => {
+    const projectA = '11111111-1111-4111-8111-111111111111';
+    const projectB = '22222222-2222-4222-8222-222222222222';
+    const rawTopicPrompts = (...prompts) => ({
+      blocks: {
+        data: prompts.map((prompt) => ({
+          prompt,
+          prompt_topic: 'Sofas',
+          mentions: 1,
+          citations: 1,
+          visibility: 10,
+          volume: 100,
+          model_project_cbf: `model:eq:search-gpt;project:eq:${projectA}`,
+        })),
+      },
+    });
+
+    const rawSources = (...rows) => ({
+      blocks: {
+        data: rows.map(({
+          prompt, url, date = '2026-06-01T00:00:00Z', tags = '', projectId = projectA,
+        }) => ({
+          prompt, source: url, url_cbf: 'encoded-composite-selector', date, tags, project_id: projectId, model: 'search-gpt', position: 1,
+        })),
+      },
+    });
+
+    beforeEach(() => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+        .resolves(rawTopicPrompts('best couch for small apartments', 'washable sectional sofas'));
+    });
+
+    [undefined, [projectA, projectB]].forEach((projectIds) => {
+      it(`does not join another project's identical prompt (${projectIds ? 'selected projects' : 'all projects'})`, async () => {
+        transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+          .callsFake(async (workspace, element, payload) => rawSources(
+            ...(payload.project_id === projectB ? [] : [{
+              prompt: 'best couch for small apartments', url: 'https://wanted.example/a',
+            }]),
+            ...(payload.project_id === projectA ? [] : [{
+              prompt: 'best couch for small apartments', url: 'https://wrong.example/b', projectId: projectB,
+            }]),
+          ));
+        const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas', projectIds });
+        expect(result.domains).to.deep.equal([
+          { domain: 'wanted.example', citations: 1, promptsCiting: 1 },
+        ]);
+      });
+    });
+
+    it('fails explicitly when the topic rows have no project provenance', async () => {
+      transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+        .resolves({ blocks: { data: [{ prompt: 'same question', model_project_cbf: 'model:eq:search-gpt' }] } });
+      await expect(service.getTopicCitedSources('ws-1', { topic: 'Sofas' }))
+        .to.be.rejectedWith('missing or ambiguous project membership');
+      expect(transport.fetchElement).to.have.been.calledOnce;
+    });
+
+    ['all', 'search-gpt,gemini'].forEach((model) => {
+      it(`preserves model selection on both stages (${model})`, async () => {
+        transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+          .resolves(rawSources());
+        await service.getTopicCitedSources('ws-1', { topic: 'Sofas', model });
+        const modelFilters = transport.fetchElement.getCalls().map(({ args }) => (
+          args[2].filters.advanced?.filters.find((filter) => (
+            filter.filters?.some(({ col }) => col === 'CBF_model')
+          ))?.filters.map(({ val }) => val) ?? []
+        ));
+        expect(modelFilters).to.deep.equal(model === 'all'
+          ? [[], []] : [['search-gpt', 'gemini-2.5-flash'], ['search-gpt', 'gemini-2.5-flash']]);
+      });
+    });
+
+    [{ model: ' ' }, { platform: '\t' }].forEach((selection) => {
+      it(`defaults whitespace-only model selection on both stages (${Object.keys(selection)[0]})`, async () => {
+        transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+          .resolves(rawSources());
+        await service.getTopicCitedSources('ws-1', { topic: 'Sofas', ...selection });
+        const modelFilters = transport.fetchElement.getCalls().map(({ args }) => (
+          args[2].filters.advanced.filters.find((filter) => (
+            filter.filters?.some(({ col }) => col === 'CBF_model')
+          )).filters.map(({ val }) => val)
+        ));
+        expect(modelFilters).to.deep.equal([['search-gpt'], ['search-gpt']]);
+      });
+    });
+
+    it('shares the remaining time budget and disables retries on both stages', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['Date'] });
+      try {
+        transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+          .callsFake(async () => {
+            clock.tick(20_000);
+            return rawTopicPrompts('best couch for small apartments');
+          });
+        transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+          .resolves(rawSources());
+        await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+        expect(transport.fetchElement.firstCall.args[3])
+          .to.deep.equal({ timeoutMs: 28_000, maxRetries: 0 });
+        expect(transport.fetchElement.secondCall.args[3])
+          .to.deep.equal({ timeoutMs: 8_000, maxRetries: 0 });
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('does not start a source scan after the shared deadline expires', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['Date'] });
+      try {
+        transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+          .callsFake(async () => {
+            clock.tick(28_000);
+            return rawTopicPrompts('best couch for small apartments');
+          });
+        await expect(service.getTopicCitedSources('ws-1', { topic: 'Sofas' }))
+          .to.be.rejectedWith('shared upstream time budget');
+        expect(transport.fetchElement).to.have.been.calledOnce;
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('matches full tag paths containing commas and uses shared multi-category grouping', async () => {
+      transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources(
+          { prompt: 'best couch for small apartments', url: 'https://wanted.example/a', tags: 'category__Living,tag__Parent, & space__Child' },
+          { prompt: 'best couch for small apartments', url: 'https://wanted.example/descendant', tags: 'category__Living,tag__Parent, & space__Child__Grandchild' },
+          { prompt: 'best couch for small apartments', url: 'https://wrong.example/b', tags: 'category__Other,tag__Parent, & space__Child' },
+          { prompt: 'best couch for small apartments', url: 'https://wrong.example/c', tags: 'category__Living,tag__Parent, & space__ChildExtra' },
+        ));
+      const result = await service.getTopicCitedSources('ws-1', {
+        topic: 'Sofas',
+        category: ['category__Living', 'category__Outdoor'],
+        tagPaths: ['tag__Parent, & space__Child'],
+      });
+      expect(result.domains).to.deep.equal([
+        { domain: 'wanted.example', citations: 2, promptsCiting: 1 },
+      ]);
+    });
+
+    it('includes exact parent tags and descendants but excludes lookalike and unrelated paths', async () => {
+      transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources(
+          { prompt: 'best couch for small apartments', url: 'https://wanted.example/parent', tags: 'tag__Campaign' },
+          { prompt: 'best couch for small apartments', url: 'https://wanted.example/child', tags: 'tag__Campaign__Q1' },
+          { prompt: 'best couch for small apartments', url: 'https://wanted.example/grandchild', tags: 'tag__Campaign__Q1__Launch' },
+          { prompt: 'best couch for small apartments', url: 'https://wrong.example/lookalike', tags: 'tag__CampaignExtra__Q1' },
+          { prompt: 'best couch for small apartments', url: 'https://wrong.example/unrelated', tags: 'tag__Other__Campaign' },
+        ));
+      const result = await service.getTopicCitedSources('ws-1', {
+        topic: 'Sofas', tagPaths: ['tag__Campaign'],
+      });
+      expect(result.domains).to.deep.equal([
+        { domain: 'wanted.example', citations: 3, promptsCiting: 1 },
+      ]);
+    });
+
+    it('joins topic prompts to source rows by exact prompt text and aggregates by domain', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources(
+          { prompt: 'best couch for small apartments', url: 'https://www.apartmenttherapy.com/a' },
+          { prompt: 'best couch for small apartments', url: 'https://apartmenttherapy.com/b' },
+          { prompt: 'washable sectional sofas', url: 'https://www.goodhousekeeping.com/c' },
+          // Not one of this topic's prompts — must be excluded from the aggregate.
+          { prompt: 'unrelated prompt about lamps', url: 'https://ikea.com/lamp' },
+        ));
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(result.promptsInTopic).to.equal(2);
+      expect(result.sourceRowsScanned).to.equal(4);
+      expect(result.sourceRowsMatched).to.equal(3);
+      expect(result.domains).to.deep.equal([
+        { domain: 'apartmenttherapy.com', citations: 2, promptsCiting: 1 },
+        { domain: 'goodhousekeeping.com', citations: 1, promptsCiting: 1 },
+      ]);
+    });
+
+    it('returns an empty domains array when no source row matches the topic\'s prompts', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources({ prompt: 'unrelated prompt', url: 'https://example.com/x' }));
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(result.domains).to.deep.equal([]);
+      expect(result.sourceRowsMatched).to.equal(0);
+    });
+
+    it('drops a matched row whose URL is unparseable rather than aggregating under an empty domain', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources({ prompt: 'best couch for small apartments', url: 'not a url' }));
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(result.domains).to.deep.equal([]);
+      expect(result.sourceRowsMatched).to.equal(1);
+    });
+
+    it('counts promptsCiting as the number of DISTINCT matched prompts citing a domain', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources(
+          { prompt: 'best couch for small apartments', url: 'https://reddit.com/a' },
+          { prompt: 'washable sectional sofas', url: 'https://reddit.com/b' },
+        ));
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(result.domains).to.deep.equal([
+        { domain: 'reddit.com', citations: 2, promptsCiting: 2 },
+      ]);
+    });
+
+    it('sorts domains by citations descending', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources(
+          { prompt: 'best couch for small apartments', url: 'https://low.com/a' },
+          { prompt: 'washable sectional sofas', url: 'https://high.com/a' },
+          { prompt: 'washable sectional sofas', url: 'https://high.com/b' },
+        ));
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(result.domains.map((d) => d.domain)).to.deep.equal(['high.com', 'low.com']);
+    });
+
+    it('scopes the Response Sources call by project_id when a single projectId is given', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources({ prompt: 'best couch for small apartments', url: 'https://reddit.com/a' }));
+
+      await service.getTopicCitedSources('ws-1', { topic: 'Sofas', projectId: 'proj-a' });
+
+      expect(transport.fetchElement).to.have.been.calledWith('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: 'proj-a' }));
+    });
+
+    it('makes a single unscoped Response Sources call (no project_id) when no project is given', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources({ prompt: 'best couch for small apartments', url: 'https://reddit.com/a' }));
+
+      await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      const sourcesCalls = transport.fetchElement.getCalls()
+        .filter((c) => c.args[1] === ELEMENT_IDS.SOURCES_DATES);
+      expect(sourcesCalls).to.have.lengthOf(1);
+      expect(sourcesCalls[0].args[2]).to.not.have.property('project_id');
+    });
+
+    it('fans out one Response Sources call per project and does not cross-contaminate matches by prompt text alone', async () => {
+      // Same prompt TEXT cited under TWO different projects, only one of which is requested —
+      // this is exactly the cross-project contamination an unscoped call would create.
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: 'proj-a' }))
+        .resolves(rawSources({ prompt: 'best couch for small apartments', url: 'https://wanted.com/a' }));
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: 'proj-b' }))
+        .resolves(rawSources({ prompt: 'best couch for small apartments', url: 'https://unwanted.com/b' }));
+
+      const result = await service.getTopicCitedSources('ws-1', {
+        topic: 'Sofas', projectIds: ['proj-a'],
+      });
+
+      expect(result.domains).to.deep.equal([
+        { domain: 'wanted.com', citations: 1, promptsCiting: 1 },
+      ]);
+      const sourcesCalls = transport.fetchElement.getCalls()
+        .filter((c) => c.args[1] === ELEMENT_IDS.SOURCES_DATES);
+      expect(sourcesCalls).to.have.lengthOf(1);
+    });
+
+    it('merges matched rows across a multi-project fan-out', async () => {
+      const topicPrompts = rawTopicPrompts('best couch for small apartments', 'washable sectional sofas');
+      topicPrompts.blocks.data[1].model_project_cbf = `model:eq:search-gpt;project:eq:${projectB}`;
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+        .resolves(topicPrompts);
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: projectA }))
+        .resolves(rawSources({
+          prompt: 'best couch for small apartments', url: 'https://reddit.com/a', projectId: projectA,
+        }));
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: projectB }))
+        .resolves(rawSources({
+          prompt: 'washable sectional sofas', url: 'https://reddit.com/b', projectId: projectB,
+        }));
+
+      const result = await service.getTopicCitedSources('ws-1', {
+        topic: 'Sofas', projectIds: [projectA, projectB],
+      });
+
+      expect(result.domains).to.deep.equal([
+        { domain: 'reddit.com', citations: 2, promptsCiting: 2 },
+      ]);
+      const sourcesCalls = transport.fetchElement.getCalls()
+        .filter((c) => c.args[1] === ELEMENT_IDS.SOURCES_DATES);
+      expect(sourcesCalls.map(({ args }) => args[2].project_id))
+        .to.deep.equal([projectA, projectB]);
+      expect(result.sourceRowsMatched).to.equal(2);
+    });
+
+    it('deduplicates a repeated projectId before fanning out', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: 'proj-a' }))
+        .resolves(rawSources({ prompt: 'best couch for small apartments', url: 'https://reddit.com/a' }));
+
+      await service.getTopicCitedSources('ws-1', {
+        topic: 'Sofas', projectIds: ['proj-a', 'proj-a'],
+      });
+
+      const sourcesCalls = transport.fetchElement.getCalls()
+        .filter((c) => c.args[1] === ELEMENT_IDS.SOURCES_DATES);
+      expect(sourcesCalls).to.have.lengthOf(1);
+    });
+
+    it('pins the Response Sources scan limit to the element\'s measured-safe default, not its 20k ceiling', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources());
+
+      await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      const sourcesCalls = transport.fetchElement.getCalls()
+        .filter((c) => c.args[1] === ELEMENT_IDS.SOURCES_DATES);
+      expect(sourcesCalls[0].args[2].pagination.limit).to.equal(DEFAULT_RESPONSE_PAGE_SIZE);
+    });
+
+    // A page under the limit is a complete page (the element had no more rows to give) —
+    // no undercounting risk, so truncated must be false, not merely absent.
+    it('reports truncated: false when a fetch returns fewer rows than the scan limit', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources({ prompt: 'best couch for small apartments', url: 'https://reddit.com/a' }));
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(result.truncated).to.equal(false);
+    });
+
+    // A fetch landing exactly on the scan limit is the signal more rows likely exist beyond
+    // that page (the rolling window could hold more than one page's worth) — this is the
+    // "Prevent silent undercounting" finding: without this flag, a full page looks identical
+    // to a genuinely complete result.
+    it('reports truncated: true when a fetch returns exactly the scan limit', async () => {
+      const fullPage = Array.from({ length: DEFAULT_RESPONSE_PAGE_SIZE }, (_, i) => ({
+        prompt: 'best couch for small apartments', url: `https://reddit.com/${i}`,
+      }));
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources(...fullPage));
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(result.truncated).to.equal(true);
+      expect(result.sourceRowsScanned).to.equal(DEFAULT_RESPONSE_PAGE_SIZE);
+    });
+
+    // Checked PER FETCH: two under-the-limit projects summing to (or past) the limit is
+    // NOT truncation — only a single fetch that itself came back full is.
+    it('does not report truncated from combining two under-the-limit fetches across a multi-project fan-out', async () => {
+      const halfPageA = Array.from({ length: DEFAULT_RESPONSE_PAGE_SIZE - 1 }, (_, i) => ({
+        prompt: 'best couch for small apartments', url: `https://reddit.com/a${i}`,
+      }));
+      const halfPageB = Array.from({ length: DEFAULT_RESPONSE_PAGE_SIZE - 1 }, (_, i) => ({
+        prompt: 'best couch for small apartments', url: `https://reddit.com/b${i}`,
+      }));
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: 'proj-a' }))
+        .resolves(rawSources(...halfPageA));
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: 'proj-b' }))
+        .resolves(rawSources(...halfPageB));
+
+      const result = await service.getTopicCitedSources('ws-1', {
+        topic: 'Sofas', projectIds: ['proj-a', 'proj-b'],
+      });
+
+      expect(result.sourceRowsScanned).to.equal(2 * (DEFAULT_RESPONSE_PAGE_SIZE - 1));
+      expect(result.truncated).to.equal(false);
+    });
+
+    // The inverse: if even ONE of several fanned-out projects came back full, the overall
+    // result must be flagged truncated even though the other project's fetch was small.
+    it('reports truncated: true when only one of several fanned-out fetches hits the limit', async () => {
+      const fullPage = Array.from({ length: DEFAULT_RESPONSE_PAGE_SIZE }, (_, i) => ({
+        prompt: 'best couch for small apartments', url: `https://reddit.com/${i}`,
+      }));
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: 'proj-a' }))
+        .resolves(rawSources(...fullPage));
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match({ project_id: 'proj-b' }))
+        .resolves(rawSources({ prompt: 'washable sectional sofas', url: 'https://reddit.com/small' }));
+
+      const result = await service.getTopicCitedSources('ws-1', {
+        topic: 'Sofas', projectIds: ['proj-a', 'proj-b'],
+      });
+
+      expect(result.truncated).to.equal(true);
+    });
+
+    it('skips the Response Sources fetch entirely when the topic has no prompts', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+        .resolves(rawTopicPrompts());
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(result).to.deep.equal({
+        domains: [],
+        promptsInTopic: 0,
+        sourceRowsScanned: 0,
+        sourceRowsMatched: 0,
+        truncated: false,
+      });
+      const sourcesCalls = transport.fetchElement.getCalls()
+        .filter((c) => c.args[1] === ELEMENT_IDS.SOURCES_DATES);
+      expect(sourcesCalls).to.have.lengthOf(0);
+    });
+
+    // The topic-prompts side already scopes the prompt SET by tag server-side, but Response
+    // Sources has no server-side tag filter of its own — a row for a tag-filtered prompt's
+    // TEXT but a DIFFERENT tag value (a different execution) must still be excluded.
+    it('excludes a matched row whose tags do not satisfy the requested tagPaths', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources(
+          {
+            prompt: 'best couch for small apartments',
+            url: 'https://wanted.com/a',
+            tags: 'category,category__Living Room Furniture',
+          },
+          {
+            prompt: 'best couch for small apartments',
+            url: 'https://unwanted.com/b',
+            tags: 'category,category__Outdoor Furniture',
+          },
+        ));
+
+      const result = await service.getTopicCitedSources('ws-1', {
+        topic: 'Sofas', tagPaths: ['category__Living Room Furniture'],
+      });
+
+      expect(result.domains).to.deep.equal([
+        { domain: 'wanted.com', citations: 1, promptsCiting: 1 },
+      ]);
+    });
+
+    it('includes all matched rows when no tagPaths/category filter is requested', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources(
+          {
+            prompt: 'best couch for small apartments',
+            url: 'https://a.com/x',
+            tags: 'category__Living Room Furniture',
+          },
+          {
+            prompt: 'washable sectional sofas',
+            url: 'https://b.com/y',
+            tags: 'category__Outdoor Furniture',
+          },
+        ));
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(result.domains.map((d) => d.domain).sort()).to.deep.equal(['a.com', 'b.com']);
+    });
+
+    // Regression guard for the "compute scan signals from transformed rows" bug: a raw page
+    // landing exactly on the scan limit but containing a row transformResponseSourcesResponse
+    // drops (missing date) must still report the TRUE raw count and truncated: true — not the
+    // smaller post-transform count, which would silently under-report both signals.
+    it('computes sourceRowsScanned/truncated from the raw row count, not the post-transform count', async () => {
+      const rawRows = Array.from({ length: DEFAULT_RESPONSE_PAGE_SIZE - 1 }, (_, i) => ({
+        prompt: 'best couch for small apartments',
+        url_cbf: `https://reddit.com/${i}`,
+        date: '2026-06-01T00:00:00Z',
+        tags: '',
+        project_id: 'proj-1',
+        model: 'search-gpt',
+        position: 1,
+      }));
+      // One extra row missing `date` — dropped by transformResponseSourcesResponse, but it
+      // still occupied a slot in the raw page, so the raw count lands exactly on the limit.
+      rawRows.push({
+        prompt: 'best couch for small apartments',
+        url_cbf: 'https://reddit.com/dropped',
+        date: null,
+        tags: '',
+        project_id: 'proj-1',
+        model: 'search-gpt',
+        position: 1,
+      });
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves({ blocks: { data: rawRows } });
+
+      const result = await service.getTopicCitedSources('ws-1', { topic: 'Sofas' });
+
+      expect(rawRows).to.have.lengthOf(DEFAULT_RESPONSE_PAGE_SIZE);
+      expect(result.sourceRowsScanned).to.equal(DEFAULT_RESPONSE_PAGE_SIZE);
+      expect(result.truncated).to.equal(true);
+    });
+
+    it('propagates a rejected topic-prompts call', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+        .rejects(new Error('Elements API POST failed: 502'));
+      await expect(service.getTopicCitedSources('ws-1', { topic: 'Sofas' }))
+        .to.be.rejectedWith('Elements API POST failed: 502');
+    });
+
+    it('propagates a rejected response-sources call', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .rejects(new Error('Elements API POST failed: 502'));
+      await expect(service.getTopicCitedSources('ws-1', { topic: 'Sofas' }))
+        .to.be.rejectedWith('Elements API POST failed: 502');
     });
   });
 

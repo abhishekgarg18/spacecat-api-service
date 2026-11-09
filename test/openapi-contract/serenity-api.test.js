@@ -1674,6 +1674,23 @@ const FIXTURES = {
       executions: 42,
     }],
   },
+  listSerenityBrandPresenceTopicCitedSources: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listTopicCitedSources',
+    serviceMethod: 'getTopicCitedSources',
+    // :topicId is the URL-encoded topic NAME (Semrush topics have no UUID).
+    params: { topicId: 'Loveseats with Ottomans' },
+    // getTopicCitedSources resolves the join result object directly; the controller
+    // wraps it into { topicId, ...result }.
+    handlerResult: {
+      domains: [{ domain: 'apartmenttherapy.com', citations: 5, promptsCiting: 2 }],
+      promptsInTopic: 12,
+      sourceRowsScanned: 4200,
+      sourceRowsMatched: 37,
+      truncated: false,
+    },
+  },
   // Also served by ElementsController — see the note on
   // listSerenityUrlInspectorFilterDimensions above.
   listSerenityBrandPresenceWeeks: {
@@ -2107,7 +2124,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       && item.get && !path.endsWith('/access')
       && !partialDashboards.has(item.get.operationId)
     ));
-    expect(applicable.length).to.equal(42);
+    expect(applicable.length).to.equal(43);
     applicable.forEach(([path, { get }]) => {
       const response = get.responses['429'];
       expect(response, path).to.exist;
