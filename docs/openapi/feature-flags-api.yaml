@@ -162,3 +162,179 @@ organization-feature-flag-by-product-and-name:
         $ref: './responses.yaml#/500'
     security:
       - admin_key: [ ]
+
+organization-feature-flags-bulk-by-product-code:
+  parameters:
+    - $ref: './parameters.yaml#/productCode'
+    - name: product
+      in: path
+      required: true
+      description: Product surface (`ASO` or `LLMO`)
+      schema:
+        $ref: './schemas.yaml#/FeatureFlagProduct'
+    - name: flagName
+      in: path
+      required: true
+      description: |
+        Stable flag key (`flag_name` in DB): lowercase snake_case, max 255 characters (`^[a-z][a-z0-9_]*$`).
+      schema:
+        type: string
+        pattern: '^[a-z][a-z0-9_]*$'
+        maxLength: 255
+  put:
+    tags:
+      - organization
+    summary: Enable an organization feature flag for every organization onboarded to a product
+    description: |
+      Enumerates every organization with at least one site enrolled for `productCode` (the same set
+      `GET /organizations/by-product-code/{productCode}` returns), then upserts each organization's
+      own `feature_flags` row and sets `flag_value` to `true` - the same organization-row write
+      `PUT /organizations/{organizationId}/feature-flags/{product}/{flagName}` performs, run once per
+      organization server-side rather than requiring the caller to loop over that endpoint. Never
+      writes a brand-level override row. A per-organization write failure is reported in its own
+      result entry and does not stop the remaining organizations. Admin only. No request body.
+    operationId: bulkPutOrganizationFeatureFlagByProductCode
+    responses:
+      '200':
+        description: Per-organization outcome of the bulk write
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/FeatureFlagBulkResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '503':
+        description: PostgREST / mysticat not configured for this deployment
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - admin_key: [ ]
+  delete:
+    tags:
+      - organization
+    summary: Disable an organization feature flag for every organization onboarded to a product
+    description: |
+      Same enumeration and per-organization write as the `PUT` on this resource, but sets
+      `flag_value` to `false` for every organization - mirrors
+      `DELETE /organizations/{organizationId}/feature-flags/{product}/{flagName}`, run in bulk.
+      Admin only. No request body.
+    operationId: bulkDeleteOrganizationFeatureFlagByProductCode
+    responses:
+      '200':
+        description: Per-organization outcome of the bulk write
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/FeatureFlagBulkResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '503':
+        description: PostgREST / mysticat not configured for this deployment
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - admin_key: [ ]
+
+organization-feature-flags-bulk-by-brands:
+  parameters:
+    - $ref: './parameters.yaml#/organizationId'
+    - name: product
+      in: path
+      required: true
+      description: Product surface (`ASO` or `LLMO`)
+      schema:
+        $ref: './schemas.yaml#/FeatureFlagProduct'
+    - name: flagName
+      in: path
+      required: true
+      description: |
+        Stable flag key (`flag_name` in DB): lowercase snake_case, max 255 characters (`^[a-z][a-z0-9_]*$`).
+      schema:
+        type: string
+        pattern: '^[a-z][a-z0-9_]*$'
+        maxLength: 255
+    - name: brandIds
+      in: query
+      required: false
+      description: |
+        Optional comma-separated list of brand UUIDs to narrow the bulk write to. Every id must
+        belong to the path organization, or the request is rejected (404) before any write.
+        Omit to target every live (non-deleted) brand under the organization.
+      schema:
+        type: string
+  put:
+    tags:
+      - organization
+    summary: Enable a feature flag for every (or a selected set of) brand under one organization
+    description: |
+      Enumerates every live brand under the path organization (or only the brands named in
+      `brandIds`, each validated to belong to the organization), then upserts each brand's own
+      `feature_flags` override row and sets `flag_value` to `true` - the same brand-scoped write
+      `PUT /organizations/{organizationId}/feature-flags/{product}/{flagName}?brandId={brandId}`
+      performs, run once per brand server-side. Never writes the organization row itself - unlike
+      the organization-level bulk endpoint, a brand this endpoint reaches keeps its own override
+      even if the organization's own row later changes. A per-brand write failure is reported in
+      its own result entry and does not stop the remaining brands. Admin only. No request body.
+    operationId: bulkPutOrganizationFeatureFlagForBrands
+    responses:
+      '200':
+        description: Per-brand outcome of the bulk write
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/FeatureFlagBulkBrandResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: Organization not found, or a requested brand id is not found in the organization
+      '503':
+        description: PostgREST / mysticat not configured for this deployment
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - admin_key: [ ]
+  delete:
+    tags:
+      - organization
+    summary: Disable a feature flag for every (or a selected set of) brand under one organization
+    description: |
+      Same enumeration and per-brand write as the `PUT` on this resource, but sets `flag_value` to
+      `false` for every targeted brand - mirrors
+      `DELETE /organizations/{organizationId}/feature-flags/{product}/{flagName}?brandId={brandId}`,
+      run in bulk. Admin only. No request body.
+    operationId: bulkDeleteOrganizationFeatureFlagForBrands
+    responses:
+      '200':
+        description: Per-brand outcome of the bulk write
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/FeatureFlagBulkBrandResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: Organization not found, or a requested brand id is not found in the organization
+      '503':
+        description: PostgREST / mysticat not configured for this deployment
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - admin_key: [ ]
+
+

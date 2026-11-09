@@ -381,6 +381,10 @@ paths:
     $ref: './feature-flags-api.yaml#/organization-feature-flags'
   /organizations/{organizationId}/feature-flags/{product}/{flagName}:
     $ref: './feature-flags-api.yaml#/organization-feature-flag-by-product-and-name'
+  /organizations/by-product-code/{productCode}/feature-flags/{product}/{flagName}:
+    $ref: './feature-flags-api.yaml#/organization-feature-flags-bulk-by-product-code'
+  /organizations/{organizationId}/feature-flags/{product}/{flagName}/brands:
+    $ref: './feature-flags-api.yaml#/organization-feature-flags-bulk-by-brands'
 
   /organizations/{organizationId}/trial-users:
     $ref: './trial-users-api.yaml#/trial-users-by-organization'

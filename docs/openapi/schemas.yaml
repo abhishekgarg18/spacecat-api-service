@@ -6945,6 +6945,71 @@ FeatureFlagList:
   items:
     $ref: '#/FeatureFlag'
 
+FeatureFlagBulkResult:
+  type: object
+  description: One organization's outcome from a bulk feature-flag write.
+  required: [organizationId, success]
+  properties:
+    organizationId:
+      $ref: '#/Id'
+    success:
+      type: boolean
+    error:
+      description: Present only when success is false
+      type: string
+
+FeatureFlagBulkResponse:
+  type: object
+  description: Result of setting one feature flag's organization-row value for every organization
+    onboarded to a product.
+  required: [productCode, product, flagName, flagValue, results]
+  properties:
+    productCode:
+      type: string
+      enum: [ASO, LLMO]
+    product:
+      $ref: '#/FeatureFlagProduct'
+    flagName:
+      type: string
+    flagValue:
+      type: boolean
+    results:
+      type: array
+      items:
+        $ref: '#/FeatureFlagBulkResult'
+
+FeatureFlagBulkBrandResult:
+  type: object
+  description: One brand's outcome from a bulk feature-flag write.
+  required: [brandId, success]
+  properties:
+    brandId:
+      $ref: '#/Id'
+    success:
+      type: boolean
+    error:
+      description: Present only when success is false
+      type: string
+
+FeatureFlagBulkBrandResponse:
+  type: object
+  description: Result of setting one feature flag's brand-override row for every (or a selected
+    set of) brand under one organization.
+  required: [organizationId, product, flagName, flagValue, results]
+  properties:
+    organizationId:
+      $ref: '#/Id'
+    product:
+      $ref: '#/FeatureFlagProduct'
+    flagName:
+      type: string
+    flagValue:
+      type: boolean
+    results:
+      type: array
+      items:
+        $ref: '#/FeatureFlagBulkBrandResult'
+
 AgenticTrafficGlobalWeek:
   type: object
   description: Weekly aggregate global agentic traffic row from mysticat `agentic_traffic_global`

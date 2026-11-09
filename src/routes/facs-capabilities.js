@@ -176,6 +176,10 @@ const routeFacsCapabilities = {
     'PATCH /organizations/:organizationId/entitlements', // hasS2SAdminAccess (S2S-admin only)
     'PUT /organizations/:organizationId/feature-flags/:product/:flagName', // hasAdminAccess
     'DELETE /organizations/:organizationId/feature-flags/:product/:flagName', // hasAdminAccess
+    'PUT /organizations/by-product-code/:productCode/feature-flags/:product/:flagName', // hasAdminAccess (bulk)
+    'DELETE /organizations/by-product-code/:productCode/feature-flags/:product/:flagName', // hasAdminAccess (bulk)
+    'PUT /organizations/:organizationId/feature-flags/:product/:flagName/brands', // hasAdminAccess (bulk brands)
+    'DELETE /organizations/:organizationId/feature-flags/:product/:flagName/brands', // hasAdminAccess (bulk brands)
     'POST /plg/records', // hasAdminAccess
     'PATCH /plg/records/:plgOnboardingId', // hasAdminAccess
     'DELETE /plg/records/:plgOnboardingId', // hasAdminAccess

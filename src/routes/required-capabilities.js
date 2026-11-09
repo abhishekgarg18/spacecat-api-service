@@ -169,6 +169,12 @@ export const INTERNAL_ROUTES = [
   // Feature flags write - admin only, mysticat-backed org config
   'PUT /organizations/:organizationId/feature-flags/:product/:flagName',
   'DELETE /organizations/:organizationId/feature-flags/:product/:flagName',
+  // Bulk feature-flag write (admin only) - all organizations onboarded to a product, or all
+  // brands under one organization
+  'PUT /organizations/by-product-code/:productCode/feature-flags/:product/:flagName',
+  'DELETE /organizations/by-product-code/:productCode/feature-flags/:product/:flagName',
+  'PUT /organizations/:organizationId/feature-flags/:product/:flagName/brands',
+  'DELETE /organizations/:organizationId/feature-flags/:product/:flagName/brands',
 
   // IMS org access (delegation grants) - admin-only, cross-org grant management
   'POST /sites/:siteId/ims-org-access',

@@ -35,6 +35,7 @@ import { requireOrgCapability } from '../support/org-capability-gate.js';
 import { CAP_ORG_READ_ALL } from '../routes/capability-constants.js';
 import { filterSitesForProductCode, CUSTOMER_VISIBLE_TIERS, getEntitledProductCodes } from '../support/utils.js';
 import { resolveViewableSiteIds } from '../support/facs-site-visibility.js';
+import { fetchOrganizationsForProductCode as fetchOrgsEnrolledForProductCode } from '../support/organizations-by-product-code.js';
 import {
   ensureOrgEntitlement,
   resolveProductCode,
@@ -243,41 +244,15 @@ function OrganizationsController(ctx, env) {
    */
   /**
    * Collects the DISTINCT organizations that own at least one site enrolled (onboarded) for the
-   * given product code. Pages through Site.allByEnrollmentFiltered - a single
-   * sites -> site_enrollments!inner -> entitlements!inner query per page, range-paginated -
-   * rather than SiteEnrollment.allSiteIdsByProductCode, which is unpaginated and would silently
-   * truncate at the PostgREST row cap as enrollments grow.
+   * given product code. Thin wrapper over the shared `fetchOrganizationsForProductCode` (see
+   * `src/support/organizations-by-product-code.js` for the pagination logic itself) so this
+   * controller's two existing call sites below don't need to change.
    * @param {string} productCode - Product code (already validated/uppercased by the caller).
    * @returns {Promise<Array<object>>} Raw Organization model instances (not DTO'd).
    */
-  const fetchOrganizationsForProductCode = async (productCode) => {
-    const PAGE_SIZE = 1000;
-    const orgIds = new Set();
-    let cursor;
-    do {
-      // eslint-disable-next-line no-await-in-loop
-      const { data: sites, cursor: nextCursor } = await Site.allByEnrollmentFiltered(
-        { productCode },
-        { limit: PAGE_SIZE, cursor, returnCursor: true },
-      );
-      sites.forEach((site) => {
-        const orgId = site.getOrganizationId();
-        if (hasText(orgId)) {
-          orgIds.add(orgId);
-        }
-      });
-      cursor = nextCursor;
-    } while (cursor);
-
-    if (orgIds.size === 0) {
-      return [];
-    }
-
-    const { data: organizations } = await Organization.batchGetByKeys(
-      [...orgIds].map((organizationId) => ({ organizationId })),
-    );
-    return organizations;
-  };
+  const fetchOrganizationsForProductCode = (productCode) => (
+    fetchOrgsEnrolledForProductCode(dataAccess, productCode)
+  );
 
   const getByProductCode = async (context) => {
     const { log } = ctx;

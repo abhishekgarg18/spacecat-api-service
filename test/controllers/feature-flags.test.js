@@ -69,6 +69,10 @@ describe('FeatureFlagsController', () => {
     mockDataAccess = {
       Organization: {
         findById: sandbox.stub().resolves(mockOrganization),
+        batchGetByKeys: sandbox.stub().resolves({ data: [] }),
+      },
+      Site: {
+        allByEnrollmentFiltered: sandbox.stub().resolves({ data: [], cursor: undefined }),
       },
       services: {
         postgrestClient: { from: sandbox.stub() },
@@ -871,6 +875,340 @@ describe('FeatureFlagsController', () => {
         params: writeParams,
       });
       expect(res.status).to.equal(500);
+    });
+  });
+
+  describe('bulk feature-flag write by product code', () => {
+    const bulkParams = { productCode: 'LLMO', product: 'LLMO', flagName: 'beta' };
+    const orgA = 'a23e4567-e89b-42d3-a456-426614174000';
+    const orgB = 'b23e4567-e89b-42d3-a456-426614174000';
+
+    function stubEnrolledOrgs(orgIds) {
+      mockDataAccess.Site.allByEnrollmentFiltered = sandbox.stub().resolves({
+        data: orgIds.map((orgId) => ({ getOrganizationId: () => orgId })),
+        cursor: undefined,
+      });
+      mockDataAccess.Organization.batchGetByKeys = sandbox.stub().resolves({
+        data: orgIds.map((orgId) => ({ getId: () => orgId })),
+      });
+    }
+
+    [
+      ['bulkPutOrganizationFeatureFlagByProductCode', true],
+      ['bulkDeleteOrganizationFeatureFlagByProductCode', false],
+    ].forEach(([method, value]) => {
+      describe(method, () => {
+        it('returns 403 for non-admin', async () => {
+          mockHasAdmin.returns(false);
+          const res = await controller[method]({ ...baseCtx, params: bulkParams });
+          expect(res.status).to.equal(403);
+        });
+
+        it('returns 503 when PostgREST unavailable', async () => {
+          const res = await controller[method]({
+            ...baseCtx,
+            dataAccess: { ...mockDataAccess, services: {} },
+            params: bulkParams,
+          });
+          expect(res.status).to.equal(503);
+        });
+
+        it('returns 400 for an invalid product code', async () => {
+          const res = await controller[method]({
+            ...baseCtx,
+            params: { ...bulkParams, productCode: 'NOPE' },
+          });
+          expect(res.status).to.equal(400);
+        });
+
+        it('returns 400 when path product is invalid', async () => {
+          const res = await controller[method]({
+            ...baseCtx,
+            params: { ...bulkParams, product: 'ACO' },
+          });
+          expect(res.status).to.equal(400);
+        });
+
+        it('returns 400 when flag name is invalid', async () => {
+          const res = await controller[method]({
+            ...baseCtx,
+            params: { ...bulkParams, flagName: 'InvalidFlag' },
+          });
+          expect(res.status).to.equal(400);
+        });
+
+        it('returns 200 with an empty results array when no organization is onboarded', async () => {
+          stubEnrolledOrgs([]);
+          const res = await controller[method]({ ...baseCtx, params: bulkParams });
+          expect(res.status).to.equal(200);
+          const body = await res.json();
+          expect(body).to.deep.equal({
+            productCode: 'LLMO', product: 'LLMO', flagName: 'beta', flagValue: value, results: [],
+          });
+        });
+
+        it('writes the flag for every onboarded organization, each a separate result entry', async () => {
+          stubEnrolledOrgs([orgA, orgB]);
+          const insert = stubFlagWrite({
+            id: 'f1', organization_id: orgA, product: 'LLMO', flag_name: 'beta', flag_value: value,
+          });
+          const res = await controller[method]({ ...baseCtx, params: bulkParams });
+
+          expect(res.status).to.equal(200);
+          const body = await res.json();
+          expect(body.results).to.deep.equal([
+            { organizationId: orgA, success: true },
+            { organizationId: orgB, success: true },
+          ]);
+          expect(insert).to.have.been.calledTwice;
+          const writtenOrgIds = insert.getCalls().map((call) => call.args[0].organization_id);
+          expect(writtenOrgIds).to.have.members([orgA, orgB]);
+          const writtenValues = insert.getCalls().map((call) => call.args[0].flag_value);
+          expect(writtenValues.every((v) => v === value)).to.equal(true);
+        });
+
+        it('reports one organization\'s failure without aborting the others', async () => {
+          stubEnrolledOrgs([orgA, orgB]);
+          mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+            if (table !== 'feature_flags') {
+              throw new Error(`Unexpected table in test: ${table}`);
+            }
+            const eq3 = sandbox.stub().callsFake(() => {
+              throw new Error('transient storage error');
+            });
+            const eq2 = sandbox.stub().returns({ eq: eq3 });
+            const eq1 = sandbox.stub().returns({ eq: eq2 });
+            return { select: sandbox.stub().returns({ eq: eq1 }) };
+          });
+
+          const res = await controller[method]({ ...baseCtx, params: bulkParams });
+
+          expect(res.status).to.equal(200);
+          const body = await res.json();
+          expect(body.results).to.have.lengthOf(2);
+          expect(body.results.every((r) => r.success === false)).to.equal(true);
+          expect(body.results.every((r) => r.error === 'transient storage error')).to.equal(true);
+          expect(baseCtx.log.error).to.have.been.called;
+        });
+
+        it('returns 500 when the organization enumeration itself throws', async () => {
+          mockDataAccess.Site.allByEnrollmentFiltered = sandbox.stub().rejects(new Error('enumeration down'));
+          const res = await controller[method]({ ...baseCtx, params: bulkParams });
+          expect(res.status).to.equal(500);
+        });
+      });
+    });
+  });
+
+  describe('bulk feature-flag write for all (or selected) brands under one organization', () => {
+    const bulkBrandParams = { organizationId, product: 'LLMO', flagName: 'beta' };
+    const liveBrandA = 'c23e4567-e89b-42d3-a456-426614174000';
+    const liveBrandB = 'd23e4567-e89b-42d3-a456-426614174000';
+
+    function brandListChain(rows) {
+      const chain = {};
+      chain.select = sandbox.stub().returns(chain);
+      chain.eq = sandbox.stub().returns(chain);
+      chain.order = sandbox.stub().returns(chain);
+      chain.neq = sandbox.stub().returns(chain);
+      chain.in = sandbox.stub().returns(chain);
+      chain.then = (resolve) => Promise.resolve({ data: rows, error: null }).then(resolve);
+      return chain;
+    }
+
+    function stubBrandsOfOrg(brandIds) {
+      const rows = brandIds.map((id) => ({ id, name: id, status: 'active' }));
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+        if (table === 'brands') {
+          return brandListChain(rows);
+        }
+        throw new Error(`Unexpected table in test: ${table}`);
+      });
+    }
+
+    /**
+     * Same read-then-insert chain `stubFlagWrite` wires onto `from`, but returned as a plain
+     * `{ select, insert }` object instead of unconditionally replacing `from` -- so a test here
+     * can dispatch 'brands' to a different chain while 'feature_flags' still gets this one.
+     */
+    function flagWriteChain(row) {
+      const eq3 = sandbox.stub().resolves({ data: [], error: null });
+      const eq2 = sandbox.stub().returns({ eq: eq3 });
+      const eq1 = sandbox.stub().returns({ eq: eq2 });
+      const select = sandbox.stub().returns({ eq: eq1 });
+      const single = sandbox.stub().resolves({ data: row, error: null });
+      const insert = sandbox.stub().returns({ select: sandbox.stub().returns({ single }) });
+      return { select, insert };
+    }
+
+    [
+      ['bulkPutOrganizationFeatureFlagForBrands', true],
+      ['bulkDeleteOrganizationFeatureFlagForBrands', false],
+    ].forEach(([method, value]) => {
+      describe(method, () => {
+        it('returns 403 for non-admin', async () => {
+          mockHasAdmin.returns(false);
+          const res = await controller[method]({ ...baseCtx, params: bulkBrandParams });
+          expect(res.status).to.equal(403);
+        });
+
+        it('returns 503 when PostgREST unavailable', async () => {
+          const res = await controller[method]({
+            ...baseCtx,
+            dataAccess: { ...mockDataAccess, services: {} },
+            params: bulkBrandParams,
+          });
+          expect(res.status).to.equal(503);
+        });
+
+        it('returns 400 when organizationId is not a UUID', async () => {
+          const res = await controller[method]({
+            ...baseCtx,
+            params: { ...bulkBrandParams, organizationId: 'nope' },
+          });
+          expect(res.status).to.equal(400);
+        });
+
+        it('returns 400 when path product is invalid', async () => {
+          const res = await controller[method]({
+            ...baseCtx,
+            params: { ...bulkBrandParams, product: 'ACO' },
+          });
+          expect(res.status).to.equal(400);
+        });
+
+        it('returns 400 when flag name is invalid', async () => {
+          const res = await controller[method]({
+            ...baseCtx,
+            params: { ...bulkBrandParams, flagName: 'InvalidFlag' },
+          });
+          expect(res.status).to.equal(400);
+        });
+
+        it('returns 404 when organization not found', async () => {
+          mockDataAccess.Organization.findById.resolves(null);
+          const res = await controller[method]({ ...baseCtx, params: bulkBrandParams });
+          expect(res.status).to.equal(404);
+        });
+
+        it('returns 200 with an empty results array when the organization has no live brands', async () => {
+          stubBrandsOfOrg([]);
+          const res = await controller[method]({ ...baseCtx, params: bulkBrandParams });
+          expect(res.status).to.equal(200);
+          const body = await res.json();
+          expect(body).to.deep.equal({
+            organizationId, product: 'LLMO', flagName: 'beta', flagValue: value, results: [],
+          });
+        });
+
+        it('writes the flag for every live brand under the organization, each its own result entry', async () => {
+          const rows = [liveBrandA, liveBrandB].map((id) => ({ id, name: id, status: 'active' }));
+          const brandsChain = brandListChain(rows);
+          const flagWrite = flagWriteChain({
+            id: 'f1', organization_id: organizationId, product: 'LLMO', flag_name: 'beta', flag_value: value,
+          });
+          mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+            if (table === 'brands') {
+              return brandsChain;
+            }
+            if (table === 'feature_flags') {
+              return flagWrite;
+            }
+            throw new Error(`Unexpected table in test: ${table}`);
+          });
+
+          const res = await controller[method]({ ...baseCtx, params: bulkBrandParams });
+
+          expect(res.status).to.equal(200);
+          const body = await res.json();
+          expect(body.results).to.deep.equal([
+            { brandId: liveBrandA, success: true },
+            { brandId: liveBrandB, success: true },
+          ]);
+          const writtenBrandIds = flagWrite.insert.getCalls().map((call) => call.args[0].brand_id);
+          expect(writtenBrandIds).to.have.members([liveBrandA, liveBrandB]);
+        });
+
+        it('rejects with 400 when a requested brandId is not a valid UUID', async () => {
+          const res = await controller[method]({
+            ...baseCtx,
+            params: bulkBrandParams,
+            invocation: { event: { rawQueryString: 'brandIds=not-a-uuid' } },
+          });
+          expect(res.status).to.equal(400);
+        });
+
+        it('rejects with 404 when a requested brandId does not belong to the organization', async () => {
+          stubBrandsOfOrg([liveBrandA]);
+          const res = await controller[method]({
+            ...baseCtx,
+            params: bulkBrandParams,
+            invocation: { event: { rawQueryString: `brandIds=${liveBrandA},${liveBrandB}` } },
+          });
+          expect(res.status).to.equal(404);
+        });
+
+        it('narrows to only the requested brandIds, verified owned by the organization', async () => {
+          const flagWrite = flagWriteChain({
+            id: 'f1', organization_id: organizationId, product: 'LLMO', flag_name: 'beta', flag_value: value,
+          });
+          mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+            if (table === 'brands') {
+              return brandListChain([{ id: liveBrandA }]);
+            }
+            if (table === 'feature_flags') {
+              return flagWrite;
+            }
+            throw new Error(`Unexpected table in test: ${table}`);
+          });
+
+          const res = await controller[method]({
+            ...baseCtx,
+            params: bulkBrandParams,
+            invocation: { event: { rawQueryString: `brandIds=${liveBrandA}` } },
+          });
+
+          expect(res.status).to.equal(200);
+          const body = await res.json();
+          expect(body.results).to.deep.equal([{ brandId: liveBrandA, success: true }]);
+        });
+
+        it('reports one brand\'s failure without aborting the others', async () => {
+          mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+            if (table === 'brands') {
+              return brandListChain([liveBrandA, liveBrandB].map((id) => ({ id, name: id, status: 'active' })));
+            }
+            if (table === 'feature_flags') {
+              const eq3 = sandbox.stub().callsFake(() => {
+                throw new Error('transient storage error');
+              });
+              const eq2 = sandbox.stub().returns({ eq: eq3 });
+              const eq1 = sandbox.stub().returns({ eq: eq2 });
+              return { select: sandbox.stub().returns({ eq: eq1 }) };
+            }
+            throw new Error(`Unexpected table in test: ${table}`);
+          });
+
+          const res = await controller[method]({ ...baseCtx, params: bulkBrandParams });
+
+          expect(res.status).to.equal(200);
+          const body = await res.json();
+          expect(body.results).to.have.lengthOf(2);
+          expect(body.results.every((r) => r.success === false)).to.equal(true);
+          expect(baseCtx.log.error).to.have.been.called;
+        });
+
+        it('returns 500 when brand enumeration itself throws', async () => {
+          mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+            if (table === 'brands') {
+              throw new Error('brands storage unavailable');
+            }
+            return { select: sandbox.stub() };
+          });
+          const res = await controller[method]({ ...baseCtx, params: bulkBrandParams });
+          expect(res.status).to.equal(500);
+        });
+      });
     });
   });
 });

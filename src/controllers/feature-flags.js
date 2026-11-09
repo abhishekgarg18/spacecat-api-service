@@ -19,14 +19,18 @@ import {
   createResponse,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
+  hasText,
   isNonEmptyObject,
   isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 import { FeatureFlagDto } from '../dto/feature-flag.js';
 import AccessControlUtil from '../support/access-control-util.js';
 import { isFacsRebacResource } from '../routes/facs-capabilities.js';
 import { listViewableResourceIds } from '../support/state-access-mapping-utils.js';
+import { fetchOrganizationsForProductCode } from '../support/organizations-by-product-code.js';
+import { listBrands } from '../support/brands-storage.js';
 import {
   isValidFeatureFlagName,
   listFeatureFlagsByOrgAndProduct,
@@ -108,6 +112,19 @@ function parseWriteTarget(context) {
   }
 
   return { organizationId, pathProductNorm, flagName };
+}
+
+/**
+ * @param {unknown} raw - Product code from the path, any casing
+ * @returns {object} `{ productCode }`, or an error response object from `badRequest`.
+ */
+function parseProductCode(raw) {
+  const productCode = String(raw ?? '').trim().toUpperCase();
+  const validProductCodes = Object.values(EntitlementModel.PRODUCT_CODES);
+  if (!hasText(productCode) || !validProductCodes.includes(productCode)) {
+    return { error: badRequest(`Invalid product code. Allowed values: ${validProductCodes.join(', ')}`) };
+  }
+  return { productCode };
 }
 
 /**
@@ -332,10 +349,229 @@ function FeatureFlagsController(ctx) {
     'disabling',
   );
 
+  /**
+   * Flips one feature flag's organization-row value for every organization onboarded to
+   * `productCode` -- the "bulk enable/disable for all brands" admin tool (mysticat-architecture#207
+   * item 4): every existing feature-flag write took a single organizationId, so flipping a flag
+   * fleet-wide meant looping the single-org PUT/DELETE by hand, one HTTP call per org. Reuses the
+   * same org enumeration `GET /organizations/by-product-code/:productCode` already serves
+   * (`fetchOrganizationsForProductCode`), then calls the shared `upsertFeatureFlag` directly per
+   * org (no re-entrant HTTP, no per-call auth round trip). Never touches a brand-level override
+   * row.
+   *
+   * One organization's failure does not abort the rest -- `Promise.allSettled` -- and is reported
+   * in that organization's own result entry, so a partial failure is visible rather than silently
+   * dropped or aborting an otherwise-successful bulk flip.
+   */
+  const bulkPersistFlag = async (context, value, logVerb) => {
+    if (!accessControlUtil.hasAdminAccess()) {
+      return forbidden('Only admins can set organization feature flags');
+    }
+    const unavailable = requirePostgrest(context);
+    if (unavailable) {
+      return unavailable;
+    }
+
+    const {
+      productCode: rawProductCode,
+      product: pathProduct,
+      flagName: rawFlagName,
+    } = context.params;
+    const productCodeResult = parseProductCode(rawProductCode);
+    if (productCodeResult.error) {
+      return productCodeResult.error;
+    }
+    const { productCode } = productCodeResult;
+
+    let flagName = rawFlagName;
+    try {
+      flagName = decodeURIComponent(rawFlagName);
+    } catch {
+      flagName = rawFlagName;
+    }
+    const pathProductNorm = normalizeFeatureFlagProduct(pathProduct);
+    if (!pathProductNorm) {
+      return badRequest('Path parameter "product" must be ASO or LLMO');
+    }
+    if (!isValidFeatureFlagName(flagName)) {
+      return badRequest(
+        'Invalid flag name: use non-empty lowercase snake_case (^[a-z][a-z0-9_]*$), max 255 characters',
+      );
+    }
+
+    try {
+      const { postgrestClient } = context.dataAccess.services;
+      const organizations = await fetchOrganizationsForProductCode(
+        context.dataAccess,
+        productCode,
+      );
+      const updatedBy = resolveUpdatedBy(context);
+
+      const outcomes = await Promise.allSettled(organizations.map((organization) => (
+        upsertFeatureFlag({
+          organizationId: organization.getId(),
+          product: pathProductNorm,
+          flagName,
+          value,
+          updatedBy,
+          postgrestClient,
+        })
+      )));
+
+      const results = outcomes.map((outcome, i) => (
+        outcome.status === 'fulfilled'
+          ? { organizationId: organizations[i].getId(), success: true }
+          : {
+            organizationId: organizations[i].getId(),
+            success: false,
+            error: outcome.reason?.message || 'Unknown error',
+          }
+      ));
+
+      const failedCount = results.filter((r) => !r.success).length;
+      if (failedCount > 0) {
+        context.log.error(`Bulk ${logVerb} feature flag ${pathProductNorm}/${flagName} for product code ${productCode}: ${failedCount}/${results.length} organization(s) failed`);
+      }
+
+      return ok({
+        productCode, product: pathProductNorm, flagName, flagValue: value, results,
+      });
+    } catch (e) {
+      context.log.error(`Error bulk ${logVerb} feature flag for product code ${productCode}: ${e.message}`);
+      return internalServerError('Failed to bulk update feature flag');
+    }
+  };
+
+  const bulkPutOrganizationFeatureFlagByProductCode = async (context) => bulkPersistFlag(
+    context,
+    true,
+    'enabling',
+  );
+
+  const bulkDeleteOrganizationFeatureFlagByProductCode = async (context) => bulkPersistFlag(
+    context,
+    false,
+    'disabling',
+  );
+
+  /**
+   * Flips one feature flag's row for every brand under one organization -- the brand-scoped
+   * sibling of `bulkPersistFlag` above, which only ever reaches the organization row (a brand
+   * with its own override row is unaffected by it). A query param `brandIds` (comma-separated
+   * UUIDs) narrows the target to only those brands; every given id must belong to the path
+   * organization or the whole request is rejected (404) before any write -- an all-or-nothing
+   * input-validation failure, unlike a per-brand write failure below, which is isolated to that
+   * brand's own result entry and never aborts the rest. Omitting `brandIds` targets every live
+   * (non-deleted) brand under the organization.
+   */
+  const bulkPersistFlagForBrands = async (context, value, logVerb) => {
+    if (!accessControlUtil.hasAdminAccess()) {
+      return forbidden('Only admins can set organization feature flags');
+    }
+    const unavailable = requirePostgrest(context);
+    if (unavailable) {
+      return unavailable;
+    }
+
+    const target = parseWriteTarget(context);
+    if (!('pathProductNorm' in target)) {
+      return target;
+    }
+    const { organizationId, pathProductNorm, flagName } = target;
+
+    try {
+      const organization = await Organization.findById(organizationId);
+      if (!organization) {
+        return notFound('Organization not found');
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+      const query = getQueryParams(context);
+      let brandIds;
+      if (hasText(query.brandIds)) {
+        const requested = query.brandIds.split(',')
+          .map((id) => id.trim().toLowerCase())
+          .filter(Boolean);
+        const invalid = requested.filter((id) => !isValidUUID(id));
+        if (invalid.length > 0) {
+          return badRequest(`Invalid brand id(s): ${invalid.join(', ')}`);
+        }
+        const { data: ownedBrands, error: brandError } = await postgrestClient
+          .from('brands')
+          .select('id')
+          .in('id', requested)
+          .eq('organization_id', organizationId);
+        if (brandError) {
+          throw new Error(`Failed to verify brand ownership: ${brandError.message}`);
+        }
+        const ownedIds = new Set((ownedBrands ?? []).map((b) => b.id));
+        const notOwned = requested.filter((id) => !ownedIds.has(id));
+        if (notOwned.length > 0) {
+          return notFound(`Brand(s) not found in organization: ${notOwned.join(', ')}`);
+        }
+        brandIds = requested;
+      } else {
+        const brands = await listBrands(organizationId, postgrestClient);
+        brandIds = brands.map((b) => b.id);
+      }
+
+      const updatedBy = resolveUpdatedBy(context);
+      const outcomes = await Promise.allSettled(brandIds.map((brandId) => (
+        upsertFeatureFlag({
+          organizationId,
+          product: pathProductNorm,
+          flagName,
+          value,
+          updatedBy,
+          brandId,
+          postgrestClient,
+        })
+      )));
+
+      const results = outcomes.map((outcome, i) => (
+        outcome.status === 'fulfilled'
+          ? { brandId: brandIds[i], success: true }
+          : {
+            brandId: brandIds[i],
+            success: false,
+            error: outcome.reason?.message || 'Unknown error',
+          }
+      ));
+
+      const failedCount = results.filter((r) => !r.success).length;
+      if (failedCount > 0) {
+        context.log.error(`Bulk ${logVerb} feature flag ${pathProductNorm}/${flagName} for org ${organizationId} brands: ${failedCount}/${results.length} brand(s) failed`);
+      }
+
+      return ok({
+        organizationId, product: pathProductNorm, flagName, flagValue: value, results,
+      });
+    } catch (e) {
+      context.log.error(`Error bulk ${logVerb} feature flag for org ${organizationId} brands: ${e.message}`);
+      return internalServerError('Failed to bulk update feature flag for brands');
+    }
+  };
+
+  const bulkPutOrganizationFeatureFlagForBrands = async (context) => bulkPersistFlagForBrands(
+    context,
+    true,
+    'enabling',
+  );
+
+  const bulkDeleteOrganizationFeatureFlagForBrands = async (context) => bulkPersistFlagForBrands(
+    context,
+    false,
+    'disabling',
+  );
+
   return {
     listByOrganization,
     putByOrganizationProductAndName,
     deleteByOrganizationProductAndName,
+    bulkPutOrganizationFeatureFlagByProductCode,
+    bulkDeleteOrganizationFeatureFlagByProductCode,
+    bulkPutOrganizationFeatureFlagForBrands,
+    bulkDeleteOrganizationFeatureFlagForBrands,
   };
 }
 
