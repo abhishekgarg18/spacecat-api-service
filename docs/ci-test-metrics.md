@@ -54,12 +54,12 @@ numbers. They change only in a dedicated, reviewed change.
 
 | Lane | Metric | Baseline (median) | Tolerance (relative / absolute) | Ceiling | Hard `maximum` |
 | --- | --- | --- | --- | --- | --- |
-| unit | Runtime | 186 s | 15% / 5 s | 213.9 s | 213.9 s |
-| unit | Peak process-tree PSS | 10.19 GB (9.49 GiB) | 10% / 200 MB | 11.21 GB (10.4 GiB) | 11.2 GB |
-| integration | Runtime | 1008 s | 20% / 10 s | 1209.6 s | 1209.6 s |
-| integration | Peak process-tree PSS | 1.49 GB (1.39 GiB) | 10% / 50 MB | 1.64 GB (1.53 GiB) | 1.64 GB |
+| unit | Runtime | 190 s | 27% / 5 s | 241.3 s | 241 s |
+| unit | Peak process-tree PSS | 10.20 GB (9.50 GiB) | 15% / 200 MB | 11.73 GB (10.9 GiB) | 11.64 GB (10.8 GiB) |
+| integration | Runtime | 1032 s | 24% / 10 s | 1279.7 s | 1275 s |
+| integration | Peak process-tree PSS | 1.50 GB (1.40 GiB) | 17% / 50 MB | 1.76 GB (1.63 GiB) | 1.75 GB (1.63 GiB) |
 
-The ceiling column is the formula value; the effective limit is the lower of it and the hard `maximum`.
+The ceiling column is the formula value. The tolerance is derived from `maximum` (rounded up to a whole percent), so the hard `maximum` is the limit that actually applies in every row.
 
 A breach is `observed > maximum`, or `observed > baseline + max(absolute, baseline x
 relative)`; see the [pinned shared guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/b9fd2e20757120c1e45fee9784eca921f2660df1/docs/test-metrics.md#reviewed-baselines-and-rollout).
@@ -71,16 +71,39 @@ during the warn period.
 
 ### How the numbers were derived (and how to re-baseline)
 
-The baselines are the medians of the 19 successful `main` push runs of `ci.yaml`
-from run `40863016294` to `41456783282` (2026-10-29 to 2026-11-02, same runner,
-Node and configuration fingerprint). From each run's `test-metrics-unit-ci-1` and
-`test-metrics-it-postgres-1` artifact (`*.result.json`) take `duration_ms` and
-`memory.sampled_peak_pss_bytes`; round runtime to the second and memory to 10 MB.
-Each tolerance is chosen so the ceiling sits about 8-10% above the slowest or
-largest ordinary run: unit 10.4% (runtime) and 8.2% (memory), integration 8.6% and
-7.8%. Re-baseline the same way, only from runs with the same Node, runner and
-fingerprint. A regression smaller than the tolerance passes; that is the accepted
-blind spot of a fixed gate.
+The baselines are the medians of the 25 successful `main` push runs of `ci.yaml`
+from run `40863016294` to `41616804704` (2026-10-29 to 2026-11-03, same runner, Node
+and configuration fingerprint in both lanes). From each run's `test-metrics-unit-ci-1`
+and `test-metrics-it-postgres-1` artifact (`*.result.json`) take `duration_ms` and
+`memory.sampled_peak_pss_bytes` (a run whose only memory flaw is the end-of-run PSS gap
+fixed in mysticat-ci#15 counts as complete). Round the median runtime to the second and
+memory to 10 MB. The hard `maximum` is the **worst run of the window plus 10%**, rounded
+up to the second or 10 MB, and the relative tolerance is the smallest whole percent that
+puts the formula ceiling at or above it.
+
+| Lane | Metric | Worst run in the window | `maximum` |
+| --- | --- | --- | --- |
+| unit | Runtime | 218,865 ms | 241,000 ms |
+| unit | Peak PSS | 10,574,301,184 B | 11,640,000,000 B |
+| integration | Runtime | 1,158,405 ms | 1,275,000 ms |
+| integration | Peak PSS | 1,586,883,584 B | 1,750,000,000 B |
+
+That leaves about 27% (unit runtime), 14% (unit memory), 24% (integration runtime) and
+17% (integration memory) above the baselines. Against the six newest runs of the window,
+whose medians are higher than the whole-window ones, the room is smaller: about 26%, 14%,
+**16%** and 15%, so the integration runtime is the first limit to watch. A regression smaller than that passes;
+that is the accepted blind spot of a fixed gate, and it is the price of not blocking
+honest PRs on runner noise. The first calibration used 19 runs and sat only 8-10% above
+its worst run; a later run then took 219 s against a 213.9 s ceiling, which is why the
+window was widened. The suites also grow with the code (the integration median rose
+from about 1008 s to about 1096 s within a day), so expect a dedicated re-baseline
+after large test additions. Re-baseline the same way, only from runs with the same
+Node, runner and fingerprint, and keep this table and run range in step with the file.
+
+Re-baseline when either of these holds, checked from the `test-metrics-*` artifacts of the
+last 10 successful `main` runs: the median of a metric reaches 90% of its `maximum`, or two
+ordinary runs breach it within a week. The people who watch this and approve a change are
+the owners decided in [#341](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/341).
 
 ### What makes a baseline incompatible
 

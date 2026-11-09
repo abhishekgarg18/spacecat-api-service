@@ -13,16 +13,16 @@
       "configuration_sha256": "f8b64a4709a62cef71ab034a8018e5d1fbe44104d68fd9f723d064aac923dead",
       "metrics": {
         "duration_ms": {
-          "baseline": 186000,
-          "relative_tolerance": 0.15,
+          "baseline": 190000,
+          "relative_tolerance": 0.27,
           "absolute_tolerance": 5000,
-          "maximum": 213900
+          "maximum": 241000
         },
         "peak_pss_bytes": {
-          "baseline": 10190000000,
-          "relative_tolerance": 0.1,
+          "baseline": 10200000000,
+          "relative_tolerance": 0.15,
           "absolute_tolerance": 200000000,
-          "maximum": 11200000000
+          "maximum": 11640000000
         }
       }
     },
@@ -38,16 +38,16 @@
       "configuration_sha256": "f9b51d84fc0ca6f23b66d80a1ef40771ce1d29608a1e321ca57eb018edc12cee",
       "metrics": {
         "duration_ms": {
-          "baseline": 1008000,
-          "relative_tolerance": 0.2,
+          "baseline": 1032000,
+          "relative_tolerance": 0.24,
           "absolute_tolerance": 10000,
-          "maximum": 1209600
+          "maximum": 1275000
         },
         "peak_pss_bytes": {
-          "baseline": 1490000000,
-          "relative_tolerance": 0.1,
+          "baseline": 1500000000,
+          "relative_tolerance": 0.17,
           "absolute_tolerance": 50000000,
-          "maximum": 1639000000
+          "maximum": 1750000000
         }
       }
     }

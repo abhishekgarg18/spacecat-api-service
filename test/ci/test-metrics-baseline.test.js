@@ -98,6 +98,10 @@ describe('CI test metrics baseline', () => {
         // Headroom, so a maximum at the median cannot breach about half of ordinary runs.
         expect(budget.maximum, `${lane.suite} ${metric}.maximum needs at least 5% headroom`)
           .to.be.at.least(budget.baseline * 1.05);
+        // A cap: widening a ceiling must be a deliberate edit of this test, not a quiet number
+        // change.
+        expect(budget.maximum, `${lane.suite} ${metric}.maximum is at most 35% above the baseline`)
+          .to.be.at.most(budget.baseline * 1.35);
         expect(budget.maximum, `${lane.suite} ${metric}.maximum must not exceed the tolerance band`)
           .to.be.at.most(Math.round(ceiling));
       });
