@@ -2108,6 +2108,29 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
   } : null;
 }
 
+export async function isImeBrandSiteMember(organizationId, brandId, siteId, postgrestClient) {
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .select('id, status, site_id, brand_sites(site_id)')
+    .eq('organization_id', organizationId)
+    .eq('id', brandId)
+    .maybeSingle();
+  if (error) {
+    throw brandLookupError('Failed to read IME brand membership', error);
+  }
+  if (!data) {
+    return false;
+  }
+  if (!hasText(data.id) || data.id.toLowerCase() !== brandId.toLowerCase()
+    || !hasText(data.status) || !Array.isArray(data.brand_sites)
+    || data.brand_sites.some((row) => !hasText(row?.site_id))) {
+    throw brandLookupError('Malformed IME brand membership', null);
+  }
+  // IME accepts raw secondary links, not the product-visible projection.
+  return data.status !== 'deleted'
+    && (data.site_id === siteId || data.brand_sites.some((row) => row.site_id === siteId));
+}
+
 /**
  * Organization-scoped primary and product-visible linked membership, without
  * loading configuration collections or expanding URLs into the full brand DTO.

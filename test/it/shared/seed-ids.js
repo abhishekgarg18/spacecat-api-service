@@ -39,6 +39,7 @@ export const SITE_3_BASE_URL = 'https://site3-denied.example.com';
 export const UNBOUND_PROFILE_SITE_ID = 'ab840600-0000-4000-8000-000000000001';
 
 export const GEO_EXP_1_ID = 'ea111111-1111-4111-b111-111111111111';
+export const GEO_EXP_PUBLISHING_SCOPE_ID = 'ea944900-0000-4000-8000-000000000001';
 export const GEO_EXP_3_ID = 'ea333333-3333-4333-b333-333333333333';
 // IN_PROGRESS fixtures (SITE_1) for the auto-extend enable/disable endpoints: one before the
 // extension starts, one inside an extension window.

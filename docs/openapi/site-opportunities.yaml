@@ -993,10 +993,20 @@ site-geo-experiment:
       also fetched from S3 and returned in the `insights` field. Overall is returned by
       default. Explicit `sources` returns only requested reports: source names omit
       Overall, `overall` selects Overall, and `all` selects Overall plus all stored categories.
+      `includePublishingScope=true` includes live selected-brand membership for IME
+      delivery. Controller-produced publishing-scope responses, including
+      authority-unavailable errors, use Cache-Control no-store.
     tags:
       - geo-experiments
     parameters:
       - $ref: './parameters.yaml#/geoExperimentSources'
+      - name: includePublishingScope
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: ['true', 'false']
+        description: Include authoritative selected-brand raw site membership, without caching.
       - name: includeInsights
         in: query
         required: false
@@ -1139,6 +1149,23 @@ site-geo-experiment:
         $ref: './responses.yaml#/403'
       '404':
         $ref: './responses.yaml#/404'
+      '503':
+        description: Experiment publishing authority is unavailable when includePublishingScope=true.
+        headers:
+          Cache-Control:
+            schema:
+              type: string
+              example: no-store
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - message
+              properties:
+                message:
+                  type: string
+                  example: Experiment publishing scope unavailable
     security:
       - session_token: [ ]
 
@@ -1850,6 +1877,8 @@ GeoExperiment:
         - string
         - 'null'
       description: DRS schedule ID for the post-analysis phase
+    publishingScope:
+      $ref: './schemas.yaml#/GeoExperimentPublishingScope'
     suggestionIds:
       type: array
       items:

@@ -1,3 +1,23 @@
+GeoExperimentPublishingScope:
+  type: object
+  additionalProperties: false
+  required: [organizationId, brandId, isMember]
+  description: |
+    Live selected-brand membership for IME publishing. Membership alone does not
+    authorize delivery: the consumer must also validate persisted source and schedule
+    lineage against the experiment. Unavailable authority returns an error, not membership.
+  properties:
+    organizationId:
+      type: string
+      format: uuid
+    brandId:
+      type: [string, 'null']
+      format: uuid
+      description: Valid selected metadata.brandId, or null when no valid selection exists.
+    isMember:
+      type: boolean
+      description: Selected non-deleted brand owns or has a raw link to this site in its organization.
+
 SerenityWorkspacePermissions:
   type: object
   additionalProperties: false

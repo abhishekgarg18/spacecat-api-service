@@ -65,6 +65,7 @@ import {
   SUGGESTION_CLAIM_LOOKUP,
 } from '../support/lookup-by-topic.js';
 import { requirePostgrestClient } from '../support/postgrest-availability.js';
+import { isImeBrandSiteMember } from '../support/brands-storage.js';
 import {
   CHATGPT_PAID_ELIGIBILITY_METADATA_KEY,
   evaluateChatgptPaidEligibility,
@@ -3618,7 +3619,7 @@ function SuggestionsController(ctx, sqs, env) {
   /**
    * Returns the full details of a geo experiment, including jobs summary and prompts.
    */
-  const getGeoExperiment = async (context) => {
+  const readGeoExperiment = async (context) => {
     const { siteId, geoExperimentId } = context.params;
 
     if (!isValidUUID(siteId)) {
@@ -3626,6 +3627,10 @@ function SuggestionsController(ctx, sqs, env) {
     }
     if (!isValidUUID(geoExperimentId)) {
       return badRequest('GeoExperiment ID required');
+    }
+    const scopeOption = context.data?.includePublishingScope;
+    if (scopeOption !== undefined && !['true', 'false'].includes(scopeOption)) {
+      return badRequest('includePublishingScope must be true or false');
     }
     const includeInsights = context.data?.includeInsights === 'true';
     const { sources, error: sourcesError } = parseInsightsSources(context.data?.sources);
@@ -3648,6 +3653,32 @@ function SuggestionsController(ctx, sqs, env) {
     const geoExperiment = await GeoExperiment.findById(geoExperimentId);
     if (!geoExperiment || geoExperiment.getSiteId() !== siteId) {
       return notFound('GeoExperiment not found');
+    }
+
+    let publishingScope;
+    if (scopeOption === 'true') {
+      const organizationId = site.getOrganizationId();
+      if (!isValidUUID(organizationId)) {
+        throw new Error('Experiment site has no valid owning organization');
+      }
+      const selectedBrandId = geoExperiment.getMetadata()?.brandId;
+      const brandId = isValidUUID(selectedBrandId) ? selectedBrandId : null;
+      publishingScope = { organizationId, brandId, isMember: false };
+      if (brandId) {
+        const client = context.dataAccess?.services?.postgrestClient;
+        const unavailable = requirePostgrestClient(client, {
+          errorMessage: 'Experiment publishing scope unavailable',
+        });
+        if (unavailable) {
+          return unavailable;
+        }
+        publishingScope.isMember = await isImeBrandSiteMember(
+          organizationId,
+          brandId,
+          siteId,
+          client,
+        );
+      }
     }
 
     // Fetch prompts from S3
@@ -3705,7 +3736,25 @@ function SuggestionsController(ctx, sqs, env) {
       ...GeoExperimentDto.toJSON(geoExperiment),
       prompts,
       ...(includeInsights ? { insights } : {}),
+      ...(publishingScope ? { publishingScope } : {}),
     });
+  };
+
+  const getGeoExperiment = async (context) => {
+    let response;
+    try {
+      response = await readGeoExperiment(context);
+    } catch (error) {
+      if (context.data?.includePublishingScope !== 'true') {
+        throw error;
+      }
+      context.log.error('[geo-experiment] Publishing scope unavailable', { error: error.name });
+      response = createResponse({ message: 'Experiment publishing scope unavailable' }, 503);
+    }
+    if (context.data?.includePublishingScope !== undefined) {
+      response.headers.set('Cache-Control', 'no-store');
+    }
+    return response;
   };
 
   /**

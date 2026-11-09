@@ -29,6 +29,8 @@ import {
   BRAND_1_ID,
   FACS_OTHER_BRAND_ID,
   FLAT_MODE_BRAND_ID,
+  GEO_EXP_PUBLISHING_SCOPE_ID,
+  MARKET_SITE_1_ID,
   ORG_1_ID,
   SITE_1_ID,
   SITE_2_ID,
@@ -432,6 +434,19 @@ async function seed() {
 
 export async function seedGeoExperimentFixture() {
   await insertRows('geo_experiments', geoExperiments);
+}
+
+export async function seedGeoExperimentPublishingScopeFixture(brandId = BRAND_1_ID) {
+  await insertRows('geo_experiments', [{
+    ...geoExperiments[0],
+    id: GEO_EXP_PUBLISHING_SCOPE_ID,
+    site_id: MARKET_SITE_1_ID,
+    opportunity_id: null,
+    prompts_location: null,
+    insights_location: null,
+    insights_list: [],
+    metadata: { brandId },
+  }]);
 }
 
 /**
