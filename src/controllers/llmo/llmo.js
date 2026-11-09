@@ -1461,87 +1461,6 @@ function LlmoController(ctx) {
     }
   };
 
-  // Updates a single row in an LLMO XLSX data sheet stored in SharePoint.
-  // Round-trips the workbook (read → modify → upload → publish), so this is
-  // intended for low-frequency UI edits (e.g. soft-delete on Strategic Recommendations).
-  const patchLlmoDataRow = async (context) => {
-    const { log, env } = context;
-    const { siteId, sheetType, dataSource } = context.params;
-    const { data } = context;
-
-    try {
-      const siteValidation = await getSiteAndValidateLlmo(context);
-      if (siteValidation.status) {
-        return siteValidation;
-      }
-      const { llmoConfig } = siteValidation;
-
-      if (!hasText(dataSource)) {
-        return badRequest('dataSource path parameter is required');
-      }
-      // Reject path-traversal attempts before concatenating into SharePoint or admin.hlx.page URLs.
-      if (!isSafePathSegment(dataSource)) {
-        return badRequest('dataSource must contain only alphanumerics, hyphen, and underscore');
-      }
-      if (sheetType !== undefined && !isSafePathSegment(sheetType)) {
-        return badRequest('sheetType must contain only alphanumerics, hyphen, and underscore');
-      }
-
-      const parsed = parseSheetRowPatch(data);
-      if (parsed.error) {
-        return badRequest(parsed.error);
-      }
-      const { updates, isBatch } = parsed;
-
-      const sharepointPath = sharepointPathFor(llmoConfig.dataFolder, sheetType, dataSource);
-      const publishPath = publishPathFor(llmoConfig.dataFolder, sheetType, dataSource);
-
-      log.info(`Patching LLMO sheet rows for site ${siteId} at ${sharepointPath} (${updates.length} update(s))`);
-      const { results } = await patchSheetRows(
-        { sharepointPath, publishPath, updates },
-        { env, log },
-      );
-
-      // Preserve the single-row response shape for back-compat with callers that
-      // posted the single-update body; emit a batch shape for callers using `updates`.
-      if (!isBatch) {
-        const [single] = results;
-        return ok({
-          siteId,
-          sheetType: sheetType || null,
-          dataSource,
-          sheet: single.sheet,
-          rowNumber: single.rowNumber,
-          updated: single.updated,
-        });
-      }
-      return ok({
-        siteId,
-        sheetType: sheetType || null,
-        dataSource,
-        updates: results,
-      });
-    } catch (error) {
-      log.error(`Error patching LLMO sheet row for site ${siteId}: ${error.message}`);
-      const status = error.statusCode;
-      if (status === 404) {
-        return notFound(cleanupHeaderValue(error.message));
-      }
-      if (status === 409) {
-        return createResponse(
-          { message: cleanupHeaderValue(error.message) },
-          409,
-        );
-      }
-      if (status === 400) {
-        return badRequest(cleanupHeaderValue(error.message));
-      }
-      // Unexpected errors (SDK failures, missing env, network) — full detail goes to
-      // the logs above; respond with a generic message so internals are not leaked.
-      return internalServerError('Failed to patch sheet row');
-    }
-  };
-
   const addCustomPersona = async (context) => {
     const { log } = context;
     const { siteId } = context.params;
@@ -3031,6 +2950,203 @@ function LlmoController(ctx) {
     } catch (error) {
       log.error(`Error computing semrush data-source status for site ${siteId}: ${error.message}`);
       return fallbackToDrs();
+    }
+  };
+
+  // Pipelines whose dismiss/approve write-back (patchLlmoDataRow below) can redirect
+  // to Mystique's own real-cutover file once a brand is confirmed cut over
+  // (mysticat-architecture#207 item 3 -- "no Mystique write-back entry point yet").
+  // Keyed by the exact worksheet name the UI already sends (`SHEET_NAME` /
+  // `GSC_SHEET_NAME` in project-elmo-ui's SRPromptRecommendations.tsx), which is the
+  // only signal in a PATCH /row request that identifies which pipeline a row
+  // belongs to: the URL's own `:sheetType`/`:dataSource` stay the one shared DRS
+  // path for every pipeline that writes into that file (semrush, citation_attempt,
+  // synthetic_personas all post to `strategic-recommendations/
+  // strategic_recommendations_template`) and are never source-specific.
+  //
+  // A sheet NOT in this map -- synthetic_personas' "shared-Synthetic Personas", or
+  // any future sheet -- always uses the caller-requested DRS path unchanged, with
+  // no resolver call at all: synthetic_personas is not migrated to Mystique and
+  // must never be looked up here.
+  //
+  // `realDataSource`/`realSheetType` mirror each pipeline's own
+  // `_<pipeline>_real_cutover_config()` in mystique (`llmo_<pipeline>_projector.py`)
+  // exactly -- keep these in sync if a config ever changes there.
+  const MYSTIQUE_CUTOVER_WRITE_TARGETS = {
+    'shared-Semrush': {
+      pipeline: 'semrush',
+      getStatus: getSemrushMystiqueDataSourceStatus,
+      realSheetType: 'strategic-recommendations',
+      realDataSource: 'strategic_recommendations_mystique',
+    },
+    'shared-Citation Attempt': {
+      pipeline: 'citation_attempt',
+      getStatus: getCitationAttemptMystiqueDataSourceStatus,
+      realSheetType: 'strategic-recommendations',
+      realDataSource: 'strategic-recommendations-citation-attempt-mystique',
+    },
+    'shared-Source GSC+Keywords': {
+      pipeline: 'gsc',
+      getStatus: getGscMystiqueDataSourceStatus,
+      realSheetType: 'gsc',
+      realDataSource: 'ai-prompts-gsc-mystique',
+    },
+  };
+
+  // Resolves where a PATCH /row write should actually land: the caller-requested
+  // DRS path, unless every entry in `updates` targets a single sheet owned by a
+  // pipeline that is confirmed cut over to Mystique for this site -- in which case
+  // the real Mystique file is used instead. The request body itself needs no
+  // change: `sheet`/`match`/`values` already match Mystique's own real-cutover row
+  // shape (same `topic_id`/`market_key` match keys, same `deleted`/`reason`/
+  // `reason_note`/`card_id`/`decision`/`decided_at` value columns), confirmed
+  // against the real `SHEET_NAME`/`decisionUpdate`/`buildDismissUpdates` wiring in
+  // project-elmo-ui and the real-cutover schema in mystique.
+  const resolveSheetWriteTarget = async (
+    writeContext,
+    llmoConfig,
+    updates,
+    sheetType,
+    dataSource,
+  ) => {
+    const drsTarget = {
+      sharepointPath: sharepointPathFor(llmoConfig.dataFolder, sheetType, dataSource),
+      publishPath: publishPathFor(llmoConfig.dataFolder, sheetType, dataSource),
+    };
+    const sheets = [...new Set(updates.map((u) => u.sheet))];
+    const eligibleSheets = sheets.filter((sheet) => MYSTIQUE_CUTOVER_WRITE_TARGETS[sheet]);
+    if (eligibleSheets.length === 0) {
+      return drsTarget;
+    }
+    if (eligibleSheets.length !== sheets.length) {
+      // A batch mixing a Mystique-eligible sheet with any other sheet (e.g. semrush
+      // + synthetic_personas rows together) has no single target file -- today's
+      // real callers never do this (one recommendation card's rows share one
+      // `sheet`), so this is a defensive rejection, not a real-traffic case.
+      return { error: badRequest('updates must not mix a Mystique-eligible sheet with any other sheet in one request') };
+    }
+    const distinctPipelines = new Set(
+      eligibleSheets.map((sheet) => MYSTIQUE_CUTOVER_WRITE_TARGETS[sheet].pipeline),
+    );
+    if (distinctPipelines.size > 1) {
+      return { error: badRequest('updates must not mix rows from different Mystique-eligible pipelines in one request') };
+    }
+    const mystiqueTarget = MYSTIQUE_CUTOVER_WRITE_TARGETS[eligibleSheets[0]];
+    let status;
+    try {
+      const statusResponse = await mystiqueTarget.getStatus(writeContext);
+      status = await statusResponse.json();
+    } catch (error) {
+      // Fail closed to drs, same as every status resolver's own internal error
+      // paths -- a problem resolving cutover status must never be the reason a
+      // dismiss/approve write is lost or misdirected.
+      writeContext.log.error(`Error resolving Mystique cutover status for ${mystiqueTarget.pipeline} write-back, site ${writeContext.params.siteId}: ${error.message}`);
+      return drsTarget;
+    }
+    if (status.dataSource !== 'mystique' || status.readiness?.status !== 'ready') {
+      return drsTarget;
+    }
+    return {
+      sharepointPath: sharepointPathFor(
+        llmoConfig.dataFolder,
+        mystiqueTarget.realSheetType,
+        mystiqueTarget.realDataSource,
+      ),
+      publishPath: publishPathFor(
+        llmoConfig.dataFolder,
+        mystiqueTarget.realSheetType,
+        mystiqueTarget.realDataSource,
+      ),
+    };
+  };
+
+  // Updates a single row in an LLMO XLSX data sheet stored in SharePoint.
+  // Round-trips the workbook (read → modify → upload → publish), so this is
+  // intended for low-frequency UI edits (e.g. soft-delete on Strategic Recommendations).
+  const patchLlmoDataRow = async (context) => {
+    const { log, env } = context;
+    const { siteId, sheetType, dataSource } = context.params;
+    const { data } = context;
+
+    try {
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        return siteValidation;
+      }
+      const { llmoConfig } = siteValidation;
+
+      if (!hasText(dataSource)) {
+        return badRequest('dataSource path parameter is required');
+      }
+      // Reject path-traversal attempts before concatenating into SharePoint or admin.hlx.page URLs.
+      if (!isSafePathSegment(dataSource)) {
+        return badRequest('dataSource must contain only alphanumerics, hyphen, and underscore');
+      }
+      if (sheetType !== undefined && !isSafePathSegment(sheetType)) {
+        return badRequest('sheetType must contain only alphanumerics, hyphen, and underscore');
+      }
+
+      const parsed = parseSheetRowPatch(data);
+      if (parsed.error) {
+        return badRequest(parsed.error);
+      }
+      const { updates, isBatch } = parsed;
+
+      const writeTarget = await resolveSheetWriteTarget(
+        context,
+        llmoConfig,
+        updates,
+        sheetType,
+        dataSource,
+      );
+      if (writeTarget.error) {
+        return writeTarget.error;
+      }
+      const { sharepointPath, publishPath } = writeTarget;
+
+      log.info(`Patching LLMO sheet rows for site ${siteId} at ${sharepointPath} (${updates.length} update(s))`);
+      const { results } = await patchSheetRows(
+        { sharepointPath, publishPath, updates },
+        { env, log },
+      );
+
+      // Preserve the single-row response shape for back-compat with callers that
+      // posted the single-update body; emit a batch shape for callers using `updates`.
+      if (!isBatch) {
+        const [single] = results;
+        return ok({
+          siteId,
+          sheetType: sheetType || null,
+          dataSource,
+          sheet: single.sheet,
+          rowNumber: single.rowNumber,
+          updated: single.updated,
+        });
+      }
+      return ok({
+        siteId,
+        sheetType: sheetType || null,
+        dataSource,
+        updates: results,
+      });
+    } catch (error) {
+      log.error(`Error patching LLMO sheet row for site ${siteId}: ${error.message}`);
+      const status = error.statusCode;
+      if (status === 404) {
+        return notFound(cleanupHeaderValue(error.message));
+      }
+      if (status === 409) {
+        return createResponse(
+          { message: cleanupHeaderValue(error.message) },
+          409,
+        );
+      }
+      if (status === 400) {
+        return badRequest(cleanupHeaderValue(error.message));
+      }
+      // Unexpected errors (SDK failures, missing env, network) — full detail goes to
+      // the logs above; respond with a generic message so internals are not leaked.
+      return internalServerError('Failed to patch sheet row');
     }
   };
 

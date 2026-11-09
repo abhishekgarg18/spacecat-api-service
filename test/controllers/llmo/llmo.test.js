@@ -4805,6 +4805,198 @@ describe('LlmoController', () => {
       expect(result.status).to.equal(400);
       expect(stub).to.not.have.been.called;
     });
+
+    describe('Mystique cutover write-back redirect', () => {
+      // Same fake PostgREST query-builder chain as the getXMystiqueDataSourceStatus
+      // suites below use to drive their own resolver functions, which
+      // resolveSheetWriteTarget calls directly (no stubbing of those resolvers
+      // themselves -- they're the real, already-independently-tested closures).
+      function createChain({ bare }) {
+        const chain = {};
+        chain.select = sinon.stub().returns(chain);
+        chain.eq = sinon.stub().returns(chain);
+        chain.or = sinon.stub().returns(chain);
+        chain.order = sinon.stub().returns(chain);
+        chain.limit = sinon.stub().returns(chain);
+        chain.in = sinon.stub().returns(chain);
+        chain.then = (resolve) => Promise.resolve(bare).then(resolve);
+        return chain;
+      }
+
+      let featureFlagRows;
+      let brandBinding;
+      let brandSitesRows;
+
+      const wireFrom = () => {
+        mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+          if (table === 'feature_flags') {
+            return createChain({ bare: { data: featureFlagRows, error: null } });
+          }
+          if (table === 'brands') {
+            return createChain({ bare: brandBinding });
+          }
+          if (table === 'brand_sites') {
+            return createChain({ bare: { data: brandSitesRows, error: null } });
+          }
+          throw new Error(`Unexpected table in test: ${table}`);
+        });
+      };
+
+      // Echoes each update back as a successful single-row result, matching the
+      // sheet-write stub's return shape the other patchLlmoDataRow tests above use.
+      const buildControllerEchoingWrites = () => buildControllerWithSheetWriteStub(
+        async ({ updates }) => ({
+          results: updates.map((u) => ({ sheet: u.sheet, rowNumber: 2, updated: { ...u.values } })),
+        }),
+      );
+
+      beforeEach(() => {
+        featureFlagRows = [];
+        brandBinding = {
+          data: [{
+            id: TEST_BRAND_ID, name: 'Sample Brand', site_id: TEST_SITE_ID, status: 'active',
+          }],
+          count: 1,
+          error: null,
+        };
+        brandSitesRows = [{ site_id: TEST_SITE_ID }];
+        wireFrom();
+      });
+
+      it('redirects a semrush dismiss to Mystique\'s real-cutover file when the brand is cut over and ready', async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        wireFrom();
+        const { subjectController, stub } = await buildControllerEchoingWrites();
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: { sheet: 'shared-Semrush', match: { topic_id: '111', prompt: 'first' }, values: { deleted: 'ignored' } },
+        });
+        expect(result.status).to.equal(200);
+        expect(stub).to.have.been.calledOnce;
+        const callArg = stub.firstCall.args[0];
+        expect(callArg.sharepointPath).to.include('/strategic-recommendations/strategic_recommendations_mystique.xlsx');
+        expect(callArg.publishPath).to.equal('test-folder/strategic-recommendations/strategic_recommendations_mystique.json');
+        // The request body itself is forwarded unchanged -- no transform needed.
+        expect(callArg.updates).to.deep.equal([
+          { sheet: 'shared-Semrush', match: { topic_id: '111', prompt: 'first' }, values: { deleted: 'ignored' } },
+        ]);
+      });
+
+      it('uses the DRS path when the semrush data-source flag is off (default, today\'s behavior)', async () => {
+        const { subjectController, stub } = await buildControllerEchoingWrites();
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: { sheet: 'shared-Semrush', match: { topic_id: '111', prompt: 'first' }, values: { deleted: 'ignored' } },
+        });
+        expect(result.status).to.equal(200);
+        const callArg = stub.firstCall.args[0];
+        expect(callArg.sharepointPath).to.include('/strategic-recommendations/strategic-recommendations-template.xlsx');
+      });
+
+      it('uses the DRS path when Mystique reports not_ready (multi_site_brand)', async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        brandSitesRows = [{ site_id: TEST_SITE_ID }, { site_id: 'another-site-id' }];
+        wireFrom();
+        const { subjectController, stub } = await buildControllerEchoingWrites();
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: { sheet: 'shared-Semrush', match: { topic_id: '111', prompt: 'first' }, values: { deleted: 'ignored' } },
+        });
+        expect(result.status).to.equal(200);
+        const callArg = stub.firstCall.args[0];
+        expect(callArg.sharepointPath).to.include('/strategic-recommendations/strategic-recommendations-template.xlsx');
+      });
+
+      it('redirects a citation_attempt dismiss to its own Mystique real-cutover file when ready', async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_citation_attempt_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        wireFrom();
+        const { subjectController, stub } = await buildControllerEchoingWrites();
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: { sheet: 'shared-Citation Attempt', match: { source_url: 'https://x.com' }, values: { deleted: 'ignored' } },
+        });
+        expect(result.status).to.equal(200);
+        const callArg = stub.firstCall.args[0];
+        expect(callArg.sharepointPath).to.include('/strategic-recommendations/strategic-recommendations-citation-attempt-mystique.xlsx');
+      });
+
+      it('redirects a GSC dismiss (gsc/ai-prompts-gsc route) to its Mystique real-cutover file when ready', async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_gsc_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        wireFrom();
+        const { subjectController, stub } = await buildControllerEchoingWrites();
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: { siteId: TEST_SITE_ID, sheetType: 'gsc', dataSource: 'ai-prompts-gsc' },
+          data: { sheet: 'shared-Source GSC+Keywords', match: { query: 'best shoes' }, values: { deleted: 'ignored' } },
+        });
+        expect(result.status).to.equal(200);
+        const callArg = stub.firstCall.args[0];
+        expect(callArg.sharepointPath).to.include('/gsc/ai-prompts-gsc-mystique.xlsx');
+      });
+
+      it('rejects a batch mixing a Mystique-eligible sheet with another sheet in one request', async () => {
+        const { subjectController, stub } = await buildControllerWithSheetWriteStub(
+          async () => ({ results: [] }),
+        );
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: {
+            updates: [
+              { sheet: 'shared-Semrush', match: { topic_id: '111' }, values: { deleted: 'ignored' } },
+              { sheet: 'shared-Synthetic Personas', match: { strategy: 'x', prompt: 'y' }, values: { deleted: 'ignored' } },
+            ],
+          },
+        });
+        expect(result.status).to.equal(400);
+        expect(stub).to.not.have.been.called;
+      });
+
+      it('rejects a batch mixing rows from two different Mystique-eligible pipelines', async () => {
+        const { subjectController, stub } = await buildControllerWithSheetWriteStub(
+          async () => ({ results: [] }),
+        );
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: {
+            updates: [
+              { sheet: 'shared-Semrush', match: { topic_id: '111' }, values: { deleted: 'ignored' } },
+              { sheet: 'shared-Citation Attempt', match: { source_url: 'https://x.com' }, values: { deleted: 'ignored' } },
+            ],
+          },
+        });
+        expect(result.status).to.equal(400);
+        expect(stub).to.not.have.been.called;
+      });
+
+      it('leaves a non-eligible sheet (e.g. Synthetic Personas) on the DRS path untouched, with no resolver call', async () => {
+        const { subjectController, stub } = await buildControllerEchoingWrites();
+        mockDataAccess.services.postgrestClient.from = sinon.stub().throws(
+          new Error('must not be called for a non-eligible sheet'),
+        );
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: { sheet: 'shared-Synthetic Personas', match: { strategy: 'x', prompt: 'y' }, values: { deleted: 'ignored' } },
+        });
+        expect(result.status).to.equal(200);
+        const callArg = stub.firstCall.args[0];
+        expect(callArg.sharepointPath).to.include('/strategic-recommendations/strategic-recommendations-template.xlsx');
+      });
+    });
   });
 
   describe('addCustomPersona', () => {
