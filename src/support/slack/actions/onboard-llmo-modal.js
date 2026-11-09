@@ -10,6 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
+import { randomBytes } from 'node:crypto';
 import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
@@ -26,6 +27,54 @@ import {
 } from '../../../controllers/llmo/llmo-onboarding.js';
 import { triggerBrandProfileAgent } from '../../brand-profile-trigger.js';
 import { assertSiteOrgReassignmentSafe } from '../../site-org-reassignment.js';
+import { escapeSlack } from '../observability-messages.js';
+import { resolveBrandAuditConfigurationTarget } from '../../brand-execution-target.js';
+import {
+  createBrandTargetError,
+  getBrandTargetErrorLogLevel,
+  getBrandTargetErrorMessage,
+  getBrandTargetRecoveryHint,
+  isBrandTargetError,
+} from '../../brand-target-error.js';
+
+async function resolveOnboardingTarget(context, site, state = {}) {
+  if ((state.siteId !== undefined && state.siteId !== site.getId())
+    || (state.organizationId !== undefined && state.organizationId !== site.getOrganizationId())) {
+    throw createBrandTargetError('Onboarding target changed. Restart with the same brand UUID.', 422, 'brand_target_site_mismatch');
+  }
+  return resolveBrandAuditConfigurationTarget(context, site, ['llmo-customer-analysis'], {
+    brandId: state.brandId,
+  });
+}
+
+function assertFullOnboardingSupported(target) {
+  if (target.brandId) {
+    const supportReference = randomBytes(8).toString('hex');
+    throw createBrandTargetError(
+      `This site already has a brand. Slack full onboarding requires UUID-aware activation, which is not available yet. No changes were made. Contact the service owner for existing-brand recovery; do not retry this onboarding flow. Support reference: ${supportReference}.`,
+      409,
+      'brand_target_consumer_unsupported',
+      { cause: { brandId: target.brandId, supportReference } },
+    );
+  }
+}
+
+function getFullOnboardingErrorMessage(error) {
+  const message = getBrandTargetErrorMessage(error);
+  const recovery = getBrandTargetRecoveryHint(error, 'full onboarding');
+  return recovery ? `${message} ${recovery}` : message;
+}
+
+function formatExistingBrandTarget(brandURL, existingBrand) {
+  return `*${escapeSlack(brandURL)}* (brand: *${escapeSlack(existingBrand)}*)`;
+}
+
+function logFullOnboardingError(log, message, error) {
+  const supportReference = isBrandTargetError(error) && error.code === 'brand_target_consumer_unsupported'
+    ? error.cause?.supportReference : undefined;
+  const reference = supportReference ? ` supportReference=${supportReference}` : '';
+  log[getBrandTargetErrorLogLevel(error)](`${message}${reference}`, error);
+}
 
 // LLMO-4683: ISO 3166-1 alpha-2 region for the onboarding modal.
 // Operator types the brand's primary market so DRS prompt generation conditions
@@ -57,7 +106,7 @@ function buildRegionInputBlock() {
  * `{ brandURL }`.
  *
  * @param {string} [raw]
- * @returns {{ brandURL: string }}
+ * @returns {object} URL and optional selected target.
  */
 export function parseStartLlmoOnboardingButtonValue(raw) {
   if (raw == null || raw === '') {
@@ -68,7 +117,12 @@ export function parseStartLlmoOnboardingButtonValue(raw) {
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed.brandURL === 'string') {
-        return { brandURL: parsed.brandURL.trim() };
+        return {
+          brandURL: parsed.brandURL.trim(),
+          ...(parsed.brandId !== undefined ? { brandId: parsed.brandId } : {}),
+          ...(parsed.siteId !== undefined ? { siteId: parsed.siteId } : {}),
+          ...(parsed.organizationId !== undefined ? { organizationId: parsed.organizationId } : {}),
+        };
       }
     } catch {
       // fall through to raw string
@@ -206,7 +260,7 @@ async function fullOnboardingModal(body, client, respond, brandURL) {
 }
 
 // site is already on spacecat
-async function elmoOnboardingModal(body, client, respond, brandURL) {
+async function elmoOnboardingModal(body, client, respond, brandURL, target = {}) {
   const { user } = body;
 
   // Update the original message to show user's choice
@@ -228,6 +282,7 @@ async function elmoOnboardingModal(body, client, respond, brandURL) {
         originalChannel,
         originalThreadTs,
         brandURL,
+        ...target,
       }),
       title: {
         type: 'plain_text',
@@ -297,12 +352,12 @@ async function createOrg(imsOrgId, lambdaCtx, slackCtx) {
     imsOrgDetails = await imsClient.getImsOrganizationDetails(imsOrgId);
   } catch (error) {
     log.error(`Error retrieving IMS Org details: ${error.message}`);
-    await say(`:x: Could not find an IMS org with the ID *${imsOrgId}*.`);
+    await say(`:x: Could not find an IMS org with the ID *${escapeSlack(imsOrgId)}*.`);
     throw error;
   }
 
   if (!imsOrgDetails) {
-    await say(`:x: Could not find an IMS org with the ID *${imsOrgId}*.`);
+    await say(`:x: Could not find an IMS org with the ID *${escapeSlack(imsOrgId)}*.`);
     throw new Error('Failed crating organization.');
   }
 
@@ -381,23 +436,33 @@ export function startLLMOOnboarding(lambdaContext) {
       const { Site } = dataAccess;
 
       // check current onboarding status
-      const { brandURL } = parseStartLlmoOnboardingButtonValue(
+      const state = parseStartLlmoOnboardingButtonValue(
         actions?.[0]?.value,
       );
+      const { brandURL } = state;
       const site = await Site.findByBaseURL(brandURL);
 
       if (!site) {
+        if (state.brandId !== undefined || state.siteId !== undefined) {
+          throw createBrandTargetError('Selected onboarding site no longer exists.', 422, 'brand_target_invalid');
+        }
         await fullOnboardingModal(body, client, respond, brandURL);
         log.debug(`User ${user.id} started full onboarding process for ${brandURL}.`);
         return;
       }
 
-      await elmoOnboardingModal(body, client, respond, brandURL);
+      const target = await resolveOnboardingTarget(lambdaContext, site, state);
+      // LLMO-8404: restore brandId modal metadata when UUID-aware activation lifts this guard.
+      assertFullOnboardingSupported(target);
+      await elmoOnboardingModal(body, client, respond, brandURL, {
+        siteId: target.siteId,
+        organizationId: target.organizationId,
+      });
       log.debug(`User ${user.id} started LLMO onboarding process for ${brandURL} with existing site ${site.getId()}.`);
     } catch (e) {
-      log.error('Error handling start onboarding:', e);
+      logFullOnboardingError(log, 'Error handling start onboarding:', e);
       await respond({
-        text: ':x: There was an error starting the onboarding process.',
+        text: `:x: ${getFullOnboardingErrorMessage(e)}`,
         replace_original: false,
       });
     }
@@ -429,16 +494,20 @@ export async function onboardSite(input, lambdaCtx, slackCtx) {
     Promise.resolve(say(msg)).catch((e) => log.warn(`Slack say failed: ${e.message}`));
   };
 
-  safeSay(`:gear: ${brandName} onboarding started...`);
-
-  // Validate before onboarding (matches HTTP behavior)
-  const validation = await validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, lambdaCtx);
-  if (!validation.isValid) {
-    safeSay(`:x: Validation failed: ${validation.error}`);
-    return;
-  }
-
   try {
+    const existingSite = await lambdaCtx.dataAccess.Site.findByBaseURL(baseURL);
+    if (existingSite) {
+      const target = await resolveOnboardingTarget(lambdaCtx, existingSite, input);
+      assertFullOnboardingSupported(target);
+    } else if (input.brandId !== undefined || input.siteId !== undefined) {
+      throw createBrandTargetError('Selected onboarding site no longer exists.', 422, 'brand_target_invalid');
+    }
+    safeSay(`:gear: ${escapeSlack(brandName)} onboarding started...`);
+    const validation = await validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, lambdaCtx);
+    if (!validation.isValid) {
+      safeSay(`:x: Validation failed: ${validation.retryable ? 'Onboarding validation is unavailable; check service logs and retry.' : escapeSlack(validation.error)}`);
+      return;
+    }
     // Core onboarding (shared with HTTP)
     const result = await performLlmoOnboarding(
       {
@@ -504,11 +573,11 @@ export async function onboardSite(input, lambdaCtx, slackCtx) {
       : '';
     const message = `${statusLine}
 
-:link: *Site:* ${baseURL}
+:link: *Site:* ${escapeSlack(baseURL)}
 :identification_card: *Site ID:* ${siteId}
 :file_folder: *Data Folder:* ${dataFolder}
-:label: *Brand:* ${brandName}
-:identification_card: *IMS Org ID:* ${imsOrgId}${regionLine}${semrushBlock}
+:label: *Brand:* ${escapeSlack(brandName)}
+:identification_card: *IMS Org ID:* ${escapeSlack(imsOrgId)}${regionLine}${semrushBlock}
 
 The LLMO Customer Analysis handler has been triggered. It will take a few minutes to complete.`;
 
@@ -525,8 +594,8 @@ The LLMO Customer Analysis handler has been triggered. It will take a few minute
       reason: 'llmo-slack',
     });
   } catch (error) {
-    log.error('Error in LLMO onboarding:', error);
-    await postErrorMessage(say, error);
+    logFullOnboardingError(log, 'Error in LLMO onboarding:', error);
+    await postErrorMessage(say, new Error(getFullOnboardingErrorMessage(error)));
   }
 }
 
@@ -544,12 +613,14 @@ export function onboardLLMOModal(lambdaContext) {
       let originalChannel;
       let originalThreadTs;
       let brandURL;
+      let targetState = {};
       try {
         /* c8 ignore next */
         const metadata = JSON.parse(view.private_metadata || '{}');
         originalChannel = metadata.originalChannel;
         originalThreadTs = metadata.originalThreadTs;
         brandURL = metadata.brandURL;
+        targetState = metadata;
       } catch (error) {
         log.warn('Failed to parse private metadata:', error);
       }
@@ -616,6 +687,9 @@ export function onboardLLMOModal(lambdaContext) {
       await onboardSite({
         brandName,
         baseURL: brandURL,
+        brandId: targetState.brandId,
+        siteId: targetState.siteId,
+        organizationId: targetState.organizationId,
         imsOrgId,
         deliveryType,
         ...(region ? { region } : {}),
@@ -687,7 +761,7 @@ export function addEntitlementsAction(lambdaContext) {
       await createEntitlementAndEnrollment(site, lambdaContext, slackContext.say);
       await client.chat.postMessage({
         channel: originalChannel,
-        text: `:white_check_mark: Successfully ensured LLMO entitlements and enrollments for *${brandURL}* (brand: *${existingBrand}*).`,
+        text: `:white_check_mark: Successfully ensured LLMO entitlements and enrollments for ${formatExistingBrandTarget(brandURL, existingBrand)}.`,
         thread_ts: originalThreadTs,
       });
 
@@ -766,7 +840,7 @@ export function updateOrgAction(lambdaContext) {
               type: 'section',
               text: {
                 type: 'mrkdwn',
-                text: `:arrows_counterclockwise: *Update IMS Organization*\n\nUpdating IMS organization for site *${brandURL}* (brand: *${existingBrand}*)\n\nProvide the new IMS Organization ID:`,
+                text: `:arrows_counterclockwise: *Update IMS Organization*\n\nUpdating IMS organization for site ${formatExistingBrandTarget(brandURL, existingBrand)}\n\nProvide the new IMS Organization ID:`,
               },
             },
             {
@@ -855,7 +929,7 @@ export function updateIMSOrgModal(lambdaContext) {
 
       await client.chat.postMessage({
         channel: responseChannel,
-        text: `:white_check_mark: Successfully updated organization and applied LLMO entitlements for *${brandURL}* (brand: *${existingBrand}*)`,
+        text: `:white_check_mark: Successfully updated organization and applied LLMO entitlements for ${formatExistingBrandTarget(brandURL, existingBrand)}`,
         thread_ts: responseThreadTs,
       });
 
@@ -871,18 +945,16 @@ export function reEnableDefaultsAction(lambdaContext) {
   const { log, dataAccess } = lambdaContext;
 
   return async ({ ack, body, client }) => {
-    const metadata = JSON.parse(body.actions[0].value);
     const originalChannel = body.channel?.id;
-
-    const {
-      brandURL,
-      siteId,
-      originalThreadTs,
-      existingBrand,
-    } = metadata;
+    let originalThreadTs = body.message?.thread_ts ?? body.message?.ts;
+    let auditState = 'not attempted';
+    let importState = 'not attempted';
 
     try {
       await ack();
+      const metadata = JSON.parse(body.actions[0].value);
+      const { brandURL, siteId, existingBrand } = metadata;
+      originalThreadTs = metadata.originalThreadTs ?? originalThreadTs;
       const { user } = body;
 
       await client.chat.update({
@@ -904,7 +976,10 @@ export function reEnableDefaultsAction(lambdaContext) {
         return;
       }
 
+      await resolveOnboardingTarget(lambdaContext, site, metadata);
+      const warnings = [];
       const safeSay = (msg) => {
+        warnings.push(msg);
         Promise.resolve(client.chat.postMessage({
           channel: originalChannel,
           text: msg,
@@ -921,29 +996,44 @@ export function reEnableDefaultsAction(lambdaContext) {
       ];
 
       // Enable default audits
+      auditState = 'not confirmed';
       await enableAudits(site, lambdaContext, defaultAudits, safeSay);
+      auditState = warnings.length ? 'saved with audit failures' : 'saved';
 
       // Enable default imports
+      importState = 'not confirmed';
       const siteConfig = site.getConfig();
       await enableImports(siteConfig, [{ type: 'top-pages' }], log, safeSay);
       site.setConfig(Config.toDynamoItem(siteConfig));
       await site.save();
+      importState = 'saved';
 
       await client.chat.postMessage({
         channel: originalChannel,
-        text: `:white_check_mark: Successfully re-enabled default audits and imports for *${brandURL}* (brand: *${existingBrand}*).
+        text: `${warnings.length ? ':warning: Defaults applied with warnings; some updates failed. Verify persisted state before retrying.' : ':white_check_mark: Successfully re-enabled default audits and imports'} for ${formatExistingBrandTarget(brandURL, existingBrand)}. These are legacy site-wide defaults, not per-brand scheduling admission.
 
-:clipboard: *Audits enabled:* ${defaultAudits.join(', ')}
-:inbox_tray: *Imports enabled:* top-pages`,
+:clipboard: *Audits requested:* ${defaultAudits.join(', ')}
+:inbox_tray: *Imports requested:* top-pages`,
         thread_ts: originalThreadTs,
       });
 
       log.debug(`Re-enabled defaults for site ${siteId} (${brandURL}) for user ${user.id}`);
     } catch (error) {
-      log.error('Error re-enabling defaults:', error);
+      // Defaults never calls the full-onboarding guard that issues support references.
+      log[getBrandTargetErrorLogLevel(error)]('Error re-enabling defaults:', error);
+      const noWritesAttempted = auditState === 'not attempted' && importState === 'not attempted';
+      const writeState = noWritesAttempted
+        ? 'No default changes were made.'
+        : 'Unconfirmed writes may have committed.';
+      const preWriteRecovery = isBrandTargetError(error) && Reflect.get(error, 'retryable')
+        ? 'It is safe to retry Defaults with the same selected target.'
+        : 'Check the selected target and contact the service owner before retrying Defaults.';
+      const recovery = getBrandTargetRecoveryHint(error, 'Defaults') || (noWritesAttempted
+        ? preWriteRecovery
+        : 'Verify persisted state and recover using the same selected brand UUID; do not retry against a sibling.');
       await client.chat.postMessage({
         channel: originalChannel,
-        text: `:x: Error re-enabling defaults: ${error.message}`,
+        text: `:x: Default updates were not confirmed: ${getBrandTargetErrorMessage(error).replace(/\.$/, '')}. Audits: ${auditState}; imports: ${importState}. ${writeState} ${recovery}`,
         thread_ts: originalThreadTs,
       });
     }

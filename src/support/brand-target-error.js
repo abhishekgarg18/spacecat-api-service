@@ -16,21 +16,70 @@ const BRAND_LOOKUP_CAUSE_NAMES = new Set([
 ]);
 
 /**
- * @param {string} message
+ * Internal details for brand_target_invalid; they do not change status or retry policy.
+ * IMPLICIT_BRAND_INACTIVE requires an existing, non-active implicit primary binding.
+ */
+export const BRAND_TARGET_REASONS = Object.freeze({
+  IMPLICIT_BRAND_INACTIVE: 'implicit_brand_inactive',
+});
+
+/** @deprecated Use BRAND_TARGET_REASONS.IMPLICIT_BRAND_INACTIVE. */
+export const { IMPLICIT_BRAND_INACTIVE } = BRAND_TARGET_REASONS;
+
+/**
+ * @param {string} message Display-safe authored text; private backend details belong in cause.
  * @param {number} status
  * @param {string} code
- * @param {unknown} [cause]
+ * @param {object} [options]
+ * @param {unknown} [options.cause]
+ * @param {typeof BRAND_TARGET_REASONS[keyof typeof BRAND_TARGET_REASONS]} [options.reason]
  */
-export function createBrandTargetError(message, status, code, cause) {
+export function createBrandTargetError(message, status, code, options = {}) {
+  if (options instanceof Error) {
+    throw new TypeError('Pass error causes as { cause }, not a positional Error.', { cause: options });
+  }
+  const { cause, reason } = options;
   return Object.assign(new Error(message, { cause }), {
-    status, code, retryable: status === 503, brandTargetError: true,
+    status,
+    code,
+    retryable: status === 503,
+    brandTargetError: true,
+    ...(reason === undefined ? {} : { reason }),
   });
 }
 
-/** @param {unknown} error */
+/**
+ * Only createBrandTargetError may set this display-safety marker.
+ * Never set it on objects derived from external JSON.
+ * @param {unknown} error
+ */
 export function isBrandTargetError(error) {
   return error !== null && typeof error === 'object'
     && Reflect.get(error, 'brandTargetError') === true;
+}
+
+/** @param {Error} error */
+export function getBrandTargetErrorMessage(error) {
+  return isBrandTargetError(error) ? error.message : 'Unexpected failure; check service logs';
+}
+
+/**
+ * @param {Error} error
+ * @param {'full onboarding' | 'Defaults'} operation
+ */
+export function getBrandTargetRecoveryHint(error, operation) {
+  return isBrandTargetError(error)
+    && Reflect.get(error, 'reason') === BRAND_TARGET_REASONS.IMPLICIT_BRAND_INACTIVE
+    ? `Contact the service owner for existing-brand recovery; do not retry ${operation} with a brand UUID.`
+    : '';
+}
+
+/**
+ * @param {Error} error
+ * @returns {'info' | 'error'}
+ */
+export function getBrandTargetErrorLogLevel(error) {
+  return isBrandTargetError(error) && !Reflect.get(error, 'retryable') ? 'info' : 'error';
 }
 
 /**

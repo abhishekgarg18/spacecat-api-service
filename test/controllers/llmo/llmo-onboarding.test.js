@@ -6125,6 +6125,7 @@ describe('LLMO Onboarding Functions', () => {
 
       expect(mockLog.warn).to.have.been.calledWith(sinon.match(/Failed to enable audit 'fail'/));
       expect(mockSay).to.have.been.calledWith(sinon.match(/:warning:.*fail/));
+      expect(mockSay.firstCall.args[0]).not.to.include('fail error');
       expect(mockConfiguration.enableHandlerForSite).to.have.been.calledTwice;
       expect(mockConfiguration.save).to.have.been.calledOnce;
     });
@@ -6147,6 +6148,7 @@ describe('LLMO Onboarding Functions', () => {
 
       expect(mockLog.warn).to.have.been.calledWith(sinon.match(/Failed to enable import 'fail'/));
       expect(mockSay).to.have.been.calledWith(sinon.match(/:warning:.*fail/));
+      expect(mockSay.firstCall.args[0]).not.to.include('fail error');
       expect(mockSiteConfig.enableImport).to.have.been.calledTwice;
     });
   });

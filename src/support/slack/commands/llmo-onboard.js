@@ -16,6 +16,11 @@ import {
 } from '../../../utils/slack/base.js';
 
 import BaseCommand from './base.js';
+import {
+  createBrandTargetError,
+  getBrandTargetErrorLogLevel,
+  getBrandTargetErrorMessage,
+} from '../../brand-target-error.js';
 
 const PHRASES = ['onboard-llmo'];
 
@@ -32,7 +37,7 @@ function LlmoOnboardCommand(context) {
     name: 'Onboard LLMO',
     description: 'Onboards a site for LLMO (Large Language Model Optimizer) through a modal interface.',
     phrases: PHRASES,
-    usageText: `${PHRASES[0]} <site url>`,
+    usageText: `${PHRASES[0]} <site url> [brandId:UUID]`,
   });
 
   const { log } = context;
@@ -60,6 +65,23 @@ function LlmoOnboardCommand(context) {
       // Check if site already exists to determine which buttons to show
       const { Site } = dataAccess;
       const existingSite = await Site.findByBaseURL(normalizedSite);
+      const selectors = args.slice(1)
+        .map((arg) => arg.match(/^brandid:(.*)$/is))
+        .filter((match) => match !== null);
+      if (selectors.length > 1 || (selectors.length && !existingSite)) {
+        throw createBrandTargetError(
+          'A brand selector requires one existing primary site.',
+          400,
+          'brand_target_invalid_selector',
+        );
+      }
+      const requestedBrandId = selectors[0]?.[1];
+      const targetState = existingSite ? {
+        siteId: existingSite.getId(),
+        organizationId: existingSite.getOrganizationId(),
+        ...(requestedBrandId !== undefined
+          ? { brandId: requestedBrandId.trim().toLowerCase() } : {}),
+      } : {};
       const config = await existingSite?.getConfig();
       const brand = config?.getLlmoBrand();
 
@@ -86,7 +108,7 @@ function LlmoOnboardCommand(context) {
                   },
                   value: JSON.stringify({
                     brandURL: normalizedSite,
-                    siteId: existingSite.getId(),
+                    ...targetState,
                     existingBrand: brand,
                     originalChannel: 'current',
                     originalThreadTs: threadTs,
@@ -102,7 +124,7 @@ function LlmoOnboardCommand(context) {
                   },
                   value: JSON.stringify({
                     brandURL: normalizedSite,
-                    siteId: existingSite.getId(),
+                    ...targetState,
                     existingBrand: brand,
                     currentOrgId: existingSite.getOrganizationId(),
                     originalChannel: 'current',
@@ -118,7 +140,7 @@ function LlmoOnboardCommand(context) {
                   },
                   value: JSON.stringify({
                     brandURL: normalizedSite,
-                    siteId: existingSite.getId(),
+                    ...targetState,
                     existingBrand: brand,
                     originalChannel: 'current',
                     originalThreadTs: threadTs,
@@ -151,6 +173,7 @@ function LlmoOnboardCommand(context) {
                   },
                   value: JSON.stringify({
                     brandURL: normalizedSite,
+                    ...targetState,
                   }),
                   action_id: 'start_llmo_onboarding',
                   style: 'primary',
@@ -164,8 +187,8 @@ function LlmoOnboardCommand(context) {
 
       await say(message);
     } catch (error) {
-      log.error('Error in LLMO onboarding:', error);
-      await postErrorMessage(say, error);
+      log[getBrandTargetErrorLogLevel(error)]('Error in LLMO onboarding:', error);
+      await postErrorMessage(say, new Error(getBrandTargetErrorMessage(error)));
     }
   };
 

@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import sinon from 'sinon';
+import esmock from 'esmock';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { readBrandProfile } from '../../src/support/brand-profile-storage.js';
 
@@ -26,7 +27,18 @@ describe('brand-profile reads', () => {
   let binding;
   let record;
   let query;
+  let resolved;
+  let readWithResolvedTarget;
+  before(async () => {
+    ({ readBrandProfile: readWithResolvedTarget } = await esmock('../../src/support/brand-profile-storage.js', {
+      '../../src/support/brand-execution-target.js': {
+        resolveBrandExecutionTarget: async () => resolved,
+      },
+    }));
+  });
+
   beforeEach(() => {
+    resolved = undefined;
     row = { id: target.brandId, site_id: target.siteId, status: 'active' };
     binding = { data: [row], count: 1, error: null };
     record = {
@@ -69,6 +81,50 @@ describe('brand-profile reads', () => {
       `brand_profiles/org_${target.organizationId}/brand_${target.brandId}/profile.json`,
     );
     assert.equal(site.getConfig.callCount, 0);
+  });
+
+  ['selected', 'record'].forEach((uppercased) => {
+    it(`preserves resolved key casing when the ${uppercased} brand UUID is uppercase`, async () => {
+      const brandId = 'a3333333-3333-4333-8333-333333333333';
+      row.id = uppercased === 'selected' ? brandId.toUpperCase() : brandId;
+      record.brandId = uppercased === 'record' ? brandId.toUpperCase() : brandId;
+      assert.deepEqual(await readBrandProfile(context, site, row.id), record.profile);
+      assert.equal(
+        context.s3.s3Client.send.firstCall.args[0].input.Key,
+        `brand_profiles/org_${target.organizationId}/brand_${row.id}/profile.json`,
+      );
+      assert.equal(site.getConfig.callCount, 0);
+    });
+  });
+
+  [false, true].forEach((missing) => {
+    it(`does not mutate a frozen resolved target when the scoped profile is ${missing ? 'missing' : 'stored'}`, async () => {
+      row.id = 'a3333333-3333-4333-8333-333333333333';
+      record.brandId = row.id;
+      resolved = Object.freeze({ ...target, brandId: row.id.toUpperCase() });
+      if (missing) {
+        context.s3.s3Client.send.rejects(Object.assign(new Error('missing'), { name: 'NoSuchKey' }));
+      }
+      assert.deepEqual(
+        await readWithResolvedTarget(context, site),
+        missing ? { legacy: true } : record.profile,
+      );
+      assert.equal(
+        context.s3.s3Client.send.firstCall.args[0].input.Key,
+        `brand_profiles/org_${target.organizationId}/brand_${resolved.brandId}/profile.json`,
+      );
+      assert.equal(site.getConfig.callCount, missing ? 1 : 0);
+    });
+  });
+
+  [null, 123].forEach((brandId) => {
+    it(`keeps a malformed stored brand UUID ${brandId} a typed identity refusal`, async () => {
+      record.brandId = brandId;
+      await assert.rejects(readBrandProfile(context, site), {
+        status: 409, code: 'brand_profile_identity_mismatch',
+      });
+      assert.equal(site.getConfig.callCount, 0);
+    });
   });
 
   it('infers a unique primary for legacy site-only requests', async () => {
@@ -124,6 +180,21 @@ describe('brand-profile reads', () => {
     binding.count = 2;
     assert.equal(await readBrandProfile(context, site, target.brandId), null);
     assert.equal(site.getConfig.callCount, 1);
+  });
+
+  ['selected', 'binding'].forEach((uppercased) => {
+    it(`preserves fallback when only the ${uppercased} UUID casing differs`, async () => {
+      row.id = 'a3333333-3333-4333-8333-333333333333';
+      const currentPrimary = { ...row };
+      if (uppercased === 'selected') {
+        row.id = row.id.toUpperCase();
+      } else {
+        currentPrimary.id = currentPrimary.id.toUpperCase();
+      }
+      binding.data = [currentPrimary];
+      context.s3.s3Client.send.rejects(Object.assign(new Error('missing'), { name: 'NoSuchKey' }));
+      assert.deepEqual(await readBrandProfile(context, site, row.id), { legacy: true });
+    });
   });
 
   it('does not fall back to legacy state when S3 is unavailable', async () => {

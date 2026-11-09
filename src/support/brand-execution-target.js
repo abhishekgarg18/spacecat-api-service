@@ -11,7 +11,11 @@
  */
 
 import { isObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
-import { createBrandTargetError as targetError } from './brand-target-error.js';
+import {
+  createBrandTargetError as targetError,
+  BRAND_TARGET_REASONS,
+} from './brand-target-error.js';
+import { BRAND_SCOPED_AUDIT_TYPES } from './brand-audit-types.js';
 import {
   brandBelongsToSite,
   brandOwnsPrimarySite,
@@ -28,8 +32,15 @@ async function readIdentity(read) {
       'Brand target validation is unavailable. Retry the request.',
       503,
       'brand_target_lookup_unavailable',
-      cause,
+      { cause },
     );
+  }
+}
+
+function validateBrandId(brandId) {
+  if (brandId !== undefined
+    && (typeof brandId !== 'string' || !isValidUUID(brandId.trim()))) {
+    throw targetError('Brand ID must be a UUID.', 422, 'brand_target_invalid');
   }
 }
 
@@ -65,9 +76,7 @@ async function resolveTarget(
   let brand;
   let binding;
   if (brandId !== undefined) {
-    if (typeof brandId !== 'string' || !isValidUUID(brandId.trim())) {
-      throw targetError('Brand ID must be a UUID.', 422, 'brand_target_invalid');
-    }
+    validateBrandId(brandId);
     const requestedId = brandId.trim().toLowerCase();
     brand = await readIdentity(() => getBrandIdentity(organizationId, requestedId, client));
   } else {
@@ -89,10 +98,14 @@ async function resolveTarget(
 
   if (!brand || brand.status !== 'active') {
     if (brandId === undefined) {
+      const recovery = allowUnboundSite && operation === 'primary'
+        ? ''
+        : ' Specify a brand ID for linked targets.';
       throw targetError(
-        'Implicit execution requires a unique active primary brand. Specify a brand ID for linked targets.',
+        `Implicit execution requires a unique active primary brand.${recovery}`,
         422,
         'brand_target_invalid',
+        { reason: brand ? BRAND_TARGET_REASONS.IMPLICIT_BRAND_INACTIVE : undefined },
       );
     }
     throw targetError('Active brand target not found.', 422, 'brand_target_invalid');
@@ -164,6 +177,25 @@ export async function resolveLegacyBrandExecutionTarget(context, site, options =
     );
   }
   return target;
+}
+
+/**
+ * Site-wide audit configuration cannot represent independent brand enrollment.
+ * Retain unique-primary admission until the scheduler/consumer contract is qualified.
+ * Unbound legacy sites and genuinely site-only audits retain their existing behavior.
+ */
+export async function resolveBrandAuditConfigurationTarget(context, site, audits, options = {}) {
+  validateBrandId(options.brandId);
+  if (!audits.some((audit) => BRAND_SCOPED_AUDIT_TYPES.includes(audit))) {
+    return undefined;
+  }
+  const target = await resolveBrandExecutionTarget(context, site, {
+    ...options, allowUnboundSite: true,
+  });
+  if (!target.brandId) {
+    return target;
+  }
+  return resolveLegacyBrandExecutionTarget(context, site, { brandId: target.brandId });
 }
 
 export async function resolveLegacyOffsiteExecutionTarget(context, site, auditData) {

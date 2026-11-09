@@ -15,7 +15,10 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import { readPrimarySiteExecutionBinding } from '../../src/support/brands-storage.js';
-import { isBrandTargetError } from '../../src/support/brand-target-error.js';
+import {
+  createBrandTargetError, isBrandTargetError, BRAND_TARGET_REASONS, IMPLICIT_BRAND_INACTIVE,
+} from '../../src/support/brand-target-error.js';
+import * as brandAuditTypes from '../../src/support/brand-audit-types.js';
 
 use(chaiAsPromised);
 
@@ -60,6 +63,13 @@ describe('brand execution target', () => {
 
   afterEach(() => sandbox.restore());
 
+  it('exports the complete brand-scoped audit taxonomy from its single source', () => {
+    expect(brandAuditTypes.BRAND_SCOPED_AUDIT_TYPES).to.deep.equal([
+      'offsite-brand-presence', 'cited-analysis', 'reddit-analysis', 'youtube-analysis',
+      'wikipedia-analysis', 'brand-claims', 'llmo-customer-analysis',
+    ]);
+  });
+
   [
     {
       label: 'invalid site UUID', siteId: 'not-a-uuid', organizationId: ORG, operation: 'offsite',
@@ -103,11 +113,76 @@ describe('brand execution target', () => {
     expect(identity.called).to.equal(false);
   });
 
+  it('retains the deprecated lifecycle reason alias as the registry value', () => {
+    expect(IMPLICIT_BRAND_INACTIVE).to.equal(BRAND_TARGET_REASONS.IMPLICIT_BRAND_INACTIVE);
+  });
+
+  it('preserves the original cause when adding an optional lifecycle reason', () => {
+    const cause = new Error('private cause');
+    const error = createBrandTargetError('Safe refusal', 422, 'brand_target_invalid', {
+      cause, reason: BRAND_TARGET_REASONS.IMPLICIT_BRAND_INACTIVE,
+    });
+    expect(error).to.include({
+      cause,
+      reason: BRAND_TARGET_REASONS.IMPLICIT_BRAND_INACTIVE,
+      brandTargetError: true,
+      retryable: false,
+    });
+  });
+
+  [new Error('private cause'), new Error('private cause', { cause: new Error('nested cause') })].forEach((cause, index) => {
+    it(`rejects a positional Error ${index} without losing its original identity`, () => {
+      expect(() => createBrandTargetError('Safe refusal', 503, 'brand_target_lookup_unavailable', cause))
+        .to.throw(TypeError, 'Pass error causes as { cause }, not a positional Error.')
+        .with.property('cause', cause);
+    });
+  });
+
+  ['pending', 'inactive'].forEach((status) => {
+    it(`classifies an implicit ${status} primary without customer-facing operator advice`, async () => {
+      binding.resolves({ count: 1, brand: { ...brand, status } });
+      await expect(resolve(context, site, { allowUnboundSite: true }))
+        .to.be.rejectedWith('Implicit execution requires a unique active primary brand.')
+        .and.eventually.include({
+          message: 'Implicit execution requires a unique active primary brand.',
+          status: 422,
+          code: 'brand_target_invalid',
+          reason: BRAND_TARGET_REASONS.IMPLICIT_BRAND_INACTIVE,
+        });
+    });
+  });
+
+  it('preserves the complete linked-target guidance for an implicit offsite refusal', async () => {
+    binding.resolves({ count: 1, brand: { ...brand, status: 'inactive' } });
+    await expect(resolve(context, site, { operation: 'offsite', allowUnboundSite: true }))
+      .to.be.rejectedWith('Implicit execution requires a unique active primary brand.')
+      .and.eventually.include({
+        message: 'Implicit execution requires a unique active primary brand. Specify a brand ID for linked targets.',
+        status: 422,
+        reason: BRAND_TARGET_REASONS.IMPLICIT_BRAND_INACTIVE,
+      });
+  });
+
+  it('does not classify a missing implicit primary as inactive', async () => {
+    binding.resolves({ count: 0, brand: null });
+    await expect(resolve(context, site))
+      .to.be.rejectedWith('Implicit execution requires a unique active primary brand.')
+      .and.eventually.not.have.property('reason');
+  });
+
+  it('preserves explicitly allowed unbound primary onboarding', async () => {
+    binding.resolves({ count: 0, brand: null });
+    expect(await resolve(context, site, { allowUnboundSite: true }))
+      .to.deep.equal({ organizationId: ORG, siteId: SITE });
+  });
+
   it('rejects a sole implicit primary with null status rather than treating it as active', async () => {
     binding.resolves({ count: 1, brand: { ...brand, status: null } });
     await expect(resolve(context, site))
       .to.be.rejectedWith('Implicit execution requires a unique active primary brand.')
-      .and.eventually.include({ status: 422, code: 'brand_target_invalid', retryable: false });
+      .and.eventually.include({
+        status: 422, code: 'brand_target_invalid', retryable: false, reason: BRAND_TARGET_REASONS.IMPLICIT_BRAND_INACTIVE,
+      });
     sinon.assert.calledOnce(binding);
     sinon.assert.notCalled(identity);
   });
@@ -118,17 +193,19 @@ describe('brand execution target', () => {
       .and.eventually.include({ status: 409, code: 'brand_site_ambiguous', retryable: false });
   });
 
-  ['pending', 'deleted', null, undefined].forEach((status) => {
+  ['pending', 'inactive', 'deleted', null, undefined].forEach((status) => {
     it(`rejects ${String(status)} lifecycle before execution`, async () => {
       identity.resolves({ ...brand, status });
       await expect(resolve(context, site, { brandId: A }))
-        .to.be.rejectedWith('Active brand target not found');
+        .to.be.rejectedWith('Active brand target not found')
+        .and.eventually.not.have.property('reason');
     });
   });
 
   ['', null, 'not-a-uuid', {}, 1].forEach((brandId) => {
     it(`rejects invalid explicit identity ${JSON.stringify(brandId)}`, async () => {
-      await expect(resolve(context, site, { brandId })).to.be.rejectedWith('must be a UUID');
+      await expect(resolve(context, site, { brandId })).to.be.rejectedWith('must be a UUID')
+        .and.eventually.not.have.property('reason');
       expect(identity.called).to.equal(false);
       expect(binding.called).to.equal(false);
     });
@@ -137,7 +214,8 @@ describe('brand execution target', () => {
   it('does not substitute a sibling for an absent or cross-org target', async () => {
     identity.resolves(null);
     await expect(resolve(context, site, { brandId: B }))
-      .to.be.rejectedWith('Active brand target not found');
+      .to.be.rejectedWith('Active brand target not found')
+      .and.eventually.not.have.property('reason');
     expect(binding.called).to.equal(false);
   });
 

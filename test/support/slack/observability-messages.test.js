@@ -12,12 +12,26 @@
 
 import { expect } from 'chai';
 import {
+  decodeSlackEntities,
   enqueuedParentText,
   escapeSlack,
   skippedStandaloneText,
 } from '../../../src/support/slack/observability-messages.js';
 
 describe('observability-messages', () => {
+  describe('decodeSlackEntities', () => {
+    [
+      ['&lt;!here&gt;&amp;more', '<!here>&more'],
+      ['&amp;lt;!here&amp;gt;', '&lt;!here&gt;'],
+      ['<!here>&more', '<!here>&more'],
+      ['&quot;&#60;&apos;', '&quot;&#60;&apos;'],
+    ].forEach(([input, expected]) => {
+      it(`decodes only Slack entities once in ${JSON.stringify(input)}`, () => {
+        expect(decodeSlackEntities(input)).to.equal(expected);
+      });
+    });
+  });
+
   describe('escapeSlack', () => {
     it('escapes &, <, and > so user-influenced text cannot inject mrkdwn/mentions', () => {
       expect(escapeSlack('<!here> & <b>bold</b>'))

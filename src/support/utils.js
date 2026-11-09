@@ -45,6 +45,7 @@ import {
 import { updateRumConfig } from './rum-config-service.js';
 import { notifyForcedTierDowngrade } from './slack/tier-change-alert.js';
 import { createBrandTargetError } from './brand-target-error.js';
+import { OFFSITE_AUDIT_TYPES } from './brand-audit-types.js';
 // Two signals indicate a previous paid onboarding:
 // 1. ahref-paid-pages import — unique to the paid profile's import set.
 // 2. onboardConfig.lastProfile === 'paid' — set for sites backfilled via script or onboarded
@@ -324,16 +325,8 @@ export const sendAuditMessages = async (
  * @param {Object} lambdaContext - The Lambda context object.
  * @return {Promise} - A promise representing the audit trigger operation.
  */
-// Offsite Opportunities audit types (LLMO-6973). Single source of truth — imported by
-// src/support/slack/commands/run-audit.js, which already depends on this module for
-// triggerAuditForSite, so importing this predicate back into it introduces no new cycle.
-export const OFFSITE_AUDIT_TYPES = [
-  'offsite-brand-presence',
-  'cited-analysis',
-  'reddit-analysis',
-  'youtube-analysis',
-  'wikipedia-analysis',
-];
+// Re-export the brand-audit-types.js taxonomy without introducing a dependency cycle.
+export { OFFSITE_AUDIT_TYPES };
 export const isOffsiteAuditType = (auditType) => OFFSITE_AUDIT_TYPES.includes(auditType);
 
 /**

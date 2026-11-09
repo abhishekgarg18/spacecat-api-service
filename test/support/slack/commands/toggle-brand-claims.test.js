@@ -10,266 +10,351 @@
  * governing permissions and limitations under the License.
  */
 
-import { expect, use } from 'chai';
-import sinonChai from 'sinon-chai';
+import { expect } from 'chai';
 import sinon from 'sinon';
-import esmock from 'esmock';
+import nock from 'nock';
+import BrandClaimsCommand from '../../../../src/support/slack/commands/toggle-brand-claims.js';
+import { wrapSayForThread } from '../../../../src/utils/slack/base.js';
+import {
+  createSlackBrandTargetFixture, withValidBrandFilters, BRAND_A, ORG_ID, SITE_ID, OTHER_ID,
+} from '../../../fixtures/slack-brand-target.js';
 
-use(sinonChai);
-
-describe('BrandClaimsCommand', () => {
-  let context;
-  let slackContext;
-  let setBrandClaimsEnabledStub;
-  let getBrandBySiteStub;
-  let mockSite;
-  let mockConfiguration;
-  let BrandClaimsCommand;
-
-  const BRAND_ID = 'a1b2c3d4-5678-90ab-cdef-1234567890ab';
-  const SITE_ID = '11111111-1111-4111-8111-111111111111';
-  const ORG_ID = '22222222-2222-4222-8222-222222222222';
-  const BRAND = { id: BRAND_ID, name: 'Acme', site_id: SITE_ID };
-
-  before(async () => {
-    setBrandClaimsEnabledStub = sinon.stub();
-    getBrandBySiteStub = sinon.stub();
-    BrandClaimsCommand = await esmock(
-      '../../../../src/support/slack/commands/toggle-brand-claims.js',
-      {
-        '../../../../src/support/brands-storage.js': {
-          setBrandClaimsEnabled: setBrandClaimsEnabledStub,
-          getBrandBySite: getBrandBySiteStub,
-        },
-      },
-    );
-  });
+describe('BrandClaimsCommand: actual storage/client seam', () => {
+  let sandbox;
+  let fixture;
+  let slack;
+  let command;
+  const messages = () => slack.say.args
+    .map(([message]) => (typeof message === 'string' ? message : message.text)).join('\n');
+  const execute = (verb = 'enable', target = BRAND_A) => command.execute(`${verb}-brand-claims ${target}`, slack);
+  const noWrites = () => {
+    expect(fixture.writes).to.have.length(0);
+    sinon.assert.notCalled(fixture.configuration.save);
+    sinon.assert.notCalled(fixture.configuration.enableHandlerForSite);
+    sinon.assert.notCalled(fixture.configuration.disableHandlerForSite);
+  };
 
   beforeEach(() => {
-    setBrandClaimsEnabledStub.reset();
-    getBrandBySiteStub.reset();
-    mockSite = {
-      getId: () => SITE_ID,
-      getBaseURL: () => 'https://example.com',
-      getOrganizationId: () => ORG_ID,
-    };
-    mockConfiguration = {
-      enableHandlerForSite: sinon.stub(),
-      disableHandlerForSite: sinon.stub(),
-      save: sinon.stub().resolves(),
-    };
-    context = {
-      dataAccess: {
-        Site: {
-          findByBaseURL: sinon.stub().resolves(mockSite),
-          findById: sinon.stub().resolves(mockSite),
-        },
-        Configuration: {
-          findLatest: sinon.stub().resolves(mockConfiguration),
-        },
-        services: { postgrestClient: { from: sinon.stub() } },
-      },
-      log: console,
-    };
-    slackContext = { say: sinon.spy(), user: 'U123' };
+    sandbox = sinon.createSandbox();
+    fixture = createSlackBrandTargetFixture(sandbox);
+    slack = { say: sandbox.stub().resolves(), user: 'U123' };
+    command = BrandClaimsCommand(fixture.context);
   });
 
-  describe('Initialization', () => {
-    it('registers both keyword phrases', () => {
-      const command = BrandClaimsCommand(context);
-      expect(command.id).to.equal('brand-claims');
-      expect(command.name).to.equal('Brand Claims');
-      expect(command.phrases).to.deep.equal(['enable-brand-claims', 'disable-brand-claims']);
-    });
+  afterEach(() => {
+    nock.cleanAll();
+    sandbox.restore();
   });
 
-  describe('Execute', () => {
-    it('enables brand claims when the enable keyword is used', async () => {
-      setBrandClaimsEnabledStub.resolves(BRAND);
+  it('registers both explicit verbs', withValidBrandFilters(() => fixture, () => {
+    expect(command.phrases).to.deep.equal(['enable-brand-claims', 'disable-brand-claims']);
+    expect(command.id).to.equal('brand-claims');
+  }));
 
-      const command = BrandClaimsCommand(context);
-      await command.execute(`enable-brand-claims ${BRAND_ID}`, slackContext);
-
-      const args = setBrandClaimsEnabledStub.firstCall.args[0];
-      expect(args.brandId).to.equal(BRAND_ID);
-      expect(args.enabled).to.equal(true);
-      expect(args.updatedBy).to.equal('slack:U123');
-      expect(slackContext.say.calledWithMatch(/Brand claims \*enabled\* for brand "Acme"/)).to.be.true;
+  it('locates a UUID through a non-deleted storage query before canonical admission', withValidBrandFilters(() => fixture, async () => {
+    await execute();
+    expect(Object.fromEntries(fixture.requests[0].query)).to.deep.equal({
+      select: 'site_id', id: `eq.${BRAND_A}`, status: 'neq.deleted',
     });
+    sinon.assert.calledWith(fixture.context.dataAccess.Site.findById, SITE_ID);
+    expect(fixture.writes).to.have.length(1);
+  }));
 
-    it('enables the brand-claims audit for the brand primary site (resolved from site_id)', async () => {
-      setBrandClaimsEnabledStub.resolves(BRAND);
+  it('never resolves the site from a deleted brand locator', withValidBrandFilters(() => fixture, async () => {
+    fixture.rows[0].status = 'deleted';
+    await execute();
+    sinon.assert.notCalled(fixture.context.dataAccess.Site.findById);
+    noWrites();
+    expect(messages()).to.include('Active brand primary site not found');
+    sinon.assert.called(fixture.context.log.info);
+    sinon.assert.notCalled(fixture.context.log.error);
+  }));
 
-      const command = BrandClaimsCommand(context);
-      await command.execute(`enable-brand-claims ${BRAND_ID}`, slackContext);
-
-      expect(context.dataAccess.Site.findById).to.have.been.calledWith(SITE_ID);
-      expect(mockConfiguration.enableHandlerForSite).to.have.been.calledWith('brand-claims', mockSite);
-      expect(mockConfiguration.disableHandlerForSite).to.not.have.been.called;
-      expect(mockConfiguration.save).to.have.been.calledOnce;
-      expect(slackContext.say.calledWithMatch(/`brand-claims` audit was enabled for https:\/\/example\.com/)).to.be.true;
-    });
-
-    it('disables brand claims when the disable keyword is used', async () => {
-      setBrandClaimsEnabledStub.resolves(BRAND);
-
-      const command = BrandClaimsCommand(context);
-      await command.execute(`disable-brand-claims ${BRAND_ID}`, slackContext);
-
-      const args = setBrandClaimsEnabledStub.firstCall.args[0];
-      expect(args.enabled).to.equal(false);
-      expect(mockConfiguration.disableHandlerForSite).to.have.been.calledWith('brand-claims', mockSite);
-      expect(mockConfiguration.enableHandlerForSite).to.not.have.been.called;
-      expect(mockConfiguration.save).to.have.been.calledOnce;
-      expect(slackContext.say.calledWithMatch(/Brand claims \*disabled\* for brand "Acme"/)).to.be.true;
-      expect(slackContext.say.calledWithMatch(/`brand-claims` audit was disabled for https:\/\/example\.com/)).to.be.true;
-    });
-
-    it('resolves a brand by site base URL and enables it', async () => {
-      getBrandBySiteStub.resolves(BRAND);
-      setBrandClaimsEnabledStub.resolves(BRAND);
-
-      const command = BrandClaimsCommand(context);
-      await command.execute('enable-brand-claims https://example.com', slackContext);
-
-      expect(context.dataAccess.Site.findByBaseURL).to.have.been.calledWith('https://example.com');
-      expect(getBrandBySiteStub).to.have.been.calledWith(ORG_ID, SITE_ID);
-      const args = setBrandClaimsEnabledStub.firstCall.args[0];
-      expect(args.brandId).to.equal(BRAND_ID);
-      expect(args.enabled).to.equal(true);
-      // URL branch already has the site, so it toggles the audit without a findById.
-      expect(context.dataAccess.Site.findById).to.not.have.been.called;
-      expect(mockConfiguration.enableHandlerForSite).to.have.been.calledWith('brand-claims', mockSite);
-      expect(mockConfiguration.save).to.have.been.calledOnce;
-      expect(slackContext.say.calledWithMatch(/Brand claims \*enabled\* for brand "Acme"/)).to.be.true;
-    });
-
-    it('reports ambiguous URL identity without changing flags or site audits', async () => {
-      getBrandBySiteStub.rejects(Object.assign(new Error('Multiple active primary brands'), {
-        status: 409, code: 'brand_site_ambiguous',
+  ['enable', 'disable'].forEach((verb) => {
+    [BRAND_A, 'https://example.com'].forEach((target) => {
+      it(`${verb} preserves supported unique-primary behavior via ${target}`, withValidBrandFilters(() => fixture, async () => {
+        await execute(verb, target);
+        expect(fixture.rows[0].brand_claims_enabled).to.equal(verb === 'enable');
+        expect(fixture.writes).to.have.length(1);
+        const [{ query, body }] = fixture.writes;
+        expect(Object.fromEntries(query)).to.include({
+          id: `eq.${BRAND_A}`,
+          organization_id: `eq.${ORG_ID}`,
+          site_id: `eq.${SITE_ID}`,
+          status: 'eq.active',
+        });
+        expect(body.updated_by).to.equal('slack:U123');
+        sinon.assert.calledOnce(fixture.configuration.save);
+        expect(messages()).to.include('legacy site-wide').and.include('not completed execution');
       }));
-      await BrandClaimsCommand(context).execute('enable-brand-claims https://example.com', slackContext);
-      expect(setBrandClaimsEnabledStub).to.not.have.been.called;
-      expect(mockConfiguration.enableHandlerForSite).to.not.have.been.called;
-      expect(mockConfiguration.save).to.not.have.been.called;
-      expect(slackContext.say.calledWithMatch(/Multiple active primary brands/)).to.equal(true);
     });
 
-    it('flips the flag but leaves the audit unchanged when the brand has no primary site', async () => {
-      setBrandClaimsEnabledStub.resolves({ id: BRAND_ID, name: 'Acme', site_id: null });
-
-      const command = BrandClaimsCommand(context);
-      await command.execute(`enable-brand-claims ${BRAND_ID}`, slackContext);
-
-      expect(context.dataAccess.Site.findById).to.not.have.been.called;
-      expect(mockConfiguration.enableHandlerForSite).to.not.have.been.called;
-      expect(mockConfiguration.save).to.not.have.been.called;
-      expect(slackContext.say.calledWithMatch(/Brand claims \*enabled\* for brand "Acme"/)).to.be.true;
-      expect(slackContext.say.calledWithMatch(/No primary site resolved/)).to.be.true;
-    });
-
-    it('warns when brand.site_id is set but Site.findById returns null', async () => {
-      setBrandClaimsEnabledStub.resolves({ id: BRAND_ID, name: 'Acme', site_id: SITE_ID });
-      context.dataAccess.Site.findById.resolves(null);
-
-      const command = BrandClaimsCommand(context);
-      await command.execute(`enable-brand-claims ${BRAND_ID}`, slackContext);
-
-      expect(context.dataAccess.Site.findById).to.have.been.calledWith(SITE_ID);
-      expect(mockConfiguration.enableHandlerForSite).to.not.have.been.called;
-      expect(mockConfiguration.save).to.not.have.been.called;
-      expect(slackContext.say.calledWithMatch(/Brand claims \*enabled\* for brand "Acme"/)).to.be.true;
-      expect(slackContext.say.calledWithMatch(/No primary site resolved/)).to.be.true;
-    });
-
-    it('reports partial state when the flag flips but the audit toggle fails', async () => {
-      setBrandClaimsEnabledStub.resolves(BRAND);
-      mockConfiguration.save.rejects(new Error('config write boom'));
-
-      const command = BrandClaimsCommand(context);
-      await command.execute(`enable-brand-claims ${BRAND_ID}`, slackContext);
-
-      // Flag was flipped (setBrandClaimsEnabled resolved) but the audit toggle threw.
-      expect(mockConfiguration.enableHandlerForSite).to.have.been.calledWith('brand-claims', mockSite);
-      expect(slackContext.say.calledWithMatch(/Brand claims \*enabled\* for brand "Acme"/)).to.be.true;
-      expect(slackContext.say.calledWithMatch(/the brand flag was enabled, but toggling the `brand-claims` audit failed: config write boom/i)).to.be.true;
-      // The generic error handler must NOT fire — we handle this inline.
-      expect(slackContext.say.calledWithMatch(/Something went wrong/)).to.be.false;
-    });
-
-    it('errors when the site URL resolves to no site', async () => {
-      context.dataAccess.Site.findByBaseURL.resolves(null);
-
-      const command = BrandClaimsCommand(context);
-      await command.execute('enable-brand-claims https://example.com', slackContext);
-
-      expect(slackContext.say.calledWithMatch(/Site not found/)).to.be.true;
-      expect(setBrandClaimsEnabledStub).to.not.have.been.called;
-    });
-
-    it('warns when the resolved site has no active brand', async () => {
-      getBrandBySiteStub.resolves(null);
-
-      const command = BrandClaimsCommand(context);
-      await command.execute('enable-brand-claims https://example.com', slackContext);
-
-      expect(slackContext.say.calledWithMatch(/No active brand found for site/)).to.be.true;
-      expect(setBrandClaimsEnabledStub).to.not.have.been.called;
-    });
-
-    it('warns when no target is provided', async () => {
-      const command = BrandClaimsCommand(context);
-      await command.execute('enable-brand-claims', slackContext);
-
-      expect(slackContext.say.calledWithMatch(/Please provide a brand ID or site URL/)).to.be.true;
-      expect(setBrandClaimsEnabledStub).to.not.have.been.called;
-    });
-
-    it('rejects an argument that is neither a valid UUID nor a parseable URL', async () => {
-      const command = BrandClaimsCommand(context);
-      await command.execute('enable-brand-claims garbage!!!', slackContext);
-
-      expect(slackContext.say.calledWithMatch(/not a valid brand ID \(UUID\) or site URL/)).to.be.true;
-      expect(context.dataAccess.Site.findByBaseURL).to.not.have.been.called;
-      expect(setBrandClaimsEnabledStub).to.not.have.been.called;
-    });
-
-    it('errors when the postgrest client is unavailable', async () => {
-      context.dataAccess.services.postgrestClient = { from: undefined };
-
-      const command = BrandClaimsCommand(context);
-      await command.execute(`enable-brand-claims ${BRAND_ID}`, slackContext);
-
-      expect(slackContext.say.calledWithMatch(/Brand storage is not available/)).to.be.true;
-      expect(setBrandClaimsEnabledStub).to.not.have.been.called;
-    });
-
-    it('warns when no brand matches the ID', async () => {
-      setBrandClaimsEnabledStub.resolves(null);
-
-      const command = BrandClaimsCommand(context);
-      await command.execute(`enable-brand-claims ${BRAND_ID}`, slackContext);
-
-      expect(slackContext.say.calledWithMatch(/No brand found with ID/)).to.be.true;
-    });
-
-    it('falls back to a generic updatedBy when no Slack user is present', async () => {
-      setBrandClaimsEnabledStub.resolves(BRAND);
-      slackContext.user = undefined;
-
-      const command = BrandClaimsCommand(context);
-      await command.execute(`disable-brand-claims ${BRAND_ID}`, slackContext);
-
-      expect(setBrandClaimsEnabledStub.firstCall.args[0].updatedBy).to.equal('slack');
-    });
-
-    it('handles errors during execution', async () => {
-      setBrandClaimsEnabledStub.rejects(new Error('Test Error'));
-
-      const command = BrandClaimsCommand(context);
-      await command.execute(`enable-brand-claims ${BRAND_ID}`, slackContext);
-
-      expect(slackContext.say.calledWithMatch(/Something went wrong: Test Error/)).to.be.true;
+    [false, true].forEach((reverse) => {
+      it(`${verb} rejects shared A before writes, sibling order reversed=${reverse}`, withValidBrandFilters(() => fixture, async () => {
+        fixture.addSibling();
+        if (reverse) {
+          fixture.rows.reverse();
+        }
+        const before = structuredClone(fixture.rows);
+        await execute(verb);
+        await execute(verb);
+        noWrites();
+        expect(fixture.rows).to.deep.equal(before);
+        expect(messages()).to.include('Shared or linked brand execution is unavailable');
+        expect(messages()).not.to.include(':white_check_mark:');
+      }));
     });
   });
+
+  ['pending', 'inactive', 'deleted', null].forEach((status) => {
+    it(`rejects ${status} UUID before flag mutation`, withValidBrandFilters(() => fixture, async () => {
+      fixture.rows[0].status = status;
+      await execute();
+      noWrites();
+      expect(messages()).to.include(status === 'deleted' || status === null
+        ? 'Active brand primary site not found' : 'Active brand target not found');
+    }));
+  });
+
+  it('requires UUID selection for an ambiguous URL, never picks alphabetical sibling', withValidBrandFilters(() => fixture, async () => {
+    fixture.addSibling();
+    await execute('disable', 'https://example.com');
+    noWrites();
+    expect(messages()).to.include('explicit brand ID is required');
+  }));
+
+  it('rejects cross-org identity even when its locator names the requested site', withValidBrandFilters(() => fixture, async () => {
+    fixture.rows[0].organization_id = OTHER_ID;
+    await execute();
+    noWrites();
+    expect(messages()).to.include('Active brand target not found');
+  }));
+
+  it('rejects nonmember identity instead of mutating its returned site', withValidBrandFilters(() => fixture, async () => {
+    fixture.rows[0].site_id = OTHER_ID;
+    await execute();
+    noWrites();
+    expect(messages()).to.include('does not belong');
+  }));
+
+  ['not-a-uuid', '', `${BRAND_A} ignored`, 'aaaaaaaa-aaaa-4aaa-8aaa-invalid'].forEach((target) => {
+    it(`rejects malformed/extra selector ${JSON.stringify(target)}`, withValidBrandFilters(() => fixture, async () => {
+      await execute('disable', target);
+      noWrites();
+      expect(messages()).to.include(!target || target.includes(' ')
+        ? 'Please provide a brand ID or site URL.'
+        : `'${target}' is not a valid brand ID (UUID) or site URL.`);
+      expect(messages()).to.include(command.usage());
+      sinon.assert.notCalled(fixture.context.log.error);
+    }));
+  });
+
+  it('rejects missing brand/site before mutation', withValidBrandFilters(() => fixture, async () => {
+    fixture.rows.length = 0;
+    await execute();
+    noWrites();
+    expect(messages()).to.include('primary site not found');
+  }));
+
+  [
+    ['<!here>&<not-a-url|label>', '&lt;!here&gt;&amp;&lt;not-a-url|label&gt;'],
+    ['<@U123>', '&lt;@U123&gt;'],
+    ['&lt;not-a-url&gt;&amp;more', '&lt;not-a-url&gt;&amp;more'],
+    ['&amp;lt;!here&amp;gt;', '&amp;lt;!here&amp;gt;'],
+    ['*bad*_target_~name~', '*bad*_target_~name~'],
+  ].forEach(([target, escaped]) => {
+    it(`escapes invalid raw Slack target ${JSON.stringify(target)}`, withValidBrandFilters(() => fixture, async () => {
+      await execute('disable', target);
+      const text = `:warning: '${escaped}' is not a valid brand ID (UUID) or site URL.`;
+      sinon.assert.calledTwice(slack.say);
+      expect(slack.say.firstCall.args).to.deep.equal([{
+        text,
+        mrkdwn: false,
+        parse: 'none',
+        unfurl_links: false,
+        unfurl_media: false,
+      }]);
+      expect(slack.say.lastCall.args).to.deep.equal([command.usage()]);
+      noWrites();
+    }));
+  });
+
+  it('rejects a missing primary site', withValidBrandFilters(() => fixture, async () => {
+    fixture.context.dataAccess.Site.findById.resolves(null);
+    await execute();
+    noWrites();
+  }));
+
+  it('reports a URL that no longer resolves without writing', withValidBrandFilters(() => fixture, async () => {
+    fixture.context.dataAccess.Site.findByBaseURL.resolves(null);
+    await execute('disable', 'https://example.com');
+    noWrites();
+    expect(messages()).to.include('Site not found');
+  }));
+
+  it('preserves literal reply options through the real thread wrapper', withValidBrandFilters(() => fixture, async () => {
+    const { say } = slack;
+    slack.say = wrapSayForThread(say, 'thread');
+    fixture.context.dataAccess.Site.findByBaseURL.resolves(null);
+    await execute('disable', 'https://missing.example.com');
+    sinon.assert.calledOnceWithExactly(say, {
+      text: ':x: Site not found: https://missing.example.com',
+      mrkdwn: false,
+      parse: 'none',
+      unfurl_links: false,
+      unfurl_media: false,
+      thread_ts: 'thread',
+    });
+    noWrites();
+  }));
+
+  [
+    [
+      '<https://missing.example.com/?a=1&b=2|label>',
+      '&lt;https://missing.example.com/?a=1&amp;b=2|label&gt;',
+    ],
+    [
+      'https://missing.example.com/?a=1&amp;b=2',
+      'https://missing.example.com/?a=1&amp;b=2',
+    ],
+    [
+      'https://missing.example.com/`name`/*bold*_italic_~strike~?a=1&b=2',
+      'https://missing.example.com/`name`/*bold*_italic_~strike~?a=1&amp;b=2',
+    ],
+  ].forEach(([target, escaped]) => {
+    it(`normalizes the missing-site echo ${JSON.stringify(target)} once`, withValidBrandFilters(() => fixture, async () => {
+      fixture.context.dataAccess.Site.findByBaseURL.resolves(null);
+      await execute('disable', target);
+      sinon.assert.calledOnceWithExactly(slack.say, {
+        text: `:x: Site not found: ${escaped}`,
+        mrkdwn: false,
+        parse: 'none',
+        unfurl_links: false,
+        unfurl_media: false,
+      });
+      noWrites();
+    }));
+  });
+
+  it('does not mutate a target that becomes inactive before the conditional flag write', withValidBrandFilters(() => fixture, async () => {
+    fixture.hooks.beforeWrite = () => {
+      fixture.rows[0].status = 'inactive';
+    };
+    await execute('disable');
+    expect(fixture.rows[0].brand_claims_enabled).to.equal(true);
+    expect(fixture.writes).to.have.length(1);
+    sinon.assert.notCalled(fixture.configuration.save);
+    expect(messages()).to.include('no longer active').and.include('No flag or audit changes');
+  }));
+
+  it('rejects a pending sibling binding without touching the active brand', withValidBrandFilters(() => fixture, async () => {
+    fixture.addSibling();
+    fixture.rows[1].status = 'pending';
+    await execute('disable');
+    noWrites();
+  }));
+
+  it('reports missing storage explicitly', withValidBrandFilters(() => fixture, async () => {
+    fixture.context.dataAccess.services.postgrestClient = null;
+    await execute();
+    noWrites();
+    expect(messages()).to.include('storage is not available');
+  }));
+
+  it('reports lookup failure without writing or hiding retry advice', withValidBrandFilters(() => fixture, async () => {
+    fixture.failRead('lookup unavailable');
+    await execute();
+    noWrites();
+    expect(messages()).to.include('Retry the request');
+    expect(messages()).not.to.include('lookup unavailable');
+    sinon.assert.calledOnce(fixture.context.log.error);
+    sinon.assert.notCalled(fixture.context.log.info);
+  }));
+
+  it('does not alter scheduling after a failed flag write', withValidBrandFilters(() => fixture, async () => {
+    fixture.failWrite('flag unavailable');
+    await execute();
+    noWrites();
+    expect(messages()).to.include('flag update was not confirmed')
+      .and.include('site audit update was not attempted')
+      .and.include('same brand UUID');
+    expect(messages()).not.to.include('flag unavailable');
+    sinon.assert.calledOnce(fixture.context.log.error);
+    expect(messages()).not.to.include(':white_check_mark:');
+  }));
+
+  [false, true].forEach((configurationFails) => {
+    it(`escapes stored brand markup when the audit update fails=${configurationFails}`, withValidBrandFilters(() => fixture, async () => {
+      fixture.rows[0].name = '<!channel> & <https://example.net|label>';
+      sandbox.stub(fixture.site, 'getBaseURL').returns('https://example.com/?a=1&b=2');
+      if (configurationFails) {
+        fixture.configuration.save.rejects(new Error('config unavailable'));
+      }
+      await execute('disable');
+      expect(messages()).to.include(configurationFails ? 'was not confirmed' : ':white_check_mark:');
+      expect(messages()).to.include('"&lt;!channel&gt; &amp; &lt;https://example.net|label&gt;"')
+        .and.not.include('<!channel>').and.not.include('<https://example.net');
+      if (!configurationFails) {
+        expect(messages()).to.include('https://example.com/?a=1&amp;b=2');
+      } else {
+        expect(messages()).not.to.include('https://example.com/');
+      }
+      expect(fixture.rows[0].brand_claims_enabled).to.equal(false);
+      expect(fixture.writes).to.have.length(1);
+      sinon.assert.calledOnce(fixture.configuration.save);
+    }));
+  });
+
+  it('reports the committed flag and unconfirmed configuration with safe recovery', withValidBrandFilters(() => fixture, async () => {
+    fixture.configuration.save.rejects(new Error('config unavailable'));
+    await execute('disable');
+    expect(fixture.rows[0].brand_claims_enabled).to.equal(false);
+    expect(fixture.writes).to.have.length(1);
+    expect(messages()).to.include('brand flag was disabled')
+      .and.include('not confirmed').and.include('same brand UUID')
+      .and.include('Do not toggle the shared site manually');
+    expect(messages()).not.to.include(':white_check_mark:');
+    expect(messages()).not.to.include('config unavailable');
+    sinon.assert.calledWith(fixture.context.log.error, sinon.match.string, sinon.match({ message: 'config unavailable' }));
+  }));
+
+  it('rechecks admission after the flag write before changing a now-shared gate', withValidBrandFilters(() => fixture, async () => {
+    fixture.context.dataAccess.Configuration.findLatest.callsFake(() => {
+      throw new Error('must not reach configuration');
+    });
+    fixture.hooks.afterWrite = () => fixture.addSibling();
+    await execute('disable');
+    expect(fixture.rows[0].brand_claims_enabled).to.equal(false);
+    expect(fixture.rows[1].brand_claims_enabled).to.equal(true);
+    sinon.assert.notCalled(fixture.context.dataAccess.Configuration.findLatest);
+    expect(messages()).to.include('brand flag was disabled').and.include('not confirmed');
+    expect(messages()).to.include('Shared or linked brand execution is unavailable');
+    sinon.assert.notCalled(fixture.context.log.error);
+  }));
+
+  it('logs terminal target refusals as business outcomes, without permitting writes', withValidBrandFilters(() => fixture, async () => {
+    fixture.addSibling();
+    await execute();
+    noWrites();
+    sinon.assert.calledOnce(fixture.context.log.info);
+    sinon.assert.notCalled(fixture.context.log.error);
+    expect(messages()).to.include('Shared or linked brand execution is unavailable');
+  }));
+
+  it('keeps unexpected locator failures in logs rather than the generic Slack error helper', withValidBrandFilters(() => fixture, async () => {
+    const error = new Error('private backend detail');
+    fixture.context.dataAccess.Site.findById.rejects(error);
+    await execute();
+    noWrites();
+    sinon.assert.calledWith(fixture.context.log.error, error);
+    expect(messages()).to.include('check service logs').and.not.include(error.message);
+  }));
+
+  it('replays unique-primary changes using the same target and actor fallback', withValidBrandFilters(() => fixture, async () => {
+    delete slack.user;
+    await execute('disable', BRAND_A.toUpperCase());
+    await execute('disable', BRAND_A);
+    expect(fixture.writes).to.have.length(2);
+    expect(fixture.rows[0]).to.include({ id: BRAND_A, brand_claims_enabled: false, updated_by: 'slack' });
+  }));
 });

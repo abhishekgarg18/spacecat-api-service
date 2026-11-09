@@ -72,6 +72,7 @@ describe('UpdateSitesAuditsCommand', () => {
 
     logMock = {
       error: sandbox.stub(),
+      info: sandbox.stub(),
     };
 
     contextMock = {
@@ -168,8 +169,8 @@ describe('UpdateSitesAuditsCommand', () => {
         'Expected log.error to be called with the provided error, but it was not',
       ).to.be.true;
       expect(
-        slackContextMock.say.calledWith(`${ERROR_MESSAGE_PREFIX}An error occurred while trying to disable audits: Test error`),
-        `Expected say method to be called with error message "${ERROR_MESSAGE_PREFIX}An error occurred while trying to disable audits: Test error"`,
+        slackContextMock.say.calledWith(`${ERROR_MESSAGE_PREFIX}An error occurred while trying to disable audits: Unexpected failure; check service logs`),
+        'Expected unexpected backend details to stay in service logs',
       ).to.be.true;
     });
   });
@@ -351,9 +352,10 @@ describe('UpdateSitesAuditsCommand', () => {
           && value.includes('Successfully disabled for 1 sites')
           && value.includes('https://site1.com')
           && value.includes('Failed to process 1 sites')
-          && value.includes('https://site2.com: Test error during disable')),
+          && value.includes('https://site2.com: Unexpected failure; check service logs')),
       )).to.be.true;
 
+      expect(logMock.error).to.have.been.calledWith(sinon.match({ message: 'Test error during disable' }));
       expect(configurationMock.save.calledOnce).to.be.true;
     });
 

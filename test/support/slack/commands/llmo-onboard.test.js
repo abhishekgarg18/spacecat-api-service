@@ -13,8 +13,10 @@
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
+import nock from 'nock';
 
 import LlmoOnboardCommand from '../../../../src/support/slack/commands/llmo-onboard.js';
+import { createSlackBrandTargetFixture, withValidBrandFilters } from '../../../fixtures/slack-brand-target.js';
 
 use(sinonChai);
 
@@ -24,8 +26,13 @@ describe('LlmoOnboardCommand', () => {
   let mockLog;
   let mockDataAccess;
   let slackContext;
+  let sandbox;
+  let fixture;
 
   beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    fixture = createSlackBrandTargetFixture(sandbox);
+    fixture.rows.length = 0;
     // Create mock log
     mockLog = {
       info: sinon.stub(),
@@ -37,7 +44,10 @@ describe('LlmoOnboardCommand', () => {
       Site: {
         findByBaseURL: sinon.stub(),
       },
+      services: fixture.context.dataAccess.services,
     };
+    // These existing-site presentation cases exercise legacy unbound sites.
+    // The dedicated isolation suite covers bound/shared identities at the HTTP seam.
 
     // Create mock context
     mockContext = {
@@ -55,41 +65,79 @@ describe('LlmoOnboardCommand', () => {
   });
 
   afterEach(() => {
+    nock.cleanAll();
+    sandbox.restore();
     sinon.restore();
   });
 
   describe('Command Properties', () => {
-    it('should have correct id and phrases', () => {
+    it('should have correct id and phrases', withValidBrandFilters(() => fixture, () => {
       expect(command.id).to.equal('onboard-llmo');
       expect(command.phrases).to.deep.equal(['onboard-llmo']);
       expect(command.name).to.equal('Onboard LLMO');
-    });
+    }));
 
-    it('should accept the onboard-llmo phrase', () => {
+    it('should accept the onboard-llmo phrase', withValidBrandFilters(() => fixture, () => {
       expect(command.accepts('onboard-llmo')).to.be.true;
       expect(command.accepts('onboard-llmo https://example.com')).to.be.true;
       expect(command.accepts('other command')).to.be.false;
-    });
+    }));
   });
 
   describe('Handle Execution Method', () => {
-    it('should show usage when no site URL provided', async () => {
+    ['lookup', 'configuration'].forEach((boundary) => {
+      it(`keeps unexpected menu ${boundary} details in logs without posting buttons`, withValidBrandFilters(() => fixture, async () => {
+        const error = new Error('private menu backend detail');
+        if (boundary === 'lookup') {
+          mockDataAccess.Site.findByBaseURL.rejects(error);
+        } else {
+          mockDataAccess.Site.findByBaseURL.resolves({
+            getId: () => '11111111-1111-4111-8111-111111111111',
+            getOrganizationId: () => '22222222-2222-4222-8222-222222222222',
+            getConfig: sinon.stub().rejects(error),
+          });
+        }
+
+        await command.handleExecution(['https://example.com'], slackContext);
+
+        expect(mockLog.error).to.have.been.calledWith('Error in LLMO onboarding:', error);
+        expect(slackContext.say).to.have.been.calledOnce;
+        expect(slackContext.say.firstCall.args[0]).to.be.a('string')
+          .and.include('check service logs').and.not.include(error.message);
+      }));
+    });
+
+    it('preserves selector guidance at INFO when the selected primary site is missing', withValidBrandFilters(() => fixture, async () => {
+      mockDataAccess.Site.findByBaseURL.resolves(null);
+
+      await command.handleExecution([
+        'https://example.com', 'brandId:33333333-3333-4333-8333-333333333333',
+      ], slackContext);
+
+      expect(slackContext.say).to.have.been.calledOnce;
+      expect(slackContext.say.firstCall.args[0])
+        .to.include('A brand selector requires one existing primary site.');
+      expect(mockLog.info).to.have.been.calledWith('Error in LLMO onboarding:', sinon.match({ code: 'brand_target_invalid_selector' }));
+      expect(mockLog.error).not.to.have.been.called;
+    }));
+
+    it('should show usage when no site URL provided', withValidBrandFilters(() => fixture, async () => {
       await command.handleExecution([], slackContext);
 
       expect(slackContext.say).to.have.been.calledWith(
-        'Usage: _onboard-llmo <site url>_',
+        'Usage: _onboard-llmo <site url> [brandId:UUID]_',
       );
-    });
+    }));
 
-    it('should show usage when invalid URL provided', async () => {
+    it('should show usage when invalid URL provided', withValidBrandFilters(() => fixture, async () => {
       await command.handleExecution(['invalid-url'], slackContext);
 
       expect(slackContext.say).to.have.been.calledWith(
-        'Usage: _onboard-llmo <site url>_',
+        'Usage: _onboard-llmo <site url> [brandId:UUID]_',
       );
-    });
+    }));
 
-    it('should show onboarding button for new site URL', async () => {
+    it('should show onboarding button for new site URL', withValidBrandFilters(() => fixture, async () => {
       // Mock Site.findByBaseURL to return null (site doesn't exist)
       mockDataAccess.Site.findByBaseURL.resolves(null);
 
@@ -117,9 +165,9 @@ describe('LlmoOnboardCommand', () => {
       expect(button.action_id).to.equal('start_llmo_onboarding');
       expect(JSON.parse(button.value)).to.deep.equal({ brandURL: 'https://example.com' });
       expect(button.style).to.equal('primary');
-    });
+    }));
 
-    it('should ignore trailing tokens after the URL (LLMO-7141: --skip-helix-query no longer a supported flag)', async () => {
+    it('should ignore trailing tokens after the URL (LLMO-7141: --skip-helix-query no longer a supported flag)', withValidBrandFilters(() => fixture, async () => {
       mockDataAccess.Site.findByBaseURL.resolves(null);
 
       await command.handleExecution(
@@ -133,13 +181,13 @@ describe('LlmoOnboardCommand', () => {
       expect(JSON.parse(button.value)).to.deep.equal({
         brandURL: 'https://example.com',
       });
-    });
+    }));
 
-    it('should show reonboarding options for existing site with LLMO brand', async () => {
+    it('should show reonboarding options for existing site with LLMO brand', withValidBrandFilters(() => fixture, async () => {
       // Mock existing site with LLMO brand
       const mockSite = {
-        getId: sinon.stub().returns('site123'),
-        getOrganizationId: sinon.stub().returns('org123'),
+        getId: sinon.stub().returns('11111111-1111-4111-8111-111111111111'),
+        getOrganizationId: sinon.stub().returns('22222222-2222-4222-8222-222222222222'),
         getConfig: sinon.stub().returns({
           getLlmoBrand: sinon.stub().returns('Test Brand'),
         }),
@@ -185,19 +233,20 @@ describe('LlmoOnboardCommand', () => {
       // Check that button values contain the necessary metadata
       const addEntitlementsValue = JSON.parse(addEntitlementsButton.value);
       expect(addEntitlementsValue.brandURL).to.equal('https://example.com');
-      expect(addEntitlementsValue.siteId).to.equal('site123');
+      expect(addEntitlementsValue.siteId).to.equal('11111111-1111-4111-8111-111111111111');
       expect(addEntitlementsValue.existingBrand).to.equal('Test Brand');
 
       const updateOrgValue = JSON.parse(updateOrgButton.value);
       expect(updateOrgValue.brandURL).to.equal('https://example.com');
-      expect(updateOrgValue.siteId).to.equal('site123');
-      expect(updateOrgValue.currentOrgId).to.equal('org123');
-    });
+      expect(updateOrgValue.siteId).to.equal('11111111-1111-4111-8111-111111111111');
+      expect(updateOrgValue.currentOrgId).to.equal('22222222-2222-4222-8222-222222222222');
+    }));
 
-    it('should show onboarding button for existing site without LLMO brand', async () => {
+    it('should show onboarding button for existing site without LLMO brand', withValidBrandFilters(() => fixture, async () => {
       // Mock existing site without LLMO brand
       const mockSite = {
-        getId: sinon.stub().returns('site123'),
+        getId: sinon.stub().returns('11111111-1111-4111-8111-111111111111'),
+        getOrganizationId: sinon.stub().returns('22222222-2222-4222-8222-222222222222'),
         getConfig: sinon.stub().returns({
           getLlmoBrand: sinon.stub().returns(null),
         }),
@@ -223,11 +272,15 @@ describe('LlmoOnboardCommand', () => {
       expect(button.type).to.equal('button');
       expect(button.text.text).to.equal('Start Onboarding');
       expect(button.action_id).to.equal('start_llmo_onboarding');
-      expect(JSON.parse(button.value)).to.deep.equal({ brandURL: 'https://example.com' });
+      expect(JSON.parse(button.value)).to.deep.equal({
+        brandURL: 'https://example.com',
+        siteId: '11111111-1111-4111-8111-111111111111',
+        organizationId: '22222222-2222-4222-8222-222222222222',
+      });
       expect(button.style).to.equal('primary');
-    });
+    }));
 
-    it('should handle errors gracefully', async () => {
+    it('should handle errors gracefully', withValidBrandFilters(() => fixture, async () => {
       const error = new Error('Unexpected error');
       // Mock the say function to reject on the first call (the error case)
       slackContext.say.onFirstCall().rejects(error);
@@ -235,15 +288,15 @@ describe('LlmoOnboardCommand', () => {
       await command.handleExecution(['https://example.com'], slackContext);
 
       expect(mockLog.error).to.have.been.calledWith('Error in LLMO onboarding:', error);
-    });
+    }));
 
-    it('should normalize URLs correctly', async () => {
+    it('should normalize URLs correctly', withValidBrandFilters(() => fixture, async () => {
       await command.handleExecution(['example.com'], slackContext);
 
       expect(slackContext.say).to.have.been.calledOnce;
       const message = slackContext.say.getCall(0).args[0];
       const button = message.blocks.find((block) => block.type === 'actions').elements[0];
       expect(JSON.parse(button.value)).to.deep.equal({ brandURL: 'https://example.com' });
-    });
+    }));
   });
 });

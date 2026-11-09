@@ -1285,7 +1285,7 @@ export async function enableAudits(site, context, audits = [], say = () => {}) {
       configuration.enableHandlerForSite(audit, site);
     } catch (error) {
       log.warn(`Failed to enable audit '${audit}' for site ${site.getId()}: ${error.message}`);
-      say(`:warning: Failed to enable audit '${audit}': ${error.message}`);
+      say(`:warning: Failed to enable audit '${audit}'; check service logs.`);
     }
   });
 
@@ -1314,7 +1314,7 @@ export async function enableImports(siteConfig, imports, log, say = () => {}) {
       }
     } catch (error) {
       log.warn(`Failed to enable import '${type}': ${error.message}`);
-      say(`:warning: Failed to enable import '${type}': ${error.message}`);
+      say(`:warning: Failed to enable import '${type}'; check service logs.`);
     }
   });
 }

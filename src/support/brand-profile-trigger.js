@@ -71,7 +71,7 @@ export const triggerBrandProfileAgent = async ({
   try {
     canonicalSite = await context.dataAccess.Site.findById(resolvedSiteId.toLowerCase());
   } catch (error) {
-    throw createBrandTargetError('Profile site lookup is unavailable. Retry the request.', 503, 'brand_target_lookup_unavailable', error);
+    throw createBrandTargetError('Profile site lookup is unavailable. Retry the request.', 503, 'brand_target_lookup_unavailable', { cause: error });
   }
   if (!canonicalSite || !hasText(canonicalSite.getBaseURL())) {
     throw createBrandTargetError('Profile site target not found.', 422, 'brand_target_invalid');

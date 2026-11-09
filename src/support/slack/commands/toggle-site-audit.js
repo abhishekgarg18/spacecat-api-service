@@ -20,10 +20,14 @@ import { parse } from 'csv';
 import BaseCommand from './base.js';
 import { extractURLFromSlackInput, loadProfileConfig } from '../../../utils/slack/base.js';
 import { isSlackFileUrl } from '../../../utils/slack/file-url.js';
+import { resolveBrandAuditConfigurationTarget } from '../../brand-execution-target.js';
+import { getBrandTargetErrorLogLevel, getBrandTargetErrorMessage } from '../../brand-target-error.js';
 
 const PHRASE = 'audit';
 const SUCCESS_MESSAGE_PREFIX = ':white_check_mark: ';
 const ERROR_MESSAGE_PREFIX = ':x: ';
+
+class AuditInputError extends Error {}
 
 export default (context) => {
   const baseCommand = BaseCommand({
@@ -36,7 +40,8 @@ export default (context) => {
     phrases: [PHRASE],
     usageText: `${PHRASE} {enable/disable} {site} {auditType} for single URL, 
     or ${PHRASE} {enable/disable} {profile/auditType} with CSV file uploaded.
-    or ${PHRASE} disable {site} all [profile] to disable all audits from a profile.`,
+    or ${PHRASE} disable {site} all [profile] to disable all audits from a profile.
+    Optional brandId:UUID selects a brand for a single URL, not a CSV; shared brand audits remain unavailable.`,
   });
 
   const { log, dataAccess } = context;
@@ -51,11 +56,11 @@ export default (context) => {
    */
   const validateInput = (enableAudit, auditType) => {
     if (hasText(enableAudit) === false || ['enable', 'disable'].includes(enableAudit) === false) {
-      throw new Error('The "enableAudit" parameter is required and must be set to "enable" or "disable".');
+      throw new AuditInputError('The "enableAudit" parameter is required and must be set to "enable" or "disable".');
     }
 
     if (hasText(auditType) === false || auditType.length === 0) {
-      throw new Error('The audit type parameter is required.');
+      throw new AuditInputError('The audit type parameter is required.');
     }
   };
 
@@ -113,6 +118,8 @@ export default (context) => {
     return urls;
   };
 
+  const isBrandSelector = (option) => option.toLowerCase().startsWith('brandid:');
+
   const handleExecution = async (args, slackContext) => {
     const { say, files } = slackContext;
 
@@ -129,11 +136,22 @@ export default (context) => {
         return;
       }
 
+      if (isNonEmptyArray(files) && args.some(isBrandSelector)) {
+        throw new AuditInputError(baseCommand.usage());
+      }
+
       const configuration = await Configuration.findLatest();
 
       // single URL behavior
       if (isNonEmptyArray(files) === false) {
-        const [, baseURLInput, auditType, profileName] = args;
+        const [, baseURLInput, auditType, ...options] = args;
+        const brandOptions = options.filter(isBrandSelector);
+        const profileOptions = options.filter((option) => !isBrandSelector(option));
+        if (brandOptions.length > 1 || profileOptions.length > (auditType === 'all' ? 1 : 0)) {
+          throw new AuditInputError(baseCommand.usage());
+        }
+        const [profileName] = profileOptions;
+        const brandId = brandOptions[0]?.slice('brandId:'.length);
 
         const baseURL = extractURLFromSlackInput(baseURLInput);
 
@@ -170,7 +188,13 @@ export default (context) => {
               return;
             }
 
-            await say(`:hourglass_flowing_sand: Disabling all audits from profile "${targetProfile}" for ${site.getBaseURL()}...`);
+            await resolveBrandAuditConfigurationTarget(
+              context,
+              site,
+              profileAuditTypes,
+              { brandId },
+            );
+            await say(`:hourglass_flowing_sand: Disabling site-wide audits from profile "${targetProfile}" for ${site.getBaseURL()}...`);
 
             if (!isEnableAudit) {
               profileAuditTypes.forEach((type) => {
@@ -188,14 +212,20 @@ export default (context) => {
             return;
           }
 
+          const brandTarget = await resolveBrandAuditConfigurationTarget(
+            context,
+            site,
+            [auditType],
+            { brandId },
+          );
           if (!isEnableAudit) {
             configuration.disableHandlerForSite(auditType, site);
           }
           await configuration.save();
-          await say(`${SUCCESS_MESSAGE_PREFIX}The audit "${auditType}" has been disabled for "${site.getBaseURL()}".`);
+          await say(`${SUCCESS_MESSAGE_PREFIX}The ${brandTarget ? 'site-wide ' : ''}audit "${auditType}" has been disabled for "${site.getBaseURL()}".`);
         } catch (error) {
-          log.error(error);
-          await say(`${ERROR_MESSAGE_PREFIX}An error occurred while trying to disable audits: ${error.message}`);
+          log[getBrandTargetErrorLogLevel(error)](error);
+          await say(`${ERROR_MESSAGE_PREFIX}An error occurred while trying to disable audits: ${getBrandTargetErrorMessage(error)}`);
         }
         return;
       }
@@ -275,6 +305,7 @@ export default (context) => {
             return { baseURL, success: false, error: 'Site not found' };
           }
 
+          await resolveBrandAuditConfigurationTarget(context, site, auditTypes);
           if (!isEnableAudit) {
             auditTypes.forEach((auditType) => {
               configuration.disableHandlerForSite(auditType, site);
@@ -282,7 +313,8 @@ export default (context) => {
           }
           return { baseURL, success: true };
         } catch (error) {
-          return { baseURL, success: false, error: error.message };
+          log[getBrandTargetErrorLogLevel(error)](error);
+          return { baseURL, success: false, error: getBrandTargetErrorMessage(error) };
         }
       });
 
@@ -296,7 +328,9 @@ export default (context) => {
         .filter((result) => !result.success)
         .map(({ baseURL, error }) => ({ baseURL, error }));
 
-      await configuration.save();
+      if (results.successful.length > 0) {
+        await configuration.save();
+      }
 
       let message = ':clipboard: *Bulk Update Results*\n';
       if (isProfile) {
@@ -322,8 +356,9 @@ export default (context) => {
 
       await say(message);
     } catch (error) {
-      log.error(error);
-      await say(`${ERROR_MESSAGE_PREFIX}An error occurred while trying to disable audits: ${error.message}`);
+      const inputError = error instanceof AuditInputError;
+      log[inputError ? 'info' : getBrandTargetErrorLogLevel(error)](error);
+      await say(`${ERROR_MESSAGE_PREFIX}An error occurred while trying to disable audits: ${inputError ? error.message : getBrandTargetErrorMessage(error)}`);
     }
   };
 

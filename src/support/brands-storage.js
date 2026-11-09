@@ -1732,6 +1732,21 @@ export async function listBrands(organizationId, postgrestClient, options = {}) 
   return (data || []).map((row) => mapDbBrandToV2(row, { includeCandidates, includeProfile }));
 }
 
+// Locator only: canonical organization, lifecycle and membership admission must follow.
+// NULL lifecycle rows are not locatable here; canonical sharing reads still count them.
+export async function getBrandPrimarySiteId(brandId, postgrestClient) {
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .select('site_id')
+    .eq('id', brandId)
+    .neq('status', 'deleted')
+    .maybeSingle();
+  if (error) {
+    throw brandLookupError(`Failed to locate brand primary site: ${error.message}`, error);
+  }
+  return data?.site_id ?? null;
+}
+
 /**
  * Gets a single brand by ID from the normalized brands table.
  *
@@ -2285,14 +2300,16 @@ export async function getBrandBySite(organizationId, siteId, postgrestClient, lo
 }
 
 /**
- * Sets the brand-scoped `brand_claims_enabled` scheduling gate (LLMO-5741),
- * keyed on the brand UUID (the PK), so operators can enable/disable Brand Claims
- * for a brand directly. Returns the updated `{ id, name, site_id }` or null when
- * no brand matches the id. `site_id` (the brand's primary site) lets callers keep
- * the per-site `brand-claims` audit toggle in lock-step with this flag.
+ * Sets the brand-scoped `brand_claims_enabled` gate (LLMO-5741) only for an
+ * active brand matching the validated UUID, organization and primary site.
+ * Returns the updated `{ id, name, site_id }` or null when no scoped row matches.
+ * Callers recheck admission before updating the legacy site audit gate; these
+ * writes are not atomic and partial failures require same-UUID recovery.
  *
  * @param {Object} params
  * @param {string} params.brandId - Brand UUID.
+ * @param {string} params.organizationId - Validated organization UUID.
+ * @param {string} params.siteId - Validated primary-site UUID.
  * @param {boolean} params.enabled - Target flag value.
  * @param {Object} params.postgrestClient - PostgREST client.
  * @param {string} [params.updatedBy] - Audit actor.
@@ -2300,6 +2317,8 @@ export async function getBrandBySite(organizationId, siteId, postgrestClient, lo
  */
 export async function setBrandClaimsEnabled({
   brandId,
+  organizationId,
+  siteId,
   enabled,
   postgrestClient,
   updatedBy = 'system',
@@ -2314,13 +2333,18 @@ export async function setBrandClaimsEnabled({
     return null;
   }
 
+  if (!hasText(organizationId) || !hasText(siteId)) {
+    // Caller-contract assertion: runtime admission must provide both validated IDs.
+    throw new Error('Validated organizationId and siteId are required');
+  }
+
   const { data, error } = await postgrestClient
     .from('brands')
     .update({ brand_claims_enabled: enabled, updated_by: updatedBy })
     .eq('id', brandId)
-    // Do not flip the flag on a soft-deleted brand (matches the .neq guard used
-    // across brands-storage); a deleted brand returns no row -> null.
-    .neq('status', 'deleted')
+    .eq('organization_id', organizationId)
+    .eq('site_id', siteId)
+    .eq('status', 'active')
     .select('id, name, site_id')
     .maybeSingle();
 

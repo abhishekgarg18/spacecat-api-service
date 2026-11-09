@@ -12,23 +12,34 @@
 
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import BaseCommand from './base.js';
-import { getBrandBySite, setBrandClaimsEnabled } from '../../brands-storage.js';
+import { getBrandPrimarySiteId, setBrandClaimsEnabled } from '../../brands-storage.js';
+import { resolveLegacyBrandExecutionTarget } from '../../brand-execution-target.js';
+import {
+  createBrandTargetError,
+  getBrandTargetErrorLogLevel,
+  getBrandTargetErrorMessage,
+} from '../../brand-target-error.js';
 import { extractURLFromSlackInput, postErrorMessage } from '../../../utils/slack/base.js';
+import { decodeSlackEntities, escapeSlack } from '../observability-messages.js';
 
 const ENABLE_PHRASE = 'enable-brand-claims';
 const DISABLE_PHRASE = 'disable-brand-claims';
 const BRAND_CLAIMS_AUDIT_TYPE = 'brand-claims';
+// Echoed targets are literal; formatted status replies escape mentions/links, not emphasis.
+const LITERAL_REPLY_OPTIONS = {
+  mrkdwn: false,
+  parse: 'none',
+  unfurl_links: false,
+  unfurl_media: false,
+};
 
 /**
  * One command, two explicit keywords: `enable-brand-claims {brandId|baseURL}` and
  * `disable-brand-claims {brandId|baseURL}`. Flips the brand-scoped
  * `brand_claims_enabled` scheduling gate the mystique Brand Claims consumer reads
- * back (LLMO-5741) AND the per-site `brand-claims` audit handler in lock-step, so
- * enabling opts the brand's primary site into the scheduled audit and disabling
- * opts it back out. The verb is derived from which keyword was used — no on/off
- * argument to get wrong. The target may be a brand UUID (as before) or a site base
- * URL, which is resolved to its active brand — so operators can target a site
- * without a separate brand-id lookup.
+ * back (LLMO-5741), then the legacy site audit gate. These are separate writes,
+ * not an atomic operation. Shared sites remain blocked until authoritative
+ * brand enrollment and consumer admission are qualified.
  *
  * @param {Object} context - The context object.
  * @returns {Object} The command object.
@@ -52,9 +63,9 @@ function BrandClaimsCommand(context) {
       const trimmed = message.trim();
       const enabled = trimmed.startsWith(ENABLE_PHRASE);
       const phrase = enabled ? ENABLE_PHRASE : DISABLE_PHRASE;
-      const target = trimmed.slice(phrase.length).trim().split(/\s+/)[0];
+      const [target, ...extra] = trimmed.slice(phrase.length).trim().split(/\s+/);
 
-      if (!target) {
+      if (!target || extra.length) {
         await say(`:warning: Please provide a brand ID or site URL. ${baseCommand.usage()}`);
         return;
       }
@@ -65,95 +76,93 @@ function BrandClaimsCommand(context) {
         return;
       }
 
-      // A UUID is treated as a brand ID (original behavior); anything else is
-      // parsed as a site base URL and resolved to that site's active brand
-      // (no brand-id lookup).
       let brandId;
       let site = null;
       if (isValidUUID(target)) {
-        brandId = target;
+        brandId = target.toLowerCase();
+        // Locate the site only; the canonical resolver below validates identity,
+        // lifecycle, organization and primary membership before either write.
+        let siteId;
+        try {
+          siteId = await getBrandPrimarySiteId(brandId, postgrestClient);
+        } catch (error) {
+          throw createBrandTargetError('Brand lookup is unavailable. Retry the request.', 503, 'brand_target_lookup_unavailable', { cause: error });
+        }
+        if (siteId) {
+          site = await Site.findById(siteId);
+        }
       } else {
+        const displayTarget = escapeSlack(decodeSlackEntities(target));
         const baseUrl = extractURLFromSlackInput(target);
         if (!baseUrl) {
-          await say(`:warning: '${target}' is not a valid brand ID (UUID) or site URL. ${baseCommand.usage()}`);
+          const text = `:warning: '${displayTarget}' is not a valid brand ID (UUID) or site URL.`;
+          await say({
+            ...LITERAL_REPLY_OPTIONS,
+            text,
+          });
+          await say(baseCommand.usage());
           return;
         }
         site = await Site.findByBaseURL(baseUrl);
         if (!site) {
-          await say(`:x: Site not found: \`${target}\``);
+          await say({
+            ...LITERAL_REPLY_OPTIONS,
+            text: `:x: Site not found: ${displayTarget}`,
+          });
           return;
         }
-        const resolvedBrand = await getBrandBySite(
-          site.getOrganizationId(),
-          site.getId(),
-          postgrestClient,
-          log,
-        );
-        if (!resolvedBrand) {
-          await say(`:warning: No active brand found for site \`${site.getBaseURL()}\`.`);
-          return;
-        }
-        brandId = resolvedBrand.id;
       }
 
+      if (!site) {
+        throw createBrandTargetError('Active brand primary site not found; no changes made.', 422, 'brand_target_invalid');
+      }
+      const executionTarget = await resolveLegacyBrandExecutionTarget(context, site, { brandId });
+      brandId = executionTarget.brandId;
       const actor = user ? `slack:${user}` : 'slack';
-      const brand = await setBrandClaimsEnabled({
-        brandId,
-        enabled,
-        postgrestClient,
-        updatedBy: actor,
-      });
+      let brand;
+      try {
+        brand = await setBrandClaimsEnabled({
+          brandId,
+          organizationId: executionTarget.organizationId,
+          siteId: executionTarget.siteId,
+          enabled,
+          postgrestClient,
+          updatedBy: actor,
+        });
+      } catch (error) {
+        log[getBrandTargetErrorLogLevel(error)](`brand-claims: flag update not confirmed for brand ${brandId}`, error);
+        await say(`:warning: Brand ${brandId} flag update was not confirmed: ${getBrandTargetErrorMessage(error)}. The site audit update was not attempted. Verify the persisted flag, then retry with the same brand UUID; do not switch to a sibling or toggle the site manually.`);
+        return;
+      }
 
       if (!brand) {
-        await say(`:warning: No brand found with ID '${brandId}'.`);
+        await say(`:warning: Brand ${brandId} changed or is no longer active. No flag or audit changes were made; resolve the target before retrying.`);
         return;
       }
 
       log.info(`brand-claims: ${enabled ? 'enabled' : 'disabled'} for brand ${brand.id} ("${brand.name}") by ${actor}`);
 
-      // Toggle the per-site audit in lock-step with the (already-committed) brand
-      // flag; own try/catch so a failure reports the partial state, not a generic
-      // error that hides which half succeeded.
       const verb = enabled ? 'enabled' : 'disabled';
-      let auditToggled = false;
-      let auditError = null;
+      const displayBrandName = escapeSlack(brand.name);
       try {
-        if (!site && brand.site_id) {
-          site = await Site.findById(brand.site_id);
-        }
-        if (site) {
-          const configuration = await Configuration.findLatest();
-          if (enabled) {
-            configuration.enableHandlerForSite(BRAND_CLAIMS_AUDIT_TYPE, site);
-          } else {
-            configuration.disableHandlerForSite(BRAND_CLAIMS_AUDIT_TYPE, site);
-          }
-          await configuration.save();
-          auditToggled = true;
-          log.info(`brand-claims: ${verb} '${BRAND_CLAIMS_AUDIT_TYPE}' audit for site ${site.getId()} (${site.getBaseURL()})`);
-        } else if (brand.site_id) {
-          // site_id set but the site no longer resolves (soft-deleted/unreachable).
-          log.warn(`brand-claims: brand ${brand.id} primary site ${brand.site_id} not found; '${BRAND_CLAIMS_AUDIT_TYPE}' audit not ${verb}`);
+        await resolveLegacyBrandExecutionTarget(context, site, { brandId });
+        const configuration = await Configuration.findLatest();
+        if (enabled) {
+          configuration.enableHandlerForSite(BRAND_CLAIMS_AUDIT_TYPE, site);
         } else {
-          log.warn(`brand-claims: brand ${brand.id} has no primary site; '${BRAND_CLAIMS_AUDIT_TYPE}' audit not ${verb}`);
+          configuration.disableHandlerForSite(BRAND_CLAIMS_AUDIT_TYPE, site);
         }
+        await configuration.save();
       } catch (err) {
-        auditError = err;
-        log.error(`brand-claims: '${BRAND_CLAIMS_AUDIT_TYPE}' audit toggle failed for brand ${brand.id}`, err);
+        log[getBrandTargetErrorLogLevel(err)](`brand-claims: '${BRAND_CLAIMS_AUDIT_TYPE}' audit toggle failed for brand ${brand.id}`, err);
+        await say(`:warning: The brand flag was ${verb} for "${displayBrandName}" (${brandId}), but the \`${BRAND_CLAIMS_AUDIT_TYPE}\` site audit update was not confirmed: ${getBrandTargetErrorMessage(err)}. Scheduling is not confirmed. Verify the persisted flag and audit state, then retry this command with the same brand UUID only after target/admission recovery. Do not toggle the shared site manually.`);
+        return;
       }
 
-      let auditNote;
-      if (auditToggled) {
-        auditNote = ` The \`${BRAND_CLAIMS_AUDIT_TYPE}\` audit was ${verb} for ${site.getBaseURL()}.`;
-      } else if (auditError) {
-        auditNote = ` :warning: The brand flag was ${verb}, but toggling the \`${BRAND_CLAIMS_AUDIT_TYPE}\` audit failed: ${auditError.message}. Re-run the command or toggle the audit manually.`;
-      } else {
-        auditNote = ` :warning: No primary site resolved, so the \`${BRAND_CLAIMS_AUDIT_TYPE}\` audit was left unchanged.`;
-      }
-      await say(`:white_check_mark: Brand claims *${verb}* for brand "${brand.name}" (${brand.id}).${auditNote}`);
+      await say(`:white_check_mark: Brand claims flag *${verb}* for brand "${displayBrandName}" (${brandId}). The legacy site-wide \`${BRAND_CLAIMS_AUDIT_TYPE}\` audit gate was ${verb} for ${escapeSlack(site.getBaseURL())}. This confirms configuration, not completed execution.`);
     } catch (error) {
-      log.error(error);
-      await postErrorMessage(say, error);
+      log[getBrandTargetErrorLogLevel(error)](error);
+      await postErrorMessage(say, new Error(getBrandTargetErrorMessage(error)));
     }
   };
 

@@ -7298,22 +7298,36 @@ describe('brands-storage', () => {
       })).to.be.null;
     });
 
-    it('writes brand_claims_enabled, excludes deleted brands, and returns the updated brand', async () => {
+    it('requires organization and primary-site scope before issuing the flag update', async () => {
+      const from = sinon.stub();
+      await expect(setBrandClaimsEnabled({
+        brandId: BRAND_ID, enabled: true, postgrestClient: { from },
+      })).to.be.rejectedWith('Validated organizationId and siteId are required');
+      expect(from).not.to.have.been.called;
+    });
+
+    it('writes only the active organization/primary-site target and returns the updated brand', async () => {
       const client = createCapturingClient({
         brands: [{ data: { id: BRAND_ID, name: 'Acme', site_id: SITE_ID }, error: null }],
       });
 
       const result = await setBrandClaimsEnabled({
-        brandId: BRAND_ID, enabled: true, postgrestClient: client, updatedBy: 'slack:U1',
+        brandId: BRAND_ID,
+        enabled: true,
+        postgrestClient: client,
+        updatedBy: 'slack:U1',
+        organizationId: ORG_ID,
+        siteId: SITE_ID,
       });
 
       const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
       expect(brandsUpdate.row.brand_claims_enabled).to.equal(true);
       expect(brandsUpdate.row.updated_by).to.equal('slack:U1');
-      const neqFilter = client.capturedCalls.neq.find((c) => c.table === 'brands' && c.col === 'status');
-      expect(neqFilter?.val).to.equal('deleted');
-      // site_id (the brand's primary site) is returned so callers can toggle the
-      // per-site brand-claims audit in lock-step with the flag.
+      const filters = client.capturedCalls.eq.filter((c) => c.table === 'brands');
+      expect(filters).to.deep.include({ table: 'brands', col: 'id', val: BRAND_ID });
+      expect(filters).to.deep.include({ table: 'brands', col: 'status', val: 'active' });
+      expect(filters).to.deep.include({ table: 'brands', col: 'organization_id', val: ORG_ID });
+      expect(filters).to.deep.include({ table: 'brands', col: 'site_id', val: SITE_ID });
       expect(result).to.deep.equal({ id: BRAND_ID, name: 'Acme', site_id: SITE_ID });
     });
 
@@ -7321,7 +7335,11 @@ describe('brands-storage', () => {
       const client = createTableMockClient({ brands: { data: null, error: null } });
 
       const result = await setBrandClaimsEnabled({
-        brandId: BRAND_ID, enabled: false, postgrestClient: client,
+        brandId: BRAND_ID,
+        enabled: false,
+        postgrestClient: client,
+        organizationId: ORG_ID,
+        siteId: SITE_ID,
       });
       expect(result).to.be.null;
     });
@@ -7330,7 +7348,11 @@ describe('brands-storage', () => {
       const client = createTableMockClient({ brands: { data: null, error: { message: 'boom' } } });
 
       await expect(setBrandClaimsEnabled({
-        brandId: BRAND_ID, enabled: true, postgrestClient: client,
+        brandId: BRAND_ID,
+        enabled: true,
+        postgrestClient: client,
+        organizationId: ORG_ID,
+        siteId: SITE_ID,
       })).to.be.rejectedWith('Failed to update brand claims flag: boom');
     });
   });

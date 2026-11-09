@@ -13,6 +13,7 @@
 import BaseCommand from './base.js';
 import { extractURLFromSlackInput } from '../../../utils/slack/base.js';
 import { createBrand24Project } from '../../brand24-client.js';
+import { decodeSlackEntities } from '../observability-messages.js';
 
 const PHRASES = ['create brand24'];
 const DOMAIN = /^(?:https?:\/\/)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/?$/i;
@@ -31,10 +32,9 @@ function CreateBrand24Command(context) {
     const [input, marker, keywordInput] = tokens;
     const domainInput = input?.replace(/^<([^>|]+)(?:\|[^>]+)?>$/, '$1');
     // Unwrap links before decoding so escaped literal angle brackets stay literal.
-    const keyword = keywordInput?.replace(/^<(https?:\/\/[^>|]+)(?:\|([^>]+))?>$/, (match, url, label) => label || url)
-      .replace(/&amp;|&lt;|&gt;/g, (entity) => ({
-        '&amp;': '&', '&lt;': '<', '&gt;': '>',
-      })[entity]);
+    const keyword = keywordInput && decodeSlackEntities(
+      keywordInput.replace(/^<(https?:\/\/[^>|]+)(?:\|([^>]+))?>$/, (match, url, label) => label || url),
+    );
     if (tokens.length !== 3 || marker !== 'keyword' || !keyword
       || /[\s,;|{}]/.test(keyword)) {
       await say(`:warning: Provide one domain and one keyword. ${baseCommand.usage()}`);

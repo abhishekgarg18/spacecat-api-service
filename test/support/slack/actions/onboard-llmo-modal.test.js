@@ -35,15 +35,15 @@ describe('onboard-llmo-modal', () => {
 
   // Default mocks that can be reused across tests
   const createDefaultMockSite = (sinonSandbox) => {
-    let organizationId = 'org123';
+    let organizationId = '22222222-2222-4222-8222-222222222222';
     return {
-      getId: sinonSandbox.stub().returns('site123'),
+      getId: sinonSandbox.stub().returns('11111111-1111-4111-8111-111111111111'),
       getOrganizationId: sinonSandbox.stub().callsFake(() => organizationId),
       setOrganizationId: sinonSandbox.stub().callsFake((newOrgId) => {
         organizationId = newOrgId;
       }),
       getOrganization: sinonSandbox.stub().resolves({
-        getId: sinonSandbox.stub().returns('org123'),
+        getId: sinonSandbox.stub().returns('22222222-2222-4222-8222-222222222222'),
         getImsOrgId: sinonSandbox.stub().returns('ABC123@AdobeOrg'),
       }),
       getConfig: sinonSandbox.stub().returns({
@@ -77,14 +77,14 @@ describe('onboard-llmo-modal', () => {
 
   const createDefaultMockOrganization = (sinonSandbox) => ({
     findByImsOrgId: sinonSandbox.stub().resolves({
-      getId: sinonSandbox.stub().returns('org123'),
+      getId: sinonSandbox.stub().returns('22222222-2222-4222-8222-222222222222'),
     }),
     findById: sinonSandbox.stub().resolves({
-      getId: sinonSandbox.stub().returns('org123'),
+      getId: sinonSandbox.stub().returns('22222222-2222-4222-8222-222222222222'),
       getImsOrgId: sinonSandbox.stub().returns('ABC123@AdobeOrg'),
     }),
     create: sinonSandbox.stub().returns({
-      getId: sinonSandbox.stub().returns('org123'),
+      getId: sinonSandbox.stub().returns('22222222-2222-4222-8222-222222222222'),
       save: sinonSandbox.stub().resolves(),
     }),
   });
@@ -96,7 +96,7 @@ describe('onboard-llmo-modal', () => {
     }),
     findById: sinonSandbox.stub().resolves({
       getProductCode: sinonSandbox.stub().returns('LLMO'),
-      getOrganizationId: sinonSandbox.stub().returns('org123'),
+      getOrganizationId: sinonSandbox.stub().returns('22222222-2222-4222-8222-222222222222'),
     }),
   });
 
@@ -131,8 +131,10 @@ describe('onboard-llmo-modal', () => {
     // resolve to "no row", so the flag write lands as an insert.
     const link = {
       eq: sinonSandbox.stub().callsFake(() => link),
+      or: sinonSandbox.stub().callsFake(() => link),
+      limit: sinonSandbox.stub().callsFake(() => link),
       maybeSingle: sinonSandbox.stub().resolves({ data: null, error: null }),
-      then: (onFulfilled) => Promise.resolve({ data: [], error: null }).then(onFulfilled),
+      then: (onFulfilled) => Promise.resolve({ data: [], count: 0, error: null }).then(onFulfilled),
     };
     const writeResult = () => sinonSandbox.stub().returns({
       select: sinonSandbox.stub().returns({
@@ -187,7 +189,7 @@ describe('onboard-llmo-modal', () => {
       },
       env: {
         ENV: 'prod',
-        DEFAULT_ORGANIZATION_ID: 'default-org-id',
+        DEFAULT_ORGANIZATION_ID: '44444444-4444-4444-8444-444444444444',
       },
       imsClient: mockImsClient,
       sqs: mockSqs,
@@ -233,13 +235,13 @@ describe('onboard-llmo-modal', () => {
       createEntitlement: sinon.stub().resolves({
         entitlement: {
           getId: () => 'entitlement123',
-          getOrganizationId: () => 'org123',
+          getOrganizationId: () => '22222222-2222-4222-8222-222222222222',
           getProductCode: () => 'LLMO',
           getTier: () => 'FREE_TRIAL',
         },
         siteEnrollment: {
           getId: () => 'enrollment123',
-          getSiteId: () => 'site123',
+          getSiteId: () => '11111111-1111-4111-8111-111111111111',
           getEntitlementId: () => 'entitlement123',
         },
       }),
@@ -334,13 +336,13 @@ describe('onboard-llmo-modal', () => {
     const freshCreateEntitlementStub = sandbox.stub().resolves({
       entitlement: {
         getId: sandbox.stub().returns('entitlement123'),
-        getOrganizationId: sandbox.stub().returns('org123'),
+        getOrganizationId: sandbox.stub().returns('22222222-2222-4222-8222-222222222222'),
         getProductCode: sandbox.stub().returns('LLMO'),
         getTier: sandbox.stub().returns('FREE_TRIAL'),
       },
       siteEnrollment: {
         getId: sandbox.stub().returns('enrollment123'),
-        getSiteId: sandbox.stub().returns('site123'),
+        getSiteId: sandbox.stub().returns('11111111-1111-4111-8111-111111111111'),
         getEntitlementId: sandbox.stub().returns('entitlement123'),
       },
     });
@@ -365,6 +367,66 @@ describe('onboard-llmo-modal', () => {
   });
 
   describe('onboardSite', () => {
+    it('escapes a real validation refusal without attempting onboarding', async () => {
+      const mockSite = createDefaultMockSite(sandbox);
+      mockSite.getOrganizationId.returns('33333333-3333-4333-8333-333333333333');
+      const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockSite });
+      // Admission finds no existing site; the validator then finds the conflicting organization.
+      lambdaCtx.dataAccess.Site.findByBaseURL.onFirstCall().resolves(null)
+        .onSecondCall().resolves(mockSite);
+      const slackCtx = createDefaultMockSlackCtx(sandbox);
+
+      await onboardSite({
+        baseURL: 'https://example.com/?next=<!here>&a=1',
+        brandName: 'Test Brand',
+        imsOrgId: 'ABC123@AdobeOrg',
+      }, lambdaCtx, slackCtx);
+
+      expect(slackCtx.say).to.have.been.calledWith(
+        ':x: Validation failed: Site https://example.com/?next=&lt;!here&gt;&amp;a=1 has already been assigned to a different organization.',
+      );
+      expect(lambdaCtx.dataAccess.Site.create).not.to.have.been.called;
+      expect(mockSite.save).not.to.have.been.called;
+    });
+
+    it('escapes submitted values in replies while preserving the raw brand configuration', async () => {
+      const mockSite = createDefaultMockSite(sandbox);
+      const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockSite });
+      const slackCtx = createDefaultMockSlackCtx(sandbox);
+      sandbox.replace(global, 'fetch', createDefaultMockFetch(sandbox));
+
+      await onboardSite({
+        baseURL: 'https://example.com/?a=1&b=2',
+        brandName: '<!channel> & <https://example.net|label>',
+        imsOrgId: '<!here> & IMS@AdobeOrg',
+      }, lambdaCtx, slackCtx);
+
+      const displayName = '&lt;!channel&gt; &amp; &lt;https://example.net|label&gt;';
+      expect(mockSite.getConfig().updateLlmoBrand).to.have.been.calledWith('<!channel> & <https://example.net|label>');
+      expect(slackCtx.say).to.have.been.calledWith(`:gear: ${displayName} onboarding started...`);
+      expect(slackCtx.say).to.have.been.calledWith(sinon.match(`:label: *Brand:* ${displayName}`));
+      expect(slackCtx.say).to.have.been.calledWith(sinon.match(':link: *Site:* https://example.com/?a=1&amp;b=2'));
+      expect(slackCtx.say).to.have.been.calledWith(sinon.match(':identification_card: *IMS Org ID:* &lt;!here&gt; &amp; IMS@AdobeOrg'));
+    });
+
+    it('keeps retryable validation backend details in logs without attempting onboarding', async () => {
+      const error = new Error('private <!here> & <https://example.net|dependency> detail');
+      const mockSite = createDefaultMockSite(sandbox);
+      const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockSite });
+      const slackCtx = createDefaultMockSlackCtx(sandbox);
+      // Admission finds no existing site; the validator's lookup then fails transiently.
+      lambdaCtx.dataAccess.Site.findByBaseURL.onFirstCall().resolves(null)
+        .onSecondCall().rejects(error);
+      await onboardSite({
+        baseURL: 'https://example.com', brandName: 'Test Brand', imsOrgId: 'ABC123@AdobeOrg',
+      }, lambdaCtx, slackCtx);
+      expect(lambdaCtx.log.error).to.have.been.calledWith(sinon.match(error.message));
+      expect(slackCtx.say.lastCall.args[0]).to.equal(':x: Validation failed: Onboarding validation is unavailable; check service logs and retry.');
+      expect(slackCtx.say).not.to.have.been.calledWith(sinon.match('private '));
+      expect(lambdaCtx.dataAccess.Site.create).not.to.have.been.called;
+      expect(mockSite.save).not.to.have.been.called;
+    });
+
     it('should successfully onboard a new site with all expected messages and function calls', async () => {
       // Mock data
       const input = {
@@ -396,7 +458,7 @@ describe('onboard-llmo-modal', () => {
       // this test asserted on before that gate existed.
       expect(sayStub).to.have.been.calledWith(sinon.match(':warning: *LLMO onboarding completed with warnings*'));
       expect(sayStub).to.have.been.calledWith(sinon.match(':link: *Site:* https://example.com'));
-      expect(sayStub).to.have.been.calledWith(sinon.match(':identification_card: *Site ID:* site123'));
+      expect(sayStub).to.have.been.calledWith(sinon.match(':identification_card: *Site ID:* 11111111-1111-4111-8111-111111111111'));
       expect(sayStub).to.have.been.calledWith(sinon.match(':file_folder: *Data Folder:* example-com'));
       expect(sayStub).to.have.been.calledWith(sinon.match(':label: *Brand:* Test Brand'));
       expect(sayStub).to.have.been.calledWith(sinon.match(':identification_card: *IMS Org ID:* ABC123@AdobeOrg'));
@@ -404,7 +466,7 @@ describe('onboard-llmo-modal', () => {
       expect(lambdaCtx.dataAccess.Site.create).to.have.been.calledWith({
         baseURL: 'https://example.com',
         deliveryType: 'aem_edge',
-        organizationId: 'org123',
+        organizationId: '22222222-2222-4222-8222-222222222222',
       });
       expect(mockSite.save).to.have.been.called;
       expect(lambdaCtx.dataAccess.Configuration.findLatest).to.have.been.called;
@@ -462,8 +524,8 @@ describe('onboard-llmo-modal', () => {
 
       const performLlmoOnboardingStub = sandbox.stub().resolves({
         site: mockSite,
-        siteId: 'site123',
-        organizationId: 'org123',
+        siteId: '11111111-1111-4111-8111-111111111111',
+        organizationId: '22222222-2222-4222-8222-222222222222',
         baseURL: 'https://example.com',
         dataFolder: 'example-com',
         message: 'LLMO onboarding completed successfully',
@@ -524,8 +586,8 @@ describe('onboard-llmo-modal', () => {
 
         const performLlmoOnboardingStub = sandbox.stub().resolves({
           site: mockSite,
-          siteId: 'site123',
-          organizationId: 'org123',
+          siteId: '11111111-1111-4111-8111-111111111111',
+          organizationId: '22222222-2222-4222-8222-222222222222',
           baseURL: 'https://example.com',
           dataFolder: 'example-com',
           message: 'LLMO onboarding completed successfully',
@@ -567,7 +629,7 @@ describe('onboard-llmo-modal', () => {
         // AC4: direct elmo-ui deep link (no backend auth-bypass route involved).
         if (uiBase) {
           expect(sayStub).to.have.been.calledWith(sinon.match(
-            'https://abv.adobe.com/org/org123/brands-management?editBrandId=brand-123',
+            'https://abv.adobe.com/org/22222222-2222-4222-8222-222222222222/brands-management?editBrandId=brand-123',
           ));
         } else {
           expect(lambdaCtx.log.warn).to.have.been.calledWith(sinon.match('LLMO_UI_BASE_URL is not configured'));
@@ -762,7 +824,7 @@ describe('onboard-llmo-modal', () => {
 
       // Create a mock site that already exists
       const existingSite = createDefaultMockSite(sandbox);
-      existingSite.getOrganizationId.returns('org123'); // Same org ID as the provided one
+      existingSite.getOrganizationId.returns('22222222-2222-4222-8222-222222222222'); // Same org ID as the provided one
 
       // Create mocks with the existing site
       const mockSiteModel = createDefaultMockSiteModel(sandbox, existingSite);
@@ -771,7 +833,7 @@ describe('onboard-llmo-modal', () => {
       const mockOrganization = createDefaultMockOrganization(sandbox);
       // The organization lookup should return the same org ID
       mockOrganization.findByImsOrgId.resolves({
-        getId: sandbox.stub().returns('org123'), // Same as existing site's org ID
+        getId: sandbox.stub().returns('22222222-2222-4222-8222-222222222222'), // Same as existing site's org ID
       });
 
       const lambdaCtx = createDefaultMockLambdaCtx(sandbox, {
@@ -807,7 +869,7 @@ describe('onboard-llmo-modal', () => {
 
       // Create a mock site that exists in default org (unclaimed)
       const existingSite = createDefaultMockSite(sandbox);
-      existingSite.getOrganizationId.returns('default-org-id'); // In default org
+      existingSite.getOrganizationId.returns('44444444-4444-4444-8444-444444444444');
 
       // Create mocks with the existing site
       const mockSiteModel = createDefaultMockSiteModel(sandbox, existingSite);
@@ -816,7 +878,7 @@ describe('onboard-llmo-modal', () => {
       const mockOrganization = createDefaultMockOrganization(sandbox);
       // The organization lookup returns the new org
       mockOrganization.findByImsOrgId.resolves({
-        getId: sandbox.stub().returns('new-org-456'),
+        getId: sandbox.stub().returns('33333333-3333-4333-8333-333333333333'),
       });
 
       const lambdaCtx = createDefaultMockLambdaCtx(sandbox, {
@@ -834,7 +896,7 @@ describe('onboard-llmo-modal', () => {
 
       expect(lambdaCtx.dataAccess.Site.findByBaseURL).to.have.been.calledWith('https://example.com');
       expect(lambdaCtx.dataAccess.Organization.findByImsOrgId).to.have.been.calledWith('ABC123@AdobeOrg');
-      expect(existingSite.setOrganizationId).to.have.been.calledWith('new-org-456');
+      expect(existingSite.setOrganizationId).to.have.been.calledWith('33333333-3333-4333-8333-333333333333');
       expect(existingSite.save).to.have.been.called;
       expect(lambdaCtx.dataAccess.Site.create).to.not.have.been.called;
 
@@ -853,7 +915,7 @@ describe('onboard-llmo-modal', () => {
 
       // Create a mock site that exists in default org (unclaimed)
       const existingSite = createDefaultMockSite(sandbox);
-      existingSite.getOrganizationId.returns('default-org-id'); // In default org
+      existingSite.getOrganizationId.returns('44444444-4444-4444-8444-444444444444');
 
       // Create mocks with the existing site
       const mockSiteModel = createDefaultMockSiteModel(sandbox, existingSite);
@@ -1108,7 +1170,7 @@ describe('onboard-llmo-modal', () => {
         'audit-queue',
         sinon.match({
           type: 'trigger:llmo-onboarding-publish',
-          siteId: 'site123',
+          siteId: '11111111-1111-4111-8111-111111111111',
           auditContext: sinon.match({
             dataFolder: 'example-com',
           }),
@@ -1141,7 +1203,7 @@ describe('onboard-llmo-modal', () => {
 
       // Verify enqueue warning is logged and onboarding continues
       expect(lambdaCtx.log.warn).to.have.been.calledWith(
-        sinon.match('Failed to enqueue trigger:llmo-onboarding-publish for site site123: queue unavailable'),
+        sinon.match('Failed to enqueue trigger:llmo-onboarding-publish for site 11111111-1111-4111-8111-111111111111: queue unavailable'),
       );
     });
 
@@ -1927,7 +1989,7 @@ example-com:
 
       expect(mockAck).to.have.been.called;
       expect(lambdaCtx.dataAccess.Site.findByBaseURL).to.have.been.calledWith('https://example.com');
-      expect(lambdaCtx.log.debug).to.have.been.calledWith('User user123 started LLMO onboarding process for https://example.com with existing site site123.');
+      expect(lambdaCtx.log.debug).to.have.been.calledWith('User user123 started LLMO onboarding process for https://example.com with existing site 11111111-1111-4111-8111-111111111111.');
     });
 
     it('should ignore a stray tempOnboarding in the button value for elmo onboarding modal (LLMO-7141)', async () => {
@@ -2014,7 +2076,7 @@ example-com:
 
       expect(mockAck).to.have.been.called;
       expect(lambdaCtx.dataAccess.Site.findByBaseURL).to.have.been.calledWith('https://example.com');
-      expect(lambdaCtx.log.debug).to.have.been.calledWith('User user123 started LLMO onboarding process for https://example.com with existing site site123.');
+      expect(lambdaCtx.log.debug).to.have.been.calledWith('User user123 started LLMO onboarding process for https://example.com with existing site 11111111-1111-4111-8111-111111111111.');
     });
 
     it('should handle errors gracefully', async () => {
@@ -2054,8 +2116,71 @@ example-com:
       expect(mockAck).to.have.been.called;
       expect(lambdaCtx.log.error).to.have.been.calledWith('Error handling start onboarding:', sinon.match.instanceOf(Error));
       expect(mockRespond).to.have.been.calledWith({
-        text: ':x: There was an error starting the onboarding process.',
+        text: ':x: Unexpected failure; check service logs',
         replace_original: false,
+      });
+    });
+  });
+
+  describe('existing-brand metadata display', () => {
+    ['addEntitlementsAction', 'updateOrgAction', 'updateIMSOrgModal'].forEach((actionName) => {
+      it(`escapes metadata in the ${actionName} display without changing its context`, async () => {
+        const metadata = {
+          brandURL: 'https://example.com/?a=1&b=2',
+          existingBrand: '<!channel> & <https://example.net|label>',
+          siteId: '11111111-1111-4111-8111-111111111111',
+          currentOrgId: '22222222-2222-4222-8222-222222222222',
+          originalChannel: 'channel123',
+          originalThreadTs: 'thread123',
+        };
+        const body = {
+          user: { id: 'user123', name: 'Test User' },
+          channel: { id: 'channel123' },
+          message: { ts: 'message123' },
+          trigger_id: 'trigger123',
+          actions: [{ value: JSON.stringify(metadata) }],
+          view: {
+            private_metadata: JSON.stringify(metadata),
+            state: {
+              values: {
+                new_ims_org_input: {
+                  new_ims_org_id: { value: 'NEW123@AdobeOrg' },
+                },
+              },
+            },
+          },
+        };
+        const client = {
+          chat: {
+            postMessage: sandbox.stub().resolves(),
+            update: sandbox.stub().resolves(),
+          },
+          views: { open: sandbox.stub().resolves() },
+        };
+        const site = createDefaultMockSite(sandbox);
+        const mockSiteModel = createDefaultMockSiteModel(sandbox, site);
+        mockSiteModel.findById.resolves(site);
+        const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockSiteModel });
+
+        await mockedModule[actionName](lambdaCtx)({ ack: sandbox.stub(), body, client });
+
+        let text;
+        if (actionName === 'updateOrgAction') {
+          const { view } = client.views.open.firstCall.args[0];
+          text = view.blocks[0].text.text;
+          expect(JSON.parse(view.private_metadata)).to.include({
+            brandURL: metadata.brandURL, existingBrand: metadata.existingBrand,
+          });
+        } else {
+          const reply = client.chat.postMessage.lastCall.args[0];
+          text = reply.text;
+          expect(reply.thread_ts).to.equal('thread123');
+          expect(text).to.include(':white_check_mark:');
+        }
+        expect(text).to.include('*https://example.com/?a=1&amp;b=2*')
+          .and.include('*&lt;!channel&gt; &amp; &lt;https://example.net|label&gt;*')
+          .and.not.include('<!channel>').and.not.include('<https://example.net');
+        expect(lambdaCtx.log.debug.lastCall.args[0]).to.include(metadata.brandURL);
       });
     });
   });
@@ -2069,7 +2194,7 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
@@ -2113,7 +2238,7 @@ example-com:
       expect(mockTierClient.createEntitlement).to.have.been.calledWith('FREE_TRIAL');
 
       // Check that the function completed successfully by verifying the debug log
-      expect(lambdaCtx.log.debug).to.have.been.calledWith('Added entitlements for site site123 (https://example.com) for user user123');
+      expect(lambdaCtx.log.debug).to.have.been.calledWith('Added entitlements for site 11111111-1111-4111-8111-111111111111 (https://example.com) for user user123');
     });
 
     it('should handle errors during entitlement addition', async () => {
@@ -2123,7 +2248,7 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
@@ -2163,7 +2288,7 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
@@ -2224,7 +2349,7 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
@@ -2251,7 +2376,7 @@ example-com:
 
       expect(mockConfig.enableHandlerForSite).to.have.been.calledWith('llmo-customer-analysis', mockSite);
       expect(mockClient.chat.postMessage).to.have.been.calledWith(
-        sinon.match({ text: sinon.match('Audits enabled') }),
+        sinon.match({ text: sinon.match('Audits requested') }),
       );
     });
 
@@ -2283,7 +2408,7 @@ example-com:
         sinon.match.instanceOf(Error),
       );
       expect(mockClient.chat.postMessage).to.have.been.calledWith(
-        sinon.match({ text: sinon.match(':x: Error re-enabling defaults:') }),
+        sinon.match({ text: sinon.match(':x: Default updates were not confirmed:') }),
       );
     });
   });
@@ -2292,7 +2417,7 @@ example-com:
     it('blocks the reassignment and leaves the org unchanged when the site still has enrollments', async () => {
       const mockSite = createDefaultMockSite(sandbox);
       mockSite.getBaseURL = sandbox.stub().returns('https://example.com');
-      // site is in org123 (default); it still carries an enrollment
+      // site is in 22222222-2222-4222-8222-222222222222 (default); it still carries an enrollment
       mockSite.getSiteEnrollments = sandbox.stub().resolves([{ getId: () => 'enr-1' }]);
       const mockSiteModel = createDefaultMockSiteModel(sandbox, mockSite);
       // target org differs from the site's current org, so this is a real move
@@ -2312,7 +2437,7 @@ example-com:
             originalChannel: 'C1',
             originalThreadTs: 't1',
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
           state: { values: { new_ims_org_input: { new_ims_org_id: { value: 'NEW@AdobeOrg' } } } },
@@ -2345,9 +2470,9 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
-            currentOrgId: 'org123',
+            currentOrgId: '22222222-2222-4222-8222-222222222222',
             originalChannel: 'channel123',
             originalThreadTs: 'message123',
           }),
@@ -2370,7 +2495,7 @@ example-com:
       };
 
       const mockOrganization = {
-        findById: sandbox.stub().withArgs('org123').resolves(mockOrganizationInstance),
+        findById: sandbox.stub().withArgs('22222222-2222-4222-8222-222222222222').resolves(mockOrganizationInstance),
       };
 
       const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockOrganization });
@@ -2398,7 +2523,7 @@ example-com:
       const inputBlock = modalBlocks.find((block) => block.type === 'input');
       expect(inputBlock.element.placeholder.text).to.equal('CURRENT123@AdobeOrg');
 
-      expect(lambdaCtx.log.debug).to.have.been.calledWith('User user123 started org update process for site site123 (https://example.com)');
+      expect(lambdaCtx.log.debug).to.have.been.calledWith('User user123 started org update process for site 11111111-1111-4111-8111-111111111111 (https://example.com)');
     });
 
     it('should use default placeholder when organization is not found', async () => {
@@ -2410,9 +2535,9 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
-            currentOrgId: 'org123',
+            currentOrgId: '22222222-2222-4222-8222-222222222222',
             originalChannel: 'channel123',
             originalThreadTs: 'message123',
           }),
@@ -2431,7 +2556,7 @@ example-com:
 
       // Mock organization lookup to return null (not found)
       const mockOrganization = {
-        findById: sandbox.stub().withArgs('org123').resolves(null),
+        findById: sandbox.stub().withArgs('22222222-2222-4222-8222-222222222222').resolves(null),
       };
 
       const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockOrganization });
@@ -2472,9 +2597,9 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
-            currentOrgId: 'org123',
+            currentOrgId: '22222222-2222-4222-8222-222222222222',
             originalChannel: 'channel123',
             originalThreadTs: 'message123',
           }),
@@ -2493,7 +2618,7 @@ example-com:
 
       // Mock organization lookup to throw an error
       const mockOrganization = {
-        findById: sandbox.stub().withArgs('org123').rejects(new Error('Database error')),
+        findById: sandbox.stub().withArgs('22222222-2222-4222-8222-222222222222').rejects(new Error('Database error')),
       };
 
       const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockOrganization });
@@ -2521,7 +2646,7 @@ example-com:
       const inputBlock = modalBlocks.find((block) => block.type === 'input');
       expect(inputBlock.element.placeholder.text).to.equal('ABC123@AdobeOrg');
 
-      expect(lambdaCtx.log.warn).to.have.been.calledWith('Could not fetch current IMS org ID for organization org123: Database error');
+      expect(lambdaCtx.log.warn).to.have.been.calledWith('Could not fetch current IMS org ID for organization 22222222-2222-4222-8222-222222222222: Database error');
     });
 
     it('should use default placeholder when organization has no IMS org ID', async () => {
@@ -2533,9 +2658,9 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
-            currentOrgId: 'org123',
+            currentOrgId: '22222222-2222-4222-8222-222222222222',
             originalChannel: 'channel123',
             originalThreadTs: 'message123',
           }),
@@ -2558,7 +2683,7 @@ example-com:
       };
 
       const mockOrganization = {
-        findById: sandbox.stub().withArgs('org123').resolves(mockOrganizationInstance),
+        findById: sandbox.stub().withArgs('22222222-2222-4222-8222-222222222222').resolves(mockOrganizationInstance),
       };
 
       const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockOrganization });
@@ -2595,7 +2720,7 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
             originalChannel: 'channel123',
             originalThreadTs: 'message123',
@@ -2637,7 +2762,7 @@ example-com:
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
         },
@@ -2671,7 +2796,7 @@ example-com:
         text: ':white_check_mark: Successfully updated organization and applied LLMO entitlements for *https://example.com* (brand: *Test Brand*)',
         thread_ts: 'thread123',
       });
-      expect(lambdaCtx.log.debug).to.have.been.calledWith('Updated org and applied entitlements for site site123 (https://example.com) for user user123');
+      expect(lambdaCtx.log.debug).to.have.been.calledWith('Updated org and applied entitlements for site 11111111-1111-4111-8111-111111111111 (https://example.com) for user user123');
     });
 
     it('should return validation error when IMS org ID is not provided', async () => {
@@ -2689,7 +2814,7 @@ example-com:
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
         },
@@ -2732,7 +2857,7 @@ example-com:
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
         },
@@ -2778,7 +2903,7 @@ example-com:
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
         },
@@ -2821,7 +2946,7 @@ example-com:
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
         },
@@ -2839,7 +2964,7 @@ example-com:
       mockSiteModel.findById.resolves(mockSite);
 
       const mockOrganization = createDefaultMockOrganization(sandbox);
-      const existingOrg = { getId: sandbox.stub().returns('new-org-456') };
+      const existingOrg = { getId: sandbox.stub().returns('33333333-3333-4333-8333-333333333333') };
       mockOrganization.findByImsOrgId.resolves(existingOrg);
 
       const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockSiteModel, mockOrganization });
@@ -2849,7 +2974,7 @@ example-com:
 
       await handler({ ack: mockAck, body: mockBody, client: mockClient });
 
-      expect(mockSite.setOrganizationId).to.have.been.calledWith('new-org-456');
+      expect(mockSite.setOrganizationId).to.have.been.calledWith('33333333-3333-4333-8333-333333333333');
       expect(mockSite.save).to.have.been.called;
       expect(mockClient.chat.postMessage).to.have.been.calledWith(sinon.match({
         text: sinon.match('Successfully updated organization'),
@@ -2871,7 +2996,7 @@ example-com:
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
         },
@@ -2927,7 +3052,7 @@ example-com:
           state: {
             values: {
               new_ims_org_input: {
-                new_ims_org_id: { value: 'INVALID@AdobeOrg' },
+                new_ims_org_id: { value: '<!channel> & ID@AdobeOrg' },
               },
             },
           },
@@ -2935,7 +3060,7 @@ example-com:
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
         },
@@ -2956,7 +3081,8 @@ example-com:
       mockOrganization.findByImsOrgId.resolves(null); // Org doesn't exist, triggers createOrg
 
       const mockImsClient = createDefaultMockImsClient(sandbox);
-      mockImsClient.getImsOrganizationDetails.rejects(new Error('IMS service unavailable'));
+      const imsError = new Error('IMS service unavailable');
+      mockImsClient.getImsOrganizationDetails.rejects(imsError);
 
       const lambdaCtx = createDefaultMockLambdaCtx(sandbox, {
         mockSiteModel,
@@ -2970,11 +3096,12 @@ example-com:
       await handler({ ack: mockAck, body: mockBody, client: mockClient });
 
       // Error is caught in updateIMSOrgModal's try/catch
-      expect(lambdaCtx.log.error).to.have.been.called;
+      expect(lambdaCtx.log.error).to.have.been.calledWith('Error updating organization:', imsError);
       // Error message should be posted to Slack via say
       expect(mockClient.chat.postMessage).to.have.been.calledWith(sinon.match({
-        text: sinon.match('Could not find an IMS org'),
+        text: ':x: Could not find an IMS org with the ID *&lt;!channel&gt; &amp; ID@AdobeOrg*.',
       }));
+      expect(mockImsClient.getImsOrganizationDetails).to.have.been.calledWith('<!channel> & ID@AdobeOrg');
     });
 
     it('should handle null IMS org details during org creation', async () => {
@@ -2984,7 +3111,7 @@ example-com:
           state: {
             values: {
               new_ims_org_input: {
-                new_ims_org_id: { value: 'NULL_DETAILS@AdobeOrg' },
+                new_ims_org_id: { value: '<!channel> & ID@AdobeOrg' },
               },
             },
           },
@@ -2992,7 +3119,7 @@ example-com:
             originalChannel: 'channel123',
             originalThreadTs: 'thread123',
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
         },
@@ -3027,18 +3154,19 @@ example-com:
       await handler({ ack: mockAck, body: mockBody, client: mockClient });
 
       // Error is caught in updateIMSOrgModal's try/catch
-      expect(lambdaCtx.log.error).to.have.been.called;
+      expect(lambdaCtx.log.error).to.have.been.calledWith('Error updating organization:', sinon.match.instanceOf(Error));
       // Error message should be posted to Slack via say
       expect(mockClient.chat.postMessage).to.have.been.calledWith(sinon.match({
-        text: sinon.match('Could not find an IMS org'),
+        text: ':x: Could not find an IMS org with the ID *&lt;!channel&gt; &amp; ID@AdobeOrg*.',
       }));
+      expect(mockImsClient.getImsOrganizationDetails).to.have.been.calledWith('<!channel> & ID@AdobeOrg');
     });
   });
 
   describe('Edge cases and error handling', () => {
     it('should handle errors in createEntitlementAndEnrollment', async () => {
       const mockSite = createDefaultMockSite(sandbox);
-      mockSite.getOrganizationId.returns('org123');
+      mockSite.getOrganizationId.returns('22222222-2222-4222-8222-222222222222');
 
       // Override the tierClientMock to fail
       const failingMockClientInstance = {
@@ -3073,7 +3201,7 @@ example-com:
         actions: [{
           value: JSON.stringify({
             brandURL: 'https://example.com',
-            siteId: 'site123',
+            siteId: '11111111-1111-4111-8111-111111111111',
             existingBrand: 'Test Brand',
           }),
         }],
