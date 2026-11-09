@@ -87,6 +87,52 @@ describe('ABV Onboarding Controller - intake', () => {
     expect(dispatchStub.firstCall.args[0]).to.equal(validBody);
   });
 
+  it('A5 looks up the fact\'s orgAdminId when present (fact 1.2, BEP ADR-0008)', async () => {
+    acl.hasS2SCapability.resolves({ allowed: true });
+    verifyA5.resolves({ ok: true });
+    const profile = '1CD583D56AEF0AAC0A494137@1cd483d56aef0aac494137.e';
+
+    const controller = AbvOnboardingController();
+    const resp = await controller.intake(ctxWith({ ...validBody, specVersion: '1.2', orgAdminId: profile }));
+
+    expect(resp.status).to.equal(202);
+    expect(verifyA5).to.have.been.calledOnceWith(profile, validBody.imsOrgId);
+  });
+
+  it('A5 falls back to subject when a 1.2 fact has no orgAdminId', async () => {
+    acl.hasS2SCapability.resolves({ allowed: true });
+    verifyA5.resolves({ ok: true });
+
+    const controller = AbvOnboardingController();
+    const resp = await controller.intake(ctxWith({ ...validBody, specVersion: '1.2' }));
+
+    expect(resp.status).to.equal(202);
+    expect(verifyA5).to.have.been.calledOnceWith('x@AdobeID', validBody.imsOrgId);
+  });
+
+  it('returns 400 for a malformed orgAdminId without calling A5', async () => {
+    acl.hasS2SCapability.resolves({ allowed: true });
+
+    const controller = AbvOnboardingController();
+    const resp = await controller.intake(ctxWith({ ...validBody, specVersion: '1.2', orgAdminId: 'x y@AdobeID' }));
+
+    expect(resp.status).to.equal(400);
+    expect((await resp.json()).message).to.equal('bad orgAdminId');
+    expect(verifyA5).to.not.have.been.called;
+    expect(dispatchStub).to.not.have.been.called;
+  });
+
+  it('A5 gets subject for a 1.1 fact (no orgAdminId)', async () => {
+    acl.hasS2SCapability.resolves({ allowed: true });
+    verifyA5.resolves({ ok: true });
+
+    const controller = AbvOnboardingController();
+    const resp = await controller.intake(ctxWith({ ...validBody, specVersion: '1.1' }));
+
+    expect(resp.status).to.equal(202);
+    expect(verifyA5).to.have.been.calledOnceWith('x@AdobeID', validBody.imsOrgId);
+  });
+
   it('returns 403 when the S2S consumer lacks the capability', async () => {
     acl.hasS2SCapability.resolves({ allowed: false, reason: 'missing-capability' });
 
@@ -111,7 +157,7 @@ describe('ABV Onboarding Controller - intake', () => {
 
   it('returns 400 when A5 reports a role showing non-admin and does not dispatch', async () => {
     acl.hasS2SCapability.resolves({ allowed: true });
-    verifyA5.resolves({ ok: false, code: 400, message: 'subject is not ORG_ADMIN' });
+    verifyA5.resolves({ ok: false, code: 400, message: 'org admin is not ORG_ADMIN' });
 
     const controller = AbvOnboardingController();
     const resp = await controller.intake(ctxWith(validBody));

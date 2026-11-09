@@ -64,9 +64,11 @@ export default function AbvOnboardingController() {
       return badRequest(v.message);
     }
 
-    // A5: re-verify the subject is an admin of imsOrgId. A bad fact (role evidence)
-    // is a permanent 400; IMS lag / wrong pairing is a transient 503 (BEP re-sends).
-    const a5 = await verifyA5(v.fact.subject, v.fact.imsOrgId, context);
+    // A5: re-verify the org admin is an admin of imsOrgId - the fact's orgAdminId when
+    // present (fact 1.2, BEP ADR-0008: on a migrated org the admin is a TYPE2E profile
+    // linked to subject), else subject. A bad fact (role evidence) is a permanent 400;
+    // IMS lag / wrong pairing is a transient 503 (BEP re-sends).
+    const a5 = await verifyA5(v.fact.orgAdminId ?? v.fact.subject, v.fact.imsOrgId, context);
     if (!a5.ok) {
       return a5.code === 503 ? serviceUnavailable(a5.message) : badRequest(a5.message);
     }

@@ -265,6 +265,49 @@ describe('ABV onboarding - validateFact', () => {
     });
   });
 
+  describe('orgAdminId (fact 1.2, BEP ADR-0008)', () => {
+    const v12 = { ...GOOD, specVersion: '1.2' };
+    const PROFILE = '1CD583D56AEF0AAC0A494137@1cd483d56aef0aac494137.e';
+
+    it('accepts a 1.2 fact with orgAdminId and passes it through', () => {
+      const r = validateFact({ ...v12, orgAdminId: PROFILE });
+      expect(r.ok).to.be.true;
+      expect(r.fact.specVersion).to.equal('1.2');
+      expect(r.fact.orgAdminId).to.equal(PROFILE);
+      expect(r.fact.subject).to.equal('x@AdobeID');
+    });
+
+    it('accepts a 1.2 fact without orgAdminId (omitted)', () => {
+      const r = validateFact(v12);
+      expect(r.ok).to.be.true;
+      expect(r.fact.orgAdminId).to.be.undefined;
+    });
+
+    it('treats a null orgAdminId as absent', () => {
+      const r = validateFact({ ...v12, orgAdminId: null });
+      expect(r.ok).to.be.true;
+      expect(r.fact.orgAdminId).to.be.undefined;
+    });
+
+    it('accepts an orgAdminId of exactly 255 characters', () => {
+      const id = `${'a'.repeat(245)}@AdobeID.e`;
+      expect(id).to.have.length(255);
+      expect(validateFact({ ...v12, orgAdminId: id }).fact.orgAdminId).to.equal(id);
+    });
+
+    [
+      '', 'noat', '@AdobeID', 'x@', 'a@b@c', 'x y@AdobeID', 'x@AdobeID ', '\tx@AdobeID',
+      'x@Adobe\u00A0ID', 'x\u00E9@AdobeID', `${'a'.repeat(246)}@AdobeID.e`, 42, {}, ['x@AdobeID'],
+    ].forEach((orgAdminId) => {
+      it(`rejects a bad orgAdminId (${JSON.stringify(orgAdminId)})`, () => {
+        const r = validateFact({ ...v12, orgAdminId });
+        expect(r.ok).to.be.false;
+        expect(r.code).to.equal(400);
+        expect(r.message).to.equal('bad orgAdminId');
+      });
+    });
+  });
+
   it('rejects a missing factId', () => {
     const r = validateFact(without('factId'));
     expect(r.code).to.equal(400);

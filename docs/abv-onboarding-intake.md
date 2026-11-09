@@ -15,7 +15,7 @@ pushes one completion back to BEP. There is no separate executor Lambda.
 | Surface | Where |
 |---|---|
 | Intake API (OpenAPI) | [`docs/openapi/event-api.yaml`](openapi/event-api.yaml) → `intake-abv-onboarding` |
-| Fact envelope (A1) — `com.adobe.bep.org-provisioned`, `specVersion` any `1.x` (`brandName` since `1.1`) | [`src/support/abv-onboarding/fact.js`](../src/support/abv-onboarding/fact.js) |
+| Fact envelope (A1) — `com.adobe.bep.org-provisioned`, `specVersion` any `1.x` (`brandName` since `1.1`, `orgAdminId` since `1.2`) | [`src/support/abv-onboarding/fact.js`](../src/support/abv-onboarding/fact.js) |
 | Completion signal (A4) — `POST {BEP_ONBOARDING_COMPLETE_URL}/provisioning/onboarding-complete` | [`src/support/abv-onboarding/completion.js`](../src/support/abv-onboarding/completion.js) |
 | A5 admin re-verification (spec §7) | [`src/support/abv-onboarding/a5.js`](../src/support/abv-onboarding/a5.js) |
 
@@ -38,8 +38,11 @@ pushes one completion back to BEP. There is no separate executor Lambda.
    Since `1.1` an optional `brandName` is the onboarding brand (trimmed; empty, over 256
    characters, control characters or `<`/`>` → `400`); without it (or `null`) the brand is
    `companyName`. The SpaceCat org is named from the IMS org (which BEP names with `companyName`),
-   and `customer.customerName` follows the brand.
-4. **A5** — re-verify `subject` is an admin of the fact's `imsOrgId`
+   and `customer.customerName` follows the brand. Since `1.2` an optional `orgAdminId` (BEP
+   ADR-0008) is the IMS user id BEP made ORG_ADMIN (on a migrated org a TYPE2E profile linked to
+   `subject`): printable ASCII, `local@authsrc` with exactly one `@`, at most 255 characters,
+   else `400 bad orgAdminId`; `null` counts as absent. It is never logged.
+4. **A5** — re-verify the fact's `orgAdminId` when present, else `subject`, is an admin of the fact's `imsOrgId`
    (`imsClient.getImsAdminOrganizations`). Role evidence of non-admin → **`400`**; org not yet
    visible / lookup failure → **`503`** (transient; BEP re-sends and absorbs IMS creation lag).
 5. **Ack + dispatch** — an async (`InvocationType: 'Event'`) self-invoke of the running

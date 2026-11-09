@@ -19,7 +19,8 @@ import { parse as parseDomain } from 'tldts';
  * The BEP provisioning-fact envelope this route accepts (contract A1). A fact whose
  * `type` differs, or whose `specVersion` is not a minor of major 1, is rejected with a
  * 400 (a permanent bad-request BEP must not re-send). Within major 1 the reader is
- * tolerant: unknown fields are ignored (BEP fact contract; `brandName` since 1.1).
+ * tolerant: unknown fields are ignored (BEP fact contract; `brandName` since 1.1,
+ * `orgAdminId` since 1.2).
  */
 const TYPE = 'com.adobe.bep.org-provisioned';
 const SUPPORTED_SPEC_VERSION = /^1\.(0|[1-9][0-9]*)$/;
@@ -32,6 +33,12 @@ const MAX_DOMAIN_LENGTH = 253;
 const MAX_COMPANY_NAME_LENGTH = 256;
 // factId and subject flow into logs, the claim row and IMS: printable ASCII, no spaces.
 const TOKEN = /^[\x21-\x7E]{1,256}$/;
+// orgAdminId (fact 1.2, BEP ADR-0008): the IMS user id BEP's J4 made ORG_ADMIN - a
+// TYPE2E business profile linked to `subject` on a migrated org, else `subject` itself.
+// Shared format (BEP ADR-0008, fact contract A1): printable ASCII (U+0021-U+007E), one
+// or more non-`@` characters, `@`, one or more non-`@` characters; at most 255 chars.
+const ORG_ADMIN_ID = /^[\x21-\x3F\x41-\x7E]+@[\x21-\x3F\x41-\x7E]+$/;
+const MAX_ORG_ADMIN_ID_LENGTH = 255;
 // The brand name (brandName, else companyName) reaches Slack alerts: no C0/C1 control
 // characters and no angle brackets (Slack mrkdwn control sequences like `<!channel>`).
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
@@ -71,6 +78,13 @@ export function validateFact(b = {}) {
   }
   if (!TOKEN.test(b.subject)) {
     return { ok: false, code: 400, message: 'bad subject' };
+  }
+  // `null` counts as absent (tolerant reader), as for brandName.
+  const hasOrgAdminId = b.orgAdminId !== undefined && b.orgAdminId !== null;
+  if (hasOrgAdminId && (typeof b.orgAdminId !== 'string'
+    || b.orgAdminId.length > MAX_ORG_ADMIN_ID_LENGTH
+    || !ORG_ADMIN_ID.test(b.orgAdminId))) {
+    return { ok: false, code: 400, message: 'bad orgAdminId' };
   }
   if (b.occurredAt !== undefined
     && (typeof b.occurredAt !== 'string' || !RFC3339.test(b.occurredAt)
@@ -140,6 +154,7 @@ export function validateFact(b = {}) {
       occurredAt: b.occurredAt,
       imsOrgId: `${IMS_ORG.exec(b.imsOrgId)[1].toUpperCase()}@AdobeOrg`,
       subject: b.subject,
+      ...(hasOrgAdminId && { orgAdminId: b.orgAdminId }),
       domain,
       baseURL,
       brandName,

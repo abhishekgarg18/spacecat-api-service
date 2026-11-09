@@ -14,30 +14,35 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
  * A5 capability check (spec §7 capability (3)): re-verify synchronously at intake
- * that `subject` is an admin of `imsOrgId`, rather than trusting the fact.
+ * that the fact's org admin is an admin of `imsOrgId`, rather than trusting the fact.
+ * The caller passes the fact's `orgAdminId` when present (fact 1.2, BEP ADR-0008),
+ * else `subject`: on a migrated org BEP's J4 makes the subscriber ORG_ADMIN as a
+ * TYPE2E business profile linked to `subject`, and IMS lists the org only for that
+ * profile id. The link itself is BEP's word; this check cannot re-verify it.
  *
  * `imsOrgId` comes from the fact body (never the session tenant). BEP has just
- * created the org and set `subject` as its admin, so the org should appear in the
- * subject's admin-org list. Absence fails **closed with 503, not 400**: the backend
+ * created the org and set this user as its admin, so the org should appear in the
+ * user's admin-org list. Absence fails **closed with 503, not 400**: the backend
  * cannot tell IMS creation-lag from a wrong pairing, so it lets BEP's re-sends
  * absorb the lag (a permanently-wrong pairing ends at BEP's CEILING dead-letter). A
- * synchronous 400 requires a role field explicitly showing the subject is not
+ * synchronous 400 requires a role field explicitly showing the user is not
  * `ORG_ADMIN`.
  *
- * @param {string} subject - The IMS user id from the fact.
+ * @param {string} userId - The IMS user id to check (`orgAdminId`, else `subject`).
+ *   Not logged.
  * @param {string} imsOrgId - The target IMS org id from the fact.
  * @param {object} context - Request context (needs `imsClient`, `log`).
  * @returns {Promise<{ ok: true } | { ok: false, code: number, message: string }>}
  */
-export async function verifyA5(subject, imsOrgId, context) {
+export async function verifyA5(userId, imsOrgId, context) {
   const { imsClient, log } = context;
   let orgs;
   try {
     // api-service's own IMS service token backs this lookup (auth-service already
-    // calls getImsAdminOrganizations); it takes the subject user id as input.
-    orgs = await imsClient.getImsAdminOrganizations(subject);
+    // calls getImsAdminOrganizations); it takes the IMS user id as input.
+    orgs = await imsClient.getImsAdminOrganizations(userId);
   } catch (e) {
-    log.info(`ABV A5: admin-orgs lookup failed for ${subject} (treating as not-yet-visible): ${e.message}`);
+    log.info(`ABV A5: admin-orgs lookup failed (treating as not-yet-visible): ${e.message}`);
     // BEP retries absorb IMS lag - fail closed with 503, not 400.
     return { ok: false, code: 503, message: 'A5 not yet verifiable' };
   }
@@ -64,7 +69,7 @@ export async function verifyA5(subject, imsOrgId, context) {
   // Defense in depth (pending v4 schema confirmation): if a per-org role is present,
   // it must be ORG_ADMIN. Only role evidence produces a synchronous 400.
   if (match.role && match.role !== 'ORG_ADMIN') {
-    return { ok: false, code: 400, message: 'subject is not ORG_ADMIN' };
+    return { ok: false, code: 400, message: 'org admin is not ORG_ADMIN' };
   }
   return { ok: true };
 }

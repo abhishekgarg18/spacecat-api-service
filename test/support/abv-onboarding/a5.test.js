@@ -102,12 +102,16 @@ describe('ABV onboarding - verifyA5', () => {
     const r = await verifyA5('x@AdobeID', ORG, ctx);
     expect(r.ok).to.be.false;
     expect(r.code).to.equal(503);
+    // The looked-up IMS user id is never logged.
+    expect(ctx.log.info).to.have.been.calledOnce;
+    expect(ctx.log.info.firstCall.args[0]).to.include('not found').and.not.include('x@AdobeID');
   });
 
-  it('400 when the response carries a role showing the subject is not ORG_ADMIN', async () => {
+  it('400 when the response carries a role showing the org admin is not ORG_ADMIN', async () => {
     ims.getImsAdminOrganizations.resolves([{ orgRef: ORG, role: 'ORG_MEMBER' }]);
     const r = await verifyA5('x@AdobeID', ORG, ctx);
     expect(r.ok).to.be.false;
     expect(r.code).to.equal(400);
+    expect(r.message).to.equal('org admin is not ORG_ADMIN');
   });
 });

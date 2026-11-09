@@ -101,7 +101,8 @@ intake-abv-onboarding:
       onboarding. Authenticated by the S2S consumer JWT and gated **only** by the
       `organization:create` capability (no admin bypass — user and admin tokens
       are both rejected). The controller validates the fact, re-verifies that the
-      subject is an admin of the target IMS org (A5), acknowledges with `202`,
+      org admin (`orgAdminId` when present, else `subject`) is an admin of the
+      target IMS org (A5), acknowledges with `202`,
       and runs onboarding off the request path. A transient condition (IMS
       creation lag, wrong pairing, or dispatch failure) returns `503` so BEP
       re-sends the fact; a malformed fact returns `400`.
@@ -128,7 +129,7 @@ intake-abv-onboarding:
                 description: |
                   Any minor of major 1 (the BEP fact contract's tolerant-reader rule);
                   another major is rejected with `400`. Unknown fields are ignored.
-                  `brandName` travels since `1.1`.
+                  `brandName` travels since `1.1`, `orgAdminId` since `1.2`.
               type:
                 type: string
                 example: com.adobe.bep.org-provisioned
@@ -156,8 +157,20 @@ intake-abv-onboarding:
                 maxLength: 256
                 pattern: '^[\x21-\x7E]+$'
                 description: |
-                  IMS user id of the org admin the fact provisions for. Printable
+                  IMS user id of the verified Type-1 subscriber (`@AdobeID`). A5
+                  checks it only when the fact has no `orgAdminId`. Printable
                   ASCII, no whitespace.
+              orgAdminId:
+                type: string
+                maxLength: 255
+                pattern: '^[\x21-\x3F\x41-\x7E]+@[\x21-\x3F\x41-\x7E]+$'
+                example: 1CD583D56AEF0AAC0A494137@1cd483d56aef0aac494137.e
+                description: |
+                  Optional, since `1.2` (BEP ADR-0008): the IMS user id BEP made
+                  ORG_ADMIN of the org - on a migrated org a TYPE2E business
+                  profile linked to `subject`, else `subject` itself. A5 looks it
+                  up when present, else `subject`. Printable ASCII with exactly
+                  one `@`; malformed is `400`.
               domain:
                 type: string
                 maxLength: 253
