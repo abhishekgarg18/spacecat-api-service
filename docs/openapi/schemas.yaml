@@ -14294,6 +14294,28 @@ SerenityCreatePromptsResponse:
           status: { type: integer }
           message: { type: string }
           rowNumber: { type: integer, minimum: 1 }
+          code:
+            type: string
+            description: >
+              Present only for a row refused because its category, subcategory or tag
+              name matches two or more sibling tags under one parent (`ambiguousTagName`).
+              Existing consumers may ignore it; `status` (409) and `message` are unchanged.
+          details:
+            type: object
+            description: >
+              Present with `code: ambiguousTagName`. `tags` lists the conflicting sibling
+              ids and stored names, so the owner can rename or delete one in Brand
+              Management. The row is not retried by name, selected arbitrarily, or written.
+            properties:
+              name: { type: string }
+              parentId: { type: string }
+              tags:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    name: { type: string }
     resultPage:
       type: object
       additionalProperties: false

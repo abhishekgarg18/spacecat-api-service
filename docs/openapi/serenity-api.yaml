@@ -1745,7 +1745,12 @@ v2-serenity-tags:
       existing value and its stored name instead of minting a case-only twin.
       When two or more siblings already share that case fold, the create
       returns 409 even if one of them matches the requested spelling exactly;
-      rename or delete the duplicate first. Otherwise an exact spelling wins;
+      rename or delete the duplicate first. The 409 body is `error: ambiguousTagName`
+      with `details: { name, parentId?, tags: [{ id, name }] }` naming the conflicting
+      siblings (at most 20). Matching is scoped to `parentId`: the same name under a
+      different parent is not a conflict. Concurrent creates of one folded name are
+      serialized only within one service instance; other instances and native Semrush
+      writers are not coordinated. Otherwise an exact spelling wins;
       without one, two or more canonical-equivalent siblings return 409. If the
       create loses a race, the reread adopts a sibling with the exact requested
       spelling only, so two concurrent creates of case variants can both

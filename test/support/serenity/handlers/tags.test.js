@@ -497,6 +497,68 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.createProjectTags).to.not.have.been.called;
     });
 
+    it('409s with structured conflicting ids under the parent and never creates', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot] = [
+        { ...levels[TAG_IDS.categoryRoot][0], id: 'core-upper', name: 'Core 3P Titles' },
+        { ...levels[TAG_IDS.categoryRoot][0], id: 'core-lower', name: 'core 3P Titles' },
+      ];
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'CORE 3P TITLES' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('ambiguousTagName');
+      expect(err.details.tags).to.deep.equal([
+        { id: 'core-upper', name: 'Core 3P Titles' },
+        { id: 'core-lower', name: 'core 3P Titles' },
+      ]);
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('serializes concurrent case-variant creates in one instance into a single upstream create', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const create = (name) => handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name },
+        fakeLog(),
+      );
+      const [upper, lower] = await Promise.all([create('Core 3P Titles'), create('core 3P Titles')]);
+      expect(transport.createProjectTags).to.have.been.calledOnce;
+      expect(upper.body.id).to.equal(lower.body.id);
+      expect([upper.body.created, lower.body.created].sort()).to.deep.equal([false, true]);
+    });
+
+    it('still creates the same name under a different parent', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot] = [
+        ...levels[TAG_IDS.categoryRoot],
+        { ...levels[TAG_IDS.categoryRoot][0], id: 'core-elsewhere', name: 'Core 3P Titles' },
+      ];
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Core 3P Titles', parentId: TAG_IDS.categoryRunningShoes },
+        fakeLog(),
+      );
+      expect(transport.createProjectTags).to.have.been.calledOnce;
+      expect(res.body.created).to.equal(true);
+    });
+
     it('409s on the exact spelling when a case twin already exists (LLMO-8979 Option A)', async () => {
       const levels = dimensionTreeLevels();
       levels[TAG_IDS.categoryRoot] = [

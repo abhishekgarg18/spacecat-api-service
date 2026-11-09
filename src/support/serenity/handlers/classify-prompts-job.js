@@ -48,7 +48,7 @@ import {
 } from './publish-status.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from '../job-types.js';
 import { inputMarketCarriers, summarizeMarkets } from '../market-summary.js';
-import { isSemrushTransportError } from '../errors.js';
+import { ERROR_CODES, isSemrushTransportError } from '../errors.js';
 import { planIntentReplacement, RECLASSIFY_PROJECT_MODE } from '../intent-reclassification.js';
 import { reclassifyProjectIntents } from './reclassify-project-intents.js';
 
@@ -505,6 +505,9 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
           rowNumber: raw.rowNumber,
           status: error.status || 500,
           message: redactUpstreamMessage(error),
+          ...(error.code === ERROR_CODES.AMBIGUOUS_TAG_NAME
+            ? { code: error.code, details: error.details }
+            : {}),
         },
       };
     }

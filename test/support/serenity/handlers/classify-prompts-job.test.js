@@ -920,6 +920,45 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         expect(second).to.equal(first);
       });
 
+      it('carries the conflicting tag ids on a failed CSV row and writes only the other row', async () => {
+        const details = {
+          name: 'core 3P Titles',
+          parentId: '3d9b27c0-358e-4ecc-a58b-00a9bf506bd6',
+          tags: [
+            { id: '97937ce5-7572-4e2a-862e-1385401cebe6', name: 'Core 3P Titles' },
+            { id: 'cde6b359-dff2-4f35-b4a2-b76fd61dde73', name: 'core 3P Titles' },
+          ],
+        };
+        const twins = Object.assign(new Error('multiple sibling tags match "core 3P Titles"'), {
+          status: 409, code: 'ambiguousTagName', details,
+        });
+        const resolveCsvPromptTags = sinon.stub();
+        resolveCsvPromptTags.onFirstCall().rejects(twins);
+        resolveCsvPromptTags.onSecondCall().resolves(['tag-pricing']);
+        const loadPromptImportCsv = sinon.stub().resolves([
+          {
+            text: 'first prompt', geoTargetId: 2840, languageCode: 'en', category: 'core 3P Titles', subcategory: '', tags: '', rowNumber: 2,
+          },
+          {
+            text: 'second prompt', geoTargetId: 2840, languageCode: 'en', category: 'Pricing', subcategory: '', tags: '', rowNumber: 3,
+          },
+        ]);
+        const { classifyPromptsHandler } = await loadPromptImportHandler({
+          loadPromptImportCsv, resolveCsvPromptTags,
+        });
+        const job = makeJob({ ...durableJob([]).getMetadata(), input: { kind: 'csv' } });
+
+        const result = await classifyPromptsHandler(oneProjectContext(), job, 'token');
+
+        expect(result.failed).to.have.lengthOf(1);
+        expect(result.failed[0]).to.include({
+          rowNumber: 2, status: 409, code: 'ambiguousTagName',
+        });
+        expect(result.failed[0].details).to.deep.equal(details);
+        expect(result.outcome).to.equal('PARTIAL_FAILURE');
+        expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+      });
+
       it('starts and confirms async publish for staged writes', async () => {
         const { classifyPromptsHandler } = await loadPromptImportHandler();
 

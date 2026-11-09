@@ -252,6 +252,9 @@ export const ERROR_CODES = Object.freeze({
   UNSUPPORTED_TAG_FILTER: 'unsupportedTagFilter',
   IDEMPOTENCY_CONFLICT: 'idempotencyConflict',
   INCOMPATIBLE_TAG_TAXONOMY: 'incompatibleTagTaxonomy',
+  // Two or more siblings under one parent share a case/normalization fold with the
+  // requested name; `details.tags` lists them so the owner can rename or delete one.
+  AMBIGUOUS_TAG_NAME: 'ambiguousTagName',
   // A PATCH target that is not present anywhere in the project's tag tree. The
   // upstream has no "get tag by id" read, and a PATCH cannot omit `parent_id`
   // without promoting the tag to a root, so an unresolvable id is refused here

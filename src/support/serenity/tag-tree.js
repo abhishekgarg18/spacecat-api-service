@@ -221,6 +221,9 @@ function raceAgainstDeadline(promise, signal, onAbort) {
  */
 const MAX_SUBTREE_DELETE_SIZE = 2000;
 
+/** Extra ids for names that appeared more than once in a level index (upstream drift). */
+const exactDuplicateIds = new WeakMap();
+
 /**
  * Lists one level of the tree and indexes it by bare name. Uniqueness is per
  * `(project, parent)`, so a name is unambiguous WITHIN a level.
@@ -252,12 +255,20 @@ export async function indexLevelByName(
     { onBeforePage: () => assertTagPreparationDeadline(deadline) },
   );
   const byName = new Map();
+  const duplicateIds = new Map();
   for (const t of items) {
-    // First writer wins: upstream forbids a duplicate (parent, name), so a second
-    // entry here would mean upstream drift. Keep the first and let it be visible.
     if (t.name && !byName.has(t.name)) {
       byName.set(t.name, t.id);
+    } else if (t.name && t.id !== byName.get(t.name)) {
+      // Upstream should forbid an exact (parent, name) duplicate, but a map keyed by name
+      // would hide one and let a resolver pick the first. Record it so resolution fails closed.
+      const ids = duplicateIds.get(t.name) ?? new Set([byName.get(t.name)]);
+      ids.add(t.id);
+      duplicateIds.set(t.name, ids);
     }
+  }
+  if (duplicateIds.size > 0) {
+    exactDuplicateIds.set(byName, duplicateIds);
   }
   return byName;
 }
@@ -277,32 +288,52 @@ export async function indexLevelByName(
  * @param {Map<string, string>} existing - level index from {@link indexLevelByName}.
  * @param {string} name - the canonical name being resolved.
  * @param {(storedName: string, name: string) => boolean} isEquivalent
- * @throws {ErrorWithStatusCode} 409 when several distinct siblings match.
+ * @param {string} [parentId] - reported in the conflict details.
+ * @throws {ErrorWithStatusCode} 409 `ambiguousTagName` with `details.tags` when several
+ *   distinct siblings match; this includes an exact-name duplicate hidden by the index map.
  */
-export function resolveEquivalentSibling(existing, name, isEquivalent) {
-  const idsMatching = (matches) => new Set(
-    [...existing.entries()]
-      .filter(([storedName]) => matches(storedName))
-      .map(([, id]) => id),
-  );
-  const conflict = () => new ErrorWithStatusCode(
-    `multiple sibling tags match "${name}" under the requested parent `
-      + '(letter case and normalization are ignored); rename or delete the duplicate first',
-    409,
-  );
+export function resolveEquivalentSibling(existing, name, isEquivalent, parentId = undefined) {
+  const exactDuplicates = exactDuplicateIds.get(existing);
+  const idsMatching = (matches) => {
+    const ids = new Map();
+    for (const [storedName, id] of existing.entries()) {
+      if (matches(storedName)) {
+        ids.set(id, storedName);
+        for (const extra of exactDuplicates?.get(storedName) ?? []) {
+          ids.set(extra, storedName);
+        }
+      }
+    }
+    return ids;
+  };
+  const conflict = (ids) => {
+    const error = new ErrorWithStatusCode(
+      `multiple sibling tags match "${name}" under the requested parent `
+        + '(letter case and normalization are ignored); rename or delete the duplicate first',
+      409,
+    );
+    error.code = ERROR_CODES.AMBIGUOUS_TAG_NAME;
+    /** @type {any} */ (error).details = {
+      name,
+      ...(parentId ? { parentId } : {}),
+      tags: [...ids.entries()].map(([id, storedName]) => ({ id, name: storedName })),
+    };
+    return error;
+  };
   const key = tagNameMatchKey(name);
-  if (idsMatching((storedName) => tagNameMatchKey(storedName) === key).size > 1) {
-    throw conflict();
+  const sameFold = idsMatching((storedName) => tagNameMatchKey(storedName) === key);
+  if (sameFold.size > 1) {
+    throw conflict(sameFold);
   }
   if (existing.has(name)) {
     return;
   }
-  const matchingIds = idsMatching((storedName) => isEquivalent(storedName, name));
-  if (matchingIds.size > 1) {
-    throw conflict();
+  const matching = idsMatching((storedName) => isEquivalent(storedName, name));
+  if (matching.size > 1) {
+    throw conflict(matching);
   }
-  if (matchingIds.size === 1) {
-    existing.set(name, /** @type {string} */ ([...matchingIds][0]));
+  if (matching.size === 1) {
+    existing.set(name, /** @type {string} */ ([...matching.keys()][0]));
   }
 }
 
@@ -381,7 +412,7 @@ export async function ensureChildren(
   const missing = [];
   for (const name of wanted) {
     if (matchEquivalentName) {
-      resolveEquivalentSibling(existing, name, matchEquivalentName);
+      resolveEquivalentSibling(existing, name, matchEquivalentName, parentId);
     }
     if (existing.has(name)) {
       // Nothing to do — the exact wanted spelling is already there.

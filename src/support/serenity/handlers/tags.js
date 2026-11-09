@@ -40,7 +40,7 @@ import {
   incompatibleTaxonomyError,
   resolveEquivalentSibling,
 } from '../tag-tree.js';
-import { isEquivalentTagName, isMutableTagTarget } from '../tag-compatibility.js';
+import { isEquivalentTagName, isMutableTagTarget, tagNameMatchKey } from '../tag-compatibility.js';
 import { republish } from '../brand-urls.js';
 import { invalidateTagCacheForProject, listProjectTagTree } from './markets.js';
 import {
@@ -201,6 +201,11 @@ function validateParentIdFormat(id) {
   }
 }
 
+// In-process only: serializes creates of one folded name under one parent so concurrent
+// requests on this instance resolve each other's tag instead of minting a case twin. It
+// does not coordinate other instances or native Semrush writers.
+const createChains = new Map();
+
 async function ensureCanonicalChild(
   transport,
   semrushWorkspaceId,
@@ -209,26 +214,38 @@ async function ensureCanonicalChild(
   name,
   log,
 ) {
-  const existing = await indexLevelByName(
-    transport,
-    semrushWorkspaceId,
-    projectId,
-    parentId,
-    log,
-  );
-  // Reuse a sibling that differs only by normalization or case: creating the
-  // requested spelling beside it would lock both as an ambiguousPath pair.
-  resolveEquivalentSibling(existing, name, isEquivalentTagName);
-  return ensureChildren(
-    transport,
-    semrushWorkspaceId,
-    projectId,
-    parentId,
-    [name],
-    log,
-    () => [],
-    existing,
-  );
+  const chainKey = [semrushWorkspaceId, projectId, parentId, tagNameMatchKey(name)].join('\0');
+  const previous = createChains.get(chainKey) ?? Promise.resolve();
+  const run = previous.catch(() => {}).then(async () => {
+    const existing = await indexLevelByName(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      parentId,
+      log,
+    );
+    // Reuse a sibling that differs only by normalization or case: creating the
+    // requested spelling beside it would lock both as an ambiguousPath pair.
+    resolveEquivalentSibling(existing, name, isEquivalentTagName, parentId);
+    return ensureChildren(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      parentId,
+      [name],
+      log,
+      () => [],
+      existing,
+    );
+  });
+  createChains.set(chainKey, run);
+  try {
+    return await run;
+  } finally {
+    if (createChains.get(chainKey) === run) {
+      createChains.delete(chainKey);
+    }
+  }
 }
 
 /**

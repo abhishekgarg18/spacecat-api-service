@@ -2114,6 +2114,32 @@ describe('SerenityController', () => {
       });
     });
 
+    it('searchTags exposes only the public ambiguous-tag details', async () => {
+      const error = new ErrorWithStatusCode('multiple sibling tags match "Core"', 409);
+      error.code = ERROR_CODES.AMBIGUOUS_TAG_NAME;
+      error.details = {
+        name: 'Core',
+        parentId: 'parent-1',
+        tags: [{ id: 'a', name: 'Core', internal: 'x' }, { id: 'b', name: 'core' }],
+        internal: 'not-public',
+      };
+      handlers.handleSearchTags.rejects(error);
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+      const response = await controller.searchTags(fakeContext());
+
+      expect(response.status).to.equal(409);
+      expect(await readBody(response)).to.deep.equal({
+        error: 'ambiguousTagName',
+        message: 'multiple sibling tags match "Core"',
+        details: {
+          name: 'Core',
+          parentId: 'parent-1',
+          tags: [{ id: 'a', name: 'Core' }, { id: 'b', name: 'core' }],
+        },
+      });
+    });
+
     it('listModels dispatches to handleListModels and wraps the result in ok()', async () => {
       handlers.handleListModels.resolves({ items: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});

@@ -527,6 +527,15 @@ function errorTokenForStatus(status) {
   }
 }
 
+/** @param {any} value @returns {object} */
+function publicAmbiguousTagDetails(value) {
+  return {
+    name: String(value.name),
+    ...(typeof value.parentId === 'string' ? { parentId: value.parentId } : {}),
+    tags: value.tags.slice(0, 20).map((t) => ({ id: String(t.id), name: String(t.name) })),
+  };
+}
+
 /** @param {string} code @param {unknown} details @returns {object | undefined} */
 function publicErrorDetails(code, details) {
   if (!details || typeof details !== 'object') {
@@ -548,6 +557,9 @@ function publicErrorDetails(code, details) {
       attemptedCount: value.attemptedCount,
       maxTagFilterValues: value.maxTagFilterValues,
     };
+  }
+  if (code === ERROR_CODES.AMBIGUOUS_TAG_NAME && Array.isArray(value.tags)) {
+    return publicAmbiguousTagDetails(value);
   }
   if (code === ERROR_CODES.TAG_TREE_LIMIT_EXCEEDED
     && ['parents', 'nodes', 'pages', 'duration'].includes(value.budget)

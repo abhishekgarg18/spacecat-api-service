@@ -482,6 +482,52 @@ describe('serenity tag-tree', () => {
         .with.property('status', 409);
     });
 
+    it('reports the conflicting sibling ids, names, and parent for the incident case twins', () => {
+      const existing = new Map([
+        ['Core 3P Titles', '97937ce5-7572-4e2a-862e-1385401cebe6'],
+        ['core 3P Titles', 'cde6b359-dff2-4f35-b4a2-b76fd61dde73'],
+      ]);
+      const parentId = '3d9b27c0-358e-4ecc-a58b-00a9bf506bd6';
+      ['Core 3P Titles', 'core 3P Titles', 'CORE 3P TITLES'].forEach((wanted) => {
+        let thrown;
+        try {
+          resolveEquivalentSibling(existing, wanted, isEquivalentTagName, parentId);
+        } catch (e) {
+          thrown = e;
+        }
+        expect(thrown.status).to.equal(409);
+        expect(thrown.code).to.equal('ambiguousTagName');
+        expect(thrown.details).to.deep.equal({
+          name: wanted,
+          parentId,
+          tags: [
+            { id: '97937ce5-7572-4e2a-862e-1385401cebe6', name: 'Core 3P Titles' },
+            { id: 'cde6b359-dff2-4f35-b4a2-b76fd61dde73', name: 'core 3P Titles' },
+          ],
+        });
+      });
+      // Fail closed: nothing was selected or recorded.
+      expect(existing.size).to.equal(2);
+    });
+
+    it('409s on an exact-name duplicate that the level index would otherwise collapse', async () => {
+      const listProjectTags = makeListProjectTagsStub({
+        '': [
+          { id: 'first', name: 'Core', children_count: 0 },
+          { id: 'second', name: 'Core', children_count: 0 },
+        ],
+      });
+      const byName = await indexLevelByName({ listProjectTags }, WS, PROJECT, '', fakeLog());
+      let thrown;
+      try {
+        resolveEquivalentSibling(byName, 'Core', isEquivalentTagName);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown.status).to.equal(409);
+      expect(thrown.details.tags.map((t) => t.id)).to.deep.equal(['first', 'second']);
+    });
+
     it('treats two spellings of the same id as one match', () => {
       const existing = new Map([['Academic Research', 'same'], ['ACADEMIC RESEARCH', 'same']]);
       resolveEquivalentSibling(existing, 'academic research', isEquivalentTagName);
