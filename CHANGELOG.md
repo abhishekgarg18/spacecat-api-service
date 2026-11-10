@@ -1,3 +1,11 @@
+# [1.942.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.941.1...v1.942.0) (2026-11-10)
+
+
+### Features
+
+* add LLMO role synchronization (LLMO-8116) ([#275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/275)) ([45eb9a5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/45eb9a5994128c3fb20c2e913ce777c174f1e0be))
+* **llmo:** add admin on-demand GSC real-cutover refresh proxy routes ([#422](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/422)) ([7d0446a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7d0446ac4ac0a298909d9569ce90219cdee2611d)), closes [Adobe-AEM-Sites/mystique#2155](https://github.com/Adobe-AEM-Sites/mystique/issues/2155) [Hi#level](https://github.com/Hi/issues/level) [Adobe-AEM-Sites/mysticat-architecture#207](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/207)
+
 ## Unreleased
 
 ### Features
