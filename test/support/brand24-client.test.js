@@ -13,8 +13,9 @@
 import { expect } from 'chai';
 import nock from 'nock';
 import sinon from 'sinon';
-import { createBrand24Project } from '../../src/support/brand24-client.js';
+import { createAndLinkBrand24Project, createBrand24Project } from '../../src/support/brand24-client.js';
 import { UPSTREAM_TIMEOUT_MS } from '../../src/support/market-discovery/client.js';
+import { fakeBrand24Postgrest } from '../fixtures/brand24-postgrest.js';
 
 const BASE_URL = 'https://brand24.example.test';
 const PATH = '/api-data/v1/account/123/create_project';
@@ -182,5 +183,104 @@ describe('createBrand24Project', () => {
       }
       expect(scope.isDone()).to.equal(true);
     });
+  });
+});
+
+describe('createAndLinkBrand24Project', () => {
+  const BRAND_ID = 'a1b2c3d4-5678-40ab-8def-1234567890ab';
+  let log;
+
+  beforeEach(() => {
+    log = { info: sinon.stub(), warn: sinon.stub(), error: sinon.stub() };
+  });
+
+  afterEach(() => nock.cleanAll());
+
+  const createAndLink = (postgrestClient) => createAndLinkBrand24Project({
+    env: ENV, brandId: BRAND_ID, domain: 'lovesac.com', keyword: 'lovesac', postgrestClient, updatedBy: 'slack:U1', log,
+  });
+  const reply = (status, body) => nock(BASE_URL).post(PATH).query(true).reply(status, body);
+
+  it('creates the project and links it to the brand', async () => {
+    reply(200, { status: 'success', data: { projectId: 456 } });
+    const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID } });
+
+    expect(await createAndLink(client)).to.equal(456);
+    expect(client.updates).to.deep.equal([{ brand24_project_id: '456', updated_by: 'slack:U1' }]);
+  });
+
+  it('logs and rethrows a creation failure without linking', async () => {
+    reply(429, {});
+    const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID } });
+
+    await expect(createAndLink(client)).to.be.rejectedWith('rate limit');
+    expect(log.error).to.have.been.calledWithMatch(/project creation failed for brand=/);
+    expect(client.updates).to.be.empty;
+  });
+
+  it('logs and returns null when the project has no usable id', async () => {
+    reply(200, { status: 'success', data: {} });
+    const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID } });
+
+    expect(await createAndLink(client)).to.equal(null);
+    expect(log.error).to.have.been.calledWithMatch(/without a usable id; not linked/);
+    expect(client.updates).to.be.empty;
+  });
+
+  it('names the project to link by hand when linking fails', async () => {
+    reply(200, { status: 'success', data: { projectId: 456 } });
+    const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID }, updateError: { message: 'down' } });
+
+    await expect(createAndLink(client)).to.be.rejectedWith(`link-brand24-project ${BRAND_ID} 456`);
+    expect(log.error).to.have.been.calledWithMatch(/project 456 created but linking/);
+  });
+
+  it('asks to check the current link when the brand re-read fails', async () => {
+    const scope = reply(200, { status: 'success', data: { projectId: 456 } });
+    const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID, brand24_project_id: '123' } });
+    const readError = new Error('Brand read failed');
+    const { from } = client;
+    client.from = (table) => {
+      if (client.updates.length) {
+        throw readError;
+      }
+      return from(table);
+    };
+
+    const error = await expect(createAndLink(client)).to.be.rejectedWith(
+      "Brand24 project 456 was created but could not be linked. Check the brand's current Brand24 link before relinking.",
+    );
+    expect(error.cause).to.equal(readError);
+    expect(scope.isDone()).to.equal(true);
+  });
+
+  it('rejects with recovery instructions when the brand disappears before linking', async () => {
+    const scope = reply(200, { status: 'success', data: { projectId: 456 } });
+    const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID }, brandGoneOnWrite: true });
+
+    await expect(createAndLink(client)).to.be.rejectedWith(
+      'Brand24 project 456 was created but could not be linked. Brand no longer exists; review or delete orphaned Brand24 project 456.',
+    );
+    expect(scope.isDone()).to.equal(true);
+    expect(client.updates).to.deep.equal([{ brand24_project_id: '456', updated_by: 'slack:U1' }]);
+    expect(log.error).to.have.been.calledWithMatch(/project 456 created but linking/);
+    expect(log.info).not.to.have.been.called;
+  });
+
+  it('preserves a competing link and reports both project IDs when it loses the race', async () => {
+    const brand = { id: BRAND_ID, brand24_project_id: null };
+    const client = fakeBrand24Postgrest({ brand });
+    const scope = nock(BASE_URL).post(PATH).query(true).reply(() => {
+      brand.brand24_project_id = '123';
+      return [200, { status: 'success', data: { projectId: 456 } }];
+    });
+
+    await expect(createAndLink(client)).to.be.rejectedWith(
+      'Brand24 project 456 was created but could not be linked. Brand is already linked to Brand24 project 123. Review the unlinked project 456 in Brand24; do not retry onboarding or replace the existing link.',
+    );
+    expect(scope.isDone()).to.equal(true);
+    expect(brand.brand24_project_id).to.equal('123');
+    expect(log.error).to.have.been.calledWithMatch(/project 456 created but linking/);
+    expect(log.info).not.to.have.been.called;
   });
 });

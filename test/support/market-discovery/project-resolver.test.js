@@ -16,6 +16,8 @@ import { lookupBrand24Project } from '../../../src/support/market-discovery/proj
 
 const ORG_ID = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const BRAND_ID = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e';
+// The embedded brand24_entitlements row of an entitled brand.
+const ENTITLED = { brand_id: BRAND_ID };
 
 describe('Brand24 project lookup', () => {
   let sandbox;
@@ -26,7 +28,7 @@ describe('Brand24 project lookup', () => {
   beforeEach(() => {
     sandbox = sinon.createSandbox();
     calls = [];
-    result = { data: { id: BRAND_ID, brand24_project_id: '1234567' }, error: null };
+    result = { data: { id: BRAND_ID, brand24_project_id: '1234567', brand24_entitlements: ENTITLED }, error: null };
     const builder = {
       select: (columns) => {
         calls.push(['select', columns]);
@@ -56,7 +58,7 @@ describe('Brand24 project lookup', () => {
       .to.deep.equal({ ok: true, brandUuid: BRAND_ID, projectId: '1234567' });
     expect(calls).to.deep.equal([
       ['from', 'brands'],
-      ['select', 'id, brand24_project_id'],
+      ['select', 'id, brand24_project_id, brand24_entitlements(brand_id)'],
       ['eq', 'organization_id', ORG_ID],
       ['eq', 'id', BRAND_ID],
     ]);
@@ -70,9 +72,26 @@ describe('Brand24 project lookup', () => {
     expect(args.log.error).to.not.have.been.called;
   });
 
+  it('returns 403 when the brand lacks the Brand24 entitlement, even with a linked project', async () => {
+    result = {
+      data: { id: BRAND_ID, brand24_project_id: '1234567', brand24_entitlements: null },
+      error: null,
+    };
+    const out = await lookupBrand24Project(ORG_ID, BRAND_ID, args);
+    expect(out).to.deep.equal({
+      ok: false, status: 403, message: 'Market Signals is not enabled for this brand',
+    });
+    expect(args.log.info).to.have.been.calledOnceWithExactly(
+      `[market-discovery] Brand24 entitlement missing for brand=${BRAND_ID} org=${ORG_ID} reason=brand24_entitlement`,
+    );
+  });
+
   [null, undefined].forEach((missing) => {
     it(`returns 404 with a warning, not an error, when the project id is ${missing}`, async () => {
-      result = { data: { id: BRAND_ID, brand24_project_id: missing }, error: null };
+      result = {
+        data: { id: BRAND_ID, brand24_project_id: missing, brand24_entitlements: ENTITLED },
+        error: null,
+      };
       const out = await lookupBrand24Project(ORG_ID, BRAND_ID, args);
       expect(out).to.deep.include({ ok: false, status: 404 });
       expect(out.message).to.include('not configured for this brand');
@@ -88,7 +107,7 @@ describe('Brand24 project lookup', () => {
   });
 
   it('rejects a stored project id that cannot safely form a vendor path', async () => {
-    result = { data: { id: BRAND_ID, brand24_project_id: '../other-project' }, error: null };
+    result = { data: { id: BRAND_ID, brand24_project_id: '../other-project', brand24_entitlements: ENTITLED }, error: null };
     const out = await lookupBrand24Project(ORG_ID, BRAND_ID, args);
     expect(out.status).to.equal(500);
     expect(JSON.stringify(out)).to.not.include('other-project');

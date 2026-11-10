@@ -61,8 +61,9 @@ x-md-error-responses: &errorResponses
     $ref: './responses.yaml#/401'
   '403':
     description: >-
-      Caller lacks `llmo/can_view` on the brand, or has no access to the
-      organization.
+      Caller lacks `llmo/can_view` on the brand, has no access to the
+      organization, or Market Signals (Brand24 and Semrush) is not enabled for
+      the brand.
   '404':
     description: >-
       The organization or brand does not exist, the brand belongs to another

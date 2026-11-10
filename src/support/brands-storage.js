@@ -2551,6 +2551,7 @@ export async function setBrandClaimsEnabled({
  * @param {string|null} params.brand24ProjectId - Numeric Brand24 project id, or null to unlink.
  * @param {object} params.postgrestClient - PostgREST client.
  * @param {string} [params.updatedBy] - Audit actor.
+ * @param {boolean} [params.onlyIfUnlinked=false] - Only update a brand with no linked project.
  * @returns {Promise<{id: string, name: string, brand24_project_id: string|null}|null>}
  */
 export async function setBrandBrand24ProjectId({
@@ -2558,6 +2559,7 @@ export async function setBrandBrand24ProjectId({
   brand24ProjectId,
   postgrestClient,
   updatedBy = 'system',
+  onlyIfUnlinked = false,
 }) {
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
@@ -2569,11 +2571,15 @@ export async function setBrandBrand24ProjectId({
     return null;
   }
 
-  const { data, error } = await postgrestClient
+  let query = postgrestClient
     .from('brands')
     .update({ brand24_project_id: brand24ProjectId, updated_by: updatedBy })
     .eq('id', brandId)
-    .neq('status', 'deleted')
+    .neq('status', 'deleted');
+  if (onlyIfUnlinked) {
+    query = query.is('brand24_project_id', null);
+  }
+  const { data, error } = await query
     .select('id, name, brand24_project_id')
     .maybeSingle();
 
@@ -2581,6 +2587,81 @@ export async function setBrandBrand24ProjectId({
     throw new Error(`Failed to update brand Brand24 project id: ${error.message}`);
   }
   return data || null;
+}
+
+/**
+ * Reads what the Brand24 onboarding flow needs from a non-deleted brand.
+ *
+ * @param {object} params
+ * @param {string} params.brandId - Brand UUID.
+ * @param {object} params.postgrestClient - PostgREST client.
+ * @returns {Promise<{id: string, name: string, organization_id: string, site_id: string,
+ *   brand24_project_id: string|null}|null>}
+ */
+export async function getBrandForBrand24({ brandId, postgrestClient }) {
+  if (!postgrestClient?.from) {
+    throw new Error('PostgREST client is required');
+  }
+  if (!hasText(brandId)) {
+    return null;
+  }
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .select('id, name, organization_id, site_id, brand24_project_id')
+    .eq('id', brandId)
+    .neq('status', 'deleted')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to read brand for Brand24: ${error.message}`);
+  }
+  return data || null;
+}
+
+/**
+ * Grants or revokes the Market Signals Brand24 entitlement through `wrpc_set_brand24_enabled`,
+ * the only write path to `brand24_entitlements`. The database refuses a grant unless
+ * `LLMO/serenity` resolves true for the brand. Keeps `brands.brand24_project_id`, so re-enabling
+ * reuses the project.
+ *
+ * @param {object} params
+ * @param {string} params.organizationId - SpaceCat organization UUID of the brand.
+ * @param {string} params.brandId - Brand UUID.
+ * @param {boolean} params.enabled - Grant (true) or revoke (false).
+ * @param {object} params.postgrestClient - PostgREST client.
+ * @param {string} [params.updatedBy] - Audit actor.
+ * @returns {Promise<{changed: boolean}|null>} null when the brand is not in the organization
+ *   (or, when granting, is deleted).
+ */
+export async function setBrandBrand24Enabled({
+  organizationId,
+  brandId,
+  enabled,
+  postgrestClient,
+  updatedBy = 'system',
+}) {
+  if (!postgrestClient?.rpc) {
+    throw new Error('PostgREST client is required');
+  }
+  if (!hasText(organizationId) || !hasText(brandId)) {
+    return null;
+  }
+
+  const { data, error } = await postgrestClient.rpc('wrpc_set_brand24_enabled', {
+    p_organization_id: organizationId,
+    p_brand_id: brandId,
+    p_enabled: enabled === true,
+    p_updated_by: updatedBy,
+  });
+
+  if (error?.code === 'PT404') {
+    return null;
+  }
+  if (error) {
+    throw new Error(`Failed to update brand Brand24 entitlement: ${error.message}`);
+  }
+  return { changed: data === true };
 }
 
 /**

@@ -25,7 +25,7 @@
 export async function lookupBrand24Project(organizationId, brandId, { postgrestClient, log }) {
   const { data, error } = await postgrestClient
     .from('brands')
-    .select('id, brand24_project_id')
+    .select('id, brand24_project_id, brand24_entitlements(brand_id)')
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .maybeSingle();
@@ -36,6 +36,11 @@ export async function lookupBrand24Project(organizationId, brandId, { postgrestC
   if (!data?.id) {
     log.info(`[market-discovery] brand not found org=${organizationId} brand=${brandId}`);
     return { ok: false, status: 404, message: `Brand not found: ${brandId}` };
+  }
+
+  if (!data.brand24_entitlements) {
+    log.info(`[market-discovery] Brand24 entitlement missing for brand=${data.id} org=${organizationId} reason=brand24_entitlement`);
+    return { ok: false, status: 403, message: 'Market Signals is not enabled for this brand' };
   }
 
   if (!data.brand24_project_id) {

@@ -17,9 +17,13 @@ import esmock from 'esmock';
 import MarketDiscoveryController from '../../src/controllers/market-discovery.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
 import { clearTopDomainSourcesCache } from '../../src/support/market-discovery/top-domain-sources.js';
+import { clearSerenityFlagCache } from '../../src/support/serenity/serenity-active.js';
+import { serenityRow as orgSerenityRow } from '../fixtures/brand24-postgrest.js';
 
 const ORG_ID = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const BRAND_ID = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e';
+// The embedded brand24_entitlements row of an entitled brand.
+const ENTITLED = { brand_id: BRAND_ID };
 const PROJECT_ID = '1234567';
 
 const ENV = {
@@ -38,15 +42,26 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-/** Stubs the one brand read the controller makes: the org-scoped brand and its project id. */
-function postgrestFor({ brandRow, error = null }) {
+const serenityRow = (flagValue) => orgSerenityRow(ORG_ID, flagValue);
+
+/** Stubs the controller's reads: the org-scoped brand row, then the `LLMO/serenity` rows. */
+function postgrestFor({
+  brandRow, error = null, flagRows = [serenityRow(true)], flagError = null,
+}) {
   const builder = {
     select: () => builder,
     eq: () => builder,
     ilike: () => builder,
     maybeSingle: () => Promise.resolve({ data: error ? null : brandRow, error }),
   };
-  return { from: () => builder };
+  const flags = {
+    select: () => flags,
+    eq: () => flags,
+    then: (resolve, reject) => Promise
+      .resolve({ data: flagError ? null : flagRows, error: flagError })
+      .then(resolve, reject),
+  };
+  return { from: (table) => (table === 'feature_flags' ? flags : builder) };
 }
 
 describe('Market Discovery Controller', () => {
@@ -79,7 +94,9 @@ describe('Market Discovery Controller', () => {
       Organization: { findById: sandbox.stub().resolves({ getId: () => ORG_ID }) },
       services: {
         postgrestClient: postgrestFor({
-          brandRow: { id: BRAND_ID, brand24_project_id: PROJECT_ID },
+          brandRow: {
+            id: BRAND_ID, brand24_project_id: PROJECT_ID, brand24_entitlements: ENTITLED,
+          },
         }),
       },
     };
@@ -87,6 +104,7 @@ describe('Market Discovery Controller', () => {
     baseCtx = { attributes: { authInfo: { isAdmin: () => true } }, dataAccess };
     // The ranking, domains and sources are cached per range across requests.
     clearTopDomainSourcesCache();
+    clearSerenityFlagCache();
     reqCtx = { dataAccess };
     controller = MarketDiscoveryController(baseCtx, log, ENV);
   });
@@ -171,10 +189,53 @@ describe('Market Discovery Controller', () => {
     it('returns 404 without calling upstream when the brand has no configured project', async () => {
       fetchStub = sandbox.stub(globalThis, 'fetch');
       reqCtx.dataAccess.services.postgrestClient = postgrestFor({
-        brandRow: { id: BRAND_ID, brand24_project_id: null },
+        brandRow: { id: BRAND_ID, brand24_project_id: null, brand24_entitlements: ENTITLED },
       });
       const response = await controller.getMentions(requestFor('mentions'));
       expect(response.status).to.equal(404);
+      expect(fetchStub).to.not.have.been.called;
+    });
+
+    it('returns 403 without calling upstream when the brand lacks the Brand24 entitlement', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      reqCtx.dataAccess.services.postgrestClient = postgrestFor({
+        brandRow: { id: BRAND_ID, brand24_project_id: PROJECT_ID, brand24_entitlements: null },
+      });
+      const response = await controller.getMentions(requestFor('mentions'));
+      expect(response.status).to.equal(403);
+      expect(log.info).to.have.been.calledWithExactly(
+        `[market-discovery] Brand24 entitlement missing for brand=${BRAND_ID} org=${ORG_ID} reason=brand24_entitlement`,
+      );
+      expect(fetchStub).to.not.have.been.called;
+    });
+
+    it('returns 403 without calling upstream when serenity no longer resolves on for an entitled brand', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      reqCtx.dataAccess.services.postgrestClient = postgrestFor({
+        brandRow: { id: BRAND_ID, brand24_project_id: PROJECT_ID, brand24_entitlements: ENTITLED },
+        flagRows: [serenityRow(false)],
+      });
+      const response = await controller.getMentions(requestFor('mentions'));
+      expect(response.status).to.equal(403);
+      expect(await response.json()).to.deep.equal({ message: 'Market Signals is not enabled for this brand' });
+      expect(log.info).to.have.been.calledWithExactly(
+        `[market-discovery] Semrush entitlement missing for brand=${BRAND_ID} org=${ORG_ID} reason=semrush_entitlement`,
+      );
+      expect(fetchStub).to.not.have.been.called;
+    });
+
+    it('returns 500 without calling upstream when the serenity flag cannot be read', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      reqCtx.dataAccess.services.postgrestClient = postgrestFor({
+        brandRow: { id: BRAND_ID, brand24_project_id: PROJECT_ID, brand24_entitlements: ENTITLED },
+        flagError: new Error('private DB details'),
+      });
+      const response = await controller.getMentions(requestFor('mentions'));
+      expect(response.status).to.equal(500);
+      expect(await response.json()).to.deep.equal({ message: 'Failed to read Market Discovery data' });
+      expect(log.error).to.have.been.calledWithExactly(
+        `[market-discovery] Semrush entitlement flag read failed for brand=${BRAND_ID} org=${ORG_ID} reason=semrush_entitlement_read_failed status=500`,
+      );
       expect(fetchStub).to.not.have.been.called;
     });
   });

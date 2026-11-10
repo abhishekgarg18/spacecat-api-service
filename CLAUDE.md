@@ -619,7 +619,7 @@ Commands for operations (see `src/support/slack/commands.js` for the full, curre
 - Audit operations: `/run-audit`, `/run-audit-for-all-sites`
 - Organization setup: `/add-slack-channel`, `/configure-slack`
 - Debugging: `/site-info`, `/audit-info`
-- LLMO: `/brand-profile`, `/llmo-onboard`, `enable-brand-claims`, `disable-brand-claims`
+- LLMO: `/brand-profile`, `/llmo-onboard`, `enable-brand-claims`, `disable-brand-claims`, `onboard-brand24`, `disable-brand24`, `link-brand24-project`, `unlink-brand24-project`
 - Geo-experiments: `/trigger-impact-measurement`, `/check-impact-measurement`, `/get-experiment`, `/auto-extend`
 
 ## Common Utilities

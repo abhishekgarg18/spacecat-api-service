@@ -62,6 +62,7 @@ import { cachedOk } from '../support/cached-response.js';
 import { requirePostgrest } from '../support/postgrest-availability.js';
 import { callMarketDiscoveryEndpoint, requestBudgetExceeded } from '../support/market-discovery/client.js';
 import { lookupBrand24Project } from '../support/market-discovery/project-resolver.js';
+import { isSerenityActiveForBrand } from '../support/serenity/serenity-active.js';
 import { getBrandIdentity } from '../support/brands-storage.js';
 import { getBrand24Endpoint } from '../support/market-discovery/endpoints.js';
 import { validateDateRange, validateEnum, validateLimit } from '../support/market-discovery/validation.js';
@@ -105,6 +106,9 @@ function toErrorResponse({ status, message }) {
   if (status === 404) {
     return notFound(safe);
   }
+  if (status === 403) {
+    return forbidden(safe);
+  }
   if (status === 500) {
     return internalServerError(safe);
   }
@@ -134,8 +138,8 @@ function MarketDiscoveryController(context, log, env) {
   };
 
   /**
-   * Validates the org/brand path params, authorizes the caller against the organization, and
-   * resolves the brand's Brand24 project id.
+   * Validates the org/brand path params, authorizes the caller against the organization, checks
+   * the brand's Market Signals entitlement and resolves its Brand24 project id.
    *
    * @param {object} reqContext
    * @returns {Promise<{projectId: string} | {response: Response}>} `response` when the request
@@ -169,6 +173,21 @@ function MarketDiscoveryController(context, log, env) {
     const projectResult = await lookupBrand24Project(spaceCatId, brandId, { postgrestClient, log });
     if (!projectResult.ok) {
       return { response: toErrorResponse(projectResult) };
+    }
+    // Safety net for the data-service brand24_entitlements revoke; serenity = Semrush entitlement.
+    const serenityActive = await isSerenityActiveForBrand(
+      reqContext,
+      spaceCatId,
+      projectResult.brandUuid,
+      log,
+      { failClosed: true },
+    ).catch((error) => {
+      log.error(`[market-discovery] Semrush entitlement flag read failed for brand=${projectResult.brandUuid} org=${spaceCatId} reason=semrush_entitlement_read_failed status=500`);
+      throw error;
+    });
+    if (!serenityActive) {
+      log.info(`[market-discovery] Semrush entitlement missing for brand=${projectResult.brandUuid} org=${spaceCatId} reason=semrush_entitlement`);
+      return { response: forbidden('Market Signals is not enabled for this brand') };
     }
     return { projectId: projectResult.projectId, brandUuid: projectResult.brandUuid };
   };

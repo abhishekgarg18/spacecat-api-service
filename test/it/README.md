@@ -412,7 +412,7 @@ service at a mock rather than the vendor, but keeps the request real:
 | Mock server | `shared/helpers/market-discovery-mock.js` — plain `node:http` on `127.0.0.1` |
 | Port | `IT_BRAND24_MOCK_PORT`, default `8445` (8443/8444 belong to the Semrush mocks) |
 | Lifecycle | `postgres/market-discovery.test.js` `before`/`after` — this is the only suite that needs it, so the harness doesn't own it |
-| Service config | `env.js`: `BRAND24_BASE_URL` points at the mock and `BRAND24_API_KEY` authenticates requests. `seedMarketDiscoveryFixture()` sets `brands.brand24_project_id` for `BRAND_1`. |
+| Service config | `env.js`: `BRAND24_BASE_URL` points at the mock and `BRAND24_API_KEY` authenticates requests. `seedMarketDiscoveryFixture()` sets `brands.brand24_project_id` for `BRAND_1` and grants its Brand24 entitlement (`wrpc_set_brand24_enabled`). |
 
 Unlike the Semrush mocks this needs no container and no TLS — it is a few dozen lines in-repo,
 because Brand24's surface here is five read-only GETs.

@@ -53,6 +53,8 @@ import {
   listRegions,
   setBrandClaimsEnabled,
   setBrandBrand24ProjectId,
+  getBrandForBrand24,
+  setBrandBrand24Enabled,
   setBrandPromptPreferences,
   prefillBrandContext,
   readSerenityFlagScopes,
@@ -7886,6 +7888,21 @@ describe('brands-storage', () => {
       const neqFilter = client.capturedCalls.neq.find((c) => c.table === 'brands' && c.col === 'status');
       expect(neqFilter?.val).to.equal('deleted');
       expect(result).to.deep.equal(updated);
+      expect(client.capturedCalls.is).to.be.empty;
+    });
+
+    it('can require that the brand has no linked project', async () => {
+      const updated = { id: BRAND_ID, name: 'Acme', brand24_project_id: '12345' };
+      const client = createCapturingClient({ brands: [{ data: updated, error: null }] });
+
+      const result = await setBrandBrand24ProjectId({
+        brandId: BRAND_ID, brand24ProjectId: '12345', postgrestClient: client, onlyIfUnlinked: true,
+      });
+
+      expect(client.capturedCalls.is).to.deep.equal([
+        { table: 'brands', col: 'brand24_project_id', val: null },
+      ]);
+      expect(result).to.deep.equal(updated);
     });
 
     it('clears the project id with null', async () => {
@@ -7915,6 +7932,96 @@ describe('brands-storage', () => {
       await expect(setBrandBrand24ProjectId({
         brandId: BRAND_ID, brand24ProjectId: '1', postgrestClient: client,
       })).to.be.rejectedWith('Failed to update brand Brand24 project id: boom');
+    });
+  });
+
+  describe('getBrandForBrand24', () => {
+    it('throws when postgrestClient is missing', async () => {
+      await expect(getBrandForBrand24({ brandId: BRAND_ID, postgrestClient: null }))
+        .to.be.rejectedWith('PostgREST client is required');
+    });
+
+    it('returns null when brandId is empty', async () => {
+      expect(await getBrandForBrand24({ brandId: '', postgrestClient: { from: () => {} } }))
+        .to.be.null;
+    });
+
+    it('reads a non-deleted brand', async () => {
+      const brand = {
+        id: BRAND_ID,
+        name: 'Acme',
+        organization_id: ORG_ID,
+        site_id: 'site-1',
+        brand24_project_id: null,
+      };
+      const client = createCapturingClient({ brands: [{ data: brand, error: null }] });
+
+      expect(await getBrandForBrand24({ brandId: BRAND_ID, postgrestClient: client }))
+        .to.deep.equal(brand);
+      const neqFilter = client.capturedCalls.neq.find((c) => c.table === 'brands' && c.col === 'status');
+      expect(neqFilter?.val).to.equal('deleted');
+    });
+
+    it('returns null when no brand matches the id', async () => {
+      const client = createTableMockClient({ brands: { data: null, error: null } });
+
+      expect(await getBrandForBrand24({ brandId: BRAND_ID, postgrestClient: client })).to.be.null;
+    });
+
+    it('throws on database error', async () => {
+      const client = createTableMockClient({ brands: { data: null, error: { message: 'boom' } } });
+
+      await expect(getBrandForBrand24({ brandId: BRAND_ID, postgrestClient: client }))
+        .to.be.rejectedWith('Failed to read brand for Brand24: boom');
+    });
+  });
+
+  describe('setBrandBrand24Enabled', () => {
+    const call = (overrides) => setBrandBrand24Enabled({
+      organizationId: ORG_ID, brandId: BRAND_ID, enabled: true, updatedBy: 'slack:U1', ...overrides,
+    });
+
+    it('throws when postgrestClient is missing', async () => {
+      await expect(call({ postgrestClient: null })).to.be.rejectedWith('PostgREST client is required');
+    });
+
+    it('returns null without calling the RPC when an id is empty', async () => {
+      const rpc = sinon.stub();
+      expect(await call({ brandId: '', postgrestClient: { rpc } })).to.be.null;
+      expect(await call({ organizationId: '', postgrestClient: { rpc } })).to.be.null;
+      expect(rpc).to.not.have.been.called;
+    });
+
+    [true, false].forEach((enabled) => {
+      it(`calls wrpc_set_brand24_enabled with enabled=${enabled} and reports the change`, async () => {
+        const rpc = sinon.stub().resolves({ data: enabled, error: null });
+
+        expect(await call({ enabled, postgrestClient: { rpc } }))
+          .to.deep.equal({ changed: enabled });
+        expect(rpc).to.have.been.calledOnceWith('wrpc_set_brand24_enabled', {
+          p_organization_id: ORG_ID,
+          p_brand_id: BRAND_ID,
+          p_enabled: enabled,
+          p_updated_by: 'slack:U1',
+        });
+      });
+    });
+
+    it('returns null when the brand is not in the organization', async () => {
+      const rpc = sinon.stub().resolves({
+        data: null, error: { code: 'PT404', message: 'brand_not_found' },
+      });
+
+      expect(await call({ postgrestClient: { rpc } })).to.be.null;
+    });
+
+    it('throws when the database refuses the grant or fails', async () => {
+      const rpc = sinon.stub().resolves({
+        data: null, error: { code: '23514', message: 'brand24_requires_serenity' },
+      });
+
+      await expect(call({ postgrestClient: { rpc } }))
+        .to.be.rejectedWith('Failed to update brand Brand24 entitlement: brand24_requires_serenity');
     });
   });
 

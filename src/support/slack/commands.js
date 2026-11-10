@@ -64,13 +64,13 @@ import addOaeStageDomain from './commands/add-oae-stage-domain.js';
 import togglePathSuggestions from './commands/toggle-path-suggestions.js';
 import getPathSuggestionsStatus from './commands/get-path-suggestions-status.js';
 import brandClaims from './commands/toggle-brand-claims.js';
-import createBrand24 from './commands/create-brand24.js';
 import triggerImpactMeasurement from './commands/trigger-impact-measurement.js';
 import checkImpactMeasurement from './commands/check-impact-measurement.js';
 import autoExtend from './commands/auto-extend.js';
 import getExperiment from './commands/get-experiment.js';
 import enrichBrandClaims from './commands/enrich-brand-claims.js';
 import linkBrand24Project from './commands/link-brand24-project.js';
+import onboardBrand24 from './commands/onboard-brand24.js';
 
 /**
  * Returns all commands.
@@ -133,11 +133,11 @@ export default (context) => [
   togglePathSuggestions(context),
   getPathSuggestionsStatus(context),
   brandClaims(context),
-  createBrand24(context),
   triggerImpactMeasurement(context),
   checkImpactMeasurement(context),
   autoExtend(context),
   getExperiment(context),
   enrichBrandClaims(context),
   linkBrand24Project(context),
+  onboardBrand24(context),
 ];

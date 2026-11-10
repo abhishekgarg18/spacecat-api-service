@@ -11,6 +11,7 @@
  */
 
 import { tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
+import { getBrandForBrand24, setBrandBrand24ProjectId } from './brands-storage.js';
 import { UPSTREAM_TIMEOUT_MS } from './market-discovery/client.js';
 
 function projectCreationError(status) {
@@ -115,5 +116,50 @@ export async function createBrand24Project(env, domain, keyword, log) {
     };
     log?.warn(`[brand24] create_project succeeded without a usable data.projectId responseShape=${JSON.stringify(shape)}`);
   }
+  return projectId;
+}
+
+/**
+ * Creates a Brand24 project and links it to the brand (`brands.brand24_project_id`).
+ * Logs and rethrows a failure; returns null when the project was created without a usable ID.
+ */
+export async function createAndLinkBrand24Project({
+  env, brandId, domain, keyword, postgrestClient, updatedBy, log,
+}) {
+  let projectId;
+  try {
+    projectId = await createBrand24Project(env, domain, keyword, log);
+  } catch (error) {
+    log.error(`[brand24] project creation failed for brand=${brandId} domain=${domain}: ${error.message}`);
+    throw error;
+  }
+  if (!projectId) {
+    log.error(`[brand24] project created for brand=${brandId} domain=${domain} without a usable id; not linked`);
+    return null;
+  }
+  let recovery = `Link it with \`link-brand24-project ${brandId} ${projectId}\`.`;
+  try {
+    const linked = await setBrandBrand24ProjectId({
+      brandId,
+      brand24ProjectId: String(projectId),
+      postgrestClient,
+      updatedBy,
+      onlyIfUnlinked: true,
+    });
+    if (!linked) {
+      recovery = "Check the brand's current Brand24 link before relinking.";
+      const currentBrand = await getBrandForBrand24({ brandId, postgrestClient });
+      if (!currentBrand) {
+        recovery = `Brand no longer exists; review or delete orphaned Brand24 project ${projectId}.`;
+      } else if (currentBrand.brand24_project_id) {
+        recovery = `Brand is already linked to Brand24 project ${currentBrand.brand24_project_id}. Review the unlinked project ${projectId} in Brand24; do not retry onboarding or replace the existing link.`;
+      }
+      throw new Error('No active unlinked brand found');
+    }
+  } catch (error) {
+    log.error(`[brand24] project ${projectId} created but linking brand=${brandId} failed: ${error.message}`);
+    throw new Error(`Brand24 project ${projectId} was created but could not be linked. ${recovery}`, { cause: error });
+  }
+  log.info(`[brand24] created project ${projectId} for brand=${brandId} domain=${domain}`);
   return projectId;
 }

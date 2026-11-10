@@ -542,18 +542,33 @@ export async function seedBrandSemanticIndexFixture() {
   ]);
 }
 
-// BRAND_1 starts without a Brand24 project; only the Market Discovery suite opts in.
+// BRAND_1 starts without a Brand24 project or entitlement; only the Market Discovery suite opts
+// in. Granting needs ORG_1's serenity flag from the baseline seed.
 export async function seedMarketDiscoveryFixture() {
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+  };
   const res = await fetch(`${POSTGREST_URL}/brands?id=eq.${BRAND_1_ID}`, {
     method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
-    },
+    headers,
     body: JSON.stringify({ brand24_project_id: IT_BRAND24_PROJECT_ID }),
   });
   if (!res.ok) {
     throw new Error(`Failed to seed brands.brand24_project_id: ${res.status} ${await res.text()}`);
+  }
+  const grant = await fetch(`${POSTGREST_URL}/rpc/wrpc_set_brand24_enabled`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      p_organization_id: ORG_1_ID,
+      p_brand_id: BRAND_1_ID,
+      p_enabled: true,
+      p_updated_by: 'it-seed',
+    }),
+  });
+  if (!grant.ok) {
+    throw new Error(`Failed to seed the Brand24 entitlement: ${grant.status} ${await grant.text()}`);
   }
 }
 

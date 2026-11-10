@@ -396,19 +396,18 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
         expect(res.status).to.equal(404);
       });
 
-      it('returns 404 without calling upstream for a brand that has no configured project', async () => {
+      it('returns 403 without calling upstream for a brand without the Brand24 entitlement', async () => {
         const http = getHttpClient();
         const create = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
-          name: 'Unmapped Market Discovery Brand', region: ['US'], status: 'pending',
+          name: 'Unentitled Market Discovery Brand', region: ['US'], status: 'pending',
         });
         expect(create.status).to.equal(201);
 
         const res = await http.admin.get(
           `/v2/orgs/${ORG_1_ID}/brands/${create.body.id}/market-discovery/mentions`,
         );
-        expect(res.status).to.equal(404);
-        // Asserted on the message, because "unknown brand" is also a 404 with no upstream call.
-        expect(JSON.stringify(res.body)).to.include('not configured for this brand');
+        expect(res.status).to.equal(403);
+        expect(JSON.stringify(res.body)).to.include('Market Signals is not enabled for this brand');
         expect(getBrand24Mock().requests).to.have.lengthOf(0);
       });
 
