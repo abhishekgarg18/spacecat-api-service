@@ -1,3 +1,10 @@
+## [1.943.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.0...v1.943.1) (2026-11-10)
+
+
+### Bug Fixes
+
+* **llmo:** split multi-brand-per-site readiness from multi-site-brand ([#439](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/439)) ([9b79315](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9b7931514aa6ecff9d0629855df077631243bf19)), closes [Hi#level](https://github.com/Hi/issues/level) [mystique#2178](https://github.com/mystique/issues/2178) [#207](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/207) [Adobe-AEM-Sites/mystique#2188](https://github.com/Adobe-AEM-Sites/mystique/issues/2188) [mystique#2188](https://github.com/mystique/issues/2188)
+
 # [1.943.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.942.2...v1.943.0) (2026-11-10)
 
 
