@@ -54,13 +54,15 @@ jobs:
   ci:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     # Metrics pilot: shared foundation #11, artifact isolation #12, tolerance for unreadable PSS
-    # samples #15 and the main-reachable internal action pins #16 (mysticat-ci).
-    # Pin the merge commit of #16 until explicitly adopting a published release.
+    # samples #15 and the main-reachable internal action pins #16 (mysticat-ci), plus the
+    # branch-deploy fix #17 (deploy to DEV when main moves during CI, SITES-56317).
+    # Pin the merge commit of #17 until explicitly adopting a published release.
     # This ref also drives build, it-postgres, semantic-release and the stage and branch deploys, so
-    # review a re-pin as a delivery-pipeline change. Between 3c8f03f and b9fd2e2 the workflow itself
-    # changed only in its three internal action pins.
+    # review a re-pin as a delivery-pipeline change. Between b9fd2e2 and f23e44c the workflow itself
+    # changed only in the build job's new "Record main at run start" step and branch-deploy's
+    # up-to-date check and PR comment.
     # No release/tag is published automatically by this consumer change.
-    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@b9fd2e20757120c1e45fee9784eca921f2660df1
+    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@f23e44c1b482818a0130e06479ce33b71a52c848
     with:
       service-name: api-service
       # Four unit-test workers use 3072 MiB per-process heaps on this four-core runner.

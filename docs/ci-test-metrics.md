@@ -62,7 +62,7 @@ numbers. They change only in a dedicated, reviewed change.
 The ceiling column is the formula value. The tolerance is derived from `maximum` (rounded up to a whole percent), so the hard `maximum` is the limit that actually applies in every row.
 
 A breach is `observed > maximum`, or `observed > baseline + max(absolute, baseline x
-relative)`; see the [pinned shared guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/b9fd2e20757120c1e45fee9784eca921f2660df1/docs/test-metrics.md#reviewed-baselines-and-rollout).
+relative)`; see the [pinned shared guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/f23e44c1b482818a0130e06479ce33b71a52c848/docs/test-metrics.md#reviewed-baselines-and-rollout).
 The integration lane's memory is the Mocha process tree only; the Docker-managed
 database and vendor containers are not included. Each profile's `runner_profile`
 comes from that lane's own result artifact (`gh-hosted` for the integration lane, which
@@ -158,7 +158,7 @@ including failure, rather than cherry-picking an older successful result.
 ## Activation and trust
 
 This pilot uses the same immutable, main-reachable merge commit
-`b9fd2e20757120c1e45fee9784eca921f2660df1` for the shared service workflow,
+`f23e44c1b482818a0130e06479ce33b71a52c848` for the shared service workflow,
 E2E measurement action and E2E report action. It contains
 [mysticat-ci PR #11](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/11),
 [artifact isolation #12](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/12),
@@ -166,7 +166,10 @@ E2E measurement action and E2E report action. It contains
 and [#16](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/16), which moves the
 workflow's own internal action pins onto `main` so the unit and integration lanes run
 the same collector as the E2E lane (inside the pinned workflow those internal refs are
-`4a85788`, the merge of #15, which has the same code). Moving to a published release requires
+`4a85788`, the merge of #15, which has the same code). It also contains
+[#17](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/17), the feature-branch DEV
+deploy fix (SITES-56317), which does not change the metrics actions or their guide.
+Moving to a published release requires
 an explicit version change. No tag or release is published by this PR.
 
 After baseline/noise-policy review, move through warn to enforce. Maintainers
@@ -193,5 +196,5 @@ under the same job identity, so PR-controlled code could modify a result before 
 Protected workflow/policy ownership and trusted required checks are prerequisites
 before claiming anti-bypass protection.
 
-See the [pinned shared action guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/b9fd2e20757120c1e45fee9784eca921f2660df1/docs/test-metrics.md)
+See the [pinned shared action guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/f23e44c1b482818a0130e06479ce33b71a52c848/docs/test-metrics.md)
 for the baseline schema, comparison formula, quality checks and limitations.
