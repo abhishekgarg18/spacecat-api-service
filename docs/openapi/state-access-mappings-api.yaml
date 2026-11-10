@@ -79,13 +79,47 @@ state-access-mappings:
 
       `grantedCapabilities` must be non-empty (a `400` is returned otherwise — to
       remove all access, use `DELETE` on the created row). The product's
-      `<product>/can_view` is always added as a baseline if the request omits it,
-      so the persisted set may contain one more capability than was sent.
+      LLMO requires exact set equality with a role from `GET /product/capabilities`:
+      Viewer = View; Editor = View + Onboard + Configure; Deployer adds Deploy;
+      Admin adds Manage Users. Use the `llmo/can_*` identifiers returned by the
+      catalog. Order and duplicates are ignored, but missing View, partial sets
+      and unknown capabilities return `400` before any write or recipient lookup.
+      ASO retains its existing baseline and composite-scope behavior.
+
+      **Semrush synchronization:** direct LLMO user-brand grants
+      synchronize after persistence using the brand's own sub-workspace and the
+      recipient's IMS email. There is no parent-workspace fallback.
+      Both adds and updates first look up the Semrush member role. A nonblank string
+      in upstream `data.role` sends PATCH. An HTTP `200` with an absent, empty,
+      whitespace-only or non-string role, or lookup `404`, sends POST.
+      Other lookup failures stop synchronization.
+      A POST `409` permits one additional role lookup and PATCH only if a nonblank
+      role is present. An absent role or any failure is surfaced without another POST
+      or a retry loop. A conflict alone does not prove membership.
+      Missing/parent workspaces or active org/group grants return `409` before
+      either mutation because inherited recipient access cannot be resolved.
+      Grant/upgrade preflight validation failures return `400` or `409`, missing client
+      configuration returns `503`, and lookup failures return `502` without changing
+      capabilities. For reductions and revokes, the local update is authoritative before
+      Semrush cleanup; a cleanup failure returns an error with the saved mapping `id` and an explicit
+      saved-but-unsynchronized message. Retrying an identical POST reconciles
+      Semrush and returns `200` without overwriting or notifying; a different
+      existing role still returns `409`. This describes customer POST retries;
+      admin upserts may rewrite an identical mapping and emit an audit event,
+      but do not send the customer grant notification. Admin upserts and PATCH use the same
+      synchronization for grants/upgrades. Strict role reductions via admin upsert or
+      PATCH, and DELETE, persist locally before Semrush cleanup; synchronization failures then return
+      an explicit error with the saved mapping ID: `409` for deterministic workspace
+      or identity issues requiring manual cleanup, `503` for missing configuration,
+      or `502` for lookup/upstream failures. Org/group subjects are not propagated to Semrush.
+      If the Semrush client is not configured, the request returns `503` before
+      any grant/upgrade write. External Editor/Deployer role equivalence and recipient
+      JWT/inherited access are not yet verified.
 
       **Brand-user capability notification:** a fresh LLMO `user` + `brand` binding
       triggers an email using the configured Post Office template after all
       capabilities in this request are persisted. The email reflects the saved
-      set, including baseline View. Capability booleans are derived from the product's
+      set, including required View. Capability booleans are derived from the product's
       capability catalog, with the product prefix removed. New catalog capabilities
       also require an external Post Office template update to be displayed.
       The CTA uses `LLMO_UI_BASE_URL` (default `https://llmo.now`), an absolute HTTP(S)
@@ -94,8 +128,7 @@ state-access-mappings:
       saved grant. Include all intended capabilities in the
       initial POST for a complete role description. POST refills of empty rows
       and PATCH also send this notification when the persisted capability set changes.
-      Set comparison ignores order and duplicates; an unchanged saved set,
-      including when baseline View is omitted from the request, does not resend.
+      Set comparison ignores order and duplicates; an unchanged saved set does not resend.
       Org-subject/ASO bindings and admin provisioning do not send it.
       Delivery is best-effort: configuration, post-save lookup, or delivery
       failures are logged without changing the successful `201` or refill `200` response.
@@ -140,7 +173,7 @@ state-access-mappings:
             subjectId: someone@AdobeID
             resourceType: brand
             resourceId: '11111111-2222-4333-9444-555555555555'
-            grantedCapabilities: [llmo/can_configure]
+            grantedCapabilities: [llmo/can_view, llmo/can_onboard, llmo/can_configure]
     responses:
       '200':
         description: >-
@@ -160,7 +193,7 @@ state-access-mappings:
               compositeKeyValue1: all
               imsOrgId: ABC123@AdobeOrg
               product: LLMO
-              grantedCapabilities: [llmo/can_view, llmo/can_configure]
+              grantedCapabilities: [llmo/can_view, llmo/can_onboard, llmo/can_configure]
               createdBy: admin@AdobeID
               createdAt: '2026-01-01T00:00:00Z'
               updatedBy: admin@AdobeID
@@ -184,7 +217,7 @@ state-access-mappings:
               compositeKeyValue1: all
               imsOrgId: ABC123@AdobeOrg
               product: LLMO
-              grantedCapabilities: [llmo/can_view, llmo/can_configure]
+              grantedCapabilities: [llmo/can_view, llmo/can_onboard, llmo/can_configure]
               createdBy: admin@AdobeID
               createdAt: '2026-01-01T00:00:00Z'
               updatedBy: system
@@ -225,7 +258,7 @@ state-access-mappings:
       '500':
         $ref: './responses.yaml#/500'
       '502':
-        $ref: './responses.yaml#/502-ims-membership'
+        $ref: './responses.yaml#/502-brand-role-sync'
       '503':
         $ref: './responses.yaml#/503'
     security:
@@ -293,8 +326,9 @@ state-access-mapping-by-id:
     description: |
       Single-field mutation: replaces the row's `grantedCapabilities` array.
       The array must be **non-empty** — to remove access (empty the set) use
-      `DELETE` on this resource. The product's `<product>/can_view` is always
-      included: if the request omits it, it is added automatically. 404 when the
+      `DELETE` on this resource. LLMO requires an exact complete role from
+      `GET /product/capabilities`, with no implicit View injection or best-fit
+      substitution. Other products retain their baseline rules. 404 when the
       row does not exist, has been revoked, or belongs to a different
       org / product.
 
@@ -304,10 +338,31 @@ state-access-mapping-by-id:
       returns `412` without writing. This read-time comparison is not atomic
       with the subsequent RPC and does not serialize simultaneous writers.
       Omitting `updatedAt` preserves the existing unconditional PATCH behavior.
+      An exact-role retry may reconcile a previously
+      persisted grant despite a stale token, without another DB write; a different
+      role still returns `412`. This is not a cross-system transaction.
+      The same preflight `409`, saved-but-unsynchronized `502` and direct-user-only
+      limitations described for POST apply. Equal capability sets reconcile through
+      the grant path and repeat membership and inheritance checks. A strict
+      capability-subset reduction persists locally before Semrush preflight and
+      reconciles through cleanup-only synchronization. Cleanup may remove a member or
+      lower an existing known Semrush role, but never adds a missing member or
+      increases an existing role. An absent, unknown, or weaker member role returns
+      `409` for manual reconciliation. Deleted brands may use their existing own
+      workspace for cleanup. Deterministic workspace/identity failures return `409`
+      with the saved mapping ID and manual cleanup guidance; missing configuration
+      returns `503`, and transient lookup/upstream failures return `502`.
+      These errors do not restore local capabilities. An identical retry after a
+      reduction was saved is an equal-set request and follows the grant path.
+      If cleanup fails after a saved reduction, reconcile Semrush manually or use
+      DELETE if all access should be removed. An identical PATCH retry may be denied
+      for an offboarded recipient or deleted/inherited brand; it is not a guaranteed
+      cleanup retry. DELETE remains cleanup-only and can be retried after failure.
 
       For LLMO user-to-brand mappings, IMS must confirm the recipient's membership
-      in the granting organization before capabilities are replaced, including
-      permission reductions and unchanged sets. A non-canonical recipient ID on
+      in the granting organization before grants/upgrades.
+      Strict reductions do not depend on IMS membership. Equal sets follow the
+      grant path and require membership verification. A non-canonical recipient ID on
       the stored binding returns `409` with its mapping ID; the recipient ID is
       not supplied or editable through PATCH. Unconfirmed membership returns `403`,
       and failed or timed-out IMS lookups return `502`; the stored capabilities
@@ -316,17 +371,18 @@ state-access-mapping-by-id:
 
       After persistence and auditing, if the capability set changed, the recipient
       profile is resolved through IMS and the same configured Post Office template
-      as POST is sent with the complete persisted capability set, including baseline
+      as POST is sent with the complete persisted capability set, including required
       View. Capability flags are derived from the product's catalog, and the CTA
       uses the same `LLMO_UI_BASE_URL` configuration and validation as POST.
       The actor name comes from the authenticated manager's profile using
       the same normalization, 100-code-point limit, link-like-name rejection,
       HTML escaping, and generic `A brand manager` fallback as POST, not from
       the request body.
-      Set comparison ignores order and duplicates. An unchanged saved set
-      (including when baseline View is omitted from the request) skips notification
-      lookups and email, but still verifies membership, writes, audits, and returns
-      `200`. Org-subject
+      Set comparison ignores order and duplicates. An unchanged saved set skips notification
+      lookups and email, but still verifies IMS membership and grant preflight.
+      Without a stale timestamp, it writes, audits, and returns `200` only after
+      successful grant-path reconciliation, which may add a missing member or
+      increase a remote role. Org-subject
       and ASO mappings do not send this email. Post-save profile/brand/organization
       lookup failures and delivery failures are logged without changing the
       successful `200`. The whole notification, including lookups and email sending,
@@ -342,7 +398,7 @@ state-access-mapping-by-id:
           schema:
             $ref: './schemas.yaml#/StateAccessMappingPatchRequest'
           example:
-            grantedCapabilities: [llmo/can_view, llmo/can_configure]
+            grantedCapabilities: [llmo/can_view, llmo/can_onboard, llmo/can_configure]
             updatedAt: '2026-01-01T00:00:00.123456+00:00'
     responses:
       '200':
@@ -361,7 +417,7 @@ state-access-mapping-by-id:
               compositeKeyValue1: all
               imsOrgId: ABC123@AdobeOrg
               product: LLMO
-              grantedCapabilities: [llmo/can_view, llmo/can_configure]
+              grantedCapabilities: [llmo/can_view, llmo/can_onboard, llmo/can_configure]
               createdBy: admin@AdobeID
               createdAt: '2026-01-01T00:00:00Z'
               updatedBy: admin@AdobeID
@@ -379,8 +435,10 @@ state-access-mapping-by-id:
         $ref: './responses.yaml#/404'
       '409':
         description: >-
-          The stored LLMO brand-user mapping has a non-canonical recipient IMS ID.
-          No capabilities were persisted. The response identifies the conflicting mapping.
+          The stored LLMO brand-user mapping has a non-canonical recipient IMS ID,
+          an unsafe/missing workspace, or unresolved inherited access during sync.
+          Grants/upgrades are not persisted when their preflight fails; cleanup of
+          reductions may return this status after the local save. The response identifies the mapping.
         content:
           application/json:
             schema:
@@ -403,7 +461,7 @@ state-access-mapping-by-id:
       '500':
         $ref: './responses.yaml#/500'
       '502':
-        $ref: './responses.yaml#/502-ims-membership'
+        $ref: './responses.yaml#/502-brand-role-sync'
       '503':
         $ref: './responses.yaml#/503'
     security:
@@ -419,6 +477,17 @@ state-access-mapping-by-id:
       via `PATCH`. Idempotent: calling `DELETE` on an already-empty row returns
       `200` with the unchanged row. 404 when the row does not exist, has been
       revoked, or belongs to a different org / product.
+      The direct LLMO user is also removed
+      from the brand's own sub-workspace after persistence. Already-empty retries
+      still reconcile; an upstream not-found is an already-absent result.
+      Local removal never depends on Semrush preflight. Cleanup ignores inherited
+      grants and may use a deleted brand's existing own workspace. A missing/parent
+      workspace or unresolvable identity returns `409` after the local row is emptied,
+      with the mapping ID and manual-reconciliation guidance. Missing client configuration
+      returns `503`; transient lookup/upstream failures return `502`.
+      Repeat DELETE after correcting configuration/workspace/recipient problems or
+      manually reconcile the member in Semrush. Org/group mappings and
+      other products do not propagate to Semrush.
     operationId: deleteStateAccessMapping
     responses:
       '200':
@@ -435,6 +504,10 @@ state-access-mapping-by-id:
         $ref: './responses.yaml#/403'
       '404':
         $ref: './responses.yaml#/404'
+      '409':
+        description: Local capabilities are emptied; Semrush workspace or recipient identity requires manual reconciliation.
+      '502':
+        $ref: './responses.yaml#/502-brand-role-sync'
       '500':
         $ref: './responses.yaml#/500'
       '503':
@@ -458,6 +531,9 @@ product-capabilities:
           catalog **minus** `<product>/can_manage_users` — a state-layer
           manager can assign every other capability but cannot mint new
           managers.
+      LLMO also returns `roles` descriptors with ID, display name, exact capabilities,
+      and provisional Semrush role. Only roles the caller may assign are returned.
+      Other products retain the existing response shape.
     operationId: getProductCapabilities
     responses:
       '200':
@@ -466,6 +542,9 @@ product-capabilities:
           application/json:
             schema:
               $ref: './schemas.yaml#/ProductCapabilitiesResponse'
+            examples:
+              llmo:
+                $ref: './examples.yaml#/LlmoProductRoles'
       '400':
         $ref: './responses.yaml#/400'
       '401':

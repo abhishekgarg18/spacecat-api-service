@@ -117,9 +117,9 @@ export const ENTERPRISE_USER_LAST_NAME = 'Member';
 
 // ── FACS state-layer managers (hybrid-model §8.3) ──
 // The brandManager persona holds state-layer `llmo/can_manage_users` on
-// MANAGED_BRAND_ID only (seeded in facs-access-mappings.js). It has an EMPTY
-// JWT facs_permissions set, so its management authority is purely state-layer
-// and resource-scoped. UNMANAGED_BRAND_ID is a brand it does NOT manage.
+// MANAGED_BRAND_ID only (seeded in facs-access-mappings.js). It has an EMPTY JWT
+// facs_permissions set, so its management authority is purely state-layer and
+// resource-scoped. UNMANAGED_BRAND_ID has no brand row and is not manageable.
 export const BRAND_MANAGER_SUBJECT = 'brand-manager@AdobeID';
 export const MANAGED_BRAND_ID = 'b0000001-0000-4000-8000-000000000001';
 export const UNMANAGED_BRAND_ID = 'b0000002-0000-4000-8000-000000000002';
@@ -315,6 +315,15 @@ export const PLG_ONBOARDING_5_DOMAIN = 'rejected-plg-it.example.com';
 export const ORG_3_ID = '33330000-3333-4333-b333-000000000333';
 export const ORG_3_NAME = 'Delegate Agency Org';
 export const ORG_3_IMS_ORG_ID = 'GGGGGGGGHHHHHHHHIIIIIIII@AdobeOrg';
+
+// State-access-mapping integration fixture: an isolated customer org and
+// linked Semrush sub-workspace used by the privileged cross-org create cases.
+export const STATE_ACCESS_MAPPINGS_ORG_ID = 'f3111111-1111-4111-b111-111111111111';
+export const STATE_ACCESS_MAPPINGS_IMS_ORG_ID = 'TRIAL-CUST-IT-ORG@AdobeOrg';
+export const STATE_ACCESS_MAPPINGS_BRAND_ID = 'b3333333-3333-4333-8333-333333333333';
+export const STATE_ACCESS_MAPPINGS_WORKSPACE_ID = 'b4444444-4444-4444-8444-444444444444';
+export const STATE_ACCESS_MAPPINGS_MANAGED_WORKSPACE_ID = 'b4444445-4444-4444-8444-444444444444';
+export const STATE_ACCESS_MAPPINGS_NO_WORKSPACE_BRAND_ID = 'b6666666-6666-4666-8666-666666666666';
 export const ORG_3_IMS_ORG_IDENT = 'GGGGGGGGHHHHHHHHIIIIIIII';
 
 // ── SITE_4 (owned by ORG_3) ──

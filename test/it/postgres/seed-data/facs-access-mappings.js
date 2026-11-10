@@ -24,6 +24,8 @@ import {
  *  1. The brandManager persona (sub = BRAND_MANAGER_SUBJECT, empty JWT
  *     facs_permissions) holds state-layer `llmo/can_manage_users` on
  *     MANAGED_BRAND_ID only — making it a resource-scoped state-layer manager.
+ *     The state-access-mappings suite seeds its brand and Semrush sub-workspace
+ *     locally, without granting this persona access to the shared BRAND_1_ID.
  *  2. A pre-existing `llmo/can_view` binding on UNMANAGED_BRAND_ID (a different
  *     user) lets the tests assert the brandManager cannot PATCH / DELETE
  *     bindings on resources it does not manage.

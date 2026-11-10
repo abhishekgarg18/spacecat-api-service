@@ -18910,6 +18910,11 @@ StateAccessMappingRole:
 
 StateAccessMappingCreateRequest:
   type: object
+  description: |
+    LLMO capability sets must exactly match one role returned by
+    GET /product/capabilities. Order and duplicates are ignored; omitted View
+    or arbitrary partial roles are rejected, including admin provisioning.
+    Other products retain their existing capability and baseline rules.
   required:
     - subjectType
     - subjectId
@@ -18954,6 +18959,7 @@ StateAccessMappingCreateRequest:
 
 StateAccessMappingPatchRequest:
   type: object
+  description: LLMO requires an exact complete role capability set, not a best-fit approximation.
   required:
     - grantedCapabilities
   properties:
@@ -18999,6 +19005,42 @@ ProductCapabilitiesResponse:
     capabilities:
       type: array
       items: { $ref: '#/StateGrantedCapability' }
+    roles:
+      type: array
+      description: |
+        LLMO only. Assignable roles; Brand Admin is omitted unless the caller
+        may grant can_manage_users. Other products do not include this field.
+        semrushRole is a provisional external mapping that may change independently
+        of the FACS capabilities; it is not additional ABV authority.
+      items: { $ref: '#/ProductRole' }
+
+ProductRole:
+  type: object
+  required: [id, name, capabilities, semrushRole]
+  properties:
+    id:
+      type: string
+      enum: [brand-admin, brand-deployer, brand-editor, brand-viewer]
+    name:
+      type: string
+      enum: [Brand Admin, Brand Deployer, Brand Editor, Brand Viewer]
+    capabilities:
+      type: array
+      items: { $ref: '#/StateGrantedCapability' }
+    semrushRole:
+      type: string
+      enum: [role/workspace/admin, role/workspace/editor, role/workspace/viewer]
+
+StateAccessMappingMutationError:
+  type: object
+  required: [message]
+  properties:
+    message:
+      type: string
+      description: Distinguishes pre-write failure from saved-but-unsynchronized capabilities.
+    id:
+      type: [string, 'null']
+      description: Mapping identifier when known; null if preparation failed before a row was created.
 
 UserCapabilitiesResponse:
   type: object

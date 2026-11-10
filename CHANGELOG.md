@@ -1,3 +1,15 @@
+## Unreleased
+
+### Features
+
+* **llmo:** validate exact Brand Admin/Deployer/Editor/Viewer capability sets and expose role descriptors; add direct user-brand Semrush role synchronization (LLMO-8116). No schema or non-LLMO permission changes. Full inherited-access propagation and external role semantics remain rollout considerations.
+
+### Bug Fixes
+
+* **llmo:** require a nonblank nested Semrush member role before PATCH; use POST for successful lookups without an assigned role.
+* **llmo:** fetch Semrush membership before add/update, patch existing members, and bound POST conflict reconciliation to one lookup and patch.
+* **llmo:** persist local access reductions (including admin upserts) and revokes before Semrush cleanup, preserve grant notifications after sync failures, and exercise synchronization in state-access integration tests.
+* **llmo:** reconcile repeated reductions without grant-only checks and distinguish manual cleanup/configuration errors from retryable upstream failures.
 ## [1.941.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.941.0...v1.941.1) (2026-11-10)
 
 

@@ -80,6 +80,13 @@ export function buildEnv(publicKeyB64) {
     IMS_CLIENT_CODE: 'dummy-client-code',
     IMS_CLIENT_SECRET: 'dummy-client-secret',
 
+    // Semrush RBAC is exercised against the test-only HTTPS mock in the
+    // state-access-mappings IT suite; these are synthetic OAuth credentials.
+    SEMRUSH_S2S_HOST: `https://localhost:${process.env.IT_SEMRUSH_RBAC_PORT || '8446'}`,
+    STYX_CLIENT_ID: 'it-semrush-rbac-client',
+    STYX_CLIENT_SECRET: 'it-semrush-rbac-secret',
+    STYX_SCOPES: 'it:semrush:workspace:members',
+
     // Slack client (env var name = SLACK_TOKEN_ + target + _ELEVATED)
     SLACK_TOKEN_WORKSPACE_EXTERNAL_ELEVATED: 'xoxb-dummy-token',
     SLACK_OPS_CHANNEL_WORKSPACE_EXTERNAL: 'C000DUMMY',

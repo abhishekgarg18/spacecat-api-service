@@ -24,6 +24,10 @@ import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import routeFacsCapabilities, { PRODUCTS_CAPABILITIES } from '../routes/facs-capabilities.js';
 import { isLlmoBrandUser, notifyBrandUser } from '../support/brand-user-notification.js';
 import { IMS_ID_RE } from '../utils/ims.js';
+import { getExactRole, getProductRoles } from '../support/product-role-resolver.js';
+import {
+  BrandRoleSyncError, isBrandRoleSyncTarget, prepareBrandRoleSync,
+} from '../support/brand-role-sync.js';
 import {
   createFacsAccessMappings,
   getFacsAccessMappingById,
@@ -445,14 +449,76 @@ function StateAccessMappingsController(context) {
         return `grantedCapabilities entry '${cap}' is not in the ${product} capability catalog`;
       }
     }
+    if (product === 'LLMO' && !getExactRole(product, grantedCapabilities)) {
+      return 'grantedCapabilities must exactly match a supported LLMO brand role';
+    }
     return null;
+  }
+
+  function roleSyncFailure(error, mappingId = null) {
+    if (!(error instanceof BrandRoleSyncError)) {
+      return null;
+    }
+    const writeLog = error.status < 500 ? log.warn.bind(log) : log.error.bind(log);
+    const { cause } = error;
+    const upstreamError = cause instanceof BrandRoleSyncError ? cause.cause : cause;
+    const upstreamStatus = cause instanceof BrandRoleSyncError && cause.status < 500
+      ? undefined
+      : upstreamError?.status;
+    writeLog(
+      {
+        tag: 'brand-role-sync',
+        mappingId,
+        statusCode: error.status,
+        upstreamStatus: Number.isInteger(upstreamStatus) ? upstreamStatus : undefined,
+      },
+      cause instanceof BrandRoleSyncError ? cause.message : error.message,
+    );
+    return createResponse({ message: error.message, id: mappingId }, error.status);
+  }
+
+  function isBrandRoleStrictReduction(existing, capabilities) {
+    if (!existing || !isBrandRoleSyncTarget(existing)) {
+      return false;
+    }
+    const previous = new Set(existing.granted_capabilities ?? []);
+    return capabilities.length < previous.size && capabilities.every((cap) => previous.has(cap));
+  }
+
+  async function synchronizeSavedBrandRole(ctx, row) {
+    if (!isBrandRoleSyncTarget(row)) {
+      return;
+    }
+    try {
+      await (await prepareBrandRoleSync(ctx, row, { cleanup: true }))();
+    } catch (cause) {
+      if (cause instanceof BrandRoleSyncError && cause.status < 500) {
+        throw new BrandRoleSyncError(
+          cause.status,
+          `Capabilities saved locally; Semrush cleanup requires manual reconciliation: ${cause.message}`,
+          { cause },
+        );
+      }
+      if (cause instanceof BrandRoleSyncError && cause.status === 503) {
+        throw new BrandRoleSyncError(
+          503,
+          `Capabilities saved locally; configure Semrush role synchronization before reconciling: ${cause.message}`,
+          { cause },
+        );
+      }
+      throw new BrandRoleSyncError(
+        502,
+        'Capabilities saved locally; Semrush cleanup failed; reconcile Semrush access manually or use DELETE to remove all access',
+        { cause },
+      );
+    }
   }
 
   /**
    * Returns `capabilities` with the product's baseline `<product>/can_view`
    * guaranteed present. `can_view` is the read capability implied by every
-   * other grant (you cannot manage/configure/deploy a resource you cannot
-   * view), so create/patch always persist it even when the caller omits it.
+   * other grant. LLMO's exact-role validation already requires View; other
+   * products retain their existing baseline injection.
    *
    * @param {string[]} capabilities - Already validated, deduped capabilities.
    * @param {string} product - Uppercase product code.
@@ -1011,8 +1077,61 @@ function StateAccessMappingsController(context) {
     if (scopeErr) {
       return badRequest(scopeErr);
     }
+    let mappingId = null;
     try {
       const { postgrestClient } = ctx.dataAccess.services;
+      const proposed = {
+        ims_org_id: imsOrgId,
+        product,
+        subject_type: subjectType,
+        subject_id: subjectId,
+        resource_type: resourceType,
+        resource_id: resourceId,
+        granted_capabilities: capabilitiesToStore,
+      };
+      if (allowExistingCapabilitiesUpdate && isBrandRoleSyncTarget(proposed)) {
+        const existing = await listFacsAccessMappings(postgrestClient, {
+          imsOrgId,
+          product,
+          subjectType,
+          subjectId,
+          resourceType,
+          resourceId,
+          compositeKeyType1,
+          compositeKeyValue1,
+          limit: 1,
+        });
+        const existingRow = existing[0];
+        if (isBrandRoleStrictReduction(existingRow, capabilitiesToStore)) {
+          const updated = await updateFacsAccessMappingCapabilities(postgrestClient, {
+            id: existingRow.id,
+            imsOrgId,
+            product,
+            grantedCapabilities: capabilitiesToStore,
+            updatedBy: createdBy,
+          });
+          if (!updated) {
+            return notFound('Mapping not found');
+          }
+          mappingId = updated.id;
+          await emitAuditEvent(ctx, {
+            imsOrgId,
+            product,
+            operation: 'update_capabilities',
+            outcome: 'allow',
+            statusCode: 200,
+            mappingId: updated.id,
+            bindingSubjectType: updated.subject_type,
+            bindingSubjectId: updated.subject_id,
+            resourceType: updated.resource_type,
+            resourceId: updated.resource_id,
+            grantedCapabilities: capabilitiesToStore,
+          });
+          await synchronizeSavedBrandRole(ctx, updated);
+          return ok(toMappingDto(updated));
+        }
+      }
+      const synchronize = await prepareBrandRoleSync(ctx, proposed);
       const result = await createFacsAccessMappings(postgrestClient, {
         imsOrgId,
         product,
@@ -1057,6 +1176,14 @@ function StateAccessMappingsController(context) {
         const existingRow = existing[0];
         if (!allowExistingCapabilitiesUpdate
           && (existingRow.granted_capabilities ?? []).length > 0) {
+          // An exact retry of a persisted grant reconciles Semrush without a rewrite.
+          const existingRole = getExactRole(product, existingRow.granted_capabilities);
+          if (isBrandRoleSyncTarget(proposed) && existingRole
+            && existingRole.id === getExactRole(product, capabilitiesToStore)?.id) {
+            mappingId = conflictId;
+            await synchronize();
+            return ok(toMappingDto(existingRow));
+          }
           return createResponse(
             {
               message: 'Active access mapping already grants capabilities for this subject and resource',
@@ -1083,6 +1210,7 @@ function StateAccessMappingsController(context) {
             409,
           );
         }
+        mappingId = updated.id;
         await emitAuditEvent(ctx, {
           imsOrgId,
           product,
@@ -1099,9 +1227,11 @@ function StateAccessMappingsController(context) {
         if (notifyOnWrite) {
           await notifyBrandUserOnCapabilityChange(ctx, existing[0], updated, role);
         }
+        await synchronize();
         return ok(toMappingDto(updated));
       }
       const createdRow = result.created[0];
+      mappingId = createdRow.id;
       await emitAuditEvent(ctx, {
         imsOrgId,
         product,
@@ -1120,8 +1250,13 @@ function StateAccessMappingsController(context) {
       if (notifyOnWrite) {
         await notifyBrandUser(ctx, createdRow, role);
       }
+      await synchronize();
       return createResponse(toMappingDto(createdRow), 201);
     } catch (error) {
+      const syncFailure = roleSyncFailure(error, mappingId);
+      if (syncFailure) {
+        return syncFailure;
+      }
       // Log the full error (stack + any nested cause), not just the message:
       // this shared helper fails for several reasons (PostgREST drop, constraint
       // violation, unexpected null) and the stack is what pins the call site.
@@ -1322,15 +1457,14 @@ function StateAccessMappingsController(context) {
         `Caller may only manage resources where they hold ${product.toLowerCase()}/can_manage_users`,
       );
     }
-    // Internal admins may only create bindings for resources in their own org.
-    const adminScope = await requireAdminResourceInOrg(ctx, { imsOrgId, resourceType, resourceId });
-    if (adminScope) {
-      return adminScope;
-    }
-
     const capErr = validateGrantedCapabilities(grantedCapabilities, product);
     if (capErr) {
       return badRequest(capErr);
+    }
+    // Validate the role before DB-backed ownership checks or recipient lookups.
+    const adminScope = await requireAdminResourceInOrg(ctx, { imsOrgId, resourceType, resourceId });
+    if (adminScope) {
+      return adminScope;
     }
     const grantGuard = requireFacsManageToGrant(ctx, product, grantedCapabilities);
     if (grantGuard) {
@@ -1398,8 +1532,8 @@ function StateAccessMappingsController(context) {
    * Body: { imsOrgId, product, subjectType, subjectId, resourceType, resourceId,
    *         grantedCapabilities }. Capabilities are validated against the
    *         product's catalog; admin provisioning retains its established
-   *         upsert + `can_view`-baseline semantics. An admin caller is trusted to grant any catalog
-   *         capability (including `can_manage_users`), so there is no
+   *         upsert semantics. LLMO requires an exact role; other products retain
+   *         their `can_view` baseline. An admin caller may grant `can_manage_users`, so there is no
    *         `requireFacsManageToGrant` gate here.
    */
   async function adminCreateMapping(ctx) {
@@ -1626,20 +1760,36 @@ function StateAccessMappingsController(context) {
             return badRequest(scopeErr);
           }
         }
-        const denied = await verifyBrandUserMembership(ctx, existing, { storedBinding: true });
-        if (denied) {
-          return denied;
+        if (!isBrandRoleStrictReduction(existing, capabilitiesToStore)) {
+          const denied = await verifyBrandUserMembership(ctx, existing, { storedBinding: true });
+          if (denied) {
+            return denied;
+          }
         }
       }
       // Check the token after authorization and membership verification, as
       // close as possible to the write. This compares the exact DB timestamp
       // string from the row read above; the RPC does not provide atomic versioning.
       if (hasUpdatedAt && data.updatedAt !== existing.updated_at) {
+        if (isBrandRoleSyncTarget(existing)
+          && getExactRole(product, existing.granted_capabilities)?.id
+            === getExactRole(product, capabilitiesToStore)?.id) {
+          await (await prepareBrandRoleSync(ctx, existing))();
+          return ok(toMappingDto(existing));
+        }
         return createResponse(
           { message: 'Access mapping has changed; fetch it again before updating' },
           412,
         );
       }
+      const proposed = {
+        ...existing,
+        granted_capabilities: capabilitiesToStore,
+      };
+      const isStrictReduction = isBrandRoleStrictReduction(existing, capabilitiesToStore);
+      const synchronize = isStrictReduction
+        ? () => synchronizeSavedBrandRole(ctx, proposed)
+        : await prepareBrandRoleSync(ctx, proposed);
       // The table grants no UPDATE to any REST role (mutation is RPC-only by
       // design); capability edits go through the SECURITY DEFINER RPC, which
       // also enforces the active-row + org + product scope.
@@ -1669,8 +1819,13 @@ function StateAccessMappingsController(context) {
         grantedCapabilities: capabilitiesToStore,
       });
       await notifyBrandUserOnCapabilityChange(ctx, existing, updated, role);
+      await synchronize();
       return ok(toMappingDto(updated));
     } catch (error) {
+      const syncFailure = roleSyncFailure(error, id);
+      if (syncFailure) {
+        return syncFailure;
+      }
       log.error(
         { tag: 'state-access-mappings', err: error.message, id },
         'Failed to patch state-layer access mapping',
@@ -1709,12 +1864,13 @@ function StateAccessMappingsController(context) {
       const { postgrestClient } = ctx.dataAccess.services;
       // Resource-scope check (§8.3): a state-layer manager may only act on
       // resources they manage; org-wide managers skip the fetch.
-      if (!authority.orgWide) {
-        const existing = await getFacsAccessMappingById(postgrestClient, { id, imsOrgId, product });
+      let existing;
+      if (!authority.orgWide || product === 'LLMO') {
+        existing = await getFacsAccessMappingById(postgrestClient, { id, imsOrgId, product });
         if (!existing) {
           return notFound('Mapping not found');
         }
-        if (!canActOnResource(authority, existing.resource_id)) {
+        if (!authority.orgWide && !canActOnResource(authority, existing.resource_id)) {
           return forbidden(
             `Caller may only manage resources where they hold ${product.toLowerCase()}/can_manage_users`,
           );
@@ -1748,8 +1904,13 @@ function StateAccessMappingsController(context) {
         resourceId: updated.resource_id,
         grantedCapabilities: [],
       });
+      await synchronizeSavedBrandRole(ctx, { ...updated, granted_capabilities: [] });
       return ok(toMappingDto(updated));
     } catch (error) {
+      const syncFailure = roleSyncFailure(error, id);
+      if (syncFailure) {
+        return syncFailure;
+      }
       log.error(
         { tag: 'state-access-mappings', err: error.message, id },
         'Failed to delete (empty) state-layer access mapping',
@@ -1780,13 +1941,17 @@ function StateAccessMappingsController(context) {
       return badRequest('x-product header is required and must reference a known product');
     }
     const catalog = getProductCapabilityCatalog(product);
+    const roles = getProductRoles(product).filter((role) => callerHasFacsManageUsers(ctx, product)
+      || !role.capabilities.includes(`${product.toLowerCase()}/can_manage_users`));
+    const roleMetadata = roles.length ? { roles } : {};
     if (callerHasFacsManageUsers(ctx, product)) {
-      return ok({ product, capabilities: catalog });
+      return ok({ product, capabilities: catalog, ...roleMetadata });
     }
     const manageCap = `${product.toLowerCase()}/can_manage_users`;
     return ok({
       product,
       capabilities: catalog.filter((cap) => cap !== manageCap),
+      ...roleMetadata,
     });
   }
 

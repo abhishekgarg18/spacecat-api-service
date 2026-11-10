@@ -30,6 +30,7 @@ import {
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import AbstractHandler from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/handlers/abstract.js';
 import { imsClientWrapper } from '@adobe-aem-sites/spacecat-shared-ims-client';
+import { semrushRbacClientWrapper } from '@adobe-aem-sites/spacecat-shared-semrush-rbac-client';
 import {
   elevatedSlackClientWrapper,
   SLACK_TARGETS,
@@ -583,6 +584,7 @@ export const main = wrappedMain
   .with(sqs)
   .with(s3ClientWrapper)
   .with(imsClientWrapper)
+  .with(semrushRbacClientWrapper)
   .with(elevatedSlackClientWrapper, { slackTarget: WORKSPACE_EXTERNAL })
   .with(vaultSecrets)
   .with(compressResponse)

@@ -1,3 +1,31 @@
+BrandRoleSyncFailure:
+  summary: Capabilities persisted but Semrush must be reconciled by an identical retry
+  value:
+    id: aaaaaaaa-bbbb-4ccc-9ddd-eeeeeeeeeeee
+    message: Capabilities saved but Semrush role synchronization failed; retry the same request
+
+LlmoProductRoles:
+  summary: LLMO role catalog for a FACS manager
+  value:
+    product: LLMO
+    capabilities: [llmo/can_configure, llmo/can_deploy, llmo/can_edit_workspace, llmo/can_manage_users, llmo/can_onboard, llmo/can_view, llmo/can_view_workspace]
+    roles:
+      - id: brand-admin
+        name: Brand Admin
+        capabilities: [llmo/can_view, llmo/can_onboard, llmo/can_configure, llmo/can_deploy, llmo/can_manage_users]
+        semrushRole: role/workspace/admin
+      - id: brand-deployer
+        name: Brand Deployer
+        capabilities: [llmo/can_view, llmo/can_onboard, llmo/can_configure, llmo/can_deploy]
+        semrushRole: role/workspace/editor
+      - id: brand-editor
+        name: Brand Editor
+        capabilities: [llmo/can_view, llmo/can_onboard, llmo/can_configure]
+        semrushRole: role/workspace/editor
+      - id: brand-viewer
+        name: Brand Viewer
+        capabilities: [llmo/can_view]
+        semrushRole: role/workspace/viewer
 SerenityWorkspaceCreate:
   summary: Create once under the server-resolved organization root
   value: { operationId: '81348501-68cc-4ceb-af29-9a4a8f3a5cc5', title: 'Example workspace' }
@@ -74,7 +102,6 @@ SerenityBrandPresenceLatestInput:
 SerenityBrandPresenceInputAbsent:
   summary: No owned Semrush response history
   value: {available: false}
-
 SerenityBrandPresenceBrandResponseFeed:
   summary: Brand-wide page for ?date=2026-08-24&offset=0&pageSize=2
   value:

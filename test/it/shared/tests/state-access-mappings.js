@@ -13,14 +13,24 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { ImsClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
+import { SemrushRbacClient } from '@adobe-aem-sites/spacecat-shared-semrush-rbac-client';
+import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
 import {
   ORG_1_ID,
   ORG_1_IMS_ORG_ID,
   ORG_3_IMS_ORG_ID,
+  BRAND_1_ID,
+  STATE_ACCESS_MAPPINGS_IMS_ORG_ID,
+  STATE_ACCESS_MAPPINGS_BRAND_ID,
+  STATE_ACCESS_MAPPINGS_WORKSPACE_ID,
+  STATE_ACCESS_MAPPINGS_MANAGED_WORKSPACE_ID,
+  STATE_ACCESS_MAPPINGS_NO_WORKSPACE_BRAND_ID,
+  SERENITY_MOCK_WORKSPACE_ID,
   MANAGED_BRAND_ID,
   UNMANAGED_BRAND_ID,
   UNMANAGED_MAPPING_ID,
 } from '../seed-ids.js';
+import { startSemrushRbacMock, trustSemrushRbacMock } from '../helpers/semrush-rbac-mock.js';
 
 /**
  * Asserts a value is a parseable ISO 8601 timestamp. Unlike the shared
@@ -45,26 +55,27 @@ function sameMillisecondDifferentTimestamp(value) {
   return `${match[1]}.${fraction.slice(0, 5)}${lastDigit}${match[3]}`;
 }
 
-// State-layer access mappings are created fresh by these tests (the controller
-// does not validate resource existence), so no pre-seeded rows are required.
-// Literal UUIDs below identify the ReBAC resources being granted.
-const BRAND_RESOURCE_ID = 'b1111111-1111-4111-8111-111111111111';
-const BRAND_RESOURCE_ID_2 = 'b2222222-2222-4222-8222-222222222222';
-const BRAND_RESOURCE_ID_3 = 'b3333333-3333-4333-8333-333333333333';
+// The wiring seeds real brands and primary sites for synchronized LLMO writes.
+const BRAND_RESOURCE_ID = BRAND_1_ID;
+const BRAND_RESOURCE_ID_2 = BRAND_1_ID;
+const BRAND_RESOURCE_ID_3 = STATE_ACCESS_MAPPINGS_BRAND_ID;
+const BRAND_WITHOUT_SUB_WORKSPACE_ID = STATE_ACCESS_MAPPINGS_NO_WORKSPACE_BRAND_ID;
 const SITE_RESOURCE_ID = '5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a';
 
 // A trial customer's org, deliberately DIFFERENT from any test persona's tenant
 // so the admin-backend-create tests prove the org is taken from the payload
-// (not from the caller's JWT). `ims_org_id` is a plain text column with no FK,
-// so an org that owns no seeded resource is a valid target.
-const TRIAL_CUSTOMER_ORG = 'TRIAL-CUST-IT-ORG@AdobeOrg';
+// (not from the caller's JWT). The state-access-mapping wiring seeds its
+// organization and brand with a real Semrush sub-workspace for synchronization.
+const TRIAL_CUSTOMER_ORG = STATE_ACCESS_MAPPINGS_IMS_ORG_ID;
 const ADMIN_BASE = '/state/access-mappings/admin';
 
 // Canonical IMS user idents (subject_id for subject_type='user').
 const USER_SUBJECT = 'grantee123@AdobeID';
+const LEGACY_MAPPING_ID = 'aa000004-0000-4000-8000-000000000004';
 
-const LLMO_CAPS = ['llmo/can_view', 'llmo/can_configure'];
-const LLMO_CAPS_UPDATED = ['llmo/can_view', 'llmo/can_deploy', 'llmo/can_configure'];
+const LLMO_CAPS = ['llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure'];
+const LLMO_CAPS_UPDATED = [...LLMO_CAPS, 'llmo/can_deploy'];
+const LLMO_ADMIN_CAPS = [...LLMO_CAPS_UPDATED, 'llmo/can_manage_users'];
 
 const BASE = '/state/access-mappings';
 const HISTORY = '/state/access-mappings/history';
@@ -85,6 +96,34 @@ function expectMappingDto(m) {
   expect(m.product).to.be.a('string');
   expect(m.grantedCapabilities).to.be.an('array');
   expectIsoTimestamp(m.createdAt, 'createdAt');
+}
+
+async function seedMapping({
+  id,
+  subjectId,
+  resourceId = BRAND_1_ID,
+  grantedCapabilities = LLMO_CAPS,
+}) {
+  const response = await fetch(`${process.env.POSTGREST_URL}/facs_access_mappings`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+      'content-type': 'application/json',
+      prefer: 'return=minimal',
+    },
+    body: JSON.stringify({
+      id,
+      subject_type: 'user',
+      subject_id: subjectId,
+      resource_type: 'brand',
+      resource_id: resourceId,
+      ims_org_id: ORG_1_IMS_ORG_ID,
+      product: 'LLMO',
+      granted_capabilities: grantedCapabilities,
+      created_by: 'seed',
+    }),
+  });
+  expect(response.ok, 'legacy mapping fixture should be inserted').to.equal(true);
 }
 
 /**
@@ -112,14 +151,50 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
   describe('StateAccessMappings', () => {
     let sandbox;
     let membership;
+    let profile;
+    let semrushRbacMock;
+    let notificationPersistence;
+    let notificationSyncOrder;
+
+    before(async () => {
+      semrushRbacMock = await startSemrushRbacMock();
+    });
+
+    after(async () => {
+      if (semrushRbacMock) {
+        await semrushRbacMock.close();
+      }
+    });
 
     beforeEach(() => {
       sandbox = sinon.createSandbox();
+      semrushRbacMock.reset();
+      notificationPersistence = [];
+      notificationSyncOrder = [];
+      trustSemrushRbacMock(sandbox);
       // Pin the external IMS boundary; auth, persistence, and auditing use the real stack.
       membership = sandbox.stub(ImsClient.prototype, 'getImsAdminOrganizations').resolves([
         { orgRef: ORG_1_IMS_ORG_ID },
         { orgRef: ORG_3_IMS_ORG_ID },
       ]);
+      profile = sandbox.stub(ImsClient.prototype, 'getImsAdminProfile').callsFake(async (userId) => {
+        if (userId === process.env.IT_STATE_ACCESS_NOTIFICATION_SUBJECT) {
+          const query = new URLSearchParams({
+            select: 'id',
+            subject_id: `eq.${userId}`,
+          });
+          const response = await fetch(`${process.env.POSTGREST_URL}/facs_access_mappings?${query}`, {
+            headers: { authorization: `Bearer ${POSTGREST_WRITER_JWT}` },
+          });
+          notificationPersistence.push(response.ok ? await response.json() : null);
+          notificationSyncOrder.push(semrushRbacMock.requests.length);
+        }
+        return {
+          email: `${userId.split('@')[0]}@example.com`,
+          first_name: 'IT',
+          last_name: 'Recipient',
+        };
+      });
     });
 
     afterEach(() => sandbox.restore());
@@ -163,7 +238,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(updated.body).not.to.have.property('role');
       });
 
-      it('persists fresh grants, rejects duplicate POSTs, and applies PATCH changes without email configuration', async () => {
+      it('persists grants, retries exact POSTs, rejects changed duplicates, and applies PATCH updates', async () => {
         const http = getHttpClient();
         const payload = {
           subjectType: 'user',
@@ -184,13 +259,28 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(listed.body.items[0].id).to.equal(created.body.id);
         expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
 
+        const memberWrite = semrushRbacMock.requests.find(({ method }) => method === 'POST');
+        expect(memberWrite).to.include({
+          method: 'POST',
+          pathname: `/apis/v4/entsol/user-manager/v0/workspaces/${STATE_ACCESS_MAPPINGS_MANAGED_WORKSPACE_ID}/members`,
+        });
+        expect(memberWrite.body).to.deep.equal({
+          members: ['grantee123@example.com'],
+          role: 'role/workspace/editor',
+        });
+        expect(memberWrite.authorization).to.equal('Bearer it-semrush-rbac-token');
+        expect(semrushRbacMock.requests.map(({ method }) => method)).to.deep.equal(['GET', 'POST']);
+
         const retried = await http.facsManager.post(BASE, payload);
-        expect(retried.status).to.equal(409);
+        expect(retried.status).to.equal(200);
         expect(retried.body.id).to.equal(created.body.id);
+        expect(retried.body.grantedCapabilities).to.have.members(LLMO_CAPS);
+        expect(semrushRbacMock.requests.map(({ method }) => method))
+          .to.deep.equal(['GET', 'POST', 'GET', 'PATCH']);
 
         const changedPost = await http.facsManager.post(BASE, {
           ...payload,
-          grantedCapabilities: ['llmo/can_deploy'],
+          grantedCapabilities: LLMO_CAPS_UPDATED,
         });
         expect(changedPost.status).to.equal(409);
         expect(changedPost.body.id).to.equal(created.body.id);
@@ -202,13 +292,15 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(unchanged.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
 
         const updated = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
-          grantedCapabilities: ['llmo/can_deploy'],
+          grantedCapabilities: LLMO_CAPS_UPDATED,
           updatedAt: unchanged.body.items[0].updatedAt,
         });
         expect(updated.status).to.equal(200);
         expect(updated.body.id).to.equal(created.body.id);
         expect(updated.body.grantedCapabilities)
-          .to.have.members(['llmo/can_view', 'llmo/can_deploy']);
+          .to.have.members(LLMO_CAPS_UPDATED);
+        expect(semrushRbacMock.requests.map(({ method }) => method))
+          .to.deep.equal(['GET', 'POST', 'GET', 'PATCH', 'GET', 'PATCH']);
 
         const persisted = await http.admin.get(
           `${BASE}?resourceType=brand&resourceId=${MANAGED_BRAND_ID}&subjectType=user&subjectId=${encodeURIComponent(USER_SUBJECT)}`,
@@ -217,7 +309,201 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(persisted.body.items).to.have.lengthOf(1);
         expect(persisted.body.items[0].id).to.equal(created.body.id);
         expect(persisted.body.items[0].grantedCapabilities)
-          .to.have.members(['llmo/can_view', 'llmo/can_deploy']);
+          .to.have.members(LLMO_CAPS_UPDATED);
+      });
+
+      it('adds a missing Semrush member when ABV updates an existing grant', async () => {
+        const http = getHttpClient();
+        const created = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId: 'missingremote@AdobeID',
+          resourceType: 'brand',
+          resourceId: MANAGED_BRAND_ID,
+          grantedCapabilities: LLMO_CAPS,
+        });
+        expect(created.status).to.equal(201);
+        semrushRbacMock.reset();
+
+        const updated = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: LLMO_CAPS_UPDATED,
+        });
+        expect(updated.status).to.equal(200);
+        expect(updated.body.grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+        expect(semrushRbacMock.requests.map(({ method }) => method)).to.deep.equal(['GET', 'POST']);
+        expect(semrushRbacMock.requests[1].body).to.deep.equal({
+          members: ['missingremote@example.com'],
+          role: 'role/workspace/editor',
+        });
+      });
+
+      it('notifies after persistence and skips notification on an exact POST retry', async () => {
+        const http = getHttpClient();
+        const subjectId = 'notificationretry@AdobeID';
+        const previousTemplate = process.env.LLMO_UPDATE_BRAND_CAPABILITIES_EMAIL;
+        const previousSubject = process.env.IT_STATE_ACCESS_NOTIFICATION_SUBJECT;
+        process.env.LLMO_UPDATE_BRAND_CAPABILITIES_EMAIL = 'it-template';
+        process.env.IT_STATE_ACCESS_NOTIFICATION_SUBJECT = subjectId;
+        try {
+          const payload = {
+            subjectType: 'user',
+            subjectId,
+            resourceType: 'brand',
+            resourceId: BRAND_1_ID,
+            grantedCapabilities: LLMO_CAPS,
+          };
+          const created = await http.facsManager.post(BASE, payload);
+          expect(created.status).to.equal(201);
+          expect(profile.callCount).to.equal(2);
+          expect(notificationPersistence.map((rows) => rows?.length ?? null))
+            .to.deep.equal([0, 1]);
+          expect(notificationSyncOrder).to.deep.equal([0, 0]);
+
+          const retried = await http.facsManager.post(BASE, payload);
+          expect(retried.status).to.equal(200);
+          expect(retried.body.id).to.equal(created.body.id);
+          expect(profile.callCount).to.equal(3);
+          expect(notificationPersistence.map((rows) => rows?.length ?? null))
+            .to.deep.equal([0, 1, 1]);
+          expect(notificationSyncOrder).to.deep.equal([0, 0, 2]);
+        } finally {
+          if (previousTemplate === undefined) {
+            delete process.env.LLMO_UPDATE_BRAND_CAPABILITIES_EMAIL;
+          } else {
+            process.env.LLMO_UPDATE_BRAND_CAPABILITIES_EMAIL = previousTemplate;
+          }
+          if (previousSubject === undefined) {
+            delete process.env.IT_STATE_ACCESS_NOTIFICATION_SUBJECT;
+          } else {
+            process.env.IT_STATE_ACCESS_NOTIFICATION_SUBJECT = previousSubject;
+          }
+        }
+      });
+
+      it('returns 503 without creating a grant when the Semrush RBAC client is not configured', async () => {
+        const http = getHttpClient();
+        sandbox.stub(SemrushRbacClient, 'createFrom')
+          .throws(new TypeError('Synthetic missing Semrush RBAC configuration'));
+        const response = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId: 'unconfiguredrbac@AdobeID',
+          resourceType: 'brand',
+          resourceId: BRAND_1_ID,
+          grantedCapabilities: LLMO_CAPS,
+        });
+
+        expect(response.status).to.equal(503);
+        const listed = await http.admin.get(
+          `${BASE}?subjectType=user&subjectId=unconfiguredrbac%40AdobeID`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items).to.have.lengthOf(0);
+        expect(semrushRbacMock.requests).to.have.lengthOf(0);
+      });
+
+      it('returns 409 without persisting when the brand has no Semrush sub-workspace', async () => {
+        const http = getHttpClient();
+        const response = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId: 'missingworkspace@AdobeID',
+          resourceType: 'brand',
+          resourceId: BRAND_WITHOUT_SUB_WORKSPACE_ID,
+          grantedCapabilities: LLMO_CAPS,
+        });
+
+        expect(response.status).to.equal(409);
+        expect(response.body.message).to.equal('Brand has no active Semrush sub-workspace');
+        const listed = await http.admin.get(
+          `${BASE}?subjectType=user&subjectId=missingworkspace%40AdobeID`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items).to.have.lengthOf(0);
+        expect(semrushRbacMock.requests).to.have.lengthOf(0);
+      });
+
+      it('keeps an upgrade unchanged when Semrush preflight fails', async () => {
+        const http = getHttpClient();
+        const mappingId = 'aa000005-0000-4000-8000-000000000005';
+        const subjectId = 'upgradepreflight@AdobeID';
+        await seedMapping({
+          id: mappingId,
+          subjectId,
+          resourceId: BRAND_WITHOUT_SUB_WORKSPACE_ID,
+        });
+
+        const response = await http.facsManager.patch(`${BASE}/${mappingId}`, {
+          grantedCapabilities: LLMO_CAPS_UPDATED,
+        });
+
+        expect(response.status).to.equal(409);
+        expect(response.body.id).to.equal(mappingId);
+        expect(membership.calledOnce).to.equal(true);
+        const listed = await http.admin.get(
+          `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items).to.have.lengthOf(1);
+        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+        expect(semrushRbacMock.requests).to.have.lengthOf(0);
+      });
+
+      it('returns 502 with the mapping id after persisting a reduced role when Semrush sync fails', async () => {
+        const http = getHttpClient();
+        const subjectId = 'downgradefailure@AdobeID';
+        const created = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId,
+          resourceType: 'brand',
+          resourceId: BRAND_1_ID,
+          grantedCapabilities: LLMO_CAPS,
+        });
+        expect(created.status).to.equal(201);
+
+        membership.resetHistory();
+        semrushRbacMock.failNextMemberOperation(503);
+        const response = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: ['llmo/can_view'],
+        });
+
+        expect(response.status).to.equal(502);
+        expect(response.body.id).to.equal(created.body.id);
+        expect(response.body.message)
+          .to.equal('Capabilities saved locally; Semrush cleanup failed; reconcile Semrush access manually or use DELETE to remove all access');
+        expect(membership.called).to.equal(false);
+        const listed = await http.admin.get(
+          `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items).to.have.lengthOf(1);
+        expect(listed.body.items[0].grantedCapabilities).to.deep.equal(['llmo/can_view']);
+      });
+
+      it('retries a saved upgrade through grant synchronization after Semrush sync fails', async () => {
+        const http = getHttpClient();
+        const subjectId = 'upgraderetry@AdobeID';
+        const created = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId,
+          resourceType: 'brand',
+          resourceId: BRAND_1_ID,
+          grantedCapabilities: ['llmo/can_view'],
+        });
+        expect(created.status).to.equal(201);
+
+        semrushRbacMock.failNextMemberOperation(503);
+        const failed = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: LLMO_CAPS_UPDATED,
+        });
+        expect(failed.status).to.equal(502);
+        expect(failed.body.id).to.equal(created.body.id);
+        expect(failed.body.message).to.contain('Semrush role synchronization failed');
+
+        const retry = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: LLMO_CAPS_UPDATED,
+        });
+        expect(retry.status).to.equal(200);
+        expect(retry.body.grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+        expect(semrushRbacMock.requests.at(-1).method).to.equal('PATCH');
+        expect(semrushRbacMock.requests.at(-1).body.role).to.equal('role/workspace/editor');
       });
 
       it('rejects an unconfirmed recipient before inserting a binding', async () => {
@@ -240,7 +526,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
       });
 
       [403, 502].forEach((status) => {
-        it(`preserves stored capabilities when a reduction fails PATCH membership verification (${status})`, async () => {
+        it(`preserves stored capabilities when an upgrade fails PATCH membership verification (${status})`, async () => {
           const http = getHttpClient();
           const subjectId = `grantee${status}@AdobeID`;
           const created = await http.facsManager.post(BASE, {
@@ -257,7 +543,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
             membership.rejects(new Error('IMS unavailable'));
           }
           const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
-            grantedCapabilities: ['llmo/can_view'],
+            grantedCapabilities: LLMO_CAPS_UPDATED,
           });
           expect(patched.status).to.equal(status);
           const listed = await http.admin.get(
@@ -284,7 +570,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         membership.returns(new Promise(() => {}));
 
         const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
-          grantedCapabilities: ['llmo/can_view'],
+          grantedCapabilities: LLMO_CAPS_UPDATED,
         });
         expect(patched.status).to.equal(502);
         expect(patched.body.message).to.equal('Unable to verify recipient organization membership');
@@ -307,41 +593,41 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(absent.body.items).to.have.lengthOf(0);
       });
 
-      it('rejects a non-canonical stored recipient with 409 on PATCH but allows full revocation', async () => {
+      it('persists reductions and revocation before reporting a non-canonical recipient sync failure', async () => {
         const http = getHttpClient();
-        const subjectId = 'legacy-user@AdobeID';
-        const created = await http.admin.post(ADMIN_BASE, {
-          imsOrgId: ORG_1_IMS_ORG_ID,
-          product: 'LLMO',
-          subjectType: 'user',
-          subjectId,
-          resourceType: 'brand',
-          resourceId: MANAGED_BRAND_ID,
-          grantedCapabilities: LLMO_CAPS,
+        await seedMapping({
+          id: LEGACY_MAPPING_ID,
+          subjectId: 'legacy-user@AdobeID',
         });
-        expect(created.status).to.equal(201);
         membership.resetHistory();
 
-        const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+        const patched = await http.facsManager.patch(`${BASE}/${LEGACY_MAPPING_ID}`, {
           grantedCapabilities: ['llmo/can_view'],
         });
         expect(patched.status).to.equal(409);
-        expect(patched.body).to.deep.equal({
-          message: 'Stored access mapping has a non-canonical recipient IMS ID; capabilities cannot be updated',
-          id: created.body.id,
-        });
+        expect(patched.body.id).to.equal(LEGACY_MAPPING_ID);
+        expect(patched.body.message)
+          .to.equal('Capabilities saved locally; Semrush cleanup requires manual reconciliation: Recipient has no canonical IMS ID in the required <ident>@<authSrc> form');
         expect(membership.called).to.equal(false);
 
         const listed = await http.admin.get(
-          `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
+          `${BASE}?subjectType=user&subjectId=${encodeURIComponent('legacy-user@AdobeID')}`,
         );
         expect(listed.status).to.equal(200);
         expect(listed.body.items).to.have.lengthOf(1);
-        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+        expect(listed.body.items[0].grantedCapabilities).to.deep.equal(['llmo/can_view']);
 
-        const deleted = await http.facsManager.delete(`${BASE}/${created.body.id}`);
-        expect(deleted.status).to.equal(200);
-        expect(deleted.body.grantedCapabilities).to.deep.equal([]);
+        const deleted = await http.facsManager.delete(`${BASE}/${LEGACY_MAPPING_ID}`);
+        expect(deleted.status).to.equal(409);
+        expect(deleted.body.id).to.equal(LEGACY_MAPPING_ID);
+        expect(deleted.body.message)
+          .to.equal('Capabilities saved locally; Semrush cleanup requires manual reconciliation: Recipient has no canonical IMS ID in the required <ident>@<authSrc> form');
+        const revoked = await http.admin.get(
+          `${BASE}?subjectType=user&subjectId=${encodeURIComponent('legacy-user@AdobeID')}`,
+        );
+        expect(revoked.status).to.equal(200);
+        expect(revoked.body.items).to.have.lengthOf(1);
+        expect(revoked.body.items[0].grantedCapabilities).to.deep.equal([]);
       });
     });
 
@@ -405,7 +691,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           resourceType: 'brand',
           resourceId: BRAND_RESOURCE_ID,
           // A distinct set from the original create; POST must not replace it.
-          grantedCapabilities: ['llmo/can_configure'],
+          grantedCapabilities: ['llmo/can_view'],
         });
         expect(res.status).to.equal(409);
         expect(res.body.id).to.equal(created.id);
@@ -452,22 +738,27 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(res.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
       });
 
-      it('PATCH preserves an equivalent capability set with duplicates and omitted baseline View', async () => {
+      it('PATCH preserves an equivalent complete role with duplicates and reordered capabilities', async () => {
         const http = getHttpClient();
+        semrushRbacMock.seedMember(
+          SERENITY_MOCK_WORKSPACE_ID,
+          'grantee123@example.com',
+          'role/workspace/editor',
+        );
         const res = await http.facsManager.patch(`${BASE}/${created.id}`, {
-          grantedCapabilities: ['llmo/can_configure', 'llmo/can_deploy', 'llmo/can_configure'],
+          grantedCapabilities: [...LLMO_CAPS_UPDATED].reverse().concat('llmo/can_configure'),
         });
 
         expect(res.status).to.equal(200);
         expect(res.body.id).to.equal(created.id);
         expect(res.body.grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
-        expect(res.body.grantedCapabilities).to.have.lengthOf(3);
+        expect(res.body.grantedCapabilities).to.have.lengthOf(4);
         const listed = await http.admin.get(
           `${BASE}?resourceType=brand&resourceId=${BRAND_RESOURCE_ID}`,
         );
         expect(listed.status).to.equal(200);
         expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
-        expect(listed.body.items[0].grantedCapabilities).to.have.lengthOf(3);
+        expect(listed.body.items[0].grantedCapabilities).to.have.lengthOf(4);
         created = { ...created, updatedAt: listed.body.items[0].updatedAt };
       });
 
@@ -537,21 +828,18 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           subjectId: USER_SUBJECT,
           resourceType: 'brand',
           resourceId: BRAND_RESOURCE_ID,
-          grantedCapabilities: ['llmo/can_configure'],
+          grantedCapabilities: LLMO_CAPS,
         });
         expect(res.status).to.equal(200);
         expect(res.body.id).to.equal(created.id);
-        expect(res.body.grantedCapabilities).to.have.members([
-          'llmo/can_view',
-          'llmo/can_configure',
-        ]);
+        expect(res.body.grantedCapabilities).to.have.members(LLMO_CAPS);
       });
     });
 
-    describe('can_view baseline auto-injection', () => {
+    describe('exact LLMO role validation', () => {
       before(() => resetData());
 
-      it('POST without can_view persists can_view alongside the requested capability', async () => {
+      it('POST without can_view rejects before persisting a binding', async () => {
         const http = getHttpClient();
         const res = await http.facsManager.post(BASE, {
           subjectType: 'user',
@@ -560,24 +848,50 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           resourceId: BRAND_RESOURCE_ID_2,
           grantedCapabilities: ['llmo/can_configure'],
         });
-        expect(res.status).to.equal(201);
-        expect(res.body.grantedCapabilities).to.have.members([
-          'llmo/can_configure',
-          'llmo/can_view',
-        ]);
+        expect(res.status).to.equal(400);
+        expect(res.body.message).to.contain('exactly match');
       });
 
-      it('GET round-trips the auto-injected can_view from the DB', async () => {
+      it('GET confirms that invalid-role POST persisted nothing', async () => {
         const http = getHttpClient();
         const res = await http.admin.get(
           `${BASE}?resourceType=brand&resourceId=${BRAND_RESOURCE_ID_2}`,
         );
         expect(res.status).to.equal(200);
-        expect(res.body.items).to.be.an('array').with.lengthOf(1);
-        expect(res.body.items[0].grantedCapabilities).to.have.members([
-          'llmo/can_configure',
-          'llmo/can_view',
+        expect(res.body.items).to.be.an('array').with.lengthOf(0);
+      });
+
+      it('PATCH rejects a partial role and preserves the previous capabilities', async () => {
+        const http = getHttpClient();
+        const created = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId: USER_SUBJECT,
+          resourceType: 'brand',
+          resourceId: BRAND_RESOURCE_ID_2,
+          grantedCapabilities: LLMO_CAPS,
+        });
+        expect(created.status).to.equal(201);
+        const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: ['llmo/can_view', 'llmo/can_configure'],
+        });
+        expect(patched.status).to.equal(400);
+        const listed = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${BRAND_RESOURCE_ID_2}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+      });
+
+      it('GET /product/capabilities exposes the four roles only for LLMO', async () => {
+        const http = getHttpClient();
+        const llmo = await http.facsManager.get('/product/capabilities', { 'x-product': 'llmo' });
+        expect(llmo.status).to.equal(200);
+        expect(llmo.body.roles.map(({ id }) => id)).to.deep.equal([
+          'brand-admin', 'brand-deployer', 'brand-editor', 'brand-viewer',
         ]);
+        const aso = await http.facsManager.get('/product/capabilities', { 'x-product': 'aso' });
+        expect(aso.status).to.equal(200);
+        expect(aso.body).not.to.have.property('roles');
       });
     });
 
@@ -760,7 +1074,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           subjectId: USER_SUBJECT,
           resourceType: 'brand',
           resourceId: BRAND_RESOURCE_ID_3,
-          grantedCapabilities: ['llmo/can_configure'],
+          grantedCapabilities: LLMO_CAPS,
         });
         expect(res.status).to.equal(201);
         expectMappingDto(res.body);
@@ -768,9 +1082,11 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(res.body.product).to.equal('LLMO');
         expect(res.body.subjectId).to.equal(USER_SUBJECT);
         expect(res.body.resourceId).to.equal(BRAND_RESOURCE_ID_3);
-        // can_view baseline is auto-injected alongside the requested capability.
         expect(res.body.grantedCapabilities)
-          .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+          .to.have.members(LLMO_CAPS);
+        const memberWrite = semrushRbacMock.requests.find(({ method }) => method === 'POST');
+        expect(memberWrite.pathname)
+          .to.contain(`/workspaces/${STATE_ACCESS_MAPPINGS_WORKSPACE_ID}/members`);
       });
 
       it('upserts a duplicate for the same payload org/subject/resource (200)', async () => {
@@ -782,12 +1098,48 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           subjectId: USER_SUBJECT,
           resourceType: 'brand',
           resourceId: BRAND_RESOURCE_ID_3,
-          grantedCapabilities: ['llmo/can_deploy'],
+          grantedCapabilities: LLMO_CAPS_UPDATED,
         });
         expect(res.status).to.equal(200);
         expect(res.body.imsOrgId).to.equal(TRIAL_CUSTOMER_ORG);
         expect(res.body.grantedCapabilities)
-          .to.have.members(['llmo/can_deploy', 'llmo/can_view']);
+          .to.have.members(LLMO_CAPS_UPDATED);
+      });
+
+      it('persists an admin role reduction before workspace cleanup fails', async () => {
+        const http = getHttpClient();
+        const mappingId = 'aa000006-0000-4000-8000-000000000006';
+        const subjectId = 'admincleanup@AdobeID';
+        await seedMapping({
+          id: mappingId,
+          subjectId,
+          resourceId: BRAND_WITHOUT_SUB_WORKSPACE_ID,
+          grantedCapabilities: LLMO_CAPS_UPDATED,
+        });
+
+        const res = await http.admin.post(ADMIN_BASE, {
+          imsOrgId: ORG_1_IMS_ORG_ID,
+          product: 'LLMO',
+          subjectType: 'user',
+          subjectId,
+          resourceType: 'brand',
+          resourceId: BRAND_WITHOUT_SUB_WORKSPACE_ID,
+          grantedCapabilities: LLMO_CAPS,
+        });
+
+        expect(res.status).to.equal(409);
+        expect(res.body).to.include({
+          id: mappingId,
+          message: 'Capabilities saved locally; Semrush cleanup requires manual reconciliation: Brand has no active Semrush sub-workspace',
+        });
+        const listed = await http.admin.get(
+          `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
+        );
+        expect(listed.status).to.equal(200);
+        const persisted = listed.body.items.find(({ id }) => id === mappingId);
+        expect(persisted).to.be.an('object');
+        expect(persisted.grantedCapabilities).to.have.members(LLMO_CAPS);
+        expect(semrushRbacMock.requests).to.have.lengthOf(0);
       });
 
       it('400s when the payload is missing product', async () => {
@@ -825,7 +1177,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
       // through ORG_1's audit-logs endpoint. We filter by the fresh mappingId to
       // isolate from the seeded audit rows.
       const AUDIT_BASE = `/organizations/${ORG_1_ID}/permission/audit-logs`;
-      const AUDIT_RESOURCE_ID = 'a1d17000-0000-4000-8000-000000000001';
+      const AUDIT_RESOURCE_ID = BRAND_1_ID;
       let mappingId;
 
       before(() => resetData());
@@ -888,7 +1240,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           subjectId: 'workspaceuser@AdobeID',
           resourceType: 'brand',
           resourceId: MANAGED_BRAND_ID,
-          grantedCapabilities: ['llmo/can_view', 'llmo/can_configure'],
+          grantedCapabilities: LLMO_CAPS,
         });
         expect(res.status).to.equal(201);
         expect(res.body.resourceId).to.equal(MANAGED_BRAND_ID);
@@ -914,7 +1266,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           subjectId: 'workspaceuser@AdobeID',
           resourceType: 'brand',
           resourceId: MANAGED_BRAND_ID,
-          grantedCapabilities: ['llmo/can_manage_users'],
+          grantedCapabilities: LLMO_ADMIN_CAPS,
         });
         expect(res.status).to.equal(403);
       });
@@ -947,6 +1299,11 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
 
       it('PATCH edits a binding on the managed resource (200)', async () => {
         const http = getHttpClient();
+        semrushRbacMock.seedMember(
+          STATE_ACCESS_MAPPINGS_MANAGED_WORKSPACE_ID,
+          'workspaceuser@example.com',
+          'role/workspace/editor',
+        );
         const res = await http.brandManager.patch(`${BASE}/${managedMappingId}`, {
           grantedCapabilities: ['llmo/can_view'],
         });

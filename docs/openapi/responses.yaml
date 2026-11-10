@@ -216,6 +216,23 @@ semrush-admin-rate-limited-head:
       $ref: './headers.yaml#/xError'
 '502-ims-membership':
   description: IMS organization-membership verification failed or timed out. No capabilities were persisted.
+'502-brand-role-sync':
+  description: |
+    IMS membership or synchronization preflight failed before persistence, or
+    Semrush synchronization failed after capabilities were saved. The message
+    distinguishes these cases. Post-save synchronization failures include the
+    mapping id and require retrying the same request or manual reconciliation;
+    they are not success. Reductions and revokes persist locally before preflight,
+    so transient lookup failures also return this post-save response. Deterministic
+    workspace/identity cleanup failures instead return409; missing configuration
+    returns503. These responses also identify the already-saved mapping.
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/StateAccessMappingMutationError'
+      examples:
+        savedButUnsynchronized:
+          $ref: './examples.yaml#/BrandRoleSyncFailure'
 '503':
   description: Service Unavailable.
   headers:

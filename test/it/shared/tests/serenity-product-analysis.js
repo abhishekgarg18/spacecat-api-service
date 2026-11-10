@@ -16,12 +16,12 @@ import { createRequire } from 'node:module';
 import sinon from 'sinon';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
+import { ImsClient, ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import {
   ORG_1_ID, ORG_2_ID, BRAND_1_ID, SERENITY_MOCK_WORKSPACE_ID,
   SERENITY_MOCK_PROJECT_ID, SERENITY_ORG_PARENT_WS_ID,
 } from '../seed-ids.js';
-import { createUserToken } from '../auth.js';
+import { createFacsSubjectToken, createUserToken } from '../auth.js';
 import { createHttpClient } from '../http-client.js';
 import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
 import { loadBundledSpec } from '../../../openapi-contract/_lib/openapi-loader.js';
@@ -35,6 +35,7 @@ import {
 import { parseProductAnalysisQuery } from '../../../../src/support/elements/product-analysis-query.js';
 import { clearBrandWorkspaceCache, clearWorkspaceCache } from '../../../../src/support/serenity/workspace-resolver.js';
 import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
+import { startSemrushRbacMock, trustSemrushRbacMock } from '../helpers/semrush-rbac-mock.js';
 
 // FACS owns a separately pinned LD dependency. Stub its actual instance, not the root SDK.
 const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
@@ -342,30 +343,61 @@ export default function productAnalysisIntegrationTests(getHttpClient, resetData
     });
 
     it('enforces real brand-scoped FACS state grants and revocation on every dispatch', async () => {
-      await fixture('POST', 'facs_access_mappings', {
-        id: 'ee000000-0000-4000-8000-000000000001',
-        subject_type: 'user',
-        subject_id: 'test-user@example.com',
-        resource_type: 'brand',
-        resource_id: BRAND_1_ID,
-        ims_org_id: 'AAAAAAAABBBBBBBBCCCCCCCC@AdobeOrg',
-        product: 'LLMO',
-        granted_capabilities: ['llmo/can_view'],
-        created_by: 'seed',
-      });
-      for (const [endpoint, query] of modes) {
-        expect((await read(deniedInteractive, endpoint, query)).status).to.equal(200);
+      const rbacMock = await startSemrushRbacMock();
+      try {
+        trustSemrushRbacMock(sandbox);
+        const subjectId = 's09grantee123@AdobeID';
+        const email = 's09-grantee@example.com';
+        const membership = sandbox.stub(ImsClient.prototype, 'getImsAdminOrganizations')
+          .resolves([{ orgRef: 'AAAAAAAABBBBBBBBCCCCCCCC@AdobeOrg' }]);
+        const profile = sandbox.stub(ImsClient.prototype, 'getImsAdminProfile').resolves({ email });
+        const { baseUrl, tokens } = getContext();
+        const clients = createHttpClient(baseUrl, {
+          ...tokens,
+          user: await createFacsSubjectToken({ sub: subjectId, trialEmail: 'test-trial@example.com' }),
+        });
+        const scopedReader = {
+          get: (path, headers) => clients.user.get(path, {
+            'x-promise-token': encodeURIComponent('it promise/token'), ...headers,
+          }),
+        };
+        expect((await read(scopedReader, 'dashboard')).status).to.equal(403);
+        const created = await getHttpClient().facsManager.post('/state/access-mappings', {
+          subjectType: 'user',
+          subjectId,
+          resourceType: 'brand',
+          resourceId: BRAND_1_ID,
+          grantedCapabilities: ['llmo/can_view'],
+        });
+        expect(created.status).to.equal(201);
+        expect(membership.calledOnce).to.equal(true);
+        expect(profile.calledWith(subjectId)).to.equal(true);
+        expect(rbacMock.requests.find(({ method }) => method === 'POST')).to.include({
+          pathname: `/apis/v4/entsol/user-manager/v0/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/members`,
+        }).and.have.property('body').that.deep.equals({
+          members: [email], role: 'role/workspace/viewer',
+        });
+        for (const [endpoint, query] of modes) {
+          expect((await read(scopedReader, endpoint, query)).status).to.equal(200);
+        }
+        membership.resetHistory();
+        const revoked = await getHttpClient().facsManager.delete(`/state/access-mappings/${created.body.id}`);
+        expect(revoked.status).to.equal(200);
+        expect(revoked.body.grantedCapabilities).to.deep.equal([]);
+        expect(membership.called).to.equal(false);
+        expect(rbacMock.requests.find(({ method }) => method === 'DELETE')).to.include({
+          pathname: `/apis/v4/entsol/user-manager/v0/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/members`,
+        }).and.have.property('body').that.deep.equals({ members: [email] });
+        calls.length = 0;
+        exchanges.length = 0;
+        for (const [endpoint, query] of modes) {
+          expect((await read(scopedReader, endpoint, query)).status).to.equal(403);
+        }
+        expect(calls).to.deep.equal([]);
+        expect(exchanges).to.deep.equal([]);
+      } finally {
+        await rbacMock.close();
       }
-      const revoked = await getHttpClient().facsManager.delete('/state/access-mappings/ee000000-0000-4000-8000-000000000001');
-      expect(revoked.status).to.equal(200);
-      expect(revoked.body.grantedCapabilities).to.deep.equal([]);
-      calls.length = 0;
-      exchanges.length = 0;
-      for (const [endpoint, query] of modes) {
-        expect((await read(deniedInteractive, endpoint, query)).status).to.equal(403);
-      }
-      expect(calls).to.deep.equal([]);
-      expect(exchanges).to.deep.equal([]);
     });
     it('fetches only the selected table and preserves failed null blocks', async () => {
       const page = await getHttpClient().s2sSentimentRead.get(`${base}/dashboard?section=performance&view=start-end&limit=2&offset=5`);

@@ -27,6 +27,9 @@ const CALLER_ORG_CANONICAL = 'CUST-ORG-001@AdobeOrg';
 const CALLER_USER = 'userabc@AdobeID';
 const VALID_UUID_RES = '11111111-2222-4333-9444-555555555555';
 const VALID_UUID_MAPPING = 'aaaaaaaa-bbbb-4ccc-9ddd-eeeeeeeeeeee';
+const EDITOR_CAPS = ['llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure'];
+const DEPLOYER_CAPS = [...EDITOR_CAPS, 'llmo/can_deploy'];
+const ADMIN_CAPS = [...DEPLOYER_CAPS, 'llmo/can_manage_users'];
 
 function makeRow(overrides = {}) {
   return {
@@ -143,6 +146,11 @@ describe('StateAccessMappingsController', () => {
       '../../src/support/brand-user-notification.js': {
         notifyBrandUser: notification.notifyBrandUser,
       },
+      // Semrush synchronization is exercised by the dedicated role-sync suites.
+      '../../src/support/brand-role-sync.js': {
+        isBrandRoleSyncTarget: () => false,
+        prepareBrandRoleSync: async () => async () => {},
+      },
     });
     sharedControllerFactory = controllerModule.default;
   });
@@ -156,7 +164,7 @@ describe('StateAccessMappingsController', () => {
       updateFacsAccessMappingCapabilities: moduleSandbox.stub().resolves(null),
       listFacsAccessMappingAuditEvents: moduleSandbox.stub().resolves([]),
       insertFacsAccessMappingAuditEvent: moduleSandbox.stub().resolves({}),
-      getFacsAccessMappingById: moduleSandbox.stub().resolves(null),
+      getFacsAccessMappingById: moduleSandbox.stub().resolves(makeRow()),
       getResourceImsOrgId: moduleSandbox.stub().resolves(CALLER_ORG_CANONICAL),
       requirePostgrestForFacsMappings: () => null,
       isValidGroupSubjectId: (value) => typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value),
@@ -360,9 +368,9 @@ describe('StateAccessMappingsController', () => {
       }]);
     });
 
-    it('uses persisted baseline View and false booleans for capabilities not granted', async () => {
-      ctx.data.grantedCapabilities = ['llmo/can_configure'];
-      row.granted_capabilities = ['llmo/can_configure', 'llmo/can_view'];
+    it('uses persisted Editor role and false booleans for capabilities not granted', async () => {
+      ctx.data.grantedCapabilities = EDITOR_CAPS;
+      row.granted_capabilities = EDITOR_CAPS;
       const { Controller } = await loadController(supportStubs, notificationStubs);
       const res = await Controller(ctx).createMapping(ctx);
 
@@ -371,7 +379,7 @@ describe('StateAccessMappingsController', () => {
       expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
         can_view: true,
         can_configure: true,
-        can_onboard: false,
+        can_onboard: true,
         can_deploy: false,
         can_manage_users: false,
       });
@@ -941,12 +949,8 @@ describe('StateAccessMappingsController', () => {
 
     it('emails after refilling a duplicate whose capability set is empty', async () => {
       ctx.data.role = 'deployer';
-      const updated = makeRow({
-        granted_capabilities: [
-          'llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure', 'llmo/can_deploy',
-        ],
-      });
-      ctx.data.grantedCapabilities = updated.granted_capabilities;
+      const updated = makeRow({ granted_capabilities: DEPLOYER_CAPS });
+      ctx.data.grantedCapabilities = DEPLOYER_CAPS;
       supportStubs.createFacsAccessMappings.resolves({
         created: [], skipped: [{ reason: 'duplicate' }],
       });
@@ -974,8 +978,8 @@ describe('StateAccessMappingsController', () => {
     });
 
     it('preserves a successful duplicate POST response when notification delivery fails', async () => {
-      ctx.data.grantedCapabilities = ['llmo/can_deploy'];
-      row.granted_capabilities = ['llmo/can_view', 'llmo/can_deploy'];
+      ctx.data.grantedCapabilities = DEPLOYER_CAPS;
+      row.granted_capabilities = DEPLOYER_CAPS;
       supportStubs.createFacsAccessMappings.resolves({
         created: [], skipped: [{ reason: 'duplicate' }],
       });
@@ -989,7 +993,7 @@ describe('StateAccessMappingsController', () => {
 
       expect(res.status).to.equal(200);
       expect((await res.json()).grantedCapabilities)
-        .to.deep.equal(['llmo/can_view', 'llmo/can_deploy']);
+        .to.deep.equal(DEPLOYER_CAPS);
       expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
       expect(ctx.log.error.calledWithMatch(
         { mappingId: row.id },
@@ -1046,10 +1050,8 @@ describe('StateAccessMappingsController', () => {
     it('emails persisted PATCH capabilities after verifying membership before the write', async () => {
       ctx.data.role = 'deployer';
       ctx.params = { id: VALID_UUID_MAPPING };
-      row.granted_capabilities = [
-        'llmo/can_deploy', 'llmo/can_view', 'llmo/can_onboard', 'llmo/can_configure',
-      ];
-      ctx.data.grantedCapabilities = row.granted_capabilities;
+      ctx.data.grantedCapabilities = DEPLOYER_CAPS;
+      row.granted_capabilities = DEPLOYER_CAPS;
       supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(makeRow());
       supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
       const { Controller } = await loadController(supportStubs, notificationStubs);
@@ -1081,39 +1083,38 @@ describe('StateAccessMappingsController', () => {
       });
     });
 
-    it('notifies when PATCH swaps capabilities without changing the set size', async () => {
+    it('notifies when PATCH replaces a legacy set with a supported role', async () => {
       ctx.params = { id: VALID_UUID_MAPPING };
-      ctx.data.grantedCapabilities = ['llmo/can_deploy'];
+      ctx.data.grantedCapabilities = DEPLOYER_CAPS;
       supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(makeRow({
         granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
       }));
-      row.granted_capabilities = ['llmo/can_view', 'llmo/can_deploy'];
+      row.granted_capabilities = DEPLOYER_CAPS;
       supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
       const { Controller } = await loadController(supportStubs, notificationStubs);
       const res = await Controller(ctx).patchMapping(ctx);
 
       expect(res.status).to.equal(200);
       expect((await res.json()).grantedCapabilities)
-        .to.deep.equal(['llmo/can_view', 'llmo/can_deploy']);
+        .to.deep.equal(DEPLOYER_CAPS);
       expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
       expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
         can_view: true,
-        can_configure: false,
+        can_configure: true,
         can_deploy: true,
       });
     });
 
     [
-      { title: 'identical capabilities', requested: ['llmo/can_view', 'llmo/can_configure'] },
-      { title: 'reordered capabilities', requested: ['llmo/can_configure', 'llmo/can_view'] },
-      { title: 'duplicate capabilities', requested: ['llmo/can_configure', 'llmo/can_configure', 'llmo/can_view'] },
-      { title: 'an omitted baseline View', requested: ['llmo/can_configure'] },
+      { title: 'identical capabilities', requested: EDITOR_CAPS },
+      { title: 'reordered capabilities', requested: [...EDITOR_CAPS].reverse() },
+      { title: 'duplicate capabilities', requested: [...EDITOR_CAPS, 'llmo/can_configure'] },
     ].forEach(({ title, requested }) => {
       it(`does not notify on POST with ${title}; active duplicates return 409 without a write`, async () => {
         ctx.data.role = 'editor';
         ctx.data.grantedCapabilities = requested;
         const existing = makeRow({
-          granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
+          granted_capabilities: EDITOR_CAPS,
         });
         supportStubs.createFacsAccessMappings.resolves({
           created: [], skipped: [{ reason: 'duplicate' }],
@@ -1129,7 +1130,7 @@ describe('StateAccessMappingsController', () => {
         expect(supportStubs.updateFacsAccessMappingCapabilities.called).to.equal(false);
         expect(stubs.insertFacsAccessMappingAuditEvent.called).to.equal(false);
         expect(existing.granted_capabilities)
-          .to.deep.equal(['llmo/can_view', 'llmo/can_configure']);
+          .to.deep.equal(EDITOR_CAPS);
         expect(ctx.imsClient.getImsAdminOrganizations.calledOnce).to.equal(true);
         expect(ctx.dataAccess.Organization.findByImsOrgId.called).to.equal(false);
         expect(notificationStubs.getBrandIdentity.called).to.equal(false);
@@ -1142,9 +1143,9 @@ describe('StateAccessMappingsController', () => {
         ctx.params = { id: VALID_UUID_MAPPING };
         ctx.data.grantedCapabilities = requested;
         const existing = makeRow({
-          granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
+          granted_capabilities: EDITOR_CAPS,
         });
-        row.granted_capabilities = ['llmo/can_configure', 'llmo/can_view'];
+        row.granted_capabilities = [...EDITOR_CAPS].reverse();
         supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(existing);
         supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
         const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
@@ -1152,7 +1153,7 @@ describe('StateAccessMappingsController', () => {
 
         expect(res.status).to.equal(200);
         expect((await res.json()).grantedCapabilities)
-          .to.have.members(['llmo/can_view', 'llmo/can_configure']);
+          .to.have.members(EDITOR_CAPS);
         expect(ctx.imsClient.getImsAdminOrganizations.calledOnce).to.equal(true);
         expect(ctx.imsClient.getImsAdminOrganizations.calledBefore(
           supportStubs.updateFacsAccessMappingCapabilities,
@@ -2447,7 +2448,7 @@ describe('StateAccessMappingsController', () => {
       expect(body.compositeKeyValue1).to.equal('all');
     });
 
-    it('injects the baseline can_view when the request omits it', async () => {
+    it('rejects an incomplete LLMO role without injecting baseline View', async () => {
       const created = makeRow();
       const createStub = sinon.stub().resolves({ created: [created], skipped: [] });
       const { Controller } = await loadController({ createFacsAccessMappings: createStub });
@@ -2455,10 +2456,8 @@ describe('StateAccessMappingsController', () => {
         body: { ...validBody, grantedCapabilities: ['llmo/can_configure'] },
       });
       const res = await Controller(ctx).createMapping(ctx);
-      expect(res.status).to.equal(201);
-      // The stored set is the request set PLUS the baseline llmo/can_view.
-      expect(createStub.firstCall.args[1].grantedCapabilities)
-        .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+      expect(res.status).to.equal(400);
+      expect(createStub.called).to.equal(false);
     });
 
     it('does not duplicate can_view when the request already includes it', async () => {
@@ -2466,7 +2465,7 @@ describe('StateAccessMappingsController', () => {
       const createStub = sinon.stub().resolves({ created: [created], skipped: [] });
       const { Controller } = await loadController({ createFacsAccessMappings: createStub });
       const ctx = makeContext({
-        body: { ...validBody, grantedCapabilities: ['llmo/can_view', 'llmo/can_configure'] },
+        body: { ...validBody, grantedCapabilities: EDITOR_CAPS },
       });
       await Controller(ctx).createMapping(ctx);
       const stored = createStub.firstCall.args[1].grantedCapabilities;
@@ -2492,13 +2491,13 @@ describe('StateAccessMappingsController', () => {
       expect(event.actorId).to.equal(CALLER_USER);
     });
 
-    it('audits the persisted capabilities incl. the auto-injected can_view', async () => {
+    it('audits the complete persisted Editor role', async () => {
       const row = makeRow();
       const { Controller, stubs } = await loadController({
         createFacsAccessMappings: sinon.stub().resolves({ created: [row], skipped: [] }),
       });
       const ctx = makeContext({
-        body: { ...validBody, grantedCapabilities: ['llmo/can_configure'] },
+        body: { ...validBody, grantedCapabilities: EDITOR_CAPS },
       });
       const res = await Controller(ctx).createMapping(ctx);
       expect(res.status).to.equal(201);
@@ -2506,6 +2505,7 @@ describe('StateAccessMappingsController', () => {
       // Records what the subject actually received, not the raw request.
       expect(event.grantedCapabilities).to.have.members([
         'llmo/can_configure',
+        'llmo/can_onboard',
         'llmo/can_view',
       ]);
     });
@@ -2534,7 +2534,7 @@ describe('StateAccessMappingsController', () => {
         updateFacsAccessMappingCapabilities: updateStub,
       });
       const ctx = makeContext({
-        body: { ...validBody, grantedCapabilities: ['llmo/can_configure'] },
+        body: { ...validBody, grantedCapabilities: EDITOR_CAPS },
       });
       const res = await Controller(ctx).createMapping(ctx);
       expect(res.status).to.equal(409);
@@ -2552,7 +2552,7 @@ describe('StateAccessMappingsController', () => {
       });
       const updated = makeRow({
         id: 'pre-existing-id',
-        granted_capabilities: ['llmo/can_configure', 'llmo/can_view'],
+        granted_capabilities: EDITOR_CAPS,
       });
       const updateStub = sinon.stub().resolves(updated);
       const { Controller } = await loadController({
@@ -2564,12 +2564,12 @@ describe('StateAccessMappingsController', () => {
         updateFacsAccessMappingCapabilities: updateStub,
       });
       const ctx = makeContext({
-        body: { ...validBody, grantedCapabilities: ['llmo/can_configure'] },
+        body: { ...validBody, grantedCapabilities: EDITOR_CAPS },
       });
       const res = await Controller(ctx).createMapping(ctx);
       expect(res.status).to.equal(200);
       expect((await res.json()).grantedCapabilities)
-        .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+        .to.have.members(EDITOR_CAPS);
       expect(updateStub.calledOnce).to.be.true;
     });
 
@@ -2580,7 +2580,7 @@ describe('StateAccessMappingsController', () => {
       });
       const updated = makeRow({
         id: 'pre-existing-id',
-        granted_capabilities: ['llmo/can_configure', 'llmo/can_view'],
+        granted_capabilities: EDITOR_CAPS,
       });
       const updateStub = sinon.stub().resolves(updated);
       const { Controller } = await loadController({
@@ -2592,13 +2592,13 @@ describe('StateAccessMappingsController', () => {
         updateFacsAccessMappingCapabilities: updateStub,
       });
       const ctx = makeContext({
-        body: { ...validBody, grantedCapabilities: ['llmo/can_configure'] },
+        body: { ...validBody, grantedCapabilities: EDITOR_CAPS },
       });
       const res = await Controller(ctx).createMapping(ctx);
 
       expect(res.status).to.equal(200);
       expect((await res.json()).grantedCapabilities)
-        .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+        .to.have.members(EDITOR_CAPS);
       expect(updateStub.calledOnce).to.be.true;
     });
 
@@ -2957,16 +2957,15 @@ describe('StateAccessMappingsController', () => {
       expect(createStub.firstCall.args[1].imsOrgId).to.equal('BARE-TRIAL-ORG@AdobeOrg');
     });
 
-    it('injects the baseline can_view when the request omits it', async () => {
+    it('rejects an incomplete admin role before persisting', async () => {
       const createStub = sinon.stub().resolves({ created: [adminRow()], skipped: [] });
       const { Controller } = await loadController({ createFacsAccessMappings: createStub });
       const ctx = makeContext({
         isAdmin: true, body: { ...adminBody, grantedCapabilities: ['llmo/can_configure'] },
       });
       const res = await Controller(ctx).adminCreateMapping(ctx);
-      expect(res.status).to.equal(201);
-      expect(createStub.firstCall.args[1].grantedCapabilities)
-        .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+      expect(res.status).to.equal(400);
+      expect(createStub.called).to.equal(false);
     });
 
     it('lets an admin grant can_manage_users (no FACS-layer gate on this surface)', async () => {
@@ -2975,7 +2974,7 @@ describe('StateAccessMappingsController', () => {
       const ctx = makeContext({
         isAdmin: true,
         facsPermissions: [],
-        body: { ...adminBody, grantedCapabilities: ['llmo/can_manage_users'] },
+        body: { ...adminBody, grantedCapabilities: ADMIN_CAPS },
       });
       const res = await Controller(ctx).adminCreateMapping(ctx);
       expect(res.status).to.equal(201);
@@ -3115,7 +3114,7 @@ describe('StateAccessMappingsController', () => {
       const ctx = makeContext({
         pathParams: { id: VALID_UUID_MAPPING },
         body: {
-          grantedCapabilities: ['llmo/can_configure'],
+          grantedCapabilities: EDITOR_CAPS,
           updatedAt: currentUpdatedAt,
         },
       });
@@ -3157,7 +3156,7 @@ describe('StateAccessMappingsController', () => {
       expect(stubs.updateFacsAccessMappingCapabilities.called).to.be.false;
     });
 
-    it('injects the baseline can_view when the request omits it', async () => {
+    it('rejects an incomplete PATCH role before persisting', async () => {
       const updated = makeRow({ granted_capabilities: ['llmo/can_configure', 'llmo/can_view'] });
       const updateStub = sinon.stub().resolves(updated);
       const { Controller } = await loadController({
@@ -3169,13 +3168,12 @@ describe('StateAccessMappingsController', () => {
         body: { grantedCapabilities: ['llmo/can_configure'] },
       });
       const res = await Controller(ctx).patchMapping(ctx);
-      expect(res.status).to.equal(200);
-      expect(updateStub.firstCall.args[1].grantedCapabilities)
-        .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+      expect(res.status).to.equal(400);
+      expect(updateStub.called).to.equal(false);
     });
 
     it('returns 200 with the updated row (via the capability-edit RPC helper)', async () => {
-      const updated = makeRow({ granted_capabilities: ['llmo/can_view', 'llmo/can_configure'] });
+      const updated = makeRow({ granted_capabilities: EDITOR_CAPS });
       const updateStub = sinon.stub().resolves(updated);
       const { Controller, stubs } = await loadController({
         getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
@@ -3183,28 +3181,28 @@ describe('StateAccessMappingsController', () => {
       });
       const ctx = makeContext({
         pathParams: { id: VALID_UUID_MAPPING },
-        body: { grantedCapabilities: ['llmo/can_view', 'llmo/can_configure'] },
+        body: { grantedCapabilities: EDITOR_CAPS },
       });
       const res = await Controller(ctx).patchMapping(ctx);
       expect(res.status).to.equal(200);
       const body = await res.json();
-      expect(body.grantedCapabilities).to.deep.equal(['llmo/can_view', 'llmo/can_configure']);
+      expect(body.grantedCapabilities).to.deep.equal(EDITOR_CAPS);
       // Helper invoked with org + product scope and the new capability set.
       expect(stubs.updateFacsAccessMappingCapabilities.calledOnce).to.be.true;
       const args = stubs.updateFacsAccessMappingCapabilities.firstCall.args[1];
       expect(args).to.include({ id: VALID_UUID_MAPPING, product: 'LLMO' });
-      expect(args.grantedCapabilities).to.deep.equal(['llmo/can_view', 'llmo/can_configure']);
+      expect(args.grantedCapabilities).to.deep.equal(EDITOR_CAPS);
     });
 
     it('emits an update_capabilities audit event (allow) on success', async () => {
-      const updated = makeRow({ granted_capabilities: ['llmo/can_view', 'llmo/can_configure'] });
+      const updated = makeRow({ granted_capabilities: EDITOR_CAPS });
       const { Controller, stubs } = await loadController({
         getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
         updateFacsAccessMappingCapabilities: sinon.stub().resolves(updated),
       });
       const ctx = makeContext({
         pathParams: { id: VALID_UUID_MAPPING },
-        body: { grantedCapabilities: ['llmo/can_view', 'llmo/can_configure'] },
+        body: { grantedCapabilities: EDITOR_CAPS },
       });
       const res = await Controller(ctx).patchMapping(ctx);
       expect(res.status).to.equal(200);
@@ -3215,18 +3213,18 @@ describe('StateAccessMappingsController', () => {
         outcome: 'allow',
         mappingId: updated.id,
       });
-      expect(event.grantedCapabilities).to.deep.equal(['llmo/can_view', 'llmo/can_configure']);
+      expect(event.grantedCapabilities).to.deep.equal(EDITOR_CAPS);
     });
 
-    it('audits the persisted capabilities incl. the auto-injected can_view', async () => {
-      const updated = makeRow({ granted_capabilities: ['llmo/can_configure', 'llmo/can_view'] });
+    it('audits the complete persisted Editor role on PATCH', async () => {
+      const updated = makeRow({ granted_capabilities: EDITOR_CAPS });
       const { Controller, stubs } = await loadController({
         getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
         updateFacsAccessMappingCapabilities: sinon.stub().resolves(updated),
       });
       const ctx = makeContext({
         pathParams: { id: VALID_UUID_MAPPING },
-        body: { grantedCapabilities: ['llmo/can_configure'] },
+        body: { grantedCapabilities: EDITOR_CAPS },
       });
       const res = await Controller(ctx).patchMapping(ctx);
       expect(res.status).to.equal(200);
@@ -3234,6 +3232,7 @@ describe('StateAccessMappingsController', () => {
       // Records what the subject actually received, not the raw request.
       expect(event.grantedCapabilities).to.have.members([
         'llmo/can_configure',
+        'llmo/can_onboard',
         'llmo/can_view',
       ]);
     });
@@ -3699,7 +3698,7 @@ describe('StateAccessMappingsController', () => {
       subjectId: 'someone@AdobeID',
       resourceType: 'brand',
       resourceId: VALID_UUID_RES,
-      grantedCapabilities: ['llmo/can_view', 'llmo/can_manage_users'],
+      grantedCapabilities: ADMIN_CAPS,
     };
 
     it('createMapping 403s when a state-layer manager grants can_manage_users', async () => {
@@ -3763,7 +3762,7 @@ describe('StateAccessMappingsController', () => {
         facsPermissions: [],
         isAdmin: false,
         pathParams: { id: VALID_UUID_MAPPING },
-        body: { grantedCapabilities: ['llmo/can_view', 'llmo/can_manage_users'] },
+        body: { grantedCapabilities: ADMIN_CAPS },
       });
       const res = await Controller(ctx).patchMapping(ctx);
       expect(res.status).to.equal(403);
@@ -3801,6 +3800,8 @@ describe('StateAccessMappingsController', () => {
             'llmo/can_view',
             'llmo/can_manage_users',
             'llmo/can_configure',
+            'llmo/can_onboard',
+            'llmo/can_deploy',
           ],
         },
       });
@@ -3825,7 +3826,7 @@ describe('StateAccessMappingsController', () => {
         facsPermissions: ['llmo/can_manage_users'],
         isAdmin: false,
         pathParams: { id: VALID_UUID_MAPPING },
-        body: { grantedCapabilities: ['llmo/can_view', 'llmo/can_manage_users'] },
+        body: { grantedCapabilities: ADMIN_CAPS },
       });
       const res = await Controller(ctx).patchMapping(ctx);
       expect(res.status).to.equal(200);
@@ -3842,7 +3843,7 @@ describe('StateAccessMappingsController', () => {
         // caller permitted to grant can_manage_users (hybrid-model §8.3).
         facsPermissions: ['llmo/can_manage_users'],
         isAdmin: false,
-        body: { ...manageBody, grantedCapabilities: ['llmo/can_manage_users'] },
+        body: { ...manageBody, grantedCapabilities: ADMIN_CAPS },
       });
       const res = await Controller(ctx).createMapping(ctx);
       expect(res.status).to.equal(201);

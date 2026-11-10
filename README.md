@@ -190,6 +190,125 @@ $ npm install @adobe/spacecat-api-service
 
 See the [API documentation](docs/API.md).
 
+### LLMO role-driven access and Semrush synchronization (LLMO-8116)
+
+`GET /product/capabilities` with `x-product: llmo` includes assignable `roles`
+alongside the capability catalog. Each descriptor contains `id`, `name`,
+`capabilities`, and a provisional `semrushRole`. Brand Admin is only assignable
+by admins/FACS managers; existing management authorization remains in force.
+
+| Role | Exact capabilities (prefix each with `llmo/`) | Provisional Semrush role |
+| --- | --- | --- |
+| Brand Admin | can_view, can_onboard, can_configure, can_deploy, can_manage_users | role/workspace/admin |
+| Brand Deployer | can_view, can_onboard, can_configure, can_deploy | role/workspace/editor |
+| Brand Editor | can_view, can_onboard, can_configure | role/workspace/editor |
+| Brand Viewer | can_view | role/workspace/viewer |
+
+POST, admin provisioning, and PATCH require an exact LLMO role capability set;
+partial sets, missing View, and unknown capabilities return `400` before mutation
+or recipient lookup. Order and duplicates do not matter. Clients still send
+`grantedCapabilities`; the DB still stores capabilities only. ASO and other
+products retain their existing contracts. Legacy partial grants remain readable
+and revocable but must be replaced with a complete role when edited.
+
+The public resolver in `src/support/product-role-resolver.js` exports
+`getProductRoles(product)`, `getRoleCapabilities(product, roleId)`,
+`getExactRole(product, capabilities)`, and `getBestFitRole(product, capabilities)`.
+Use uppercase product codes. Unsupported products return `[]` for the catalog
+and `null` for resolutions; unknown roles and no-fit sets also return `null`.
+Returned descriptors/arrays are independent copies. Best fit selects the largest
+complete role whose **entire** capability set is a subset of the input; it never
+elevates access and is not used to accept invalid writes.
+
+**Direct-grants-only synchronization:** POST (including admin upserts), PATCH and
+DELETE synchronize direct LLMO user-brand bindings. The client is initialized in
+`src/index.js` by `semrushRbacClientWrapper` (like the IMS/Slack clients) via
+`SemrushRbacClient.createFrom(context)` and exposed as `context.semrushRbacClient`.
+If configuration is missing, grants/upgrades fail with an explicit `503` before
+capabilities are written. Reductions and revokes persist locally first and return
+an explicit cleanup error if Semrush reconciliation cannot complete. Required runtime configuration:
+
+| Environment variable | Requirement |
+| --- | --- |
+| `SEMRUSH_S2S_HOST` | Required; configured HTTPS gateway origin, no hardcoded host fallback |
+| `STYX_CLIENT_ID` | Required; S2S client ID from runtime secret configuration |
+| `STYX_CLIENT_SECRET` | Required; S2S client secret from runtime secret configuration |
+| `STYX_SCOPES` | Required; OAuth scopes |
+
+Supply these through the existing Vault-backed `context.env` mechanism, never
+source files. There is no `config/default.json` in this repository; root
+`default.json` configures Renovate, not runtime behavior.
+
+Workspace resolution uses the tenant-scoped brand's
+`brands.semrush_sub_workspace_id`, never the organization's parent
+`semrushWorkspaceId`. Recipient email comes from IMS Admin profile, not input.
+Missing/deleted/unbound brands or a parent-workspace binding return `409` before
+either grant/upgrade write. Complete state-layer discovery rejects any active org/group
+inheritance on that brand with `409` before grants/upgrades; the service cannot determine
+which groups the recipient belongs to, so a group row is conservatively blocking.
+Org/group mutations remain local state operations (with the same exact-role
+validation for LLMO) and are **not propagated to Semrush**. The recipient's JWT-wide FACS grants are not available
+here; the caller's JWT is never substituted for them.
+
+After grant/upgrade preflight, capabilities persist first and remain authoritative.
+Strict capability-subset PATCH reductions and DELETE always persist locally before
+Semrush preflight, and do not require IMS recipient membership to remove local access.
+Equal PATCH sets use grant-path reconciliation, repeating membership and inheritance
+checks so an identical retry can recover a failed grant or upgrade. Only a request
+that strictly reduces the currently stored capabilities uses cleanup-only reconciliation;
+an identical retry after a persisted reduction follows the grant path.
+Cleanup ignores inherited grants and accepts a deleted brand's existing own workspace.
+Missing or unsafe workspaces and unresolvable recipients return `409` with the saved
+mapping ID and manual-reconciliation guidance, not an endlessly retryable `502`.
+Missing client configuration returns `503`; transient lookup or upstream failures
+return `502`. None restore local permissions. Correct the missing
+configuration/workspace/recipient information and retry, or manually reconcile
+Semrush membership when the recipient can no longer be resolved.
+Semrush failures return
+an explicit `502` with the mapping ID, not success or automatic rollback.
+For failed grants/upgrades, repeat the identical request to reconcile.
+After a saved reduction, reconcile Semrush manually, or use DELETE if all access
+should be removed. An identical reduction retry requires grant preflight and can
+be denied for offboarded recipients or deleted/inherited brands. DELETE remains
+cleanup-only and can be retried after failure. POST exact retries return
+`200` without rewriting/notifying; another existing role still returns `409`.
+PATCH can reconcile an identical stored role despite a stale `updatedAt`, without
+a new write; a different role still returns `412`. DELETE retries reconcile even
+when the stored set is already empty. An upstream DELETE `404` means already
+absent. Both ABV adds and updates first look up the Semrush member's role:
+lookup with a nonblank string in upstream `data.role` sends PATCH.
+The shared response wrapper means this is read as `response.data.data.role`.
+An HTTP `200` with an absent, empty, whitespace-only or non-string role, or lookup
+`404`, sends POST. Other lookup failures
+stop synchronization without a membership mutation. A POST `409` allows one
+additional role lookup followed by PATCH only when a nonblank role is present.
+An absent role after the conflict, or lookup/PATCH failures, are surfaced,
+not retried in a loop. A conflict alone is **not** synchronization.
+PATCH is deliberately sent even if the returned role already matches.
+Best-effort grant/change notifications
+run after local persistence, before synchronization, so a failed sync does not lose
+the email. Exact retries do not resend them.
+Membership uses the recipient's current IMS email. If that email has changed,
+prior Semrush identities require manual reconciliation; a DELETE `404` is logged
+without exposing the email.
+
+**Rollout considerations:** the shared
+`@adobe-aem-sites/spacecat-shared-semrush-rbac-client@0.0.3` package is published
+from the writable `Adobe-AEM-Sites/spacecat-shared` repository; the old
+`adobe/spacecat-shared` repository is archived. The manifest and lockfile use
+the published package, and a clean `npm ci` has been verified. The initial mapping
+collapses Editor/Deployer to external editor; upstream editor's effective rights
+are not verified. Validate that mapping and the configured gateway's v0 behavior
+before deploying with the Semrush client configured. Full org/group propagation and recipient JWT/effective
+access resolution are not implemented. State preflight and writes are not
+serialized and there is no cross-system transaction, outbox or background repair;
+concurrent grants/revokes can race and failed sync requires an explicit retry.
+Do not treat this direct-grant prototype as a complete effective-access bridge.
+
+Validation and authorization matrices belong in unit/PostgreSQL suites. No new
+deployed e2e mutation is added: exercising unverified upstream role semantics
+against real customer workspaces would be unsafe.
+
 ### Brand-user capability emails
 
 Post-save email orchestration is implemented in `src/support/brand-user-notification.js`.
@@ -220,6 +339,8 @@ duplicates:
 
 Invalid, missing, or mismatched roles omit the template variable without blocking
 capability writes or otherwise-triggered emails.
+For LLMO, the capability request itself must still include View and exactly match
+a supported role; role labels are notification metadata, not an authorization input.
 The role is email-only metadata: it is not stored, does not determine permissions,
 is not inferred from capabilities, and does not trigger email when only the role changes.
 Admin provisioning does not send this notification.
@@ -249,12 +370,15 @@ without the profile name and does not block grants or notifications. Actor
 names are never taken from the request body. These checks are defense-in-depth,
 not a guarantee against every social-engineering phrase.
 
-Before persisting a LLMO user-to-brand POST or PATCH, the service validates the
+Before persisting a LLMO user-to-brand POST or PATCH upgrade, the service validates the
 recipient's canonical IMS ID and requires the granting org to appear in
 `getImsAdminOrganizations(recipientId)`, using the API service's IMS credentials.
-No membership is inferred from the access mapping, including for unchanged sets
-and permission reductions. Invalid recipient IDs supplied to POST return `400`;
-PATCH returns `409` with the mapping ID when the stored recipient ID is non-canonical.
+No membership is inferred from the access mapping for grants/upgrades.
+Unchanged sets require membership verification because remote access may need to
+be added or increased during reconciliation. Only strict permission reductions
+and DELETE skip membership verification. Invalid recipient IDs supplied to POST return `400`;
+PATCH grants/upgrades return `409` before persistence when the stored recipient ID
+is non-canonical. Cleanup reports `409` after saving local permissions instead.
 Absent membership evidence or unsupported responses return `403`; failed
 or timed-out membership lookups return `502`. Membership verification has its
 own five-second deadline, including IMS service-token acquisition. These
