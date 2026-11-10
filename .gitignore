@@ -24,6 +24,7 @@ scripts/*
 !scripts/generate-insomnia-collection.mjs
 !scripts/reconcile-org-identity-integrity.mjs
 !scripts/reconcile-prompt-suggestion-schedules.mjs
+!scripts/serenity-competitor-import-preview.mjs
 !scripts/serenity-intent-eval.mjs
 !scripts/serenity-intent-reclassify.mjs
 !scripts/serenity-job-runner-ops.mjs
