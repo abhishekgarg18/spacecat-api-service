@@ -43,7 +43,7 @@ describe('CI test measurement wiring', () => {
   });
 
   it('pins all metrics entry points to the same reviewed shared-main merge commit', async () => {
-    const ref = 'f23e44c1b482818a0130e06479ce33b71a52c848';
+    const ref = 'b52d427ecab7f34ef09f2a5f626f6335391d29b0';
     const prefix = 'Adobe-AEM-Sites/mysticat-ci/.github/';
     const measurement = e2e.jobs['e2e-tests'].steps.find((step) => step.name === 'Run tests');
     const reporting = e2e.jobs['test-metrics'].steps.find((step) => step.with?.['results-directory']);
