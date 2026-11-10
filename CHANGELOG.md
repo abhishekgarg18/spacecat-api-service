@@ -1,3 +1,10 @@
+## [1.942.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.942.0...v1.942.1) (2026-11-10)
+
+
+### Bug Fixes
+
+* **product-analysis:** preserve catalog authorization failures ([#433](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/433)) ([840fcbb](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/840fcbb40ca4f9fa6bbae305569cfcc21e2688b4)), closes [#415](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/415)
+
 # [1.942.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.941.1...v1.942.0) (2026-11-10)
 
 
