@@ -1,3 +1,10 @@
+## [1.939.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.939.1...v1.939.2) (2026-11-10)
+
+
+### Bug Fixes
+
+* **abv-onboarding:** send the self-invoke fact as `fact`, not `body` ([#417](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/417)) ([95877ee](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/95877ee0e6e4860eef1bb33130e996f4eb4b3317))
+
 ## [1.939.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.939.0...v1.939.1) (2026-11-10)
 
 
