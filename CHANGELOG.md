@@ -1,3 +1,11 @@
+# [1.941.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.940.0...v1.941.0) (2026-11-10)
+
+
+### Features
+
+* **brands:** read and edit Brand Context details (LLMO-9462) ([#408](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/408)) ([2afede5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2afede5f1bbe8c2d426fa60ac62a315827e32d1b)), closes [Hi#level](https://github.com/Hi/issues/level)
+* preview single-brand competitor imports (LLMO-8328) ([#240](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/240)) ([38f85e2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/38f85e2e07ac338ccf420b373abf1075b2b192b3))
+
 # [1.940.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.939.3...v1.940.0) (2026-11-10)
 
 
