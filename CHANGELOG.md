@@ -1,3 +1,10 @@
+## [1.939.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.939.2...v1.939.3) (2026-11-10)
+
+
+### Bug Fixes
+
+* **llmo:** enforce entitlement gate on POST /llmo/onboard | LLMO-8854 ([#407](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/407)) ([0237b96](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0237b96db1a37f9e158a73e5601dcb4bb71d3d71))
+
 ## [1.939.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.939.1...v1.939.2) (2026-11-10)
 
 
