@@ -15,12 +15,14 @@ import { createFrom } from '@adobe-aem-sites/spacecat-helix-content-sdk';
 import { Octokit } from '@octokit/rest';
 import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
 import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
-import { composeBaseURL, tracingFetch as fetch, isNonEmptyArray } from '@adobe-aem-sites/spacecat-shared-utils';
+import {
+  composeBaseURL, tracingFetch as fetch, hasText, isNonEmptyArray, isValidUrl,
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import SeoClient from '@adobe-aem-sites/mysticat-shared-seo-client';
 import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import { parse as parseDomain } from 'tldts';
 import { isBrandTargetError } from '../../support/brand-target-error.js';
-import { createWriterPostgrestClient } from '../../support/data-access.js';
+import { createWriterDataAccess, createWriterPostgrestClient } from '../../support/data-access.js';
 import { readBrandProfile } from '../../support/brand-profile-storage.js';
 import { postSlackMessage } from '../../utils/slack/base.js';
 import {
@@ -44,6 +46,7 @@ import { detectCdnForDomain } from '../../support/cdn-detection.js';
 import { SLACK_ONBOARDING_CREATED_BY, upsertBrand } from '../../support/brands-storage.js';
 import { isSerenityActiveForBrand, isSerenityActiveForOrgOrThrow } from '../../support/serenity/serenity-active.js';
 import { assertSiteOrgReassignmentSafe } from '../../support/site-org-reassignment.js';
+import { checkDestinationSyntax } from '../../support/outbound-destination.js';
 import {
   PROMPT_SUGGESTION_PIPELINES,
   registerPromptSuggestionSchedule,
@@ -101,6 +104,222 @@ export const ONBOARDING_GUARD_REASONS = Object.freeze({
   DIFFERENT_ORG: 'DIFFERENT_ORG',
   DEPENDENCY: 'DEPENDENCY',
 });
+
+/**
+ * Who may start an LLMO onboarding (LLMO-8854). Every entry point that reaches
+ * `performLlmoOnboarding` picks one policy and gets a decision from
+ * `authorizeLlmoOnboarding`; `performLlmoOnboarding` refuses to run without an
+ * allowed decision for the org it onboards into.
+ *   - OPERATOR:   internal operators (admins, the ABV S2S executor, the Slack modal).
+ *   - PAID_ONLY:  the org must hold a PAID LLMO entitlement.
+ *   - SELF_SERVE: PAID, or a non-paying org's first LLMO site (trial onboarding).
+ */
+export const LLMO_ONBOARDING_POLICIES = Object.freeze({
+  OPERATOR: 'OPERATOR',
+  PAID_ONLY: 'PAID_ONLY',
+  SELF_SERVE: 'SELF_SERVE',
+});
+
+export const LLMO_ONBOARDING_DENIAL_REASONS = Object.freeze({
+  INVALID_REQUEST: 'invalid-request',
+  ORG_MISMATCH: 'org-mismatch',
+  PAID_REQUIRED: 'paid-entitlement-required',
+  TRIAL_SITE_LIMIT: 'trial-site-limit',
+  TIER_UNAVAILABLE: 'tier-unavailable',
+  // A concurrent onboarding for the same org enrolled another site first. Retryable:
+  // when both racing requests are refused, the org is back to zero sites.
+  CONCURRENT_ONBOARDING: 'concurrent-onboarding',
+});
+
+/**
+ * Why an onboarding was allowed. `FIRST_SITE` makes `performLlmoOnboarding` re-check the
+ * trial limit once its enrollment is written.
+ */
+export const LLMO_ONBOARDING_BASES = Object.freeze({
+  OPERATOR: 'operator',
+  PAID: 'paid',
+  FIRST_SITE: 'first-site',
+});
+
+/**
+ * `code` of the error `performLlmoOnboarding` throws when it refuses to onboard.
+ * Callers match on this, never on `status`: a downstream step (e.g. an Octokit
+ * `RequestError`) can carry `status: 403` for reasons unrelated to authorization.
+ */
+export const LLMO_ONBOARDING_UNAUTHORIZED = 'LLMO_ONBOARDING_UNAUTHORIZED';
+
+function onboardingRefusal(reason, props = {}) {
+  return Object.assign(new Error('LLMO onboarding is not authorized'), {
+    status: 403, code: LLMO_ONBOARDING_UNAUTHORIZED, reason, ...props,
+  });
+}
+
+// Programming errors are bugs, not a tier-service outage: they must reach the route's
+// own error handling (500 + ops alert) instead of becoming a retryable 503. Only the two
+// types that mean a code defect; a SyntaxError or RangeError can come from a malformed
+// upstream payload, which is an outage and stays fail-closed.
+const PROGRAMMING_ERRORS = [TypeError, ReferenceError];
+
+// A registry symbol rather than a module-private one, so a decision stays valid
+// when the module is loaded more than once (test doubles); an object literal
+// still cannot pass as a decision by accident. Not a security boundary: any
+// in-process code can mint one through the global registry. It catches a missing
+// or forgotten decision; the policy choice itself is the caller's.
+const ONBOARDING_DECISION = Symbol.for('spacecat.llmo.onboarding-decision');
+
+function allowOnboarding(policy, imsOrgId, basis) {
+  return Object.freeze({
+    [ONBOARDING_DECISION]: true, allowed: true, policy, imsOrgId, basis,
+  });
+}
+
+function denyOnboarding(policy, imsOrgId, reason) {
+  return Object.freeze({
+    allowed: false, policy, imsOrgId, reason,
+  });
+}
+
+// Every LLMO site enrollment of an organization, across all its LLMO entitlements.
+async function allLlmoEnrollmentsOfOrg(dataAccess, organizationId) {
+  const entitlements = await dataAccess.Entitlement
+    .allByOrganizationIdAndProductCode(organizationId, LLMO_PRODUCT_CODE);
+  const perEntitlement = await Promise.all(entitlements
+    .map((entitlement) => dataAccess.SiteEnrollment.allByEntitlementId(entitlement.getId())));
+  return perEntitlement.flat();
+}
+
+/**
+ * Decides whether an LLMO onboarding into `imsOrgId` may run under `policy`.
+ * A tier-service failure is a denial (`tier-unavailable`), so an unreadable
+ * entitlement never lets a non-paying org through. Programming errors (TypeError and
+ * the like) are rethrown.
+ *
+ * The caller is responsible for choosing the policy from the authenticated
+ * identity (e.g. OPERATOR only for `hasAdminAccess()`); this function enforces the
+ * tier policy that goes with it. A `first-site` decision is provisional:
+ * `performLlmoOnboarding` re-checks it once its own enrollment is written.
+ *
+ * @param {object} params
+ * @param {string} params.policy - One of LLMO_ONBOARDING_POLICIES.
+ * @param {string} params.imsOrgId - IMS org the site will be onboarded into.
+ * @param {object} [params.organization] - The org entity, when the caller already
+ *   resolved it; must belong to `imsOrgId`.
+ * @param {object} context - The request context.
+ * @returns {Promise<{allowed: true, policy: string, imsOrgId: string, basis: string}
+ *   | {allowed: false, policy: string, imsOrgId: string, reason: string}>}
+ */
+export async function authorizeLlmoOnboarding({ policy, imsOrgId, organization }, context) {
+  const {
+    OPERATOR, PAID_ONLY, SELF_SERVE,
+  } = LLMO_ONBOARDING_POLICIES;
+  if (![OPERATOR, PAID_ONLY, SELF_SERVE].includes(policy) || !hasText(imsOrgId)) {
+    return denyOnboarding(policy, imsOrgId, LLMO_ONBOARDING_DENIAL_REASONS.INVALID_REQUEST);
+  }
+  if (policy === OPERATOR) {
+    return allowOnboarding(policy, imsOrgId, LLMO_ONBOARDING_BASES.OPERATOR);
+  }
+
+  const { dataAccess, log } = context;
+  try {
+    const org = organization ?? await dataAccess.Organization.findByImsOrgId(imsOrgId);
+    if (org && org.getImsOrgId() !== imsOrgId) {
+      return denyOnboarding(policy, imsOrgId, LLMO_ONBOARDING_DENIAL_REASONS.ORG_MISMATCH);
+    }
+    const { entitlement } = org
+      ? await TierClient.createForOrg(context, org, LLMO_PRODUCT_CODE).checkValidEntitlement()
+      : {};
+    // No status column on entitlements: a PAID row existing is the "currently paying" signal.
+    if (entitlement?.getTier() === EntitlementModel.TIERS.PAID) {
+      return allowOnboarding(policy, imsOrgId, LLMO_ONBOARDING_BASES.PAID);
+    }
+    if (policy === PAID_ONLY) {
+      return denyOnboarding(policy, imsOrgId, LLMO_ONBOARDING_DENIAL_REASONS.PAID_REQUIRED);
+    }
+    // Count across every LLMO entitlement of the org: there is no unique key on
+    // (organization, product), so a concurrent onboarding may have added another one.
+    const enrollments = org
+      ? await allLlmoEnrollmentsOfOrg(dataAccess, org.getId())
+      : [];
+    return enrollments.length === 0
+      ? allowOnboarding(policy, imsOrgId, LLMO_ONBOARDING_BASES.FIRST_SITE)
+      : denyOnboarding(policy, imsOrgId, LLMO_ONBOARDING_DENIAL_REASONS.TRIAL_SITE_LIMIT);
+  } catch (error) {
+    if (PROGRAMMING_ERRORS.some((ErrorType) => error instanceof ErrorType)) {
+      throw error;
+    }
+    log.warn(`LLMO onboarding authorization could not read the entitlement for IMS org ${imsOrgId}: ${error.message}`);
+    return denyOnboarding(policy, imsOrgId, LLMO_ONBOARDING_DENIAL_REASONS.TIER_UNAVAILABLE);
+  }
+}
+
+function isAllowedOnboardingDecision(authorization, imsOrgId) {
+  return authorization?.[ONBOARDING_DECISION] === true
+    && authorization.allowed === true
+    && authorization.imsOrgId === imsOrgId;
+}
+
+// Validates a base URL that onboarding will store and probe: an https URL on a public
+// registrable domain, with no userinfo, port, query, fragment or backslash. Returns an
+// error message, or null. Shared by the HTTP routes and performLlmoOnboarding.
+function publicOnboardingURLError(urlString) {
+  if (urlString.includes('\\')) {
+    return 'domain is invalid';
+  }
+  // The DNS-free half of the outbound destination policy (outbound-destination.js):
+  // scheme, credentials, port and non-public hostnames.
+  const syntax = checkDestinationSyntax(urlString);
+  if (!syntax.allowed) {
+    return 'domain is invalid';
+  }
+  const { url } = syntax;
+  if (url.protocol !== 'https:' || url.search || url.hash) {
+    return 'domain is invalid';
+  }
+  const { isIp, domain: registrableDomain } = parseDomain(url.hostname);
+  if (isIp || !registrableDomain) {
+    return 'domain is invalid';
+  }
+  return null;
+}
+
+/**
+ * Normalizes a caller-supplied onboarding domain to a base URL and rejects anything
+ * that is not a plain https URL on a public registrable domain: IP literals (including
+ * the metadata address), localhost, single-label names, reserved/internal TLDs, http,
+ * userinfo, ports, queries, fragments and backslashes. Both the input and the
+ * normalized URL are checked, so the URL that was checked is the URL that is stored.
+ * Resolve-time address checks happen where the host is fetched (`cdn-detection.js`).
+ *
+ * The returned base URL is `composeBaseURL`'s form (lower-case host, no `www.`, no
+ * trailing slash), the form existing sites are stored under.
+ *
+ * @param {unknown} domain
+ * @returns {{baseURL: string} | {error: string}}
+ */
+export function normalizePublicOnboardingURL(domain) {
+  if (!hasText(domain)) {
+    return { error: 'domain is required' };
+  }
+  const trimmed = domain.trim();
+  // RFC 1035 caps a hostname at 253 characters.
+  if (trimmed.length > 253) {
+    return { error: 'domain is too long' };
+  }
+  // composeBaseURL silently drops or mangles some parts (a port, for one), so the
+  // input is checked as given first.
+  const input = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const inputError = publicOnboardingURLError(input);
+  if (inputError) {
+    return { error: inputError };
+  }
+  const baseURL = composeBaseURL(trimmed);
+  if (!isValidUrl(baseURL)) {
+    return { error: 'domain is invalid' };
+  }
+  const error = publicOnboardingURLError(baseURL);
+  return error ? { error } : { baseURL };
+}
+
 const LLMO_ONBOARDING_PUBLISH_TRIGGER = 'trigger:llmo-onboarding-publish';
 
 // Cap for the best-effort Ahrefs/SEO overrideBaseURL detection during onboarding.
@@ -1777,6 +1996,70 @@ export async function activateBrandAndGeneratePrompts({
 }
 
 /**
+ * LLMO-8854: a `first-site` decision is read before anything is written, so concurrent
+ * onboardings for one org can all see zero enrollments. Once this request's enrollment
+ * exists, the org's LLMO enrollments are read again:
+ * - on the writer: the balanced host serves reads from a replica that can miss a row
+ *   another request has just committed;
+ * - across every LLMO entitlement of the org: there is no unique key on
+ *   (organization, product), so racing requests may each have created one.
+ *
+ * Another site enrolled there means a concurrent onboarding won: this request removes
+ * exactly its own enrollment (not "the site's", which may be another request's) and is
+ * refused with a retryable `concurrent-onboarding`. Each request reads after its own
+ * write, so two racing requests can both be refused, never both admitted. If the re-check
+ * cannot read, the request is refused as `tier-unavailable` (fail closed).
+ *
+ * @throws {Error} An onboarding refusal (`code: LLMO_ONBOARDING_UNAUTHORIZED`) whose
+ *   `enrollmentRemoved` says whether this request's enrollment is already gone.
+ */
+async function recheckTrialSiteLimit({
+  organization, site, entitlement, enrollment, imsOrgId,
+}, context) {
+  const { log } = context;
+  const siteId = site.getId();
+  let reason;
+  let competingSiteIds = [];
+  try {
+    const writer = createWriterDataAccess(context, log);
+    const enrollments = await allLlmoEnrollmentsOfOrg(writer, organization.getId());
+    competingSiteIds = [...new Set(enrollments
+      .map((candidate) => candidate.getSiteId())
+      .filter((candidateSiteId) => candidateSiteId !== siteId))];
+    if (competingSiteIds.length === 0) {
+      return;
+    }
+    reason = LLMO_ONBOARDING_DENIAL_REASONS.CONCURRENT_ONBOARDING;
+  } catch (error) {
+    if (PROGRAMMING_ERRORS.some((ErrorType) => error instanceof ErrorType)) {
+      throw error;
+    }
+    log.warn(`LLMO onboarding could not re-check the trial site limit for IMS org ${imsOrgId}: ${error.message}`);
+    reason = LLMO_ONBOARDING_DENIAL_REASONS.TIER_UNAVAILABLE;
+  }
+
+  const marker = {
+    imsOrgId,
+    siteId,
+    entitlementId: entitlement.getId(),
+    enrollmentId: enrollment.getId(),
+    competingSiteIds,
+    reason,
+  };
+  log.warn('LLMO onboarding refused after the trial site limit re-check', marker);
+  let enrollmentRemoved = false;
+  try {
+    await enrollment.remove();
+    enrollmentRemoved = true;
+  } catch (error) {
+    // Left in place, this enrollment makes every later SELF_SERVE onboarding of the org
+    // a `trial-site-limit` 403 until an operator removes it: alert on this marker.
+    log.error('[llmo-onboarding] trial-race-cleanup-failed', { ...marker, error: error.message });
+  }
+  throw onboardingRefusal(reason, { enrollmentRemoved });
+}
+
+/**
  * Complete LLMO onboarding process.
  * @param {object} params - Onboarding parameters
  * @param {string} [params.domain] - The domain name (alternative to baseURL)
@@ -1790,6 +2073,8 @@ export async function activateBrandAndGeneratePrompts({
  *   up the site, entitlement/enrollment, config, and site-analysis audits, but skips the entire
  *   brand activation + prompt-generation block (no brand entity, no Brandalf job, no v1
  *   prompt-generation job) and never enables/triggers llmo-customer-analysis.
+ * @param {object} params.authorization - An allowed decision from `authorizeLlmoOnboarding`
+ *   for `imsOrgId`. Without one the onboarding is refused with a 403 error.
  * @param {object} context - The request context
  * @param {Function} [say] - Optional function to send progress messages
  * @returns {Promise<object>} Onboarding result
@@ -1797,12 +2082,26 @@ export async function activateBrandAndGeneratePrompts({
 export async function performLlmoOnboarding(params, context, say = () => {}) {
   const {
     domain, baseURL: providedBaseURL, brandName, imsOrgId, deliveryType,
-    region, siteOnly = false, onboardingSource,
+    region, siteOnly = false, onboardingSource, authorization,
   } = params;
   const { env, log } = context;
 
-  // Support both domain (HTTP) and baseURL (Slack) inputs
+  // LLMO-8854: the tier and tenant decision is made by the caller through
+  // authorizeLlmoOnboarding; nothing is created without it.
+  if (!isAllowedOnboardingDecision(authorization, imsOrgId)) {
+    log.warn(`LLMO onboarding refused: no allowed authorization decision for IMS org ${imsOrgId}`);
+    throw onboardingRefusal();
+  }
+
+  // `baseURL` (the HTTP routes, Slack, the ABV executor) or a bare `domain`.
   const baseURL = providedBaseURL || composeBaseURL(domain);
+  // Every caller gets the public-host guard, not just the HTTP routes: this URL is
+  // stored and probed (CDN detection) and handed to workers.
+  const urlError = publicOnboardingURLError(baseURL);
+  if (urlError) {
+    log.warn(`LLMO onboarding refused for IMS org ${imsOrgId}: base URL is not a public https URL`);
+    throw Object.assign(new Error(urlError), { status: 400 });
+  }
   const dataFolder = generateDataFolder(baseURL, env.ENV);
 
   let site;
@@ -1825,7 +2124,13 @@ export async function performLlmoOnboarding(params, context, say = () => {}) {
     log.info(`Created site ${site.getId()} for ${baseURL} using LLMO onboarding mode ${onboardingMode}`);
 
     // Create entitlement and enrollment
-    await createEntitlementAndEnrollment(site, context, say);
+    const { entitlement, enrollment } = await createEntitlementAndEnrollment(site, context, say);
+
+    if (authorization.basis === LLMO_ONBOARDING_BASES.FIRST_SITE) {
+      await recheckTrialSiteLimit({
+        organization, site, entitlement, enrollment, imsOrgId,
+      }, context);
+    }
 
     // Copy files to SharePoint
     await copyFilesToSharepoint(dataFolder, context, say);
@@ -2031,7 +2336,9 @@ export async function performLlmoOnboarding(params, context, say = () => {}) {
 
     // Attempt cleanup
     await deleteSharePointFolder(dataFolder, context);
-    if (site) {
+    // A trial-race refusal already removed exactly its own enrollment; revoking by site
+    // here could hit another request's enrollment for the same site.
+    if (site && !error.enrollmentRemoved) {
       await revokeEnrollment(site, context);
     }
     // Note: some config may already be persisted (audits, v2 customer config).

@@ -20,6 +20,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 
 import {
+  checkDestinationSyntax,
   DNS_CONCURRENCY,
   DNS_TIMEOUT_MS,
   findNonPublicDestination,
@@ -64,6 +65,27 @@ describe('outbound-destination', () => {
     ['93.184.216.34', '8.8.8.8', '172.32.0.1', '2606:4700::6810:84e5'].forEach((address) => {
       it(`allows ${address}`, () => {
         expect(isNonPublicAddress(address)).to.equal(false);
+      });
+    });
+  });
+
+  describe('checkDestinationSyntax', () => {
+    it('allows a public URL without a DNS lookup and returns it parsed', () => {
+      const result = checkDestinationSyntax('https://www.example.com/page');
+      expect(result.allowed).to.equal(true);
+      expect(result.url.hostname).to.equal('www.example.com');
+      expect(lookupAll).to.not.have.been.called;
+    });
+
+    [
+      ['https://user:pw@www.example.com/', 'credentials'],
+      ['https://www.example.com:8443/', 'port'],
+      ['https://169.254.169.254/', 'non-public-hostname'],
+      ['ftp://www.example.com/', 'scheme'],
+      ['not a url', 'invalid-url'],
+    ].forEach(([url, reason]) => {
+      it(`denies ${url} (${reason})`, () => {
+        expect(checkDestinationSyntax(url)).to.include({ allowed: false, reason });
       });
     });
   });

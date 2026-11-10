@@ -7,10 +7,15 @@ This document summarizes **`POST /llmo/onboard`**, the Slack **`onboard-llmo`** 
 ## `POST /llmo/onboard` (high level)
 
 - **Route:** `src/routes/index.js` → `llmoController.onboardCustomer` in `src/controllers/llmo/llmo.js`.
-- **Access:** LLMO administrator only (`accessControlUtil.isLLMOAdministrator()`).
-- **Body:** Object with required **`domain`** and **`brandName`**. Optional **`imsOrgId`** (Adobe IMS format); if omitted, org is taken from JWT (`profile.tenants[0].id@AdobeOrg`).
+- **Access:** LLMO administrator only (`accessControlUtil.hasLlmoAdminCapability()`), plus the tier policy below (LLMO-8854).
+- **Tier policy:** one decision from `authorizeLlmoOnboarding` (`src/controllers/llmo/llmo-onboarding.js`); `performLlmoOnboarding` refuses to run without it.
+  - Admins (`hasAdminAccess()`) onboard as `OPERATOR`, with no tier check.
+  - Everyone else onboards as `SELF_SERVE`: the org needs a PAID LLMO entitlement, or this is a non-paying org's **first** LLMO site. A second trial site returns **403**. The limit is re-checked after the enrollment is written (on the writer, across all of the org's LLMO entitlements), so concurrent requests cannot each enroll a site: a request that loses the race removes its own enrollment and returns a retryable **409**. Its `Site` row and any re-parenting already done stay (onboarding never does a full rollback).
+  - An unreadable entitlement returns **503** (fail closed).
+- **Body:** Object with required **`domain`** and **`brandName`**. Optional **`imsOrgId`** (Adobe IMS format): administrators only, unless it is the caller's own tenant; any other caller gets **403** before any org lookup or creation. If omitted, org is taken from JWT (`profile.tenants[0].id@AdobeOrg`).
+- **Domain:** must be a plain https URL or bare host on a public registrable domain (`normalizePublicOnboardingURL`): IP literals, `localhost`, single-label names, reserved/internal TLDs, `http://`, userinfo, ports, queries, fragments and backslashes return **400**. `performLlmoOnboarding` applies the same check to every caller's base URL (Slack, ABV executor). CDN detection never probes a host that resolves to a non-public address.
 - **Flow:**
-  1. Resolve **`baseURL`** / **`dataFolder`**.
+  1. Resolve **`baseURL`** / **`dataFolder`**, then the authorization decision.
   2. **`validateSiteNotOnboarded`** (SharePoint folder + SpaceCat site/org checks).
   3. **`performLlmoOnboarding`** (see below).
   4. HTTP path: **`triggerBrandProfileAgent`** (best-effort; failures logged, response still 200 when onboarding succeeded).

@@ -15,9 +15,19 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import realEsmock from 'esmock';
 import { llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
+import {
+  authorizeLlmoOnboarding as realAuthorizeLlmoOnboarding,
+  LLMO_ONBOARDING_POLICIES,
+} from '../../../src/controllers/llmo/llmo-onboarding.js';
 import { testDetermineOverrideBaseURL } from './test-helpers.js';
 
 use(sinonChai);
+
+// OPERATOR decisions need no data access, so any module instance can mint one.
+const operatorAuthorization = (imsOrgId) => realAuthorizeLlmoOnboarding(
+  { policy: LLMO_ONBOARDING_POLICIES.OPERATOR, imsOrgId },
+  {},
+);
 
 const esmock = (path, mocks, ...args) => realEsmock(path, {
   '../../../src/support/data-access.js': {
@@ -366,10 +376,25 @@ describe('LLMO Onboarding Functions', () => {
       getBrandBySite: mockGetBrandBySite || sinon.stub().resolves({ id: 'brand-123', status: 'active' }),
     };
     const sharedModule = await esmock(SHARED_SCHEDULES_MODULE, sharedDeps);
-    return esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
+    const onboarding = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
       ...deps,
       [SHARED_SCHEDULES_MODULE]: sharedModule,
     });
+    // The orchestration tests exercise what runs after authorization, so they get
+    // an OPERATOR decision unless they pass their own. Authorization itself is
+    // covered by the 'LLMO onboarding authorization (LLMO-8854)' suite, which
+    // calls the unwrapped function.
+    const performLlmoOnboarding = async (params, ...rest) => onboarding.performLlmoOnboarding(
+      {
+        authorization: await onboarding.authorizeLlmoOnboarding({
+          policy: onboarding.LLMO_ONBOARDING_POLICIES.OPERATOR,
+          imsOrgId: params.imsOrgId,
+        }, {}),
+        ...params,
+      },
+      ...rest,
+    );
+    return { ...onboarding, performLlmoOnboarding };
   };
 
   /**
@@ -1824,6 +1849,182 @@ describe('LLMO Onboarding Functions', () => {
       // Cleanup ran: SharePoint folder deleted + site enrollment revoked.
       expect(mockFolder.delete).to.have.been.called;
       expect(tierInstance.revokeSiteEnrollment).to.have.been.called;
+    });
+
+    // LLMO-8854: a `first-site` decision is read before any write, so the trial
+    // limit is re-checked once this site's enrollment exists, on the writer, across
+    // every LLMO entitlement of the org.
+    describe('trial site limit re-check (first-site decision)', () => {
+      let removeEnrollment;
+
+      beforeEach(() => {
+        removeEnrollment = sinon.stub().resolves();
+      });
+
+      // writerEnrollments: entitlement id -> site ids the writer returns.
+      const runFirstSite = async ({ writerEnrollments = {}, writerError, tier = 'FREE_TRIAL' }) => {
+        const { mockOrganization, mockSite } = buildSiteMocks();
+        mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
+        mockDataAccess.Site.findByBaseURL.resolves(null);
+        mockDataAccess.Site.create.resolves(mockSite);
+        // Fails the step after the re-check, so a passed re-check is observable.
+        mockDataAccess.Configuration.findLatest.rejects(new Error('config boom'));
+        // The decision reads the replica (zero enrollments); the re-check reads the writer.
+        mockDataAccess.Entitlement = {
+          allByOrganizationIdAndProductCode: sinon.stub().resolves([{ getId: () => 'entitlement123' }]),
+        };
+        mockDataAccess.SiteEnrollment = { allByEntitlementId: sinon.stub().resolves([]) };
+        const writer = {
+          Entitlement: {
+            allByOrganizationIdAndProductCode: writerError
+              ? sinon.stub().rejects(writerError)
+              : sinon.stub().resolves(Object.keys(writerEnrollments)
+                .map((id) => ({ getId: () => id }))),
+          },
+          SiteEnrollment: {
+            allByEntitlementId: sinon.stub().callsFake(async (id) => (writerEnrollments[id] ?? [])
+              .map((siteId) => ({ getSiteId: () => siteId }))),
+          },
+        };
+        const createWriterDataAccess = sinon.stub().returns(writer);
+
+        const mockTierClient = {
+          ...createMockTierClient(),
+          createForOrg: sinon.stub().returns({
+            checkValidEntitlement: sinon.stub().resolves({
+              entitlement: { getTier: () => tier, getId: () => 'entitlement123' },
+            }),
+          }),
+        };
+        const tierInstance = mockTierClient.createForSite();
+        const enrollment = { getId: () => 'enrollment123', remove: removeEnrollment };
+        tierInstance.createEntitlement.resolves({
+          entitlement: { getId: () => 'entitlement123' },
+          siteEnrollment: enrollment,
+        });
+        originalSetTimeout = mockSetTimeoutImmediate();
+        const { mockClient: sharePointClient } = createMockSharePointClient(
+          sinon,
+          { folderExists: false },
+        );
+        const onboarding = await esmockOnboarding({
+          ...createCommonEsmockDependencies({
+            mockTierClient,
+            mockTracingFetch: createMockTracingFetch(),
+            mockConfig: createMockConfig(),
+            mockComposeBaseURL: createMockComposeBaseURL(),
+            mockSharePointClient: sharePointClient,
+            mockOctokit: createMockOctokit(),
+            mockDrsClient: buildTrackableDrsClient().mockDrsClient,
+            mockCustomerConfigV2Storage: createMockCustomerConfigV2Storage(),
+          }),
+          '../../../src/support/data-access.js': {
+            createWriterPostgrestClient: (ctx) => ctx.dataAccess.services.postgrestClient,
+            createWriterDataAccess,
+          },
+        });
+
+        const context = {
+          dataAccess: mockDataAccess,
+          log: mockLog,
+          env: mockEnv,
+          sqs: { sendMessage: sinon.stub().resolves() },
+        };
+        const authorization = await onboarding.authorizeLlmoOnboarding({
+          policy: onboarding.LLMO_ONBOARDING_POLICIES.SELF_SERVE,
+          imsOrgId: 'ABC123@AdobeOrg',
+        }, context);
+        expect(authorization).to.include({ allowed: true, basis: tier === 'PAID' ? 'paid' : 'first-site' });
+
+        const thrown = await onboarding.performLlmoOnboarding({
+          domain: 'example.com',
+          brandName: 'Test Brand',
+          imsOrgId: 'ABC123@AdobeOrg',
+          siteOnly: true,
+          authorization,
+        }, context).then(() => null, (e) => e);
+        return { thrown, tierInstance, createWriterDataAccess };
+      };
+
+      it('refuses with a retryable concurrent-onboarding and removes only its own enrollment', async () => {
+        const { thrown, tierInstance } = await runFirstSite({
+          writerEnrollments: { entitlement123: ['site-only-site', 'concurrent-site'] },
+        });
+
+        expect(thrown).to.include({
+          code: 'LLMO_ONBOARDING_UNAUTHORIZED',
+          status: 403,
+          reason: 'concurrent-onboarding',
+          enrollmentRemoved: true,
+        });
+        expect(removeEnrollment).to.have.been.calledOnce;
+        // Not "the site's enrollment": that lookup could hit another request's row.
+        expect(tierInstance.revokeSiteEnrollment).to.not.have.been.called;
+        // Refused before any later step.
+        expect(mockDataAccess.Configuration.findLatest).to.not.have.been.called;
+        expect(mockLog.warn).to.have.been.calledWithMatch(
+          'LLMO onboarding refused after the trial site limit re-check',
+          sinon.match({
+            siteId: 'site-only-site', entitlementId: 'entitlement123', competingSiteIds: ['concurrent-site'],
+          }),
+        );
+      });
+
+      it('sees a site enrolled under another LLMO entitlement a racing request created', async () => {
+        const { thrown } = await runFirstSite({
+          writerEnrollments: { entitlement123: ['site-only-site'], 'entitlement-racer': ['concurrent-site'] },
+        });
+
+        expect(thrown).to.include({ reason: 'concurrent-onboarding' });
+        expect(removeEnrollment).to.have.been.calledOnce;
+      });
+
+      it('continues when this site holds the only enrollment, reading the writer', async () => {
+        const { thrown, createWriterDataAccess } = await runFirstSite({
+          writerEnrollments: { entitlement123: ['site-only-site'] },
+        });
+
+        // The re-check passed, so onboarding reached the next step (which fails on purpose).
+        expect(thrown.message).to.equal('config boom');
+        expect(createWriterDataAccess).to.have.been.calledOnce;
+        expect(removeEnrollment).to.not.have.been.called;
+      });
+
+      it('skips the re-check for a paid decision', async () => {
+        const { thrown, createWriterDataAccess } = await runFirstSite({
+          tier: 'PAID', writerEnrollments: { entitlement123: ['concurrent-site'] },
+        });
+
+        expect(thrown.message).to.equal('config boom');
+        expect(createWriterDataAccess).to.not.have.been.called;
+      });
+
+      it('alerts and falls back to the site revoke when removing its enrollment fails', async () => {
+        removeEnrollment.rejects(new Error('delete failed'));
+        const { thrown, tierInstance } = await runFirstSite({
+          writerEnrollments: { entitlement123: ['site-only-site', 'concurrent-site'] },
+        });
+
+        expect(thrown).to.include({ reason: 'concurrent-onboarding', enrollmentRemoved: false });
+        expect(mockLog.error).to.have.been.calledWithMatch(
+          '[llmo-onboarding] trial-race-cleanup-failed',
+          sinon.match({ imsOrgId: 'ABC123@AdobeOrg', enrollmentId: 'enrollment123', error: 'delete failed' }),
+        );
+        expect(tierInstance.revokeSiteEnrollment).to.have.been.calledOnce;
+      });
+
+      it('fails closed as tier-unavailable when the re-check cannot read', async () => {
+        const { thrown } = await runFirstSite({ writerError: new Error('writer down') });
+
+        expect(thrown).to.include({ reason: 'tier-unavailable', enrollmentRemoved: true });
+        expect(removeEnrollment).to.have.been.calledOnce;
+      });
+
+      it('rethrows a programming error from the re-check', async () => {
+        const { thrown } = await runFirstSite({ writerError: new TypeError('bug') });
+
+        expect(thrown).to.be.instanceOf(TypeError);
+      });
     });
 
     it('enqueues exactly one publish message and survives a failed publish enqueue (siteOnly)', async () => {
@@ -4499,6 +4700,7 @@ describe('LLMO Onboarding Functions', () => {
         domain: 'example.com',
         brandName: 'Test Brand',
         imsOrgId: 'ABC123@AdobeOrg',
+        authorization: await operatorAuthorization('ABC123@AdobeOrg'),
       };
 
       const result = await performLlmoOnboardingWithMocks(params, context);
@@ -4619,6 +4821,7 @@ describe('LLMO Onboarding Functions', () => {
         domain: 'example.com/hongkong/island',
         brandName: 'Test Brand',
         imsOrgId: 'ABC123@AdobeOrg',
+        authorization: await operatorAuthorization('ABC123@AdobeOrg'),
       };
 
       const result = await performLlmoOnboardingWithMocks(params, context);
@@ -4747,6 +4950,7 @@ describe('LLMO Onboarding Functions', () => {
         domain: 'example.com/hongkong',
         brandName: 'Test Brand',
         imsOrgId: 'ABC123@AdobeOrg',
+        authorization: await operatorAuthorization('ABC123@AdobeOrg'),
       };
 
       const result = await performLlmoOnboardingWithMocks(params, context);
@@ -4868,6 +5072,7 @@ describe('LLMO Onboarding Functions', () => {
         domain: 'example.com',
         brandName: 'Test Brand',
         imsOrgId: 'ABC123@AdobeOrg',
+        authorization: await operatorAuthorization('ABC123@AdobeOrg'),
       };
 
       await performLlmoOnboardingWithMocks(params, context);
@@ -4973,6 +5178,7 @@ describe('LLMO Onboarding Functions', () => {
         domain: 'example.com',
         brandName: 'Test Brand',
         imsOrgId: 'ABC123@AdobeOrg',
+        authorization: await operatorAuthorization('ABC123@AdobeOrg'),
       };
 
       await performLlmoOnboardingWithMocks(params, context);
@@ -7801,6 +8007,252 @@ describe('LLMO Onboarding Functions', () => {
       expect(result.promptGenerationJobId).to.equal(null);
       expect(result.promptGenerationError).to.equal('DRS submitPromptGenerationJob returned no job_id');
       expect(result.requiredWorkFailed).to.be.true;
+    });
+  });
+});
+
+describe('LLMO onboarding authorization (LLMO-8854)', () => {
+  const IMS_ORG_ID = 'ABC123@AdobeOrg';
+  let sandbox;
+  let onboarding;
+  let createForOrg;
+  let checkValidEntitlement;
+  let dataAccess;
+  let context;
+  let organization;
+
+  const entitlementOf = (tier) => ({ getTier: () => tier, getId: () => 'ent-1' });
+
+  before(async () => {
+    // Loaded once; the forwarding function reads the current per-test stub.
+    onboarding = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
+        default: { createForOrg: (...args) => createForOrg(...args) },
+      },
+    });
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    organization = { getId: () => 'org-1', getImsOrgId: () => IMS_ORG_ID };
+    checkValidEntitlement = sandbox.stub().resolves({ entitlement: entitlementOf('FREE_TRIAL') });
+    createForOrg = sandbox.stub().returns({ checkValidEntitlement });
+    dataAccess = {
+      Organization: {
+        findByImsOrgId: sandbox.stub().resolves(organization),
+        create: sandbox.stub(),
+      },
+      Entitlement: {
+        allByOrganizationIdAndProductCode: sandbox.stub().resolves([entitlementOf('FREE_TRIAL')]),
+      },
+      SiteEnrollment: { allByEntitlementId: sandbox.stub().resolves([]) },
+      Site: { findByBaseURL: sandbox.stub(), create: sandbox.stub() },
+    };
+    context = {
+      dataAccess,
+      log: {
+        info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
+      },
+      env: { ENV: 'dev' },
+    };
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+  });
+
+  const authorize = (policy, overrides = {}) => onboarding.authorizeLlmoOnboarding(
+    { policy, imsOrgId: IMS_ORG_ID, ...overrides },
+    context,
+  );
+
+  describe('performLlmoOnboarding', () => {
+    const params = { domain: 'example.com', brandName: 'Brand', imsOrgId: IMS_ORG_ID };
+
+    const expectRefusedWithNothingCreated = async (authorization) => {
+      const error = await onboarding.performLlmoOnboarding({ ...params, authorization }, context)
+        .then(() => null, (e) => e);
+      expect(error).to.be.an('error');
+      expect(error.status).to.equal(403);
+      expect(dataAccess.Organization.findByImsOrgId).to.not.have.been.called;
+      expect(dataAccess.Organization.create).to.not.have.been.called;
+      expect(dataAccess.Site.findByBaseURL).to.not.have.been.called;
+      expect(dataAccess.Site.create).to.not.have.been.called;
+    };
+
+    it('refuses to run without an authorization decision', async () => {
+      await expectRefusedWithNothingCreated(undefined);
+    });
+
+    it('refuses a denied decision', async () => {
+      dataAccess.SiteEnrollment.allByEntitlementId.resolves([{ getSiteId: () => 'site-1' }]);
+      const denied = await authorize(LLMO_ONBOARDING_POLICIES.SELF_SERVE);
+      expect(denied.allowed).to.equal(false);
+      dataAccess.Organization.findByImsOrgId.resetHistory();
+      await expectRefusedWithNothingCreated(denied);
+    });
+
+    it('refuses a decision issued for another org', async () => {
+      const otherOrg = await authorize(LLMO_ONBOARDING_POLICIES.OPERATOR, { imsOrgId: 'OTHER@AdobeOrg' });
+      await expectRefusedWithNothingCreated(otherOrg);
+    });
+
+    it('refuses an object literal that only looks like a decision', async () => {
+      await expectRefusedWithNothingCreated({
+        allowed: true, policy: LLMO_ONBOARDING_POLICIES.OPERATOR, imsOrgId: IMS_ORG_ID,
+      });
+    });
+
+    // Every caller (Slack, the ABV executor) gets the public-host guard, not just the
+    // HTTP routes.
+    ['http://example.com', 'https://169.254.169.254', 'https://user:pw@example.com', 'https://example.com/?q=1']
+      .forEach((baseURL) => {
+        it(`refuses the non-public or non-plain base URL ${baseURL} with 400 before any write`, async () => {
+          const authorization = await authorize(LLMO_ONBOARDING_POLICIES.OPERATOR);
+          const error = await onboarding.performLlmoOnboarding({
+            baseURL, brandName: 'Brand', imsOrgId: IMS_ORG_ID, authorization,
+          }, context).then(() => null, (e) => e);
+          expect(error).to.include({ status: 400, message: 'domain is invalid' });
+          expect(dataAccess.Organization.findByImsOrgId).to.not.have.been.called;
+          expect(dataAccess.Site.create).to.not.have.been.called;
+        });
+      });
+  });
+
+  describe('authorizeLlmoOnboarding', () => {
+    it('OPERATOR is allowed without reading org or entitlement', async () => {
+      const decision = await authorize(LLMO_ONBOARDING_POLICIES.OPERATOR);
+      expect(decision).to.include({ allowed: true, basis: 'operator', imsOrgId: IMS_ORG_ID });
+      expect(dataAccess.Organization.findByImsOrgId).to.not.have.been.called;
+      expect(createForOrg).to.not.have.been.called;
+    });
+
+    it('denies an unknown policy or a missing org id', async () => {
+      expect(await authorize('ADMIN')).to.include({ allowed: false, reason: 'invalid-request' });
+      expect(await authorize(LLMO_ONBOARDING_POLICIES.OPERATOR, { imsOrgId: '' }))
+        .to.include({ allowed: false, reason: 'invalid-request' });
+    });
+
+    [
+      // policy, tier (null = no entitlement), existing LLMO sites, expected
+      ['PAID_ONLY', 'PAID', 3, { allowed: true, basis: 'paid' }],
+      ['PAID_ONLY', 'FREE_TRIAL', 0, { allowed: false, reason: 'paid-entitlement-required' }],
+      ['PAID_ONLY', null, 0, { allowed: false, reason: 'paid-entitlement-required' }],
+      ['SELF_SERVE', 'PAID', 3, { allowed: true, basis: 'paid' }],
+      ['SELF_SERVE', 'FREE_TRIAL', 0, { allowed: true, basis: 'first-site' }],
+      ['SELF_SERVE', 'FREE_TRIAL', 1, { allowed: false, reason: 'trial-site-limit' }],
+      ['SELF_SERVE', null, 0, { allowed: true, basis: 'first-site' }],
+    ].forEach(([policy, tier, sites, expected]) => {
+      it(`${policy} with ${tier ?? 'no'} entitlement and ${sites} LLMO site(s) -> ${expected.basis ?? expected.reason}`, async () => {
+        checkValidEntitlement.resolves(tier ? { entitlement: entitlementOf(tier) } : {});
+        dataAccess.SiteEnrollment.allByEntitlementId
+          .resolves(Array.from({ length: sites }, (_, i) => ({ getSiteId: () => `site-${i}` })));
+
+        const decision = await authorize(LLMO_ONBOARDING_POLICIES[policy]);
+
+        expect(decision).to.include(expected);
+        expect(createForOrg).to.have.been.calledWith(context, organization, 'LLMO');
+      });
+    });
+
+    it('SELF_SERVE counts the enrollments of every LLMO entitlement of the org', async () => {
+      // No unique key on (organization, product): a second entitlement may hold the site.
+      dataAccess.Entitlement.allByOrganizationIdAndProductCode.resolves([
+        { getId: () => 'ent-1' }, { getId: () => 'ent-2' },
+      ]);
+      dataAccess.SiteEnrollment.allByEntitlementId.withArgs('ent-1').resolves([]);
+      dataAccess.SiteEnrollment.allByEntitlementId.withArgs('ent-2').resolves([{ getSiteId: () => 'site-9' }]);
+
+      expect(await authorize(LLMO_ONBOARDING_POLICIES.SELF_SERVE))
+        .to.include({ allowed: false, reason: 'trial-site-limit' });
+      expect(dataAccess.Entitlement.allByOrganizationIdAndProductCode)
+        .to.have.been.calledWith('org-1', 'LLMO');
+    });
+
+    it('rethrows a programming error instead of reporting a tier outage', async () => {
+      checkValidEntitlement.rejects(new TypeError('boom'));
+
+      const error = await authorize(LLMO_ONBOARDING_POLICIES.SELF_SERVE).then(() => null, (e) => e);
+      expect(error).to.be.instanceOf(TypeError);
+    });
+
+    it('PAID_ONLY denies and SELF_SERVE allows when the org does not exist yet', async () => {
+      dataAccess.Organization.findByImsOrgId.resolves(null);
+
+      expect(await authorize(LLMO_ONBOARDING_POLICIES.PAID_ONLY))
+        .to.include({ allowed: false, reason: 'paid-entitlement-required' });
+      expect(await authorize(LLMO_ONBOARDING_POLICIES.SELF_SERVE))
+        .to.include({ allowed: true, basis: 'first-site' });
+      expect(createForOrg).to.not.have.been.called;
+    });
+
+    it('uses a caller-resolved organization and denies one from another org', async () => {
+      const paid = { ...organization };
+      checkValidEntitlement.resolves({ entitlement: entitlementOf('PAID') });
+      expect(await authorize(LLMO_ONBOARDING_POLICIES.PAID_ONLY, { organization: paid }))
+        .to.include({ allowed: true });
+      expect(dataAccess.Organization.findByImsOrgId).to.not.have.been.called;
+
+      const foreign = { getId: () => 'org-2', getImsOrgId: () => 'OTHER@AdobeOrg' };
+      expect(await authorize(LLMO_ONBOARDING_POLICIES.PAID_ONLY, { organization: foreign }))
+        .to.include({ allowed: false, reason: 'org-mismatch' });
+    });
+
+    it('fails closed when the tier service errors', async () => {
+      checkValidEntitlement.rejects(new Error('tier service down'));
+
+      const { PAID_ONLY, SELF_SERVE } = LLMO_ONBOARDING_POLICIES;
+      for (const policy of [PAID_ONLY, SELF_SERVE]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await authorize(policy)).to.include({ allowed: false, reason: 'tier-unavailable' });
+      }
+      expect(context.log.warn).to.have.been.calledWithMatch('tier service down');
+    });
+  });
+
+  describe('normalizePublicOnboardingURL', () => {
+    it('accepts a public domain, with or without a path', () => {
+      expect(onboarding.normalizePublicOnboardingURL(' example.com ')).to.deep.equal({ baseURL: 'https://example.com' });
+      expect(onboarding.normalizePublicOnboardingURL('www.example.co.uk/en'))
+        .to.deep.equal({ baseURL: 'https://example.co.uk/en' });
+    });
+
+    ['169.254.169.254', '10.0.0.1', '[::1]', 'localhost', 'intranet', 'metadata.internal'].forEach((domain) => {
+      it(`rejects non-public host ${domain}`, () => {
+        expect(onboarding.normalizePublicOnboardingURL(domain)).to.deep.equal({ error: 'domain is invalid' });
+      });
+    });
+
+    // The checked value must be the stored value: nothing the host check does not see.
+    [
+      ['userinfo hiding a metadata address', '169.254.169.254@example.com'],
+      ['credentials', 'user:pw@example.com'],
+      ['a backslash (read differently by RFC 3986 parsers)', 'evil.com\\@169.254.169.254'],
+      ['a query', 'example.com?x=1'],
+      ['a fragment', 'example.com#top'],
+      ['a port', 'example.com:8443'],
+      ['an explicit port on an https URL', 'https://example.com:8443/x'],
+      ['http', 'http://example.com'],
+      ['another scheme', 'ftp://example.com'],
+    ].forEach(([label, domain]) => {
+      it(`rejects ${label}`, () => {
+        expect(onboarding.normalizePublicOnboardingURL(domain)).to.deep.equal({ error: 'domain is invalid' });
+      });
+    });
+
+    [
+      ['upper case', 'HTTPS://Example.COM/', 'https://example.com'],
+      ['a trailing dot', 'example.com.', 'https://example.com'],
+      ['an IDN', 'bücher.de', 'https://bücher.de'],
+    ].forEach(([label, domain, baseURL]) => {
+      it(`normalizes ${label} to the stored form`, () => {
+        expect(onboarding.normalizePublicOnboardingURL(domain)).to.deep.equal({ baseURL });
+      });
+    });
+
+    it('rejects a missing or overlong domain', () => {
+      expect(onboarding.normalizePublicOnboardingURL(undefined)).to.deep.equal({ error: 'domain is required' });
+      expect(onboarding.normalizePublicOnboardingURL(`${'a'.repeat(250)}.com`)).to.deep.equal({ error: 'domain is too long' });
     });
   });
 });

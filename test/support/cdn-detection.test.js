@@ -15,8 +15,9 @@ import { expect, use } from 'chai';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
-import nock from 'nock';
-import { tracingFetch as realTracingFetch } from '@adobe-aem-sites/spacecat-shared-utils';
+
+import * as outboundDestination from '../../src/support/outbound-destination.js';
+import * as publicFetchModule from '../../src/support/public-fetch.js';
 
 use(sinonChai);
 
@@ -26,10 +27,14 @@ function dnsError(code) {
   return err;
 }
 
+const PUBLIC_ANSWER = [{ address: '93.184.216.34', family: 4 }];
+
 describe('cdn-detection', () => {
   let sandbox;
   let detectCdnForDomain;
   let dnsStubs;
+  let lookupAll;
+  let probeRequest;
   let fetchStub;
   let aemcsWafSimpleProxyFetchStub;
 
@@ -43,7 +48,10 @@ describe('cdn-detection', () => {
       reverse: sandbox.stub().rejects(dnsError('ENOTFOUND')),
     };
 
-    // Phase 1.5 probes use tracingFetch with cache: 'no-store'. Default to reject
+    // Destination-policy DNS (outbound-destination.js): public unless a test says otherwise.
+    lookupAll = sandbox.stub(outboundDestination.outboundDns, 'lookupAll').resolves(PUBLIC_ANSWER);
+
+    // Phase 1.5 probes carry the x-aem-debug header. Default to reject
     // so Phase 1.5 always fails unless a test overrides it.
     aemcsWafSimpleProxyFetchStub = sandbox.stub().rejects(new Error('test: network disabled'));
 
@@ -55,20 +63,29 @@ describe('cdn-detection', () => {
     ({ detectCdnForDomain } = await esmock('../../src/support/cdn-detection.js', {
       dns: { promises: dnsStubs },
       '@adobe-aem-sites/spacecat-shared-utils': {
-        tracingFetch: (...args) => {
-          const headers = args[1]?.headers || {};
-          if (headers['x-aem-debug'] === 'edge=true') {
-            return aemcsWafSimpleProxyFetchStub(...args);
-          }
-          return fetchStub(...args);
-        },
         SPACECAT_USER_AGENT: 'spacecat-cdn-detection-test',
       },
+      // Passed through, so the stub below acts on the instance the detector uses.
+      '../../src/support/public-fetch.js': { ...publicFetchModule },
     }));
+
+    // publicFetch's HTTP seam (one request to a checked address). Route each request
+    // to the stub for its phase as (url, options) and adapt the stub's response to
+    // { status, headers }.
+    probeRequest = sandbox.stub(publicFetchModule.publicHttp, 'get').callsFake(async (destination, options) => {
+      const stub = options.headers['x-aem-debug'] === 'edge=true'
+        ? aemcsWafSimpleProxyFetchStub
+        : fetchStub;
+      const response = await stub(destination.url.href, options);
+      const headers = {};
+      response.headers.forEach((value, key) => {
+        headers[key] = value;
+      });
+      return { status: response.status ?? 200, headers };
+    });
   });
 
   afterEach(() => {
-    nock.cleanAll();
     sandbox.restore();
   });
 
@@ -526,12 +543,14 @@ describe('cdn-detection', () => {
       expect(result).to.equal('aem-cs-fastly');
       // Phase 1.5 probes www.example.com 3 times; Phase 2 skipped
       expect(aemcsWafSimpleProxyFetchStub.callCount).to.equal(3);
-      expect(aemcsWafSimpleProxyFetchStub.firstCall.args[1]).to.include({
-        method: 'GET',
-        redirect: 'manual',
-        cache: 'no-store',
-        timeout: 3000,
-      });
+      const probeOptions = aemcsWafSimpleProxyFetchStub.firstCall.args[1];
+      expect(probeOptions.method).to.equal('GET');
+      // The remaining share of the 3 s probe budget (DNS time is deducted).
+      expect(probeOptions.timeoutMs).to.be.within(1, 3000);
+      // Connects to the address the destination policy approved.
+      expect(probeRequest.firstCall.args[0]).to.include({ address: '93.184.216.34', family: 4 });
+      // One policy lookup for the host, reused by all three probes.
+      expect(lookupAll).to.have.been.calledOnceWith('www.example.com');
     });
 
     it('falls through when signal 1 fails — x-correlation-id is not echoed unchanged', async () => {
@@ -840,42 +859,166 @@ describe('cdn-detection', () => {
       );
     });
 
-    it('does not send Cache-Control or Pragma headers when using cache: no-store', async () => {
-      let receivedHeaders;
-      nock('https://case0-cache-option.test')
-        .get('/')
-        .reply(function handleRequest() {
-          receivedHeaders = this.req.headers;
-          return [
-            200,
-            'ok',
-            {
-              'x-correlation-id': receivedHeaders['x-correlation-id'] || '',
-              'x-edgeoptimize-request-id': 'edge-request-id',
-              'x-request-id': 'aem-request-id',
-              'x-aem-debug': 'host=case0-cache-option.test',
-            },
-          ];
-        });
-
-      const response = await realTracingFetch('https://case0-cache-option.test/', {
-        method: 'GET',
-        redirect: 'manual',
-        cache: 'no-store',
-        timeout: 3000,
-        headers: {
-          'x-correlation-id': 'adobeedgetest',
-          'x-aem-debug': 'edge=true',
-          'User-Agent': 'AdobeEdgeOptimize-Test',
-        },
+    it('does not follow a redirect from a Phase 1.5 probe (manual)', async () => {
+      aemcsWafSimpleProxyFetchStub.resolves({
+        status: 302,
+        headers: new Map([['location', 'https://elsewhere.example.net/']]),
       });
-      await response.text();
 
-      expect(receivedHeaders['x-correlation-id']).to.equal('adobeedgetest');
-      expect(receivedHeaders['x-aem-debug']).to.equal('edge=true');
-      expect(receivedHeaders['user-agent']).to.equal('AdobeEdgeOptimize-Test');
-      expect(receivedHeaders).to.not.have.property('cache-control');
-      expect(receivedHeaders).to.not.have.property('pragma');
+      await detectCdnForDomain('example.com');
+
+      // One request per probe of www.example.com (the first probe fails the signals,
+      // so the bare domain is probed next); the redirect target is never requested.
+      const probedHosts = probeRequest.getCalls().map((call) => call.args[0].url.hostname);
+      expect(probedHosts).to.not.include('elsewhere.example.net');
+      expect(lookupAll).to.not.have.been.calledWith('elsewhere.example.net');
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // Destination policy (LLMO-8854 / VULN-40348): the host comes from the
+  // onboarding caller, so no HTTP probe may reach a non-public address, a
+  // non-https URL, or an unchecked redirect hop.
+  // -----------------------------------------------------------------------
+  describe('destination policy', () => {
+    let log;
+
+    function headerResponse(status, headersObj = {}) {
+      return { status, headers: new Map(Object.entries(headersObj)) };
+    }
+
+    beforeEach(() => {
+      log = { info: sinon.stub(), warn: sinon.stub() };
+      // Phase 1 resolves cleanly to a non-Adobe address, so Phase 1.5 and Phase 2 run.
+      dnsStubs.resolveCname.resolves(['no-match.example.net.']);
+      dnsStubs.resolve4.resolves(['1.2.3.4']);
+      dnsStubs.resolve6.resolves([]);
+    });
+
+    it('sends no probe to a host that resolves to a private address', async () => {
+      lookupAll.resolves([{ address: '10.0.0.5', family: 4 }]);
+
+      await detectCdnForDomain('example.com', log);
+
+      expect(probeRequest).to.not.have.been.called;
+      expect(log.warn).to.have.been.calledWith(sinon.match(/Phase 2 probe refused \(non-public-address\)/));
+    });
+
+    it('sends no probe when any resolved address is the metadata address', async () => {
+      lookupAll.resolves([...PUBLIC_ANSWER, { address: '169.254.169.254', family: 4 }]);
+
+      await detectCdnForDomain('example.com', log);
+
+      expect(probeRequest).to.not.have.been.called;
+    });
+
+    it('does not follow a redirect to a privately resolving host', async () => {
+      lookupAll.withArgs('internal.example.net').resolves([{ address: '169.254.169.254', family: 4 }]);
+      fetchStub.callsFake(async (url) => (url.startsWith('https://example.com')
+        ? headerResponse(301, { location: 'https://internal.example.net/latest/meta-data/' })
+        : headerResponse(200)));
+
+      await detectCdnForDomain('example.com', log);
+
+      const probedHosts = probeRequest.getCalls().map((call) => call.args[0].url.hostname);
+      expect(probedHosts).to.not.include('internal.example.net');
+      // Refused by policy, so the GET retry is skipped as well.
+      expect(fetchStub.getCalls().filter((call) => call.args[1].method === 'GET')).to.have.lengthOf(0);
+    });
+
+    it('does not follow a redirect to a non-https URL', async () => {
+      fetchStub.callsFake(async (url) => (url.startsWith('https://example.com')
+        ? headerResponse(302, { location: 'http://example.com/' })
+        : headerResponse(200)));
+
+      await detectCdnForDomain('example.com', log);
+
+      const probedUrls = probeRequest.getCalls().map((call) => call.args[0].url.href);
+      expect(probedUrls).to.not.include('http://example.com/');
+      expect(log.warn).to.have.been.calledWith(sinon.match(/Phase 2 probe refused \(downgrade\)/));
+    });
+
+    it('re-checks and pins every followed redirect hop', async () => {
+      lookupAll.withArgs('cdn.example.org').resolves([{ address: '203.0.114.7', family: 4 }]);
+      fetchStub.callsFake(async (url) => (url.startsWith('https://example.com')
+        ? headerResponse(301, { location: 'https://cdn.example.org/home' })
+        : headerResponse(200, { 'cf-ray': 'abc' })));
+
+      const result = await detectCdnForDomain('example.com', log);
+
+      expect(result).to.equal('byocdn-cloudflare');
+      expect(lookupAll).to.have.been.calledWith('cdn.example.org');
+      const hop = probeRequest.getCalls().find((call) => call.args[0].url.hostname === 'cdn.example.org');
+      expect(hop.args[0]).to.include({ address: '203.0.114.7', family: 4 });
+    });
+
+    it('fails the probe after 5 redirects instead of fingerprinting the last 3xx', async () => {
+      fetchStub.callsFake(async (url) => headerResponse(302, {
+        location: `${url.split('?')[0]}?n=${url.length}`,
+        'cf-ray': 'abc',
+      }));
+
+      const result = await detectCdnForDomain('example.com', log);
+
+      expect(result).to.not.equal('byocdn-cloudflare');
+      const phase2Heads = fetchStub.getCalls().filter((call) => call.args[1].method === 'HEAD');
+      expect(phase2Heads).to.have.lengthOf(6); // the request plus 5 redirects
+      // A redirect outcome does not depend on the method: no GET retry.
+      expect(fetchStub.getCalls().filter((call) => call.args[1].method === 'GET')).to.have.lengthOf(0);
+      expect(log.warn).to.have.been.calledWith(sinon.match(/Phase 2 probe refused \(too-many\)/));
+    });
+
+    it('spends one deadline across the whole chain, DNS included', async () => {
+      fetchStub.callsFake(async (url) => (url === 'https://example.com/'
+        ? headerResponse(301, { location: '/home' })
+        : headerResponse(200, { 'cf-ray': 'abc' })));
+
+      await detectCdnForDomain('example.com', log);
+
+      const [first, second] = fetchStub.getCalls()
+        .filter((call) => call.args[1].method === 'HEAD')
+        .map((call) => call.args[1].timeoutMs);
+      expect(first).to.be.at.most(5000);
+      expect(second).to.be.at.most(first);
+    });
+
+    it('reads no response body', async () => {
+      fetchStub.resolves(headerResponse(200, { 'cf-ray': 'abc', 'content-type': 'text/html' }));
+
+      await detectCdnForDomain('example.com', log);
+
+      const readBodyFlags = probeRequest.getCalls().map((call) => call.args[1].readBody);
+      expect(readBodyFlags).to.not.be.empty;
+      expect(readBodyFlags.every((flag) => flag === false)).to.equal(true);
+    });
+
+    it('resolves a relative Location against the current hop', async () => {
+      fetchStub.callsFake(async (url) => (url === 'https://example.com/'
+        ? headerResponse(301, { location: '/home' })
+        : headerResponse(200, { 'cf-ray': 'abc' })));
+
+      expect(await detectCdnForDomain('example.com', log)).to.equal('byocdn-cloudflare');
+      const probedUrls = probeRequest.getCalls().map((call) => call.args[0].url.href);
+      expect(probedUrls).to.include('https://example.com/home');
+    });
+
+    it('uses the redirect response itself when Location is missing or unusable', async () => {
+      fetchStub.onFirstCall().resolves(headerResponse(301, { 'cf-ray': 'abc' }));
+      expect(await detectCdnForDomain('example.com', log)).to.equal('byocdn-cloudflare');
+
+      fetchStub.resetBehavior();
+      fetchStub.resolves(headerResponse(301, { location: 'https://[bad', 'cf-ray': 'abc' }));
+      expect(await detectCdnForDomain('example.com', log)).to.equal('byocdn-cloudflare');
+    });
+
+    it('joins multi-value headers before fingerprinting', async () => {
+      probeRequest.restore();
+      sandbox.stub(publicFetchModule.publicHttp, 'get').resolves({
+        status: 200,
+        headers: { 'x-cache': ['HIT', 'via cloudflare edge'] },
+      });
+
+      expect(await detectCdnForDomain('example.com', log)).to.equal('byocdn-cloudflare');
     });
   });
 

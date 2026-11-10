@@ -93,8 +93,8 @@ function withoutEncodingHeaders(headers) {
 }
 
 /**
- * HTTP seam: one GET to an already-checked address. Never follows redirects and never
- * reuses a pooled socket. Tests stub `get`.
+ * HTTP seam: one GET (or HEAD) to an already-checked address. Never follows redirects and
+ * never reuses a pooled socket. Tests stub `get`.
  */
 export const publicHttp = {
   /**
@@ -104,15 +104,18 @@ export const publicHttp = {
    * @param {Record<string, string>} options.headers
    * @param {number} options.timeoutMs
    * @param {number} options.maxBodyBytes
+   * @param {string} [options.method] - `GET` (default) or `HEAD`.
+   * @param {boolean} [options.readBody] - `false` resolves on the status line and
+   *   headers without reading any body.
    * @param {boolean} [options.truncateBody] - Stop reading at `maxBodyBytes` and
    *   return what was read, instead of rejecting.
    * @param {AbortSignal} [options.signal]
    * @returns {Promise<{status: number, headers: object, body: (Buffer|undefined)}>}
-   *   `body` (decoded) is read only for a `text/html` response that is neither a
-   *   redirect nor a null-body status.
+   *   `body` (decoded) is read only for a `text/html` GET response that is neither a
+   *   redirect nor a null-body status, and only when `readBody` is not `false`.
    */
   get({ url, address, family }, {
-    headers, timeoutMs, maxBodyBytes, truncateBody = false, signal,
+    headers, timeoutMs, maxBodyBytes, method = 'GET', readBody = true, truncateBody = false, signal,
   }) {
     const client = url.protocol === 'https:' ? https : http;
     return new Promise((resolve, reject) => {
@@ -141,7 +144,7 @@ export const publicHttp = {
       // keep-alive sockets by host:port, so a socket opened earlier with ordinary DNS
       // could otherwise be reused and bypass the pinned address.
       request = client.request(url, {
-        method: 'GET',
+        method,
         headers,
         lookup: pinnedLookup(address, family),
         agent: false,
@@ -153,7 +156,8 @@ export const publicHttp = {
           settle(reject, fetchError(`Unsupported response status ${status}`, { code: 'EBADSTATUS' }));
           return;
         }
-        if (REDIRECT_STATUSES.has(status) || NULL_BODY_STATUSES.has(status)
+        if (!readBody || method === 'HEAD'
+          || REDIRECT_STATUSES.has(status) || NULL_BODY_STATUSES.has(status)
           || !isHtmlContentType(responseHeaders['content-type'])) {
           response.destroy();
           settle(resolve, { status, headers: responseHeaders });
@@ -291,6 +295,8 @@ async function fetchHop(url, hop, context) {
       headers: headersForHop(context.headers, leftFirstSite),
       timeoutMs: Math.max(0, context.deadline - Date.now()),
       maxBodyBytes: context.maxBodyBytes,
+      method: context.method,
+      readBody: context.readBody,
       truncateBody: context.truncateBody,
       signal: context.signal,
     });
@@ -314,12 +320,18 @@ async function fetchHop(url, hop, context) {
   }
   const { location } = result.headers;
   if (!location) {
+    if (context.unusableLocation === 'return') {
+      return toResponse(result, target);
+    }
     throw redirectError(`Redirect without a Location at hop ${hop}`, hop, 'missing-location');
   }
   let next;
   try {
     next = new URL(location, target);
   } catch {
+    if (context.unusableLocation === 'return') {
+      return toResponse(result, target);
+    }
     throw redirectError(`Redirect to an invalid URL at hop ${hop}`, hop, 'invalid-location');
   }
   if (context.redirectScope === 'same-site' && !isSameSiteHost(next.hostname, firstSiteHost)) {
@@ -337,16 +349,19 @@ async function fetchHop(url, hop, context) {
 }
 
 /**
- * fetch-compatible GET that enforces the outbound destination policy on every hop.
+ * fetch-compatible GET (or HEAD) that enforces the outbound destination policy on every hop.
  *
  * `init`:
- * - `method`: GET only.
+ * - `method`: GET (default) or HEAD.
  * - `headers`: a plain object, a `Headers` instance or `[name, value]` pairs. Every
  *   header goes to the first site (its host or `www.` sibling); once a redirect leaves
  *   it, only `User-Agent`, `Accept` and `Accept-Language` are sent, on every later hop.
  *   `Accept-Encoding` is always `gzip, br`, and the body is decoded.
  * - `timeout` (ms, default 10 s): one deadline for the whole chain, DNS lookups included.
  * - `redirect`: `follow` (default), `manual` (return the redirect response) or `error`.
+ * - `unusableLocation`: `error` (default) rejects a redirect with no or an invalid
+ *   `Location`; `return` resolves with that redirect response instead.
+ * - `readBody`: `false` never reads a body (only the status and headers are used).
  * - `redirectScope`: `any` (default) or `same-site`: a redirect off the first site (its
  *   host with or without `www.`) is not followed, and the redirect response is returned.
  * - `maxRedirects` (default 5), `maxBodyBytes` (default 5 MB, decoded), `truncateBody`
@@ -359,8 +374,9 @@ async function fetchHop(url, hop, context) {
  *   URL, `hostname`) when a hop is not a public destination;
  * - `ETIMEOUT` when the deadline passes;
  * - `EREDIRECT` (with `reason`: `missing-location`, `invalid-location`, `downgrade`,
- *   `too-many` or `redirect-mode`) for a redirect without a usable Location, a
- *   downgrade, too many redirects, or any redirect with `redirect: 'error'`;
+ *   `too-many` or `redirect-mode`) for a redirect without a usable Location (unless
+ *   `unusableLocation: 'return'`), a downgrade, too many redirects, or any redirect with
+ *   `redirect: 'error'`;
  * - `ETOOLARGE`, `EENCODING`, `EBADSTATUS` for an oversized body, an unsupported content
  *   encoding, or a status outside 200-599;
  * - `ECLOSED` when the connection closes early, a zlib code for a corrupt body, or
@@ -383,15 +399,18 @@ export async function publicFetch(input, init = {}) {
     timeout = PUBLIC_FETCH_TIMEOUT_MS,
     redirect = 'follow',
     redirectScope = 'any',
+    unusableLocation = 'error',
     maxRedirects = PUBLIC_FETCH_MAX_REDIRECTS,
     maxBodyBytes = PUBLIC_FETCH_MAX_BODY_BYTES,
+    readBody = true,
     truncateBody = false,
     signal,
     log,
     answers = new Map(),
   } = init;
-  if (method.toUpperCase() !== 'GET') {
-    throw new TypeError('publicFetch supports GET only');
+  const upperMethod = method.toUpperCase();
+  if (upperMethod !== 'GET' && upperMethod !== 'HEAD') {
+    throw new TypeError('publicFetch supports GET and HEAD only');
   }
   if (!['follow', 'manual', 'error'].includes(redirect)) {
     throw new TypeError(`Unsupported redirect mode: ${redirect}`);
@@ -399,16 +418,22 @@ export async function publicFetch(input, init = {}) {
   if (!['any', 'same-site'].includes(redirectScope)) {
     throw new TypeError(`Unsupported redirect scope: ${redirectScope}`);
   }
+  if (!['error', 'return'].includes(unusableLocation)) {
+    throw new TypeError(`Unsupported unusableLocation: ${unusableLocation}`);
+  }
   signal?.throwIfAborted();
   return fetchHop(String(input), 0, {
     answers,
     // Lower-cased names, whatever form the caller used.
     headers: Object.fromEntries(new Headers(headers)),
     deadline: Date.now() + timeout,
+    method: upperMethod,
     redirect,
     redirectScope,
+    unusableLocation,
     maxRedirects,
     maxBodyBytes,
+    readBody,
     truncateBody,
     signal,
     log,

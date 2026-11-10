@@ -11,7 +11,50 @@
  */
 
 import { promises as dns } from 'dns';
-import { tracingFetch as fetch, SPACECAT_USER_AGENT } from '@adobe-aem-sites/spacecat-shared-utils';
+import { SPACECAT_USER_AGENT } from '@adobe-aem-sites/spacecat-shared-utils';
+
+import { publicFetch } from './public-fetch.js';
+
+/* ============================================================================
+ * HTTP probes — outbound destination policy (LLMO-8854).
+ *
+ * The host comes from the caller (onboarding domain), so every probe goes through
+ * `publicFetch` (LLMO-8729): every hop must be a public destination, the connection
+ * goes to the checked address on a fresh socket, redirects are checked hop by hop
+ * (https -> http is refused), and one deadline covers the whole chain, DNS lookups
+ * included. Probes read headers only, never a body.
+ * ========================================================================== */
+
+/**
+ * Probes `url` and returns the final response's status and lower-cased headers
+ * (repeated headers joined with `, `). `maxRedirects: 0` returns a redirect response
+ * as is. A redirect without a usable `Location` is itself the answer.
+ *
+ * Rejects with `publicFetch`'s errors: `EDESTINATION` (with `reason`) before any
+ * request to a non-public hop, `EREDIRECT` (with `reason`, e.g. `downgrade`,
+ * `too-many`), `ETIMEOUT`, or a network error.
+ *
+ * @param {string} url
+ * @param {{method: string, headers: Record<string, string>, timeoutMs: number,
+ *   maxRedirects: number, answers: Map}} options - `answers` caches DNS answers
+ *   for one detection run.
+ * @returns {Promise<{status: number, headers: Record<string, string>}>}
+ */
+async function probePublicHttps(url, {
+  method, headers, timeoutMs, maxRedirects, answers,
+}) {
+  const response = await publicFetch(url, {
+    method,
+    headers,
+    timeout: timeoutMs,
+    redirect: maxRedirects === 0 ? 'manual' : 'follow',
+    maxRedirects,
+    unusableLocation: 'return',
+    readBody: false,
+    answers,
+  });
+  return { status: response.status, headers: Object.fromEntries(response.headers) };
+}
 
 /* ============================================================================
  * Phase 1 — Adobe-managed CDN fast-path (DNS-only).
@@ -204,33 +247,25 @@ const AEM_DEBUG_BYOCDN_TRUE = /(?:^|[^\w-])byocdn=true(?:$|[^\w-])/;
 // Increase to raise the false-positive bar; decrease to reduce latency.
 export const AEMCS_WAF_SIMPLE_PROXY_PROBE_COUNT = 3;
 
-async function makeAemCsWafSimpleProxyProbe(domain, log) {
+async function makeAemCsWafSimpleProxyProbe(domain, log, answers) {
   const url = `https://${domain}/`;
-  // Disable only the local @adobe/fetch response cache so repeated probes
-  // always hit the network from this process. This Request.cache option is not an
-  // outbound Cache-Control header, so it does not bypass or alter customer CDN caching.
+  // Each probe opens a fresh connection (no response cache, no pooled socket), so
+  // repeated probes always reach the network. Redirects are not followed.
   try {
-    const response = await fetch(url, {
+    const { headers } = await probePublicHttps(url, {
       method: 'GET',
-      redirect: 'manual',
-      cache: 'no-store',
-      timeout: AEMCS_WAF_SIMPLE_PROXY_PROBE_TIMEOUT_MS,
+      timeoutMs: AEMCS_WAF_SIMPLE_PROXY_PROBE_TIMEOUT_MS,
+      maxRedirects: 0,
+      answers,
       headers: {
         [HEADER_CORRELATION_ID]: TEST_CORRELATION_ID,
         [HEADER_AEM_DEBUG]: AEM_DEBUG_VALUE,
         'User-Agent': EDGE_OPTIMIZE_USER_AGENT,
       },
     });
-    const responseHeaders = {};
-    response.headers.forEach((value, key) => {
-      responseHeaders[key.toLowerCase()] = value;
-    });
-    if (response.body && typeof response.body.cancel === 'function') {
-      response.body.cancel();
-    }
-    return responseHeaders;
+    return headers;
   } catch (err) {
-    log?.warn?.('[cdn-detection] Phase 1.5 probe failed', { domain, message: err?.message });
+    log?.warn?.('[cdn-detection] Phase 1.5 probe failed', { domain, message: err?.message, reason: err?.reason });
     return null;
   }
 }
@@ -257,13 +292,18 @@ function checkCachingAtProxy(responses, log, domain) {
  *
  * Sends AEMCS_WAF_SIMPLE_PROXY_PROBE_COUNT sequential HTTP probes and verifies four signals
  * that uniquely identify AEM CS Fastly responses. Returns 'aem-cs-fastly'
- * when all signals are confirmed, null otherwise.
+ * when all signals are confirmed, null otherwise. No probe is sent to a host that
+ * resolves to a non-public address.
+ *
+ * @param {string} domain
+ * @param {object} [log]
+ * @param {Map} [answers] - DNS answers cached for one detection run.
  */
-export async function detectAemCsFastlyWafSimpleProxy(domain, log) {
+export async function detectAemCsFastlyWafSimpleProxy(domain, log, answers = new Map()) {
   const allResponses = [];
   /* eslint-disable no-await-in-loop -- sequential probes; each must see a unique x-request-id */
   for (let i = 0; i < AEMCS_WAF_SIMPLE_PROXY_PROBE_COUNT; i += 1) {
-    const resp = await makeAemCsWafSimpleProxyProbe(domain, log);
+    const resp = await makeAemCsWafSimpleProxyProbe(domain, log, answers);
     if (!resp) {
       return null;
     }
@@ -413,7 +453,7 @@ function matchCdnByKeywords(text) {
 }
 
 function detectCdnFromHeaders(headers) {
-  /* c8 ignore next 3 -- defensive; always called with an object from headersFromResponse */
+  /* c8 ignore next 3 -- defensive; always called with the header object from probePublicHttps */
   if (!headers || typeof headers !== 'object') {
     return 'unknown';
   }
@@ -494,18 +534,6 @@ function detectCdnFromHeaders(headers) {
   }
 
   return 'unknown';
-}
-
-function headersFromResponse(response) {
-  const headers = {};
-  response.headers.forEach((value, key) => {
-    headers[key.toLowerCase()] = value;
-  });
-  const cdn = detectCdnFromHeaders(headers);
-  if (response.body && typeof response.body.cancel === 'function') {
-    response.body.cancel();
-  }
-  return { cdn };
 }
 
 async function getCnameChain(hostname, log) {
@@ -638,18 +666,16 @@ async function detectCdnFromUrl(url, options = {}) {
     fallbackTimeout = 10000,
     userAgent = SPACECAT_USER_AGENT,
     log,
+    answers = new Map(),
   } = options;
 
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), timeout);
-  // SSRF mitigation: cap redirect hops to 5 so a malicious origin cannot
-  // bounce us through arbitrary redirect chains. Resolved-IP blocklisting
-  // (RFC1918, link-local, loopback) tracked in the LLMO follow-up JIRA.
-  const fetchOptions = {
-    redirect: 'follow',
-    follow: 5,
+  // SSRF mitigation: every hop must be a public https destination (resolved
+  // addresses checked, connection pinned), and at most 5 redirects are followed.
+  const probeOptions = {
     headers: { 'User-Agent': userAgent },
-    signal: controller.signal,
+    timeoutMs: timeout,
+    maxRedirects: 5,
+    answers,
   };
 
   let result;
@@ -658,28 +684,26 @@ async function detectCdnFromUrl(url, options = {}) {
   // to decide between 'byocdn-other' (clean miss) and null (inconclusive run).
   let httpProbeSucceeded = false;
   try {
-    const response = await fetch(url, { ...fetchOptions, method: 'HEAD' });
-    clearTimeout(id);
+    const { headers } = await probePublicHttps(url, { ...probeOptions, method: 'HEAD' });
     httpProbeSucceeded = true;
-    result = headersFromResponse(response);
+    result = { cdn: detectCdnFromHeaders(headers) };
   } catch (headError) {
-    clearTimeout(id);
     const headMessage = headError?.message || String(headError);
-    log?.warn?.(`[cdn-detection] Phase 2 HEAD failed (${headMessage}), retrying GET: ${url}`);
-
-    const getController = new AbortController();
-    const getTimeoutId = setTimeout(() => getController.abort(), timeout);
-    try {
-      const response = await fetch(url, {
-        ...fetchOptions, method: 'GET', signal: getController.signal,
-      });
-      clearTimeout(getTimeoutId);
-      httpProbeSucceeded = true;
-      result = headersFromResponse(response);
-    } catch (getError) {
-      clearTimeout(getTimeoutId);
-      const message = getError?.message || String(getError);
-      result = { cdn: 'unknown', error: message };
+    if (headError?.code === 'EDESTINATION' || headError?.code === 'EREDIRECT') {
+      // A destination-policy or redirect outcome (non-public hop, https -> http,
+      // too many redirects) does not depend on the method; don't retry with GET.
+      log?.warn?.(`[cdn-detection] Phase 2 probe refused (${headError.reason}): ${url}`);
+      result = { cdn: 'unknown', error: headMessage };
+    } else {
+      log?.warn?.(`[cdn-detection] Phase 2 HEAD failed (${headMessage}), retrying GET: ${url}`);
+      try {
+        const { headers } = await probePublicHttps(url, { ...probeOptions, method: 'GET' });
+        httpProbeSucceeded = true;
+        result = { cdn: detectCdnFromHeaders(headers) };
+      } catch (getError) {
+        const message = getError?.message || String(getError);
+        result = { cdn: 'unknown', error: message };
+      }
     }
   }
 
@@ -720,8 +744,8 @@ async function detectCdnFromUrl(url, options = {}) {
  * produced data, so callers can distinguish a clean miss from an inconclusive
  * run.
  */
-async function detectGenericCdnToken(url, log) {
-  const { cdn, probeSucceeded } = await detectCdnFromUrl(url, { log });
+async function detectGenericCdnToken(url, log, answers) {
+  const { cdn, probeSucceeded } = await detectCdnFromUrl(url, { log, answers });
   if (cdn === 'unknown') {
     return { token: null, probeSucceeded: Boolean(probeSucceeded) };
   }
@@ -811,17 +835,20 @@ export async function detectCdnForDomain(input, log) {
     // Phase 1.5: Case 0 — AEM CS WAF Simple Proxy.
     // DNS resolved cleanly to non-Adobe IPs; an HTTP probe with four signals
     // distinguishes WAF-proxied AEM CS from a genuine third-party CDN.
+    // One DNS answer per host for the whole run, so every probe of a host is
+    // checked against (and pinned to) the same addresses.
+    const answers = new Map();
     if (phase1 === 'byocdn-other') {
-      let aemcsWafSimpleProxyResult = await detectAemCsFastlyWafSimpleProxy(`www.${bareDomain}`, log);
+      let aemcsWafSimpleProxyResult = await detectAemCsFastlyWafSimpleProxy(`www.${bareDomain}`, log, answers);
       if (!aemcsWafSimpleProxyResult) {
-        aemcsWafSimpleProxyResult = await detectAemCsFastlyWafSimpleProxy(bareDomain, log);
+        aemcsWafSimpleProxyResult = await detectAemCsFastlyWafSimpleProxy(bareDomain, log, answers);
       }
       if (aemcsWafSimpleProxyResult === 'aem-cs-fastly') {
         return aemcsWafSimpleProxyResult;
       }
     }
 
-    const { token: phase2Token, probeSucceeded } = await detectGenericCdnToken(url, log);
+    const { token: phase2Token, probeSucceeded } = await detectGenericCdnToken(url, log, answers);
     if (phase2Token) {
       return phase2Token;
     }

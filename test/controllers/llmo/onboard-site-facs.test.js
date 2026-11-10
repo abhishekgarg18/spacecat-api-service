@@ -40,6 +40,21 @@ describe('Site-only onboarding through installed FACS middleware (LLMO-8146)', (
   let handler;
   let entitlement;
   let alert;
+  let onboardingService;
+
+  before(async function () {
+    this.timeout(30000);
+    // The PAID check runs in the shared onboarding service (authorizeLlmoOnboarding,
+    // LLMO-8854). Load it once with the tier-client double; the forwarding function
+    // reads the current per-test `entitlement`.
+    onboardingService = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
+        default: {
+          createForOrg: () => ({ checkValidEntitlement: async () => ({ entitlement }) }),
+        },
+      },
+    });
+  });
 
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
@@ -139,12 +154,8 @@ describe('Site-only onboarding through installed FACS middleware (LLMO-8146)', (
       data: { domain: 'example.com', brandName: 'Untrusted Label', brandId: BRAND_ID },
     };
     const LlmoController = await esmock('../../../src/controllers/llmo/llmo.js', {
-      '@adobe-aem-sites/spacecat-shared-tier-client': {
-        default: {
-          createForOrg: () => ({ checkValidEntitlement: async () => ({ entitlement }) }),
-        },
-      },
       '../../../src/controllers/llmo/llmo-onboarding.js': {
+        ...onboardingService,
         validateSiteNotOnboarded: sandbox.stub().resolves({ isValid: true }),
         generateDataFolder: () => 'dev/example-com',
         performLlmoOnboarding: register,

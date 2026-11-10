@@ -21,6 +21,8 @@ import {
   validateSiteNotOnboarded,
   generateDataFolder,
   performLlmoOnboarding,
+  authorizeLlmoOnboarding,
+  LLMO_ONBOARDING_POLICIES,
   BASIC_AUDITS,
   enableAudits,
   enableImports,
@@ -508,6 +510,11 @@ export async function onboardSite(input, lambdaCtx, slackCtx) {
       safeSay(`:x: Validation failed: ${validation.retryable ? 'Onboarding validation is unavailable; check service logs and retry.' : escapeSlack(validation.error)}`);
       return;
     }
+    // Operator path: the Slack onboarding modal is an internal operator tool.
+    const authorization = await authorizeLlmoOnboarding({
+      policy: LLMO_ONBOARDING_POLICIES.OPERATOR,
+      imsOrgId,
+    }, lambdaCtx);
     // Core onboarding (shared with HTTP)
     const result = await performLlmoOnboarding(
       {
@@ -517,6 +524,7 @@ export async function onboardSite(input, lambdaCtx, slackCtx) {
         deliveryType,
         onboardingSource: 'slack',
         ...(region ? { region } : {}),
+        authorization,
       },
       lambdaCtx,
       safeSay,

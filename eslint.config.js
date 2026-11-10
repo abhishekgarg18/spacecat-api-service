@@ -47,6 +47,44 @@ const SINON_SHARED_FAKE_MESSAGE = 'Create sinon fakes per test, inside beforeEac
   + 'sandbox from sinon.createSandbox() that afterEach restores. A fake created at module '
   + 'scope is shared by every test in the file.';
 
+// LLMO-8854: tier and tenant policy is enforced by the shared onboarding service.
+// Every call site passes the decision from authorizeLlmoOnboarding() as an
+// `authorization` property of an inline params object, so a new entry point cannot
+// skip it unnoticed. These selectors are a tripwire, not the control: they miss
+// member calls, spreads and `{ authorization: undefined }`. The runtime check in
+// performLlmoOnboarding(), which refuses to run without an allowed decision, is.
+const ONBOARDING_CALL = "CallExpression[callee.name='performLlmoOnboarding']";
+const ONBOARDING_AUTHZ_MESSAGE = 'Pass the decision from authorizeLlmoOnboarding() as an '
+  + '`authorization` property of an inline params object (LLMO-8854). This is a tripwire; '
+  + 'the runtime check in performLlmoOnboarding() is the control.';
+// Exported so test/eslint-rules/source-restricted-syntax.test.js can pin the selectors.
+export const SOURCE_RESTRICTED_SYNTAX = [
+  'error',
+  'ForInStatement',
+  'LabeledStatement',
+  'WithStatement',
+  {
+    selector: `${ONBOARDING_CALL}:not([arguments.0.type='ObjectExpression'])`,
+    message: ONBOARDING_AUTHZ_MESSAGE,
+  },
+  {
+    selector: `${ONBOARDING_CALL} > ObjectExpression:first-child:not(:has(> Property[key.name='authorization']))`,
+    message: ONBOARDING_AUTHZ_MESSAGE,
+  },
+  {
+    // Caller-influenced URLs must be fetched hop by hop under the outbound
+    // destination policy, never followed blindly by the HTTP client: use publicFetch
+    // (src/support/public-fetch.js), whose own `redirect: 'follow'` checks every hop.
+    // Tripwire only: it matches the literal, not `fetch(url)` without options (which
+    // follows by default), `follow: N` or `redirect: someVar`.
+    selector: "Property[key.name='redirect'][value.value='follow']"
+      + ":not(CallExpression[callee.name='publicFetch'] > ObjectExpression > Property)",
+    message: "Don't use redirect: 'follow' with a plain fetch. Use publicFetch "
+      + '(src/support/public-fetch.js), which checks every redirect hop against the outbound '
+      + 'destination policy.',
+  },
+];
+
 export default defineConfig([
   globalIgnores([
     '.vscode/*',
@@ -70,6 +108,10 @@ export default defineConfig([
   {
     ...source,
     files: [...source.files],
+    rules: {
+      ...source.rules,
+      'no-restricted-syntax': SOURCE_RESTRICTED_SYNTAX,
+    },
   },
   {
     ...test,

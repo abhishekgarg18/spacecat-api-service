@@ -30,9 +30,8 @@ import {
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 import crypto from 'crypto';
-import { getDomain, parse as parseDomain } from 'tldts';
+import { getDomain } from 'tldts';
 import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
-import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import TokowakaClient, {
   calculateForwardedHost,
 } from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
@@ -91,6 +90,11 @@ import {
   reindexQueryIndexPaths,
   previewAndPublishQueryIndex,
   isSafeRelativeFilePath,
+  authorizeLlmoOnboarding,
+  normalizePublicOnboardingURL,
+  LLMO_ONBOARDING_POLICIES,
+  LLMO_ONBOARDING_DENIAL_REASONS,
+  LLMO_ONBOARDING_UNAUTHORIZED,
 } from './llmo-onboarding.js';
 import { queryLlmoFiles } from './llmo-query-handler.js';
 import { emitMetric, resolveEnvironment } from '../../support/metrics-emf.js';
@@ -144,6 +148,31 @@ const VALID_CADENCES = ['daily', 'weekly-paid', 'weekly-free'];
 // Well above any real site's file count (heritage-sg, the largest observed, had 45)
 // -- just a backstop against pathological/abusive request sizes on this admin-only route.
 const MAX_REINDEX_FILES_PER_REQUEST = 200;
+
+/**
+ * Maps a denied `authorizeLlmoOnboarding` decision (or an orchestration refusal, which
+ * carries the same `reason`) to the HTTP response: a tier-service failure is a
+ * retryable 503, a lost concurrent-onboarding race a retryable 409, every other
+ * denial a 403.
+ */
+function onboardingDenialResponse({ reason }) {
+  switch (reason) {
+    case LLMO_ONBOARDING_DENIAL_REASONS.TIER_UNAVAILABLE: {
+      const message = 'Unable to verify the LLMO entitlement. Please retry.';
+      return createResponse({ message }, 503, { 'x-error': message });
+    }
+    case LLMO_ONBOARDING_DENIAL_REASONS.CONCURRENT_ONBOARDING: {
+      const message = 'Another onboarding for this organization is in progress. Please retry.';
+      return createResponse({ message }, 409, { 'x-error': message, 'retry-after': '5' });
+    }
+    case LLMO_ONBOARDING_DENIAL_REASONS.PAID_REQUIRED:
+      return forbidden('A paid LLMO entitlement is required to onboard a site');
+    case LLMO_ONBOARDING_DENIAL_REASONS.TRIAL_SITE_LIMIT:
+      return forbidden('A paid LLMO entitlement is required to onboard more than one site');
+    default:
+      return forbidden('LLMO onboarding is not authorized');
+  }
+}
 
 function LlmoController(ctx) {
   const accessControlUtil = AccessControlUtil.fromContext(ctx);
@@ -981,11 +1010,13 @@ function LlmoController(ctx) {
    * Onboards a new customer to LLMO.
    * This endpoint handles the complete onboarding process for net new customers
    * including organization validation, site creation, and LLMO configuration.
-   * Requires LLMO administrator access.
+   * Requires LLMO administrator access. Tier policy (LLMO-8854): administrators
+   * onboard as operators; everyone else needs a PAID LLMO entitlement, or onboards
+   * a non-paying org's first LLMO site.
    *
    * The IMS org ID is resolved in the following order of precedence:
    * 1. `imsOrgId` field in the request payload — must match `/^[a-z0-9]{24}@AdobeOrg$/i`.
-   *    Useful when an LLMO administrator is onboarding on behalf of another org.
+   *    An org other than the caller's own tenant requires `hasAdminAccess()`.
    * 2. JWT token fallback — derived from `profile.tenants[0].id` appended with
    *    `@AdobeOrg`. This is the original behaviour and is preserved for backward
    *    compatibility with all existing callers that do not supply `imsOrgId`.
@@ -995,8 +1026,9 @@ function LlmoController(ctx) {
    * @param {string} context.data.domain - Customer domain to onboard.
    * @param {string} context.data.brandName - Brand name for the customer.
    * @param {string} [context.data.imsOrgId] - Optional IMS org ID override
-   *   (must match `/^[a-z0-9]{24}@AdobeOrg$/i`). When omitted the org ID
-   *   is read from the authenticated user's JWT token.
+   *   (must match `/^[a-z0-9]{24}@AdobeOrg$/i`; administrators only unless it is the
+   *   caller's own tenant). When omitted the org ID is read from the authenticated
+   *   user's JWT token.
    * @returns {Promise<Response>} The onboarding response.
    */
   const onboardCustomer = async (context) => {
@@ -1033,6 +1065,8 @@ function LlmoController(ctx) {
       }
 
       let imsOrgId;
+      // Administrators onboard as operators; nobody else may pick the target org.
+      const isOperator = accessControlUtil.hasAdminAccess();
 
       if (payloadImsOrgId) {
         // Payload takes precedence — validate format before use
@@ -1040,8 +1074,21 @@ function LlmoController(ctx) {
           log.warn(`LLMO onboarding rejected invalid imsOrgId for domain ${domain}, brand ${brandName}`);
           return badRequest('Invalid imsOrgId');
         }
+        const tenantId = attributes?.authInfo?.getProfile?.()?.tenants?.[0]?.id;
+        const ownImsOrgId = hasText(tenantId) ? `${tenantId}@AdobeOrg` : null;
+        // IMS_ORG_ID_REGEX is case-insensitive, so compare the same way and keep the
+        // token's spelling for the caller's own org.
+        const isOwnTenant = ownImsOrgId !== null
+          && payloadImsOrgId.toLowerCase() === ownImsOrgId.toLowerCase();
+        if (!isOwnTenant && !isOperator) {
+          // LLMO-8854: a body org selector is an operator capability. Refuse before
+          // any org lookup or creation. (An admin needs no per-org check here:
+          // hasAccess() admits every admin.)
+          log.warn(`LLMO onboarding rejected payload-supplied imsOrgId from a non-admin caller for domain ${domain}, brand ${brandName}`);
+          return forbidden('Only administrators can onboard a site for another organization');
+        }
         log.info(`LLMO onboarding using payload-supplied imsOrgId for domain ${domain}, brand ${brandName}`);
-        imsOrgId = payloadImsOrgId;
+        imsOrgId = isOwnTenant ? ownImsOrgId : payloadImsOrgId;
       } else {
         // Backward-compatible fallback: derive org ID from the JWT token
         const { authInfo } = attributes;
@@ -1061,9 +1108,25 @@ function LlmoController(ctx) {
         imsOrgId = `${profile.tenants[0].id}@AdobeOrg`;
       }
 
-      // Construct base URL and data folder name
-      const baseURL = composeBaseURL(domain);
+      // Same public-host guard as the v2 route: no IP literals, localhost or internal names.
+      const normalized = normalizePublicOnboardingURL(domain);
+      if (normalized.error) {
+        log.warn(`LLMO onboarding rejected domain for brand ${brandName}: ${normalized.error}`);
+        return badRequest(normalized.error);
+      }
+      const { baseURL } = normalized;
       const dataFolder = generateDataFolder(baseURL, env.ENV);
+
+      const authorization = await authorizeLlmoOnboarding({
+        policy: isOperator
+          ? LLMO_ONBOARDING_POLICIES.OPERATOR
+          : LLMO_ONBOARDING_POLICIES.SELF_SERVE,
+        imsOrgId,
+      }, context);
+      if (!authorization.allowed) {
+        log.warn(`LLMO onboarding denied for IMS org ${imsOrgId}, domain ${domain}: policy=${authorization.policy} reason=${authorization.reason}`);
+        return onboardingDenialResponse(authorization);
+      }
 
       log.info(`Starting LLMO onboarding for IMS org ${imsOrgId}, domain ${domain}, brand ${brandName}`);
 
@@ -1074,14 +1137,16 @@ function LlmoController(ctx) {
         return badRequest(validation.error);
       }
 
-      // Perform the complete onboarding process
+      // Perform the complete onboarding process. Pass the validated baseURL, not the
+      // raw domain: the orchestration would rebuild it from the untrimmed input.
       const result = await performLlmoOnboarding(
         {
-          domain,
+          baseURL,
           brandName,
           imsOrgId,
           cadence,
           ...(region ? { region } : {}),
+          authorization,
         },
         context,
       );
@@ -1128,6 +1193,13 @@ function LlmoController(ctx) {
         ...(region ? { region } : {}),
       });
     } catch (error) {
+      // Only the orchestration's own refusal is an authorization denial; any other
+      // error (including a downstream 403, e.g. from GitHub) keeps the 400 mapping.
+      // The refusal was already logged where it was decided.
+      if (error.code === LLMO_ONBOARDING_UNAUTHORIZED) {
+        log.warn(`LLMO onboarding refused: ${error.reason ?? 'no authorization decision'}`);
+        return onboardingDenialResponse(error);
+      }
       log.error(`Error during LLMO onboarding: ${error.message}`);
       return badRequest(cleanupHeaderValue(error.message));
     }
@@ -1196,18 +1268,22 @@ function LlmoController(ctx) {
         return forbidden('Only members of the organization can onboard a site');
       }
 
-      // Explicit PAID check. PAID is stricter than the platform's any-tier
-      // "LLMO-enabled" bar, so a FREE_TRIAL org 403s here. There is no status
-      // column on entitlements (getStatus() is an unbacked stub; revocation =
-      // row delete), so a PAID row existing is the "currently paying" signal.
-      const tierClient = TierClient.createForOrg(
-        context,
+      // Explicit PAID check (shared tier policy, LLMO-8854). PAID is stricter than the
+      // platform's any-tier "LLMO-enabled" bar, so a FREE_TRIAL org 403s here.
+      const imsOrgId = organization.getImsOrgId();
+      const authorization = await authorizeLlmoOnboarding({
+        policy: LLMO_ONBOARDING_POLICIES.PAID_ONLY,
+        imsOrgId,
         organization,
-        EntitlementModel.PRODUCT_CODES.LLMO,
-      );
-      const { entitlement } = await tierClient.checkValidEntitlement();
-      if (!entitlement || entitlement.getTier() !== EntitlementModel.TIERS.PAID) {
-        return forbidden('A paid LLMO entitlement is required to onboard a site');
+      }, context);
+      if (!authorization.allowed) {
+        log.warn('Site-only onboarding denied by the tier policy', {
+          tag: 'llmo-domain-onboarding-authorization',
+          reason: authorization.reason,
+          policy: authorization.policy,
+          spaceCatId,
+        });
+        return onboardingDenialResponse(authorization);
       }
 
       // --- Validate request body ---
@@ -1220,11 +1296,8 @@ function LlmoController(ctx) {
       if (!hasText(domain) || !hasText(brandName)) {
         return badRequest('domain and brandName are required and must be non-empty strings');
       }
-      // Customer-facing endpoint — bound the inputs. RFC 1035 caps a hostname at
-      // 253 chars; brandName is a label, so cap it defensively too.
-      if (domain.trim().length > 253) {
-        return badRequest('domain is too long');
-      }
+      // Customer-facing endpoint — bound the inputs. brandName is a label, so cap it
+      // defensively; the domain bound lives in normalizePublicOnboardingURL.
       if (brandName.trim().length > 256) {
         return badRequest('brandName is too long');
       }
@@ -1234,7 +1307,6 @@ function LlmoController(ctx) {
       if (brandId !== undefined && !isValidUUID(brandId)) {
         return badRequest('brandId must be a valid UUID');
       }
-      const imsOrgId = organization.getImsOrgId();
       // The catch below covers only the brand read. A programming error elsewhere must
       // reach the outer handler (500 + ops alert), not be reported as a retryable outage.
       try {
@@ -1302,21 +1374,15 @@ function LlmoController(ctx) {
         return denied;
       }
 
-      const baseURL = composeBaseURL(domain.trim());
-      if (!isValidUrl(baseURL)) {
-        return badRequest('domain is invalid');
+      // SSRF guard (shared with POST /llmo/onboard): onboarding probes this host
+      // (CDN detection, Ahrefs), so reject anything that isn't a public registrable
+      // domain. CDN detection also rejects names that resolve to non-public addresses.
+      const normalized = normalizePublicOnboardingURL(domain);
+      if (normalized.error) {
+        log.warn(`Site-only onboarding rejected domain for org ${spaceCatId}: ${normalized.error}`);
+        return badRequest(normalized.error);
       }
-
-      // SSRF guard: onboarding triggers outbound probes against this host (CDN
-      // detection, Ahrefs), so reject anything that isn't a public registrable
-      // domain — IP literals (including the 169.254.169.254 metadata address),
-      // localhost, and single-label/internal hosts all fail here. (Resolve-time
-      // private-IP-range checks are a deeper, cross-cutting follow-up.)
-      const { isIp, domain: registrableDomain } = parseDomain(new URL(baseURL).hostname);
-      if (isIp || !registrableDomain) {
-        log.warn(`Site-only onboarding rejected non-public host for org ${spaceCatId}, domain ${domain}`);
-        return badRequest('domain is invalid');
-      }
+      const { baseURL } = normalized;
 
       const dataFolder = generateDataFolder(baseURL, env.ENV);
 
@@ -1331,13 +1397,15 @@ function LlmoController(ctx) {
       }
 
       // --- Orchestrate (siteOnly: true; no `say` → zero customer Slack) ---
+      // The validated baseURL, not the raw domain (see onboardCustomer).
       const result = await performLlmoOnboarding(
         {
-          domain,
+          baseURL,
           brandName: brand ? brand.name : brandName,
           imsOrgId,
           deliveryType,
           siteOnly: true,
+          authorization,
         },
         context,
       );
@@ -1358,6 +1426,14 @@ function LlmoController(ctx) {
         status: 'processing',
       });
     } catch (error) {
+      // Same refusal contract as POST /llmo/onboard. Unreachable today: PAID_ONLY never
+      // yields a `first-site` decision, the only one the orchestration re-checks.
+      if (error.code === LLMO_ONBOARDING_UNAUTHORIZED) {
+        log.warn('Site-only onboarding refused by the orchestration', {
+          tag: 'llmo-domain-onboarding-authorization', reason: error.reason, spaceCatId,
+        });
+        return onboardingDenialResponse(error);
+      }
       log.error(`Error during site-only LLMO onboarding for org ${spaceCatId}: ${error.message}`);
       await postLlmoAlert(
         `:x: Site-only onboarding failed for org ${spaceCatId}: ${error.message}`,

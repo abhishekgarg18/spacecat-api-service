@@ -14,6 +14,8 @@ import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
 import {
   performLlmoOnboarding,
+  authorizeLlmoOnboarding,
+  LLMO_ONBOARDING_POLICIES,
   validateSiteNotOnboarded,
   generateDataFolder,
   ASO_DEMO_ORG, // imported module constant (NOT an env var)
@@ -88,12 +90,18 @@ async function readEntitlement(context, site) {
  */
 async function finishOnboarding(fact, context) {
   const { log, env } = context;
+  // Operator path: the fact intake route is S2S-only (CAP_ORGANIZATION_CREATE).
+  const authorization = await authorizeLlmoOnboarding({
+    policy: LLMO_ONBOARDING_POLICIES.OPERATOR,
+    imsOrgId: fact.imsOrgId,
+  }, context);
   const result = await performLlmoOnboarding(
     {
       domain: fact.domain,
       baseURL: fact.baseURL,
       brandName: fact.brandName,
       imsOrgId: fact.imsOrgId,
+      authorization,
     },
     context,
   );

@@ -15,6 +15,8 @@
 import { composeBaseURL, hasText, isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import { parse as parseDomain } from 'tldts';
 
+import { isPublicHostname } from '../url-utils.js';
+
 /**
  * The BEP provisioning-fact envelope this route accepts (contract A1). A fact whose
  * `type` differs, or whose `specVersion` is not a minor of major 1, is rejected with a
@@ -139,9 +141,12 @@ export function validateFact(b = {}) {
   const host = new URL(composeBaseURL(domain)).hostname.replace(/\.$/, '');
   const baseURL = `https://${host}`;
   // SSRF guard (same as site-only onboarding in llmo.js): onboarding probes this
-  // host, so reject IP literals, localhost and single-label/internal hosts.
+  // host, so reject IP literals, localhost, single-label hosts and reserved/internal
+  // names (`.internal`, `.local`, `.test`, ...). performLlmoOnboarding applies the same
+  // rule (LLMO-8854); rejecting here keeps such a fact a 400 at intake instead of a
+  // retried executor failure.
   const { isIp, domain: registrableDomain } = parseDomain(host);
-  if (isIp || !registrableDomain) {
+  if (isIp || !registrableDomain || !isPublicHostname(host)) {
     return { ok: false, code: 400, message: 'invalid domain' };
   }
 

@@ -64,6 +64,8 @@ describe('ABV onboarding - validateFact', () => {
     ['localhost', 'localhost'],
     ['a single-label internal host', 'intranet'],
     ['an IPv6 literal', '[::1]'],
+    ['a reserved internal TLD (LLMO-8854)', 'metadata.internal'],
+    ['an mDNS name', 'printer.local'],
   ].forEach(([name, domain]) => {
     it(`rejects ${name} as domain (SSRF guard)`, () => {
       const r = validateFact({ ...GOOD, domain });

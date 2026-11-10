@@ -80,7 +80,9 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
     return controller.onboardSiteOnly(context);
   };
 
-  before(async () => {
+  before(async function () {
+    // Two module graphs (onboarding service + controller) load here.
+    this.timeout(30000);
     findByIdStub = sinon.stub();
     hasAccessStub = sinon.stub();
     hasAdminAccessStub = sinon.stub();
@@ -94,11 +96,16 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
     postLlmoAlertStub = sinon.stub();
     triggerBrandProfileAgentStub = sinon.stub();
 
-    LlmoController = await esmock('../../../src/controllers/llmo/llmo.js', {
-      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
+    // The PAID check lives in the shared onboarding service (LLMO-8854), so the
+    // tier double goes to that module; the orchestration itself stays stubbed.
+    const onboardingService = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
       '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: { createForOrg: (...a) => createForOrgStub(...a) },
       },
+    });
+
+    LlmoController = await esmock('../../../src/controllers/llmo/llmo.js', {
+      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
       '../../../src/support/access-control-util.js': {
         default: {
           fromContext: () => ({
@@ -110,6 +117,7 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
         },
       },
       '../../../src/controllers/llmo/llmo-onboarding.js': {
+        ...onboardingService,
         validateSiteNotOnboarded: (...a) => validateSiteNotOnboardedStub(...a),
         generateDataFolder: (...a) => generateDataFolderStub(...a),
         performLlmoOnboarding: (...a) => performLlmoOnboardingStub(...a),
@@ -191,12 +199,25 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
       expect(performLlmoOnboardingStub.firstCall.args).to.have.lengthOf(2);
       expect(ctx).to.exist;
       expect(params).to.deep.include({
-        domain: 'example.com',
+        baseURL: 'https://example.com',
         brandName: 'Test Brand',
         imsOrgId: 'ABC123@AdobeOrg',
         deliveryType: 'aem_edge',
         siteOnly: true,
       });
+      // LLMO-8854: the shared service's PAID_ONLY decision is handed to the orchestration.
+      expect(params.authorization).to.include({
+        allowed: true, policy: 'PAID_ONLY', imsOrgId: 'ABC123@AdobeOrg', basis: 'paid',
+      });
+      expect(createForOrgStub).to.have.been.calledWith(sinon.match.any, organization, 'LLMO');
+    });
+
+    it('onboards the validated base URL, not the raw (untrimmed) domain', async () => {
+      await invoke({ data: { domain: '  example.com  ', brandName: 'Test Brand' } });
+
+      const [params] = performLlmoOnboardingStub.firstCall.args;
+      expect(params.baseURL).to.equal('https://example.com');
+      expect(params).to.not.have.property('domain');
     });
 
     it('does NOT trigger the brand-profile agent', async () => {
@@ -277,6 +298,15 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
       const res = await invoke();
 
       expect(res.status).to.equal(403);
+      expect(performLlmoOnboardingStub).to.not.have.been.called;
+    });
+
+    it('fails closed with 503 when the tier service errors (LLMO-8854)', async () => {
+      checkValidEntitlementStub.rejects(new Error('tier service down'));
+
+      const res = await invoke();
+
+      expect(res.status).to.equal(503);
       expect(performLlmoOnboardingStub).to.not.have.been.called;
     });
   });
@@ -363,6 +393,17 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
   });
 
   describe('orchestration failure', () => {
+    it('maps an orchestration refusal like POST /llmo/onboard, without an ops alert', async () => {
+      performLlmoOnboardingStub.rejects(Object.assign(new Error('LLMO onboarding is not authorized'), {
+        status: 403, code: 'LLMO_ONBOARDING_UNAUTHORIZED', reason: 'tier-unavailable',
+      }));
+
+      const res = await invoke();
+
+      expect(res.status).to.equal(503);
+      expect(postLlmoAlertStub).to.not.have.been.called;
+    });
+
     it('returns a generic 500 and posts the real reason to ops', async () => {
       performLlmoOnboardingStub.rejects(new Error('SharePoint folder creation exploded'));
 

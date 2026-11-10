@@ -396,7 +396,9 @@ describe('onboard-llmo-modal', () => {
       sandbox.replace(global, 'fetch', createDefaultMockFetch(sandbox));
 
       await onboardSite({
-        baseURL: 'https://example.com/?a=1&b=2',
+        // A path, not a query: onboarding refuses base URLs with a query (LLMO-8854),
+        // and Slack's URL extraction never produces one.
+        baseURL: 'https://example.com/a&b',
         brandName: '<!channel> & <https://example.net|label>',
         imsOrgId: '<!here> & IMS@AdobeOrg',
       }, lambdaCtx, slackCtx);
@@ -405,7 +407,7 @@ describe('onboard-llmo-modal', () => {
       expect(mockSite.getConfig().updateLlmoBrand).to.have.been.calledWith('<!channel> & <https://example.net|label>');
       expect(slackCtx.say).to.have.been.calledWith(`:gear: ${displayName} onboarding started...`);
       expect(slackCtx.say).to.have.been.calledWith(sinon.match(`:label: *Brand:* ${displayName}`));
-      expect(slackCtx.say).to.have.been.calledWith(sinon.match(':link: *Site:* https://example.com/?a=1&amp;b=2'));
+      expect(slackCtx.say).to.have.been.calledWith(sinon.match(':link: *Site:* https://example.com/a&amp;b'));
       expect(slackCtx.say).to.have.been.calledWith(sinon.match(':identification_card: *IMS Org ID:* &lt;!here&gt; &amp; IMS@AdobeOrg'));
     });
 
@@ -566,6 +568,10 @@ describe('onboard-llmo-modal', () => {
       );
 
       expect(performLlmoOnboardingStub).to.have.been.calledOnce;
+      // LLMO-8854: the Slack modal onboards as an operator, bound to the chosen org.
+      expect(performLlmoOnboardingStub.firstCall.args[0].authorization).to.include({
+        allowed: true, policy: 'OPERATOR', imsOrgId: 'ABC123@AdobeOrg',
+      });
       // Success banner — NOT the degraded warning variant.
       expect(sayStub).to.have.been.calledWith(sinon.match(':white_check_mark: *LLMO onboarding completed successfully!*'));
       expect(sayStub).to.not.have.been.calledWith(sinon.match(':warning: *LLMO onboarding completed with warnings*'));

@@ -1144,7 +1144,21 @@ llmo-onboard:
       Onboards a net new customer to LLMO (Large Language Model Optimizer).
       This endpoint handles the complete onboarding process including organization validation,
       site creation/validation, LLMO configuration setup, and initial analysis trigger.
-      The IMS Organization ID is automatically extracted from the user's JWT token (sub property).
+      The IMS Organization ID is taken from the caller's JWT token (`tenants[0].id`) unless
+      an administrator supplies `imsOrgId`.
+
+      Tier policy (LLMO-8854), enforced by the shared onboarding service:
+        - administrators (`hasAdminAccess()`) onboard as operators;
+        - every other caller needs a PAID LLMO entitlement, or may onboard the
+          **first** LLMO site of a non-paying (e.g. FREE_TRIAL) organization.
+          A non-paying organization's second site is rejected with 403.
+        - When the entitlement cannot be read, the request fails closed with 503.
+
+      The domain must be a plain https URL (or a bare host) on a public registrable
+      domain: IP literals, localhost, single-label names, reserved/internal TLDs,
+      http, userinfo, ports, queries, fragments and backslashes are rejected with
+      400. CDN
+      detection never probes a host that resolves to a non-public address.
     operationId: onboardCustomer
     requestBody:
       required: true
@@ -1162,6 +1176,14 @@ llmo-onboard:
                 type: string
                 description: The brand name for the site
                 example: "Example Brand"
+              imsOrgId:
+                type: string
+                pattern: '^[a-zA-Z0-9]{24}@AdobeOrg$'
+                description: |
+                  IMS organization to onboard into. Administrators only, unless it is
+                  the caller's own tenant; any other caller gets 403 and nothing is
+                  looked up or created. When omitted, the caller's tenant is used.
+                example: "1234567890ABCDEF12345678@AdobeOrg"
               region:
                 type: string
                 pattern: '^[A-Z]{2}$'
@@ -1348,9 +1370,29 @@ llmo-onboard:
       '401':
         $ref: './responses.yaml#/401'
       '403':
-        $ref: './responses.yaml#/403'
+        description: |
+          The caller is not an LLMO administrator; a non-admin supplied another
+          organization's `imsOrgId`; or the organization has no PAID LLMO
+          entitlement and already has an LLMO site.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
       '500':
         $ref: './responses.yaml#/500'
+      '409':
+        description: |
+          A concurrent onboarding for the same organization enrolled another site
+          first (trial-limit race). Retryable: when both racing requests are refused,
+          the organization is back to zero sites.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+          Retry-After:
+            description: Seconds to wait before retrying.
+            schema:
+              type: string
+      '503':
+        $ref: './responses.yaml#/503'
     security: []
 
 llmo-onboard-site:
@@ -1400,6 +1442,8 @@ llmo-onboard-site:
       logged and posted to the ops alerts channel.
       Unavailable brand authorization reads or invalid stored brand metadata
       return 503 before provisioning, with a distinct authorization warning.
+      An unreadable LLMO entitlement also returns 503 (fail closed, LLMO-8854);
+      the PAID check is the shared onboarding service's, as on `POST /llmo/onboard`.
 
       **Note — domain ownership is not yet verified.** This endpoint does not prove
       the caller controls the submitted domain (a brand-new domain is accepted; only

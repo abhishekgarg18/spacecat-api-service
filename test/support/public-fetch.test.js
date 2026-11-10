@@ -380,6 +380,38 @@ describe('public-fetch', () => {
       await publicFetch('https://example.com/', { maxBodyBytes: 0, truncateBody: true });
       expect(get.firstCall.args[1]).to.include({ maxBodyBytes: 0, truncateBody: true });
     });
+
+    // Opt-in options used by CDN detection (LLMO-8854). Defaults are unchanged.
+    it('sends GET with body reading by default', async () => {
+      await publicFetch('https://example.com/');
+      expect(get.firstCall.args[1]).to.include({ method: 'GET', readBody: true });
+    });
+
+    it('passes HEAD and readBody: false to every hop', async () => {
+      get.onFirstCall().resolves(redirect('https://example.com/next'));
+      get.onSecondCall().resolves({ status: 200, headers: {} });
+      await publicFetch('https://example.com/', { method: 'head', readBody: false });
+      [get.firstCall, get.secondCall].forEach((call) => {
+        expect(call.args[1]).to.include({ method: 'HEAD', readBody: false });
+      });
+    });
+
+    [
+      ['without a Location', undefined],
+      ['to an unparsable Location', 'http://['],
+    ].forEach(([label, location]) => {
+      it(`returns a redirect ${label} with unusableLocation: return`, async () => {
+        get.onFirstCall().resolves(redirect(location, 301));
+        const response = await publicFetch('https://example.com/', { unusableLocation: 'return' });
+        expect(response.status).to.equal(301);
+        expect(get).to.have.been.calledOnce;
+      });
+    });
+
+    it('rejects an unknown unusableLocation, with no lookup', async () => {
+      await expect(publicFetch('https://example.com/', { unusableLocation: 'ignore' })).to.be.rejectedWith(TypeError);
+      expect(lookupAll).to.not.have.been.called;
+    });
   });
 
   it('isSameSiteHost pairs a host with itself or its name with or without one www. only', () => {
@@ -408,6 +440,21 @@ describe('public-fetch', () => {
       const result = await publicHttp.get(destination('https://www.example.com/'), options);
       expect(result.status).to.equal(200);
       expect(result.body.toString()).to.equal('<p>hi</p>');
+    });
+
+    it('sends HEAD and resolves with no body', async () => {
+      nock('https://www.example.com').head('/').reply(200, '', { 'Content-Type': 'text/html', 'cf-ray': 'abc' });
+      const result = await publicHttp.get(destination('https://www.example.com/'), { ...options, method: 'HEAD' });
+      expect(result).to.include({ status: 200 });
+      expect(result.headers['cf-ray']).to.equal('abc');
+      expect(result.body).to.equal(undefined);
+    });
+
+    it('does not read an HTML body with readBody: false', async () => {
+      nock('https://www.example.com').get('/').reply(200, '<p>hi</p>', { 'Content-Type': 'text/html' });
+      const result = await publicHttp.get(destination('https://www.example.com/'), { ...options, readBody: false });
+      expect(result.status).to.equal(200);
+      expect(result.body).to.equal(undefined);
     });
 
     it('rejects on a connection error', async () => {

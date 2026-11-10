@@ -14,4 +14,6 @@ import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
 import llmoOnboardingTests from '../shared/tests/llmo-onboarding.js';
 
+// ctx.httpClient carries every persona from createAllTokens(), including `llmoAdmin`
+// (an ORG_1 LLMO administrator who is not a global admin), which the LLMO-8854 cases use.
 llmoOnboardingTests(() => ctx.httpClient, resetPostgres);

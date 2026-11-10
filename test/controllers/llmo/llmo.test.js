@@ -3995,6 +3995,270 @@ describe('LlmoController', () => {
       expect(responseBody.brandActivation).to.deep.equal(brandActivation);
       expect(responseBody.status).to.equal('completed');
     });
+
+    describe('tier and tenant policy (LLMO-8854)', () => {
+      const TENANT_ID = 'fedcba876543210987654321';
+      const TENANT_IMS_ORG = `${TENANT_ID}@AdobeOrg`;
+      const FOREIGN_IMS_ORG = 'abcdef123456789012345678@AdobeOrg';
+      let onboardingService;
+      let createForOrgStub;
+      let checkValidEntitlementStub;
+
+      before(async function () {
+        this.timeout(30000);
+        // The tier policy runs in the shared onboarding service; its tier client is
+        // forwarded to the per-test stub so one module graph serves every test.
+        onboardingService = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
+          '@adobe-aem-sites/spacecat-shared-tier-client': {
+            default: { createForOrg: (...args) => createForOrgStub(...args) },
+          },
+        });
+      });
+
+      beforeEach(() => {
+        checkValidEntitlementStub = sinon.stub().resolves({
+          entitlement: { getTier: () => 'FREE_TRIAL', getId: () => 'ent-1' },
+        });
+        createForOrgStub = sinon.stub()
+          .returns({ checkValidEntitlement: checkValidEntitlementStub });
+        mockOrganization.getImsOrgId.returns(TENANT_IMS_ORG);
+        onboardingContext.attributes.authInfo.getProfile.returns({
+          email: 'test@example.com',
+          tenants: [{ id: TENANT_ID }],
+        });
+        mockDataAccess.Organization.findByImsOrgId = sinon.stub().resolves(mockOrganization);
+        mockDataAccess.Entitlement = {
+          allByOrganizationIdAndProductCode: sinon.stub().resolves([{ getId: () => 'ent-1' }]),
+        };
+        mockDataAccess.SiteEnrollment = { allByEntitlementId: sinon.stub().resolves([]) };
+      });
+
+      // isAdmin: hasAdminAccess(); the LLMO admin claim (hasLlmoAdminCapability) stays
+      // true, as it does for trial users, so the route gate itself never refuses.
+      // Returns a function that calls onboardCustomer with extra body fields.
+      const buildOnboard = async ({ isAdmin, hasAccess = true }) => {
+        const LlmoControllerOnboard = await esmock('../../../src/controllers/llmo/llmo.js', {
+          '../../../src/controllers/llmo/llmo-onboarding.js': {
+            ...onboardingService,
+            validateSiteNotOnboarded: validateSiteNotOnboardedStub,
+            performLlmoOnboarding: performLlmoOnboardingStub,
+            generateDataFolder: () => 'dev/example-com',
+          },
+          '../../../src/support/access-control-util.js': createMockAccessControlUtil(hasAccess, isAdmin, true),
+          '../../../src/support/brand-profile-trigger.js': {
+            triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
+          },
+          ...getCommonMocks(),
+        });
+        const llmoController = LlmoControllerOnboard(mockContext);
+        return (data = {}) => llmoController.onboardCustomer({
+          ...onboardingContext,
+          data: { ...onboardingContext.data, ...data },
+        });
+      };
+
+      it('refuses a non-paying org\'s second site for a non-admin caller', async () => {
+        mockDataAccess.SiteEnrollment.allByEntitlementId.resolves([{ getSiteId: () => 'site-1' }]);
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard();
+
+        expect(result.status).to.equal(403);
+        expect((await result.json()).message)
+          .to.equal('A paid LLMO entitlement is required to onboard more than one site');
+        expect(validateSiteNotOnboardedStub).to.not.have.been.called;
+        expect(performLlmoOnboardingStub).to.not.have.been.called;
+        expect(mockDataAccess.Site.create).to.not.have.been.called;
+      });
+
+      it('onboards a non-paying org\'s first site (trial) as SELF_SERVE', async () => {
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard();
+
+        expect(result.status).to.equal(200);
+        expect(performLlmoOnboardingStub).to.have.been.calledOnce;
+        expect(performLlmoOnboardingStub.firstCall.args[0].authorization).to.include({
+          allowed: true, policy: 'SELF_SERVE', basis: 'first-site', imsOrgId: TENANT_IMS_ORG,
+        });
+      });
+
+      it('onboards any further site for a PAID org', async () => {
+        checkValidEntitlementStub.resolves({
+          entitlement: { getTier: () => 'PAID', getId: () => 'ent-1' },
+        });
+        mockDataAccess.SiteEnrollment.allByEntitlementId.resolves([{}, {}, {}]);
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard();
+
+        expect(result.status).to.equal(200);
+        expect(performLlmoOnboardingStub.firstCall.args[0].authorization)
+          .to.include({ allowed: true, basis: 'paid' });
+      });
+
+      it('fails closed with 503 when the entitlement cannot be read', async () => {
+        checkValidEntitlementStub.rejects(new Error('tier service down'));
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard();
+
+        expect(result.status).to.equal(503);
+        expect(performLlmoOnboardingStub).to.not.have.been.called;
+      });
+
+      it('refuses a foreign body imsOrgId from a non-admin with no org lookup or creation', async () => {
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard({ imsOrgId: FOREIGN_IMS_ORG });
+
+        expect(result.status).to.equal(403);
+        expect((await result.json()).message)
+          .to.equal('Only administrators can onboard a site for another organization');
+        expect(mockDataAccess.Organization.findByImsOrgId).to.not.have.been.called;
+        expect(mockDataAccess.Organization.create).to.not.have.been.called;
+        expect(performLlmoOnboardingStub).to.not.have.been.called;
+      });
+
+      it('accepts the caller\'s own tenant as body imsOrgId from a non-admin', async () => {
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard({ imsOrgId: TENANT_IMS_ORG });
+
+        expect(result.status).to.equal(200);
+        expect(performLlmoOnboardingStub.firstCall.args[0].imsOrgId).to.equal(TENANT_IMS_ORG);
+        // Still the tier-checked policy: naming its own org gives a non-admin nothing more.
+        expect(performLlmoOnboardingStub.firstCall.args[0].authorization)
+          .to.include({ policy: 'SELF_SERVE' });
+      });
+
+      it('lets an admin onboard on behalf of another org as OPERATOR, without a tier check', async () => {
+        const onboard = await buildOnboard({ isAdmin: true });
+
+        const result = await onboard({ imsOrgId: FOREIGN_IMS_ORG });
+
+        expect(result.status).to.equal(200);
+        expect(performLlmoOnboardingStub.firstCall.args[0])
+          .to.include({ imsOrgId: FOREIGN_IMS_ORG });
+        expect(performLlmoOnboardingStub.firstCall.args[0].authorization)
+          .to.include({ allowed: true, policy: 'OPERATOR', imsOrgId: FOREIGN_IMS_ORG });
+        expect(createForOrgStub).to.not.have.been.called;
+      });
+
+      ['169.254.169.254', '10.0.0.1', 'localhost', 'intranet', 'metadata.internal'].forEach((domain) => {
+        it(`rejects the non-public domain ${domain} with 400 before any onboarding work`, async () => {
+          const onboard = await buildOnboard({ isAdmin: true });
+
+          const result = await onboard({ domain });
+
+          expect(result.status).to.equal(400);
+          expect(validateSiteNotOnboardedStub).to.not.have.been.called;
+          expect(performLlmoOnboardingStub).to.not.have.been.called;
+        });
+      });
+
+      it('refuses with a generic 403 when the stored org does not match the target org', async () => {
+        mockOrganization.getImsOrgId.returns(FOREIGN_IMS_ORG);
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard();
+
+        expect(result.status).to.equal(403);
+        expect((await result.json()).message).to.equal('LLMO onboarding is not authorized');
+        expect(performLlmoOnboardingStub).to.not.have.been.called;
+      });
+
+      it('maps the orchestration\'s own authorization refusal to 403', async () => {
+        performLlmoOnboardingStub.rejects(Object.assign(
+          new Error('LLMO onboarding is not authorized'),
+          {
+            status: 403,
+            code: onboardingService.LLMO_ONBOARDING_UNAUTHORIZED,
+            reason: onboardingService.LLMO_ONBOARDING_DENIAL_REASONS.TRIAL_SITE_LIMIT,
+          },
+        ));
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard();
+
+        expect(result.status).to.equal(403);
+        expect((await result.json()).message)
+          .to.equal('A paid LLMO entitlement is required to onboard more than one site');
+      });
+
+      it('maps a lost trial-limit race to a retryable 409', async () => {
+        performLlmoOnboardingStub.rejects(Object.assign(
+          new Error('LLMO onboarding is not authorized'),
+          {
+            status: 403,
+            code: onboardingService.LLMO_ONBOARDING_UNAUTHORIZED,
+            reason: onboardingService.LLMO_ONBOARDING_DENIAL_REASONS.CONCURRENT_ONBOARDING,
+          },
+        ));
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard();
+
+        expect(result.status).to.equal(409);
+        expect(result.headers.get('retry-after')).to.equal('5');
+        expect(result.headers.get('x-error')).to.include('Another onboarding');
+      });
+
+      it('sets X-Error on the fail-closed 503', async () => {
+        checkValidEntitlementStub.rejects(new Error('tier service down'));
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard();
+
+        expect(result.status).to.equal(503);
+        expect(result.headers.get('x-error')).to.equal('Unable to verify the LLMO entitlement. Please retry.');
+      });
+
+      it('keeps the 400 mapping for a downstream 403 that is not an authorization refusal', async () => {
+        // Octokit RequestError shape: a GitHub token problem, not an LLMO entitlement one.
+        performLlmoOnboardingStub.rejects(Object.assign(
+          new Error('Resource not accessible by integration'),
+          { status: 403, name: 'HttpError' },
+        ));
+        const onboard = await buildOnboard({ isAdmin: true });
+
+        const result = await onboard();
+
+        expect(result.status).to.equal(400);
+        expect(result.headers.get('x-error')).to.include('Resource not accessible by integration');
+      });
+
+      it('treats a body imsOrgId as foreign when the token has no tenant', async () => {
+        onboardingContext.attributes.authInfo.getProfile.returns({ email: 'test@example.com' });
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard({ imsOrgId: TENANT_IMS_ORG });
+
+        expect(result.status).to.equal(403);
+        expect(mockDataAccess.Organization.findByImsOrgId).to.not.have.been.called;
+        expect(performLlmoOnboardingStub).to.not.have.been.called;
+      });
+
+      it('accepts a case variant of the caller\'s own tenant and uses the token\'s spelling', async () => {
+        const onboard = await buildOnboard({ isAdmin: false });
+
+        const result = await onboard({ imsOrgId: `${TENANT_ID.toUpperCase()}@AdobeOrg` });
+
+        expect(result.status).to.equal(200);
+        expect(performLlmoOnboardingStub.firstCall.args[0].imsOrgId).to.equal(TENANT_IMS_ORG);
+      });
+
+      it('onboards the validated base URL, not the raw (untrimmed) domain', async () => {
+        const onboard = await buildOnboard({ isAdmin: true });
+
+        const result = await onboard({ domain: '  example.com  ' });
+
+        expect(result.status).to.equal(200);
+        const [params] = performLlmoOnboardingStub.firstCall.args;
+        expect(params.baseURL).to.equal('https://example.com');
+        expect(params).to.not.have.property('domain');
+      });
+    });
   });
 
   describe('onboardSiteOnly', () => {
@@ -4019,6 +4283,8 @@ describe('LlmoController', () => {
           validateSiteNotOnboarded: sinon.stub().resolves({ isValid: true }),
           performLlmoOnboarding: siteOnlyPerformStub,
           postLlmoAlert: sinon.stub().resolves(),
+          // The PAID decision is the shared service's (covered in llmo-onboarding.test.js).
+          authorizeLlmoOnboarding: sinon.stub().resolves({ allowed: true, basis: 'paid' }),
           generateDataFolder: (baseURL, env) => {
             const url = new URL(baseURL);
             const dataFolderName = url.hostname.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
@@ -4026,15 +4292,6 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe-aem-sites/spacecat-shared-tier-client': {
-          default: {
-            createForOrg: () => ({
-              checkValidEntitlement: sinon.stub().resolves({
-                entitlement: { getTier: () => 'PAID' },
-              }),
-            }),
-          },
-        },
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,

@@ -163,6 +163,19 @@ function checkSyntax(urlString) {
   return { allowed: true, url };
 }
 
+/**
+ * The DNS-free half of the destination policy, for code that validates a URL it will
+ * store or hand on rather than fetch now (e.g. the LLMO onboarding base URL).
+ *
+ * Denial reasons: `invalid-url`, `scheme`, `credentials`, `port`, `non-public-hostname`.
+ *
+ * @param {string} urlString
+ * @returns {{allowed: true, url: URL} | {allowed: false, reason: string, hostname: (string|null)}}
+ */
+export function checkDestinationSyntax(urlString) {
+  return checkSyntax(urlString);
+}
+
 // The DNS half of the policy for one hostname that passed `checkSyntax`.
 async function classifyHost(hostname, answers) {
   const { result, error } = await cachedLookup(hostname, answers);

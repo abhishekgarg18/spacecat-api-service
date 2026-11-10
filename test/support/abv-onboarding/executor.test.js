@@ -297,6 +297,10 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
     await runOnboarding(fact, ctx);
 
     expect(validateSiteNotOnboarded).to.have.been.calledOnceWithExactly(fact.baseURL, fact.imsOrgId, 'dev/example-com', ctx);
+    // LLMO-8854: the S2S executor onboards as an operator, bound to the fact's org.
+    expect(performLlmoOnboarding.firstCall.args[0].authorization).to.include({
+      allowed: true, policy: 'OPERATOR', imsOrgId: fact.imsOrgId,
+    });
     expect(AbvOnboardingClaim.finalize).to.have.been.calledOnce.and.have.been.calledWithMatch({ holder: 'h1' }, { status: 'COMPLETED', artifacts: { siteId: 's1', entitlementId: 'e1' } });
     expect(pushCompletion).to.have.been.calledOnce.and.have.been.calledWithMatch({
       status: 'ONBOARDED', artifacts: { siteId: 's1', entitlementId: 'e1' },
