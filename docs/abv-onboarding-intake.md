@@ -47,7 +47,10 @@ pushes one completion back to BEP. There is no separate executor Lambda.
    visible / lookup failure → **`503`** (transient; BEP re-sends and absorbs IMS creation lag).
 5. **Ack + dispatch** — an async (`InvocationType: 'Event'`) self-invoke of the running
    api-service function (`AWS_LAMBDA_FUNCTION_NAME`, **unqualified**, i.e. `$LATEST`) with
-   `{ type: 'abv-onboarding-run', body }`, then `202 { status: 'accepted', imsOrgId, factId }`.
+   `{ type: 'abv-onboarding-run', fact }`, then `202 { status: 'accepted', imsOrgId, factId }`.
+   The fact travels as `fact`, never as `body`: helix-universal's Lambda adapter turns a
+   non-HTTP event's `body` into the body of a method-less (GET) fetch Request, which fetch
+   refuses before any handler runs.
    A dispatch failure maps to **`503`** (never `429`/`500`) so BEP re-sends.
 
 ## Background run (self-invoke)
@@ -55,7 +58,7 @@ pushes one completion back to BEP. There is no separate executor Lambda.
 `abvSelfInvokeRouter` ([`src/support/abv-onboarding/self-invoke.js`](../src/support/abv-onboarding/self-invoke.js))
 sits in `src/index.js` **before the auth wrappers** (after dataAccess/sqs/s3/ims/vault). It
 handles only non-HTTP events with `type: 'abv-onboarding-run'`; API Gateway always sets
-`requestContext`, so no internet request can reach it. It re-runs `validateFact` on the body
+`requestContext`, so no internet request can reach it. It re-runs `validateFact` on the fact
 (an invalid payload is logged and acknowledged, not retried) and calls `runOnboarding`. A throw
 propagates, so AWS records a function error and retries the async invoke (2 retries by
 default); there is no OnFailure destination yet, so exhausted runs are visible only in logs
@@ -101,7 +104,7 @@ are exhausted, the fact is lost on our side: our logs carry only `factId`, `imsO
 Phase-1 happy path). Recovery is manual: reconstruct the fact out of band (with the BEP team),
 check whether the original holder completed, wait for the lease to expire, then re-invoke the
 function with
-`{ "type": "abv-onboarding-run", "body": <fact> }` (e.g.
+`{ "type": "abv-onboarding-run", "fact": <fact> }` (e.g.
 `aws lambda invoke --invocation-type Event`). Lease expiry alone does not schedule a re-drive.
 
 Guard outcomes (`validateSiteNotOnboarded` returns a `reason`):

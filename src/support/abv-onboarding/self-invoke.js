@@ -23,7 +23,7 @@ export { ABV_SELF_INVOKE_TYPE };
  * can reach this path; only an IAM-authorized direct Lambda invoke can.
  *
  * @param {object} context
- * @returns {{ type: string, body: object } | null}
+ * @returns {{ type: string, fact: object } | null}
  */
 function selfInvokePayload(context) {
   const event = context?.invocation?.event;
@@ -54,7 +54,7 @@ export function abvSelfInvokeRouter(fn) {
       return fn(request, context);
     }
 
-    const v = validateFact(payload.body);
+    const v = validateFact(payload.fact);
     if (!v.ok) {
       context.log.error(`ABV: invalid self-invoke payload, not onboarding: ${v.message}`);
       return badRequest(v.message);

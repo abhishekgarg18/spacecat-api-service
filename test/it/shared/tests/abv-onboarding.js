@@ -139,7 +139,7 @@ export default function abvOnboardingTests(getHttpClient, resetData, deps = {}) 
         expect(cmd.input.FunctionName).to.equal('spacecat-services--api-service');
         const payload = JSON.parse(Buffer.from(cmd.input.Payload).toString('utf8'));
         expect(payload.type).to.equal('abv-onboarding-run');
-        expect(payload.body).to.include({
+        expect(payload.fact).to.include({
           factId: ABV_FACT_ID,
           imsOrgId: ABV_FACT_IMS_ORG_ID,
           subject: ABV_FACT_SUBJECT,

@@ -58,7 +58,7 @@ describe('ABV onboarding - abvSelfInvokeRouter', () => {
   });
 
   it('runs onboarding for its own non-HTTP event with the re-validated fact', async () => {
-    const ctx = ctxWith({ type: ABV_SELF_INVOKE_TYPE, body });
+    const ctx = ctxWith({ type: ABV_SELF_INVOKE_TYPE, fact: body });
 
     const res = await abvSelfInvokeRouter(next)({}, ctx);
 
@@ -76,7 +76,7 @@ describe('ABV onboarding - abvSelfInvokeRouter', () => {
   });
 
   it('never handles an HTTP request, even one carrying the same shape (requestContext present)', async () => {
-    const ctx = ctxWith({ requestContext: { http: { method: 'POST' } }, type: ABV_SELF_INVOKE_TYPE, body });
+    const ctx = ctxWith({ requestContext: { http: { method: 'POST' } }, type: ABV_SELF_INVOKE_TYPE, fact: body });
 
     const res = await abvSelfInvokeRouter(next)({}, ctx);
 
@@ -94,7 +94,7 @@ describe('ABV onboarding - abvSelfInvokeRouter', () => {
   });
 
   it('rejects an invalid payload without running or retrying (permanent)', async () => {
-    const ctx = ctxWith({ type: ABV_SELF_INVOKE_TYPE, body: { ...body, domain: '169.254.169.254' } });
+    const ctx = ctxWith({ type: ABV_SELF_INVOKE_TYPE, fact: { ...body, domain: '169.254.169.254' } });
 
     const res = await abvSelfInvokeRouter(next)({}, ctx);
 
@@ -105,7 +105,7 @@ describe('ABV onboarding - abvSelfInvokeRouter', () => {
 
   it('rethrows an onboarding failure so AWS records a function error and retries', async () => {
     runOnboarding.rejects(new Error('transient'));
-    const ctx = ctxWith({ type: ABV_SELF_INVOKE_TYPE, body });
+    const ctx = ctxWith({ type: ABV_SELF_INVOKE_TYPE, fact: body });
 
     await expect(abvSelfInvokeRouter(next)({}, ctx)).to.be.rejectedWith('transient');
   });

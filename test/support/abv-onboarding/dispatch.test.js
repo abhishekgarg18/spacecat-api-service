@@ -15,6 +15,10 @@ import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
+// The resolver ignores package.json `exports`; Node resolves this subpath. The package
+// root only exposes the pre-built `adapter.lambda`, which cannot take a handler factory.
+// eslint-disable-next-line import/no-unresolved
+import { createAdapter, wrap } from '@adobe/helix-universal/aws';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -73,7 +77,7 @@ describe('ABV onboarding - dispatchOnboarding', () => {
     // Unqualified ($LATEST): the role may only invoke the unqualified ARN.
     expect(input).to.not.have.property('Qualifier');
     const payload = JSON.parse(Buffer.from(input.Payload).toString('utf8'));
-    expect(payload).to.deep.equal({ type: 'abv-onboarding-run', body });
+    expect(payload).to.deep.equal({ type: 'abv-onboarding-run', fact: body });
   });
 
   it('throws when the function name is unknown (not running in Lambda)', async () => {
@@ -104,5 +108,32 @@ describe('ABV onboarding - dispatchOnboarding', () => {
     const { dispatchOnboarding } = await load(sendStub);
 
     await expect(dispatchOnboarding(body, ctxWith())).to.be.rejectedWith('network down');
+  });
+});
+
+describe('ABV onboarding - the dispatched payload through the Lambda adapter', () => {
+  // The async self-invoke event reaches helix-universal's lambdaAdapter before any
+  // wrapper. An event without `requestContext` is non-HTTP, and the adapter still
+  // builds a fetch Request from it: `event.body` becomes the request body with no
+  // method (GET), which fetch refuses - the run then never reaches the handler.
+  it('reaches the handler unchanged, with the fact', async () => {
+    const sendStub = sinon.stub().resolves({ StatusCode: 202 });
+    const { dispatchOnboarding, ABV_SELF_INVOKE_TYPE } = await load(sendStub);
+    await dispatchOnboarding(body, ctxWith());
+    const event = JSON.parse(Buffer.from(sendStub.firstCall.args[0].input.Payload).toString('utf8'));
+
+    const handler = sinon.stub().resolves(new Response('ok'));
+    const adapter = wrap(createAdapter({ factory: async () => handler }));
+    await adapter(event, {
+      awsRequestId: 'req-1',
+      invokedFunctionArn: 'arn:aws:lambda:us-east-1:123456789012:function:spacecat-services--api-service',
+      functionVersion: '$LATEST',
+      getRemainingTimeInMillis: () => 60000,
+    });
+
+    expect(handler).to.have.been.calledOnce;
+    const { invocation } = handler.firstCall.args[1];
+    expect(invocation.event.type).to.equal(ABV_SELF_INVOKE_TYPE);
+    expect(invocation.event.fact).to.deep.equal(body);
   });
 });

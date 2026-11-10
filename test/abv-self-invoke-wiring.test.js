@@ -77,7 +77,7 @@ describe('ABV self-invoke wired into main (before auth)', function () {
   it('runs onboarding for the self-invoke event without any credentials', async () => {
     runOnboarding.resolves();
 
-    const resp = await main(nonHttpRequest(), ctxFor({ type: 'abv-onboarding-run', body }));
+    const resp = await main(nonHttpRequest(), ctxFor({ type: 'abv-onboarding-run', fact: body }));
 
     expect(resp.status).to.equal(200);
     expect(runOnboarding).to.have.been.calledOnce;
@@ -87,12 +87,12 @@ describe('ABV self-invoke wired into main (before auth)', function () {
   it('propagates an onboarding failure out of main so AWS retries the invoke', async () => {
     runOnboarding.rejects(new Error('transient onboarding failure'));
 
-    await expect(main(nonHttpRequest(), ctxFor({ type: 'abv-onboarding-run', body })))
+    await expect(main(nonHttpRequest(), ctxFor({ type: 'abv-onboarding-run', fact: body })))
       .to.be.rejectedWith('transient onboarding failure');
   });
 
   it('keeps HTTP requests on the authenticated path (requestContext present -> 401)', async () => {
-    const ctx = ctxFor({ requestContext: { http: { method: 'POST' } }, type: 'abv-onboarding-run', body });
+    const ctx = ctxFor({ requestContext: { http: { method: 'POST' } }, type: 'abv-onboarding-run', fact: body });
     ctx.pathInfo = { suffix: '/event/abv-onboarding', method: 'POST', headers: {} };
     const request = new Request('https://base.spacecat/event/abv-onboarding', {
       method: 'POST',

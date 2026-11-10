@@ -29,7 +29,9 @@ export const ABV_SELF_INVOKE_TYPE = 'abv-onboarding-run';
  * the latest `main` deploy; in dev, branch deploys also update `$LATEST`.
  *
  * The raw request body is sent (not the normalized fact), so the background run
- * validates exactly what the intake validated.
+ * validates exactly what the intake validated. It travels as `fact`, never as `body`:
+ * helix-universal's lambdaAdapter turns a non-HTTP event's `body` into the body of a
+ * method-less (GET) fetch Request, which fetch refuses, so the run would never start.
  *
  * @param {object} body - The fact request body (already validated by the intake).
  * @param {object} context - Request context (needs `env`, optionally `runtime`, `log`).
@@ -50,7 +52,7 @@ export async function dispatchOnboarding(body, context) {
   const response = await client.send(new InvokeCommand({
     FunctionName: functionName,
     InvocationType: 'Event',
-    Payload: Buffer.from(JSON.stringify({ type: ABV_SELF_INVOKE_TYPE, body })),
+    Payload: Buffer.from(JSON.stringify({ type: ABV_SELF_INVOKE_TYPE, fact: body })),
   }));
 
   // AWS returns 202 when it accepts an async (Event) invoke; anything else - or a
