@@ -34,7 +34,7 @@ export const CONSUMER_READY_PARAM = '/spacecat/serenity-market-worker/consumer-r
 /** How long a readiness read is cached (ms). */
 export const READINESS_CACHE_TTL_MS = 60 * 1000;
 
-/** @type {{ value: boolean, expiresAt: number } | null} */
+/** @type {{ value: { ready: boolean, reason: string|null }, expiresAt: number } | null} */
 let cache = null;
 
 /**
@@ -59,14 +59,15 @@ function buildSsmClient(context) {
  * @param {object} [opts]
  * @param {SSMClient} [opts.ssmClient] - injectable client (tests).
  * @param {number} [opts.now] - injectable clock (ms epoch) for tests.
- * @returns {Promise<boolean>} true ONLY when the SSM param reads exactly `"true"`.
+ * @returns {Promise<{ready: boolean, reason: string|null}>}
  */
-export async function isMarketConsumerReady(context, { ssmClient, now = Date.now() } = {}) {
+export async function getMarketConsumerReadiness(context, { ssmClient, now = Date.now() } = {}) {
   if (cache && cache.expiresAt > now) {
     return cache.value;
   }
   const client = ssmClient ?? buildSsmClient(context);
-  let ready = false;
+  /** @type {{ ready: boolean, reason: string|null }} */
+  let value = { ready: false, reason: 'readiness-unavailable' };
   try {
     const res = await client.send(new GetParameterCommand({ Name: CONSUMER_READY_PARAM }));
     // Strict, exact `'true'` (case-sensitive) — deliberately stricter than the
@@ -75,13 +76,26 @@ export async function isMarketConsumerReady(context, { ssmClient, now = Date.now
     // synthetic, so any drift ("True"/"1"/whitespace) should read as NOT ready
     // (fail closed) rather than be leniently coerced; the env flag is a
     // developer-set convenience where case leniency is harmless.
-    ready = res?.Parameter?.Value === 'true';
+    if (typeof res?.Parameter?.Value === 'string') {
+      const ready = res.Parameter.Value === 'true';
+      value = { ready, reason: ready ? null : 'readiness-disabled' };
+    }
   } catch (error) {
     // Fail closed: a missing param or a read error means "not ready" — never
     // enqueue a job the consumer cannot yet process.
-    context?.log?.warn?.(`[market-worker-readiness] could not read ${CONSUMER_READY_PARAM}; treating as not ready: ${error.message}`);
-    ready = false;
+    context?.log?.warn?.('[market-worker-readiness] readiness lookup unavailable; admission blocked');
   }
-  cache = { value: ready, expiresAt: now + READINESS_CACHE_TTL_MS };
-  return ready;
+  cache = { value, expiresAt: now + READINESS_CACHE_TTL_MS };
+  return value;
+}
+
+/**
+ * @param {object} context
+ * @param {object} [opts]
+ * @param {SSMClient} [opts.ssmClient]
+ * @param {number} [opts.now]
+ * @returns {Promise<boolean>}
+ */
+export async function isMarketConsumerReady(context, opts = {}) {
+  return (await getMarketConsumerReadiness(context, opts)).ready;
 }

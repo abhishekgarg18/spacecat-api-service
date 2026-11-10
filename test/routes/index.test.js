@@ -634,6 +634,7 @@ describe('getRouteHandlers', () => {
     searchTags: sinon.stub(),
     listProjectModels: sinon.stub(),
     listWorkspaceProjects: sinon.stub(),
+    recoverSemrushMarketGeneration: sinon.stub(),
   };
 
   const mockElementsController = {
@@ -1123,6 +1124,7 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets',
       'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/default',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation/jobs/:jobId',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation/jobs/:jobId/reauth',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/:geoTargetId/:languageCode',
@@ -1664,6 +1666,10 @@ describe('getRouteHandlers', () => {
     ];
 
     expect(Object.keys(dynamicRoutes)).to.have.members(expectedDynamicRouteKeys);
+    const recoveryPath = 'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation';
+    const starterRecovery = dynamicRoutes[recoveryPath];
+    expect(starterRecovery.handler).to.equal(mockSerenityController.recoverSemrushMarketGeneration);
+    expect(starterRecovery.paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     const customViewsBase = '/v2/orgs/:spaceCatId/custom-views';
     const customViewHandlers = {
       [`GET ${customViewsBase}`]: 'listViews',

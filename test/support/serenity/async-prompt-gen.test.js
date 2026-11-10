@@ -118,19 +118,24 @@ describe('async-prompt-gen', () => {
     let maybeEnqueueMarketGeneration;
 
     let getBrandBaseSiteIdStub;
-    beforeEach(async () => {
-      enqueueStub = sinon.stub();
-      getBrandBaseSiteIdStub = sinon.stub().resolves(null);
+    let sandbox;
+    before(async () => {
       ({ maybeEnqueueMarketGeneration } = await esmock('../../../src/support/serenity/async-prompt-gen.js', {
         '../../../src/support/serenity/handlers/semrush-market-generation-job.js': {
-          enqueueSemrushMarketGeneration: enqueueStub,
+          enqueueSemrushMarketGeneration: (...args) => enqueueStub(...args),
           SEMRUSH_MARKET_GENERATION_PUBLIC_JOB_TYPE: 'generateSemrushMarket',
         },
         '../../../src/support/brands-storage.js': {
-          getBrandBaseSiteId: getBrandBaseSiteIdStub,
+          getBrandBaseSiteId: (...args) => getBrandBaseSiteIdStub(...args),
         },
       }));
     });
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      enqueueStub = sandbox.stub();
+      getBrandBaseSiteIdStub = sandbox.stub().resolves('site-xyz');
+    });
+    afterEach(() => sandbox.restore());
 
     function siteCtx() {
       return {
@@ -159,13 +164,23 @@ describe('async-prompt-gen', () => {
       expect(enqueueStub.firstCall.args[1].siteId).to.equal('supplied-site');
     });
 
-    it('leaves siteId undefined (siteless job) when the brand base-site resolve throws', async () => {
+    it('blocks without creating an unpollable job when the brand base-site resolve throws', async () => {
       getBrandBaseSiteIdStub.rejects(new Error('unresolvable'));
       enqueueStub.resolves({ enqueued: true, jobId: 'job-1', status: 'IN_PROGRESS' });
-      await maybeEnqueueMarketGeneration(siteCtx(), {
+      const outcome = await maybeEnqueueMarketGeneration(siteCtx(), {
         enabled: true, generateRequested: true, producerParams: { brandId: 'b' },
       });
-      expect(enqueueStub.firstCall.args[1].siteId).to.equal(undefined);
+      expect(outcome).to.deep.equal({ status: 'blocked', reason: 'site-unavailable', retryable: false });
+      expect(enqueueStub).to.not.have.been.called;
+    });
+
+    it('blocks when neither the market nor the brand has an owning site', async () => {
+      getBrandBaseSiteIdStub.resolves(null);
+      const outcome = await maybeEnqueueMarketGeneration(siteCtx(), {
+        enabled: true, generateRequested: true, producerParams: { brandId: 'b' },
+      });
+      expect(outcome).to.deep.equal({ status: 'blocked', reason: 'site-unavailable', retryable: false });
+      expect(enqueueStub).to.not.have.been.called;
     });
 
     it('returns null (no enqueue) when the feature is off or not requested', async () => {
@@ -180,12 +195,23 @@ describe('async-prompt-gen', () => {
       expect(enqueueStub).to.not.have.been.called;
     });
 
-    it('returns null on an empty catalogue (no-seeds)', async () => {
+    it('returns a blocked outcome without a job identity on an empty catalogue', async () => {
       enqueueStub.resolves({ enqueued: false, reason: 'no-seeds' });
       const out = await maybeEnqueueMarketGeneration(ctxWithProfile({ user_id: 'U1' }), {
         enabled: true, generateRequested: true, producerParams: { brandId: 'b' },
       });
-      expect(out).to.equal(null);
+      expect(out).to.deep.equal({ status: 'blocked', reason: 'no-seeds', retryable: false });
+    });
+
+    it('keeps disabled and unavailable readiness actionable without inventing a job', async () => {
+      for (const reason of ['readiness-disabled', 'readiness-unavailable']) {
+        enqueueStub.resolves({ enqueued: false, reason });
+        // eslint-disable-next-line no-await-in-loop
+        const out = await maybeEnqueueMarketGeneration(ctxWithProfile({ user_id: 'U1' }), {
+          enabled: true, generateRequested: true, producerParams: { brandId: 'b' },
+        });
+        expect(out).to.deep.equal({ status: 'blocked', reason, retryable: true });
+      }
     });
 
     it('passes the caller stable id and maps an enqueued job to a provisioning handle', async () => {
@@ -219,7 +245,7 @@ describe('async-prompt-gen', () => {
           SEMRUSH_MARKET_GENERATION_PUBLIC_JOB_TYPE: 'generateSemrushMarket',
         },
         '../../../src/support/brands-storage.js': {
-          getBrandBaseSiteId: sinon.stub().resolves(null),
+          getBrandBaseSiteId: sinon.stub().resolves('site-xyz'),
         },
       });
     });
@@ -332,7 +358,28 @@ describe('async-prompt-gen', () => {
       expect(markets[0].body).to.deep.equal({
         id: 1, promptGeneration: { jobId: 'job-1', status: 'provisioning', reused: false },
       });
-      expect(markets[1].body).to.deep.equal({});
+      expect(markets[1].body).to.deep.equal({
+        promptGeneration: { status: 'blocked', reason: 'no-seeds', retryable: false },
+      });
+    });
+
+    it('does not consume a forwarded token when the first market is blocked', async () => {
+      enqueueStub.onFirstCall().resolves({ enqueued: false, reason: 'no-seeds' });
+      const promiseToken = { promise_token: 'forwarded-once' };
+      const n = await mod.enqueueMarketGenerations(ctx(), {
+        inputs: [
+          { brandId: 'b', market: 'US', languageCode: 'en' },
+          { brandId: 'b', market: 'CA', languageCode: 'fr' },
+        ],
+        promiseToken,
+        transport: {},
+        brandUuid: 'b',
+        log,
+        imsOrgId: 'ims',
+      });
+      expect(n).to.equal(1);
+      expect(enqueueStub).to.have.been.calledTwice;
+      expect(enqueueStub.secondCall.args[1].promiseToken).to.equal(promiseToken);
     });
 
     it('is best-effort: an enqueue failure is logged and does not abort the batch', async () => {

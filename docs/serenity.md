@@ -2,6 +2,24 @@
 
 This document is the runtime reference for the `/v2/orgs/:spaceCatId/brands/:brandId/serenity/*` endpoints. The OpenAPI contract is in [`docs/openapi/serenity-api.yaml`](./openapi/serenity-api.yaml); this file covers what an operator needs to verify a deploy and onboard a customer.
 
+## Market starter recovery
+
+Starter recovery replaces a failed attempt only after fencing its worker and
+acknowledging a compare-and-swap of the complete receipt metadata. A checkpoint
+committed after the recovery snapshot prevents replacement; it is never discarded.
+Recovery contenders use an acknowledged writer snapshot to report the current
+worker or saved completion. Unavailable acknowledgement holds recovery without a job.
+
+Publication applies to the whole verified target project, including pending and
+concurrent edits. Verification reads the complete unfiltered project inventory,
+then attributes each starter candidate by its exact unique name, creator and creation
+timestamp. Unrelated prompts do not contribute to the starter count. Missing or
+ambiguous candidate identity holds the operation with `STARTER_WRITE_UNCERTAIN`.
+An acknowledged write can complete with a nonempty confirmed subset and its actual
+count. Without a write acknowledgement, every candidate needs a distinct published
+match before recovery advances; an uncertain write is never repeated, including
+historical writes without saved candidates.
+
 ## Brand Claims response feed
 
 `GET|HEAD /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses`
@@ -541,6 +559,93 @@ exactly one intent per prompt. Prompt-intent distributions, and surfaces that re
 prompt intent, may change. Surfaces that read topic intent do not. Prompt text and
 the five intent labels are unchanged, and legacy DRS reports keep their previous
 classifier behavior."
+
+## DRS market starter generation and recovery (LLMO-8700)
+
+Market creation and starter generation have independent outcomes. With
+`SERENITY_ASYNC_PROMPT_GEN=true`, generation requires the exact readiness value
+`true` and `SERENITY_MARKET_JOBS_QUEUE_URL`; it never falls back to the generic
+jobs queue. The API producer role and chained worker both need read access to the
+readiness parameter. The worker alone invokes DRS. The synchronous path remains
+unchanged when async generation is disabled.
+
+Producer responses contain `promptGeneration` with one of these shapes:
+
+| Status | Meaning |
+|---|---|
+| `provisioning` | A real `jobId` was accepted or reused; poll that job. |
+| `blocked` | Admission did not start a job; `reason` and `retryable` explain why. |
+| `completed` | Return the permanent receipt's saved result, including the actual published `promptCount`; no job ID is invented. |
+
+Successful market creation stays successful when generation is blocked.
+Generation requests and delivered starter batches are capped at forty prompts.
+No recurring schedule is created.
+
+### Recover an existing market
+
+Use an authorized SpaceCat session with positive LLMO configure access and a fresh,
+isolated Semrush promise token. Send `x-promise-audience: semrush` and
+`x-promise-token` to:
+
+```http
+POST /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/markets/generation
+Content-Type: application/json
+
+{"market":"US","languageCode":"en"}
+```
+
+Only country and language are accepted in the body. The API resolves the live
+market and independently verifies its untombstoned project mapping, owning
+organization, linked site, site permission and URL identity. Caller-supplied
+project/workspace IDs are rejected. Disabled async generation returns a blocked
+outcome; provisioning returns 202, while blocked/completed outcomes return 200.
+Poll real handles through
+`GET .../serenity/markets/generation/jobs/{jobId}`.
+
+The API exchanges the isolated token once for admission reads and forwards the
+rotated token to a new worker. It must not mint a worker credential from the
+SpaceCat session bearer. Live markets with unpublished updates are accepted.
+Publication is project-wide: pending and concurrent edits on the verified target
+project can become live along with starters. There is no starter-only publication
+or revision fence.
+
+First recorded recovery stores `requiresInitialInventory` in the permanent receipt.
+Before DRS, the worker verifies the bound project, confirms publication and reads
+the complete published inventory. Only an empty inventory authorizes a first
+recorded batch. Any existing prompts hold the operation with
+`STARTER_HISTORY_UNCERTAIN`, even if they are manual prompts. A held recovery can
+therefore already have published target-project drafts. Missing worker history
+alone never authorizes generation; failed or unconfirmed publication cannot
+establish an empty inventory.
+
+One permanent `serenity-starter-operation` receipt has persisted
+`expires_at = NULL`. Its resource binding includes the project ID, canonical geo
+and language, workspace, organization, brand and site. It contains no promise
+token. Bounded generation/write checkpoints and the confirmed result survive
+ordinary worker expiry. Recovery conditionally replaces only missing or safely
+fenced failed workers; a linked IN_PROGRESS worker can be explicitly redelivered
+without changing its token or identity. Lost conditional-write acknowledgement
+never grants ownership.
+
+Recovery never repeats an uncertain prompt write. Candidate attribution requires
+exact name, creator and creation time, with no duplicate published matches.
+After an acknowledged write, a nonempty confirmed subset completes with its actual
+count; an empty readback remains retryable. Without a write acknowledgement,
+missing matches remain `STARTER_WRITE_UNCERTAIN` until every candidate is confirmed.
+Missing candidate identity also holds recovery. An empty published list is not
+evidence that no draft exists. `STARTER_PROJECT_CHANGED` also holds the operation.
+Review and reconcile these cases before retrying; do not delete the receipt,
+recreate the market or blindly redrive a token-bearing message.
+
+### Deployment and evidence gates
+
+Deploy the producer's exact-parameter IAM grant, API/worker and UI contracts before
+separately authorized readiness enablement. IAM access alone does not enable the
+consumer. Verify both API and chained-worker effective access, the dedicated
+event-source mapping, live DRS execution and Semrush attribution metadata.
+Local worker tests with stubbed DRS/IMS prove checkpoint/replay behavior, not those
+live integration preconditions. Production enablement and customer recovery
+require explicit operator approval.
 
 ## Guarded alias reconciliation planning (LLMO-8228)
 

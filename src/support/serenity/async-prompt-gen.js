@@ -73,8 +73,10 @@ export function callerMayReauth(originalImsUserId, callerImsUserId) {
 
 /**
  * The additive, non-breaking annotation returned to a client on the create/activate
- * response when async generation is enqueued, so the UI (elmo#3071) can poll.
- * @typedef {{ jobId: string, status: 'provisioning', reused: boolean }} PromptGenerationHandle
+ * response when async generation is accepted or blocked.
+ * @typedef {{ jobId: string, status: 'provisioning', reused: boolean }
+ * | { status: 'blocked', reason: string|null, retryable: boolean }
+ * | { status: 'completed', result: object, reused: boolean }} PromptGenerationHandle
  */
 
 /**
@@ -83,7 +85,7 @@ export function callerMayReauth(originalImsUserId, callerImsUserId) {
  * flag is on and the caller asked to generate prompts. Resolves the original
  * caller's stable IMS id here (for later reauth), invokes the producer, and maps
  * its result to the client-facing `promptGeneration` handle — or null when there
- * is nothing to poll (feature off, not requested, or an empty catalogue).
+ * generation was not requested or the async feature is off.
  *
  * @param {object} context - request context.
  * @param {object} args
@@ -100,12 +102,7 @@ export async function maybeEnqueueMarketGeneration(context, {
   if (!enabled || !generateRequested) {
     return null;
   }
-  // Populate the owning siteId from the brand's linked base site when the entry
-  // point did not supply one, so the polling/reauth endpoints' SEC-5 site-level
-  // ownership check (loadJobScopedToCaller's resolveOwnerSiteId → metadata.siteId)
-  // is actually exercised. Best-effort: a brand with no linked site yet stores no
-  // siteId, and those genuinely siteless jobs fall back to brand-scoping as the
-  // sole ownership control (documented on both endpoints).
+  // Polling and reauth require site ownership; never create a siteless worker.
   let { siteId } = producerParams;
   if (!siteId) {
     try {
@@ -117,17 +114,42 @@ export async function maybeEnqueueMarketGeneration(context, {
     } catch {
       siteId = undefined;
     }
+    if (typeof siteId !== 'string' || !siteId.trim()) {
+      return { status: 'blocked', reason: 'site-unavailable', retryable: false };
+    }
   }
-  const result = await enqueueSemrushMarketGeneration(context, {
-    ...producerParams,
-    siteId,
-    // A worker context has no authInfo; a chained job forwards the id it resolved at the
-    // original HTTP enqueue through `producerParams.imsUserId`.
-    imsUserId: resolveStableImsUserId(context) ?? producerParams.imsUserId ?? null,
-  });
+  let result;
+  try {
+    result = await enqueueSemrushMarketGeneration(context, {
+      ...producerParams,
+      siteId,
+      // A chained job forwards the stable id resolved at the original HTTP enqueue.
+      imsUserId: resolveStableImsUserId(context) ?? producerParams.imsUserId ?? null,
+    });
+  } catch {
+    context.log?.warn?.('[semrush-market-gen] starter admission unavailable');
+    return { status: 'blocked', reason: 'admission-unavailable', retryable: true };
+  }
+  if (result.status === 'COMPLETED') {
+    const saved = result.result ?? {};
+    return {
+      status: 'completed',
+      reused: true,
+      result: {
+        promptCount: saved.promptCount,
+        projectId: saved.projectId,
+        published: saved.published,
+        verdict: saved.verdict,
+      },
+    };
+  }
   if (!result.enqueued && !result.reused) {
-    // No catalogue seeds → nothing generated; the market stands without prompts.
-    return null;
+    return {
+      status: 'blocked',
+      reason: result.reason ?? 'admission-unavailable',
+      retryable: ['readiness-disabled', 'readiness-unavailable', 'queue-unavailable']
+        .includes(result.reason ?? ''),
+    };
   }
   return {
     jobId: /** @type {string} */ (result.jobId),
@@ -238,8 +260,14 @@ export async function enqueueMarketGenerations(context, {
           ...(promiseToken ? { promiseToken } : {}),
         },
       });
+      if (promptGeneration?.status === 'blocked'
+        && promptGeneration.reason === 'admission-unavailable' && log !== context.log) {
+        log?.warn?.('serenity activate: starter admission unavailable', {
+          brandId: brandUuid, market: input.market,
+        });
+      }
       // A reused job keeps the token it was created with and never stores a forwarded one.
-      if (promptGeneration && promptGeneration.reused !== true) {
+      if (promptGeneration?.status === 'provisioning' && promptGeneration.reused !== true) {
         enqueuedCount += 1;
       }
       if (promptGeneration && Array.isArray(markets)) {

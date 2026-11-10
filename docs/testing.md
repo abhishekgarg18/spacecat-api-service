@@ -183,6 +183,10 @@ expensive reseeding for every case without a demonstrated need. Reset stateful
 vendor mocks through their harness controls. Keep test-only credentials and
 transport/auth exceptions confined to that harness.
 
+`resetPostgres()` does not reset Semrush vendor mocks. A case that creates vendor
+projects must restore those mocks in teardown, including on failure, so later
+files see the harness seed rather than the previous case's published projects.
+
 ### Selecting local endpoints
 
 The IT stack's host ports use `IT_SERVER_PORT`, `IT_POSTGRES_PORT`,

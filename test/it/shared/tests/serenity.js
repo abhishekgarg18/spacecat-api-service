@@ -1424,6 +1424,40 @@ export default function serenityTests(
       expect(slice.modelsCount).to.equal(0);
     });
 
+    it('starter recovery reports disabled admission without changing an existing published market', async () => {
+      const previousFlag = process.env.SERENITY_ASYNC_PROMPT_GEN;
+      process.env.SERENITY_ASYNC_PROMPT_GEN = 'false';
+      try {
+        const client = getHttpClient().admin;
+        const created = await client.post(`${base}/markets`, {
+          market: 'US', languageCode: 'en', siteId: SITE_1_ID, brandNames: ['Test Brand'],
+        });
+        expect(created.status, JSON.stringify(created.body)).to.equal(201);
+        await waitForPublishedMarket(client, base, created);
+        const before = await mockControls.dumpPeMock();
+
+        const recovery = await client.post(`${base}/markets/generation`, {
+          market: 'US', languageCode: 'en',
+        }, { 'x-promise-audience': 'semrush' });
+
+        expect(recovery.status, JSON.stringify(recovery.body)).to.equal(200);
+        expect(recovery.body).to.deep.equal({
+          status: 'blocked', reason: 'async-disabled', retryable: false,
+        });
+        expect(await mockControls.dumpPeMock()).to.deep.equal(before);
+        const market = await client.get(`${base}/markets/${US_GEO}/en`);
+        expect(market.status).to.equal(200);
+        expect(market.body.semrushProjectId).to.equal(created.body.projectId);
+        expect(market.body.siteId).to.equal(SITE_1_ID);
+      } finally {
+        if (previousFlag === undefined) {
+          delete process.env.SERENITY_ASYNC_PROMPT_GEN;
+        } else {
+          process.env.SERENITY_ASYNC_PROMPT_GEN = previousFlag;
+        }
+      }
+    });
+
     it('binds each market to its OWN site, so two markets of one brand differ', async () => {
       // The point of serenity-docs#356. `brand_to_semrush_projects.site_id` is
       // the per-market source of truth for the url a project tracks, but every

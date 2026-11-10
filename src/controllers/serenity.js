@@ -16,7 +16,7 @@ import {
   createResponse, forbidden, internalServerError, noContent, notFound, accepted,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
-  hasText, isNonEmptyObject, isValidUUID,
+  hasText, isNonEmptyObject, isValidUUID, siteIdentityFromUrlString,
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import { createWriterDataAccess, createWriterPostgrestClient } from '../support/data-access.js';
@@ -92,6 +92,7 @@ import {
   handleUpdateModels,
   listGlobalModelCatalog,
   listLanguageCatalog,
+  resolveLocation,
 } from '../support/serenity/handlers/markets.js';
 import {
   handleListMarketsSubworkspace,
@@ -2938,11 +2939,144 @@ function SerenityController(context, log, env) {
   };
 
   /**
-   * GET .../serenity/markets/generation/jobs/:jobId — poll an async Semrush-market
-   * prompt-generation job (#3194). Guarded by the shared `loadJobScopedToCaller`
-   * primitive (SEC-5): a jobType allowlist + site-ownership scoping, so a caller
-   * holding an arbitrary job UUID can never read another tenant's job or a
-   * token-bearing job of a different type. Returns a strict, token-SAFE DTO.
+   * POST .../serenity/markets/generation — recover starter generation for an
+   * existing market. Resolve and authorize the site/project binding server-side;
+   * never accept caller-supplied worker, workspace, site or project identifiers.
+   */
+  const recoverSemrushMarketGeneration = async (ctx) => {
+    let auth;
+    try {
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      if (auth.error) {
+        return auth.error;
+      }
+      const brandId = auth.brandUuid;
+      if (typeof brandId !== 'string') {
+        return forbidden('Brand identity is unavailable');
+      }
+      const body = ctx.data ?? {};
+      const location = resolveLocation(body.market);
+      if (!location || !hasText(body.languageCode)
+        || Object.keys(body).some((key) => !['market', 'languageCode'].includes(key))) {
+        return createResponse({ error: 'invalidRequest', message: 'Invalid market or language' }, 400);
+      }
+      if (resolvePromisePair(ctx) !== PROMISE_PAIR_SEMRUSH) {
+        return createResponse({
+          error: 'invalidRequest', message: 'Starter recovery requires the Semrush promise audience',
+        }, 400);
+      }
+      const languageCode = normalizeLanguageCode(body.languageCode);
+      const rawPromiseToken = getRawPromiseToken(ctx);
+      let imsToken;
+      let rotatedPromiseToken;
+      if (rawPromiseToken) {
+        let exchanged;
+        try {
+          exchanged = await exchangePromiseTokenResponse(
+            ctx,
+            rawPromiseToken,
+            PROMISE_PAIR_SEMRUSH,
+          );
+        } catch {
+          throw new ErrorWithStatusCode('Invalid or expired promise token', 401);
+        }
+        imsToken = exchanged.access_token;
+        rotatedPromiseToken = {
+          promise_token: exchanged.promise_token,
+          expires_in: exchanged.promise_token_expires_in,
+          ...(exchanged.token_type ? { token_type: exchanged.token_type } : {}),
+        };
+      } else {
+        imsToken = await resolveSemrushImsToken(ctx);
+      }
+      const transport = buildTransport(ctx, imsToken);
+      const slice = await handleGetMarketSubworkspace(
+        transport,
+        auth.brandUuid,
+        auth.workspaceId,
+        location.geoTargetId,
+        languageCode,
+        log,
+        ctx.dataAccess,
+      );
+      const mapping = await ctx.dataAccess.BrandSemrushProject.findBySlice(
+        brandId,
+        location.geoTargetId,
+        languageCode,
+      );
+      if (!['live', 'live_with_unpublished_updates'].includes(slice.status)) {
+        return createResponse({
+          error: 'invalidState', message: 'Market is not ready for starter generation',
+        }, 409);
+      }
+      if (!mapping || mapping.getDeletedAt?.()
+        || !slice.siteId || mapping.getSiteId() !== slice.siteId
+        || String(mapping.getSemrushProjectId()) !== String(slice.semrushProjectId)) {
+        return createResponse({
+          error: 'invalidState', message: 'Market site/project binding requires reconciliation',
+        }, 409);
+      }
+      const identity = await resolveSiteIdentity(
+        ctx.dataAccess,
+        slice.siteId,
+        log,
+        ctx.params.spaceCatId,
+      );
+      const site = await ctx.dataAccess.Site.findById(slice.siteId);
+      if (!identity?.domain || !identity.primaryUrl
+        || !site || !await AccessControlUtil.fromContext(ctx).hasAccess(site)) {
+        return forbidden('Starter recovery requires access to the market site');
+      }
+      const projectUrl = slice.primaryUrl ?? slice.domain;
+      if (typeof projectUrl !== 'string'
+        || siteIdentityFromUrlString(projectUrl) !== identity.primaryUrl) {
+        return createResponse({
+          error: 'invalidState', message: 'Market primary URL requires reconciliation',
+        }, 409);
+      }
+      const brand = await loadBrand(ctx, auth.brandUuid);
+      const org = await ctx.dataAccess.Organization.findById(ctx.params.spaceCatId);
+      const imsOrgId = org?.getImsOrgId?.();
+      if (typeof imsOrgId !== 'string' || !hasText(imsOrgId)) {
+        return forbidden('Market organization identity is unavailable');
+      }
+      const aliases = await getBrandAliases(brandId, ctx.dataAccess.services.postgrestClient);
+      const outcome = isAsyncPromptGenEnabled(ctx.env)
+        ? await maybeEnqueueMarketGeneration(ctx, {
+          enabled: true,
+          generateRequested: true,
+          producerParams: {
+            transport,
+            recover: true,
+            brandId: auth.brandUuid,
+            siteId: slice.siteId,
+            imsOrgId,
+            workspaceId: auth.workspaceId,
+            projectId: String(slice.semrushProjectId),
+            geoTargetId: location.geoTargetId,
+            languageCode,
+            market: body.market.toUpperCase(),
+            brandDomain: identity.domain,
+            baseUrl: identity.primaryUrl,
+            brand: brand.getName(),
+            aliases: collectAliasNames(aliases),
+            callerId: resolveCallerId(ctx),
+            promiseToken: rotatedPromiseToken,
+          },
+        })
+        : { status: 'blocked', reason: 'async-disabled', retryable: false };
+      const result = outcome
+        ?? { status: 'blocked', reason: 'admission-unavailable', retryable: true };
+      return createResponse(result, result.status === 'provisioning' ? 202 : 200);
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
+
+  /**
+   * GET .../serenity/markets/generation/jobs/:jobId — poll a generation job.
+   * Enforce the job-type allowlist, site access and brand ownership before
+   * returning the credential-free DTO.
    */
   const getSemrushMarketGenerationJobStatus = async (ctx) => {
     let auth;
@@ -3094,6 +3228,7 @@ function SerenityController(context, log, env) {
     finalizePrompts,
     getPromptsJobStatus,
     getSemrushMarketGenerationJobStatus,
+    recoverSemrushMarketGeneration,
     reauthSemrushMarketGenerationJob,
     updatePrompt,
     bulkTagPrompts,

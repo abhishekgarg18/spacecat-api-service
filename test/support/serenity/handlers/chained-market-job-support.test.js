@@ -150,6 +150,22 @@ describe('handlers/chained-market-job-support.js', () => {
       expect(handoff.handedOff()).to.equal(false);
     });
 
+    it('retains the token after a blocked market for the next admitted market', async () => {
+      const blocked = { status: 'blocked', reason: 'readiness-disabled' };
+      enqueueStub.onFirstCall().resolves(blocked);
+      enqueueStub.onSecondCall().resolves({ jobId: 'gen-2', status: 'provisioning' });
+      const handoff = mod.createTokenHandoff({ promiseToken: TOKEN });
+
+      expect(await handoff.enqueue({}, args)).to.equal(blocked);
+      expect(handoff.handedOff()).to.equal(false);
+      expect(await handoff.enqueue({}, {
+        ...args, producerParams: { market: 'CA' },
+      })).to.include({ jobId: 'gen-2' });
+      expect(enqueueStub.secondCall.args[1].producerParams)
+        .to.deep.equal({ market: 'CA', promiseToken: TOKEN });
+      expect(handoff.handedOff()).to.equal(true);
+    });
+
     it('adds no token when the job holds none', async () => {
       const handoff = mod.createTokenHandoff({});
       await handoff.enqueue({}, args);

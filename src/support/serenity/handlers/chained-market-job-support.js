@@ -179,7 +179,7 @@ export function createTokenHandoff(metadata) {
       ...(token ? { promiseToken: token } : {}),
     };
     const handle = await maybeEnqueueMarketGeneration(ctx, { ...args, producerParams });
-    if (token && handle && handle.reused !== true) {
+    if (token && handle?.status === 'provisioning' && handle.reused !== true) {
       handedOff = true;
     }
     return handle;

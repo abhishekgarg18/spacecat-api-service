@@ -310,9 +310,10 @@ export async function runCreateMarket({
           producerParams: {
             transport,
             brandId: auth.brandUuid,
-            siteId: suppliedSiteId ?? undefined,
+            siteId: linkedSiteId ?? suppliedSiteId ?? undefined,
             imsOrgId: org?.getImsOrgId?.() ?? ctx?.params?.spaceCatId,
             workspaceId: successBody2.workspaceId ?? auth.workspaceId,
+            projectId,
             geoTargetId: successBody2.geoTargetId,
             languageCode: successBody2.languageCode,
             market: effectiveBody.market,

@@ -1254,6 +1254,77 @@ v2-serenity-job-by-id:
 
 # ─── Async Semrush-market prompt generation (jobs) ────────────────────────────
 
+v2-serenity-market-generation:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  post:
+    tags: [serenity]
+    summary: Generate or recover starter prompts for an existing market
+    description: |
+      Requires positive LLMO configuration permission, access to the market's
+      owning site, and the explicit Semrush promise audience. The server verifies
+      the brand, workspace, site and existing project binding. Requests cannot
+      create markets or supply project identifiers, prompt batches or schedules.
+
+      Generates up to 40 starter prompts using the existing async pipeline.
+      A permanent credential-free market receipt preserves the bounded batch,
+      write checkpoints and confirmed published result beyond worker retention.
+      Repeated requests reuse the operation; completed requests return its saved
+      result. An uncertain write is held for reconciliation, never repeated based
+      on an empty published-only prompt list.
+
+      Publication applies to the whole verified target project, including pending
+      and concurrent edits. First recorded recovery confirms publication and reads
+      the complete inventory before generation. Existing prompts hold recovery
+      with STARTER_HISTORY_UNCERTAIN; target drafts can already be live at that point.
+
+      A blocked response has no jobId. Market creation remains independent of
+      generation admission and is never rolled back by a blocked starter request.
+    operationId: recoverSerenityMarketStarterPrompts
+    security:
+      - session_token: []
+    parameters:
+      - *workspacePromiseToken
+      - name: x-promise-audience
+        in: header
+        required: true
+        schema: { type: string, enum: [semrush] }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/SerenityStarterGenerationRequest'
+          examples:
+            existingMarket:
+              $ref: './examples.yaml#/serenity-starter-generation-request'
+    responses:
+      '200':
+        description: Saved completed result or explicit blocked outcome without a job.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/SerenityStarterGenerationSavedOutcome'
+      '202':
+        description: Starter worker accepted or an existing worker reused.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/SerenityStarterGenerationAccepted'
+      '400': { $ref: './responses.yaml#/400' }
+      '403': { $ref: './responses.yaml#/403' }
+      '404': { $ref: './responses.yaml#/404' }
+      '409':
+        description: The existing market site or project binding requires reconciliation.
+      '500': { $ref: './responses.yaml#/500' }
+
 v2-serenity-market-generation-job-by-id:
   parameters:
     - name: spaceCatId

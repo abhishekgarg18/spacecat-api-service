@@ -293,6 +293,7 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets': serenityController.listMarkets,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets': serenityController.createMarket,
     'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/default': serenityController.setDefaultMarket,
+    'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation': serenityController.recoverSemrushMarketGeneration,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation/jobs/:jobId': serenityController.getSemrushMarketGenerationJobStatus,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation/jobs/:jobId/reauth': serenityController.reauthSemrushMarketGenerationJob,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/:geoTargetId/:languageCode': serenityController.getMarket,

@@ -15,6 +15,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
 import { ErrorWithStatusCode, getSemrushPair } from '../../src/support/utils.js';
 import {
@@ -532,6 +533,147 @@ describe('SerenityController', () => {
 
   afterEach(() => sinon.restore());
 
+  describe('starter recovery', () => {
+    const siteId = '44444444-4444-4444-8444-444444444444';
+    const site = { getId: () => siteId };
+    const primaryUrl = siteIdentityFromUrlString('https://resolved.example.com');
+    const call = (ctx) => SerenityController({ env: {} }, fakeLog(), {})
+      .recoverSemrushMarketGeneration(ctx);
+    const recoveryContext = (overrides = {}) => {
+      const ctx = fakeContext({
+        data: { market: 'US', languageCode: 'en' },
+        promiseToken: 'promise-token',
+        promiseAudience: 'semrush',
+        env: { SERENITY_ASYNC_PROMPT_GEN: 'true' },
+        ...overrides,
+      });
+      ctx.dataAccess.Organization.findById.resolves({
+        getId: () => ORG, getImsOrgId: () => 'real-ims-org',
+      });
+      ctx.dataAccess.Site = { findById: sinon.stub().resolves(site) };
+      ctx.dataAccess.BrandSemrushProject = {
+        findBySlice: sinon.stub().resolves({
+          getDeletedAt: () => null,
+          getSiteId: () => siteId,
+          getSemrushProjectId: () => 'project-9',
+        }),
+      };
+      return ctx;
+    };
+
+    beforeEach(() => {
+      resolveBrandWorkspaceStub.resolves({
+        mode: 'subworkspace', workspaceId: SUBWS, parentWorkspaceId: WORKSPACE,
+      });
+      resolveSiteIdentityStub.resolves({ domain: 'resolved.example.com', primaryUrl });
+      handlers.handleGetMarketSubworkspace.resolves({
+        status: 'live', siteId, semrushProjectId: 'project-9', primaryUrl,
+      });
+    });
+
+    [
+      { status: 'provisioning', jobId: '55555555-5555-4555-8555-555555555555', reused: true },
+      { status: 'blocked', reason: 'readiness-disabled', retryable: true },
+      { status: 'completed', result: { promptCount: 12, published: true, projectId: 'project-9' } },
+    ].forEach((outcome) => {
+      it(`returns the ${outcome.status} outcome without recreating the market`, async () => {
+        const ctx = recoveryContext({ authType: 'jwt', bearer: 'spacecat-session' });
+        maybeEnqueueMarketGenerationStub.resolves(outcome);
+
+        const response = await call(ctx);
+
+        expect(response.status).to.equal(outcome.status === 'provisioning' ? 202 : 200);
+        expect(await readBody(response)).to.deep.equal(outcome);
+        expect(maybeEnqueueMarketGenerationStub.firstCall.args[1].producerParams).to.deep.include({
+          recover: true,
+          brandId: BRAND,
+          siteId,
+          projectId: 'project-9',
+          workspaceId: SUBWS,
+          imsOrgId: 'real-ims-org',
+          geoTargetId: 2840,
+          languageCode: 'en',
+          baseUrl: primaryUrl,
+          promiseToken: {
+            promise_token: 'rotated-promise-token',
+            expires_in: 14399,
+            token_type: 'bearer',
+          },
+        });
+        expect(exchangePromiseTokenResponseStub).to.have.been.calledOnceWithExactly(ctx, 'promise-token', 'SEMRUSH');
+        expect(exchangePromiseTokenStub).to.not.have.been.called;
+        expect(handlers.handleCreateMarketSubworkspace).to.not.have.been.called;
+        expect(ensureSubworkspaceStub).to.not.have.been.called;
+      });
+    });
+
+    it('reports disabled async recovery without creating a worker', async () => {
+      const response = await call(recoveryContext({ env: {} }));
+      expect(response.status).to.equal(200);
+      expect(await readBody(response)).to.deep.equal({
+        status: 'blocked', reason: 'async-disabled', retryable: false,
+      });
+      expect(maybeEnqueueMarketGenerationStub).to.not.have.been.called;
+    });
+
+    it('rejects an expired recovery token without attempting admission', async () => {
+      exchangePromiseTokenResponseStub.rejects(new Error('expired'));
+      const response = await call(recoveryContext({ authType: 'jwt' }));
+      expect(response.status).to.equal(401);
+      expect(handlers.handleGetMarketSubworkspace).to.not.have.been.called;
+      expect(maybeEnqueueMarketGenerationStub).to.not.have.been.called;
+    });
+
+    it('requires the explicit Semrush audience before reading a market', async () => {
+      const response = await call(recoveryContext({ promiseAudience: undefined }));
+      expect(response.status).to.equal(400);
+      expect(handlers.handleGetMarketSubworkspace).to.not.have.been.called;
+      expect(maybeEnqueueMarketGenerationStub).to.not.have.been.called;
+    });
+
+    it('rejects caller-supplied project identifiers', async () => {
+      const response = await call(recoveryContext({
+        data: { market: 'US', languageCode: 'en', projectId: 'caller-project' },
+      }));
+      expect(response.status).to.equal(400);
+      expect(maybeEnqueueMarketGenerationStub).to.not.have.been.called;
+    });
+
+    it('admits generation for a live market with unpublished updates', async () => {
+      handlers.handleGetMarketSubworkspace.resolves({
+        status: 'live_with_unpublished_updates', siteId, semrushProjectId: 'project-9', primaryUrl,
+      });
+      maybeEnqueueMarketGenerationStub.resolves({
+        status: 'blocked', reason: 'readiness-disabled', retryable: true,
+      });
+      expect((await call(recoveryContext())).status).to.equal(200);
+      expect(maybeEnqueueMarketGenerationStub).to.have.been.calledOnce;
+    });
+
+    it('holds a market that is not live', async () => {
+      handlers.handleGetMarketSubworkspace.resolves({
+        status: 'draft', siteId, semrushProjectId: 'project-9', primaryUrl,
+      });
+      expect((await call(recoveryContext())).status).to.equal(409);
+      expect(maybeEnqueueMarketGenerationStub).to.not.have.been.called;
+    });
+
+    it('holds an inconsistent mapping', async () => {
+      const ctx = recoveryContext();
+      ctx.dataAccess.BrandSemrushProject.findBySlice.resolves({
+        getSiteId: () => siteId, getSemrushProjectId: () => 'another-project',
+      });
+      expect((await call(ctx)).status).to.equal(409);
+      expect(maybeEnqueueMarketGenerationStub).to.not.have.been.called;
+    });
+
+    it('requires permission to the actual market site', async () => {
+      accessControlHasAccessStub.withArgs(site).resolves(false);
+      expect((await call(recoveryContext())).status).to.equal(403);
+      expect(maybeEnqueueMarketGenerationStub).to.not.have.been.called;
+    });
+  });
+
   describe('authoritative activation boundary', () => {
     function writerContext({ missingReplica = false, onboarding = false } = {}) {
       const ctx = fakeContext({
@@ -852,6 +994,7 @@ describe('SerenityController', () => {
         ['bulkTagPrompts', { semrushPromptIds: ['1'], tags: ['t'] }],
         ['setDefaultMarket', { geoTargetId: 2840, languageCode: 'en' }],
         ['createMarket', { market: 'US', languageCode: 'en' }],
+        ['recoverSemrushMarketGeneration', { market: 'US', languageCode: 'en' }],
         ['deleteMarket', {}],
         ['createTag', { name: 'Tag' }],
         ['updateTag', { name: 'Renamed' }],

@@ -849,6 +849,12 @@ broken-backlinks-audit:
         title: 'Choosing the Best Cat Toys: A Comprehensive Guide - Petful'
         url_from: 'https://www.petful.com/pet-products/choosing-the-best-cat-toys/'
         traffic_domain: 65272
+serenity-starter-generation-request:
+  summary: Starter recovery for an existing United States English market.
+  value:
+    market: US
+    languageCode: en
+
 broken-internal-links-audit:
   summary: Example for a broken-internal-links audit
   value:

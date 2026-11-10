@@ -27,6 +27,58 @@ SerenityWorkspacePermissions:
       type: boolean
       description: Current caller is an administrator or owner of this workspace, including inherited authority.
 
+SerenityStarterGenerationRequest:
+  type: object
+  additionalProperties: false
+  required: [market, languageCode]
+  properties:
+    market:
+      type: string
+      description: ISO 3166-1 alpha-2 country code of the existing market.
+      pattern: '^[A-Za-z]{2}$'
+    languageCode:
+      type: string
+      description: Language code of the existing market.
+      minLength: 1
+
+SerenityStarterGenerationAccepted:
+  type: object
+  additionalProperties: false
+  required: [status, jobId]
+  properties:
+    status: { type: string, enum: [provisioning] }
+    jobId: { type: string, format: uuid }
+    reused: { type: boolean }
+
+SerenityStarterGenerationResult:
+  type: object
+  additionalProperties: false
+  properties:
+    promptCount:
+      type: integer
+      minimum: 0
+      description: Actual number of prompts confirmed in the published readback.
+    projectId: { type: string }
+    published: { type: boolean }
+    verdict: { type: string }
+
+SerenityStarterGenerationSavedOutcome:
+  oneOf:
+    - type: object
+      additionalProperties: false
+      required: [status, result]
+      properties:
+        status: { type: string, enum: [completed] }
+        reused: { type: boolean }
+        result: { $ref: '#/SerenityStarterGenerationResult' }
+    - type: object
+      additionalProperties: false
+      required: [status, reason, retryable]
+      properties:
+        status: { type: string, enum: [blocked] }
+        reason: { type: string }
+        retryable: { type: boolean }
+
 SerenityManagedWorkspace:
   type: object
   additionalProperties: false

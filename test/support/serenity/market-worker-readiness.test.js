@@ -17,6 +17,7 @@ import sinon from 'sinon';
 
 import {
   isMarketConsumerReady,
+  getMarketConsumerReadiness,
   resetReadinessCache,
   READINESS_CACHE_TTL_MS,
 } from '../../../src/support/serenity/market-worker-readiness.js';
@@ -63,5 +64,24 @@ describe('market-worker-readiness', () => {
     // After TTL: re-reads.
     await isMarketConsumerReady(ctx, { ssmClient, now: t0 + READINESS_CACHE_TTL_MS + 1 });
     expect(ssmClient.send).to.have.been.calledTwice;
+  });
+
+  it('keeps lookup failure distinct from disabled readiness across cache expiry', async () => {
+    const sandbox = sinon.createSandbox();
+    try {
+      const client = { send: sandbox.stub().rejects(new Error('secret upstream diagnostic')) };
+      const now = 2_000_000;
+      expect(await getMarketConsumerReadiness(ctx, { ssmClient: client, now }))
+        .to.deep.equal({ ready: false, reason: 'readiness-unavailable' });
+      client.send.resolves({ Parameter: { Value: 'false' } });
+      expect(await getMarketConsumerReadiness(ctx, { ssmClient: client, now: now + 1 }))
+        .to.deep.equal({ ready: false, reason: 'readiness-unavailable' });
+      expect(await getMarketConsumerReadiness(ctx, {
+        ssmClient: client, now: now + READINESS_CACHE_TTL_MS + 1,
+      })).to.deep.equal({ ready: false, reason: 'readiness-disabled' });
+      expect(JSON.stringify(ctx.log.warn.args)).not.to.include('secret upstream diagnostic');
+    } finally {
+      sandbox.restore();
+    }
   });
 });

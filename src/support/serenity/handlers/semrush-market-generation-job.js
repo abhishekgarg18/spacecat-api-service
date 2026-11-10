@@ -28,9 +28,14 @@ import {
   GENERATION_ERROR_CODE,
 } from '../drs-generation-client.js';
 import { provisionDimensionTree, ensureServerOwnedValue } from '../tag-tree.js';
-import { isMarketConsumerReady } from '../market-worker-readiness.js';
+import { getMarketConsumerReadiness } from '../market-worker-readiness.js';
 import { resolveProject } from '../subworkspace-projects.js';
-import { buildCreateMetadata } from './prompts.js';
+import { buildCreateMetadata, listAllProjectPrompts } from './prompts.js';
+import {
+  STARTER_OPERATION_TYPE, reserveStarterOperation, claimStarterDispatch,
+  checkpointStarterOperation, starterCheckpoint, recoverStarterOperation, quiesceStarterWorker,
+  starterWorkerOwnsReceipt, refreshStarterOperation,
+} from '../starter-generation-operation.js';
 import { confirmPublished, publishConfirmationDeadline } from './classify-prompts-job.js';
 import { DIMENSION, GENERATED_PROMPT_SOURCE_VALUE, ORIGIN_VALUE } from '../prompt-tags.js';
 import { ERROR_CODES } from '../errors.js';
@@ -74,7 +79,7 @@ export const DEFAULT_TOPIC_CAP = 50;
 export const DEFAULT_EXAMPLE_CAP = 10;
 
 /** Default desired prompt count requested from DRS when a caller omits it. */
-export const DEFAULT_PROMPT_COUNT = 50;
+export const DEFAULT_PROMPT_COUNT = 40;
 
 /**
  * Derives a stable UUID from the reservation key `(brandId, geoTargetId,
@@ -145,9 +150,9 @@ export function boundCatalogueSeeds(rawTopics, {
  * the catalogue seeds in-request, then enqueues ONE `serenity-generate-semrush-market`
  * job carrying those seeds and a freshly-minted Semrush-pair promise token.
  *
- * Idempotent: a live (IN_PROGRESS) job for the same `(brandId, geoTargetId,
- * languageCode)` reservation is returned as-is rather than re-enqueued; a stale
- * terminal job for the same slice is cleared so a fresh generation can run.
+ * Idempotent per verified project and market: a permanent credential-free receipt
+ * reuses its linked worker or confirmed result. Explicit recovery preserves its
+ * checkpoints and never authorizes another batch after an uncertain write.
  *
  * The promise pair is hard-bound to Semrush server-side (`requirePair`) — the
  * enqueue FAILS rather than silently minting on the default IMS pair (Gap 1).
@@ -159,6 +164,8 @@ export function boundCatalogueSeeds(rawTopics, {
  * @param {string} params.siteId - SpaceCat site id (for DRS + ownership scoping).
  * @param {string} params.imsOrgId - IMS org id.
  * @param {string} params.workspaceId - Semrush (sub-)workspace id the project lives in.
+ * @param {string} [params.projectId] - server-resolved existing project identifier.
+ * @param {boolean} [params.recover] - explicit authorized recovery request.
  * @param {number} params.geoTargetId - the market's geo target.
  * @param {string} params.languageCode - authoritative language code.
  * @param {string} params.market - market country code.
@@ -179,7 +186,7 @@ export function boundCatalogueSeeds(rawTopics, {
  *   (`user_id` claim only), stored so the reauth endpoint can strict-match the
  *   re-authenticating caller against it (Gap 6). May be null; reauth then fails closed.
  * @returns {Promise<{ enqueued: boolean, jobId?: string, status?: string,
- *   reused?: boolean, reason?: string }>}
+ *   reused?: boolean, reason?: string|null, result?: any }>}
  */
 export async function enqueueSemrushMarketGeneration(context, params) {
   const { dataAccess, log } = context;
@@ -189,16 +196,94 @@ export async function enqueueSemrushMarketGeneration(context, params) {
     count = DEFAULT_PROMPT_COUNT, topicCap = DEFAULT_TOPIC_CAP, callerId = 'unknown',
     imsUserId = null,
   } = params;
+  const queueUrl = context.env?.[SEMRUSH_MARKET_JOBS_QUEUE_ENV];
+
+  let { projectId } = params;
+  if (!projectId) {
+    const readiness = await getMarketConsumerReadiness(context);
+    if (!readiness.ready) {
+      return { enqueued: false, reason: readiness.reason };
+    }
+    const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+    projectId = project?.id ? String(project.id) : '';
+  }
+  if (!hasText(projectId)) {
+    return { enqueued: false, reason: 'market-not-found' };
+  }
+  const binding = { ...params, projectId };
+  const operationId = reservationJobId(`${STARTER_OPERATION_TYPE}:${brandId}:${projectId}`, geoTargetId, languageCode);
+  let reservation;
+  const saved = await dataAccess.AsyncJob.findById(operationId);
+  if (saved) {
+    let { receipt } = await reserveStarterOperation(context, operationId, binding);
+    if (receipt.getStatus() === 'COMPLETED') {
+      return {
+        enqueued: false, reused: true, status: 'COMPLETED', result: receipt.getResult(),
+      };
+    }
+    if (params.recover === true) {
+      const readiness = await getMarketConsumerReadiness(context);
+      if (!readiness.ready) {
+        return { enqueued: false, reason: readiness.reason };
+      }
+      if (!hasText(queueUrl)) {
+        return { enqueued: false, reason: 'queue-unavailable' };
+      }
+      reservation = await recoverStarterOperation(
+        context,
+        receipt,
+        SEMRUSH_MARKET_GENERATION_JOB_TYPE,
+      );
+    }
+    if (!reservation?.owner) {
+      if (params.recover === true) {
+        receipt = await refreshStarterOperation(context, receipt).catch(() => null);
+        if (!receipt) {
+          return { enqueued: false, reason: 'recovery-held' };
+        }
+        if (receipt.getStatus() === 'COMPLETED') {
+          return {
+            enqueued: false, reused: true, status: 'COMPLETED', result: receipt.getResult(),
+          };
+        }
+        if (receipt.getStatus() !== 'IN_PROGRESS') {
+          return { enqueued: false, reason: 'recovery-held' };
+        }
+      }
+      const workerId = receipt.getMetadata().workerJobId;
+      const worker = await dataAccess.AsyncJob.findById(workerId);
+      if (params.recover === true) {
+        const workerMetadata = worker?.getMetadata();
+        if (worker?.getStatus() !== 'IN_PROGRESS'
+          || workerMetadata?.jobType !== SEMRUSH_MARKET_GENERATION_JOB_TYPE
+          || !starterWorkerOwnsReceipt(receipt, worker)) {
+          return { enqueued: false, reason: 'recovery-held' };
+        }
+        // Redeliver the same lease-protected attempt; its token and checkpoints stay intact.
+        await context.sqs.sendMessage(queueUrl, {
+          jobId: workerId, type: SEMRUSH_MARKET_GENERATION_JOB_TYPE,
+        });
+      }
+      return worker
+        ? {
+          enqueued: false, reused: true, jobId: workerId, status: worker.getStatus(),
+        }
+        : { enqueued: false, reason: 'recovery-held' };
+    }
+  }
 
   // Fail-closed consumer-readiness gate (infra#780): do not enqueue until the
   // operator has flipped the SSM param to "true" (the worker/queue/DRS-invoke IAM
-  // must be live and post-deploy-verified). Until then this is a clean no-op — the
-  // market stands without generated prompts.
-  if (!await isMarketConsumerReady(context)) {
+  // must be live and post-deploy-verified).
+  const readiness = await getMarketConsumerReadiness(context);
+  if (!readiness.ready) {
     log?.info?.('[semrush-market-gen] consumer not ready; skipping enqueue', {
       brandId, workspaceId, market,
     });
-    return { enqueued: false, reason: 'consumer-not-ready' };
+    return { enqueued: false, reason: readiness.reason };
+  }
+  if (!hasText(queueUrl)) {
+    return { enqueued: false, reason: 'queue-unavailable' };
   }
 
   // DRS grounds every generated prompt in the brand name; an empty (or whitespace-
@@ -215,60 +300,81 @@ export async function enqueueSemrushMarketGeneration(context, params) {
   // Resolve seeds server-side (a bounded read, same single upstream call the old
   // synchronous path made). An empty catalogue is a clean no-op — nothing to
   // generate, so nothing to enqueue.
-  const rawTopics = await transport.getBrandTopics(
-    workspaceId,
-    { domain: brandDomain, country: market },
-  );
+  const rawTopics = reservation?.receipt.getMetadata().generatedBatch
+    ? []
+    : await transport.getBrandTopics(workspaceId, { domain: brandDomain, country: market });
   const seeds = boundCatalogueSeeds(rawTopics, { topicCap });
-  if (seeds.length === 0) {
+  if (seeds.length === 0 && !reservation?.receipt.getMetadata().generatedBatch) {
     log?.info?.('[semrush-market-gen] no catalogue seeds; skipping enqueue', {
       brandId, workspaceId, market,
     });
     return { enqueued: false, reason: 'no-seeds' };
   }
 
-  const jobId = reservationJobId(brandId, geoTargetId, languageCode);
+  const legacyJobId = reservationJobId(brandId, geoTargetId, languageCode);
 
-  // Reservation: dedupe a live job; clear a stale terminal one so a re-run can proceed.
-  const existing = await dataAccess.AsyncJob.findById(jobId).catch(() => null);
+  const existing = await dataAccess.AsyncJob.findById(legacyJobId);
   if (existing) {
     if (existing.getStatus() === 'IN_PROGRESS') {
+      if (existing.getMetadata()?.projectId !== projectId) {
+        return { enqueued: false, reason: 'recovery-held' };
+      }
       log?.info?.('[semrush-market-gen] live generation job already reserved; reusing', {
-        brandId, jobId, geoTargetId, languageCode,
+        brandId, jobId: legacyJobId, geoTargetId, languageCode,
       });
       return {
-        enqueued: false, reused: true, jobId, status: existing.getStatus(),
+        enqueued: false, reused: true, jobId: legacyJobId, status: existing.getStatus(),
       };
     }
-    // Terminal (COMPLETED/FAILED/CANCELLED) — clear it so the deterministic id is
-    // free for a fresh generation of this slice.
-    await existing.remove().catch((e) => {
-      log?.warn?.(`[semrush-market-gen] could not clear stale job ${jobId}: ${e.message}`);
-    });
+    if (existing.getStatus() === 'COMPLETED') {
+      if (existing.getResult()?.projectId !== projectId) {
+        return { enqueued: false, reason: 'recovery-held' };
+      }
+      return {
+        enqueued: false, reused: true, status: 'COMPLETED', result: existing.getResult(),
+      };
+    }
+    // An older failed worker has no durable pre-write marker: absence is not proof of no write.
+    if (existing.getMetadata()?.generatedBatch) {
+      return { enqueued: false, reason: 'recovery-held' };
+    }
+    if (!await quiesceStarterWorker(context, existing, SEMRUSH_MARKET_GENERATION_JOB_TYPE)) {
+      return { enqueued: false, reason: 'recovery-held' };
+    }
   }
+
+  const { receipt, owner } = reservation
+    ?? await reserveStarterOperation(context, operationId, binding);
+  if (!owner || !await claimStarterDispatch(context, receipt)) {
+    return { enqueued: false, reason: 'recovery-held' };
+  }
+  const jobId = receipt.getMetadata().workerJobId;
 
   const job = await createAndEnqueueJob(context, {
     jobType: SEMRUSH_MARKET_GENERATION_JOB_TYPE,
     jobId,
     requirePair: PROMISE_PAIR_SEMRUSH,
     promisePair: PROMISE_PAIR_SEMRUSH,
-    queueUrl: context.env?.[SEMRUSH_MARKET_JOBS_QUEUE_ENV],
+    queueUrl,
     // Undefined from a request, which mints as before.
     ...(params.promiseToken ? { promiseToken: params.promiseToken } : {}),
     metadata: {
+      operationId,
+      projectId,
+      requiresInitialInventory: receipt.getMetadata().requiresInitialInventory === true,
       brandId,
       siteId,
       imsOrgId,
       workspaceId,
-      geoTargetId,
-      languageCode,
+      geoTargetId: Number(geoTargetId),
+      languageCode: languageCode.toLowerCase(),
       market,
       baseUrl,
       subpath,
       brand,
       aliases,
       audience,
-      count,
+      count: Math.min(count, DEFAULT_PROMPT_COUNT),
       seeds,
       callerId,
       imsUserId,
@@ -282,8 +388,9 @@ export async function enqueueSemrushMarketGeneration(context, params) {
 
 /**
  * Worker handler for {@link SEMRUSH_MARKET_GENERATION_JOB_TYPE}. Deferred-exchange:
- * the runner passes NO access token — this handler exchanges the write-scoped
- * Semrush token itself, AFTER DRS returns.
+ * the runner passes NO access token — this handler exchanges the Semrush token
+ * itself. Historical recovery first publishes and checks inventory; ordinary
+ * creation defers exchange until DRS returns.
  *
  * Phases, each checkpointed so a retry never repeats an expensive/irreversible step:
  *   1. **generate** — invoke DRS synchronously; persist the returned `{prompt,
@@ -316,12 +423,86 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
   const buildTransport = deps.buildTransport
     ?? ((args) => createSerenityTransport(args));
 
-  const metadata = job.getMetadata() ?? {};
+  let metadata = job.getMetadata() ?? {};
+  if (metadata.operationId) {
+    const receipt = await context.dataAccess.AsyncJob.findById(metadata.operationId);
+    if (!starterWorkerOwnsReceipt(receipt, job)) {
+      throw retryableJobError('Starter attempt is no longer authoritative');
+    }
+    if (receipt.getStatus() === 'COMPLETED') {
+      return receipt.getResult();
+    }
+    const recorded = receipt.getMetadata();
+    metadata = {
+      ...metadata,
+      ...starterCheckpoint(recorded),
+      requiresInitialInventory: recorded.requiresInitialInventory === true,
+      geoTargetId: recorded.geoTargetId,
+      languageCode: recorded.languageCode,
+    };
+    job.setMetadata(metadata);
+  }
   const {
     workspaceId, geoTargetId, languageCode, market, brand, aliases = [],
     baseUrl, subpath, audience, count = DEFAULT_PROMPT_COUNT, seeds = [],
     siteId, imsOrgId, callerId = 'unknown',
   } = metadata;
+
+  /** @param {SerenityTransport} transport @param {string} projectId */
+  const publish = async (transport, projectId) => {
+    const confirmation = await confirmPublished(
+      transport,
+      workspaceId,
+      projectId,
+      publishConfirmationDeadline(context),
+      log,
+    );
+    if (!confirmation.published) {
+      if (confirmation.errorStatus === 429) {
+        throw new DrsGenerationTerminalError(
+          'Project or prompt limit exceeded during publish',
+          { code: ERROR_CODES.QUOTA_EXCEEDED },
+        );
+      }
+      throw retryableJobError(
+        `publish not confirmed for project ${projectId}: ${confirmation.publishStatus || 'unknown'}`,
+      );
+    }
+  };
+
+  if (metadata.requiresInitialInventory && !metadata.generatedBatch) {
+    const token = await exchangeAndPersistPromiseToken(context, job);
+    const inventoryTransport = buildTransport({ env: context.env, imsToken: token });
+    const project = await resolveProject(
+      inventoryTransport,
+      workspaceId,
+      Number(geoTargetId),
+      languageCode,
+      log,
+    );
+    if (!metadata.projectId || String(project?.id ?? '') !== metadata.projectId) {
+      throw new DrsGenerationTerminalError(
+        'Market project binding changed; starter generation held',
+        { code: 'STARTER_PROJECT_CHANGED' },
+      );
+    }
+    // Historical writes can be draft-only. Publication is authorized for this project,
+    // and must finish before an empty inventory can authorize its first recorded batch.
+    await publish(inventoryTransport, metadata.projectId);
+    const existing = await listAllProjectPrompts(
+      inventoryTransport,
+      workspaceId,
+      metadata.projectId,
+      { strictInventory: true },
+      log,
+    );
+    if (existing.length > 0) {
+      throw new DrsGenerationTerminalError(
+        'Existing prompts require starter-history reconciliation; no batch was generated',
+        { code: 'STARTER_HISTORY_UNCERTAIN' },
+      );
+    }
+  }
 
   // ---- Phase 1: generation (checkpointed) --------------------------------
   let batch = metadata.generatedBatch;
@@ -335,15 +516,14 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
       market,
       languageCode,
       audience,
-      count,
+      count: Math.min(count, DEFAULT_PROMPT_COUNT),
       siteId,
       imsOrgId,
     });
     // Persist ONLY the durable batch. The per-prompt language evidence is
     // transient (a generation-time artefact) and is intentionally dropped.
-    batch = { prompts: drsResult.prompts };
-    job.setMetadata({ ...(job.getMetadata() ?? {}), generatedBatch: batch });
-    await job.save();
+    batch = { prompts: drsResult.prompts.slice(0, DEFAULT_PROMPT_COUNT) };
+    await checkpointStarterOperation(context, job, { generatedBatch: batch });
     log.info('[semrush-market-gen] DRS batch persisted before writes', {
       jobId: job.getId(),
       promptCount: batch.prompts.length,
@@ -355,7 +535,7 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
     });
   }
 
-  const prompts = Array.isArray(batch.prompts) ? batch.prompts : [];
+  const prompts = Array.isArray(batch.prompts) ? batch.prompts.slice(0, DEFAULT_PROMPT_COUNT) : [];
   if (prompts.length === 0) {
     // A shipped-but-empty batch must never publish an empty market (Gap 7).
     throw new DrsGenerationTerminalError(
@@ -367,6 +547,49 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
   // ---- Phase 2: exchange write token AFTER DRS, then write ----------------
   const accessToken = await exchangeAndPersistPromiseToken(context, job);
   const transport = buildTransport({ env: context.env, imsToken: accessToken });
+  const readPublished = async () => {
+    const checkpoint = job.getMetadata();
+    const candidates = checkpoint?.writeCandidates;
+    if (!Array.isArray(candidates) || candidates.length === 0) {
+      throw new DrsGenerationTerminalError('Starter write requires reconciliation', {
+        code: 'STARTER_WRITE_UNCERTAIN',
+      });
+    }
+    if (new Set(candidates.map((candidate) => candidate.name)).size !== candidates.length
+      || candidates.some((candidate) => !hasText(candidate.metadata?.created_by)
+        || !hasText(candidate.metadata?.created_at))) {
+      throw new DrsGenerationTerminalError('Starter write attribution is ambiguous', {
+        code: 'STARTER_WRITE_UNCERTAIN',
+      });
+    }
+    const published = await listAllProjectPrompts(transport, workspaceId, checkpoint.projectId, {
+      strictInventory: true,
+    }, log);
+    return candidates.flatMap((candidate) => {
+      const matches = published.filter((prompt) => (
+        prompt.name === candidate.name
+        && prompt.metadata?.created_by === candidate.metadata.created_by
+        && prompt.metadata?.created_at === candidate.metadata.created_at
+      ));
+      if (matches.length > 1) {
+        throw new DrsGenerationTerminalError('Starter write attribution is ambiguous', {
+          code: 'STARTER_WRITE_UNCERTAIN',
+        });
+      }
+      return matches;
+    });
+  };
+
+  if (job.getMetadata()?.writeAttempted && !job.getMetadata()?.promptsWritten) {
+    const published = await readPublished();
+    if (published.length !== job.getMetadata().writeCandidates.length) {
+      throw new DrsGenerationTerminalError(
+        'Starter write outcome is uncertain; no prompts were rewritten',
+        { code: 'STARTER_WRITE_UNCERTAIN' },
+      );
+    }
+    await checkpointStarterOperation(context, job, { promptsWritten: true });
+  }
 
   if (!job.getMetadata()?.promptsWritten) {
     const project = await resolveProject(
@@ -383,6 +606,12 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
       // absence, so retry within the attempt bound.
       throw retryableJobError(
         `No project for slice (${geoTargetId}, ${languageCode}) in workspace ${workspaceId}`,
+      );
+    }
+    if (metadata.projectId && metadata.projectId !== projectId) {
+      throw new DrsGenerationTerminalError(
+        'Market project binding changed; starter generation held',
+        { code: 'STARTER_PROJECT_CHANGED' },
       );
     }
 
@@ -425,41 +654,32 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
       }
     }
     if (items.length > 0) {
+      await checkpointStarterOperation(context, job, {
+        writeAttempted: true, writeCandidates: items, writeTagIds: tagIds, projectId,
+      });
       await transport.createPromptsWithMetadata(workspaceId, projectId, items, tagIds);
     }
 
     // Checkpoint the write BEFORE publish so a publish retry re-publishes rather
     // than re-writing (no double-write on the publish-retry path).
-    job.setMetadata({ ...(job.getMetadata() ?? {}), promptsWritten: true, projectId });
-    await job.save();
+    await checkpointStarterOperation(context, job, { promptsWritten: true, projectId });
   }
 
   // ---- Phase 3: publish (idempotent, retryable) ---------------------------
   const projectId = job.getMetadata()?.projectId;
-  const confirmation = await confirmPublished(
-    transport,
-    workspaceId,
-    projectId,
-    publishConfirmationDeadline(context),
-    log,
-  );
-  if (!confirmation.published) {
-    if (confirmation.errorStatus === 429) {
-      throw new DrsGenerationTerminalError(
-        'Project or prompt limit exceeded during publish',
-        { code: ERROR_CODES.QUOTA_EXCEEDED },
-      );
-    }
-    throw retryableJobError(
-      `publish not confirmed for project ${projectId}: ${confirmation.publishStatus || 'unknown'}`,
-    );
-  }
+  await publish(transport, projectId);
 
-  return {
-    promptCount: prompts.length,
+  const delivered = await readPublished();
+  if (delivered.length === 0) {
+    throw retryableJobError('Published starter prompts are not visible yet');
+  }
+  const result = {
+    promptCount: delivered.length,
     written: job.getMetadata()?.promptsWritten === true,
     projectId,
     published: true,
     verdict: 'ship',
   };
+  await checkpointStarterOperation(context, job, { writtenPromptCount: delivered.length }, result);
+  return result;
 }

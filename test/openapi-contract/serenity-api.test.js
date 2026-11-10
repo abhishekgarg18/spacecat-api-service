@@ -313,6 +313,22 @@ const FIXTURES = {
       }),
     },
   },
+  recoverSerenityMarketStarterPrompts: {
+    expectedStatus: 200,
+    controllerMethod: 'recoverSemrushMarketGeneration',
+    mode: 'subworkspace',
+    starterRecovery: true,
+    handlerName: 'handleGetMarketSubworkspace',
+    handlerResult: {
+      status: 'live_with_unpublished_updates',
+      siteId: SITE,
+      semrushProjectId: 'proj-1',
+      primaryUrl: 'https://example.com',
+    },
+    data: { market: 'US', languageCode: 'en' },
+    promiseToken: 'isolated-recovery-token',
+    promiseAudience: 'semrush',
+  },
   reauthSerenityMarketGenerationJob: {
     expectedStatus: 202,
     controllerMethod: 'reauthSemrushMarketGenerationJob',
@@ -1890,6 +1906,7 @@ const SERENITY_HANDLER_NAMES = [
   'handleBulkTags',
   'handleListMarkets',
   'handleGetMarket',
+  'handleGetMarketSubworkspace',
   'handleCreateMarket',
   'handleDeleteMarket',
   'handleListTags',
@@ -2280,7 +2297,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         },
         '../../src/support/serenity/handlers/markets-subworkspace.js': {
           handleListMarketsSubworkspace: serenityHandlerForwarders.handleListMarketsSubworkspace,
-          handleGetMarketSubworkspace: () => Promise.resolve(undefined),
+          handleGetMarketSubworkspace: serenityHandlerForwarders.handleGetMarketSubworkspace,
           handleCreateMarketSubworkspace: serenityHandlerForwarders.handleCreateMarketSubworkspace,
           handleDeleteMarketSubworkspace: () => Promise.resolve(undefined),
           handleListTagsSubworkspace: () => Promise.resolve(undefined),
@@ -2766,6 +2783,17 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         ctx.sqs = { sendMessage: sinon.stub().resolves() };
         ctx.env = { ...ctx.env, SERENITY_MARKET_JOBS_QUEUE_URL: 'https://sqs.example/market-jobs' };
       }
+      if (fx.starterRecovery) {
+        const organization = await ctx.dataAccess.Organization.findById(ORG);
+        organization.getImsOrgId = () => 'test-org@AdobeOrg';
+        const site = await ctx.dataAccess.Site.findById(SITE);
+        site.getOrganizationId = () => ORG;
+        site.getBaseURL = () => 'https://example.com';
+        ctx.dataAccess.BrandSemrushProject.findBySlice.resolves({
+          getSiteId: () => SITE,
+          getSemrushProjectId: () => 'proj-1',
+        });
+      }
 
       const response = await serenityController[fx.controllerMethod](ctx);
 
@@ -2798,6 +2826,20 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         throw new Error(`AJV validation failed for ${operationId} ${fx.expectedStatus} response:\n  ${detail}\nbody: ${JSON.stringify(body, null, 2)}`);
       }
       expect(validBody).to.equal(true);
+      if (fx.starterRecovery) {
+        expect(op.operation.parameters.find(({ name }) => name === 'x-promise-token')).to.deep.include({
+          name: 'x-promise-token',
+          in: 'header',
+          required: true,
+          schema: { type: 'string' },
+        });
+        expect(body).to.deep.equal({
+          status: 'blocked', reason: 'async-disabled', retryable: false,
+        });
+        expect(handlerStubs.handleGetMarketSubworkspace).to.have.been.calledOnce;
+        expect(handlerStubs.handleGetMarketSubworkspace.firstCall.args.slice(1, 5))
+          .to.deep.equal([BRAND, WORKSPACE, 2840, 'en']);
+      }
       if (operationId === 'activateSerenityBrand') {
         const pendingBrand = await ctx.dataAccess.Brand.findById(BRAND);
         pendingBrand.getStatus = () => 'pending';
