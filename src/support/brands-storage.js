@@ -2210,6 +2210,34 @@ export async function readPrimarySiteExecutionBinding(organizationId, siteId, po
 }
 
 /**
+ * Confirms one specific candidate brand is actually among the (non-deleted)
+ * brands bound to this site — the same filter `readPrimarySiteExecutionBinding`
+ * uses to COUNT siblings, deliberately scoped to a single `eq('id', ...)`
+ * candidate rather than reusing that function's own capped `data` (its
+ * `.limit(2)` deliberately never enumerates every sibling on a site with many
+ * brands, e.g. adobe.com's 9 — see its own docstring). Used to resolve
+ * readiness for ONE brand on a multi-brand site once a caller supplies which
+ * brand it means (mysticat-architecture#207 §3.6) — never to enumerate every
+ * sibling, and never as a substitute for `readPrimarySiteExecutionBinding`'s
+ * own count, which stays the single source of truth for "is this site shared."
+ */
+export async function siteHasBrand(organizationId, siteId, brandId, postgrestClient) {
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .select('id')
+    .eq('organization_id', organizationId)
+    .eq('site_id', siteId)
+    .eq('id', brandId)
+    .or('status.is.null,status.neq.deleted')
+    .limit(1);
+
+  if (error) {
+    throw brandLookupError(`Failed to verify brand membership for site: ${error.message}`, error);
+  }
+  return Array.isArray(data) && data.length === 1;
+}
+
+/**
  * Reads a brand's PRIMARY site id (`brands.site_id`) — the site that anchors the
  * brand shell itself (as opposed to a market-mirror site linked via
  * `brand_sites`). Used by the serenity market-delete cleanup (LLMO-6405 R12) to

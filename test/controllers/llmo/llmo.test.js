@@ -10233,6 +10233,141 @@ describe('LlmoController', () => {
       });
     });
 
+    describe('multi-brand-per-site (mysticat-architecture#207 §3.6)', () => {
+      const SIBLING_BRAND_ID = '33333333-3333-4333-8333-333333333333';
+
+      // A dedicated `brands`-table stub, separate from `wireFrom` above: this
+      // scenario makes THREE different queries against the same table --
+      // readPrimarySiteExecutionBinding's own count-only query (no `id`
+      // filter), siteHasBrand's own single-candidate lookup (`eq('id',
+      // ...)`), and, once a brandId resolves, listSiteIdsForBrands' own-brand
+      // lookup (`in('id', ...)`) -- and each must return a different shape.
+      // `wireFrom`'s shared `createChain` doesn't actually apply filters, so
+      // it can't serve all three from one canned response; this tracks which
+      // filter was actually applied to tell them apart, the way a real
+      // PostgREST client would.
+      function wireMultiBrandSite({ requestedBrandIsMember }) {
+        mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+          if (table === 'feature_flags') {
+            return createChain({ bare: { data: featureFlagRows, error: null } });
+          }
+          if (table === 'brand_sites') {
+            return createChain({ bare: { data: [], error: null } });
+          }
+          if (table === 'brands') {
+            let eqId;
+            let inIds;
+            const chain = {};
+            chain.select = sinon.stub().returns(chain);
+            chain.eq = sinon.stub().callsFake((column, value) => {
+              if (column === 'id') {
+                eqId = value;
+              }
+              return chain;
+            });
+            chain.in = sinon.stub().callsFake((column, values) => {
+              if (column === 'id') {
+                inIds = values;
+              }
+              return chain;
+            });
+            chain.or = sinon.stub().returns(chain);
+            chain.limit = sinon.stub().returns(chain);
+            chain.then = (resolve) => {
+              let result;
+              if (inIds) {
+                const isMember = inIds.includes(SIBLING_BRAND_ID) && requestedBrandIsMember;
+                result = { data: isMember ? [{ site_id: TEST_SITE_ID }] : [], error: null };
+              } else if (eqId !== undefined) {
+                const isMember = eqId === SIBLING_BRAND_ID && requestedBrandIsMember;
+                result = { data: isMember ? [{ id: eqId }] : [], error: null };
+              } else {
+                result = brandBinding;
+              }
+              return Promise.resolve(result).then(resolve);
+            };
+            return chain;
+          }
+          throw new Error(`Unexpected table in test: ${table}`);
+        });
+      }
+
+      beforeEach(() => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_gsc_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        // adobe.com-shaped: more than one brand bound to the site, same
+        // `count`-is-authoritative shape readPrimarySiteExecutionBinding
+        // itself documents (data deliberately doesn't enumerate every sibling).
+        brandBinding = {
+          data: [{ id: TEST_BRAND_ID }, { id: SIBLING_BRAND_ID }], count: 2, error: null,
+        };
+      });
+
+      it('is not ready with the NEW reason multi_brand_site (not multi_site_brand) when no brandId is requested', async () => {
+        wireMultiBrandSite({ requestedBrandIsMember: true });
+
+        const result = await controller.getGscMystiqueDataSourceStatus(mockContext);
+
+        expect(await result.json()).to.deep.equal({
+          dataSource: 'mystique',
+          readiness: { status: 'not_ready', reason: 'multi_brand_site' },
+        });
+      });
+
+      it('resolves ready for the specific requested brand once siteHasBrand confirms membership', async () => {
+        wireMultiBrandSite({ requestedBrandIsMember: true });
+        mockContext.data = { brandId: SIBLING_BRAND_ID };
+
+        const result = await controller.getGscMystiqueDataSourceStatus(mockContext);
+
+        expect(await result.json()).to.deep.equal({ dataSource: 'mystique', readiness: { status: 'ready' } });
+      });
+
+      it('is not ready with multi_brand_site when the requested brandId is not actually bound to this site', async () => {
+        wireMultiBrandSite({ requestedBrandIsMember: false });
+        mockContext.data = { brandId: SIBLING_BRAND_ID };
+
+        const result = await controller.getGscMystiqueDataSourceStatus(mockContext);
+
+        expect(await result.json()).to.deep.equal({
+          dataSource: 'mystique',
+          readiness: { status: 'not_ready', reason: 'multi_brand_site' },
+        });
+      });
+
+      it('fails closed to drs, not a confident multi_brand_site reason, when siteHasBrand itself throws', async () => {
+        mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+          if (table === 'feature_flags') {
+            return createChain({ bare: { data: featureFlagRows, error: null } });
+          }
+          if (table === 'brands') {
+            let requestedId;
+            const chain = {};
+            chain.select = sinon.stub().returns(chain);
+            chain.eq = sinon.stub().callsFake((column, value) => {
+              if (column === 'id') {
+                requestedId = value;
+              }
+              return chain;
+            });
+            chain.or = sinon.stub().returns(chain);
+            chain.limit = sinon.stub().returns(chain);
+            chain.then = (resolve) => (requestedId === undefined
+              ? Promise.resolve(brandBinding).then(resolve)
+              : Promise.resolve({ data: null, error: new Error('transient storage error') }).then(resolve));
+            return chain;
+          }
+          throw new Error(`Unexpected table in test: ${table}`);
+        });
+        mockContext.data = { brandId: SIBLING_BRAND_ID };
+
+        const result = await controller.getGscMystiqueDataSourceStatus(mockContext);
+
+        expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+      });
+    });
+
     it('fails closed to drs when PostgREST is unavailable, never a 503', async () => {
       mockDataAccess.services.postgrestClient = undefined;
 
@@ -10773,6 +10908,141 @@ describe('LlmoController', () => {
       expect(await result.json()).to.deep.equal({
         dataSource: 'mystique',
         readiness: { status: 'not_ready', reason: 'multi_site_brand' },
+      });
+    });
+
+    describe('multi-brand-per-site (mysticat-architecture#207 §3.6)', () => {
+      const SIBLING_BRAND_ID = '33333333-3333-4333-8333-333333333333';
+
+      // A dedicated `brands`-table stub, separate from `wireFrom` above: this
+      // scenario makes THREE different queries against the same table --
+      // readPrimarySiteExecutionBinding's own count-only query (no `id`
+      // filter), siteHasBrand's own single-candidate lookup (`eq('id',
+      // ...)`), and, once a brandId resolves, listSiteIdsForBrands' own-brand
+      // lookup (`in('id', ...)`) -- and each must return a different shape.
+      // `wireFrom`'s shared `createChain` doesn't actually apply filters, so
+      // it can't serve all three from one canned response; this tracks which
+      // filter was actually applied to tell them apart, the way a real
+      // PostgREST client would.
+      function wireMultiBrandSite({ requestedBrandIsMember }) {
+        mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+          if (table === 'feature_flags') {
+            return createChain({ bare: { data: featureFlagRows, error: null } });
+          }
+          if (table === 'brand_sites') {
+            return createChain({ bare: { data: [], error: null } });
+          }
+          if (table === 'brands') {
+            let eqId;
+            let inIds;
+            const chain = {};
+            chain.select = sinon.stub().returns(chain);
+            chain.eq = sinon.stub().callsFake((column, value) => {
+              if (column === 'id') {
+                eqId = value;
+              }
+              return chain;
+            });
+            chain.in = sinon.stub().callsFake((column, values) => {
+              if (column === 'id') {
+                inIds = values;
+              }
+              return chain;
+            });
+            chain.or = sinon.stub().returns(chain);
+            chain.limit = sinon.stub().returns(chain);
+            chain.then = (resolve) => {
+              let result;
+              if (inIds) {
+                const isMember = inIds.includes(SIBLING_BRAND_ID) && requestedBrandIsMember;
+                result = { data: isMember ? [{ site_id: TEST_SITE_ID }] : [], error: null };
+              } else if (eqId !== undefined) {
+                const isMember = eqId === SIBLING_BRAND_ID && requestedBrandIsMember;
+                result = { data: isMember ? [{ id: eqId }] : [], error: null };
+              } else {
+                result = brandBinding;
+              }
+              return Promise.resolve(result).then(resolve);
+            };
+            return chain;
+          }
+          throw new Error(`Unexpected table in test: ${table}`);
+        });
+      }
+
+      beforeEach(() => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        // adobe.com-shaped: more than one brand bound to the site, same
+        // `count`-is-authoritative shape readPrimarySiteExecutionBinding
+        // itself documents (data deliberately doesn't enumerate every sibling).
+        brandBinding = {
+          data: [{ id: TEST_BRAND_ID }, { id: SIBLING_BRAND_ID }], count: 2, error: null,
+        };
+      });
+
+      it('is not ready with the NEW reason multi_brand_site (not multi_site_brand) when no brandId is requested', async () => {
+        wireMultiBrandSite({ requestedBrandIsMember: true });
+
+        const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+        expect(await result.json()).to.deep.equal({
+          dataSource: 'mystique',
+          readiness: { status: 'not_ready', reason: 'multi_brand_site' },
+        });
+      });
+
+      it('resolves ready for the specific requested brand once siteHasBrand confirms membership', async () => {
+        wireMultiBrandSite({ requestedBrandIsMember: true });
+        mockContext.data = { brandId: SIBLING_BRAND_ID };
+
+        const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+        expect(await result.json()).to.deep.equal({ dataSource: 'mystique', readiness: { status: 'ready' } });
+      });
+
+      it('is not ready with multi_brand_site when the requested brandId is not actually bound to this site', async () => {
+        wireMultiBrandSite({ requestedBrandIsMember: false });
+        mockContext.data = { brandId: SIBLING_BRAND_ID };
+
+        const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+        expect(await result.json()).to.deep.equal({
+          dataSource: 'mystique',
+          readiness: { status: 'not_ready', reason: 'multi_brand_site' },
+        });
+      });
+
+      it('fails closed to drs, not a confident multi_brand_site reason, when siteHasBrand itself throws', async () => {
+        mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+          if (table === 'feature_flags') {
+            return createChain({ bare: { data: featureFlagRows, error: null } });
+          }
+          if (table === 'brands') {
+            let requestedId;
+            const chain = {};
+            chain.select = sinon.stub().returns(chain);
+            chain.eq = sinon.stub().callsFake((column, value) => {
+              if (column === 'id') {
+                requestedId = value;
+              }
+              return chain;
+            });
+            chain.or = sinon.stub().returns(chain);
+            chain.limit = sinon.stub().returns(chain);
+            chain.then = (resolve) => (requestedId === undefined
+              ? Promise.resolve(brandBinding).then(resolve)
+              : Promise.resolve({ data: null, error: new Error('transient storage error') }).then(resolve));
+            return chain;
+          }
+          throw new Error(`Unexpected table in test: ${table}`);
+        });
+        mockContext.data = { brandId: SIBLING_BRAND_ID };
+
+        const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+        expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
       });
     });
 

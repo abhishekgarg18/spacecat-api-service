@@ -41,6 +41,7 @@ import {
   getBrandIdentity,
   listSiteIdsForBrands,
   readPrimarySiteExecutionBinding,
+  siteHasBrand,
 } from '../../support/brands-storage.js';
 import { readFeatureFlagScopes, resolveFlagRowForBrand } from '../../support/feature-flags-storage.js';
 import { resolvePublicDestination } from '../../support/outbound-destination.js';
@@ -176,6 +177,47 @@ function onboardingDenialResponse({ reason }) {
     default:
       return forbidden('LLMO onboarding is not authorized');
   }
+}
+
+// Shared by all three Mystique data-source-status controllers
+// (getGscMystiqueDataSourceStatus / getSemrushMystiqueDataSourceStatus /
+// getCitationAttemptMystiqueDataSourceStatus) — resolves WHICH brand's
+// readiness to report for a site that may host more than one brand
+// (mysticat-architecture#207 §3.6; confirmed live, adobe.com has 9 brands on
+// one site). `readPrimarySiteExecutionBinding`'s own `count` is still the
+// single source of truth for "is this site shared" -- this function never
+// re-derives that count itself, only what to do once it has it.
+//
+// A single-brand site resolves exactly as it always did (`binding.count ===
+// 1`), completely unaffected. A multi-brand site can ONLY resolve to a
+// specific brand when the caller supplies `requestedBrandId` AND
+// `siteHasBrand` confirms it is actually bound to this site -- otherwise
+// there is nothing safe to report `ready` for, and the caller falls back to
+// `not_ready`. The reason code distinguishes the two previously-conflated
+// cases: `multi_site_brand` (ONE brand spans several sites -- genuinely
+// unsupported, no distributed lock) stays separate from the NEW
+// `multi_brand_site` (a site hosts several brands -- safe to resolve once a
+// specific brand is identified, since mystique#2188's write-side fix).
+//
+// Deliberately does NOT catch a `siteHasBrand` failure itself: every other
+// internal error in these controllers falls back to DRS wholesale (never a
+// confident-sounding not_ready reason on a failure, only on a CONFIRMED
+// condition) -- this function propagates so the caller's own try/catch
+// preserves that same fail-closed-to-DRS behavior, rather than special-casing
+// one error path to a different contract.
+async function resolveBrandIdForSiteStatus({
+  organizationId, siteId, binding, requestedBrandId, postgrestClient,
+}) {
+  if (binding.count === 1) {
+    return { brandId: binding.brand.id };
+  }
+  if (binding.count > 1 && requestedBrandId) {
+    const isMember = await siteHasBrand(organizationId, siteId, requestedBrandId, postgrestClient);
+    if (isMember) {
+      return { brandId: requestedBrandId };
+    }
+  }
+  return { reason: binding.count > 1 ? 'multi_brand_site' : 'multi_site_brand' };
 }
 
 function LlmoController(ctx) {
@@ -2807,6 +2849,7 @@ function LlmoController(ctx) {
   const getGscMystiqueDataSourceStatus = async (context) => {
     const { log } = context;
     const { siteId } = context.params;
+    const { brandId: requestedBrandId } = context.data || {};
     const fallbackToDrs = () => ok({ dataSource: 'drs', readiness: null });
     try {
       const siteValidation = await getSiteAndValidateLlmo(context);
@@ -2836,19 +2879,22 @@ function LlmoController(ctx) {
         log.error(`Error resolving brand for GSC data-source status, site ${siteId}: ${error.message}`);
         return fallbackToDrs();
       }
-      const brandId = binding.count === 1 ? binding.brand?.id : null;
+      const resolved = await resolveBrandIdForSiteStatus({
+        organizationId, siteId, binding, requestedBrandId, postgrestClient,
+      });
 
-      const flagRow = resolveFlagRowForBrand(scopes, brandId ?? undefined);
+      const flagRow = resolveFlagRowForBrand(scopes, resolved.brandId ?? undefined);
       if (flagRow?.flag_value !== true) {
         return fallbackToDrs();
       }
 
-      // Cut over, but this site's brand can't be uniquely identified -- the
-      // same ambiguity bucket as a brand mapping to multiple sites, from the
-      // reader's perspective.
-      if (!brandId) {
-        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      // Cut over, but this site's brand can't be resolved to a single identity --
+      // see resolveBrandIdForSiteStatus's own doc comment for the two distinct
+      // reasons this can happen.
+      if (!resolved.brandId) {
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: resolved.reason } });
       }
+      const { brandId } = resolved;
 
       let siteIdsForBrand;
       try {
@@ -3027,6 +3073,7 @@ function LlmoController(ctx) {
   const getSemrushMystiqueDataSourceStatus = async (context) => {
     const { log } = context;
     const { siteId } = context.params;
+    const { brandId: requestedBrandId } = context.data || {};
     const fallbackToDrs = () => ok({ dataSource: 'drs', readiness: null });
     try {
       const siteValidation = await getSiteAndValidateLlmo(context);
@@ -3056,19 +3103,22 @@ function LlmoController(ctx) {
         log.error(`Error resolving brand for semrush data-source status, site ${siteId}: ${error.message}`);
         return fallbackToDrs();
       }
-      const brandId = binding.count === 1 ? binding.brand?.id : null;
+      const resolved = await resolveBrandIdForSiteStatus({
+        organizationId, siteId, binding, requestedBrandId, postgrestClient,
+      });
 
-      const flagRow = resolveFlagRowForBrand(scopes, brandId ?? undefined);
+      const flagRow = resolveFlagRowForBrand(scopes, resolved.brandId ?? undefined);
       if (flagRow?.flag_value !== true) {
         return fallbackToDrs();
       }
 
-      // Cut over, but this site's brand can't be uniquely identified -- the
-      // same ambiguity bucket as a brand mapping to multiple sites, from the
-      // reader's perspective.
-      if (!brandId) {
-        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      // Cut over, but this site's brand can't be resolved to a single identity --
+      // see resolveBrandIdForSiteStatus's own doc comment for the two distinct
+      // reasons this can happen.
+      if (!resolved.brandId) {
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: resolved.reason } });
       }
+      const { brandId } = resolved;
 
       let siteIdsForBrand;
       try {
