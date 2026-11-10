@@ -219,6 +219,9 @@ export function createProductAnalysisService(transport, log) {
         throw error;
       }
       if (error instanceof ElementsTransportError) {
+        if (error.status === 401 || error.status === 403) {
+          throw error;
+        }
         logUpstreamError(log, 'Product Analysis catalog resolution failed', error);
       } else {
         log.error('Malformed Product Analysis catalog resolution response');

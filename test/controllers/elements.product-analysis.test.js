@@ -30,6 +30,7 @@ import {
 } from '../support/elements/product-analysis-fixtures.js';
 import { parseProductAnalysisQuery } from '../../src/support/elements/product-analysis-query.js';
 import { createElementsTransport } from '../../src/support/elements/elements-transport.js';
+import { ElementsTransportError } from '../../src/support/elements/errors.js';
 import { createAdminCooldown } from '../../src/support/elements/admin-cooldown.js';
 
 const spec = bundleOpenApi(new URL('../../docs/openapi/product-analysis-contract.yaml', import.meta.url).pathname);
@@ -120,6 +121,44 @@ describe('ElementsController Product Analysis S06', function suite() {
     });
   });
   afterEach(() => sandbox.restore());
+
+  [401, 403].forEach((status) => {
+    [false, true].forEach((isS2SConsumer) => {
+      [
+        ['models', 'filters', 'dimension=products'],
+        ['detail-products', 'product-details', 'product=Example%20Product&modelScope=all'],
+      ].forEach(([dimension, endpoint, query]) => {
+        it(`maps catalog ${dimension} ${status} safely for ${isS2SConsumer ? 'S2S' : 'personal'} callers`, async () => {
+          ctx.attributes.authInfo.isS2SConsumer = () => isS2SConsumer;
+          transport.fetchElement.withArgs(workspaceId, F[dimension])
+            .rejects(new ElementsTransportError(status, 'Private upstream response'));
+          const result = await read(endpoint, query);
+          expect(result.status).to.equal(isS2SConsumer ? 502 : status);
+          expect(result.body).to.deep.equal(isS2SConsumer
+            ? { error: 'elementsUpstreamError', message: 'Upstream request failed' }
+            : { error: status === 401 ? 'authenticationRequired' : 'forbidden', message: 'Upstream authorization failed' });
+          expect(transport.fetchElement.calledOnce).to.equal(true);
+        });
+      });
+    });
+  });
+  it('retains successful catalogs and unavailable blocks when a filter leg fails authorization', async () => {
+    ctx.attributes.authInfo.isS2SConsumer = () => false;
+    transport.fetchElement.withArgs(workspaceId, F.products)
+      .rejects(new ElementsTransportError(403, 'Private upstream response'));
+    const result = await read('filters', 'dimension=all&modelScope=all');
+    expect(result.status).to.equal(200);
+    expect(result.body.partial).to.equal(true);
+    expect(result.body.catalogs.products).to.equal(null);
+    expect(result.body.catalogs.models.items).not.to.be.empty;
+    expect(result.body.errors).to.deep.include({
+      block: 'products',
+      code: 'elementsUpstreamError',
+      message: 'Upstream catalog request failed or returned malformed data',
+    });
+    expect(JSON.stringify(result.body)).not.to.include('Private upstream response');
+    expect(schemas.filters(result.body), JSON.stringify(schemas.filters.errors)).to.equal(true);
+  });
 
   ['filters', 'dashboard'].forEach((endpoint) => {
     it(`forwards a real upstream 429 and Retry-After from ${endpoint} catalog resolution`, async () => {

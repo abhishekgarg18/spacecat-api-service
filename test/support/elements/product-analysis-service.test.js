@@ -321,7 +321,7 @@ describe('Product Analysis S06 Elements service', () => {
       responses.set(F[dimension], { blocks: { value: [{ value: 'Sactional' }] } });
       transport.fetchElement.withArgs(workspaceId, F[dimension]).rejects(new ElementsTransportError(401, 'SECRET'));
       // eslint-disable-next-line no-await-in-loop
-      await expect(service.resolveProductAnalysisContext(workspaceId, projectId, query, 'product-details')).to.be.rejectedWith('Unable to resolve');
+      await expect(service.resolveProductAnalysisContext(workspaceId, projectId, query, 'product-details')).to.be.rejectedWith(ElementsTransportError);
       transport.fetchElement.withArgs(workspaceId, F[dimension]).resetBehavior();
     }
     expect(calls(transport).some((id) => Object.values(D).includes(id))).to.equal(false);
@@ -486,11 +486,21 @@ describe('Product Analysis S06 Elements service', () => {
       expect(error.status).to.equal(503);
       expect(calls(transport)).to.deep.equal([F.models]);
     }
-    transport.fetchElement.rejects(new ElementsTransportError(401, 'SECRET'));
+    transport.fetchElement.rejects(new ElementsTransportError(503, 'SECRET'));
     const failed = await service.resolveProductAnalysisContext(workspaceId, projectId, {}).catch((caught) => caught);
     expect(failed.message).to.include('Unable to resolve');
     expect(failed.status).to.equal(503);
     expect(log.error.called).to.equal(true);
+  });
+  [401, 403].forEach((status) => {
+    it(`preserves the typed model catalog ${status} for controller authorization mapping`, async () => {
+      const failure = new ElementsTransportError(status, 'Private upstream response');
+      transport.fetchElement.rejects(failure);
+      const error = await service.resolveProductAnalysisContext(workspaceId, projectId, {})
+        .catch((caught) => caught);
+      expect(error).to.equal(failure);
+      expect(calls(transport)).to.deep.equal([F.models]);
+    });
   });
   it('preserves admin throttling and Retry-After during catalog resolution', async () => {
     const throttled = new AdminRateLimitError('60');
