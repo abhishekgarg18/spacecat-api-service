@@ -48,6 +48,12 @@ import {
   STATUS_BAD_REQUEST,
 } from '../utils/constants.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import {
+  editBrandContext,
+  getBrandContextDetails,
+  parseBrandContextChanges,
+  parseBrandContextSections,
+} from '../support/brand-context-details.js';
 import { requireOrgCapability } from '../support/org-capability-gate.js';
 import {
   listPrompts,
@@ -2058,6 +2064,144 @@ function BrandsController(ctx, log, env) {
       // 4xx rejections are client errors; keep ERROR for server-side failures.
       const clientError = error?.status >= 400 && error.status < 500;
       log[clientError ? 'warn' : 'error'](`Error updating brand context ${brandId} for organization ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * GET /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/details — every value of the
+   * Unified Brand Context (brand_context_* tables) with its source and review status
+   * (LLMO-9462). `sections` (comma-separated) limits the response; default all.
+   */
+  const getBrandContextDetailsForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+
+    try {
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!isValidUUID(brandId)) {
+        return badRequest('Brand ID must be a valid UUID');
+      }
+      const { sections, error: invalid } = parseBrandContextSections(context.data?.sections);
+      if (invalid) {
+        return badRequest(invalid);
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+      if (!await canReadBrandProfile(context, organization)) {
+        return forbidden('LLMO product access is required to read the brand context');
+      }
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+      const details = await getBrandContextDetails(spaceCatId, brandId, postgrestClient, sections);
+      if (!details) {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+      return createResponse(details, 200);
+    } catch (error) {
+      log.error(`Error getting brand context details ${brandId} for organization ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/details — customer edits and
+   * reviews (approve, ignore, delete, edit, add) of Brand Context values, all or nothing,
+   * through wrpc_edit_brand_context (LLMO-9462). Same ladder as {@link updateBrandContextForOrg}.
+   *
+   * @returns {Promise<Response>} the changed rows and the touched sections, read back.
+   */
+  const updateBrandContextDetailsForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+
+    try {
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!isValidUUID(brandId)) {
+        return badRequest('Brand ID must be a valid UUID');
+      }
+      const { changes, sections, error: invalid } = parseBrandContextChanges(context.data);
+      if (invalid) {
+        return badRequest(invalid, { [HEADER_ERROR]: cleanupHeaderValue(invalid) });
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+      if (!await canReadBrandProfile(context, organization)) {
+        return forbidden('LLMO product access is required to edit the brand context');
+      }
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+      const brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
+      if (!brand || brand.status === 'deleted') {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'PATCH /v2/orgs/:spaceCatId/brands/:brandId/brand-context/details',
+        brandUuid: brand.id,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
+
+      const changed = await editBrandContext({
+        organizationId: spaceCatId,
+        brandId: brand.id,
+        changes,
+        updatedBy: context.attributes?.authInfo?.profile?.email || 'system',
+        postgrestClient,
+      });
+
+      // The RPC commits on the writer; a lagging reader could show the old values.
+      let readClient = postgrestClient;
+      try {
+        readClient = createWriterPostgrestClient(context, log);
+      } catch (error) {
+        log.warn('brands: writer-consistent read unavailable, reading brand context details from the primary client', errorDiagnosticFields(error));
+      }
+      // The edit is committed: a failed read-back must not turn it into a 500 that invites a
+      // retry (a retried add or rename would apply twice). Return the changes without sections.
+      let details;
+      try {
+        details = await getBrandContextDetails(spaceCatId, brand.id, readClient, sections);
+      } catch (error) {
+        log.warn(`brands: brand context details ${brand.id} edited, but the read-back failed`, errorDiagnosticFields(error));
+        return createResponse({ brandId: brand.id, changes: changed }, 200);
+      }
+      return createResponse({
+        brandId: brand.id, changes: changed, sections: details?.sections ?? {},
+      }, 200);
+    } catch (error) {
+      // One log line per failure; a database rejection carries its SQLSTATE as the cause.
+      const clientError = error?.status >= 400 && error.status < 500;
+      log[clientError ? 'warn' : 'error'](`Error updating brand context details ${brandId} for organization ${spaceCatId}`, errorDiagnosticFields(error));
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -5205,6 +5349,8 @@ function BrandsController(ctx, log, env) {
     getBrandForOrg,
     getBrandContextForOrg,
     updateBrandContextForOrg,
+    getBrandContextDetailsForOrg,
+    updateBrandContextDetailsForOrg,
     listBrandDocumentsForOrg,
     getBrandDocumentForOrg,
     putBrandDocumentForOrg,

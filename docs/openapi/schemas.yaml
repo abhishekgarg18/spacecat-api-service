@@ -10074,6 +10074,194 @@ V2BrandBuyerPersonasInput:
         type: string
         maxLength: 200
 
+BrandContextReviewedValue:
+  type: object
+  description: One value with its source and review status. A value never reviewed is pending with a null source.
+  properties:
+    value:
+      description: The value; its type depends on the field.
+    source:
+      type: [string, 'null']
+      enum: [customer, discovered, ai_generated, null]
+    status:
+      type: string
+      enum: [pending, active, ignored]
+BrandContextFieldsSection:
+  type: [object, 'null']
+  description: A single-value section (null when the brand has none). Keys of `fields` are camelCase column names.
+  properties:
+    fields:
+      type: object
+      additionalProperties:
+        $ref: '#/BrandContextReviewedValue'
+    metadata:
+      type: object
+      description: Run metadata (no review state).
+      additionalProperties: true
+    updatedAt:
+      type: [string, 'null']
+      format: date-time
+    updatedBy:
+      type: [string, 'null']
+BrandContextListItem:
+  type: object
+  description: One list item; the other keys are the section's camelCase columns.
+  additionalProperties: true
+  properties:
+    id:
+      type: string
+      format: uuid
+    source:
+      type: string
+      enum: [customer, discovered, ai_generated]
+    status:
+      type: string
+      enum: [pending, active, ignored]
+    position:
+      type: integer
+BrandContextDetailsSections:
+  type: object
+  description: Only the requested sections are present.
+  properties:
+    profile:
+      $ref: '#/BrandContextFieldsSection'
+    identity:
+      $ref: '#/BrandContextFieldsSection'
+    generatedTemplate:
+      $ref: '#/BrandContextFieldsSection'
+    industry:
+      type: object
+      description: One field, `gicsClassifications`, whose value lists the linked GICS sub-industries (primary first).
+      properties:
+        fields:
+          type: object
+          additionalProperties:
+            $ref: '#/BrandContextReviewedValue'
+  additionalProperties:
+    description: >-
+      List sections (aliases, secondaryIndustries, productLines with topics,
+      productLineCompetitors, associatedBrands, buyerPersonas, focusAreas, businessGoals,
+      templateOfferings, templateAudiences, templateGoals, relatedBrands with urls) are arrays of
+      BrandContextListItem. serenity, experienceContext, sourceUrls and facts are read-only.
+BrandContextDetailsResponse:
+  type: object
+  properties:
+    brandId:
+      type: string
+      format: uuid
+    sections:
+      $ref: '#/BrandContextDetailsSections'
+BrandContextChangesInput:
+  type: object
+  description: |
+    1-200 changes in total, applied together or not at all. `status`: active (approve), ignored
+    or deleted. `values` / `value` set the customer's version; each at most 200,000 characters
+    as JSON, all together at most 1,000,000. Field names and `values` keys are
+    camelCase. List sections: aliases, secondaryIndustries, productLines, productLineTopics
+    (add needs productLineId), productLineCompetitors, associatedBrands (name, baseUrl,
+    regions), buyerPersonas, focusAreas, businessGoals, templateOfferings, templateAudiences,
+    templateGoals, relatedBrands. Field sections: profile, identity, generatedTemplate,
+    industry (field gicsClassifications; value is a list of sub-industry names, first primary).
+  additionalProperties: false
+  properties:
+    items:
+      type: array
+      maxItems: 200
+      items:
+        type: object
+        additionalProperties: false
+        required: [section, id]
+        properties:
+          section:
+            type: string
+          id:
+            type: string
+            format: uuid
+          status:
+            type: string
+            enum: [active, ignored, deleted]
+          values:
+            type: object
+    add:
+      type: array
+      maxItems: 200
+      items:
+        type: object
+        additionalProperties: false
+        required: [section, values]
+        properties:
+          section:
+            type: string
+          values:
+            type: object
+          productLineId:
+            type: string
+            format: uuid
+    fields:
+      type: array
+      maxItems: 200
+      items:
+        type: object
+        additionalProperties: false
+        required: [section, field]
+        properties:
+          section:
+            type: string
+          field:
+            type: string
+          status:
+            type: string
+            enum: [active, ignored, deleted]
+          value:
+            description: The new value; its type depends on the field.
+  example:
+    items:
+      - section: productLines
+        id: 01a1c06f-952d-7df5-91f4-dbc6a67115e8
+        status: active
+    add:
+      - section: aliases
+        values:
+          alias: Acme Co
+    fields:
+      - section: profile
+        field: brandTagline
+        value: Designed for Life
+BrandContextChangesResponse:
+  type: object
+  properties:
+    brandId:
+      type: string
+      format: uuid
+    changes:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              section:
+                type: string
+              id:
+                type: string
+                format: uuid
+              currentId:
+                type: string
+                format: uuid
+        fields:
+          type: array
+          items:
+            type: object
+            properties:
+              section:
+                type: string
+              field:
+                type: string
+    sections:
+      description: The touched sections, read back. Left out when that read failed after the save.
+      $ref: '#/BrandContextDetailsSections'
+
 BrandContextResponse:
   type: object
   description: |

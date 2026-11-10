@@ -197,6 +197,8 @@ export async function seedAliasReconciliationPlanFixture() {
  * CASCADE, so it's cleared explicitly here too (see seedAuditScopePages below).
  * offsite_brand_context.organization_id is ON DELETE RESTRICT as well, so Brand
  * Context records (seedBrandContextFixture) are cleared before organizations.
+ * offsite_customer_profiles (the brand_context_profiles rows of seedBrandContextDetailsFixture)
+ * is ON DELETE RESTRICT too; the other brand_context_* tables cascade.
  * suggestion_grants.token_id references tokens with ON DELETE RESTRICT, so the grants (written
  * by the opportunity fixtures) go first; the two agentic traffic tables are cleared
  * explicitly as well.
@@ -224,6 +226,8 @@ const CLEAR_SQL = 'DELETE FROM access_grant_logs;'
     + 'DELETE FROM agentic_traffic_weekly;'
     + 'DELETE FROM agentic_traffic;'
     + 'DELETE FROM offsite_brand_context;'
+    + "DO 'BEGIN IF to_regclass(''public.offsite_customer_profiles'') IS NOT NULL THEN "
+    + "DELETE FROM offsite_customer_profiles; END IF; END';"
     + 'DELETE FROM brand_primary_binding_qualifications;'
     + "DO 'BEGIN IF to_regclass(''public.serenity_prompt_deletion'') IS NOT NULL THEN "
     + "DELETE FROM serenity_prompt_deletion; END IF; END';"
@@ -962,6 +966,48 @@ export async function seedBrandContextFixture(brandId, { status = 'active' } = {
     status,
     updated_by: 'seed',
   }], { asWriter: true });
+}
+
+/**
+ * Optional per-test fixture (LLMO-9462): one Unified Brand Context run for an ORG_1 brand,
+ * written into the typed brand_context_* tables through wrpc_project_brand_context as
+ * postgrest_writer, the path Mystique uses. Every value lands pending. Needs a data-service
+ * image carrying mysticat-data-service#206.
+ */
+export async function seedBrandContextDetailsFixture(brandId) {
+  const res = await fetch(`${POSTGREST_URL}/rpc/wrpc_project_brand_context`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+    },
+    body: JSON.stringify({
+      p_organization_id: ORG_1_ID,
+      p_brand_id: brandId,
+      p_payload: {
+        profile: {
+          fields: {
+            company_name: 'Details Brand Inc',
+            company_website: 'https://details-brand.example.com',
+            brand_tagline: 'Sit better',
+          },
+          sources: { company_name: 'discovered', company_website: 'discovered' },
+        },
+        aliases: [{ alias: 'Details Co' }, { alias: 'DB' }],
+        buyer_personas: [{ name: 'Home Shopper', description: 'Buys modular furniture' }],
+      },
+      p_updated_by: 'seed',
+    }),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`Failed to project brand context: ${res.status} ${text}`);
+  }
+  const failed = Object.entries(JSON.parse(text).sections ?? {})
+    .filter(([, section]) => section.status !== 'ok');
+  if (failed.length > 0) {
+    throw new Error(`Failed to project brand context sections: ${JSON.stringify(failed)}`);
+  }
 }
 
 /**

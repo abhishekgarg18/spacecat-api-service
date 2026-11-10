@@ -345,8 +345,13 @@ describe('Brands Controller', () => {
     let mappingsError;
 
     // Chainable PostgREST fake. Every call returns the chain; awaiting it resolves the
-    // table's result. Write verbs are recorded so a denial can prove nothing persisted.
+    // table's result. Write verbs (and RPC calls) are recorded so a denial can prove nothing
+    // persisted.
     const fakePostgrest = () => ({
+      rpc: (...args) => {
+        writes.push({ table: 'rpc', prop: 'rpc', args });
+        return Promise.resolve({ data: null, error: null });
+      },
       from: (table) => {
         tablesQueried.push(table);
         const resultFor = () => {
@@ -426,6 +431,8 @@ describe('Brands Controller', () => {
       ['setBrandCompetitorStatusForOrg', { brandId: GATE_BRAND_UUID }, { name: 'Rival', status: 'ignored' }],
       ['setBrandAssociatedBrandStatusForOrg', { brandId: GATE_BRAND_UUID }, { name: 'Sibling', status: 'active' }],
       ['updateBrandContextForOrg', { brandId: GATE_BRAND_UUID }, { brandTagline: 'Edited' }],
+      // LLMO-9462: the edit is one RPC call, recorded as a write by fakePostgrest.
+      ['updateBrandContextDetailsForOrg', { brandId: GATE_BRAND_UUID }, { items: [{ section: 'aliases', id: GATE_TOPIC_UUID, status: 'active' }] }],
       // LLMO-8877
       ['createPromptsByBrand', { brandId: GATE_BRAND_UUID }, [{ prompt: 'New', regions: ['us'] }]],
       ['updatePromptByBrandAndId', { brandId: GATE_BRAND_UUID, promptId: 'prompt-8877' }, { prompt: 'Edited' }],
@@ -5368,6 +5375,237 @@ describe('Brands Controller', () => {
     });
   });
 
+  describe('brand context details', () => {
+    const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    const ITEM_ID = 'b2222222-2222-4222-b222-222222222222';
+    const DETAILS_ROW = {
+      id: BRAND_UUID,
+      aliases: [{
+        id: ITEM_ID, organization_id: ORGANIZATION_ID, brand_id: BRAND_UUID, alias: 'Sac', position: 0, source: 'customer', status: 'active',
+      }],
+    };
+    let rpc;
+    let selects;
+
+    // getBrandIdentity selects 'id, name, ...'; the details read selects 'id,status,<embeds>'.
+    const postgrestWith = ({ identity = { id: BRAND_UUID, status: 'active' }, details = DETAILS_ROW, readError = null } = {}) => ({
+      rpc,
+      from: sandbox.stub().callsFake(() => {
+        let select = '';
+        const query = {
+          select: sandbox.stub().callsFake((value) => {
+            select = value;
+            selects.push(value);
+            return query;
+          }),
+          eq: sandbox.stub().returnsThis(),
+          not: sandbox.stub().returnsThis(),
+          maybeSingle: sandbox.stub().callsFake(async () => (select.startsWith('id, name')
+            ? { data: identity, error: null }
+            : { data: readError ? null : details, error: readError })),
+        };
+        return query;
+      }),
+    });
+    const DEFAULT_PARAMS = { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID };
+    const call = (handler, { params = DEFAULT_PARAMS, data } = {}) => (
+      brandsController[handler]({
+        ...context, params, data, dataAccess: mockDataAccess,
+      })
+    );
+
+    beforeEach(() => {
+      selects = [];
+      rpc = sandbox.stub().resolves({
+        data: { brand_id: BRAND_UUID, items: [{ section: 'aliases', id: ITEM_ID, current_id: ITEM_ID }], fields: [] },
+        error: null,
+      });
+      mockDataAccess.services.postgrestClient = postgrestWith();
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+    });
+
+    describe('getBrandContextDetailsForOrg', () => {
+      it('returns the requested sections', async () => {
+        const response = await call('getBrandContextDetailsForOrg', { data: { sections: 'aliases' } });
+
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          brandId: BRAND_UUID,
+          sections: {
+            aliases: [{
+              id: ITEM_ID, alias: 'Sac', position: 0, source: 'customer', status: 'active',
+            }],
+          },
+        });
+        expect(selects).to.deep.equal(['id,status,aliases:brand_context_aliases(*)']);
+      });
+
+      it('validates the ids and the sections', async () => {
+        expect((await call('getBrandContextDetailsForOrg', { params: { spaceCatId: 'x', brandId: BRAND_UUID } })).status).to.equal(400);
+        expect((await call('getBrandContextDetailsForOrg', { params: { spaceCatId: ORGANIZATION_ID, brandId: 'Lovesac' } })).status).to.equal(400);
+        const response = await call('getBrandContextDetailsForOrg', { data: { sections: 'nope' } });
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.match(/^Unknown brand context section/);
+      });
+
+      it('returns 404 for an unknown organization or a deleted or unknown brand', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ details: { ...DETAILS_ROW, status: 'deleted' } });
+        expect((await call('getBrandContextDetailsForOrg')).status).to.equal(404);
+        mockDataAccess.services.postgrestClient = postgrestWith({ details: null });
+        expect((await call('getBrandContextDetailsForOrg')).status).to.equal(404);
+        mockDataAccess.Organization.findById = sinon.stub().resolves(null);
+        expect((await call('getBrandContextDetailsForOrg')).status).to.equal(404);
+      });
+
+      it('returns 503 without PostgREST and 500 when the read fails', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ readError: { message: 'boom' } });
+        expect((await call('getBrandContextDetailsForOrg')).status).to.equal(500);
+        mockDataAccess.services.postgrestClient = null;
+        expect((await call('getBrandContextDetailsForOrg')).status).to.equal(503);
+      });
+    });
+
+    describe('updateBrandContextDetailsForOrg', () => {
+      const body = { items: [{ section: 'aliases', id: ITEM_ID, status: 'active' }] };
+
+      it('applies the changes through the RPC and reads back the touched sections', async () => {
+        const response = await call('updateBrandContextDetailsForOrg', { data: body });
+
+        expect(response.status).to.equal(200);
+        expect(rpc).to.have.been.calledOnceWith('wrpc_edit_brand_context', {
+          p_organization_id: ORGANIZATION_ID,
+          p_brand_id: BRAND_UUID,
+          p_changes: { items: [{ section: 'aliases', id: ITEM_ID, status: 'active' }] },
+          p_updated_by: 'system',
+        });
+        const result = await response.json();
+        expect(result.changes).to.deep.equal({
+          items: [{ section: 'aliases', id: ITEM_ID, currentId: ITEM_ID }], fields: [],
+        });
+        expect(result.sections.aliases[0].alias).to.equal('Sac');
+        expect(selects[selects.length - 1]).to.equal('id,status,aliases:brand_context_aliases(*)');
+      });
+
+      describe('read-back client', () => {
+        let writerClient;
+        let MockedController;
+        const patchWith = () => MockedController(context, loggerStub, mockEnv)
+          .updateBrandContextDetailsForOrg({
+            ...context, params: DEFAULT_PARAMS, data: body, dataAccess: mockDataAccess,
+          });
+
+        before(async () => {
+          ({ default: MockedController } = await esmock('../../src/controllers/brands.js', {
+            '../../src/support/data-access.js': {
+              createWriterPostgrestClient: (...args) => {
+                if (!writerClient) {
+                  throw new Error('Writer-consistent PostgREST routing is unsupported');
+                }
+                return writerClient(...args);
+              },
+            },
+          }));
+        });
+
+        beforeEach(() => {
+          writerClient = null;
+        });
+
+        it('returns the committed aliases from the writer when the reader lags', async () => {
+          mockDataAccess.services.postgrestClient = postgrestWith({
+            details: { ...DETAILS_ROW, aliases: [{ ...DETAILS_ROW.aliases[0], alias: 'Stale' }] },
+          });
+          const writer = postgrestWith({ details: { ...DETAILS_ROW, aliases: [{ ...DETAILS_ROW.aliases[0], alias: 'Fresh' }] } });
+          writerClient = () => writer;
+
+          const response = await patchWith();
+
+          expect(response.status).to.equal(200);
+          expect((await response.json()).sections.aliases[0].alias).to.equal('Fresh');
+          expect(writer.from).to.have.been.calledWith('brands');
+        });
+
+        it('reads from the primary client and warns when no writer client is available', async () => {
+          const response = await patchWith();
+
+          expect(response.status).to.equal(200);
+          expect((await response.json()).sections.aliases[0].alias).to.equal('Sac');
+          expect(loggerStub.warn).to.have.been.calledWithMatch('writer-consistent read unavailable, reading brand context details');
+        });
+      });
+
+      it('returns empty sections when the brand is gone at read-back', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ details: null });
+        const response = await call('updateBrandContextDetailsForOrg', { data: body });
+        expect(response.status).to.equal(200);
+        expect((await response.json()).sections).to.deep.equal({});
+      });
+
+      it('returns the committed changes without sections when the read-back fails', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ readError: { message: 'boom' } });
+        const response = await call('updateBrandContextDetailsForOrg', { data: body });
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          brandId: BRAND_UUID,
+          changes: { items: [{ section: 'aliases', id: ITEM_ID, currentId: ITEM_ID }], fields: [] },
+        });
+        expect(loggerStub.warn).to.have.been.calledWithMatch('read-back failed', {
+          error: 'Failed to read brand context details: boom',
+        });
+      });
+
+      it('rejects invalid input before any write', async () => {
+        const response = await call('updateBrandContextDetailsForOrg', { data: { items: [{ section: 'aliases', id: 'x', status: 'active' }] } });
+        expect(response.status).to.equal(400);
+        expect(response.headers.get('x-error')).to.equal('items[].id must be a valid UUID');
+        expect((await call('updateBrandContextDetailsForOrg', { params: { spaceCatId: 'x', brandId: BRAND_UUID }, data: body })).status).to.equal(400);
+        expect((await call('updateBrandContextDetailsForOrg', { params: { spaceCatId: ORGANIZATION_ID, brandId: 'x' }, data: body })).status).to.equal(400);
+        expect(rpc).to.not.have.been.called;
+      });
+
+      it('returns 404 for a deleted or unknown brand without writing', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ identity: { id: BRAND_UUID, status: 'deleted' } });
+        expect((await call('updateBrandContextDetailsForOrg', { data: body })).status).to.equal(404);
+        mockDataAccess.services.postgrestClient = postgrestWith({ identity: null });
+        expect((await call('updateBrandContextDetailsForOrg', { data: body })).status).to.equal(404);
+        mockDataAccess.Organization.findById = sinon.stub().resolves(null);
+        expect((await call('updateBrandContextDetailsForOrg', { data: body })).status).to.equal(404);
+        expect(rpc).to.not.have.been.called;
+      });
+
+      it('returns 503 without PostgREST', async () => {
+        mockDataAccess.services.postgrestClient = null;
+        expect((await call('updateBrandContextDetailsForOrg', { data: body })).status).to.equal(503);
+      });
+
+      it('returns the database rejection as 400, a name clash as 409 and a retryable lock wait as 503', async () => {
+        rpc.resolves({ data: null, error: { code: '22023', message: 'Unknown aliases item' } });
+        let response = await call('updateBrandContextDetailsForOrg', { data: body });
+        expect(response.status).to.equal(400);
+        expect(await response.json()).to.include({ message: 'Unknown aliases item', code: 'brand_context_edit_rejected' });
+        const rejections = loggerStub.warn.getCalls()
+          .filter(({ args: [message] }) => String(message).startsWith('Error updating brand context details'));
+        expect(rejections.map(({ args }) => args[1])).to.have.lengthOf(1);
+        expect(rejections[0].args[1]).to.include({
+          status: '400', code: 'brand_context_edit_rejected', detail: 'Unknown aliases item', providerCode: '22023',
+        });
+
+        rpc.resolves({ data: null, error: { code: '23505', message: 'duplicate key value violates "uq_x"' } });
+        response = await call('updateBrandContextDetailsForOrg', { data: body });
+        expect(response.status).to.equal(409);
+        expect(await response.json()).to.deep.equal({
+          message: 'The change gives two brand context items the same name', code: 'brand_context_edit_conflict',
+        });
+
+        rpc.resolves({ data: null, error: { code: '55P03', message: 'lock' } });
+        response = await call('updateBrandContextDetailsForOrg', { data: body });
+        expect(response.status).to.equal(503);
+        expect((await response.json()).code).to.equal('brand_context_edit_busy');
+        expect(loggerStub.error).to.have.been.calledWithMatch('Error updating brand context details', { providerCode: '55P03' });
+      });
+    });
+  });
+
   describe('getBrandContextForOrg', () => {
     const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
     const CONTEXT_ROW = {
@@ -6018,6 +6256,7 @@ describe('Brands Controller', () => {
               return query;
             }),
             eq: sandbox.stub().returnsThis(),
+            not: sandbox.stub().returnsThis(),
             neq: sandbox.stub().returnsThis(),
             order: sandbox.stub().returnsThis(),
             ilike: sandbox.stub().returnsThis(),
@@ -6068,6 +6307,53 @@ describe('Brands Controller', () => {
 
       expect(response.status).to.equal(403);
       expect(selects.map(([table]) => table)).to.not.include('offsite_brand_context');
+    });
+
+    it('rejects brand-context details for an S2S consumer of another tenant', async () => {
+      // An S2S consumer passes the product and write gates, so only the tenant check can deny it.
+      const data = { items: [{ section: 'aliases', id: BRAND_UUID, status: 'active' }] };
+      const rpc = sandbox.stub().resolves({ data: null, error: null });
+      mockDataAccess.services.postgrestClient.rpc = rpc;
+      const foreign = controllerFor('ACO', memberAuth({
+        isS2SConsumer: () => true,
+        hasOrganization: () => false,
+      }));
+
+      const read = await call(foreign.controller.getBrandContextDetailsForOrg, foreign.ctx);
+      const edit = await call(
+        foreign.controller.updateBrandContextDetailsForOrg,
+        { ...foreign.ctx, data },
+      );
+
+      expect([read.status, (await read.json()).message])
+        .to.deep.equal([403, 'User does not have access to this organization']);
+      expect([edit.status, (await edit.json()).message])
+        .to.deep.equal([403, 'User does not have access to this organization']);
+      expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
+      expect(rpc).to.not.have.been.called;
+
+      // The same credential in its own tenant gets through, so the denial above is the tenant.
+      const own = controllerFor('ACO', memberAuth({ isS2SConsumer: () => true }));
+      const ownRead = await call(own.controller.getBrandContextDetailsForOrg, own.ctx);
+      expect(ownRead.status).to.equal(200);
+    });
+
+    it('rejects brand-context details reads and edits for a member who selects another product', async () => {
+      const { ctx, controller } = controllerFor('ACO');
+      const rpc = sandbox.stub().resolves({ data: null, error: null });
+      mockDataAccess.services.postgrestClient.rpc = rpc;
+
+      const read = await call(controller.getBrandContextDetailsForOrg, ctx);
+      const edit = await call(controller.updateBrandContextDetailsForOrg, {
+        ...ctx, data: { items: [{ section: 'aliases', id: BRAND_UUID, status: 'active' }] },
+      });
+
+      expect([read.status, (await read.json()).message])
+        .to.deep.equal([403, 'LLMO product access is required to read the brand context']);
+      expect([edit.status, (await edit.json()).message])
+        .to.deep.equal([403, 'LLMO product access is required to edit the brand context']);
+      expect(selects.map(([table]) => table)).to.not.include('brands');
+      expect(rpc).to.not.have.been.called;
     });
 
     it('serves the profile to an entitled member who selects LLMO', async () => {

@@ -14,6 +14,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
+import { BRAND_CONTEXT_SECTIONS } from '../../../../src/support/brand-context-details.js';
 import {
   ORG_1_ID,
   ORG_2_ID,
@@ -34,7 +35,7 @@ use(sinonChai);
  * @param {Function} resetData
  * @param {object} [fixtures] - optional backend-specific seeders (LLMO-7617); a test whose
  *   seeder is absent skips: `reviewCandidates(brandId)`, `candidateLifecycle(brandId)`,
- *   `brandContext(brandId, { status })`.
+ *   `brandContext(brandId, { status })`, `brandContextDetails(brandId)`.
  */
 export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
   describe('Brands v2 competitor aliases', () => {
@@ -1244,6 +1245,149 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       });
       const read = await http.admin.get(brandUrl(brandId));
       expect(read.body.buyerPersonas).to.deep.equal({ value: [], source: null });
+    });
+  });
+
+  describe('Brands v2 brand-context details (LLMO-9462)', () => {
+    const detailsUrl = (orgId, id, query = '') => (
+      `/v2/orgs/${orgId}/brands/${id}/brand-context/details${query}`
+    );
+    const createBrand = async (name) => {
+      const res = await getHttpClient().admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name, status: 'pending', region: ['us'],
+      });
+      expect(res.status).to.equal(201);
+      return res.body.id;
+    };
+    const aliasNamed = (aliases, alias) => aliases.find((item) => item.alias === alias);
+
+    before(() => resetData());
+
+    beforeEach(function requireFixture() {
+      if (!fixtures.brandContextDetails) {
+        this.skip();
+      }
+    });
+
+    it('reads every section by default and a subset on request', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Details Read Brand');
+      await fixtures.brandContextDetails(brandId);
+
+      const all = await http.admin.get(detailsUrl(ORG_1_ID, brandId));
+      expect(all.status, JSON.stringify(all.body)).to.equal(200);
+      expect(all.body.brandId).to.equal(brandId);
+      expect(Object.keys(all.body.sections)).to.have.members(BRAND_CONTEXT_SECTIONS);
+      const reviewed = ({ alias, source, status }) => ({ alias, source, status });
+      expect(all.body.sections.aliases.map(reviewed)).to.have.deep.members([
+        { alias: 'Details Co', source: 'ai_generated', status: 'pending' },
+        { alias: 'DB', source: 'ai_generated', status: 'pending' },
+      ]);
+      expect(all.body.sections.profile.fields.companyName)
+        .to.deep.equal({ value: 'Details Brand Inc', source: 'discovered', status: 'pending' });
+      expect(all.body.sections.buyerPersonas.map(({ name }) => name)).to.deep.equal(['Home Shopper']);
+
+      const subset = await http.admin.get(detailsUrl(ORG_1_ID, brandId, '?sections=aliases,profile'));
+      expect(subset.status).to.equal(200);
+      expect(Object.keys(subset.body.sections)).to.have.members(['aliases', 'profile']);
+
+      expect((await http.admin.get(detailsUrl(ORG_1_ID, brandId, '?sections=aliases,nope'))).status).to.equal(400);
+      expect((await http.admin.get(detailsUrl(ORG_2_ID, brandId))).status).to.equal(404);
+    });
+
+    it('returns 404 for a soft-deleted brand', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Details Deleted Brand');
+      await fixtures.brandContextDetails(brandId);
+      const deleted = await http.admin.delete(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      expect(deleted.status, JSON.stringify(deleted.body)).to.be.oneOf([200, 204]);
+
+      expect((await http.admin.get(detailsUrl(ORG_1_ID, brandId))).status).to.equal(404);
+      expect((await http.admin.patch(detailsUrl(ORG_1_ID, brandId), {
+        fields: [{ section: 'profile', field: 'brandTagline', value: 'Gone' }],
+      })).status).to.equal(404);
+    });
+
+    it('approves, adds and edits in one all-or-nothing PATCH and reads the result back', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Details Edit Brand');
+      await fixtures.brandContextDetails(brandId);
+      const before = await http.admin.get(detailsUrl(ORG_1_ID, brandId, '?sections=aliases'));
+      const detailsCo = aliasNamed(before.body.sections.aliases, 'Details Co');
+
+      const edited = await http.admin.patch(detailsUrl(ORG_1_ID, brandId), {
+        items: [{ section: 'aliases', id: detailsCo.id, status: 'active' }],
+        add: [{ section: 'aliases', values: { alias: 'Customer Alias' } }],
+        fields: [{ section: 'profile', field: 'brandTagline', value: 'Designed for Life' }],
+      });
+
+      expect(edited.status, JSON.stringify(edited.body)).to.equal(200);
+      expect(edited.body.changes.fields).to.deep.equal([{ section: 'profile', field: 'brandTagline' }]);
+      expect(edited.body.changes.items).to.have.lengthOf(2);
+      expect(edited.body.changes.items).to.deep.include({ section: 'aliases', id: detailsCo.id, currentId: detailsCo.id });
+      const added = edited.body.changes.items.find((item) => !item.id);
+      expect(added).to.include({ section: 'aliases' });
+      expect(Object.keys(edited.body.sections)).to.have.members(['aliases', 'profile']);
+
+      const after = await http.admin.get(detailsUrl(ORG_1_ID, brandId, '?sections=aliases,profile'));
+      expect(after.body.sections).to.deep.equal(edited.body.sections);
+      const { aliases, profile } = after.body.sections;
+      expect(aliasNamed(aliases, 'Details Co')).to.include({ status: 'active' });
+      expect(aliasNamed(aliases, 'Customer Alias')).to.include({ id: added.currentId, source: 'customer', status: 'active' });
+      expect(aliasNamed(aliases, 'DB')).to.include({ status: 'pending' });
+      expect(profile.fields.brandTagline).to.deep.equal({ value: 'Designed for Life', source: 'customer', status: 'active' });
+    });
+
+    it('rejects an unknown item, an oversized value or a foreign org without changing anything', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Details Reject Brand');
+      await fixtures.brandContextDetails(brandId);
+      const stored = async () => (
+        await http.admin.get(detailsUrl(ORG_1_ID, brandId, '?sections=aliases,profile'))
+      ).body;
+      const before = await stored();
+      const approve = { section: 'aliases', id: aliasNamed(before.sections.aliases, 'DB').id, status: 'active' };
+
+      const unknown = await http.admin.patch(detailsUrl(ORG_1_ID, brandId), {
+        items: [approve, { section: 'aliases', id: '00000000-0000-4000-8000-000000000000', status: 'active' }],
+      });
+      expect(unknown.status, JSON.stringify(unknown.body)).to.equal(400);
+      expect(unknown.body.code).to.equal('brand_context_edit_rejected');
+
+      const oversized = await http.admin.patch(detailsUrl(ORG_1_ID, brandId), {
+        items: [approve],
+        fields: [{ section: 'profile', field: 'brandTagline', value: 'x'.repeat(200_001) }],
+      });
+      expect(oversized.status).to.equal(400);
+
+      const foreign = await http.admin.patch(detailsUrl(ORG_2_ID, brandId), { items: [approve] });
+      expect(foreign.status).to.equal(404);
+      expect(await stored()).to.deep.equal(before);
+    });
+
+    it('rejects an item of another brand in the same org and rolls the valid change back', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Details Own Brand');
+      const otherId = await createBrand('Details Other Brand');
+      await fixtures.brandContextDetails(brandId);
+      await fixtures.brandContextDetails(otherId);
+      const stored = async (id) => (
+        await http.admin.get(detailsUrl(ORG_1_ID, id, '?sections=aliases'))
+      ).body;
+      const own = await stored(brandId);
+      const other = await stored(otherId);
+      const ownApprove = { section: 'aliases', id: aliasNamed(own.sections.aliases, 'DB').id, status: 'active' };
+      const foreignApprove = { section: 'aliases', id: aliasNamed(other.sections.aliases, 'DB').id, status: 'active' };
+
+      const res = await http.admin.patch(
+        detailsUrl(ORG_1_ID, brandId),
+        { items: [ownApprove, foreignApprove] },
+      );
+
+      expect(res.status, JSON.stringify(res.body)).to.equal(400);
+      expect(res.body.code).to.equal('brand_context_edit_rejected');
+      expect(await stored(brandId)).to.deep.equal(own);
+      expect(await stored(otherId)).to.deep.equal(other);
     });
   });
 

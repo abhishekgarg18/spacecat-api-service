@@ -883,6 +883,119 @@ v2-brand-context-for-org:
           (code brand_profile_unavailable), or the state layer could not be queried to
           verify a brand-scoped capability grant (LLMO-8808).
 
+v2-brand-context-details-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags:
+      - brands
+      - customer-config
+    summary: Get every Brand Context value with its review status (v2)
+    description: |
+      Returns every value the Unified Brand Context run stored for the brand, each with its
+      `source` (customer, discovered, ai_generated) and review `status` (pending, active, ignored).
+      Deleted and expired list items are left out. Serenity, Experience Context, source URLs and
+      facts are read-only.
+    operationId: getBrandContextDetailsForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    parameters:
+      - name: sections
+        in: query
+        required: false
+        description: Comma-separated sections to return; default all.
+        schema:
+          type: string
+          example: profile,productLines
+    responses:
+      '200':
+        description: Brand Context details
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandContextDetailsResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: No organization access or no LLMO product access
+      '404':
+        description: Organization or brand not found or deleted
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+  patch:
+    tags:
+      - brands
+      - customer-config
+    summary: Edit or review Brand Context values (v2)
+    description: |
+      Approves, ignores, deletes, edits or adds Brand Context values; all changes apply together
+      or none do. An edited or added value becomes `customer` sourced and `active`, and later runs
+      never overwrite it. Renaming a list item keeps the original as deleted and returns the new
+      row as `currentId`. Same access as `PATCH .../brand-context`.
+
+      Size limits (400 when exceeded): at most 200 changes across `items`, `add` and `fields`;
+      each `values` / `value` at most 200,000 characters as JSON; all of them together at most
+      1,000,000 characters.
+    operationId: updateBrandContextDetailsForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/BrandContextChangesInput'
+    responses:
+      '200':
+        description: |
+          Changes applied; the touched sections are read back. If that read fails after the
+          changes were saved, `sections` is left out; GET the details instead of retrying the
+          edit.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandContextChangesResponse'
+      '400':
+        description: |
+          Invalid body or size limit exceeded, or the database rejected a change (code
+          brand_context_edit_rejected; the message names the section, field or item). Nothing
+          was saved.
+      '403':
+        description: |
+          No organization access, no LLMO product access, or the caller lacks
+          `llmo/can_configure` (body message: "Missing required capability: <capability>").
+      '404':
+        description: Organization or brand not found or deleted
+      '409':
+        description: |
+          The change would give two items of a section the same name (code
+          brand_context_edit_conflict). Nothing was saved.
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: |
+          PostgREST unavailable, the edit database function is not deployed yet (code
+          brand_context_edit_unavailable), or another write holds the brand context or the
+          transaction was aborted by a concurrent one (code brand_context_edit_busy; retry).
+          Nothing was saved.
+
 v2-brand-documents-for-org:
   parameters:
     - name: spaceCatId
