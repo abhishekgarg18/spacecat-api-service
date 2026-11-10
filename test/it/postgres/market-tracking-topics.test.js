@@ -23,12 +23,16 @@ describe('Brand Presence topic, intent, category and branding query parameters',
   let elementCalls;
   let topicRows;
 
-  beforeEach(async () => {
+  // Every test is a read, so the database is seeded once for the suite.
+  before(async () => {
+    await resetPostgres();
+    await seedSentimentAnalysisProjectFixture();
+  });
+
+  beforeEach(() => {
     originalFetch = globalThis.fetch;
     elementCalls = [];
     topicRows = [];
-    await resetPostgres();
-    await seedSentimentAnalysisProjectFixture();
     const origin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
     const elementIds = [
       ELEMENT_IDS.TRENDS_MV, ELEMENT_IDS.MARKET_CITATIONS_TREND,

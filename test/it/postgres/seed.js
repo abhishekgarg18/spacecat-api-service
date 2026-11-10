@@ -136,41 +136,42 @@ export { POSTGRES_CONTAINER };
 export const POSTGRES_DB = 'mysticat';
 
 /**
- * Inserts rows into a PostgREST table one at a time.
- * (Bulk inserts require uniform keys across all objects - PGRST102 - and seed
- * data has optional fields, so we insert individually but parallelize across tables.)
+ * Inserts rows into a PostgREST table with one bulk request.
+ * Seed rows carry different optional keys, so the request lists the union of their keys in
+ * `columns` and sends `Prefer: missing=default`: a key a row omits takes the column default,
+ * exactly as a single-row insert without that key would.
  */
-async function insertRows(table, rows, { asWriter = false, batch = false } = {}) {
+async function insertRows(table, rows, { asWriter = false } = {}) {
+  if (rows.length === 0) {
+    return;
+  }
   // Most tables grant INSERT to postgrest_anon (default), so the unauthenticated
   // seed works. Append-only audit tables revoke anon INSERT (writer-only), so
   // pass { asWriter: true } to seed them with the postgrest_writer JWT.
   const headers = {
     'Content-Type': 'application/json',
-    Prefer: 'return=minimal',
+    Prefer: 'return=minimal, missing=default',
   };
   if (asWriter) {
     headers.Authorization = `Bearer ${POSTGREST_WRITER_JWT}`;
   }
-  // `batch` posts all rows in one request, which needs the same keys on every row (PGRST102): the
-  // fixtures that seed thousands of rows use it to stay fast.
-  for (const row of batch ? [rows] : rows) {
-    const res = await fetch(`${POSTGREST_URL}/${table}`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(row),
-    });
+  const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))].join(',');
+  const res = await fetch(`${POSTGREST_URL}/${table}?columns=${encodeURIComponent(columns)}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(rows),
+  });
 
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`Failed to seed ${table}: ${res.status} ${text}`);
-    }
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Failed to seed ${table}: ${res.status} ${text}`);
   }
 }
 
 export async function seedScrapeJobAgeFixture() {
   const { jobs, urls } = scrapeJobAgeFixture();
-  await insertRows('scrape_jobs', jobs, { batch: true });
-  await insertRows('scrape_urls', urls, { batch: true });
+  await insertRows('scrape_jobs', jobs);
+  await insertRows('scrape_urls', urls);
 }
 
 export async function seedAliasReconciliationPlanFixture() {
@@ -201,11 +202,12 @@ export async function seedAliasReconciliationPlanFixture() {
  * explicitly as well.
  * serenity_prompt_deletion has no FKs at all, so it is cleared explicitly. The DO block skips it
  * on a data-service image that predates the table.
+ *
+ * The DELETEs run in one psql session kept open across resets. The organizations cascade fires
+ * about 150 FK triggers, many on partitioned tables; PostgreSQL caches their plans per session,
+ * so a fresh session per reset re-plans every one of them and the cascade costs many times more.
  */
-function clearData() {
-  execFileSync('docker', [
-    'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', POSTGRES_DB, '-c',
-    'DELETE FROM access_grant_logs;'
+const CLEAR_SQL = 'DELETE FROM access_grant_logs;'
     + 'DELETE FROM facs_access_mappings;'
     + 'DELETE FROM facs_access_mapping_audit_events;'
     + 'DELETE FROM site_ims_org_accesses;'
@@ -225,8 +227,59 @@ function clearData() {
     + 'DELETE FROM brand_primary_binding_qualifications;'
     + "DO 'BEGIN IF to_regclass(''public.serenity_prompt_deletion'') IS NOT NULL THEN "
     + "DELETE FROM serenity_prompt_deletion; END IF; END';"
-    + 'DELETE FROM organizations;',
-  ], { stdio: 'pipe', timeout: 10_000 });
+    + 'DELETE FROM organizations;';
+
+const CLEAR_TIMEOUT_MS = 10_000;
+let clearSession;
+let clearCount = 0;
+
+function openClearSession() {
+  const proc = spawn('docker', [
+    'exec', '-i', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', POSTGRES_DB, '-q', '-At',
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const session = { proc, stdout: '', stderr: '' };
+  proc.stdout.on('data', (chunk) => {
+    session.stdout += chunk;
+  });
+  proc.stderr.on('data', (chunk) => {
+    session.stderr += chunk;
+  });
+  proc.on('close', () => {
+    if (clearSession === session) {
+      clearSession = undefined;
+    }
+  });
+  return session;
+}
+
+/** Ends the psql session held by clearData; the harness calls it before stopping containers. */
+export function closeClearSession() {
+  clearSession?.proc.stdin.end();
+  clearSession = undefined;
+}
+
+async function clearData() {
+  clearSession ??= openClearSession();
+  const session = clearSession;
+  clearCount += 1;
+  const marker = `__clear_done_${clearCount}__`;
+  session.stdout = '';
+  session.stderr = '';
+  session.proc.stdin.write(`${CLEAR_SQL}\n\\echo ${marker}\n`);
+  const deadline = Date.now() + CLEAR_TIMEOUT_MS;
+  while (!session.stdout.includes(marker)) {
+    if (Date.now() > deadline || session.proc.exitCode !== null) {
+      session.proc.kill();
+      throw new Error(`Failed to clear test data: ${session.stderr || 'psql session timed out or exited'}`);
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
+  }
+  if (session.stderr.includes('ERROR')) {
+    throw new Error(`Failed to clear test data: ${session.stderr}`);
+  }
 }
 
 const REFERRAL_SOURCE_TABLES = {
@@ -1075,7 +1128,7 @@ export async function seedOpportunityViewIndexFixture() {
   await insertRows('brands', indexBrands);
   await insertRows('brand_urls', indexBrandUrls);
   await insertRows('opportunities', indexOpportunities);
-  await insertRows('suggestions', indexSuggestions, { batch: true });
+  await insertRows('suggestions', indexSuggestions);
   await insertRows('suggestions', indexPageSuggestions);
 }
 
@@ -1136,6 +1189,6 @@ export async function seedTokenOpportunitySummaryFixture() {
  * Called in suite and per-test hooks for full isolation.
  */
 export async function resetPostgres() {
-  clearData();
+  await clearData();
   await seed();
 }

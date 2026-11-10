@@ -25,6 +25,7 @@ import { buildEnv } from '../env.js';
 import { startServer, stopServer } from '../server.js';
 import { createHttpClient } from '../shared/http-client.js';
 import { startContainers, stopContainers } from './setup.js';
+import { closeClearSession } from './seed.js';
 
 /** Shared state populated during beforeAll, consumed by test files. */
 export const ctx = {};
@@ -56,6 +57,7 @@ export const mochaHooks = {
   async afterAll() {
     this.timeout(HARNESS_HOOK_TIMEOUT_MS);
     await stopServer();
+    closeClearSession();
     await stopContainers();
   },
 };
