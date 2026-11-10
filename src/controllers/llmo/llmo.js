@@ -1879,6 +1879,7 @@ function LlmoController(ctx) {
     const { Site } = dataAccess;
     const {
       enhancements, tokowakaEnabled, forceFail, patches = {}, prerender, cdnType, enabled,
+      applyStale,
     } = context.data || {};
 
     log.info(`createOrUpdateEdgeConfig request received for site ${siteId}, data=${JSON.stringify(context.data)}`);
@@ -1905,6 +1906,10 @@ function LlmoController(ctx) {
 
     if (enabled !== undefined && typeof enabled !== 'boolean') {
       return badRequest('enabled field must be a boolean');
+    }
+
+    if (applyStale !== undefined && typeof applyStale !== 'boolean') {
+      return badRequest('applyStale field must be a boolean');
     }
 
     try {
@@ -1959,6 +1964,7 @@ function LlmoController(ctx) {
             patches,
             forceFail,
             prerender,
+            applyStale,
           },
           {
             lastModifiedBy,

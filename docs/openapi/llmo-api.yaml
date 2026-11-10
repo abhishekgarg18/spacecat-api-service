@@ -3376,6 +3376,10 @@ site-llmo-edge-optimize-config:
           schema:
             type: object
             additionalProperties: true
+            properties:
+              applyStale:
+                type: boolean
+                description: Applied on update only (ignored when the metaconfig is first created). Added to the existing metaconfig in S3; all other fields are left unchanged.
     responses:
       '200':
         description: Edge config created/updated successfully. Returns the metaconfig object properties at root level.

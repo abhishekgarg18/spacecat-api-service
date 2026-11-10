@@ -6268,6 +6268,29 @@ describe('LlmoController', () => {
       expect(mockSite.save).to.have.been.called;
     });
 
+    it('should pass applyStale to updateMetaconfig only, not createMetaconfig', async () => {
+      edgeConfigContext.data = { applyStale: true };
+      mockTokowakaClient.fetchMetaconfig.resolves({ siteId: TEST_SITE_ID, apiKeys: ['k'] });
+      mockTokowakaClient.updateMetaconfig.resolves({ siteId: TEST_SITE_ID, applyStale: true });
+
+      let result = await controller.createOrUpdateEdgeConfig(edgeConfigContext);
+      expect(result.status).to.equal(200);
+      expect(mockTokowakaClient.updateMetaconfig.firstCall.args[2].applyStale).to.equal(true);
+
+      mockTokowakaClient.fetchMetaconfig.resolves(null);
+      mockTokowakaClient.createMetaconfig.resolves({ siteId: TEST_SITE_ID, apiKeys: ['k'] });
+      result = await controller.createOrUpdateEdgeConfig(edgeConfigContext);
+      expect(result.status).to.equal(200);
+      expect(mockTokowakaClient.createMetaconfig.lastCall.args[2]).to.not.have.property('applyStale');
+    });
+
+    it('should return bad request when applyStale is not a boolean', async () => {
+      edgeConfigContext.data = { applyStale: 'yes' };
+      const result = await controller.createOrUpdateEdgeConfig(edgeConfigContext);
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('applyStale field must be a boolean');
+    });
+
     it('should handle disabling edge optimization', async () => {
       const existingMetaconfig = {
         siteId: TEST_SITE_ID,
