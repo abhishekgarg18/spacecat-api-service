@@ -15,6 +15,9 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { Entitlement } from '@adobe-aem-sites/spacecat-shared-data-access';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
+import AccessControlUtil from '../../src/support/access-control-util.js';
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
 import { parseShowTrends, parseUserIntent, parseSentimentMetric } from '../../src/controllers/elements.js';
 import { addDaysToDate } from '../../src/support/elements/week-utils.js';
@@ -29,6 +32,8 @@ import { ElementsTransportError as MockElementsTransportError } from '../../src/
 import { ElementsTimeoutError } from '../../src/support/elements/timeout-error.js';
 import { PromptRankingsModelsError } from '../../src/support/elements/prompt-rankings-models-error.js';
 import { PromptUsagePendingError } from '../../src/support/elements/prompt-usage-cache.js';
+import { EntitlementDenialError } from '../../src/support/entitlement-denial-error.js';
+import { UnauthorizedProductError } from '../../src/support/errors.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -4736,6 +4741,128 @@ describe('ElementsController', () => {
         sinon.match({ projectIds: [PROJECT_ID_A] }),
       );
       expect(serviceStub.getResponseFeed).not.to.have.been.called;
+      expect(createElementsTransportStub.firstCall.args[0]).to.include({
+        enterpriseBrandClaims: true, imsToken: undefined,
+      });
+    });
+
+    it('uses Enterprise OAuth for an authorized JWT caller without exchanging a promise token', async () => {
+      const ctx = validContext({ authType: 'jwt', promiseToken: 'unused-promise-token' });
+      exchangePromiseTokenStub.rejects(new Error('must not exchange'));
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      expect(exchangePromiseTokenStub).not.to.have.been.called;
+      expect(createElementsTransportStub.firstCall.args[0]).to.include({
+        enterpriseBrandClaims: true, imsToken: undefined,
+      });
+      expect(accessControlHasAccessStub).to.have.been.calledWith(await ctx.dataAccess.Organization.findById(ORG_ID), '', Entitlement.PRODUCT_CODES.LLMO);
+    });
+
+    ['?geoTargetId=2840&languageCode=en&date=2026-09-07', '?latest=true'].forEach((query) => {
+      it(`rejects an org member without LLMO product access before upstream work for ${query}`, async () => {
+        accessControlHasAccessStub.callsFake(async (org, subService, productCode) => (
+          productCode !== Entitlement.PRODUCT_CODES.LLMO
+        ));
+        const ctx = validContext({ authType: 'jwt', url: feedUrl(query) });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(403);
+        expect(exchangePromiseTokenStub).not.to.have.been.called;
+        expect(createElementsTransportStub).not.to.have.been.called;
+        expect(serviceStub.getResponseFeed).not.to.have.been.called;
+        expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+      });
+    });
+
+    [EntitlementDenialError, UnauthorizedProductError].forEach((Denial) => {
+      it(`maps ${Denial.name} to 403 before constructing the privileged transport`, async () => {
+        accessControlHasAccessStub.rejects(new Denial('LLMO access denied'));
+        const ctx = validContext({ authType: 'jwt' });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(403);
+        expect(createElementsTransportStub).not.to.have.been.called;
+        expect(exchangePromiseTokenStub).not.to.have.been.called;
+      });
+    });
+
+    [
+      { header: 'LLMO', tier: Entitlement.TIERS.PAID, status: 200 },
+      { header: 'ASO', tier: Entitlement.TIERS.PAID, status: 403 },
+      {
+        header: 'LLMO', tier: Entitlement.TIERS.PAID, member: false, status: 403,
+      },
+      { header: 'LLMO', status: 403 },
+      { header: 'LLMO', tier: Entitlement.TIERS.FREE_TRIAL, status: 403 },
+      {
+        header: 'LLMO',
+        tier: Entitlement.TIERS.FREE_TRIAL,
+        profile: { trial_email: 'trial@example.com' },
+        status: 200,
+      },
+    ].forEach((scenario) => {
+      ['?date=2026-09-07', '?latest=true'].forEach((query) => {
+        it(`uses real non-admin product authorization for ${JSON.stringify(scenario)} ${query}`, async () => {
+          const org = {
+            constructor: { ENTITY_NAME: 'Organization' },
+            getId: () => ORG_ID,
+            getImsOrgId: () => 'test-ims-org',
+          };
+          const ctx = validContext({ authType: 'jwt', org, url: feedUrl(query) });
+          ctx.pathInfo.headers['x-product'] = scenario.header;
+          Object.assign(ctx.attributes.authInfo, {
+            isAdmin: () => false,
+            getScopes: () => [],
+            hasOrganization: () => scenario.member !== false,
+            getProfile: () => scenario.profile ?? {},
+          });
+          ctx.dataAccess.TrialUser = {
+            findByEmailId: sandbox.stub().resolves({}),
+            create: sandbox.stub(),
+          };
+          sandbox.stub(TierClient, 'createForOrg').returns({
+            checkValidEntitlement: sandbox.stub().resolves({
+              entitlement: scenario.tier ? { getTier: () => scenario.tier } : undefined,
+            }),
+          });
+          const realAccess = new AccessControlUtil(ctx);
+          accessControlHasAccessStub.callsFake((...args) => realAccess.hasAccess(...args));
+          const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+          expect(response.status).to.equal(scenario.status);
+          if (scenario.status === 403) {
+            expect(createElementsTransportStub).not.to.have.been.called;
+            expect(exchangePromiseTokenStub).not.to.have.been.called;
+          } else {
+            expect(createElementsTransportStub).to.have.been.calledOnce;
+            expect(createElementsTransportStub.firstCall.args[0]).to.include({
+              enterpriseBrandClaims: true, imsToken: undefined,
+            });
+          }
+          expect(ctx.dataAccess.TrialUser.create).not.to.have.been.called;
+          if (!scenario.profile?.trial_email) {
+            expect(ctx.dataAccess.TrialUser.findByEmailId).not.to.have.been.called;
+          }
+        });
+      });
+    });
+
+    ['', '?latest=true'].forEach((query) => {
+      it(`retains the deployed feed 429 contract for Enterprise upstream throttling ${query}`, async () => {
+        const method = query ? 'getLatestResponseFeed' : 'getResponseFeed';
+        serviceStub[method].rejects(new MockElementsTransportError(
+          429,
+          'Enterprise rate limited',
+          { private: 'not exposed' },
+          { retryAfter: '60' },
+        ));
+        const ctx = validContext(query ? { url: feedUrl(query) } : {});
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(429);
+        expect(response.headers.get('retry-after')).to.equal('60');
+        expect(response.headers.get('cache-control')).to.equal('no-store');
+        expect(await response.json()).to.deep.equal({
+          error: 'semrushAdminRateLimited',
+          message: 'Semrush admin-key capacity is temporarily unavailable',
+        });
+      });
     });
 
     it('only advertises markets contributing rows on the selected date', async () => {
@@ -5224,6 +5351,35 @@ describe('ElementsController', () => {
         minimumFetchedAt: Date.parse('2026-09-07T00:00:00Z'),
       });
       expect(serviceStub.getResponseFeed).not.to.have.been.called;
+    });
+
+    it('HEAD preserves org-only access for a non-admin without LLMO entitlement', async () => {
+      const org = {
+        constructor: { ENTITY_NAME: 'Organization' },
+        getId: () => ORG_ID,
+        getImsOrgId: () => 'test-ims-org',
+        getSemrushWorkspaceId: () => WORKSPACE_ID,
+      };
+      const ctx = validContext({ authType: 'jwt', org });
+      ctx.pathInfo.headers['x-product'] = 'ASO';
+      Object.assign(ctx.attributes.authInfo, {
+        isAdmin: () => false,
+        getScopes: () => [],
+        hasOrganization: () => true,
+        getProfile: () => ({}),
+      });
+      const entitlementLookup = sandbox.stub(TierClient, 'createForOrg')
+        .throws(new Error('HEAD must not require product entitlement'));
+      const realAccess = new AccessControlUtil(ctx);
+      accessControlHasAccessStub.callsFake((...args) => realAccess.hasAccess(...args));
+      const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      expect(await res.text()).to.equal('');
+      expect(accessControlHasAccessStub).to.have.been.calledOnceWithExactly(org);
+      expect(entitlementLookup).not.to.have.been.called;
+      expect(promptUsageStub).to.have.been.calledOnce;
+      expect(createElementsTransportStub).not.to.have.been.called;
+      expect(exchangePromiseTokenStub).not.to.have.been.called;
     });
 
     ['listResponseFeed', 'headResponseFeed'].forEach((method) => {

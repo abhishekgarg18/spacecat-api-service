@@ -33,7 +33,7 @@ function invalidResponse(path) {
 
 /**
  * Builds the verified brand-wide or one-project, exact-date request for Brand Claims element
- * ba1264b1. The transport owns the single external `render_data` wrapper.
+ * ba1264b1. The Enterprise OAuth transport sends this payload without a wrapper.
  */
 export function buildBrandClaimsResponsesPayload({
   projectId,

@@ -145,18 +145,10 @@ export default function opportunityViewPageTests(getHttpClient, seeders) {
    * is empty, verified through the API's own proxy as `{ total: 0, data: [] }`. The suite seeds
    * the third source, the scrape status, into MinIO.
    *
-   * The two clients take different paths on purpose. An admin bypasses the entitlement check, so
-   * all three sources resolve and the full projection is exercised. The ordinary user cannot
-   * complete the LLMO-scoped check in this harness, because ORG_1's LLMO entitlement is
-   * FREE_TRIAL and the IT user has no trial profile (`ValidationError: emailId is required`), so
-   * the sheet source degrades. That is a harness gap rather than a contract, but it gives the one
-   * place where real source degradation is observable over real HTTP, which is worth asserting:
-   * an OUTAGE degrades to a partial 200 that names the source and nulls only its fields.
-   *
-   * No 503 is reachable here, so `x-opportunity-view-failure` is pinned by the controller suites
-   * rather than over HTTP: for both IT clients every source either resolves or degrades, and the
-   * one scope-gated parameter (`storeView`) answers 400 for an unknown store because the commerce
-   * config resolves fine. Observing a 503 would mean failing a container mid-suite.
+   * Admins and entitled trial users can read the stored sources. The plain user has no trial
+   * identity, so the LLMO-scoped source denies access and every view mode fails closed with 403.
+   * An authorization denial must never become a partial 200. A malformed scrape-status object
+   * separately exercises a genuine source outage and its partial 200 through the real HTTP route.
    */
   describe('GET .../opportunity-views/{id}: lean prerender', () => {
     const PRERENDER_PATH = `/sites/${PRERENDER_SITE_ID}/opportunity-views/${PRERENDER_ID}`;
@@ -334,46 +326,43 @@ export default function opportunityViewPageTests(getHttpClient, seeders) {
       });
     });
 
-    describe('a stored source that fails for this caller', () => {
-      /*
-       * Real degradation, not a mock: this org's LLMO entitlement is a FREE_TRIAL and the IT user
-       * has no trial profile, so the deployed-prerender read fails for it where the admin reads it
-       * fine. The view still answers, names the source it could not read, and nulls exactly what
-       * that source fed. A genuine 0 next to it is left alone, which is the whole point of the
-       * null/zero distinction.
-       */
-      it('degrades to a partial 200 that names the source and nulls only its fields', async () => {
-        const res = await getHttpClient().user.get(PRERENDER_PATH);
+    describe('stored-source authorization', () => {
+      beforeEach(() => client.send(new DeleteObjectCommand({
+        Bucket: SCRAPER_BUCKET, Key: STATUS_KEY,
+      })));
+
+      ['', '?mode=summary', '?mode=ai-summary-matches&aiSummaryContains=a'].forEach((query) => {
+        it(`denies a caller without trial identity rather than degrading to 200: ${query}`, async () => {
+          const res = await getHttpClient().user.get(`${PRERENDER_PATH}${query}`);
+          expect(res.status).to.equal(403);
+          expect(res.body.message).to.equal('Opportunity view source denied');
+          expect(res.body).not.to.have.property('rows');
+          expect(res.body).not.to.have.property('summary');
+          expect(res.body).not.to.have.property('warnings');
+        });
+      });
+
+      it('admits a non-admin caller with a valid trial identity', async () => {
+        const res = await getHttpClient().enterpriseUser.get(PRERENDER_PATH);
         expect(res.status).to.equal(200);
-        expect(res.body.warnings, JSON.stringify(res.body.warnings))
-          .to.deep.equal(['prerender-deployment-unavailable']);
-        // Membership is UNKNOWN, never a guessed "not deployed" ...
-        expect(res.body.summary.buckets.current).to.equal(null);
-        expect(res.body.summary.buckets.fixed).to.equal(null);
-        // ... while the counts that source never fed keep their real values.
-        expect(res.body.summary.buckets.ignored).to.equal(0);
-        // Domain and path rows read their stored facts, so only page rows can be unknown.
-        res.body.rows.filter((row) => row.class !== 'page')
-          .forEach((row) => expect(row.buckets, row.id).to.be.an('array'));
-        expect(res.body.summary.isDomainWideDeployed).to.equal(true);
+        expect(res.body.type).to.equal('prerender');
         expect(res.body.rows).to.be.an('array').that.is.not.empty;
+        expect(res.body.warnings ?? []).to.deep.equal([]);
       });
 
-      it('names the same degraded source, and nulls the same counts, in mode=summary', async () => {
-        const res = await getHttpClient().user.get(`${PRERENDER_PATH}?mode=summary`);
-        expect(res.status).to.equal(200);
-        expect(res.body.warnings).to.deep.equal(['prerender-deployment-unavailable']);
-        expect(res.body.summary.buckets.current).to.equal(null);
-        expect(res.body.summary.buckets.fixed).to.equal(null);
-      });
-
-      it('serves the summary search to the same user: the failed lookup is an outage, not a denial', async () => {
-        const res = await getHttpClient().user.get(
-          `${PRERENDER_PATH}?mode=ai-summary-matches&aiSummaryContains=a`,
-        );
-        expect(res.status).to.equal(200);
-        expect(res.body).to.include({ type: 'prerender', mode: 'ai-summary-matches' });
-        expect(res.body.rowIds).to.be.an('array').that.is.not.empty;
+      it('degrades a genuine stored-source failure for an authorized non-admin caller', async () => {
+        await client.send(new PutObjectCommand({
+          Bucket: SCRAPER_BUCKET, Key: STATUS_KEY, Body: '{', ContentType: 'application/json',
+        }));
+        try {
+          const res = await getHttpClient().enterpriseUser.get(PRERENDER_PATH);
+          expect(res.status).to.equal(200);
+          expect(res.body.warnings).to.deep.equal(['scrape-status-unavailable']);
+          expect(res.body.summary.avgLlmVisibilityScore).to.equal(null);
+          expect(res.body.rows).to.be.an('array').that.is.not.empty;
+        } finally {
+          await client.send(new DeleteObjectCommand({ Bucket: SCRAPER_BUCKET, Key: STATUS_KEY }));
+        }
       });
 
       it('still answers 400 for a malformed query, decided before any source is read', async () => {

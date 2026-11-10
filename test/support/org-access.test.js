@@ -16,6 +16,8 @@ import { use, expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { EntitlementDenialError } from '../../src/support/entitlement-denial-error.js';
+import { UnauthorizedProductError } from '../../src/support/errors.js';
 
 use(sinonChai);
 
@@ -85,6 +87,40 @@ describe('org-access: authorizeOrgAccess', () => {
     expect(result).to.deep.equal({ organization });
     expect(hasAccess).to.have.been.calledOnceWithExactly(organization);
     expect(log.info).to.not.have.been.called;
+  });
+
+  it('requires the requested product in the existing access-control check', async () => {
+    const result = await authorizeOrgAccess(context(), { productCode: 'llmo' });
+    expect(result.organization).to.equal(organization);
+    expect(hasAccess).to.have.been.calledOnceWithExactly(organization, '', 'llmo');
+  });
+
+  [EntitlementDenialError, UnauthorizedProductError].forEach((Denial) => {
+    it(`returns 403 and audits ${Denial.name} without treating it as an infrastructure failure`, async () => {
+      isS2SConsumer.returns(true);
+      hasAccess.rejects(new Denial('private denial detail'));
+      const { error } = await authorizeOrgAccess(context(), { productCode: 'llmo' });
+      expect(error.status).to.equal(403);
+      const body = await error.json();
+      expect(body.message).to.equal('User does not have access to this product');
+      expect(JSON.stringify(body)).not.to.include('private denial detail');
+      expect(log.info.firstCall.args[0]).to.include('reason=no-product-access');
+      expect(log.info.firstCall.args[0]).to.include(
+        `denialType=${Denial === UnauthorizedProductError ? 'unauthorized-product' : 'entitlement-denied'}`,
+      );
+    });
+  });
+
+  it('propagates entitlement infrastructure failures rather than masking them as a denial', async () => {
+    const failure = new Error('entitlement database unavailable');
+    hasAccess.rejects(failure);
+    let caught;
+    try {
+      await authorizeOrgAccess(context(), { productCode: 'llmo' });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).to.equal(failure);
   });
 
   it('logs an [s2s] audit line with the ids on a granted S2S read', async () => {

@@ -42,6 +42,23 @@ const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem
 const feedUrl = (brandId, query = 'geoTargetId=2356&languageCode=en&date=2026-09-07') => (
   `/v2/orgs/${ORG_1_ID}/brands/${brandId}/serenity/brand-presence/responses?${query}`
 );
+const enterpriseTokenUrl = 'https://api.semrush.com/apis/v4-raw/auth/v0/oauth2/access_token';
+const enterpriseDataUrl = 'https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0'
+  + `/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}/data`;
+
+function enterpriseTokenResponse(init) {
+  expect(init.method).to.equal('POST');
+  expect(init.headers['Content-Type']).to.equal('application/x-www-form-urlencoded');
+  expect(Object.fromEntries(new URLSearchParams(init.body))).to.deep.equal({
+    client_id: 'it-enterprise-client',
+    client_secret: 'it-enterprise-secret',
+    grant_type: 'client_credentials',
+    scope: 'enterprise.element-data.read',
+  });
+  return new Response(JSON.stringify({
+    access_token: 'it-enterprise-access-token', expires_in: 3600, token_type: 'Bearer',
+  }), { status: 200 });
+}
 
 function expectBodyless(response, status, count = null) {
   expect(response.status).to.equal(status);
@@ -268,6 +285,9 @@ describe('Brand Claims response feed persistence boundaries', () => {
   let originalFetch;
   let sandbox;
   let cache;
+  let execution;
+  let tokenCalls;
+  let dataCalls;
 
   before(async () => {
     await resetPostgres();
@@ -282,6 +302,36 @@ describe('Brand Claims response feed persistence boundaries', () => {
     const cooldown = createAdminCooldown();
     sandbox.stub(adminCooldown, 'remainingMs').callsFake(cooldown.remainingMs);
     sandbox.stub(adminCooldown, 'block').callsFake(cooldown.block);
+    execution = {
+      project_id: 'it-brand-markets-live-in',
+      prompt: 'Which furniture is best?',
+      response: 'A synthetic answer',
+      date: '2026-09-07',
+      model: 'search-gpt',
+      responses: 1,
+      sources: [],
+      tags: [],
+      brand_mentions: [],
+    };
+    tokenCalls = 0;
+    dataCalls = 0;
+    // Keep application HTTP and PostgreSQL real; intercept both Enterprise upstream calls.
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+      if (url === enterpriseTokenUrl) {
+        tokenCalls += 1;
+        return enterpriseTokenResponse(init);
+      }
+      if (url === enterpriseDataUrl) {
+        dataCalls += 1;
+        expect(init.headers.Authorization).to.equal('Bearer it-enterprise-access-token');
+        expect(JSON.parse(init.body)).not.to.have.property('render_data');
+        return new Response(JSON.stringify({
+          blocks: { data: [execution], data_statistics: [{ rowCount: 1 }] },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return originalFetch(input, init);
+    };
   });
 
   afterEach(() => {
@@ -395,22 +445,25 @@ describe('Brand Claims response feed persistence boundaries', () => {
       it(`preserves admin 429 with Retry-After=${retryAfter} through real ${method} wrappers`, async () => {
         cache.read.resolves({});
         let intercepted = 0;
+        const fixtureFetch = globalThis.fetch;
         globalThis.fetch = async (input, init) => {
           const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
-          if (url.includes('/apis/v4-raw/external-api/') && url.includes('/elements/')) {
+          if (url === enterpriseDataUrl
+            || (url.includes('/apis/v4-raw/external-api/') && url.includes('/elements/'))) {
             intercepted += 1;
             return new Response(null, {
               status: 429,
               headers: retryAfter ? { 'Retry-After': retryAfter } : {},
             });
           }
-          return originalFetch(input, init);
+          return fixtureFetch(input, init);
         };
         const response = await ctx.httpClient.s2sSentimentRead[method](feedUrl(BRAND_1_ID));
         expect(response.status).to.equal(429);
         expect(response.headers.get('retry-after')).to.equal(retryAfter ?? null);
         expect(response.headers.get('cache-control')).to.equal('no-store');
         expect(intercepted).to.equal(1);
+        expect(tokenCalls).to.equal(method === 'get' ? 1 : 0);
         if (method === 'head') {
           expectBodyless(response, 429);
         } else {
@@ -425,6 +478,8 @@ describe('Brand Claims response feed persistence boundaries', () => {
     expect(response.status).to.equal(200);
     expect(response.body.page.rowCount).to.equal(1);
     expect(response.body.data).to.have.length(1);
+    expect(tokenCalls).to.equal(1);
+    expect(dataCalls).to.equal(1);
   });
 
   it('rejects an unowned market before the upstream probe', async () => {
@@ -460,7 +515,7 @@ describe('Brand Claims response feed persistence boundaries', () => {
 
   it('returns complete GET row metadata with canonical projectId and no project_id alias', async () => {
     const mentions = [{ brand: 'Example', mentions: 2, metadata: [false, 0, null] }, {}];
-    const execution = {
+    execution = {
       project_id: 'it-brand-markets-live-in',
       prompt: 'Which furniture is best?',
       response: 'A synthetic answer',
@@ -482,19 +537,6 @@ describe('Brand Claims response feed persistence boundaries', () => {
       workspace_id: SERENITY_MOCK_WORKSPACE_ID,
       future_metadata: { some_field: [false, 0, null] },
     };
-    const upstreamUrl = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`
-      + `/apis/v4-raw/external-api/v1/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
-      + `/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}`;
-    // Intercept only the upstream Elements request; API and PostgreSQL traffic stays real.
-    globalThis.fetch = async (input, init) => {
-      const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
-      if (url !== upstreamUrl) {
-        return originalFetch(input, init);
-      }
-      return new Response(JSON.stringify({
-        blocks: { data: [execution], data_statistics: [{ rowCount: 1 }] },
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    };
     const response = await ctx.httpClient.s2sSentimentRead.get(
       `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/responses`
         + '?geoTargetId=2356&languageCode=en&date=2026-09-07',
@@ -507,6 +549,8 @@ describe('Brand Claims response feed persistence boundaries', () => {
     }]);
     expect(response.body.data[0]).to.have.property('projectId');
     expect(response.body.data[0]).not.to.have.property('project_id');
+    expect(tokenCalls).to.equal(1);
+    expect(dataCalls).to.equal(1);
   });
 
   it('rejects a soft-deleted market mapping before constructing an upstream request', async () => {
@@ -523,6 +567,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
   let sandbox;
   let calls;
   let cache;
+  let tokenCalls;
 
   const date = '2026-09-07';
   const indiaProject = 'it-brand-markets-live-in';
@@ -557,10 +602,18 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
   function interceptElements(handler) {
     globalThis.fetch = async (input, init) => {
       const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+      if (url === enterpriseTokenUrl) {
+        tokenCalls += 1;
+        return enterpriseTokenResponse(init);
+      }
       if (!url.includes('/elements/')) {
         return originalFetch(input, init);
       }
       const body = init?.body ? JSON.parse(init.body) : await input.clone().json();
+      if (url === enterpriseDataUrl) {
+        expect(init.headers.Authorization).to.equal('Bearer it-enterprise-access-token');
+        expect(body).not.to.have.property('render_data');
+      }
       calls.push({ url, body });
       return handler(body.render_data ?? body);
     };
@@ -610,6 +663,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
     sandbox.stub(adminCooldown, 'remainingMs').callsFake(cooldown.remainingMs);
     sandbox.stub(adminCooldown, 'block').callsFake(cooldown.block);
     calls = [];
+    tokenCalls = 0;
     serveRows([]);
   });
 
@@ -643,8 +697,10 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
       markets: [{ ...usa, runIds: [runId] }],
     });
     expect(calls).to.have.length(3);
-    expect(calls.map(({ body }) => body.render_data.project_id).filter(Boolean))
+    expect(calls.map(({ body }) => body.project_id).filter(Boolean))
       .to.have.members([indiaProject, usaProject]);
+    expect(calls.every(({ url }) => url === enterpriseDataUrl)).to.equal(true);
+    expect(tokenCalls).to.equal(1);
     expect(cache.read).not.to.have.been.called;
   });
 
@@ -698,17 +754,14 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
     expect(pages.flat()).to.deep.equal(
       rows.map((row, index) => expectedRow(row, rowMarkets[index])),
     );
-    const upstreamUrl = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`
-          + `/apis/v4-raw/external-api/v1/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
-          + `/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}`;
     calls.forEach(({ url, body }, index) => {
-      expect(url).to.equal(upstreamUrl);
-      expect(body).to.have.all.keys('render_data');
-      expect(body.render_data).not.to.have.property('project_id');
-      expect(body.render_data.statistics).to.deep.equal({
+      expect(url).to.equal(enterpriseDataUrl);
+      expect(body).not.to.have.property('render_data');
+      expect(body).not.to.have.property('project_id');
+      expect(body.statistics).to.deep.equal({
         rowCount: { col: '*', func: 'count' },
       });
-      expect(body.render_data.filters).to.deep.equal({
+      expect(body.filters).to.deep.equal({
         simple: { CBF_date__start: date, CBF_date__end: date },
         advanced: {
           op: 'and',
@@ -719,7 +772,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
           ],
         },
       });
-      expect(body.render_data.pagination).to.deep.equal({
+      expect(body.pagination).to.deep.equal({
         limit: pageSize,
         offset: index * pageSize,
         sort_columns: ['project_id asc', 'prompt asc', 'model asc', 'date asc'],
@@ -738,6 +791,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
       feedUrl(BRAND_1_ID, `date=${date}`),
     );
     expectBodyless(response, 200, '1');
+    expect(tokenCalls).to.equal(0);
     expect(response.headers.get('x-response-available')).to.equal('true');
     expect(calls).to.have.length(0);
   });
@@ -850,7 +904,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
       });
     });
 
-    it(`${method} preserves a brand-wide upstream 429 and Retry-After`, async () => {
+    it(`${method} preserves its upstream rate-limit mapping`, async () => {
       cache.read.resolves({});
       interceptElements(() => new Response(null, {
         status: 429, headers: { 'Retry-After': '60' },
@@ -864,8 +918,11 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
       expect(calls).to.have.length(1);
       if (method === 'head') {
         expectBodyless(response, 429);
+        expect(response.headers.get('retry-after')).to.equal('60');
+        expect(tokenCalls).to.equal(0);
       } else {
         expect(response.body.error).to.equal('semrushAdminRateLimited');
+        expect(tokenCalls).to.equal(1);
       }
     });
   });
@@ -880,12 +937,17 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
     const clientFactory = sandbox.stub(ImsPromiseClient, 'createFrom').returns({ exchangeToken });
     const row = execution(indiaProject, 'A market execution');
     serveRows([row]);
-    const withoutPromise = await ctx.httpClient.user.get(feedUrl(BRAND_1_ID));
-    expect(withoutPromise.status).to.equal(401);
-    expect(clientFactory.callCount).to.equal(0);
+    const denied = await ctx.httpClient.user.get(feedUrl(BRAND_1_ID));
+    expect(denied.status).to.equal(403);
+    expect(denied.body.message).to.equal('User does not have access to this product');
     expect(calls).to.have.length(0);
+    expect(tokenCalls).to.equal(0);
+    const withoutPromise = await ctx.httpClient.trialUser.get(feedUrl(BRAND_1_ID));
+    expect(withoutPromise.status).to.equal(200);
+    expect(clientFactory.callCount).to.equal(0);
+    expect(calls).to.have.length(1);
 
-    const response = await ctx.httpClient.user.get(feedUrl(BRAND_1_ID), promiseHeaders);
+    const response = await ctx.httpClient.trialUser.get(feedUrl(BRAND_1_ID), promiseHeaders);
     expect(response.status).to.equal(200);
     const { market: _, ...marketRow } = expectedRow(row, india);
     expect(response.body).to.deep.equal({
@@ -897,23 +959,19 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
         geoTargetId: 2356, languageCode: 'en', date, model: 'search-gpt',
       },
     });
-    expect(calls).to.have.length(1);
-    expect(calls[0].body.project_id).to.equal(indiaProject);
-    const brand = await ctx.httpClient.user.get(
+    expect(calls).to.have.length(2);
+    expect(calls[1].body.project_id).to.equal(indiaProject);
+    const brand = await ctx.httpClient.trialUser.get(
       feedUrl(BRAND_1_ID, `date=${date}`),
       promiseHeaders,
     );
     expect(brand.status).to.equal(200);
     expect(brand.body.data).to.deep.equal([expectedRow(row, india)]);
-    expect(calls).to.have.length(2);
-    expect(calls[1].body).not.to.have.property('project_id');
-    const upstreamUrl = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`
-      + `/enterprise/pages/api/v3/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
-      + `/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}/data`;
-    expect(calls.map((call) => call.url)).to.deep.equal([upstreamUrl, upstreamUrl]);
-    expect(clientFactory.callCount).to.equal(2);
-    expect(exchangeToken.callCount).to.equal(2);
-    sandbox.assert.alwaysCalledWith(exchangeToken, promiseToken);
+    expect(calls).to.have.length(3);
+    expect(calls[2].body).not.to.have.property('project_id');
+    expect(calls.every((call) => call.url === enterpriseDataUrl)).to.equal(true);
+    expect(clientFactory.callCount).to.equal(0);
+    expect(exchangeToken.callCount).to.equal(0);
   });
 
   it('rejects a persisted brand with only deleted markets before making a probe', async () => {

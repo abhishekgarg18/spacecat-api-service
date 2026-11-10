@@ -19,6 +19,7 @@ import { ElementsTimeoutError } from './timeout-error.js';
 import sharedAdminCooldown from './admin-cooldown.js';
 import AdminRateLimitError from './admin-rate-limit-error.js';
 import { safeRequestLogContext } from './request-log-context.js';
+import { ELEMENT_IDS } from './element-ids.js';
 
 const ELEMENTS_API_PATH = '/enterprise/pages/api/v3/workspaces';
 // S2S consumers hit a different Semrush gateway: same workspace/element path segments,
@@ -26,6 +27,9 @@ const ELEMENTS_API_PATH = '/enterprise/pages/api/v3/workspaces';
 // bearer token, and the payload wrapped in `{ render_data: <payload> }`. The response
 // shape is unchanged.
 const S2S_ELEMENTS_API_PATH = '/apis/v4-raw/external-api/v1/workspaces';
+const ENTERPRISE_ORIGIN = 'https://api.semrush.com';
+const ENTERPRISE_TOKEN_PATH = '/apis/v4-raw/auth/v0/oauth2/access_token';
+const ENTERPRISE_ELEMENTS_PATH = '/apis/v4-raw/entsol/pagemanager/v0/workspaces';
 // Verified against a real Semrush-provisioned brand: individual Stats-per-URL
 // calls were timing out at 15s roughly half the time; 30s was needed for them
 // to reliably complete (and even then, some calls come in close to that
@@ -216,6 +220,114 @@ async function parseBody(response, maxResponseBytes, requestInfo, onBytes = unde
   }
 }
 
+function safeErrorName(error) {
+  const name = error?.name;
+  return [
+    'Error', 'TypeError', 'SyntaxError', 'AbortError', 'TimeoutError',
+    'ElementsTransportError', 'ElementsResponseTooLargeError', 'AdminRateLimitError',
+  ].includes(name) ? name : 'OtherError';
+}
+
+// Request-local cache: latest discovery shares an exchange across concurrent project lookups
+// and subsequent pages, without retaining machine tokens across controller invocations.
+function createEnterpriseTokenProvider(env, log, logContext) {
+  let cached;
+  const getToken = async (timeoutMs) => {
+    const clientId = env?.SEMRUSH_ENTERPRISE_CLIENT_ID;
+    const clientSecret = env?.SEMRUSH_ENTERPRISE_CLIENT_SECRET;
+    if (typeof clientId !== 'string' || !clientId.trim()
+      || typeof clientSecret !== 'string' || !clientSecret.trim()) {
+      log.error(`Semrush Enterprise OAuth configuration error ${JSON.stringify({
+        ...logContext,
+        stage: 'configuration',
+        classification: 'missing_credentials',
+        configuration: 'SEMRUSH_ENTERPRISE_CLIENT_ID / SEMRUSH_ENTERPRISE_CLIENT_SECRET',
+        vaultPath: 'dx_mysticat/<env>/api-service',
+      })}`);
+      throw new ErrorWithStatusCode('Elements service is temporarily unavailable', 503);
+    }
+    if (cached?.clientId === clientId && cached?.clientSecret === clientSecret
+      && (cached.pending || cached.expiresAt > Date.now() + timeoutMs + 5000)) {
+      // Coalesced callers share the first exchange's timeout; each then checks its own budget.
+      return cached.pending ?? cached.token;
+    }
+    const entry = { clientId, clientSecret };
+    cached = entry;
+    entry.pending = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 5000));
+      const startedAt = Date.now();
+      const failure = () => new ElementsTransportError(502, 'Semrush Enterprise OAuth token exchange failed');
+      let stage = 'request';
+      let upstreamStatus;
+      try {
+        const response = await fetch(`${ENTERPRISE_ORIGIN}${ENTERPRISE_TOKEN_PATH}`, {
+          method: 'POST',
+          redirect: 'error',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+          body: new URLSearchParams({
+            client_id: clientId,
+            client_secret: clientSecret,
+            grant_type: 'client_credentials',
+            scope: 'enterprise.element-data.read',
+          }),
+          signal: controller.signal,
+        });
+        upstreamStatus = response.status;
+        if (!response.ok) {
+          stage = 'http';
+          await response.body?.cancel?.();
+          throw failure();
+        }
+        stage = 'response_body';
+        const text = await readBoundedText(response, 16 * 1024, () => ({}), 'Enterprise OAuth');
+        const token = JSON.parse(text);
+        stage = 'token_validation';
+        const expiresAt = startedAt + Number(token.expires_in) * 1000;
+        if (typeof token.access_token !== 'string' || !token.access_token.trim()
+          || !Number.isFinite(expiresAt)
+          || expiresAt <= Date.now()
+          || (token.token_type !== undefined && String(token.token_type).toLowerCase() !== 'bearer')) {
+          throw failure();
+        }
+        entry.token = token.access_token;
+        entry.expiresAt = expiresAt;
+        return entry.token;
+      } catch (error) {
+        // Never attach OAuth response bodies, credentials, or fetch errors to diagnostics.
+        if (cached === entry) {
+          cached = undefined;
+        }
+        let classification = stage === 'request' ? 'redirect_or_network' : stage;
+        if (controller.signal.aborted) {
+          classification = 'timeout';
+        } else if (error instanceof ElementsResponseTooLargeError) {
+          classification = 'response_too_large';
+        }
+        log.error(`Semrush Enterprise OAuth exchange failed ${JSON.stringify({
+          ...logContext,
+          stage,
+          classification,
+          errorName: safeErrorName(error),
+          upstreamStatus,
+          method: 'POST',
+          endpoint: `${ENTERPRISE_ORIGIN}${ENTERPRISE_TOKEN_PATH}`,
+          durationMs: Date.now() - startedAt,
+        })}`);
+        throw failure();
+      } finally {
+        clearTimeout(timer);
+        entry.pending = undefined;
+      }
+    })();
+    return entry.pending;
+  };
+  return {
+    getToken,
+    invalidate: () => { cached = undefined; },
+  };
+}
+
 function enc(segment) {
   return encodeURIComponent(String(segment ?? ''));
 }
@@ -308,7 +420,7 @@ function upstreamRequestIdsOf(response) {
   return Object.keys(ids).length > 0 ? ids : undefined;
 }
 
-async function discardRateLimitBody(response, log, requestContext) {
+async function discardErrorBody(response, log, requestContext) {
   try {
     await response.body?.cancel?.();
   } catch {
@@ -363,6 +475,7 @@ async function request(url, headers, body, {
   cooldown = sharedAdminCooldown,
   log = console,
   requestContext = {},
+  enterpriseBrandClaims = false,
 } = {}) {
   const jsonBody = JSON.stringify(body);
   // Floor at 0: a negative/zero maxRetries degrades to a single attempt (no retry).
@@ -390,7 +503,15 @@ async function request(url, headers, body, {
     upstreamRequestIds: upstreamRequestIdsOf(response),
   });
 
-  const logAttempt = (attemptStartedAt, outcome, status, upstreamAttempted, retryAfter) => {
+  const logAttempt = (
+    attemptStartedAt,
+    outcome,
+    status,
+    upstreamAttempted,
+    retryAfter,
+    errorName = undefined,
+  ) => {
+    const legacyAuthMode = adminKey ? 'admin_key' : 'ims_bearer';
     let level = 'info';
     if (status === 429) {
       level = 'warn';
@@ -400,7 +521,7 @@ async function request(url, headers, body, {
     log[level](`Semrush Elements request ${JSON.stringify({
       ...logContext,
       event: 'semrush_elements_request',
-      authMode: adminKey ? 'admin_key' : 'ims_bearer',
+      authMode: enterpriseBrandClaims ? 'enterprise_oauth' : legacyAuthMode,
       lambdaFunction: process.env.AWS_LAMBDA_FUNCTION_NAME,
       method: 'POST',
       endpoint: endpointOf(errorUrl),
@@ -412,6 +533,7 @@ async function request(url, headers, body, {
       status,
       upstreamAttempted,
       retryAfter,
+      ...(errorName ? { errorName } : {}),
       upstreamRequestIds: upstreamRequestIdsOf(response),
     })}`);
   };
@@ -434,6 +556,7 @@ async function request(url, headers, body, {
       // eslint-disable-next-line no-await-in-loop
       response = await fetch(url, {
         method: 'POST',
+        ...(enterpriseBrandClaims ? { redirect: 'error' } : {}),
         headers,
         signal: controller.signal,
         body: jsonBody,
@@ -446,11 +569,13 @@ async function request(url, headers, body, {
         cooldown.block(adminKey, Math.max(1000, delayMs ?? 30_000));
         throw new AdminRateLimitError(retryAfter);
       }
-      // Keep the same abort budget active while consuming/decompressing the body. Fetch resolves
-      // when response headers arrive, so clearing the timer before this read would leave a stalled
-      // or slow body unbounded even though callers supplied timeoutMs.
-      // eslint-disable-next-line no-await-in-loop
-      parsed = await parseBody(response, maxResponseBytes, requestInfo, onResponseBytes);
+      // Enterprise error headers are authoritative; their bodies are never exposed or needed.
+      if (!enterpriseBrandClaims || response.ok) {
+        // Keep the abort budget active while consuming/decompressing the body: fetch resolves
+        // at the headers, before a stalled or slow body has finished.
+        // eslint-disable-next-line no-await-in-loop
+        parsed = await parseBody(response, maxResponseBytes, requestInfo, onResponseBytes);
+      }
     } catch (e) {
       let outcome = 'request_error';
       if (e instanceof AdminRateLimitError) {
@@ -464,20 +589,31 @@ async function request(url, headers, body, {
         response?.status ?? null,
         true,
         e instanceof AdminRateLimitError ? e.retryAfter : undefined,
+        enterpriseBrandClaims ? safeErrorName(e) : undefined,
       );
       if (e?.name === 'AbortError') {
         throw new ElementsTimeoutError(timeoutMs, `Elements API POST ${errorUrl} timed out after ${timeoutMs}ms`, requestInfo());
       }
+      if (enterpriseBrandClaims && !(e instanceof ElementsTransportError)) {
+        throw new ElementsTransportError(502, 'Semrush Enterprise Elements request failed', undefined, requestInfo());
+      }
       throw e;
     } finally {
-      if (response?.status === 429 && adminKey) {
+      if ((response?.status === 429 && adminKey)
+        || (enterpriseBrandClaims && response && !response.ok)) {
         // eslint-disable-next-line no-await-in-loop
-        await discardRateLimitBody(response, log, logContext);
+        await discardErrorBody(response, log, logContext);
       }
       clearTimeout(timer);
     }
 
-    logAttempt(attemptStartedAt, response.ok ? 'success' : 'upstream_error', response.status, true);
+    logAttempt(
+      attemptStartedAt,
+      response.ok ? 'success' : 'upstream_error',
+      response.status,
+      true,
+      enterpriseBrandClaims && response.status === 429 ? retryAfterSecondsOf(response) : undefined,
+    );
     if (response.ok) {
       return parsed;
     }
@@ -488,10 +624,13 @@ async function request(url, headers, body, {
       // eslint-disable-next-line no-await-in-loop
       await sleep(delayMs);
     } else {
+      if (enterpriseBrandClaims && (response.status === 401 || response.status === 403)) {
+        throw new ErrorWithStatusCode('Elements service is temporarily unavailable', 503);
+      }
       throw new ElementsTransportError(
         response.status,
         `Elements API POST ${errorUrl} failed: ${response.status}`,
-        parsed,
+        enterpriseBrandClaims ? undefined : parsed,
         {
           ...requestInfo(),
           ...(response.status === 429 ? { retryAfter: retryAfterSecondsOf(response) } : {}),
@@ -519,6 +658,8 @@ async function request(url, headers, body, {
  *   Required unless `isS2SConsumer` is true.
  * @param {boolean} [args.isS2SConsumer] - Use the S2S/Apikey call shape instead of the IMS
  *   bearer shape (default false).
+ * @param {boolean} [args.enterpriseBrandClaims] - Dedicated Brand Claims feed transport:
+ *   Enterprise client-credentials OAuth and a bare payload, independent of caller auth.
  * @param {string} [args.product] - Semrush product segment of the element path
  *   (`products/{product}`). Element ids are scoped to a workspace AND a product, so a call for a
  *   product's elements must name that product: `'ai'` (default, every existing caller) or
@@ -549,11 +690,17 @@ export function createElementsTransport({
   log = console,
   requestContext = {},
   cooldown = sharedAdminCooldown,
+  enterpriseBrandClaims = false,
 }) {
-  const root = isS2SConsumer ? s2sBaseUrl(env) : baseUrl(env);
+  let root = ENTERPRISE_ORIGIN;
+  if (!enterpriseBrandClaims) {
+    root = isS2SConsumer ? s2sBaseUrl(env) : baseUrl(env);
+  }
   const logContext = safeRequestLogContext({ source: 'direct-elements-transport', ...requestContext }, [
     env?.SEMRUSH_ADMIN_ELEMENT_API_KEY, imsToken,
+    env?.SEMRUSH_ENTERPRISE_CLIENT_ID, env?.SEMRUSH_ENTERPRISE_CLIENT_SECRET,
   ]);
+  const enterpriseToken = createEnterpriseTokenProvider(env, log, logContext);
 
   return {
     /**
@@ -578,6 +725,38 @@ export function createElementsTransport({
      * @param {boolean} [callOpts.redactWorkspaceInErrors]
      */
     async fetchElement(workspaceId, elementId, payload, callOpts = {}) {
+      if (enterpriseBrandClaims) {
+        if (elementId !== ELEMENT_IDS.BRAND_CLAIMS_RESPONSES) {
+          throw new ElementsTransportError(502, 'Enterprise transport is restricted to Brand Claims responses');
+        }
+        const timeoutMs = callOpts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+        const startedAt = Date.now();
+        const token = await enterpriseToken.getToken(timeoutMs);
+        const remainingMs = timeoutMs - (Date.now() - startedAt);
+        if (remainingMs <= 0) {
+          throw new ElementsTimeoutError(timeoutMs, 'Brand Claims request time budget exceeded');
+        }
+        const url = `${root}${ENTERPRISE_ELEMENTS_PATH}/${enc(workspaceId)}/products/${enc(product)}/elements/${enc(elementId)}/data`;
+        try {
+          return await request(url, buildHeaders(token), payload, {
+            ...callOpts,
+            timeoutMs: remainingMs,
+            maxRetries: callOpts.maxRetries ?? maxRetries,
+            retryBaseDelayMs,
+            workspaceId,
+            elementId,
+            redactWorkspaceInErrors: true,
+            enterpriseBrandClaims: true,
+            log,
+            requestContext: logContext,
+          });
+        } catch (error) {
+          if (error instanceof ErrorWithStatusCode && error.status === 503) {
+            enterpriseToken.invalidate();
+          }
+          throw error;
+        }
+      }
       const url = isS2SConsumer
         ? `${root}${S2S_ELEMENTS_API_PATH}/${enc(workspaceId)}/products/${enc(product)}/elements/${enc(elementId)}`
         : `${root}${ELEMENTS_API_PATH}/${enc(workspaceId)}/products/${enc(product)}/elements/${enc(elementId)}/data`;

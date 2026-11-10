@@ -2290,6 +2290,7 @@ describe('lean Opportunity view native sources', () => {
     ['an unauthorized tier', () => new UnauthorizedProductError('[Error] Unauthorized request')],
     ['a missing entitlement', () => new EntitlementDenialError('Missing entitlement for organization')],
     ['a missing enrollment', () => new EntitlementDenialError('Missing enrollment for site')],
+    ['a missing trial identity', () => new EntitlementDenialError('Missing trial identity for organization')],
     ['an unset entitlement tier', () => new EntitlementDenialError('[Error] Entitlement tier is not set for llmo')],
   ].forEach(([name, make]) => {
     it(`classifies ${name} as not-authorized, not transport unavailable`, async () => {

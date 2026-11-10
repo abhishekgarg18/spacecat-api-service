@@ -201,9 +201,8 @@ function LlmoController(ctx) {
         EntitlementModel.PRODUCT_CODES.LLMO,
       );
     } catch (e) {
-      // Product-code mismatch is an auth denial → 403. All other errors (e.g. entitlement
-      // validation failures like "emailId is required") are business errors → rethrow so
-      // callers' catch blocks return 400.
+      // Preserve this handler's legacy mapping: product mismatch is 403; other failures,
+      // including typed entitlement denials, are rethrown for callers to map to 400.
       if (e instanceof UnauthorizedProductError) {
         return forbidden(e.message);
       }

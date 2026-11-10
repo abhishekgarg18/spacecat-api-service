@@ -72,6 +72,23 @@ Because the session token is customer-scoped and short-lived (15 min), you'll re
 
 Server-side, these routes proxy to Semrush's Elements API. For S2S callers specifically, the server uses a different upstream gateway (`Apikey` auth, no forwarded IMS token) than it does for human/IMS callers — this is transparent to you as a consumer; you only ever need the session token from Step 2. See the [S2S Elements Access](../elements/semrush-elements-api-reference.md#s2s-elements-access) section of the Elements API reference if you need the implementation details.
 
+The Brand Claims response feed is an exception: dated GET and `latest=true`
+discovery use the service's separate Enterprise OAuth credential for all callers,
+with no forwarded IMS/promise token or API-key fallback. HEAD continues to use the
+shared prompt-usage freshness snapshot. Consumer authentication and tenant/brand
+authorization are unchanged. GET and latest discovery additionally validate LLMO
+product access and entitlement server-side before using the shared Enterprise
+credential. Use the LLMO host for both login and API calls so Fastly sets
+`x-product: LLMO`; client-supplied product headers are overwritten at the edge.
+Product denials keep a generic public 403. S2S audit logs use
+`reason=no-product-access` with `denialType=unauthorized-product` or
+`denialType=entitlement-denied` to distinguish the server-side denial class.
+
+Existing administrator and read-only-administrator tokens retain their read
+bypass for the product/entitlement gate and can use this shared credential across
+organizations. Brand/project ownership and route capability checks are unchanged;
+read-only administrators gain no write access.
+
 ---
 
 ## Troubleshooting

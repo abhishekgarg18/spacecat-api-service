@@ -12,9 +12,9 @@
 
 /**
  * Thrown by AccessControlUtil.validateEntitlement when the caller is simply not
- * entitled to a product: no entitlement, no tier, or no enrollment for the
- * site. Lets handlers tell an authorization denial (403) apart from an
- * infrastructure failure (500) by type, not by message text.
+ * entitled to a product: no entitlement, no tier, no enrollment for the
+ * site, or no human trial identity. Lets handlers tell an authorization denial
+ * (403) apart from an infrastructure failure (500) by type, not by message text.
  */
 export class EntitlementDenialError extends Error {
   constructor(message) {

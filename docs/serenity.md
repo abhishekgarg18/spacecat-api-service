@@ -805,9 +805,64 @@ OpenAPI sources are authoritative. Noncanonical `docs:build` hash-only churn in
 
 ## Architecture
 
-User Elements calls forward the caller's IMS bearer token. S2S Elements calls
+Except for the Brand Claims response feed described below, user Elements calls
+forward the caller's IMS bearer token. S2S Elements calls
 instead use `SEMRUSH_ADMIN_ELEMENT_API_KEY` against the external-api gateway
 and forward rate limiting with an execution-local cooldown.
+
+Brand Claims response-feed GET (including `latest=true` date/run discovery) uses
+Enterprise Styx OAuth for element `ba1264b1-7386-4f84-bed7-ab76f0f8f2b8`, regardless
+of caller credential type. GET and latest discovery explicitly require LLMO product
+access and a valid entitlement through `hasAccess(organization, '', 'LLMO')`
+before constructing the machine-credential transport; existing administrator
+access rules remain in force. Human FREE_TRIAL callers without a trial identity
+receive 403 rather than an unexpected error; S2S consumers still require the
+organization entitlement but not a personal trial profile.
+Caller authentication, organization/brand ownership,
+project validation, execution-row schema, filtering, byte limits and pagination
+are unchanged. This feed does not exchange or forward an IMS/promise token.
+HEAD still reads the shared prompt-usage freshness snapshot; it does not call
+this element and its existing snapshot credentials/availability headers are unchanged.
+
+The trial-identity and S2S bookkeeping changes are in shared `validateEntitlement`,
+so they also apply to other product-gated callers, not just Brand Claims or LLMO.
+Existing route-specific denial mappings remain in place. Existing administrator
+and read-only-administrator read privileges intentionally include this shared
+credential; ownership and route capability checks still apply, and no new write
+privilege is granted.
+
+The service exchanges `SEMRUSH_ENTERPRISE_CLIENT_ID` and
+`SEMRUSH_ENTERPRISE_CLIENT_SECRET` at
+`POST https://api.semrush.com/apis/v4-raw/auth/v0/oauth2/access_token`, using a
+form-encoded `client_credentials` grant with explicit scope
+`enterprise.element-data.read`. These are separate Vault fields under
+`dx_mysticat/<dev|stage|prod>/api-service`, never the PLG/gRPC `SEO_CLIENT_*` pair.
+Data requests POST the existing **bare payload** to
+`https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0/workspaces/{workspaceId}/products/ai/elements/{elementId}/data`
+with `Authorization: Bearer <access_token>` (no `render_data` wrapper).
+There is no API-key or PLG fallback. Missing credentials and data authorization
+failures return 503; failed/invalid token exchanges return the existing 502
+`elementsUpstreamError`. OAuth bodies/tokens/secrets are not logged or returned.
+Exchange failures emit allowlisted diagnostics: stage/classification, upstream
+HTTP status when available, fixed token endpoint and elapsed milliseconds,
+alongside the existing secret-scrubbed request/org/brand correlation context.
+Tokens are cached only within one transport/controller invocation, with concurrent
+exchanges coalesced, credential rotation detection and expiry headroom for the
+data-call timeout plus five seconds. This deliberately avoids a process-global
+token cache and cross-invocation credential snapshots, so rotation needs no
+shared cache invalidation. Concurrent callers share the first exchange's timeout cap
+and each checks its remaining data-call budget after that exchange.
+Token exchange is bounded to five seconds
+and charged to the existing call timeout. Brand Claims retains its zero-retry
+data policy and deployed 429/Retry-After response contract (including the legacy
+`semrushAdminRateLimited` error name); no admin-key cooldown is used for OAuth.
+Enterprise data errors are handled from their headers without reading the body:
+401/403 remain service-credential failures (503), and 429 retains Retry-After,
+even when the body stalls or breaks. Attempt logs retain the upstream status,
+Retry-After for 429, and allowlisted error names for request failures. Missing
+credentials and upstream credential rejection return the same generic public 503;
+configuration details and original upstream statuses stay server-side.
+Other Elements keep their existing auth/retry/cooldown behavior.
 
 The following describes the original, bearer-only integration before the S2S
 Elements path was added; its credential description is historical:

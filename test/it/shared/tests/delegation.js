@@ -67,13 +67,13 @@ export default function delegationTests(getHttpClient, resetData) {
         expect(res.body).to.have.property('config');
       });
 
-      it('user (ORG_1): SITE_1 x-product=LLMO → 400 emailId required (auth passes, FREE_TRIAL entitlement requires trial_email in JWT)', async () => {
+      it('user (ORG_1): SITE_1 x-product=LLMO → 400 missing trial identity (FREE_TRIAL requires trial_email in JWT)', async () => {
         const http = getHttpClient();
         const res = await http.user.get(`/sites/${SITE_1_ID}/llmo/config`, LLMO_HEADER);
         expect(res.status).to.equal(400);
         // Auth passes (ORG_1 owns SITE_1). The FREE_TRIAL entitlement validator runs next
         // and requires a trial_email JWT claim, which the plain user token doesn't carry.
-        expect(res.body.message).to.equal('emailId is required');
+        expect(res.body.message).to.equal('Missing trial identity for organization');
       });
 
       it('user (ORG_1): SITE_3 x-product=LLMO → 403 users belonging (auth denied, wrong org)', async () => {

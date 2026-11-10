@@ -546,11 +546,15 @@ export default class AccessControlUtil {
       throw new EntitlementDenialError('Missing enrollment for site');
     }
 
-    if (entitlement.getTier() === EntitlementModel.TIERS.FREE_TRIAL) {
-      const profile = this.authInfo.getProfile();
+    const isS2SConsumer = this.authInfo?.isS2SConsumer?.() === true;
+    if (entitlement.getTier() === EntitlementModel.TIERS.FREE_TRIAL && !isS2SConsumer) {
+      const profile = this.authInfo.getProfile?.();
+      if (typeof profile?.trial_email !== 'string' || !profile.trial_email.trim()) {
+        throw new EntitlementDenialError('Missing trial identity for organization');
+      }
       const trialUser = await this.TrialUser.findByEmailId(profile.trial_email);
 
-      if (!trialUser && !this.authInfo?.isS2SConsumer?.()) {
+      if (!trialUser) {
         await this.TrialUser.create({
           emailId: profile.trial_email,
           firstName: profile.first_name || '-',
@@ -572,7 +576,7 @@ export default class AccessControlUtil {
     // and doubles as externalUserId. profile.trial_email is the human-readable email used as
     // the legacy DB row selector. Both claims refer to the same identity and are attested by
     // IMS on the same token.
-    } else if (!this.authInfo?.isS2SConsumer?.()) {
+    } else if (!isS2SConsumer) {
       const profile = this.authInfo.getProfile?.();
       if (profile?.email) {
         try {

@@ -62,7 +62,7 @@ const hasElmoTag = (tags) => (tags ?? []).some((tag) => tag.trim().toLowerCase()
 // The org's own member is `enterpriseUser`, not `user`: the route authorizes with
 // `hasAccess(org, '', 'LLMO')`, and ORG_1's LLMO entitlement is FREE_TRIAL, so validateEntitlement
 // looks the caller's TrialUser up by `trial_email` (and creates it when absent). `user` carries no
-// `trial_email`, which makes that create fail with "emailId is required" (answered as a 503).
+// `trial_email`, so its FREE_TRIAL entitlement check denies access before any TrialUser lookup.
 export default function opportunityViewIndexTests(getHttpClient, resetData) {
   /** The raw `brands/all` feed with the index's own eligibility rule applied: the oracle. */
   async function eligibleRawIds() {

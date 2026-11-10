@@ -622,12 +622,28 @@ rate limit, an internal error) keeps its `mapError` response.
 | `SEMRUSH_PROJECTS_BASE_URL` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `baseUrl()` — the Elements API base host (e.g. `https://www.semrush.com`) for regular (IMS-authenticated) callers |
 | `SEO_API_BASE_URL` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `s2sBaseUrl()` — the v4-raw external-api host (`https://api.semrush.com`) used for S2S-consumer calls |
 | `SEMRUSH_ADMIN_ELEMENT_API_KEY` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `buildS2SHeaders()` — the `Apikey` credential used to authenticate S2S-consumer calls to the Elements API |
+| `SEMRUSH_ENTERPRISE_CLIENT_ID` / `SEMRUSH_ENTERPRISE_CLIENT_SECRET` | Separate Vault fields in `dx_mysticat/<env>/api-service` | Enterprise OAuth credentials for Brand Claims response-feed GET and latest-date/run discovery only; never `SEO_CLIENT_ID` / `SEO_CLIENT_SECRET` |
 | `BRAND_CLAIMS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed `ba1264b1` response body read before the transport cancels and fails with 502 |
 | `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES` | Optional environment override; default 24 MiB | Bound on the sum of the per-model `PROMPTS_BY_TOPIC` bodies read for one all-models or multi-model Prompt Rankings request; the model whose body crosses it fails the request with 502 `responseTooLarge` |
 | `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed Prompt Rankings `PROMPTS_BY_TOPIC` response body read per call (one call per model for all-models requests) before the transport cancels and fails with 502 `responseTooLarge` |
 | `BRAND_CLAIMS_MAX_OUTBOUND_BYTES` | Optional environment override; default 5 MiB | Maximum serialized Brand Claims API envelope before the controller fails with 502 |
 
-The Elements transport reuses the same `SEMRUSH_PROJECTS_BASE_URL` already configured for the Serenity (prompts/markets) transport for regular callers. S2S consumers (see [S2S Elements Access](#s2s-elements-access) below) use a different upstream gateway and credential entirely.
+Except for Brand Claims responses, the Elements transport reuses the same `SEMRUSH_PROJECTS_BASE_URL` already configured for the Serenity (prompts/markets) transport for regular callers. S2S consumers (see [S2S Elements Access](#s2s-elements-access) below) use a different upstream gateway and credential entirely.
+
+**Brand Claims response-feed exception:** dated GET and `latest=true` discovery use
+element `ba1264b1-7386-4f84-bed7-ab76f0f8f2b8` through Enterprise Styx OAuth for all
+authorized callers. GET and latest discovery require LLMO product access and
+entitlement before using the shared credential, preserving existing administrator
+access rules. Token exchange is a form-encoded POST to
+`https://api.semrush.com/apis/v4-raw/auth/v0/oauth2/access_token` with the separate
+Enterprise credentials, `grant_type=client_credentials` and explicit
+`scope=enterprise.element-data.read`. Data requests use
+`POST https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0/workspaces/{workspaceId}/products/ai/elements/{elementId}/data`,
+a Bearer token and the unchanged bare payload, not `{ "render_data": payload }`.
+No caller IMS exchange or legacy/PLG credential fallback occurs on that path.
+HEAD uses the existing prompt-usage snapshot instead of this element and remains
+unchanged. See [Serenity architecture](../serenity.md#architecture) for token
+lifetime, timeout and failure behavior.
 
 ### S2S Elements Access
 
@@ -636,7 +652,11 @@ An S2S consumer holding the `brand:read` capability can call all 21 Elements/bra
 1. **Layer 1** (`s2sAuthWrapper`, `src/routes/required-capabilities.js`): the consumer's registered `capabilities` (in its `Consumer` DB row) must include `brand:read` — every one of the 21 routes requires it.
 2. **Layer 2** (`authorizeOrgAccess` in `controllers/elements.js`): the same, **unmodified** `AccessControlUtil.hasAccess(organization)` check a human session-token user goes through. This checks whether the target `:spaceCatId`'s IMS org ID appears in the caller's own JWT `tenants` claim. An S2S consumer must be issued a session token (via `POST /auth/s2s/login`, naming the target customer's `imsOrgId`) for this to succeed — see `docs/s2s/SEMRUSH_SERENITY_ACCESS_GUIDE.md` for the full consumer-facing flow.
 
-Once authorized, the upstream request shape differs from the regular (IMS) path:
+Brand Claims GET/latest additionally supplies the `LLMO` product code to this
+check, enforcing the LLMO product header and entitlement before Enterprise OAuth.
+
+Once authorized, the upstream request shape differs from the regular (IMS) path
+for elements other than the Brand Claims response-feed exception above:
 
 | | Regular (IMS bearer) | S2S consumer |
 |---|---|---|

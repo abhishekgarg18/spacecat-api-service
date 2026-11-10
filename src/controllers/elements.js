@@ -1019,15 +1019,17 @@ async function authorizeOrg(ctx) {
 /**
  * Authorizes the organization and resolves an existing brand owned by it.
  * @param {object} ctx - Request context.
+ * @param {object} [options]
+ * @param {string} [options.productCode] - product entitlement required for this read.
  * @returns {Promise<{brandUuid: string, brand: object} | {error: Response}>}
  */
-async function authorizeBrandAccess(ctx) {
+async function authorizeBrandAccess(ctx, { productCode } = {}) {
   const spaceCatId = ctx?.params?.spaceCatId;
   const brandId = ctx?.params?.brandId;
   if (!isValidUUID(brandId)) {
     return { error: createResponse({ error: 'invalidRequest', message: 'brandId must be a UUID' }, 400) };
   }
-  const access = await authorizeOrgAccess(ctx, { routeLabel: 'elements-route' });
+  const access = await authorizeOrgAccess(ctx, { routeLabel: 'elements-route', productCode });
   if (access.error) {
     return access;
   }
@@ -1935,18 +1937,22 @@ export default function ElementsController(context, log, env) {
     return resolveSemrushImsToken(ctx, log, 'elements', requireImsBearer);
   }
 
-  async function buildService(ctx) {
+  async function buildService(ctx, { enterpriseBrandClaims = false } = {}) {
+    // The response feed uses its own Enterprise machine identity for every caller.
+    // It must not mint/forward IMS tokens or reuse the PLG/admin-key credential.
     // S2S consumers authenticate to the upstream Semrush gateway with an Apikey
     // (SEMRUSH_ADMIN_ELEMENT_API_KEY), not a forwarded IMS bearer token, so skip
     // IMS token resolution entirely for them - requireImsBearer would otherwise
     // reject the S2S JWT (authInfo.getType() === 'jwt', not 'ims').
     const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
-    const imsToken = isS2SConsumer ? undefined : await resolveElementsImsToken(ctx);
+    const imsToken = isS2SConsumer || enterpriseBrandClaims
+      ? undefined : await resolveElementsImsToken(ctx);
     return createElementsService(
       createElementsTransport({
         env,
         imsToken,
         isS2SConsumer,
+        ...(enterpriseBrandClaims && { enterpriseBrandClaims: true }),
         log,
         requestContext: elementsRequestLogContext(ctx, 'elements-controller'),
       }),
@@ -4257,7 +4263,7 @@ export default function ElementsController(context, log, env) {
   const responseFeed = async (ctx, { method = 'GET' } = {}) => {
     const isHead = method === 'HEAD';
     try {
-      let auth = await authorizeBrandAccess(ctx);
+      let auth = await authorizeBrandAccess(ctx, { productCode: isHead ? undefined : 'LLMO' });
       if (auth.error) {
         return auth.error;
       }
@@ -4411,7 +4417,7 @@ export default function ElementsController(context, log, env) {
           'X-Snapshot-Fetched-At': snapshot.fetchedAt,
         });
       }
-      const service = await buildService(ctx);
+      const service = await buildService(ctx, { enterpriseBrandClaims: true });
       if (latest) {
         const selectedProjects = discoveryProjects;
         if (selectedProjects.some((owned) => !hasText(owned.semrushProjectId))) {
@@ -4489,6 +4495,10 @@ export default function ElementsController(context, log, env) {
       }
       return ok(envelope);
     } catch (e) {
+      if (!isHead && e instanceof ElementsTransportError && e.status === 429) {
+        // Retain the feed's deployed 429 contract; OAuth does not use admin-key cooldowns.
+        return mapError(new AdminRateLimitError(e.retryAfter), log, brandClaimsReqCtx(ctx));
+      }
       if (e instanceof ElementsTransportError) {
         const upstreamWorkspaceId = e.workspaceId;
         e.workspaceId = undefined;

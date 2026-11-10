@@ -23,6 +23,7 @@ import sinon from 'sinon';
 import esmock from 'esmock';
 import AccessControlUtil from '../../src/support/access-control-util.js';
 import { StateLayerUnavailableError } from '../../src/support/state-layer-unavailable-error.js';
+import { EntitlementDenialError } from '../../src/support/entitlement-denial-error.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -920,6 +921,38 @@ describe('Access Control Util', () => {
       mockTierClient.checkValidEntitlement.resolves({ entitlement });
 
       await expect(util.validateEntitlement(mockOrg, null, 'llmo')).to.not.be.rejected;
+    });
+
+    [undefined, {}, { trial_email: '' }, { trial_email: '  ' }, { trial_email: 123 }].forEach((profile) => {
+      it(`denies a FREE_TRIAL human with missing trial identity ${JSON.stringify(profile)}`, async () => {
+        mockTierClient.checkValidEntitlement.resolves({
+          entitlement: { getTier: () => 'FREE_TRIAL' },
+        });
+        mockAuthInfo.getProfile.returns(profile);
+        await expect(util.validateEntitlement(mockOrg, null, 'llmo'))
+          .to.be.rejectedWith(EntitlementDenialError, 'Missing trial identity');
+        expect(mockTrialUser.findByEmailId).not.to.have.been.called;
+        expect(mockTrialUser.create).not.to.have.been.called;
+      });
+    });
+
+    it('validates S2S FREE_TRIAL entitlement without requiring a personal trial profile', async () => {
+      mockTierClient.checkValidEntitlement.resolves({
+        entitlement: { getTier: () => 'FREE_TRIAL' },
+      });
+      mockAuthInfo.isS2SConsumer = () => true;
+      mockAuthInfo.getProfile.returns(undefined);
+      await expect(util.validateEntitlement(mockOrg, null, 'llmo')).not.to.be.rejected;
+      expect(mockTierClient.checkValidEntitlement).to.have.been.calledOnce;
+      expect(mockTrialUser.findByEmailId).not.to.have.been.called;
+      expect(mockTrialUser.create).not.to.have.been.called;
+    });
+
+    it('still rejects S2S callers without an organization entitlement', async () => {
+      mockTierClient.checkValidEntitlement.resolves({});
+      mockAuthInfo.isS2SConsumer = () => true;
+      await expect(util.validateEntitlement(mockOrg, null, 'llmo'))
+        .to.be.rejectedWith(EntitlementDenialError, 'Missing entitlement');
     });
 
     it('should throw error when entitlement is missing for organization', async () => {
