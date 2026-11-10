@@ -1,3 +1,10 @@
+## [1.939.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.939.0...v1.939.1) (2026-11-10)
+
+
+### Bug Fixes
+
+* **serenity:** make starter generation observable and recoverable ([#410](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/410)) ([d025b36](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d025b36ce10385e6fb9eae25389731b5390c4b86)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.939.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.938.0...v1.939.0) (2026-11-09)
 
 
