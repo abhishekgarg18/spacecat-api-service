@@ -1,3 +1,10 @@
+## [1.942.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.942.1...v1.942.2) (2026-11-10)
+
+
+### Bug Fixes
+
+* **brand-claims:** use Enterprise OAuth for response feed ([#434](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/434)) ([2806791](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/280679180fc2401550c14a1ee0f2a2c45034cb6c))
+
 ## [1.942.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.942.0...v1.942.1) (2026-11-10)
 
 
