@@ -1,3 +1,10 @@
+# [1.943.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.942.2...v1.943.0) (2026-11-10)
+
+
+### Features
+
+* **llmo:** add Base URL Mystique data-source-status endpoint ([#438](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/438)) ([739cd73](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/739cd73431064b309a07be81d68d9e9a3206805e)), closes [#2192](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/2192) [Hi#level](https://github.com/Hi/issues/level) [mystique#2192](https://github.com/mystique/issues/2192)
+
 ## [1.942.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.942.1...v1.942.2) (2026-11-10)
 
 
