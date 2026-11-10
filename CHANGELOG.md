@@ -1,3 +1,10 @@
+# [1.940.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.939.3...v1.940.0) (2026-11-10)
+
+
+### Features
+
+* **market-signals:** gate Market Signals on a per-brand Brand24 entitlement ([#364](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/364)) ([e5933a5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e5933a514d673b62d6e5e191bfe82d391e5fad39))
+
 ## [1.939.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.939.2...v1.939.3) (2026-11-10)
 
 
