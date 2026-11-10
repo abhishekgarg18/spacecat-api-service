@@ -1,3 +1,10 @@
+## [1.941.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.941.0...v1.941.1) (2026-11-10)
+
+
+### Bug Fixes
+
+* support applyStale in metaconfig updates ([#427](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/427)) ([abb67a1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/abb67a161503fac241b18f9e87d3cd82ca5322bb))
+
 # [1.941.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.940.0...v1.941.0) (2026-11-10)
 
 
