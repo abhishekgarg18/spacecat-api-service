@@ -8738,3 +8738,41 @@ llmo-semrush-data-source-status:
         $ref: './responses.yaml#/404'
     security:
       - api_key: [ ]
+
+llmo-base-url-data-source-status:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  get:
+    tags:
+      - llmo
+    summary: Get the Base URL (onboarding_plg) Mystique data-source cutover status
+    description: |
+      Resolves whether this site has been cut over from DRS to Mystique for the Base URL
+      (onboarding_plg) prompt-generation pipeline. Site-scoped, not brand-scoped, unlike the
+      GSC/semrush/citation_attempt siblings: the flag override is resolved directly against
+      `siteId` rather than a derived brand. Fails closed to `{dataSource: 'drs', readiness:
+      null}` on any error -- a status-check failure must never be the reason the real Prompt
+      Strategy page goes blank. Gated by its own independent flag
+      (`mystique_onboarding_plg_data_source_enabled`).
+
+      Caveat: unlike its three siblings, a `ready` status here does not mean a reader exists
+      that actually serves Base URL prompts from Mystique for real traffic. DRS's real, live
+      Base URL write path is a direct write into this service's own `prompts` table, not a
+      file -- this endpoint exists for parity with the shared dual-flag-gated contract, not
+      because flipping it today cuts over real Base URL traffic for any org.
+    operationId: getBaseUrlMystiqueDataSourceStatus
+    responses:
+      '200':
+        description: Data-source status resolved (fails closed to drs on any internal error; never a 5xx for that reason).
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MystiqueDataSourceStatus'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+    security:
+      - api_key: [ ]

@@ -792,6 +792,8 @@ paths:
     $ref: './llmo-api.yaml#/llmo-gsc-data-source-status'
   /sites/{siteId}/llmo/semrush/data-source-status:
     $ref: './llmo-api.yaml#/llmo-semrush-data-source-status'
+  /sites/{siteId}/llmo/base-url/data-source-status:
+    $ref: './llmo-api.yaml#/llmo-base-url-data-source-status'
   /sites/{siteId}/llmo/personas:
     $ref: './llmo-api.yaml#/llmo-personas'
   /sites/{siteId}/llmo/sheet-data/{dataSource}:

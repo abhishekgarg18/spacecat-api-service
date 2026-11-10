@@ -10851,4 +10851,116 @@ describe('LlmoController', () => {
       expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
     });
   });
+
+  describe('getBaseUrlMystiqueDataSourceStatus', () => {
+    // Unlike the brand-scoped siblings above, this handler never touches `brands`
+    // or `brand_sites` -- onboarding_plg is site-scoped, so it resolves the flag
+    // override directly against `siteId` (the brand_id=site_id impedance match
+    // documented on the handler itself). One table, one fake chain.
+    function createChain({ bare }) {
+      const chain = {};
+      chain.select = sinon.stub().returns(chain);
+      chain.eq = sinon.stub().returns(chain);
+      chain.or = sinon.stub().returns(chain);
+      chain.order = sinon.stub().returns(chain);
+      chain.limit = sinon.stub().returns(chain);
+      chain.in = sinon.stub().returns(chain);
+      chain.then = (resolve) => Promise.resolve(bare).then(resolve);
+      return chain;
+    }
+
+    let featureFlagRows;
+
+    const wireFrom = () => {
+      mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+        if (table === 'feature_flags') {
+          return createChain({ bare: { data: featureFlagRows, error: null } });
+        }
+        throw new Error(`Unexpected table in test: ${table}`);
+      });
+    };
+
+    beforeEach(() => {
+      featureFlagRows = [];
+      wireFrom();
+    });
+
+    it('serves drs when no flag row exists for the site (default, today\'s behavior)', async () => {
+      const result = await controller.getBaseUrlMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+    });
+
+    it('serves drs when the flag is explicitly false', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_onboarding_plg_data_source_enabled', flag_value: false, brand_id: null,
+      }];
+      wireFrom();
+
+      const result = await controller.getBaseUrlMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+    });
+
+    it('serves mystique as ready when the org-level flag is on', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_onboarding_plg_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      wireFrom();
+
+      const result = await controller.getBaseUrlMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({ dataSource: 'mystique', readiness: { status: 'ready' } });
+    });
+
+    it('respects a site-level override of the org-level flag (brand_id = siteId)', async () => {
+      featureFlagRows = [
+        {
+          id: 'ff-org', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_onboarding_plg_data_source_enabled', flag_value: true, brand_id: null,
+        },
+        {
+          id: 'ff-site', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_onboarding_plg_data_source_enabled', flag_value: false, brand_id: TEST_SITE_ID,
+        },
+      ];
+      wireFrom();
+
+      const result = await controller.getBaseUrlMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+    });
+
+    it('fails closed to drs when PostgREST is unavailable, never a 503', async () => {
+      mockDataAccess.services.postgrestClient = undefined;
+
+      const result = await controller.getBaseUrlMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+    });
+
+    it('fails closed to drs when the feature-flags read itself rejects', async () => {
+      mockDataAccess.services.postgrestClient.from = sinon.stub().callsFake((table) => {
+        if (table === 'feature_flags') {
+          throw new Error('simulated feature_flags outage');
+        }
+        throw new Error(`Unexpected table in test: ${table}`);
+      });
+
+      const result = await controller.getBaseUrlMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+      expect(mockLog.error).to.have.been.called;
+    });
+
+    it('respects the shared getSiteAndValidateLlmo guard (403 when access is denied, zero storage I/O)', async () => {
+      const deniedController = controllerWithAccessDenied(mockContext);
+
+      const result = await deniedController.getBaseUrlMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(403);
+      expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
+    });
+  });
 });

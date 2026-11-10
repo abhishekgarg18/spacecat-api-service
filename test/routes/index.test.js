@@ -1447,6 +1447,7 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/llmo/gsc/admin-refresh-status',
       'GET /sites/:siteId/llmo/citation-attempt/data-source-status',
       'GET /sites/:siteId/llmo/semrush/data-source-status',
+      'GET /sites/:siteId/llmo/base-url/data-source-status',
       'POST /sites/:siteId/llmo/personas',
       'GET /sites/:siteId/llmo/config',
       'PATCH /sites/:siteId/llmo/config',

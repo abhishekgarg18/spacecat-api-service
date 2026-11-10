@@ -588,6 +588,7 @@ const routeFacsCapabilities = {
       'GET /sites/:siteId/llmo/gsc/data-source-status': 'llmo/can_view',
       'GET /sites/:siteId/llmo/citation-attempt/data-source-status': 'llmo/can_view',
       'GET /sites/:siteId/llmo/semrush/data-source-status': 'llmo/can_view',
+      'GET /sites/:siteId/llmo/base-url/data-source-status': 'llmo/can_view',
       'GET /sites/:siteId/llmo/probes/edge-optimize': 'llmo/can_view',
       'GET /sites/:siteId/llmo/questions': 'llmo/can_view',
       'GET /sites/:siteId/llmo/rationale': 'llmo/can_view',

@@ -3091,6 +3091,84 @@ function LlmoController(ctx) {
     }
   };
 
+  // Base URL (onboarding_plg)'s own readiness-status endpoint. Deliberately NOT a
+  // byte-for-byte copy of getGscMystiqueDataSourceStatus/
+  // getSemrushMystiqueDataSourceStatus/getCitationAttemptMystiqueDataSourceStatus's
+  // brand-resolution shape above: those three pipelines are brand-scoped (a flag
+  // override can differ per brand under one org), but onboarding_plg's own Mystique
+  // producer is SITE-scoped -- its facts carry `scope.site_id`, not `scope.brand_id`,
+  // and `_resolve_data_folder_for_site(site_id)`
+  // (onboarding_plg_prompts_projector_config.py, mystique repo) is a direct
+  // single-site lookup with no multi-site-brand refusal to mirror. Flag storage
+  // itself has no site-level override column (feature-flags-storage.js's
+  // `readFeatureFlagScopes`/`resolveFlagRowForBrand` key only on `brand_id` or the
+  // org row), so this handler reuses the identical `brand_id=site_id` impedance
+  // match the mystique-side wiring already uses (onboarding_plg's own real-cutover
+  // call site passes `brand_id=site_id` into `project_real_cutover_market_workbook`,
+  // mystique PR #2192) -- resolving the flag override directly against `siteId`
+  // rather than resolving a `brands` row at all. This also means the
+  // `multi_site_brand` ambiguity bucket every sibling reports cannot occur here by
+  // construction, so it is intentionally absent from this handler's readiness
+  // reasons, not an oversight. `missing_data_folder` is not reachable here for the
+  // same reason as every sibling: `getSiteAndValidateLlmo` already requires
+  // `llmoConfig.dataFolder` before this handler runs. `no_fact_computed`/
+  // `stale_fact` are not implemented here either, same follow-up gap as GSC.
+  //
+  // Flag name: `mystique_onboarding_plg_data_source_enabled`, product `LLMO`, per
+  // the design doc's one-flag-per-pipeline decision (§3.1) -- matches the flag name
+  // already wired into mystique's own `_ONBOARDING_PLG_REAL_CUTOVER_CONFIG`
+  // (`data_source_flag_name`, mystique PR #2192).
+  //
+  // Scope-correction caveat (carried over from the mystique-side PR description):
+  // this endpoint reporting `{ dataSource: 'mystique', readiness: { status: 'ready' } }`
+  // does NOT mean a reader exists that actually serves Base URL prompts from
+  // Mystique's file for real traffic. DRS's real, live Base URL write path is a
+  // direct `POST /orgs/{orgId}/prompts` write into this very service's own
+  // `prompts` table (`llmo-data-retrieval-service`'s `prompt_generation_base_url`
+  // provider, `save_prompts_to_spacecat_v2`), not a SharePoint/Excel/Helix file --
+  // there is no file-based "DRS real path" for this pipeline to hand off to, unlike
+  // GSC/semrush/citation_attempt. This handler exists so the shared dual-flag-gated
+  // status contract is uniform across all four pipelines (a known seam for a future
+  // reader/writer), not because flipping it today would cut over real Base URL
+  // traffic for any org.
+  const getBaseUrlMystiqueDataSourceStatus = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    const fallbackToDrs = () => ok({ dataSource: 'drs', readiness: null });
+    try {
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        return siteValidation;
+      }
+      const { site } = siteValidation;
+      const organizationId = site.getOrganizationId();
+      const postgrestClient = context.dataAccess?.services?.postgrestClient;
+      if (!postgrestClient?.from || !organizationId) {
+        // No Postgres configured for this deployment -- the flag can never
+        // be set here, so this is exactly today's DRS behavior, not an error.
+        return fallbackToDrs();
+      }
+
+      const scopes = await readFeatureFlagScopes({
+        organizationId,
+        product: 'LLMO',
+        flagName: 'mystique_onboarding_plg_data_source_enabled',
+        postgrestClient,
+      });
+
+      // siteId stands in for brandId here -- see the handler comment above.
+      const flagRow = resolveFlagRowForBrand(scopes, siteId);
+      if (flagRow?.flag_value !== true) {
+        return fallbackToDrs();
+      }
+
+      return ok({ dataSource: 'mystique', readiness: { status: 'ready' } });
+    } catch (error) {
+      log.error(`Error computing onboarding_plg data-source status for site ${siteId}: ${error.message}`);
+      return fallbackToDrs();
+    }
+  };
+
   // Pipelines whose dismiss/approve write-back (patchLlmoDataRow below) can redirect
   // to Mystique's own real-cutover file once a brand is confirmed cut over
   // (mysticat-architecture#207 item 3 -- "no Mystique write-back entry point yet").
@@ -3106,6 +3184,19 @@ function LlmoController(ctx) {
   // any future sheet -- always uses the caller-requested DRS path unchanged, with
   // no resolver call at all: synthetic_personas is not migrated to Mystique and
   // must never be looked up here.
+  //
+  // onboarding_plg (Base URL) is DELIBERATELY left out of this map, unlike its
+  // dual-flag-gated read sibling getBaseUrlMystiqueDataSourceStatus above. For the
+  // three pipelines in this map, "cut over" really does mean DRS's own real
+  // counterpart is the same kind of file this redirect points at, so a redirected
+  // write is merely dormant risk while both flags stay off. For Base URL, DRS's real
+  // counterpart is a `prompts` table row (see the handler comment above), so adding
+  // an entry here would make a confirmed-cutover dismiss/approve write land in a
+  // SharePoint file nothing downstream ever reads -- a silently broken write, not an
+  // inert one, the moment both flags are set for any org (including a personal
+  // sandbox one). project-elmo-ui also has no Base URL write-back caller yet, so
+  // this is a real decision to revisit once Base URL's actual write-back target
+  // (most likely a `prompts` table PATCH) is designed, not an oversight.
   //
   // `realDataSource`/`realSheetType` mirror each pipeline's own
   // `_<pipeline>_real_cutover_config()` in mystique (`llmo_<pipeline>_projector.py`)
@@ -3313,6 +3404,7 @@ function LlmoController(ctx) {
     getGscAdminRefreshStatus,
     getCitationAttemptMystiqueDataSourceStatus,
     getSemrushMystiqueDataSourceStatus,
+    getBaseUrlMystiqueDataSourceStatus,
     patchLlmoDataRow,
     addCustomPersona,
     getLlmoRationale,

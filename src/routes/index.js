@@ -747,6 +747,7 @@ export default function getRouteHandlers(
     'GET /sites/:siteId/llmo/gsc/admin-refresh-status': llmoController.getGscAdminRefreshStatus,
     'GET /sites/:siteId/llmo/citation-attempt/data-source-status': llmoController.getCitationAttemptMystiqueDataSourceStatus,
     'GET /sites/:siteId/llmo/semrush/data-source-status': llmoController.getSemrushMystiqueDataSourceStatus,
+    'GET /sites/:siteId/llmo/base-url/data-source-status': llmoController.getBaseUrlMystiqueDataSourceStatus,
     'POST /sites/:siteId/llmo/personas': llmoController.addCustomPersona,
     'GET /sites/:siteId/llmo/config': llmoController.getLlmoConfig,
     'PATCH /sites/:siteId/llmo/config': llmoController.updateLlmoConfig,
