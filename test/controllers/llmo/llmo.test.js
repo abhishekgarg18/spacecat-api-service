@@ -10309,6 +10309,127 @@ describe('LlmoController', () => {
     });
   });
 
+  describe('postGscAdminRefresh / getGscAdminRefreshStatus', () => {
+    // A thin, authenticated proxy (mysticat-architecture "GSC: bulk Mystique
+    // enrollment + admin on-demand real-cutover refresh" plan, Phase 2). These
+    // tests cover ONLY the controller's own job -- site/LLMO access + admin-tier
+    // gating, then delegation -- by stubbing out gsc-admin-refresh.js's own S2S
+    // call to Mystique (covered independently by
+    // test/controllers/llmo/gsc-admin-refresh.test.js).
+    let handleGscAdminRefreshStub;
+    let handleGscAdminRefreshStatusStub;
+    let adminRefreshControllerFactory;
+    let adminController;
+
+    before(async () => {
+      handleGscAdminRefreshStub = sinon.stub();
+      handleGscAdminRefreshStatusStub = sinon.stub();
+      adminRefreshControllerFactory = await esmock('../../../src/controllers/llmo/llmo.js', {
+        '../../../src/controllers/llmo/gsc-admin-refresh.js': {
+          handleGscAdminRefresh: (...args) => handleGscAdminRefreshStub(...args),
+          handleGscAdminRefreshStatus: (...args) => handleGscAdminRefreshStatusStub(...args),
+        },
+        '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
+        '../../../src/support/cached-response.js': mockCachedResponse,
+        ...getCommonMocks(),
+      });
+    });
+
+    beforeEach(() => {
+      handleGscAdminRefreshStub.reset();
+      handleGscAdminRefreshStatusStub.reset();
+      adminController = adminRefreshControllerFactory(mockContext);
+    });
+
+    it('postGscAdminRefresh validates site+LLMO access, requires admin, then delegates', async () => {
+      handleGscAdminRefreshStub.resolves({ status: 202, json: async () => ({ scan_id: 's1' }) });
+
+      const result = await adminController.postGscAdminRefresh(mockContext);
+
+      expect(handleGscAdminRefreshStub).to.have.been.calledOnce;
+      const [calledContext, calledSite] = handleGscAdminRefreshStub.firstCall.args;
+      expect(calledContext).to.equal(mockContext);
+      expect(calledSite.getId()).to.equal(TEST_SITE_ID);
+      expect(result.status).to.equal(202);
+    });
+
+    it('getGscAdminRefreshStatus validates site+LLMO access, requires admin, then delegates', async () => {
+      handleGscAdminRefreshStatusStub.resolves({ status: 200, json: async () => ({ status: 'written' }) });
+
+      const result = await adminController.getGscAdminRefreshStatus(mockContext);
+
+      expect(handleGscAdminRefreshStatusStub).to.have.been.calledOnce;
+      expect(result.status).to.equal(200);
+    });
+
+    it('postGscAdminRefresh returns an internal server error when the proxy throws unexpectedly', async () => {
+      handleGscAdminRefreshStub.rejects(new Error('boom'));
+
+      const result = await adminController.postGscAdminRefresh(mockContext);
+
+      expect(result.status).to.equal(500);
+      expect(mockLog.error).to.have.been.called;
+    });
+
+    it('getGscAdminRefreshStatus returns an internal server error when the proxy throws unexpectedly', async () => {
+      handleGscAdminRefreshStatusStub.rejects(new Error('boom'));
+
+      const result = await adminController.getGscAdminRefreshStatus(mockContext);
+
+      expect(result.status).to.equal(500);
+      expect(mockLog.error).to.have.been.called;
+    });
+
+    it('respects the shared getSiteAndValidateLlmo guard (403 when site access is denied, zero delegation)', async () => {
+      const deniedController = controllerWithAccessDenied(mockContext);
+
+      const postResult = await deniedController.postGscAdminRefresh(mockContext);
+      const statusResult = await deniedController.getGscAdminRefreshStatus(mockContext);
+
+      expect(postResult.status).to.equal(403);
+      expect(statusResult.status).to.equal(403);
+      expect(handleGscAdminRefreshStub).to.not.have.been.called;
+      expect(handleGscAdminRefreshStatusStub).to.not.have.been.called;
+    });
+
+    describe('when the caller has site access but is not an administrator', () => {
+      let nonAdminController;
+
+      before(async () => {
+        const LlmoControllerNonAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
+          '../../../src/controllers/llmo/gsc-admin-refresh.js': {
+            handleGscAdminRefresh: (...args) => handleGscAdminRefreshStub(...args),
+            handleGscAdminRefreshStatus: (...args) => handleGscAdminRefreshStatusStub(...args),
+          },
+          '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, false, false),
+          '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
+          '../../../src/support/cached-response.js': mockCachedResponse,
+          ...getCommonMocks(),
+        });
+        nonAdminController = LlmoControllerNonAdmin;
+      });
+
+      it('postGscAdminRefresh returns 403 and never calls the proxy', async () => {
+        const result = await nonAdminController(mockContext).postGscAdminRefresh(mockContext);
+
+        expect(result.status).to.equal(403);
+        const body = await result.json();
+        expect(body.message).to.equal('Only administrators can request a GSC admin refresh');
+        expect(handleGscAdminRefreshStub).to.not.have.been.called;
+      });
+
+      it('getGscAdminRefreshStatus returns 403 and never calls the proxy', async () => {
+        const result = await nonAdminController(mockContext).getGscAdminRefreshStatus(mockContext);
+
+        expect(result.status).to.equal(403);
+        const body = await result.json();
+        expect(body.message).to.equal('Only administrators can view GSC admin refresh status');
+        expect(handleGscAdminRefreshStatusStub).to.not.have.been.called;
+      });
+    });
+  });
+
   describe('getCitationAttemptMystiqueDataSourceStatus', () => {
     // Same fake PostgREST query-builder chain as getGscMystiqueDataSourceStatus's
     // own suite above -- every storage function this handler composes bare-`await`s

@@ -740,6 +740,11 @@ export default function getRouteHandlers(
     'PATCH /sites/:siteId/llmo/data/:dataSource/row': llmoController.patchLlmoDataRow,
     'PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row': llmoController.patchLlmoDataRow,
     'GET /sites/:siteId/llmo/gsc/data-source-status': llmoController.getGscMystiqueDataSourceStatus,
+    // Admin-only real-cutover refresh proxy to Mystique's own control API (gated by
+    // hasAdminAccess() in the controller — see src/routes/facs-capabilities.js
+    // INTERNAL_ROUTES for the FACS-bypass rationale).
+    'POST /sites/:siteId/llmo/gsc/admin-refresh': llmoController.postGscAdminRefresh,
+    'GET /sites/:siteId/llmo/gsc/admin-refresh-status': llmoController.getGscAdminRefreshStatus,
     'GET /sites/:siteId/llmo/citation-attempt/data-source-status': llmoController.getCitationAttemptMystiqueDataSourceStatus,
     'GET /sites/:siteId/llmo/semrush/data-source-status': llmoController.getSemrushMystiqueDataSourceStatus,
     'POST /sites/:siteId/llmo/personas': llmoController.addCustomPersona,

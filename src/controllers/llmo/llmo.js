@@ -123,6 +123,10 @@ import {
   handleRequestBrandClaims,
 } from './brand-claims.js';
 import {
+  handleGscAdminRefresh,
+  handleGscAdminRefreshStatus,
+} from './gsc-admin-refresh.js';
+import {
   handleBrandClaimsDismissalAction,
   handleBrandClaimsDismissals,
 } from './brand-claims-dismissals.js';
@@ -2868,6 +2872,59 @@ function LlmoController(ctx) {
     }
   };
 
+  // Admin on-demand GSC real-cutover refresh (mysticat-architecture "GSC: bulk
+  // Mystique enrollment + admin on-demand real-cutover refresh" plan, Phase 2;
+  // mystique PR #2155). A thin, authenticated proxy: this repo's job is to
+  // authenticate/authorize the HUMAN caller (site access + admin tier) and relay a
+  // sanitized response; Mystique owns the actual scan trigger, cooldown, and
+  // real-cutover write, gated by its own admin-only `CAP_GSC_REAL_CUTOVER_REFRESH`
+  // capability. See gsc-admin-refresh.js for the S2S call to Mystique itself.
+  //
+  // Admin-tier gate (not just LLMO site access): matches the existing
+  // `patchLlmoCdnLogsFilter` convention in this controller (hasAdminAccess() +
+  // forbidden()) -- there is no dedicated S2S/internal capability for this route,
+  // it is intentionally reachable only by an authenticated SpaceCat admin session
+  // (per the design doc, "any admin session" is the authorization model; it is NOT
+  // restricted to a named-user allowlist).
+  const postGscAdminRefresh = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    try {
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        return siteValidation;
+      }
+      if (!accessControlUtil.hasAdminAccess()) {
+        return forbidden('Only administrators can request a GSC admin refresh');
+      }
+      const { site } = siteValidation;
+      return await handleGscAdminRefresh(context, site);
+    } catch (error) {
+      log.error(`Error requesting GSC admin refresh for site ${siteId}: ${error.message}`);
+      return internalServerError('Unable to request a GSC admin refresh');
+    }
+  };
+
+  // Poll endpoint for the admin refresh triggered above -- same admin-tier gate.
+  const getGscAdminRefreshStatus = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    try {
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        return siteValidation;
+      }
+      if (!accessControlUtil.hasAdminAccess()) {
+        return forbidden('Only administrators can view GSC admin refresh status');
+      }
+      const { site } = siteValidation;
+      return await handleGscAdminRefreshStatus(context, site);
+    } catch (error) {
+      log.error(`Error getting GSC admin refresh status for site ${siteId}: ${error.message}`);
+      return internalServerError('Unable to get GSC admin refresh status');
+    }
+  };
+
   // citation_attempt's own readiness-status endpoint, mirroring
   // getGscMystiqueDataSourceStatus above exactly (same shared flag
   // infrastructure, same fail-closed-to-drs contract, same
@@ -3253,6 +3310,8 @@ function LlmoController(ctx) {
     offboardCustomer,
     queryFiles,
     getGscMystiqueDataSourceStatus,
+    postGscAdminRefresh,
+    getGscAdminRefreshStatus,
     getCitationAttemptMystiqueDataSourceStatus,
     getSemrushMystiqueDataSourceStatus,
     patchLlmoDataRow,

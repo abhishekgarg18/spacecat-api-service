@@ -262,6 +262,12 @@ export const INTERNAL_ROUTES = [
   'GET /organizations/:organizationId/permission/audit-logs',
   'GET /product/capabilities',
   'GET /user/capabilities/:resourceId',
+  // GSC admin on-demand real-cutover refresh: a thin proxy to Mystique's own
+  // admin-only control-plane endpoint (S2S client_credentials bearer minted
+  // internally). Gated by hasAdminAccess() in the controller — never S2S;
+  // automated consumers must not be able to trigger a real-cutover write.
+  'POST /sites/:siteId/llmo/gsc/admin-refresh',
+  'GET /sites/:siteId/llmo/gsc/admin-refresh-status',
 ];
 
 /**

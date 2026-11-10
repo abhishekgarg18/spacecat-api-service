@@ -155,6 +155,11 @@ const routeFacsCapabilities = {
     'PATCH /sites/:siteId/:auditType', // hasAdminAccess (sites-audits-toggle)
     'POST /sites/:siteId/site-enrollments', // hasEntitlementCreateAccess (admin || S2S cap)
     'POST /sites/:siteId/entitlements', // hasEntitlementCreateAccess (admin || S2S cap)
+    // GSC admin on-demand real-cutover refresh — proxies to Mystique's own
+    // admin-only control-plane endpoint server-to-server (IMS S2S bearer); not a
+    // customer FACS surface (CAP_GSC_REAL_CUTOVER_REFRESH on the Mystique side).
+    'POST /sites/:siteId/llmo/gsc/admin-refresh', // hasAdminAccess (postGscAdminRefresh)
+    'GET /sites/:siteId/llmo/gsc/admin-refresh-status', // hasAdminAccess (getGscAdminRefreshStatus)
     // Prompt-suggestion schedule (re-)provisioning — admin-or-S2S (dedicated
     // promptSuggestionSchedule:write capability); not a customer FACS surface.
     'POST /sites/:siteId/prompt-suggestion-schedules', // authorizeWrite (admin || S2S cap)
