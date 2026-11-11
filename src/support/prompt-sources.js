@@ -35,6 +35,17 @@
 export const TRACKED_PROMPT_SOURCES = [
   'gsc',
   'base_url',
+  // Mystique's own onboarding_plg (Base URL) prompt-generation pipeline writes
+  // under this DISTINCT source, never 'base_url' itself -- the two coexist as
+  // separate rows under the shared (brand_id, lower(text), sorted_regions,
+  // source) uniqueness key, so DRS's existing 'base_url' writes are never
+  // disrupted. Which one a customer actually sees is a read-time decision
+  // (see resolveOnboardingPlgEffectiveSource in controllers/llmo/llmo.js),
+  // not a write-time replacement -- the DRS-to-Mystique cutover for this
+  // pipeline runs both sources in parallel with an instant, no-deploy
+  // fallback back to 'base_url', per the one non-negotiable requirement in
+  // mysticat-architecture products/llmo/mystique-drs-ui-source-cutover.md §1.
+  'base_url_mystique',
   'citation_attempt',
   'strategy-chat',
   'semrush',

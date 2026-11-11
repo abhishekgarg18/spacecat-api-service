@@ -40,6 +40,7 @@ describe('prompt-sources (SITES-47870 write chokepoint)', () => {
     expect(TRACKED_PROMPT_SOURCES).to.have.members([
       'gsc',
       'base_url',
+      'base_url_mystique',
       'citation_attempt',
       'strategy-chat',
       'semrush',

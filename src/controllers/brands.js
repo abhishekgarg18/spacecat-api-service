@@ -117,7 +117,9 @@ import {
   withSerenityState,
   getBrandProvisioningState,
   isProvisioningAttemptStale,
+  getBrandBaseSiteId,
 } from '../support/brands-storage.js';
+import { readFeatureFlagScopes, resolveFlagRowForBrand } from '../support/feature-flags-storage.js';
 import { PROVISION_WORKSPACE_JOB_TYPE } from '../support/serenity/handlers/provision-workspace-job.js';
 import { createBrandSiteAmbiguityResponse } from '../support/brand-site-ambiguity.js';
 import {
@@ -868,6 +870,57 @@ function BrandsController(ctx, log, env) {
 
   // ── Brand-scoped prompts CRUD (Aurora) ──
 
+  // Base URL (onboarding_plg)'s DRS-to-Mystique cutover runs both sources in
+  // parallel in the `prompts` table (see TRACKED_PROMPT_SOURCES's own comment
+  // in prompt-sources.js): DRS keeps writing 'base_url' unchanged, and
+  // Mystique's own writer calls the generation-envelope endpoint with the new
+  // 'base_url_mystique' source, independently reconciled per source (the
+  // `wrpc_apply_prompt_generation` RPC scopes expiry to one source, so one
+  // never touches the other's rows). Nothing distinguishes the two to a
+  // customer by default -- without this resolver, BOTH sources' rows would
+  // appear in the same brand's unfiltered prompt listing the moment Mystique
+  // starts writing, doubling what a customer sees. This resolves to exactly
+  // one member of that pair to exclude, reusing the identical dual-flag gate
+  // `getBaseUrlMystiqueDataSourceStatus` (llmo.js) already uses for the
+  // admin-visible data-source-status endpoint, so the two can never disagree
+  // about whether a given site is cut over -- and the flip back to DRS is the
+  // same instant, no-deploy flag flip either one reads.
+  //
+  // Returns the source to EXCLUDE from an unfiltered brand prompt listing, or
+  // null when the caller already requested an explicit `source` filter (an
+  // explicit ask is never overridden). Fails closed to excluding
+  // 'base_url_mystique' (today's exact behavior for every real org, since
+  // nothing has ever written that source yet) on any resolution error -- a
+  // flag-lookup failure must never be the reason a customer's real Base URL
+  // prompts go missing.
+  const resolveOnboardingPlgExcludedSource = async ({
+    requestedSource, organizationId, brandUuid, postgrestClient: client,
+  }) => {
+    if (hasText(requestedSource)) {
+      return null;
+    }
+    try {
+      const siteId = await getBrandBaseSiteId(organizationId, brandUuid, client);
+      if (siteId == null) {
+        return 'base_url_mystique';
+      }
+      const scopes = await readFeatureFlagScopes({
+        organizationId,
+        product: 'LLMO',
+        flagName: 'mystique_onboarding_plg_data_source_enabled',
+        postgrestClient: client,
+      });
+      // siteId stands in for brandId here -- see getBaseUrlMystiqueDataSourceStatus's
+      // own comment (llmo.js) for the brand_id=site_id impedance match this
+      // pipeline uses throughout, since it is site-scoped, not brand-scoped.
+      const flagRow = resolveFlagRowForBrand(scopes, siteId);
+      return flagRow?.flag_value === true ? 'base_url' : 'base_url_mystique';
+    } catch (error) {
+      log.error(`Error resolving onboarding_plg effective prompt source for brand ${brandUuid}: ${error.message}`);
+      return 'base_url_mystique';
+    }
+  };
+
   const listPromptsByBrand = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
     const {
@@ -911,6 +964,13 @@ function BrandsController(ctx, log, env) {
         return notFound(`Brand not found: ${brandId}`);
       }
 
+      const excludeSource = await resolveOnboardingPlgExcludedSource({
+        requestedSource: source,
+        organizationId: spaceCatId,
+        brandUuid,
+        postgrestClient,
+      });
+
       const result = await listPrompts({
         organizationId: spaceCatId,
         brandId: brandUuid,
@@ -921,6 +981,7 @@ function BrandsController(ctx, log, env) {
         region,
         origin,
         source,
+        excludeSource: excludeSource ?? undefined,
         sort,
         order,
         limit,

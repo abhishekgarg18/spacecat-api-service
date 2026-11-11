@@ -1251,6 +1251,126 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(500);
     });
 
+    describe('onboarding_plg DRS-vs-Mystique parallel source resolution', () => {
+      const makeChain = (bare) => {
+        const chain = {};
+        chain.select = sandbox.stub().returns(chain);
+        chain.eq = sandbox.stub().returns(chain);
+        chain.neq = sandbox.stub().returns(chain);
+        chain.or = sandbox.stub().returns(chain);
+        chain.order = sandbox.stub().returns(chain);
+        chain.overlaps = sandbox.stub().returns(chain);
+        chain.contains = sandbox.stub().returns(chain);
+        chain.range = sandbox.stub().resolves(bare);
+        chain.maybeSingle = sandbox.stub().resolves(bare);
+        chain.then = (resolve) => Promise.resolve(bare).then(resolve);
+        return chain;
+      };
+
+      let promptsChain;
+      let brandSiteId;
+      let featureFlagRows;
+      let featureFlagsShouldThrow;
+
+      const wireFrom = () => {
+        promptsChain = makeChain({
+          data: [], error: null, count: 0,
+        });
+        mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+          if (table === 'prompts') {
+            return promptsChain;
+          }
+          if (table === 'brands') {
+            return makeChain({
+              data: { id: BRAND_UUID, site_id: brandSiteId ?? null }, error: null,
+            });
+          }
+          if (table === 'feature_flags') {
+            if (featureFlagsShouldThrow) {
+              throw new Error('simulated feature_flags outage');
+            }
+            return makeChain({ data: featureFlagRows, error: null });
+          }
+          return makeChain({ data: null, error: null });
+        });
+      };
+
+      beforeEach(() => {
+        brandSiteId = null;
+        featureFlagRows = [];
+        featureFlagsShouldThrow = false;
+        wireFrom();
+      });
+
+      const list = async (rawQueryString) => brandsController.listPromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        invocation: { event: { rawQueryString } },
+        dataAccess: mockDataAccess,
+      });
+
+      it('excludes base_url_mystique by default when the brand has no primary site (today\'s behavior, every real org)', async () => {
+        const response = await list(undefined);
+
+        expect(response.status).to.equal(200);
+        expect(promptsChain.neq).to.have.been.calledWith('source_canonical', 'base-url-mystique');
+        // getBrandBaseSiteId resolves null, so this never needed the flag at all.
+        expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.calledWith('feature_flags');
+      });
+
+      it('excludes base_url_mystique when the brand has a site but the flag is off', async () => {
+        brandSiteId = 'site-without-cutover';
+        wireFrom();
+
+        const response = await list(undefined);
+
+        expect(response.status).to.equal(200);
+        expect(promptsChain.neq).to.have.been.calledWith('source_canonical', 'base-url-mystique');
+      });
+
+      it('excludes base_url instead when the site-keyed flag override is on', async () => {
+        brandSiteId = 'site-with-cutover';
+        featureFlagRows = [{
+          id: 'ff-1',
+          organization_id: ORGANIZATION_ID,
+          product: 'LLMO',
+          flag_name: 'mystique_onboarding_plg_data_source_enabled',
+          flag_value: true,
+          brand_id: brandSiteId,
+        }];
+        wireFrom();
+
+        const response = await list(undefined);
+
+        expect(response.status).to.equal(200);
+        expect(promptsChain.neq).to.have.been.calledWith('source_canonical', 'base-url');
+        expect(promptsChain.neq).to.not.have.been.calledWith('source_canonical', 'base-url-mystique');
+      });
+
+      it('never applies the exclusion when the caller explicitly requests a source', async () => {
+        const response = await list('source=base_url');
+
+        expect(response.status).to.equal(200);
+        expect(promptsChain.eq).to.have.been.calledWith('source_canonical', 'base-url');
+        expect(promptsChain.neq).to.not.have.been.calledWith('source_canonical', 'base-url-mystique');
+        expect(promptsChain.neq).to.not.have.been.calledWith('source_canonical', 'base-url');
+        // An explicit source request never even resolves the brand's site.
+        expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.calledWith('feature_flags');
+      });
+
+      it('fails closed to excluding base_url_mystique when the feature-flags read throws', async () => {
+        brandSiteId = 'site-with-cutover';
+        featureFlagsShouldThrow = true;
+        wireFrom();
+
+        const response = await list(undefined);
+
+        expect(response.status).to.equal(200);
+        expect(promptsChain.neq).to.have.been.calledWith('source_canonical', 'base-url-mystique');
+        expect(loggerStub.error).to.have.been.called;
+      });
+    });
+
     it('getPromptByBrandAndId returns 403 when user lacks access', async () => {
       const authContextUser = {
         attributes: {

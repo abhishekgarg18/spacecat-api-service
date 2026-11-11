@@ -912,6 +912,13 @@ export async function applyPromptGeneration({
  * @param {string} [params.source] - Filter by source, matched on the
  * `source_canonical` generated column: `citation-attempt` also matches rows
  * stored as `citation_attempt` (drift spellings fold together, case-insensitive).
+ * @param {string} [params.excludeSource] - Exclude one source (same
+ * `source_canonical` match/fold as `source`). Ignored when `source` is also
+ * set (an explicit single-source request is never narrowed further). Used to
+ * resolve a DRS-vs-Mystique parallel-write pair (e.g. onboarding_plg's
+ * `base_url` / `base_url_mystique`) down to exactly one member for an
+ * unfiltered listing — see `resolveOnboardingPlgExcludedSource` in
+ * `controllers/brands.js`.
  * @param {string} [params.sort] - Sort column (topic, prompt, category, origin,
  * source, status, updatedAt)
  * @param {string} [params.order] - Sort direction (asc, desc). Default desc
@@ -931,6 +938,7 @@ export async function listPrompts({
   region,
   origin,
   source,
+  excludeSource,
   sort,
   order,
   limit = 100,
@@ -1054,6 +1062,10 @@ export async function listPrompts({
       // or `Citation_Attempt`). Fold the query-param value with the same transform
       // (`foldSourceValue` — the single definition) so the two sides align.
       baseQuery = baseQuery.eq('source_canonical', foldSourceValue(source));
+    } else if (hasText(excludeSource)) {
+      // Only applied when no explicit `source` was requested -- see the
+      // param's own doc comment above.
+      baseQuery = baseQuery.neq('source_canonical', foldSourceValue(excludeSource));
     }
 
     if (hasText(region)) {
