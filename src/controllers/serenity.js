@@ -73,7 +73,7 @@ import { collectAliasNames } from '../support/serenity/brand-aliases.js';
 import { ORIGIN_VALUE } from '../support/serenity/prompt-tags.js';
 import { readFeatureFlag } from '../support/feature-flags-storage.js';
 import {
-  isServerOwnedCsvImportOutcome, logCsvImportStatus, reportCsvImport,
+  isServerOwnedCsvImportOutcome, logCsvImportStatus, reportCsvImport, resolveCsvImportEnrichment,
 } from '../support/serenity/csv-import-alerts.js';
 import {
   BULK_TAGS_JOB_TYPE,
@@ -1435,17 +1435,14 @@ function SerenityController(context, log, env) {
         });
         return createResponse({ error: 'invalidRequest', message: 'Invalid CSV import report' }, 400);
       }
-      const organization = await ctx.dataAccess.Organization.findById(ctx.params.spaceCatId);
-      const brand = await loadBrand(ctx, auth.brandUuid);
-      const enrichment = {
+      // Name lookups are best-effort: a failed lookup must never drop the
+      // failure report itself, and the IDs are always recorded.
+      const enrichment = await resolveCsvImportEnrichment({ dataAccess: ctx.dataAccess, log }, {
         orgId: ctx.params.spaceCatId,
-        orgName: organization?.getName?.() || 'unknown',
         brandId: auth.brandUuid,
-        brandName: brand?.getName?.() || 'unknown',
-        workspaceMode: auth.mode,
-        callerId: trustedProfileCallerId(ctx) || 'unknown',
-        source: 'client',
-      };
+        authMode: auth.mode,
+        csvImportCallerId: trustedProfileCallerId(ctx),
+      }, 'client');
       if (report.kind === 'failed' || report.kind === 'pending') {
         await reportCsvImport(report, enrichment, ctx.env || env, log, ctx);
       } else {
@@ -3282,6 +3279,13 @@ function SerenityController(context, log, env) {
       });
     }
     if (hasOperationId && response?.status >= 500) {
+      // Resolve org/brand names so a failed upload is always attributable.
+      // Lookups are best-effort and never throw (the 5xx may itself be a DB failure).
+      const enrichment = await resolveCsvImportEnrichment({ dataAccess: ctx?.dataAccess, log }, {
+        orgId: ctx?.params?.spaceCatId,
+        brandId: ctx?.params?.brandId,
+        csvImportCallerId: trustedProfileCallerId(ctx),
+      }, 'server');
       await reportCsvImport({
         schemaVersion: 1,
         kind: 'failed',
@@ -3289,15 +3293,7 @@ function SerenityController(context, log, env) {
         path: ctx?.multipartFormData?.file ? 'async' : 'sync',
         outcome: 'serverBusy',
         httpStatus: response.status,
-      }, {
-        orgId: ctx?.params?.spaceCatId,
-        brandId: ctx?.params?.brandId,
-        orgName: 'unknown',
-        brandName: 'unknown',
-        workspaceMode: 'unknown',
-        callerId: 'unknown',
-        source: 'server',
-      }, ctx?.env || env, log);
+      }, enrichment, ctx?.env || env, log);
     }
     return response;
   };

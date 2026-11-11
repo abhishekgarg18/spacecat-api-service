@@ -1389,6 +1389,73 @@ describe('SerenityController', () => {
       expect(requestLog).to.equal(undefined);
     });
 
+    it('records resolved org and brand names on a server 5xx failure', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      handlers.handleCreatePrompts.rejects(new Error('database failure'));
+      const ctx = fakeContext({
+        data: { prompts: [{ text: 'CSV-correlated prompt' }] },
+      });
+      ctx.dataAccess.Organization.findById = sinon.stub().resolves({ getName: () => 'Acme Org' });
+      ctx.dataAccess.Brand.findById = sinon.stub().resolves({ getName: () => 'Acme Brand' });
+      ctx.request = {
+        url: `https://api.example/v2/orgs/${ORG}/brands/${BRAND}/serenity/prompts?serenityImportOperation=12345678-1234-1234-1234-123456789012`,
+      };
+
+      const response = await controller.createPrompts(ctx);
+
+      expect(response.status).to.equal(500);
+      expect(ctx.dataAccess.Organization.findById.calledWith(ORG)).to.equal(true);
+      expect(ctx.dataAccess.Brand.findById.calledWith(BRAND)).to.equal(true);
+      const failure = log.error.getCalls().find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_FAILED');
+      expect(failure.args[1]).to.include({
+        orgId: ORG, orgName: 'Acme Org', brandId: BRAND, brandName: 'Acme Brand', source: 'server', httpStatus: 500,
+      });
+    });
+
+    it('still records the server 5xx failure with IDs when name lookups fail', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      handlers.handleCreatePrompts.rejects(new Error('database failure'));
+      const ctx = fakeContext({
+        data: { prompts: [{ text: 'CSV-correlated prompt' }] },
+      });
+      ctx.dataAccess.Organization.findById = sinon.stub().rejects(new Error('db down'));
+      ctx.dataAccess.Brand.findById = sinon.stub().rejects(new Error('db down'));
+      ctx.request = {
+        url: `https://api.example/v2/orgs/${ORG}/brands/${BRAND}/serenity/prompts?serenityImportOperation=12345678-1234-1234-1234-123456789012`,
+      };
+
+      expect((await controller.createPrompts(ctx)).status).to.equal(500);
+      const failure = log.error.getCalls().find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_FAILED');
+      expect(failure.args[1]).to.include({ orgId: ORG, brandId: BRAND, source: 'server' });
+      expect(log.warn.calledWith('SERENITY_CSV_IMPORT_ORG_ENRICHMENT_FAILED')).to.equal(true);
+      expect(log.warn.calledWith('SERENITY_CSV_IMPORT_BRAND_ENRICHMENT_FAILED')).to.equal(true);
+    });
+
+    it('keeps a client failure report when the org name lookup throws', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'failed',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'sync',
+          outcome: 'serverBusy',
+        },
+      });
+      // authorize() loads the org first; only the later name lookup fails.
+      const orgLookup = sinon.stub().rejects(new Error('db down'));
+      orgLookup.onFirstCall().resolves({ getId: () => ORG });
+      ctx.dataAccess.Organization.findById = orgLookup;
+
+      expect((await controller.reportPromptCsvImport(ctx)).status).to.equal(202);
+      const failure = log.error.getCalls().find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_FAILED');
+      expect(failure.args[1]).to.include({ orgId: ORG, source: 'client' });
+      expect(failure.args[1].brandId).to.be.a('string');
+    });
+
     it('correlates sync tag-list requests from the query without passing telemetry to the tag handler', async () => {
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
