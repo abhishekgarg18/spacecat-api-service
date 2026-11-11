@@ -1,3 +1,10 @@
+## [1.946.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.946.0...v1.946.1) (2026-11-11)
+
+
+### Bug Fixes
+
+* **serenity:** capture org and brand names on CSV import failure reports ([#430](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/430)) ([7c2f8b8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7c2f8b8699d427442c539c1e0ff34d9fcb3277d0))
+
 # [1.946.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.945.1...v1.946.0) (2026-11-11)
 
 
