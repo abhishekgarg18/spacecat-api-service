@@ -2987,6 +2987,7 @@ function LlmoController(ctx) {
   const getCitationAttemptMystiqueDataSourceStatus = async (context) => {
     const { log } = context;
     const { siteId } = context.params;
+    const { brandId: requestedBrandId } = context.data || {};
     const fallbackToDrs = () => ok({ dataSource: 'drs', readiness: null });
     try {
       const siteValidation = await getSiteAndValidateLlmo(context);
@@ -3016,19 +3017,22 @@ function LlmoController(ctx) {
         log.error(`Error resolving brand for citation_attempt data-source status, site ${siteId}: ${error.message}`);
         return fallbackToDrs();
       }
-      const brandId = binding.count === 1 ? binding.brand?.id : null;
+      const resolved = await resolveBrandIdForSiteStatus({
+        organizationId, siteId, binding, requestedBrandId, postgrestClient,
+      });
 
-      const flagRow = resolveFlagRowForBrand(scopes, brandId ?? undefined);
+      const flagRow = resolveFlagRowForBrand(scopes, resolved.brandId ?? undefined);
       if (flagRow?.flag_value !== true) {
         return fallbackToDrs();
       }
 
-      // Cut over, but this site's brand can't be uniquely identified -- the
-      // same ambiguity bucket as a brand mapping to multiple sites, from the
-      // reader's perspective.
-      if (!brandId) {
-        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      // Cut over, but this site's brand can't be resolved to a single identity --
+      // see resolveBrandIdForSiteStatus's own doc comment for the two distinct
+      // reasons this can happen.
+      if (!resolved.brandId) {
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: resolved.reason } });
       }
+      const { brandId } = resolved;
 
       let siteIdsForBrand;
       try {
