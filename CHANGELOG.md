@@ -1,3 +1,10 @@
+# [1.946.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.945.1...v1.946.0) (2026-11-11)
+
+
+### Features
+
+* LLMO-9733 add explicit AI Visibility site-only scope ([#448](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/448)) ([074e34a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/074e34aa77535ad03bfdfc2b812738e076a39144)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.945.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.945.0...v1.945.1) (2026-11-11)
 
 
