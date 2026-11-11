@@ -96,8 +96,11 @@ state-access-mappings:
       A POST `409` permits one additional role lookup and PATCH only if a nonblank
       role is present. An absent role or any failure is surfaced without another POST
       or a retry loop. A conflict alone does not prove membership.
-      Missing/parent workspaces or active org/group grants return `409` before
-      either mutation because inherited recipient access cannot be resolved.
+      Missing/parent workspaces return `409` before either mutation.
+      Org/group grants do not block direct-user synchronization. State-layer
+      authorization remains the additive union of applicable org, group and user
+      grants; Semrush synchronization projects the direct user's saved role only
+      and does not compute or propagate that union.
       Grant/upgrade preflight validation failures return `400` or `409`, missing client
       configuration returns `503`, and lookup failures return `502` without changing
       capabilities. For reductions and revokes, the local update is authoritative before
@@ -113,8 +116,8 @@ state-access-mappings:
       or identity issues requiring manual cleanup, `503` for missing configuration,
       or `502` for lookup/upstream failures. Org/group subjects are not propagated to Semrush.
       If the Semrush client is not configured, the request returns `503` before
-      any grant/upgrade write. External Editor/Deployer role equivalence and recipient
-      JWT/inherited access are not yet verified.
+      any grant/upgrade write. Recipient JWT-wide grants are not read or projected
+      into the direct Semrush role.
 
       **Brand-user capability notification:** a fresh LLMO `user` + `brand` binding
       triggers an email using the configured Post Office template after all
@@ -343,7 +346,7 @@ state-access-mapping-by-id:
       role still returns `412`. This is not a cross-system transaction.
       The same preflight `409`, saved-but-unsynchronized `502` and direct-user-only
       limitations described for POST apply. Equal capability sets reconcile through
-      the grant path and repeat membership and inheritance checks. A strict
+      the grant path and repeat membership and workspace checks. A strict
       capability-subset reduction persists locally before Semrush preflight and
       reconciles through cleanup-only synchronization. Cleanup may remove a member or
       lower an existing known Semrush role, but never adds a missing member or
@@ -356,7 +359,7 @@ state-access-mapping-by-id:
       reduction was saved is an equal-set request and follows the grant path.
       If cleanup fails after a saved reduction, reconcile Semrush manually or use
       DELETE if all access should be removed. An identical PATCH retry may be denied
-      for an offboarded recipient or deleted/inherited brand; it is not a guaranteed
+      for an offboarded recipient or deleted brand; it is not a guaranteed
       cleanup retry. DELETE remains cleanup-only and can be retried after failure.
 
       For LLMO user-to-brand mappings, IMS must confirm the recipient's membership
@@ -436,7 +439,7 @@ state-access-mapping-by-id:
       '409':
         description: >-
           The stored LLMO brand-user mapping has a non-canonical recipient IMS ID,
-          an unsafe/missing workspace, or unresolved inherited access during sync.
+          or an unsafe/missing workspace during sync.
           Grants/upgrades are not persisted when their preflight fails; cleanup of
           reductions may return this status after the local save. The response identifies the mapping.
         content:

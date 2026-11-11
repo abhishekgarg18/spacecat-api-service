@@ -136,9 +136,9 @@ describe('state mapping role validation and sync lifecycle', () => {
   });
 
   ['createMapping', 'adminCreateMapping', 'patchMapping'].forEach((handler) => {
-    it(`${handler} fails preflight before either mutation when inherited access is unsafe`, async () => {
+    it(`${handler} fails preflight before either mutation when the workspace is unsafe`, async () => {
       row.granted_capabilities = [];
-      prepare.rejects(new BrandRoleSyncError(409, 'Inherited brand access cannot be safely synchronized'));
+      prepare.rejects(new BrandRoleSyncError(409, 'Brand workspace must not be the organization parent workspace'));
       const res = await Controller(ctx)[handler](ctx);
       expect(res.status).to.equal(409);
       expect(stubs.create.called).to.equal(false);
@@ -165,7 +165,6 @@ describe('state mapping role validation and sync lifecycle', () => {
       [503, 'Semrush role synchronization is not configured'],
       [409, 'Brand has no active Semrush sub-workspace'],
       [409, 'Recipient has no valid IMS email address'],
-      [409, 'Inherited brand access cannot be safely synchronized'],
       [502, 'IMS or DB lookup failed'],
     ].forEach(([status, message]) => {
       it(`${handler} persists reduction before failed preflight: ${message}`, async () => {

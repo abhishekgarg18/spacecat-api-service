@@ -13,7 +13,6 @@
 import { hasText, isValidEmail } from '@adobe-aem-sites/spacecat-shared-utils';
 import { isLlmoBrandUser } from './brand-user-notification.js';
 import { getBrandById } from './brands-storage.js';
-import { listFacsAccessMappings } from './state-access-mapping-utils.js';
 import { getExactRole } from './product-role-resolver.js';
 import { IMS_ID_RE } from '../utils/ims.js';
 
@@ -77,18 +76,6 @@ export async function prepareBrandRoleSync(ctx, row, { cleanup = false } = {}) {
     }
     if (workspaceId === organization.getSemrushWorkspaceId?.()) {
       throw new BrandRoleSyncError(409, 'Brand workspace must not be the organization parent workspace');
-    }
-    const bindings = isCleanup ? [] : await listFacsAccessMappings(pg, {
-      imsOrgId: row.ims_org_id,
-      product: row.product,
-      resourceType: 'brand',
-      resourceId: row.resource_id,
-      requireComplete: true,
-      limit: 500,
-    });
-    if (bindings.some((binding) => binding.subject_type !== 'user'
-      && (binding.granted_capabilities ?? []).length > 0)) {
-      throw new BrandRoleSyncError(409, 'Inherited brand access cannot be safely synchronized');
     }
     const profile = await ctx.imsClient.getImsAdminProfile(row.subject_id);
     const email = profile?.email?.trim();

@@ -101,6 +101,7 @@ function expectMappingDto(m) {
 async function seedMapping({
   id,
   subjectId,
+  subjectType = 'user',
   resourceId = BRAND_1_ID,
   grantedCapabilities = LLMO_CAPS,
 }) {
@@ -113,7 +114,7 @@ async function seedMapping({
     },
     body: JSON.stringify({
       id,
-      subject_type: 'user',
+      subject_type: subjectType,
       subject_id: subjectId,
       resource_type: 'brand',
       resource_id: resourceId,
@@ -198,6 +199,59 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
     });
 
     afterEach(() => sandbox.restore());
+
+    describe('additive brand role synchronization', () => {
+      before(() => resetData());
+      after(() => resetData());
+
+      it('upgrades a direct user alongside additive org and group grants without changing them', async () => {
+        const http = getHttpClient();
+        const inheritedIds = [
+          'aa000006-0000-4000-8000-000000000006',
+          'aa000007-0000-4000-8000-000000000007',
+        ];
+        await seedMapping({
+          id: inheritedIds[0],
+          subjectType: 'group',
+          subjectId: '987654321',
+          grantedCapabilities: ['llmo/can_view'],
+        });
+        await seedMapping({
+          id: inheritedIds[1],
+          subjectType: 'org',
+          subjectId: ORG_1_IMS_ORG_ID,
+          grantedCapabilities: LLMO_ADMIN_CAPS,
+        });
+        const subjectId = 'additiveupgrade@AdobeID';
+        const created = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId,
+          resourceType: 'brand',
+          resourceId: BRAND_1_ID,
+          grantedCapabilities: ['llmo/can_view'],
+        });
+        expect(created.status).to.equal(201);
+        const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: LLMO_CAPS,
+          updatedAt: created.body.updatedAt,
+        });
+        expect(patched.status).to.equal(200);
+        expect(patched.body.grantedCapabilities).to.have.members(LLMO_CAPS);
+        expect(semrushRbacMock.requests.at(-1).method).to.equal('PATCH');
+        expect(semrushRbacMock.requests.at(-1).body).to.deep.equal({
+          member: 'additiveupgrade@example.com',
+          role: 'role/workspace/editor',
+        });
+        const listed = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${BRAND_1_ID}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items.find(({ id }) => id === inheritedIds[0]).grantedCapabilities)
+          .to.deep.equal(['llmo/can_view']);
+        expect(listed.body.items.find(({ id }) => id === inheritedIds[1]).grantedCapabilities)
+          .to.have.members(LLMO_ADMIN_CAPS);
+      });
+    });
 
     describe('best-effort brand-user notification', () => {
       before(() => resetData());

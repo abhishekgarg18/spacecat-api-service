@@ -21,7 +21,6 @@ describe('direct brand Semrush role synchronization', () => {
   let prepare;
   let sandbox;
   let findBrand;
-  let listBindings;
   let ctx;
   let row;
   let client;
@@ -30,9 +29,6 @@ describe('direct brand Semrush role synchronization', () => {
     const module = await esmock('../../src/support/brand-role-sync.js', {
       '../../src/support/brands-storage.js': {
         getBrandById: (...args) => findBrand(...args),
-      },
-      '../../src/support/state-access-mapping-utils.js': {
-        listFacsAccessMappings: (...args) => listBindings(...args),
       },
     });
     prepare = module.prepareBrandRoleSync;
@@ -43,12 +39,11 @@ describe('direct brand Semrush role synchronization', () => {
     findBrand = sandbox.stub().resolves({
       status: 'active', semrushSubWorkspaceId: 'brand-workspace',
     });
-    listBindings = sandbox.stub().resolves([]);
     ctx = {
       env: {},
       log: { warn: sandbox.stub(), error: sandbox.stub() },
       dataAccess: {
-        services: { postgrestClient: {} },
+        services: { postgrestClient: { from: sandbox.stub().throws(new Error('Direct sync must not query other bindings')) } },
         Organization: {
           findByImsOrgId: sandbox.stub().resolves({
             getId: () => 'organization-id',
@@ -194,9 +189,7 @@ describe('direct brand Semrush role synchronization', () => {
       const synchronize = await prepare(ctx, row);
       expect(client.addMembers.called).to.equal(false);
       expect(findBrand.calledOnceWithExactly('organization-id', 'brand-id', ctx.dataAccess.services.postgrestClient)).to.equal(true);
-      expect(listBindings.firstCall.args[1]).to.include({
-        imsOrgId: 'org@AdobeOrg', product: 'LLMO', resourceId: 'brand-id', requireComplete: true,
-      });
+      expect(ctx.dataAccess.services.postgrestClient.from.called).to.equal(false);
       await synchronize();
       const roles = {
         'brand-admin': 'admin',
@@ -359,21 +352,22 @@ describe('direct brand Semrush role synchronization', () => {
     });
   });
 
-  ['org', 'group'].forEach((subjectType) => {
-    it(`blocks ${subjectType} inheritance before direct grant`, async () => {
-      listBindings.resolves([{
-        subject_type: subjectType, granted_capabilities: ['llmo/can_view'],
-      }]);
-      await expect(prepare(ctx, row)).to.be.rejectedWith('Inherited brand access');
-      expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+  it('updates a direct Viewer to Editor without querying inherited grants', async () => {
+    row.granted_capabilities = getProductRoles('LLMO')
+      .find(({ id }) => id === 'brand-editor').capabilities;
+    client.getMemberRole.resolves({
+      status: 200, data: { data: { role: 'role/workspace/viewer' } },
     });
+    await (await prepare(ctx, row))();
+    expect(client.updateMemberRole.calledOnceWithExactly('brand-workspace', 'member@example.com', 'role/workspace/editor')).to.equal(true);
+    expect(ctx.dataAccess.services.postgrestClient.from.called).to.equal(false);
+    expect(client.addMembers.called).to.equal(false);
   });
 
   [[], ['llmo/can_view']].forEach((capabilities) => {
     it(`cleans up ${capabilities.length ? 'a saved reduction' : 'a revoke'} despite deleted brand and inherited access`, async () => {
       row.granted_capabilities = capabilities;
       findBrand.resolves({ status: 'deleted', semrushSubWorkspaceId: 'brand-workspace' });
-      listBindings.rejects(new Error('Grant discovery must not run for cleanup'));
       if (capabilities.length) {
         client.getMemberRole.resolves({
           status: 200,
@@ -381,7 +375,7 @@ describe('direct brand Semrush role synchronization', () => {
         });
       }
       await (await prepare(ctx, row, { cleanup: true }))();
-      expect(listBindings.called).to.equal(false);
+      expect(ctx.dataAccess.services.postgrestClient.from.called).to.equal(false);
       const cleanupApplied = capabilities.length
         ? client.updateMemberRole.calledOnce
         : client.removeMembers.calledOnce;
@@ -413,8 +407,7 @@ describe('direct brand Semrush role synchronization', () => {
     expect(client.updateMemberRole.called).to.equal(false);
   });
 
-  it('ignores empty inherited bindings but does not use caller group/JWT capabilities', async () => {
-    listBindings.resolves([{ subject_type: 'group', granted_capabilities: [] }]);
+  it('does not use caller group/JWT capabilities for direct synchronization', async () => {
     ctx.attributes = {
       authInfo: {
         getProfile: () => {
@@ -434,12 +427,11 @@ describe('direct brand Semrush role synchronization', () => {
     await expect(prepare(ctx, row)).to.be.rejectedWith('valid IMS email');
   });
 
-  ['organization', 'brand', 'grants', 'profile'].forEach((boundary) => {
+  ['organization', 'brand', 'profile'].forEach((boundary) => {
     it(`surfaces ${boundary} preflight failures without unsafe diagnostics`, async () => {
       const stubs = {
         organization: ctx.dataAccess.Organization.findByImsOrgId,
         brand: findBrand,
-        grants: listBindings,
         profile: ctx.imsClient.getImsAdminProfile,
       };
       stubs[boundary].rejects(new Error('token=private-email@example.com'));

@@ -243,17 +243,18 @@ Workspace resolution uses the tenant-scoped brand's
 `brands.semrush_sub_workspace_id`, never the organization's parent
 `semrushWorkspaceId`. Recipient email comes from IMS Admin profile, not input.
 Missing/deleted/unbound brands or a parent-workspace binding return `409` before
-either grant/upgrade write. Complete state-layer discovery rejects any active org/group
-inheritance on that brand with `409` before grants/upgrades; the service cannot determine
-which groups the recipient belongs to, so a group row is conservatively blocking.
+either grant/upgrade write. Org/group bindings do not block direct-user synchronization:
+state-layer authorization remains the additive union of applicable org, group and user grants.
 Org/group mutations remain local state operations (with the same exact-role
-validation for LLMO) and are **not propagated to Semrush**. The recipient's JWT-wide FACS grants are not available
+validation for LLMO) and are **not propagated to Semrush**. Semrush synchronization
+projects the direct user's saved role, not the effective capability union.
+The recipient's JWT-wide FACS grants are not available
 here; the caller's JWT is never substituted for them.
 
 After grant/upgrade preflight, capabilities persist first and remain authoritative.
 Strict capability-subset PATCH reductions and DELETE always persist locally before
 Semrush preflight, and do not require IMS recipient membership to remove local access.
-Equal PATCH sets use grant-path reconciliation, repeating membership and inheritance
+Equal PATCH sets use grant-path reconciliation, repeating membership and workspace
 checks so an identical retry can recover a failed grant or upgrade. Only a request
 that strictly reduces the currently stored capabilities uses cleanup-only reconciliation;
 an identical retry after a persisted reduction follows the grant path.
@@ -269,7 +270,7 @@ an explicit `502` with the mapping ID, not success or automatic rollback.
 For failed grants/upgrades, repeat the identical request to reconcile.
 After a saved reduction, reconcile Semrush manually, or use DELETE if all access
 should be removed. An identical reduction retry requires grant preflight and can
-be denied for offboarded recipients or deleted/inherited brands. DELETE remains
+be denied for offboarded recipients or deleted brands. DELETE remains
 cleanup-only and can be retried after failure. POST exact retries return
 `200` without rewriting/notifying; another existing role still returns `409`.
 PATCH can reconcile an identical stored role despite a stale `updatedAt`, without
