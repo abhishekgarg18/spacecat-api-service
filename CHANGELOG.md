@@ -1,3 +1,10 @@
+## [1.943.6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.5...v1.943.6) (2026-11-11)
+
+
+### Bug Fixes
+
+* **llmo:** split multi-brand-per-site readiness for citation_attempt too ([#446](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/446)) ([d6dc093](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d6dc09321170e302fbff7acb7dbd8f1d99543391)), closes [#439](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/439) [#439](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/439) [#439](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/439) [Hi#level](https://github.com/Hi/issues/level) [#439](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/439) [#439](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/439) [#397](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/397) [#439](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/439) [Adobe-AEM-Sites/mystique#2188](https://github.com/Adobe-AEM-Sites/mystique/issues/2188) [project-elmo-ui#702](https://github.com/project-elmo-ui/issues/702) [#439](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/439)
+
 ## [1.943.5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.4...v1.943.5) (2026-11-11)
 
 
