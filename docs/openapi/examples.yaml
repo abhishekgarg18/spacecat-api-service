@@ -4365,3 +4365,155 @@ V2PromptDeletionSummary:
     prompt: 3400
     market: 50
     deactivate: 50
+
+SerenityProjectListSameLocation:
+  summary: Two projects on US/English with the same name (org on serenity_v2, after P6)
+  value:
+    items:
+      - semrushProjectId: 6b0f3c2e-8d1a-4c7e-9a52-3f1d2e4c5b60
+        id: 0193a7c2-5f10-7b3e-8a41-2c6d9e0f1a2b
+        brandId: 7a1c6f1e-3b2d-4c5e-9f0a-1b2c3d4e5f60
+        name: US-en
+        geoTargetId: 2840
+        languageCode: en
+        semrushWorkspaceId: 9c2e4a1b-7d3f-4e5a-8b6c-0d1e2f3a4b5c
+        workspaceName: Acme
+        siteId: 5e0b9f7a-2c41-4d8e-b6a3-0f1e2d3c4b5a
+        status: live
+        isPaused: false
+        capabilities: { canEdit: true, canDelete: true }
+        isDefault: true
+        promptsCount: 120
+        modelsCount: 4
+        domain: acme.com
+        primaryUrl: acme.com
+        createdAt: '2026-10-01T09:30:00Z'
+        updatedAt: '2026-10-01T09:30:00Z'
+      - semrushProjectId: 1d4e7a90-2b3c-4f5e-8a6b-7c8d9e0f1a2b
+        id: 0193a7c2-6a21-7c4f-9b52-3d7e0f1a2b3c
+        brandId: 7a1c6f1e-3b2d-4c5e-9f0a-1b2c3d4e5f60
+        name: US-en
+        geoTargetId: 2840
+        languageCode: en
+        semrushWorkspaceId: 9c2e4a1b-7d3f-4e5a-8b6c-0d1e2f3a4b5c
+        workspaceName: Acme
+        siteId: 8a1b2c3d-4e5f-4a6b-9c7d-0e1f2a3b4c5d
+        status: draft
+        isPaused: false
+        capabilities: { canEdit: true, canDelete: true }
+        isDefault: false
+        promptsCount: 0
+        modelsCount: 4
+        domain: acme.com
+        primaryUrl: acme.com/shop
+        createdAt: '2026-11-12T14:05:00Z'
+        updatedAt: '2026-11-12T14:05:00Z'
+
+SerenityCreateProjectRequestWithName:
+  summary: Create a project with a name and an existing Site
+  value:
+    operationId: 3f6a2b1c-9d8e-4f7a-b6c5-d4e3f2a1b0c9
+    name: US-en shop
+    market: US
+    languageCode: en
+    siteId: 8a1b2c3d-4e5f-4a6b-9c7d-0e1f2a3b4c5d
+    brandNames: [Acme]
+
+SerenityErrorSliceExists:
+  summary: A live project of the brand already has this location and language (org without serenity_v2, or before P6)
+  value:
+    error: sliceExists
+    message: A project for this location and language already exists for the brand.
+
+SerenityErrorProjectNotFound:
+  summary: Not a live project of this brand
+  value:
+    error: projectNotFound
+    message: Project not found.
+
+SerenityErrorLocationRouteDeprecated:
+  summary: Location-addressed request from an organization on serenity_v2
+  value:
+    error: locationRouteDeprecated
+    message: This organization addresses projects by semrushProjectId. Use the projects routes.
+    details:
+      replacement: /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/projects
+
+SerenityCreateProjectResponseWithPromptGeneration:
+  summary: Project created; starter-prompt generation started
+  value:
+    semrushProjectId: 1d4e7a90-2b3c-4f5e-8a6b-7c8d9e0f1a2b
+    id: 0193a7c2-6a21-7c4f-9b52-3d7e0f1a2b3c
+    brandId: 7a1c6f1e-3b2d-4c5e-9f0a-1b2c3d4e5f60
+    name: US-en shop
+    geoTargetId: 2840
+    languageCode: en
+    semrushWorkspaceId: 9c2e4a1b-7d3f-4e5a-8b6c-0d1e2f3a4b5c
+    workspaceName: Acme
+    siteId: 8a1b2c3d-4e5f-4a6b-9c7d-0e1f2a3b4c5d
+    status: draft
+    isPaused: false
+    capabilities: { canEdit: true, canDelete: true }
+    isDefault: false
+    promptsCount: 0
+    modelsCount: 4
+    domain: acme.com
+    primaryUrl: acme.com/shop
+    createdAt: '2026-11-12T14:05:00Z'
+    updatedAt: '2026-11-12T14:05:00Z'
+    promptGeneration:
+      jobId: 4c2b8e1a-7f3d-4a9b-8e6c-1d2f3a4b5c6d
+      status: provisioning
+      reused: false
+
+SerenityProjectDetailLive:
+  summary: A live project with its AIO readiness
+  value:
+    semrushProjectId: 6b0f3c2e-8d1a-4c7e-9a52-3f1d2e4c5b60
+    id: 0193a7c2-5f10-7b3e-8a41-2c6d9e0f1a2b
+    brandId: 7a1c6f1e-3b2d-4c5e-9f0a-1b2c3d4e5f60
+    name: US-en
+    geoTargetId: 2840
+    languageCode: en
+    semrushWorkspaceId: 9c2e4a1b-7d3f-4e5a-8b6c-0d1e2f3a4b5c
+    workspaceName: Acme
+    siteId: 5e0b9f7a-2c41-4d8e-b6a3-0f1e2d3c4b5a
+    status: live
+    isPaused: false
+    capabilities: { canEdit: true, canDelete: false }
+    isDefault: true
+    promptsCount: 120
+    modelsCount: 4
+    publishPending: false
+    domain: acme.com
+    primaryUrl: acme.com
+    createdAt: '2026-10-01T09:30:00Z'
+    updatedAt: '2026-10-01T09:30:00Z'
+    initialized: true
+
+SerenityUpdateProjectRequestRename:
+  summary: Rename a project
+  value:
+    name: US-en outlet
+
+SerenityDefaultProjectSet:
+  summary: Make a project the brand's default
+  value:
+    semrushProjectId: 6b0f3c2e-8d1a-4c7e-9a52-3f1d2e4c5b60
+
+SerenityDefaultProjectClear:
+  summary: Clear the brand's default project
+  value:
+    semrushProjectId: null
+
+SerenityErrorRateLimited:
+  summary: Too many project creates, renames or deletes for the organization
+  value:
+    error: rateLimited
+    message: Too many project changes for this organization. Retry later.
+    retryable: true
+
+SerenityErrorNotOriginalRequester:
+  summary: Re-authorization by a user who did not start the job
+  value:
+    message: Only the original requester may re-authenticate this job

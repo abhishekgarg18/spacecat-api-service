@@ -565,16 +565,24 @@ v2-serenity-prompts:
     security:
       - session_token: []
     parameters:
+      - name: semrushProjectId
+        in: query
+        required: false
+        description: >-
+          Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
+        schema: { type: string, minLength: 1, maxLength: 256 }
       - name: geoTargetId
         in: query
-        required: true
+        required: false
+        description: >-
+          Google Ads Geo Target ID for the slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema: { type: integer, minimum: 1 }
-        description: Google Ads Geo Target ID for the slice.
       - name: languageCode
         in: query
-        required: true
+        required: false
+        description: >-
+          BCP-47 primary subtag (lowercase) for the slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema: { type: string, pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$' }
-        description: BCP-47 primary subtag (lowercase) for the slice.
       - name: page
         in: query
         required: false
@@ -633,6 +641,7 @@ v2-serenity-prompts:
           Sort direction for `sort`; defaults to `desc` (newest first). Ignored
           when `sort` is omitted.
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Prompts retrieved successfully.
         content:
@@ -723,6 +732,7 @@ v2-serenity-prompts:
         multipart/form-data:
           schema: { $ref: './schemas.yaml#/SerenityPromptCsvImportRequest' }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Bulk create completed (mixed success allowed).
         content:
@@ -825,8 +835,9 @@ v2-serenity-prompts-finalize:
       are terminal failures, not indefinitely pending acceptance.
 
       The project for each slice is resolved through the same org/brand/workspace
-      authorization used by prompt creation. The body carries only
-      (geoTargetId, languageCode), never a caller-supplied project or workspace id.
+      authorization used by prompt creation. Each slice names its project by
+      (geoTargetId, languageCode) or, from WP 1, by `semrushProjectId`, which must be
+      a live project of the path brand; a caller-supplied workspace id is never accepted.
       The optional `serenityImportOperation` query parameter is correlation-only
       metadata for a synchronous CSV publication attempt; it does not affect
       publication or idempotency behavior.
@@ -849,6 +860,7 @@ v2-serenity-prompts-finalize:
         application/json:
           schema: { $ref: './schemas.yaml#/SerenityFinalizePromptsRequest' }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: >
           Finalize attempted for every requested slice (per-slice outcomes;
@@ -927,6 +939,7 @@ v2-serenity-prompt-by-id:
         application/json:
           schema: { $ref: './schemas.yaml#/SerenityUpdatePromptRequest' }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Prompt updated successfully.
         content:
@@ -988,6 +1001,7 @@ v2-serenity-prompts-bulk-delete:
         application/json:
           schema: { $ref: './schemas.yaml#/SerenityBulkDeletePromptsRequest' }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: >-
           Bulk-delete completed. `publishPending: true` means deletion is staged but not confirmed live.
@@ -1070,6 +1084,7 @@ v2-serenity-prompts-bulk-tags:
             selected:
               $ref: './examples.yaml#/SerenityBulkTagsSelectedRequest'
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Idempotent replay of an unexpired request.
         content:
@@ -1306,6 +1321,7 @@ v2-serenity-market-generation:
             existingMarket:
               $ref: './examples.yaml#/serenity-starter-generation-request'
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Saved completed result or explicit blocked outcome without a job.
         content:
@@ -1369,6 +1385,7 @@ v2-serenity-market-generation-job-by-id:
     security:
       - session_token: []
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Job status (result when COMPLETED / error when FAILED).
         content:
@@ -1428,6 +1445,7 @@ v2-serenity-market-generation-job-reauth:
         description: The re-minted Semrush promise token (when the client forwards one).
         schema: { type: string }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '202':
         description: Re-authentication accepted; the job was re-enqueued.
         content:
@@ -1479,6 +1497,7 @@ v2-serenity-markets:
     security:
       - session_token: []
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Markets retrieved successfully.
         content:
@@ -1514,6 +1533,7 @@ v2-serenity-markets:
         application/json:
           schema: { $ref: './schemas.yaml#/SerenityCreateMarketRequest' }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '201':
         description: Market created — async publish requested or pending after conflict; DB row written.
         content:
@@ -1575,6 +1595,7 @@ v2-serenity-market-default:
             set: { $ref: './examples.yaml#/SerenityDefaultMarketSet' }
             clear: { $ref: './examples.yaml#/SerenityDefaultMarketClear' }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: The normalized default market, or both fields null after clearing.
         content:
@@ -1662,6 +1683,7 @@ v2-serenity-market-by-slice:
     security:
       - session_token: []
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Market resolved successfully.
         content:
@@ -1694,6 +1716,7 @@ v2-serenity-market-by-slice:
     security:
       - session_token: []
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '204':
         description: Market removed (or never existed; idempotent).
       '400': { $ref: './responses.yaml#/400' }
@@ -1711,6 +1734,471 @@ v2-serenity-market-by-slice:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
+
+# ─── Projects (WP 1 "Markets become projects", LLMO-9084) ────────────────────
+# Contract (CT-API) published before the implementation (P3). Until P3 ships,
+# these operations carry the `serenity-projects` tag and are not served.
+# Design: mysticat-architecture products/abv/abv-aio-markets-become-projects-delivery.md, section 3.
+
+v2-serenity-projects:
+  parameters: &serenityProjectBrandPathParameters
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID).
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID).
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity-projects]
+    summary: List the brand's projects (planned, WP 1)
+    description: |
+      **Not implemented yet** (WP 1, P3, LLMO-9084). Lists the brand's live Semrush
+      projects, identified by `semrushProjectId`. Location and language are
+      attributes: the optional `geoTargetId` + `languageCode` filter (both or
+      neither) narrows the list and can return several projects for orgs on
+      `serenity_v2`. Project names may repeat, as in Semrush; clients that show
+      projects with the same name add a suffix such as "(1)", "(2)".
+      Answers for every Serenity organization, with or without `serenity_v2`.
+      A brand without a Semrush sub-workspace returns an empty list. No pagination.
+    operationId: listSerenityProjects
+    x-implementation-status: planned
+    security:
+      - session_token: []
+    parameters:
+      - name: geoTargetId
+        in: query
+        required: false
+        description: Filter by Google Ads Geo Target ID. Send together with `languageCode`.
+        schema: { type: integer, minimum: 1 }
+      - name: languageCode
+        in: query
+        required: false
+        description: Filter by lowercase BCP-47 language. Send together with `geoTargetId`.
+        schema: { type: string, pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$' }
+    responses:
+      '200':
+        description: The brand's live projects.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityProjectListResponse' }
+            examples:
+              twoProjectsOneLocation: { $ref: './examples.yaml#/SerenityProjectListSameLocation' }
+      '400':
+        description: Only one of `geoTargetId` and `languageCode` was sent, or a value is malformed (`invalidRequest`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403' }
+      '404':
+        description: Organization or brand not found, or Serenity is not active for the organization.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityMessageResponse' }
+      '502':
+        description: Semrush returned a non-2xx response (`serenityUpstreamError`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '500': { $ref: './responses.yaml#/500' }
+  post:
+    tags: [serenity-projects]
+    summary: Create a project (planned, WP 1)
+    description: |
+      **Not implemented yet** (WP 1, P3, LLMO-9084). Creates a Semrush project for
+      the brand. The body is the market-create body plus `operationId`, a UUID the
+      client generates once per create attempt and reuses on every retry.
+
+      - **Idempotency.** An `operationId` is scoped to the path organization, the
+        path brand and the caller (`callerId`, the caller's stable IMS `user_id`
+        claim, the identity the reauth check uses): the same value sent by another
+        caller, or for another organization or brand, is a different key and never
+        returns or reveals a stored response. Like keyed prompt finalize requests,
+        a create requires a resolved caller identity: without one it answers 400
+        `invalidRequest` before the `operationId` lookup. Which identity an S2S or
+        API-key caller uses is open (O5). The lookup runs after authentication and the
+        organization, brand and `llmo/can_configure` checks, and before body
+        validation, the `sliceExists` check and any Semrush call, so a caller who
+        lost access cannot replay a stored response. Within that scope, a retry
+        with the same `operationId` and the same body answers 201 with the stored
+        original response, also after a lost response; the same `operationId` with
+        a different body answers 409 `idempotencyConflict`. Two different
+        `operationId`s create two projects. PROPOSED (O5): only a successful create
+        is stored; a retry after a failed create (for example 502
+        `createNoProjectId`) runs the create again. How long a stored response is
+        kept is open (O5).
+      - **Name.** Optional and never checked against other names; names may
+        repeat. Without a name the server uses `<REGION>-<language>`, or
+        `<Brand> <REGION>-<language>` in a workspace that holds projects of other
+        brands. A name that is blank after trimming answers 400 `invalidRequest`
+        with `fieldErrors.name`. The length limit follows Semrush (O6, open).
+      - **Location already used by a live project of the brand.** Orgs without
+        `serenity_v2`, and every org until P6: 409 `sliceExists`. Orgs on
+        `serenity_v2` after P6: created.
+      - **Prompt generation.** When starter-prompt generation starts, the response
+        carries `promptGeneration`. Its `jobId` is a UUID made from a SHA-256 hash of
+        the reservation key
+        `serenity-generate-semrush-project:<organizationId>:<brandId>:<callerId>:<operationId>`,
+        the full `operationId` scope. It is derived deterministically like market
+        jobs, but scoped per create attempt rather than per slice, and the hash keeps
+        the organization and the caller out of the job ID. A retry of the same create
+        finds the same job, and two callers' creates never collapse into one job. Any
+        caller with view access to the brand may poll it with
+        `GET …/projects/{serenityProjectId}/generation/jobs/{jobId}`; the
+        `…/markets/generation/jobs` routes answer 410 `locationRouteDeprecated` for
+        orgs on `serenity_v2`.
+      - Rate-limited per organization (429 `rateLimited`, PROPOSED).
+    operationId: createSerenityProject
+    x-implementation-status: planned
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: './schemas.yaml#/SerenityCreateProjectRequest' }
+          examples:
+            withName: { $ref: './examples.yaml#/SerenityCreateProjectRequestWithName' }
+    responses:
+      '201':
+        description: Project created, or the stored response of an earlier create with the same `operationId`.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityCreateProjectResponse' }
+            examples:
+              withPromptGeneration: { $ref: './examples.yaml#/SerenityCreateProjectResponseWithPromptGeneration' }
+      '400':
+        description: |
+          Invalid body (`invalidRequest`, with `fieldErrors.name` for a blank name), unknown
+          market (`unknownMarket`) or unknown language (`unknownLanguage`). Also
+          `invalidRequest` when the caller identity (IMS `user_id`) cannot be resolved,
+          before the `operationId` lookup.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
+      '404':
+        description: Organization or brand not found, or Serenity is not active for the organization.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityMessageResponse' }
+      '409':
+        description: |
+          `sliceExists` (a live project of the brand already has this location and language,
+          for orgs without `serenity_v2` or before P6), `idempotencyConflict` (same
+          `operationId`, different body), `quotaExceeded`, or `semrushProvisioningIncomplete`
+          (the brand has no Semrush sub-workspace).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+            examples:
+              sliceExists: { $ref: './examples.yaml#/SerenityErrorSliceExists' }
+      '429': { $ref: './responses.yaml#/429-serenity-project-rate-limited' }
+      '502':
+        description: Semrush failed (`createNoProjectId`, `mainBrandBenchmarkInvariant`, `serenityUpstreamError`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
+
+v2-serenity-project-by-id:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID).
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID).
+      schema: { type: string, format: uuid }
+    - name: serenityProjectId
+      in: path
+      required: true
+      description: |
+        The project's `semrushProjectId`: the same value, under the path name CT-API fixes.
+        Query and body fields that carry it are named `semrushProjectId`; `id` in a project
+        response is ABV's record ID and is never accepted here. Not a FACS resource ID (FACS
+        `projectId`): FACS authorizes these routes through the project's brand.
+      schema: { type: string, minLength: 1, maxLength: 256 }
+  get:
+    tags: [serenity-projects]
+    summary: Get one project (planned, WP 1)
+    description: |
+      **Not implemented yet** (WP 1, P3, LLMO-9084). Returns the project plus its
+      AIO readiness (`initialized`). A project of another organization or another
+      brand, a deleted project and an unknown ID all answer the same 404
+      `projectNotFound`, without a Semrush call.
+    operationId: getSerenityProject
+    x-implementation-status: planned
+    security:
+      - session_token: []
+    responses:
+      '200':
+        description: The project.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityProjectDetail' }
+            examples:
+              live: { $ref: './examples.yaml#/SerenityProjectDetailLive' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403' }
+      '404': { $ref: './responses.yaml#/404-serenity-project-not-found' }
+      '500': { $ref: './responses.yaml#/500' }
+  patch:
+    tags: [serenity-projects]
+    summary: Rename a project or change its Site (planned, WP 1)
+    description: |
+      **Not implemented yet** (WP 1, P3, LLMO-9084). Renames the project and/or
+      changes the Site it tracks. Names are never checked against other names. A
+      new `siteId` must be a Site of the organization that is linked to the
+      project's brand; otherwise 400 `invalidRequest` with `fieldErrors.siteId`.
+      Rate-limited per organization (429 `rateLimited`, PROPOSED).
+    operationId: updateSerenityProject
+    x-implementation-status: planned
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: './schemas.yaml#/SerenityUpdateProjectRequest' }
+          examples:
+            rename: { $ref: './examples.yaml#/SerenityUpdateProjectRequestRename' }
+    responses:
+      '200':
+        description: The updated project.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityProject' }
+      '400':
+        description: Empty body, blank name (`fieldErrors.name`) or a Site that is not linked to the brand (`fieldErrors.siteId`); `invalidRequest`.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
+      '404': { $ref: './responses.yaml#/404-serenity-project-not-found' }
+      '429': { $ref: './responses.yaml#/429-serenity-project-rate-limited' }
+      '502':
+        description: Semrush failed (`serenityUpstreamError`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
+  delete:
+    tags: [serenity-projects]
+    summary: Delete a project (planned, WP 1)
+    description: |
+      **Not implemented yet** (WP 1, P3, LLMO-9084). Deletes the project in Semrush
+      (with all its prompts) and keeps ABV's record of it as deleted. If it was the
+      brand's default project, the default is cleared; no other project becomes the
+      default. A Site is removed from the brand only when no other live project of
+      the brand uses it. A client that retries after a timeout treats 404
+      `projectNotFound` as already deleted. Rate-limited per organization (429
+      `rateLimited`, PROPOSED).
+    operationId: deleteSerenityProject
+    x-implementation-status: planned
+    security:
+      - session_token: []
+    responses:
+      '204':
+        description: Project deleted.
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
+      '404': { $ref: './responses.yaml#/404-serenity-project-not-found' }
+      '429': { $ref: './responses.yaml#/429-serenity-project-rate-limited' }
+      '502':
+        description: Semrush failed; the project and ABV's record are unchanged (`serenityUpstreamError`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
+
+v2-serenity-project-generation-job-by-id:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID).
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID).
+      schema: { type: string, format: uuid }
+    - name: serenityProjectId
+      in: path
+      required: true
+      description: The project's `semrushProjectId` (see `GET …/projects/{serenityProjectId}`).
+      schema: { type: string, minLength: 1, maxLength: 256 }
+    - name: jobId
+      in: path
+      required: true
+      description: The `promptGeneration.jobId` returned by `POST …/projects`.
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity-projects]
+    summary: Poll a project's prompt-generation job (planned, WP 1)
+    description: |
+      **Not implemented yet** (WP 1, P3, LLMO-9084). The project-addressed form of
+      `GET …/markets/generation/jobs/{jobId}`, which answers 410 `locationRouteDeprecated`
+      for orgs on `serenity_v2`. Answers for every Serenity organization, with the same
+      secret-free body as the market route.
+
+      Job checks (delivery §3.3): after the project checks (a project that is not a
+      live project of the path brand gets 404 `projectNotFound`), the job is loaded as
+      the market job routes load it (job type allowlist and Site ownership), and its
+      stored organization, brand and project must equal the path organization,
+      `brandId` and `serenityProjectId`. An unknown job and a job of another project,
+      brand or organization get the same 404, so the answer does not show which job
+      IDs exist. Any caller allowed on the brand may poll the job; it need not be the
+      user who started it.
+    operationId: getSerenityProjectGenerationJobStatus
+    x-implementation-status: planned
+    security:
+      - session_token: []
+    responses:
+      '200':
+        description: Job status (result when COMPLETED, error when FAILED).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityMarketGenerationJobStatus' }
+      '400': { $ref: './responses.yaml#/400' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403' }
+      '404': { $ref: './responses.yaml#/404-serenity-project-job-not-found' }
+      '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
+
+v2-serenity-project-generation-job-reauth:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID).
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID).
+      schema: { type: string, format: uuid }
+    - name: serenityProjectId
+      in: path
+      required: true
+      description: The project's `semrushProjectId` (see `GET …/projects/{serenityProjectId}`).
+      schema: { type: string, minLength: 1, maxLength: 256 }
+    - name: jobId
+      in: path
+      required: true
+      description: The project's generation job awaiting re-authentication.
+      schema: { type: string, format: uuid }
+  post:
+    tags: [serenity-projects]
+    summary: Re-authenticate a project's generation job (planned, WP 1)
+    description: |
+      **Not implemented yet** (WP 1, P3, LLMO-9084). The project-addressed form of
+      `POST …/markets/generation/jobs/{jobId}/reauth`, with the same rules: the
+      replacement token comes on the Semrush promise pair, and the same job ID is
+      re-enqueued. Requires `llmo/can_configure`.
+
+      Job checks (delivery §3.3): the same project and job checks as the poll route; the
+      job's stored organization, brand and project must equal the path organization,
+      `brandId` and `serenityProjectId`. An unknown job and a job of another project,
+      brand or organization get the same 404,
+      and the request then changes nothing: no token is minted, stored or forwarded and
+      nothing is re-enqueued. Only the IMS user who started the job (its stored IMS
+      `user_id`) may re-authorize it; any other caller gets 403, also when allowed on
+      the brand.
+    operationId: reauthSerenityProjectGenerationJob
+    x-implementation-status: planned
+    security:
+      - session_token: []
+    parameters:
+      - name: x-promise-audience
+        in: header
+        required: true
+        description: Must be `semrush`.
+        schema: { type: string, enum: [semrush] }
+      - name: x-promise-token
+        in: header
+        required: false
+        description: The re-minted Semrush promise token (when the client forwards one).
+        schema: { type: string }
+    responses:
+      '202':
+        description: Re-authentication accepted; the job was re-enqueued.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityMarketGenerationJobAccepted' }
+      '400': { $ref: './responses.yaml#/400' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403':
+        description: |
+          The caller is not the IMS user who started the job (fail-closed identity check;
+          nothing is changed), or lacks `llmo/can_configure` on the organization or brand.
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: './schemas.yaml#/SerenityErrorResponse'
+                - $ref: './schemas.yaml#/SerenityMessageResponse'
+            examples:
+              notOriginalRequester: { $ref: './examples.yaml#/SerenityErrorNotOriginalRequester' }
+      '404': { $ref: './responses.yaml#/404-serenity-project-job-not-found' }
+      '409':
+        description: The job is not awaiting re-authentication (`invalidState`).
+      '500': { $ref: './responses.yaml#/500' }
+      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
+
+v2-serenity-default-project:
+  parameters: *serenityProjectBrandPathParameters
+  put:
+    tags: [serenity-projects]
+    summary: Set or clear the brand's default project (planned, WP 1)
+    description: |
+      **Not implemented yet** (WP 1, P8, LLMO-9087). Sets the brand's default to
+      one of its live projects, or clears it with `null`. Answers for every Serenity
+      organization. Requires `llmo/can_configure`, as setting the default market
+      does. For orgs without `serenity_v2`, `PUT …/markets/default` keeps working
+      and both routes change the same default.
+    operationId: setSerenityDefaultProject
+    x-implementation-status: planned
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: './schemas.yaml#/SerenityDefaultProject' }
+          examples:
+            set: { $ref: './examples.yaml#/SerenityDefaultProjectSet' }
+            clear: { $ref: './examples.yaml#/SerenityDefaultProjectClear' }
+    responses:
+      '200':
+        description: The body, echoed.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityDefaultProject' }
+      '400':
+        description: Missing, empty or malformed `semrushProjectId` (`invalidRequest`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
+      '404': { $ref: './responses.yaml#/404-serenity-project-not-found' }
+      '500': { $ref: './responses.yaml#/500' }
       '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 # ─── Tags & Models (per-slice) ────────────────────────────────────────────────
@@ -1750,13 +2238,23 @@ v2-serenity-tags:
     security:
       - session_token: []
     parameters:
+      - name: semrushProjectId
+        in: query
+        required: false
+        description: >-
+          Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
+        schema: { type: string, minLength: 1, maxLength: 256 }
       - name: geoTargetId
         in: query
-        required: true
+        required: false
+        description: >-
+          Google Ads Geo Target ID of the market slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema: { type: integer, minimum: 1 }
       - name: languageCode
         in: query
-        required: true
+        required: false
+        description: >-
+          BCP-47 primary subtag (lowercase) of the market slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema: { type: string, pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$' }
       - name: parentId
         in: query
@@ -1777,6 +2275,7 @@ v2-serenity-tags:
         schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
         description: Opt-in direct-level paging for tree mode.
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Tags retrieved.
         content:
@@ -1887,9 +2386,20 @@ v2-serenity-tags:
         application/json:
           schema:
             type: object
-            required: [type, name, geoTargetId, languageCode]
+            required: [type, name]
+            oneOf:
+              - required: [semrushProjectId]
+                properties: { geoTargetId: { not: {} }, languageCode: { not: {} } }
+              - required: [geoTargetId, languageCode]
+                properties: { semrushProjectId: { not: {} } }
             additionalProperties: false
             properties:
+              semrushProjectId:
+                type: string
+                minLength: 1
+                maxLength: 256
+                description: >-
+                  Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
               type:
                 type: string
                 enum: [category, tag, intent, origin, type, source]
@@ -1930,6 +2440,7 @@ v2-serenity-tags:
                   dimension root — never at the root level. Not allowed for a
                   server-owned dimension, including the open `source` dimension.
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: |
           Existing canonical-equivalent sibling resolved without creating a
@@ -2072,13 +2583,23 @@ v2-serenity-tag-search:
     security:
       - session_token: []
     parameters:
+      - name: semrushProjectId
+        in: query
+        required: false
+        description: >-
+          Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
+        schema: { type: string, minLength: 1, maxLength: 256 }
       - name: geoTargetId
         in: query
-        required: true
+        required: false
+        description: >-
+          Google Ads Geo Target ID of the market slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema: { type: integer, minimum: 1 }
       - name: languageCode
         in: query
-        required: true
+        required: false
+        description: >-
+          BCP-47 primary subtag (lowercase) of the market slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema: { type: string, pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$' }
       - name: q
         in: query
@@ -2098,6 +2619,7 @@ v2-serenity-tag-search:
           authority.
         schema: { type: string, minLength: 1 }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: A search page that is complete (never budget-truncated).
         content:
@@ -2208,9 +2730,20 @@ v2-serenity-tag-by-id:
         application/json:
           schema:
             type: object
-            required: [name, geoTargetId, languageCode]
+            required: [name]
+            oneOf:
+              - required: [semrushProjectId]
+                properties: { geoTargetId: { not: {} }, languageCode: { not: {} } }
+              - required: [geoTargetId, languageCode]
+                properties: { semrushProjectId: { not: {} } }
             additionalProperties: false
             properties:
+              semrushProjectId:
+                type: string
+                minLength: 1
+                maxLength: 256
+                description: >-
+                  Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
               name:
                 type: string
                 minLength: 1
@@ -2245,6 +2778,7 @@ v2-serenity-tag-by-id:
                 pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
                 description: BCP-47 primary subtag of the market slice.
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Tag updated.
         content:
@@ -2347,17 +2881,25 @@ v2-serenity-tag-by-id:
     security:
       - session_token: []
     parameters:
+      - name: semrushProjectId
+        in: query
+        required: false
+        description: >-
+          Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
+        schema: { type: string, minLength: 1, maxLength: 256 }
       - name: geoTargetId
         in: query
-        required: true
-        description: Google Ads Geo Target ID of the market slice.
+        required: false
+        description: >-
+          Google Ads Geo Target ID of the market slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema:
           type: integer
           minimum: 1
       - name: languageCode
         in: query
-        required: true
-        description: BCP-47 primary subtag of the market slice.
+        required: false
+        description: >-
+          BCP-47 primary subtag of the market slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema:
           type: string
           pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
@@ -2367,6 +2909,7 @@ v2-serenity-tag-by-id:
         schema: { type: string }
         description: Quoted revision returned by the impact endpoint.
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '204':
         description: Tag and its whole subtree deleted and publication confirmed (every carrying prompt preserved).
       '400':
@@ -2418,15 +2961,26 @@ v2-serenity-tag-impact:
     security:
       - session_token: []
     parameters:
+      - name: semrushProjectId
+        in: query
+        required: false
+        description: >-
+          Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
+        schema: { type: string, minLength: 1, maxLength: 256 }
       - name: geoTargetId
         in: query
-        required: true
+        required: false
+        description: >-
+          Google Ads Geo Target ID of the market slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema: { type: integer, minimum: 1 }
       - name: languageCode
         in: query
-        required: true
+        required: false
+        description: >-
+          BCP-47 primary subtag (lowercase) of the market slice. Required until P3 ships (the server still requires the location pair); from P3, required unless `semrushProjectId` is sent.
         schema: { type: string, pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$' }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Complete impact snapshot.
         headers:
@@ -2749,6 +3303,12 @@ v2-serenity-models:
     security:
       - session_token: []
     parameters:
+      - name: semrushProjectId
+        in: query
+        required: false
+        description: >-
+          Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Optional; send at most one of the two forms, a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
+        schema: { type: string, minLength: 1, maxLength: 256 }
       - name: geoTargetId
         in: query
         required: false
@@ -2758,6 +3318,7 @@ v2-serenity-models:
         required: false
         schema: { type: string, pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$' }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Models retrieved.
         content:
@@ -2792,6 +3353,7 @@ v2-serenity-models:
         application/json:
           schema: { $ref: './schemas.yaml#/SerenityUpdateModelsRequest' }
     responses:
+      '410': { $ref: './responses.yaml#/410-serenity-location-route-deprecated' }
       '200':
         description: Model set updated; returns the final list.
         content:

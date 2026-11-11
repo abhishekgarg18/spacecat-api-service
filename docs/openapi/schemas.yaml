@@ -14496,8 +14496,19 @@ SerenityPromptInput:
     category, subcategory and custom tags, while `[]` clears them (except on
     the legacy `async: true` path; see `async`). A `tags`
     key is rejected with 400.
-  required: [text, geoTargetId, languageCode]
+  required: [text]
+  oneOf:
+    - required: [semrushProjectId]
+      properties: { geoTargetId: { not: {} }, languageCode: { not: {} } }
+    - required: [geoTargetId, languageCode]
+      properties: { semrushProjectId: { not: {} } }
   properties:
+    semrushProjectId:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: >-
+        Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Each item sends exactly one of the two forms; an item with both, or items that use different forms, get 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     text:
       type: string
       maxLength: 10000
@@ -14529,6 +14540,8 @@ SerenityCreatePromptsRequest:
       type: array
       minItems: 1
       maxItems: 500
+      description: >-
+        At most 500 prompts. From WP 1 (P3, LLMO-9084) at most 50 distinct projects per request; more get 400 `tooManyTargetProjects` (PROPOSED).
       items: { $ref: '#/SerenityPromptInput' }
     deferPublish:
       type: boolean
@@ -14561,8 +14574,19 @@ SerenityCreatePromptsRequest:
 SerenityPromptCsvImportRequest:
   type: object
   additionalProperties: false
-  required: [file, geoTargetId, languageCode]
+  required: [file]
+  oneOf:
+    - required: [semrushProjectId]
+      properties: { geoTargetId: { not: {} }, languageCode: { not: {} } }
+    - required: [geoTargetId, languageCode]
+      properties: { semrushProjectId: { not: {} } }
   properties:
+    semrushProjectId:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: >-
+        Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     file:
       type: string
       format: binary
@@ -14748,17 +14772,28 @@ SerenityFinalizePromptsRequest:
       maxItems: 50
       items:
         type: object
-        required: [geoTargetId, languageCode]
+        oneOf:
+          - required: [semrushProjectId]
+            properties: { geoTargetId: { not: {} }, languageCode: { not: {} } }
+          - required: [geoTargetId, languageCode]
+            properties: { semrushProjectId: { not: {} } }
         properties:
+          semrushProjectId:
+            type: string
+            minLength: 1
+            maxLength: 256
+            description: >-
+              Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Each item sends exactly one of the two forms; an item with both, or items that use different forms, get 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write. A request targets at most 50 distinct projects; more get 400 `tooManyTargetProjects` (PROPOSED).
           geoTargetId: { type: integer, minimum: 1 }
           languageCode:
             type: string
             pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
       description: >
-        (geoTargetId, languageCode) slices to finalize (publish) any pending
-        draft state for. The project for each slice is resolved through the
-        SAME org/brand/workspace authorization as prompt creation — a
-        caller-supplied project or workspace id is never accepted here.
+        Projects to finalize (publish) any pending draft state for, each named
+        by (geoTargetId, languageCode) or, from WP 1, by `semrushProjectId`. The
+        project is resolved through the SAME org/brand/workspace authorization as
+        prompt creation: a `semrushProjectId` must be a live project of the path
+        brand, and a caller-supplied workspace id is never accepted.
 
 SerenityFinalizePromptsResponse:
   type: object
@@ -15071,8 +15106,19 @@ SerenityUpdatePromptRequest:
     `intent`, so echo the prompt's `origin`/`source` ids to keep them (unlike
     the create upsert, PATCH does not carry them over). Tags are addressed by
     upstream id and never by name, so a `tags` key is rejected with 400.
-  required: [geoTargetId, languageCode, text, tagIds]
+  required: [text, tagIds]
+  oneOf:
+    - required: [semrushProjectId]
+      properties: { geoTargetId: { not: {} }, languageCode: { not: {} } }
+    - required: [geoTargetId, languageCode]
+      properties: { semrushProjectId: { not: {} } }
   properties:
+    semrushProjectId:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: >-
+        Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     geoTargetId:
       type: integer
       minimum: 1
@@ -15100,8 +15146,19 @@ SerenityBulkDeletePromptsRequest:
       maxItems: 500
       items:
         type: object
-        required: [semrushPromptId, geoTargetId, languageCode]
+        required: [semrushPromptId]
+        oneOf:
+          - required: [semrushProjectId]
+            properties: { geoTargetId: { not: {} }, languageCode: { not: {} } }
+          - required: [geoTargetId, languageCode]
+            properties: { semrushProjectId: { not: {} } }
         properties:
+          semrushProjectId:
+            type: string
+            minLength: 1
+            maxLength: 256
+            description: >-
+              Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Each item sends exactly one of the two forms; an item with both, or items that use different forms, get 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write. A request targets at most 50 distinct projects; more get 400 `tooManyTargetProjects` (PROPOSED).
           semrushPromptId: { type: string }
           geoTargetId: { type: integer, minimum: 1 }
           languageCode:
@@ -15148,11 +15205,23 @@ SerenityBulkDeletePromptsResponse:
 SerenityBulkTagsRequest:
   type: object
   additionalProperties: false
-  required: [geoTargetId, languageCode, operation, tagIds]
-  oneOf:
-    - required: [filter]
-    - required: [promptIds]
+  required: [operation, tagIds]
+  allOf:
+    - oneOf:
+        - required: [semrushProjectId]
+          properties: { geoTargetId: { not: {} }, languageCode: { not: {} } }
+        - required: [geoTargetId, languageCode]
+          properties: { semrushProjectId: { not: {} } }
+    - oneOf:
+        - required: [filter]
+        - required: [promptIds]
   properties:
+    semrushProjectId:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: >-
+        Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     geoTargetId: { type: integer, minimum: 1 }
     languageCode: { type: string, pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$' }
     operation: { type: string, enum: [assign, remove] }
@@ -15423,6 +15492,224 @@ SerenityMarketDetail:
           oneOf:
             - type: boolean
             - type: 'null'
+
+SerenityProject:
+  type: object
+  description: |
+    A Semrush project of a brand (WP 1 "Markets become projects", LLMO-9084; contract, not
+    implemented yet). Its identity is `semrushProjectId`; location and language are attributes,
+    and orgs on `serenity_v2` may have several projects on one location and language. Names may
+    repeat, as in Semrush.
+  required: [semrushProjectId, id, brandId, name, geoTargetId, languageCode, semrushWorkspaceId, isDefault]
+  properties:
+    semrushProjectId:
+      type: string
+      description: Semrush project ID; the project's identity, never changes.
+    id:
+      type: string
+      format: uuid
+      description: ABV's record of the project (mapping row ID).
+    brandId:
+      type: string
+      format: uuid
+    name:
+      type: string
+      description: Project name, read from Semrush. Not unique.
+    geoTargetId:
+      type: integer
+      minimum: 1
+      description: Google Ads Geo Target ID of the project's location.
+    languageCode:
+      type: string
+      pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
+    semrushWorkspaceId:
+      type: string
+      description: The Semrush workspace that holds the project.
+    workspaceName:
+      description: Name of that workspace, read from Semrush. Null when Semrush did not return it.
+      oneOf:
+        - type: string
+        - type: 'null'
+    siteId:
+      description: The SpaceCat Site the project tracks. Always set for live projects once the Site backfill is complete.
+      oneOf:
+        - type: string
+          format: uuid
+        - type: 'null'
+    status:
+      $ref: '#/SerenityMarketStatus'
+    isPaused:
+      type: boolean
+      description: Semrush `is_paused`.
+    capabilities:
+      type: object
+      description: |
+        What the caller may do with this project. PROPOSED shape (decision O4, to agree with
+        Elmo); later keys are added without removing these.
+      required: [canEdit, canDelete]
+      properties:
+        canEdit:
+          type: boolean
+          description: May rename the project, change its Site, and edit its prompts, tags and models.
+        canDelete:
+          type: boolean
+      additionalProperties: true
+    isDefault:
+      type: boolean
+      description: True only for the brand's default project.
+    promptsCount:
+      type: integer
+      minimum: 0
+      description: As on `SerenityMarket`.
+    modelsCount:
+      type: integer
+      minimum: 0
+      description: As on `SerenityMarket`.
+    publishPending:
+      type: boolean
+      description: As on `SerenityMarket`.
+    domain:
+      description: As on `SerenityMarket`.
+      oneOf:
+        - type: string
+        - type: 'null'
+    primaryUrl:
+      description: As on `SerenityMarket`.
+      oneOf:
+        - type: string
+        - type: 'null'
+    createdAt:
+      description: |
+        When ABV recorded the project. Where a list shows projects with the same name, clients
+        number them (1), (2) in the order of `createdAt`, then `semrushProjectId` (PROPOSED).
+      oneOf:
+        - $ref: '#/DateTime'
+        - type: 'null'
+    updatedAt:
+      oneOf:
+        - $ref: '#/DateTime'
+        - type: 'null'
+
+SerenityProjectListResponse:
+  type: object
+  required: [items]
+  properties:
+    items:
+      type: array
+      items: { $ref: '#/SerenityProject' }
+
+SerenityProjectDetail:
+  allOf:
+    - $ref: '#/SerenityProject'
+    - type: object
+      properties:
+        initialized:
+          description: |
+            AIO readiness of the project from Semrush, or null when the probe is unavailable
+            (best-effort; it never fails the read).
+          oneOf:
+            - type: boolean
+            - type: 'null'
+
+SerenityCreateProjectRequest:
+  description: |
+    The market-create body plus `operationId` (WP 1). `name` is optional, may repeat and is never
+    compared with other names; a blank name is refused.
+  allOf:
+    - $ref: '#/SerenityCreateMarketRequest'
+    - type: object
+      required: [operationId]
+      properties:
+        operationId:
+          type: string
+          format: uuid
+          description: |
+            Generated by the client once per create attempt and reused on every retry of that
+            attempt. A retry with the same value returns the original project instead of
+            creating another. Scoped to the path organization, the path brand and the caller
+            (`callerId`, the caller's stable IMS `user_id` claim): the same value from another
+            caller, organization or brand is a different key and never returns or reveals a
+            stored response. A create without a resolved caller identity answers 400
+            `invalidRequest` before the lookup; which identity an S2S or API-key caller uses is
+            open (O5). Looked up after authentication and the organization, brand and
+            capability checks, before body validation and any Semrush call. Named `operationId` by WP 1 (a body field, not the OpenAPI term and not the
+            `Idempotency-Key` header of the prompt routes); retention is open (O5).
+
+SerenityCreateProjectResponse:
+  allOf:
+    - $ref: '#/SerenityProject'
+    - type: object
+      properties:
+        promptGeneration:
+          type: object
+          description: |
+            Present only when starter-prompt generation was started for the new project; omitted
+            otherwise. Poll it with `GET …/projects/{serenityProjectId}/generation/jobs/{jobId}`.
+          required: [jobId, status, reused]
+          properties:
+            jobId:
+              type: string
+              format: uuid
+              description: |
+                AsyncJob ID: a UUID made from a SHA-256 hash of the reservation key
+                `serenity-generate-semrush-project:<organizationId>:<brandId>:<callerId>:<operationId>`,
+                where `callerId` is the caller's stable IMS `user_id` claim (S2S and API-key
+                callers: open, O5). Derived deterministically like market jobs, but scoped per
+                create attempt rather than per slice: a retry of the same create finds the same
+                job, and two callers' creates never collapse into one job. Any caller with view
+                access to the brand may poll it.
+            status:
+              type: string
+              enum: [provisioning]
+            reused:
+              type: boolean
+              description: True when a retry found the job of the original request.
+
+SerenityUpdateProjectRequest:
+  type: object
+  minProperties: 1
+  additionalProperties: false
+  properties:
+    name:
+      type: string
+      description: New name. May repeat; must not be blank.
+    siteId:
+      type: string
+      format: uuid
+      description: A Site of the organization that is linked to the project's brand.
+
+SerenityDefaultProject:
+  type: object
+  required: [semrushProjectId]
+  additionalProperties: false
+  properties:
+    semrushProjectId:
+      description: A live project of the brand, or null to clear the default.
+      oneOf:
+        - type: string
+          minLength: 1
+          maxLength: 256
+        - type: 'null'
+
+SerenityLocationRouteDeprecatedError:
+  description: |
+    Error body for a location-addressed request from an organization on `serenity_v2` (WP 1).
+    Status and code are PROPOSED (decision O2).
+  allOf:
+    - $ref: '#/SerenityErrorResponse'
+    - type: object
+      required: [details]
+      properties:
+        error:
+          type: string
+          enum: [locationRouteDeprecated]
+        details:
+          type: object
+          required: [replacement]
+          properties:
+            replacement:
+              type: string
+              description: The project-ID route to use instead.
 
 SerenityActivateRequest:
   type: object
@@ -16380,8 +16667,19 @@ SerenityUpdateModelsRequest:
     diffs this against the currently-assigned models and applies the minimal
     add/remove, then publishes. `modelIds` are catalog model ids (the `id` from
     `GET /serenity/models`), not assignment-row ids.
-  required: [geoTargetId, languageCode, modelIds]
+  required: [modelIds]
+  oneOf:
+    - required: [semrushProjectId]
+      properties: { geoTargetId: { not: {} }, languageCode: { not: {} } }
+    - required: [geoTargetId, languageCode]
+      properties: { semrushProjectId: { not: {} } }
   properties:
+    semrushProjectId:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: >-
+        Planned (WP 1, P3, LLMO-9084; not accepted yet). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     geoTargetId:
       type: integer
       minimum: 1

@@ -98,6 +98,12 @@ tags:
     description: |
       Brand semantic index — semantic search of a brand's indexed Brand Presence topics
       and Brand Claims clusters.
+  - name: serenity-projects
+    description: |
+      Serenity projects by Semrush project ID (WP 1 "Markets become projects", LLMO-9084).
+      Contract published before the implementation (`x-implementation-status: planned`): these
+      paths are not routed yet, so today they answer 404 rather than 501. When P3 ships they
+      move to the `serenity` tag.
   - name: serenity-seo
     description: |
       Serenity SEO — read-only organic-search performance (rankings, landing pages, traffic
@@ -254,6 +260,16 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-market-generation-job-reauth'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/markets/{geoTargetId}/{languageCode}:
     $ref: './serenity-api.yaml#/v2-serenity-market-by-slice'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/projects:
+    $ref: './serenity-api.yaml#/v2-serenity-projects'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/projects/{serenityProjectId}:
+    $ref: './serenity-api.yaml#/v2-serenity-project-by-id'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/projects/{serenityProjectId}/generation/jobs/{jobId}:
+    $ref: './serenity-api.yaml#/v2-serenity-project-generation-job-by-id'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/projects/{serenityProjectId}/generation/jobs/{jobId}/reauth:
+    $ref: './serenity-api.yaml#/v2-serenity-project-generation-job-reauth'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/default-project:
+    $ref: './serenity-api.yaml#/v2-serenity-default-project'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/tags:
     $ref: './serenity-api.yaml#/v2-serenity-tags'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/tags/search:
