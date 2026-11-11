@@ -40,6 +40,7 @@ import {
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 import { buildCitedPagesFilterQl } from './cited-pages.js';
 
@@ -58,7 +59,7 @@ export async function handleCitedPagesExport(sp, clients) {
   const sortDirection = sp.get('sortDirection') || ORDER_DIRECTION_ENUM.DESC;
   const date = sp.get('date');
   const { limit, offset } = parseLimitOffset(sp);
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
 
   let exportRequest;
   try {
@@ -67,7 +68,7 @@ export async function handleCitedPagesExport(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         category: SOURCE_CATEGORY_ENUM.OWNED_BY_TARGET,
         dimension_filter_ql: buildCitedPagesFilterQl(sp),
         order: {

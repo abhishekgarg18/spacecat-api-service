@@ -52,11 +52,11 @@ export async function handleGapSourceDomainsExport(sp, clients) {
       body: { error: 'invalid_request', message: 'domain is required' },
     };
   }
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
   const competitorDomains = parseCompetitorDomainsList(sp);
   const competitors = competitorDomains.length > 0
-    ? competitorDomains.map(brandTarget)
-    : [{ domain, name: domain }];
+    ? competitorDomains.map((competitorDomain) => brandTarget(competitorDomain))
+    : [brandTarget(domain, sp)];
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const country = resolveCountry(sp) || COUNTRY_ENUM.WORLDWIDE;
   const sortBy = sp.get('sortBy') || DOMAINS_REQUEST_ORDER_BY_ENUM.ORGANIC_TRAFFIC;
@@ -76,7 +76,7 @@ export async function handleGapSourceDomainsExport(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         competitors,
         kind: kinds,
         order: {

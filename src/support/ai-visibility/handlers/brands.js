@@ -25,6 +25,7 @@ import {
   SOURCE_CATEGORY_ENUM,
   SEARCH_TYPE_ENUM,
 } from '@quazar/ai-seo-ts/v2/source/enums_pb.js';
+import { validateAiVisibilityQuery } from '../query-scope.js';
 import {
   num,
   brandTarget,
@@ -64,6 +65,7 @@ import {
   settledValueOrElse,
   settledFulfilledMap,
   normalizeAiVisibilityTarget,
+  normalizeAiVisibilitySiteTarget,
 } from '../grpc-utils.js';
 
 /* c8 ignore start -- branch fan-out / defensive paths; see test/support/ai-visibility/handlers/brands.test.js */
@@ -236,10 +238,10 @@ function mapSourceDomainRowToCitedSource(d) {
   return row;
 }
 
-export async function citedPagesOwnedCountFromStatsByLlmForMonth(country, target, monthYm, llmEnum, clients) {
+export async function citedPagesOwnedCountFromStatsByLlmForMonth(country, target, monthYm, llmEnum, clients, searchType = resolveSearchType(target.domain)) {
   const dateRange = statsByLLMDateRange(monthYm.year, monthYm.month, 1);
   const raw = await clients.brandClient.statsByLLM({
-    country, target, searchType: resolveSearchType(target.domain), dateRange,
+    country, target, searchType, dateRange,
   });
   const mapped = mapStatsByLLM(raw, dateRange);
   const cp = mapped.citedPages;
@@ -294,9 +296,9 @@ function dedupeRawBrandPromptsForOpportunities(prompts) {
   return out;
 }
 
-async function fetchBrandPromptsPagesForOpportunities(country, domain, llm, maxPages, orderBy, clients) {
-  const target = brandTarget(domain);
-  const searchType = resolveSearchType(domain);
+async function fetchBrandPromptsPagesForOpportunities(country, domain, llm, maxPages, orderBy, clients, sp) {
+  const target = brandTarget(domain, sp);
+  const searchType = resolveSearchType(domain, sp);
   const order = { by: orderBy };
   async function pullPage(page, acc) {
     if (page >= maxPages) {
@@ -315,10 +317,10 @@ async function fetchBrandPromptsPagesForOpportunities(country, domain, llm, maxP
   return pullPage(0, []);
 }
 
-async function fetchTopicOpportunityRawPromptPoolForLlm(country, domain, llm, maxPages, clients) {
+async function fetchTopicOpportunityRawPromptPoolForLlm(country, domain, llm, maxPages, clients, sp) {
   const settled = await Promise.allSettled([
-    fetchBrandPromptsPagesForOpportunities(country, domain, llm, maxPages, PROMPTS_REQUEST_ORDER_BY_ENUM.TOPIC_VOLUME, clients),
-    fetchBrandPromptsPagesForOpportunities(country, domain, llm, maxPages, PROMPTS_REQUEST_ORDER_BY_ENUM.MENTIONED_BRANDS_COUNT, clients),
+    fetchBrandPromptsPagesForOpportunities(country, domain, llm, maxPages, PROMPTS_REQUEST_ORDER_BY_ENUM.TOPIC_VOLUME, clients, sp),
+    fetchBrandPromptsPagesForOpportunities(country, domain, llm, maxPages, PROMPTS_REQUEST_ORDER_BY_ENUM.MENTIONED_BRANDS_COUNT, clients, sp),
   ]);
   const byVol = settledValueOrElse(settled[0], []);
   const byBrandCount = settledValueOrElse(settled[1], []);
@@ -333,14 +335,14 @@ export async function handleBrandStats(sp, clients) {
   const domain = normalizeAiVisibilityTarget(sp.get('domain'));
   if (!domain) { return { status: 400, body: { error: 'missing_domain', message: 'domain is required' } }; }
   const country = resolveCountry(sp);
-  const target = brandTarget(domain);
+  const target = brandTarget(domain, sp);
   const endMonth = parseMonthYM(sp);
   const now = new Date();
   const endYear = endMonth ? endMonth.year : now.getUTCFullYear();
   const endM = endMonth ? endMonth.month : now.getUTCMonth() + 1;
   const windowMonths = Math.min(Math.max(Number(sp.get('windowMonths')) || 4, 1), 6);
   const dateRange = statsByLLMDateRange(endYear, endM, windowMonths);
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
   const statsSettled = await Promise.allSettled([
     clients.brandClient.statsByLLM({
       country, target, searchType, dateRange,
@@ -369,16 +371,16 @@ export async function handleBrandTopics(sp, clients) {
   const country = resolveCountry(sp);
   const { limit, offset } = parseLimitOffset(sp);
   const llm = engineToLlm(sp.get('engine')?.trim() || '');
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
   const body = {
     country,
-    target: brandTarget(domain),
+    target: brandTarget(domain, sp),
     searchType,
     order: { by: BRAND_TOPICS_ORDER_BY_ENUM.VISIBILITY },
     range: { limit, offset },
   };
   if (llm) { body.llm = llm; }
-  const totalsBody = { country, target: brandTarget(domain), searchType };
+  const totalsBody = { country, target: brandTarget(domain, sp), searchType };
   if (llm) { totalsBody.llm = llm; }
   const topicsSettled = await Promise.allSettled([
     clients.topicClient.brandTopics(body),
@@ -419,8 +421,8 @@ export async function handleBrandPrompts(sp, clients) {
     return { status: topicFilter.status, body: topicFilter.body };
   }
   const { dimensionFilterQl } = topicFilter;
-  const target = brandTarget(domain);
-  const searchType = resolveSearchType(domain);
+  const target = brandTarget(domain, sp);
+  const searchType = resolveSearchType(domain, sp);
   const order = { by: PROMPTS_REQUEST_ORDER_BY_ENUM.TOPIC_VOLUME };
 
   if (llmSingle) {
@@ -501,8 +503,8 @@ export async function handleBrandCitedPages(sp, clients) {
   const country = resolveCountry(sp);
   const { limit, offset } = parseLimitOffset(sp);
   const llmEnum = optionalLlmFromQuery(sp) ?? LLM_ENUM.ALL;
-  const target = brandTarget(domain);
-  const searchType = resolveSearchType(domain);
+  const target = brandTarget(domain, sp);
+  const searchType = resolveSearchType(domain, sp);
   const order = resolveGrpcSortOrder(sp, SOURCES_REQUEST_ORDER_BY_ENUM, SOURCES_REQUEST_ORDER_BY_ENUM.PROMPTS_COUNT, CITED_PAGES_SORT_KEYS);
   const monthYm = parseMonthYM(sp);
   const monthRaw = sp.get('month')?.trim();
@@ -510,9 +512,8 @@ export async function handleBrandCitedPages(sp, clients) {
     country, llm: llmEnum, target, searchType, category: SOURCE_CATEGORY_ENUM.OWNED_BY_TARGET, order, range: { limit, offset },
   };
   if (monthYm && monthRaw) { listReq.targetDate = monthRaw; }
-  // Note: sourcesTotals (SourcesTotalsRequest) does not carry search_type in the
-  // SDK, so the totals fallback stays domain-scoped; the primary total path is
-  // citedPagesOwnedCountFromStatsByLlmForMonth, which is subdomain-scoped above.
+  // sourcesTotals has no search_type: use it only for DOMAIN. The primary stats
+  // total uses the resolved scope, including site-only SUBFOLDER.
   const totalsReq = { country, llm: llmEnum, target };
 
   async function fetchSourcesListBody() {
@@ -545,7 +546,7 @@ export async function handleBrandCitedPages(sp, clients) {
   const fromTotalsPromise = (async () => {
     if (monthYm) {
       try {
-        const s = await citedPagesOwnedCountFromStatsByLlmForMonth(country, target, monthYm, llmEnum, clients);
+        const s = await citedPagesOwnedCountFromStatsByLlmForMonth(country, target, monthYm, llmEnum, clients, searchType);
         if (s != null && Number.isFinite(s)) { return s; }
       } catch { /* fallback below */ }
       return unscopedTotal();
@@ -599,7 +600,7 @@ export async function handleBrandTopicOpportunities(sp, clients) {
   };
 
   if (llmSingle) {
-    const prompts = await fetchTopicOpportunityRawPromptPoolForLlm(country, domain, llmSingle, TOPIC_OPPORTUNITY_PROMPTS_MAX_PAGES, clients);
+    const prompts = await fetchTopicOpportunityRawPromptPoolForLlm(country, domain, llmSingle, TOPIC_OPPORTUNITY_PROMPTS_MAX_PAGES, clients, sp);
     const merged = dedupeMergePromptRows([prompts], () => llmToEngine(llmSingle));
     const filtered = merged.filter(isBrandTopicOpportunityRow).map(stripTopicVolumeSortKey);
     const ordered = sortTopicOpportunityRowsByBrandsDesc(filtered);
@@ -614,7 +615,7 @@ export async function handleBrandTopicOpportunities(sp, clients) {
   }
 
   const perLlmSettled = await Promise.allSettled(
-    FTS_LLMS.map((l) => fetchTopicOpportunityRawPromptPoolForLlm(country, domain, l, TOPIC_OPPORTUNITY_PROMPTS_MAX_PAGES, clients)),
+    FTS_LLMS.map((l) => fetchTopicOpportunityRawPromptPoolForLlm(country, domain, l, TOPIC_OPPORTUNITY_PROMPTS_MAX_PAGES, clients, sp)),
   );
   const perLlm = perLlmSettled.map((s) => settledValueOrElse(s, []));
   const merged = dedupeMergePromptRows(perLlm, (i) => llmToEngine(FTS_LLMS[i]));
@@ -646,9 +647,9 @@ export async function handleBrandTopBrands(sp, clients) {
   // TopBrandsByDomainRequest carries both brand_domain and search_type, so a subfolder
   // target IS scopable — pass the full target and let search_type scope it (mirrors
   // the v1 handler v1/brand/top-brands.js).
-  const brandDomain = domain.replace(/^www\./, '');
+  const brandDomain = sp.has('scope') ? normalizeAiVisibilitySiteTarget(domain) : domain.replace(/^www\./, '');
   const listArgs = {
-    country, brandDomain, searchType: resolveSearchType(domain), limit: fetchN,
+    country, brandDomain, searchType: resolveSearchType(domain, sp), limit: fetchN,
   };
 
   let raw;
@@ -695,6 +696,8 @@ export async function handleBrandTopBrands(sp, clients) {
 }
 
 export async function handleBrandCitedSources(sp, clients) {
+  const queryError = validateAiVisibilityQuery(sp, '/brands/cited-sources');
+  if (queryError) { return queryError; }
   const domain = normalizeAiVisibilityTarget(sp.get('domain'));
   if (!domain) { return { status: 400, body: { error: 'missing_domain', message: 'domain is required' } }; }
   // SourceDomainsRequest / domainsTotals carry no search_type field, so this RPC
@@ -706,7 +709,7 @@ export async function handleBrandCitedSources(sp, clients) {
   const country = resolveCountryForCitedSources(sp);
   const { limit, offset } = parseLimitOffset(sp);
   const llmEnum = optionalLlmFromQuery(sp) ?? LLM_ENUM.ALL;
-  const target = brandTarget(domain);
+  const target = brandTarget(domain, sp);
   const listReq = {
     country, llm: llmEnum, target, order: resolveGrpcSortOrder(sp, DOMAINS_REQUEST_ORDER_BY_ENUM, DOMAINS_REQUEST_ORDER_BY_ENUM.PROMPTS_COUNT, DOMAINS_SORT_KEYS), range: { limit, offset },
   };
@@ -753,11 +756,12 @@ export async function handleBrandSourceOpportunities(sp, clients) {
   const dm = explicit && /^(\d{4})-(\d{2})-(\d{1,2})$/.exec(explicit);
   if (dm) { snapshotDate = { year: Number(dm[1]), month: Number(dm[2]), day: Number(dm[3]) }; }
 
-  const focal = domain.replace(/^www\./, '').split('.')[0].toLowerCase().replace(/-/g, '');
+  const brandDomain = sp.has('scope') ? normalizeAiVisibilitySiteTarget(domain) : domain.replace(/^www\./, '');
+  const focal = brandDomain.split('.')[0].toLowerCase().replace(/-/g, '');
   let competitors = [];
   try {
     const topRaw = await clients.brandClient.topBrandsByDomain({
-      country, brandDomain: domain.replace(/^www\./, ''), searchType: resolveSearchType(domain), llm, limit: 20,
+      country, brandDomain, searchType: resolveSearchType(domain, sp), llm, limit: 20,
     });
     competitors = (topRaw.brands || [])
       .map((b) => {
@@ -782,11 +786,11 @@ export async function handleBrandSourceOpportunities(sp, clients) {
   }
 
   const rangeLimit = Math.min(Math.max(1, limit), GAP_SOURCE_DOMAINS_MAX_RANGE_LIMIT);
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
   const listBody = {
     country,
     llm,
-    target: brandTarget(domain),
+    target: brandTarget(domain, sp),
     searchType,
     competitors,
     kind: kinds,
@@ -795,7 +799,7 @@ export async function handleBrandSourceOpportunities(sp, clients) {
   };
   if (snapshotDate) { listBody.date = snapshotDate; }
   const totalsBody = {
-    country, llm, target: brandTarget(domain), searchType, competitors,
+    country, llm, target: brandTarget(domain, sp), searchType, competitors,
   };
   if (snapshotDate) { totalsBody.date = snapshotDate; }
 
@@ -851,9 +855,11 @@ export async function handleBrandSourceOpportunities(sp, clients) {
 }
 
 export async function handleBrandCompetitors(sp, clients) {
+  const queryError = validateAiVisibilityQuery(sp, '/brands/competitors');
+  if (queryError) { return queryError; }
   const domain = normalizeAiVisibilityTarget(sp.get('domain'));
   if (!domain) { return { status: 400, body: { error: 'missing_domain', message: 'domain is required' } }; }
-  const body = { target: brandTarget(domain), searchType: resolveSearchType(domain) };
+  const body = { target: brandTarget(domain, sp), searchType: resolveSearchType(domain, sp) };
   const countRaw = sp.get('count');
   if (countRaw != null && String(countRaw).trim() !== '') {
     const c = Math.min(20, Math.max(1, num(countRaw)));

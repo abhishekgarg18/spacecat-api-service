@@ -30,6 +30,7 @@ import {
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 import { buildCitedPagesFilterQl } from './cited-pages.js';
 
@@ -45,7 +46,7 @@ export async function handleCitedPagesTotals(sp, clients) {
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const country = resolveCountry(sp) || COUNTRY_ENUM.WORLDWIDE;
   const date = sp.get('date');
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
 
   let totalsRequest;
   try {
@@ -54,7 +55,7 @@ export async function handleCitedPagesTotals(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         filter_ql: buildCitedPagesFilterQl(sp),
         target_date: date,
         search_type: searchType,

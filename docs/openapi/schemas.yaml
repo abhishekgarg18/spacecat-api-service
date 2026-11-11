@@ -1,3 +1,15 @@
+AiVisibilityQueryError:
+  type: object
+  required: [error, message]
+  properties:
+    error:
+      type: string
+    message:
+      type: string
+    grpcCode:
+      type: integer
+      description: Upstream gRPC status code, when the error comes from Semrush.
+
 GeoExperimentPublishingScope:
   type: object
   additionalProperties: false

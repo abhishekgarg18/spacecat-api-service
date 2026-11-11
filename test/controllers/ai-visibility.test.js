@@ -513,6 +513,87 @@ describe('AiVisibilityController', () => {
     });
   });
 
+  describe('explicit scope contract', () => {
+    it('logs only the registered route and constant rejection code', async () => {
+      log.info.resetHistory();
+      const handlers = AiVisibilityController({ some: 'data' }, log, env);
+      await handlers.getBrandsStats({
+        env,
+        request: { url: 'https://example.com/?domain=private.customer.example&scope=secret-scope' },
+      });
+      expect(log.info.calledOnceWithExactly('AI Visibility query rejected', {
+        route: '/brands/stats', error: 'invalid_request',
+      })).to.equal(true);
+      expect(mockGetGrpcClients.called).to.equal(false);
+    });
+
+    [
+      'getBrandsCompetitors',
+      'getCompetitorsMetrics',
+      'getV1BrandCompetitors',
+      'getV1BrandCompetitorsStats',
+      'getBrandsCitedSources',
+      'getV1SourceCitedSources',
+      'getV1SourceCitedSourcesTotals',
+      'getV1SourceCitedSourcesExport',
+    ].forEach((method) => {
+      it(`rejects site-only before client initialization for ${method}`, async () => {
+        const handlers = AiVisibilityController({ some: 'data' }, log, env);
+        mockGetGrpcClients.throws(new Error('not configured'));
+        await handlers[method]({
+          env,
+          request: { url: 'https://example.com/?domain=optum.com&scope=site-only' },
+        });
+        expect(mockCreateResponse.calledOnceWithExactly({
+          error: 'unsupported_target',
+          message: 'This endpoint does not support scope=site-only.',
+        }, 400)).to.equal(true);
+        expect(mockGetGrpcClients.called).to.equal(false);
+        expect(mockNormalize.called).to.equal(false);
+        expect(mockAttachFilters.called).to.equal(false);
+      });
+    });
+
+    it('validates parameters before handler dispatch', async () => {
+      const handlers = AiVisibilityController({ some: 'data' }, log, env);
+      await handlers.getBrandsStats({
+        env,
+        request: { url: 'https://example.com/?domain=business.optum.com&scope=site-only' },
+      });
+      expect(mockCreateResponse.calledOnceWithExactly({
+        error: 'invalid_request',
+        message: 'explicit scope requires an apex domain or its www alias without a path',
+      }, 400)).to.equal(true);
+      expect(mockGetGrpcClients.called).to.equal(false);
+      expect(mockHandleBrandStats.called).to.equal(false);
+    });
+
+    it('rejects new parameters on unscopable research/meta routes', async () => {
+      const handlers = AiVisibilityController({ some: 'data' }, log, env);
+      await handlers.getMeta({
+        env,
+        request: { url: 'https://example.com/?scope=site-only' },
+      });
+      expect(mockCreateResponse.calledOnceWithExactly({
+        error: 'invalid_request',
+        message: 'scope is not supported on this endpoint.',
+      }, 400)).to.equal(true);
+      expect(mockGetGrpcClients.called).to.equal(false);
+    });
+
+    it('preserves scope through successful dispatch and srFilters', async () => {
+      const handlers = AiVisibilityController({ some: 'data' }, log, env);
+      await handlers.getBrandsStats({
+        env,
+        data: { domain: 'optum.com', scope: 'site-only' },
+      });
+      const sp = mockHandleBrandStats.firstCall.args[0];
+      expect(sp.get('scope')).to.equal('site-only');
+      expect(mockAttachFilters.firstCall.args[2]).to.equal(sp);
+      expect(mockOk.calledOnce).to.equal(true);
+    });
+  });
+
   describe('wrapHandler – successful call', () => {
     it('calls handler → normalize → attachFilters → ok', async () => {
       const handlers = AiVisibilityController({ some: 'data' }, log, env);

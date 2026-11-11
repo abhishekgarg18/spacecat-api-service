@@ -24,6 +24,7 @@ import {
   SourceDomainsResponseSchema,
 } from '@quazar/ai-seo-ts/v2/source/messages_pb.js';
 import { DOMAINS_REQUEST_ORDER_BY_ENUM } from '@quazar/ai-seo-ts/v2/source/enums_pb.js';
+import { validateAiVisibilityQuery } from '../../../query-scope.js';
 import {
   parseLimitOffset,
   resolveCountry,
@@ -33,6 +34,7 @@ import {
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 
 /* c8 ignore start */
@@ -45,6 +47,10 @@ export function buildCitedSourcesDimensionFilterQl(sp) {
 }
 
 export async function handleCitedSources(sp, clients) {
+  const queryError = validateAiVisibilityQuery(sp, '/v1/source/cited-sources');
+  if (queryError) {
+    return queryError;
+  }
   const domain = normalizeAiVisibilityTarget(sp.get('domain'));
   if (!domain) {
     return {
@@ -71,7 +77,7 @@ export async function handleCitedSources(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         order: {
           by: sortBy,
           direction: sortDirection,

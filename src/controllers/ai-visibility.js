@@ -17,6 +17,7 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 import { getGrpcClients } from '../support/ai-visibility/grpc-transport.js';
+import { validateAiVisibilityQuery } from '../support/ai-visibility/query-scope.js';
 import { normalizeVisibilityV1SuccessfulBody } from '../support/ai-visibility/visibility-normalize.js';
 import { attachSrFiltersToSuccessfulBody } from '../support/ai-visibility/visibility-filters.js';
 
@@ -188,6 +189,12 @@ function extractSearchParams(context) {
 
 function wrapHandler(handlerFn, relPath, log) {
   return async (context) => {
+    const sp = extractSearchParams(context);
+    const queryError = validateAiVisibilityQuery(sp, relPath);
+    if (queryError) {
+      log.info('AI Visibility query rejected', { route: relPath, error: queryError.body.error });
+      return createResponse(queryError.body, queryError.status);
+    }
     let clients;
     try {
       clients = getGrpcClients(context.env);
@@ -201,7 +208,6 @@ function wrapHandler(handlerFn, relPath, log) {
         503,
       );
     }
-    const sp = extractSearchParams(context);
     try {
       const result = await handlerFn(sp, clients);
       if (result.status !== 200) {

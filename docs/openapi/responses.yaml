@@ -1,3 +1,57 @@
+AiVisibilityQueryError:
+  description: >-
+    Invalid request, including missing domain, invalid endpoint-specific inputs,
+    upstream gRPC validation failures, or invalid scope, target or duplicate scope.
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/AiVisibilityQueryError'
+      examples: &aiVisibilityValidationExamples
+        <<: &aiVisibilityInputExamples
+          missingDomain:
+            $ref: './examples.yaml#/AiVisibilityMissingDomain'
+          domainRequired:
+            $ref: './examples.yaml#/AiVisibilityDomainRequired'
+          grpcInvalidRequest:
+            $ref: './examples.yaml#/AiVisibilityGrpcInvalidRequest'
+        invalidScope:
+          $ref: './examples.yaml#/AiVisibilityInvalidScope'
+        invalidTarget:
+          $ref: './examples.yaml#/AiVisibilityInvalidTarget'
+        duplicateScope:
+          $ref: './examples.yaml#/AiVisibilityDuplicateScope'
+AiVisibilityUnsupportedScope:
+  description: >-
+    Invalid request, including missing domain, endpoint-specific or upstream
+    validation failures, unsupported path targets, or unsupported site-only scope.
+    Unsupported site-only scope is rejected before any upstream call.
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/AiVisibilityQueryError'
+      examples:
+        <<: *aiVisibilityValidationExamples
+        unsupportedPath:
+          $ref: './examples.yaml#/AiVisibilityUnsupportedPath'
+        unsupportedSiteOnly:
+          $ref: './examples.yaml#/AiVisibilityUnsupportedScope'
+AiVisibilityUnscopedQueryError:
+  description: >-
+    Invalid request, including missing domain or topic ID, endpoint-specific
+    inputs or upstream gRPC validation failures. This endpoint also rejects scope.
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/AiVisibilityQueryError'
+      examples:
+        <<: *aiVisibilityInputExamples
+        missingTopicId:
+          $ref: './examples.yaml#/AiVisibilityMissingTopicId'
+        unsupportedScope:
+          $ref: './examples.yaml#/AiVisibilityScopeNotSupported'
+        duplicateScope:
+          $ref: './examples.yaml#/AiVisibilityDuplicateScope'
+
 '400':
   description: Invalid request.
   headers:

@@ -28,6 +28,7 @@ import {
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 
 export async function handleStatsByLLM(sp, clients) {
@@ -41,7 +42,7 @@ export async function handleStatsByLLM(sp, clients) {
   const country = resolveCountry(sp) || COUNTRY_ENUM.US;
   const dateFrom = sp.get('dateFrom');
   const dateTo = sp.get('dateTo');
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
 
   let statsRequest;
   try {
@@ -49,7 +50,7 @@ export async function handleStatsByLLM(sp, clients) {
       StatsByLLMRequestSchema,
       {
         country,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         date_from: dateFrom,
         date_to: dateTo,
         search_type: searchType,

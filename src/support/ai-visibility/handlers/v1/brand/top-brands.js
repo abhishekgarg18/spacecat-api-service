@@ -30,6 +30,7 @@ import {
   resolveSearchType,
   responseFromGrpcError,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 
 /* c8 ignore start */
@@ -44,7 +45,7 @@ export async function handleTopBrands(sp, clients) {
   const country = resolveCountry(sp) || COUNTRY_ENUM.US;
   const llm = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const limit = sp.get('limit') || '10';
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
 
   let request;
   try {
@@ -52,7 +53,7 @@ export async function handleTopBrands(sp, clients) {
       TopBrandsByDomainRequestSchema,
       {
         country,
-        brand_domain: domain,
+        brand_domain: brandTarget(domain, sp).domain,
         llm,
         limit,
         search_type: searchType,

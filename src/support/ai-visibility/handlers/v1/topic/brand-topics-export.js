@@ -40,6 +40,7 @@ import {
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 import {
   buildBrandTopicsDimensionFilterQl,
@@ -55,7 +56,7 @@ export async function handleBrandTopicsExport(sp, clients) {
       body: { error: 'invalid_request', message: 'domain is required' },
     };
   }
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const country = resolveCountry(sp) || COUNTRY_ENUM.WORLDWIDE;
   const sortBy = sp.get('sortBy') || BRAND_TOPICS_ORDER_BY_ENUM.VISIBILITY;
@@ -82,7 +83,7 @@ export async function handleBrandTopicsExport(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         order: {
           by: sortBy,
           direction: sortDirection,

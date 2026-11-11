@@ -48,7 +48,7 @@ export async function handleGapTopicsTotals(sp, clients) {
       body: { error: 'invalid_request', message: 'domain is required' },
     };
   }
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
   const competitorDomains = parseCompetitorDomainsList(sp);
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const country = resolveCountry(sp) || COUNTRY_ENUM.WORLDWIDE;
@@ -67,8 +67,8 @@ export async function handleGapTopicsTotals(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
-        competitors: competitorDomains.map(brandTarget),
+        target: brandTarget(domain, sp),
+        competitors: competitorDomains.map((competitorDomain) => brandTarget(competitorDomain)),
         dimension_filter_ql: dimensionFilterQl,
         metric_filter_ql: metricFilterResult.metricFilterQl,
         search_type: searchType,

@@ -17,6 +17,7 @@ import {
   Code,
 } from '@connectrpc/connect';
 import { StatsResponseSchema } from '@quazar/ai-seo-ts/ai-cr/messages_pb.js';
+import { validateAiVisibilityQuery } from '../query-scope.js';
 import {
   brandTarget,
   resolveCountryForCompetitorsMetrics,
@@ -44,6 +45,8 @@ function mapCompetitorsStatsResponse(raw) {
 }
 
 export async function handleCompetitorsMetrics(sp, clients) {
+  const queryError = validateAiVisibilityQuery(sp, '/competitors/metrics');
+  if (queryError) { return queryError; }
   const domain = normalizeAiVisibilityTarget(sp.get('domain'));
   if (!domain) { return { status: 400, body: { error: 'missing_domain', message: 'domain is required' } }; }
   // The ai-cr CompetitorsMetrics RPC scopes only to a registrable domain (no
@@ -62,7 +65,7 @@ export async function handleCompetitorsMetrics(sp, clients) {
   const country = resolveCountryForCompetitorsMetrics(sp);
   // Drop any competitor that normalizes to an empty target, so one malformed
   // entry shrinks the comparison set rather than sending a blank target upstream.
-  const body = { country, target: brandTarget(domain), competitors: compDomains.map(brandTarget).filter((t) => t.domain) };
+  const body = { country, target: brandTarget(domain, sp), competitors: compDomains.map((competitorDomain) => brandTarget(competitorDomain)).filter((t) => t.domain) };
   const explicit = sp.get('gapSnapshotDate')?.trim() || sp.get('metricsSnapshotDate')?.trim();
   const dm = explicit && /^(\d{4})-(\d{2})-(\d{1,2})$/.exec(explicit);
   if (dm) {

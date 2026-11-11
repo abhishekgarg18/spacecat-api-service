@@ -54,6 +54,18 @@ human/deployment/rollout holds remain; this adds no deployment-capable workflow.
 
 ### Isolated local runs
 
+The AI Visibility scope suite runs the real HTTP authentication, routing and
+controller stack, replacing only the cached Semrush gRPC client methods with
+protobuf responses. It never calls the live vendor. It checks every scoped
+OpenAPI route against the actual HTTP registration, successful scope
+propagation, unsupported no-RPC responses, and validation boundaries:
+
+```sh
+npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres/ai-visibility.test.js
+```
+
+Use the isolated stack settings below for this command as well.
+
 Set `IT_CONTAINER_PREFIX` and `COMPOSE_PROJECT_NAME` to the same unique,
 lowercase Docker-compatible name. The harness refuses a missing or different
 project name before any container lifecycle; a prefix alone is not isolation.

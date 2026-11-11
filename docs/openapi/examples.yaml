@@ -1,3 +1,45 @@
+AiVisibilityInvalidScope:
+  value:
+    error: invalid_request
+    message: 'scope must be one of: domain, site-only'
+AiVisibilityInvalidTarget:
+  value:
+    error: invalid_request
+    message: explicit scope requires an apex domain or its www alias without a path
+AiVisibilityDuplicateScope:
+  value:
+    error: invalid_request
+    message: scope must be supplied at most once
+AiVisibilityUnsupportedScope:
+  value:
+    error: unsupported_target
+    message: This endpoint does not support scope=site-only.
+AiVisibilityScopeNotSupported:
+  value:
+    error: invalid_request
+    message: scope is not supported on this endpoint.
+AiVisibilityMissingDomain:
+  value:
+    error: missing_domain
+    message: domain is required
+AiVisibilityDomainRequired:
+  value:
+    error: invalid_request
+    message: domain is required
+AiVisibilityMissingTopicId:
+  value:
+    error: missing_topic_id
+    message: topicId is required
+AiVisibilityUnsupportedPath:
+  value:
+    error: unsupported_target
+    message: cited sources do not support subfolder (path) targets
+AiVisibilityGrpcInvalidRequest:
+  value:
+    error: invalid_request
+    message: Invalid upstream request
+    grpcCode: 3
+
 SerenityBrandSentimentDistribution:
   summary: groupBy=brand - percentages and their selected raw count basis
   value:
@@ -16,6 +58,7 @@ SerenityBrandSentimentDistribution:
         positivePercentage: null
         neutralPercentage: null
         negativePercentage: null
+
 BrandRoleSyncFailure:
   summary: Capabilities persisted but Semrush must be reconciled by an identical retry
   value:

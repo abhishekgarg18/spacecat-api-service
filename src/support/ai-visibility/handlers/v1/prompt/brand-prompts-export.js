@@ -40,6 +40,7 @@ import {
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 import { buildBrandPromptsDimensionFilterQl } from './brand-prompts.js';
 
@@ -52,7 +53,7 @@ export async function handleBrandPromptsExport(sp, clients) {
       body: { error: 'invalid_request', message: 'domain is required' },
     };
   }
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const country = resolveCountry(sp) || COUNTRY_ENUM.US;
   const sortBy = sp.get('sortBy') || PROMPTS_REQUEST_ORDER_BY_ENUM.MENTIONED_BRANDS_COUNT;
@@ -72,7 +73,7 @@ export async function handleBrandPromptsExport(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         order: {
           by: sortBy,
           direction: sortDirection,

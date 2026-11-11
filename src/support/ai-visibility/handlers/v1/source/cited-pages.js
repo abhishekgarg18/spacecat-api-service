@@ -37,6 +37,7 @@ import {
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 
 /* c8 ignore start */
@@ -62,7 +63,7 @@ export async function handleCitedPages(sp, clients) {
   const sortDirection = sp.get('sortDirection') || ORDER_DIRECTION_ENUM.DESC;
   const date = sp.get('date');
   const { limit, offset } = parseLimitOffset(sp);
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
 
   let listRequest;
   try {
@@ -71,7 +72,7 @@ export async function handleCitedPages(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         category: SOURCE_CATEGORY_ENUM.OWNED_BY_TARGET,
         dimension_filter_ql: buildCitedPagesFilterQl(sp),
         order: {

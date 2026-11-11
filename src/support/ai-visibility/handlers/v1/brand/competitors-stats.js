@@ -24,6 +24,7 @@ import {
   StatsRequestSchema,
   StatsResponseSchema,
 } from '@quazar/ai-seo-ts/v2/competitor/messages_pb.js';
+import { validateAiVisibilityQuery } from '../../../query-scope.js';
 import {
   engineToLlm,
   PROTO_FROM_JSON,
@@ -32,9 +33,14 @@ import {
   resolveSearchType,
   responseFromGrpcError,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 
 export async function handleCompetitorsStats(sp, clients) {
+  const queryError = validateAiVisibilityQuery(sp, '/v1/brand/competitors-stats');
+  if (queryError) {
+    return queryError;
+  }
   const domain = normalizeAiVisibilityTarget(sp.get('domain'));
   if (!domain) {
     return {
@@ -45,7 +51,7 @@ export async function handleCompetitorsStats(sp, clients) {
   const country = resolveCountry(sp) || COUNTRY_ENUM.US;
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const competitors = sp.get('competitors')?.split(',') || [];
-  const searchType = resolveSearchType(domain);
+  const searchType = resolveSearchType(domain, sp);
 
   let statsRequest;
   try {
@@ -54,7 +60,7 @@ export async function handleCompetitorsStats(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         competitors: competitors.map((competitor) => ({
           domain: competitor,
           name: competitor,

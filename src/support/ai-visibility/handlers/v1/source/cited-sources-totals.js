@@ -22,6 +22,7 @@ import {
   SourceDomainsTotalsRequestSchema,
   SourceDomainsTotalsResponseSchema,
 } from '@quazar/ai-seo-ts/v2/source/messages_pb.js';
+import { validateAiVisibilityQuery } from '../../../query-scope.js';
 import {
   resolveCountry,
   engineToLlm,
@@ -29,11 +30,16 @@ import {
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
   normalizeAiVisibilityTarget,
+  brandTarget,
 } from '../../../grpc-utils.js';
 import { buildCitedSourcesDimensionFilterQl } from './cited-sources.js';
 
 /* c8 ignore start */
 export async function handleCitedSourcesTotals(sp, clients) {
+  const queryError = validateAiVisibilityQuery(sp, '/v1/source/cited-sources-totals');
+  if (queryError) {
+    return queryError;
+  }
   const domain = normalizeAiVisibilityTarget(sp.get('domain'));
   if (!domain) {
     return {
@@ -57,7 +63,7 @@ export async function handleCitedSourcesTotals(sp, clients) {
       {
         country,
         llm: engine,
-        target: { domain, name: domain },
+        target: brandTarget(domain, sp),
         dimension_filter_ql: buildCitedSourcesDimensionFilterQl(sp),
       },
       PROTO_FROM_JSON,

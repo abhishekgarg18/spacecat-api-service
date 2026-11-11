@@ -11,7 +11,7 @@ x-ai-vis-domain: &domainParam
     The brand target to query. Accepts a bare host (`adobe.com`), a subdomain
     (`quickbooks.intuit.com`), or a host with a subfolder path
     (`coca-cola.com/us/en/brands/smartwater`, URL-encode the `/`). The value
-    determines `search_type` scoping (see the per-endpoint description). An
+    determines inferred `search_type` scoping when `scope` is absent. An
     empty or malformed value returns `400`.
     Subfolder (path) targets are supported on most endpoints, but **rejected with
     `400 unsupported_target`** by `competitors/metrics` and the `cited-sources`
@@ -19,6 +19,37 @@ x-ai-vis-domain: &domainParam
   schema:
     type: string
     example: adobe.com
+
+x-ai-vis-scope: &scopeParam
+  name: scope
+  in: query
+  required: false
+  description: >-
+    Optional explicit scope. Omit to preserve existing inference: apex/www
+    selects DOMAIN, non-www subdomains select SUBDOMAIN, and paths select
+    SUBFOLDER. `domain` selects DOMAIN (including subdomains). `site-only`
+    selects SUBFOLDER on the apex and includes the apex plus canonical www,
+    excluding other subdomains. A www subdomain alias is removed in site-only
+    mode; a registrable label named www (for example, www.co.uk) is preserved.
+    Either explicit value requires an apex host or its sole www alias with
+    no non-empty path and no trailing dot; paths, trailing-dot hosts,
+    non-www subdomains, IPs, localhost, unknown/empty
+    values, and duplicate scope parameters return 400 invalid_request.
+    Existing full-URL and root-trailing-slash normalization is preserved.
+    Site-only is rejected before any upstream call on `/brands/competitors`,
+    `/competitors/metrics`, `/v1/brand/competitors`, `/v1/brand/competitors-stats`,
+    `/brands/cited-sources`, and `/v1/source/cited-sources{,-totals,-export}`:
+    HTTP 400 with exactly {"error":"unsupported_target","message":"This endpoint does not support scope=site-only."}.
+    `/v1/source/gap-source-domains{,-totals,-export}` supports site-only.
+    No whole-domain retry is performed for site-only data.
+    Vendor visibility/audience scores may remain unchanged even when scoped
+    citation and mention counts differ.
+    Only operations declaring scope accept it; other operations
+    return 400 invalid_request when scope is supplied.
+  schema:
+    type: string
+    enum: [domain, site-only]
+    example: site-only
 
 x-ai-vis-country: &countryParam
   name: country
@@ -647,7 +678,7 @@ x-ai-vis-competitors: &competitorsParam
 # ── reusable response fragments ─────────────────────────────────────────
 x-ai-vis-error-responses: &errorResponses
   '400':
-    $ref: './responses.yaml#/400'
+    $ref: './responses.yaml#/AiVisibilityUnscopedQueryError'
   '401':
     $ref: './responses.yaml#/401'
   '500':
@@ -658,6 +689,16 @@ x-ai-vis-error-responses: &errorResponses
       application/json:
         schema:
           $ref: './schemas.yaml#/AiVisibilityServiceUnavailable'
+
+x-ai-vis-scoped-error-responses: &scopedErrorResponses
+  <<: *errorResponses
+  '400':
+    $ref: './responses.yaml#/AiVisibilityQueryError'
+
+x-ai-vis-unsupported-error-responses: &unsupportedErrorResponses
+  <<: *errorResponses
+  '400':
+    $ref: './responses.yaml#/AiVisibilityUnsupportedScope'
 
 # ── path definitions ─────────────────────────────────────────────────────
 
@@ -672,6 +713,7 @@ ai-visibility-brands-stats:
     operationId: getAiVisibilityBrandsStats
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -684,7 +726,7 @@ ai-visibility-brands-stats:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityBrandStats'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -699,6 +741,7 @@ ai-visibility-brands-topics:
     operationId: getAiVisibilityBrandsTopics
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -711,7 +754,7 @@ ai-visibility-brands-topics:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityPaginatedResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -726,6 +769,7 @@ ai-visibility-brands-prompts:
     operationId: getAiVisibilityBrandsPrompts
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -738,7 +782,7 @@ ai-visibility-brands-prompts:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityPaginatedResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -753,6 +797,7 @@ ai-visibility-brands-cited-pages:
     operationId: getAiVisibilityBrandsCitedPages
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -768,7 +813,7 @@ ai-visibility-brands-cited-pages:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityPaginatedResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -782,6 +827,7 @@ ai-visibility-brands-topic-opportunities:
     operationId: getAiVisibilityBrandsTopicOpportunities
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -794,7 +840,7 @@ ai-visibility-brands-topic-opportunities:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityPaginatedResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -808,6 +854,7 @@ ai-visibility-brands-top-brands:
     operationId: getAiVisibilityBrandsTopBrands
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -822,7 +869,7 @@ ai-visibility-brands-top-brands:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityPaginatedResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -836,6 +883,7 @@ ai-visibility-brands-cited-sources:
     operationId: getAiVisibilityBrandsCitedSources
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -850,7 +898,7 @@ ai-visibility-brands-cited-sources:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityPaginatedResponse'
-      <<: *errorResponses
+      <<: *unsupportedErrorResponses
     security:
       - api_key: []
 
@@ -865,6 +913,7 @@ ai-visibility-brands-source-opportunities:
     operationId: getAiVisibilityBrandsSourceOpportunities
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -879,7 +928,7 @@ ai-visibility-brands-source-opportunities:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityPaginatedResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -893,6 +942,7 @@ ai-visibility-brands-competitors:
     operationId: getAiVisibilityBrandsCompetitors
     parameters:
       - *domainParam
+      - *scopeParam
       - name: count
         in: query
         required: false
@@ -910,7 +960,7 @@ ai-visibility-brands-competitors:
             schema:
               type: object
               additionalProperties: true
-      <<: *errorResponses
+      <<: *unsupportedErrorResponses
     security:
       - api_key: []
 
@@ -925,6 +975,7 @@ ai-visibility-competitors-metrics:
     operationId: getAiVisibilityCompetitorsMetrics
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -950,7 +1001,7 @@ ai-visibility-competitors-metrics:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityCompetitorsMetrics'
-      <<: *errorResponses
+      <<: *unsupportedErrorResponses
     security:
       - api_key: []
 
@@ -1476,6 +1527,7 @@ ai-visibility-v1-brand-stats-by-llm:
     operationId: getAiVisibilityV1BrandStatsByLlm
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *dateFromParam
@@ -1487,7 +1539,7 @@ ai-visibility-v1-brand-stats-by-llm:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1BrandStatsByLLMResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1502,6 +1554,7 @@ ai-visibility-v1-brand-competitors:
     operationId: getAiVisibilityV1BrandCompetitors
     parameters:
       - *domainParam
+      - *scopeParam
       - name: count
         in: query
         required: false
@@ -1519,7 +1572,7 @@ ai-visibility-v1-brand-competitors:
             examples:
               competitors:
                 $ref: './examples.yaml#/AiVisibilityV1BrandCompetitors'
-      <<: *errorResponses
+      <<: *unsupportedErrorResponses
     security:
       - api_key: []
 
@@ -1541,6 +1594,7 @@ ai-visibility-v1-brand-competitors-stats:
     operationId: getAiVisibilityV1BrandCompetitorsStats
     parameters:
       - *domainParam
+      - *scopeParam
       - name: competitors
         in: query
         required: true
@@ -1561,7 +1615,7 @@ ai-visibility-v1-brand-competitors-stats:
             examples:
               competitorsStats:
                 $ref: './examples.yaml#/AiVisibilityV1BrandCompetitorsStats'
-      <<: *errorResponses
+      <<: *unsupportedErrorResponses
     security:
       - api_key: []
 
@@ -1579,6 +1633,7 @@ ai-visibility-v1-brand-top-brands:
     operationId: getAiVisibilityV1BrandTopBrands
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -1593,7 +1648,7 @@ ai-visibility-v1-brand-top-brands:
             examples:
               topBrands:
                 $ref: './examples.yaml#/AiVisibilityV1BrandTopBrands'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1611,6 +1666,7 @@ ai-visibility-v1-brand-stats-by-country:
     operationId: getAiVisibilityV1BrandStatsByCountry
     parameters:
       - *domainParam
+      - *scopeParam
       - *engineParam
       - *dateParam
     responses:
@@ -1620,7 +1676,7 @@ ai-visibility-v1-brand-stats-by-country:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1BrandStatsByCountryResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1657,6 +1713,7 @@ ai-visibility-v1-topic-brand-topics:
     operationId: getAiVisibilityV1TopicBrandTopics
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -1677,7 +1734,7 @@ ai-visibility-v1-topic-brand-topics:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1TopicBrandTopicsResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1696,6 +1753,7 @@ ai-visibility-v1-topic-brand-topics-export:
     operationId: getAiVisibilityV1TopicBrandTopicsExport
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -1716,7 +1774,7 @@ ai-visibility-v1-topic-brand-topics-export:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1TopicBrandTopicsExportResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1734,6 +1792,7 @@ ai-visibility-v1-topic-brand-topics-totals:
     operationId: getAiVisibilityV1TopicBrandTopicsTotals
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -1750,7 +1809,7 @@ ai-visibility-v1-topic-brand-topics-totals:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1TopicBrandTopicsTotalsResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1781,6 +1840,7 @@ ai-visibility-v1-topic-gap-topics:
     operationId: getAiVisibilityV1TopicGapTopics
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -1801,7 +1861,7 @@ ai-visibility-v1-topic-gap-topics:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1TopicGapTopicsResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1820,6 +1880,7 @@ ai-visibility-v1-topic-gap-topics-export:
     operationId: getAiVisibilityV1TopicGapTopicsExport
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -1840,7 +1901,7 @@ ai-visibility-v1-topic-gap-topics-export:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1TopicGapTopicsExportResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1860,6 +1921,7 @@ ai-visibility-v1-topic-gap-topics-totals:
     operationId: getAiVisibilityV1TopicGapTopicsTotals
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -1875,7 +1937,7 @@ ai-visibility-v1-topic-gap-topics-totals:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1TopicGapTopicsTotalsResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1896,6 +1958,7 @@ ai-visibility-v1-prompt-brand-prompts:
     operationId: getAiVisibilityV1PromptBrandPrompts
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -1913,7 +1976,7 @@ ai-visibility-v1-prompt-brand-prompts:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1PromptBrandPromptsResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1932,6 +1995,7 @@ ai-visibility-v1-prompt-brand-prompts-export:
     operationId: getAiVisibilityV1PromptBrandPromptsExport
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -1949,7 +2013,7 @@ ai-visibility-v1-prompt-brand-prompts-export:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1PromptBrandPromptsExportResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -1976,6 +2040,7 @@ ai-visibility-v1-prompt-gap-prompts:
     operationId: getAiVisibilityV1PromptGapPrompts
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -1995,7 +2060,7 @@ ai-visibility-v1-prompt-gap-prompts:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1PromptGapPromptsResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -2014,6 +2079,7 @@ ai-visibility-v1-prompt-gap-prompts-export:
     operationId: getAiVisibilityV1PromptGapPromptsExport
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -2033,7 +2099,7 @@ ai-visibility-v1-prompt-gap-prompts-export:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1PromptGapPromptsExportResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -2054,6 +2120,7 @@ ai-visibility-v1-prompt-gap-prompts-totals:
     operationId: getAiVisibilityV1PromptGapPromptsTotals
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -2068,7 +2135,7 @@ ai-visibility-v1-prompt-gap-prompts-totals:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1PromptGapPromptsTotalsResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -2086,6 +2153,7 @@ ai-visibility-v1-source-gap-source-domains:
     operationId: getAiVisibilityV1SourceGapSourceDomains
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -2104,7 +2172,7 @@ ai-visibility-v1-source-gap-source-domains:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1SourceGapSourceDomainsResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -2123,6 +2191,7 @@ ai-visibility-v1-source-gap-source-domains-export:
     operationId: getAiVisibilityV1SourceGapSourceDomainsExport
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -2141,7 +2210,7 @@ ai-visibility-v1-source-gap-source-domains-export:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1SourceGapSourceDomainsExportResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -2162,6 +2231,7 @@ ai-visibility-v1-source-gap-source-domains-totals:
     operationId: getAiVisibilityV1SourceGapSourceDomainsTotals
     parameters:
       - *domainParam
+      - *scopeParam
       - *competitorsParam
       - *countryParam
       - *regionParam
@@ -2175,7 +2245,7 @@ ai-visibility-v1-source-gap-source-domains-totals:
           application/json:
             schema:
               $ref: './schemas.yaml#/AiVisibilityV1SourceGapSourceDomainsTotalsResponse'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -2195,6 +2265,7 @@ ai-visibility-v1-source-cited-pages:
     operationId: getAiVisibilityV1SourceCitedPages
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -2214,7 +2285,7 @@ ai-visibility-v1-source-cited-pages:
             examples:
               citedPages:
                 $ref: './examples.yaml#/AiVisibilityV1SourceCitedPages'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -2230,6 +2301,7 @@ ai-visibility-v1-source-cited-pages-export:
     operationId: getAiVisibilityV1SourceCitedPagesExport
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -2249,7 +2321,7 @@ ai-visibility-v1-source-cited-pages-export:
             examples:
               citedPagesExport:
                 $ref: './examples.yaml#/AiVisibilityV1SourceCitedPagesExport'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -2265,6 +2337,7 @@ ai-visibility-v1-source-cited-pages-totals:
     operationId: getAiVisibilityV1SourceCitedPagesTotals
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -2280,7 +2353,7 @@ ai-visibility-v1-source-cited-pages-totals:
             examples:
               citedPagesTotals:
                 $ref: './examples.yaml#/AiVisibilityV1SourceCitedPagesTotals'
-      <<: *errorResponses
+      <<: *scopedErrorResponses
     security:
       - api_key: []
 
@@ -2300,6 +2373,7 @@ ai-visibility-v1-source-cited-sources:
     operationId: getAiVisibilityV1SourceCitedSources
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -2318,7 +2392,7 @@ ai-visibility-v1-source-cited-sources:
             examples:
               citedSources:
                 $ref: './examples.yaml#/AiVisibilityV1SourceCitedSources'
-      <<: *errorResponses
+      <<: *unsupportedErrorResponses
     security:
       - api_key: []
 
@@ -2334,6 +2408,7 @@ ai-visibility-v1-source-cited-sources-export:
     operationId: getAiVisibilityV1SourceCitedSourcesExport
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -2352,7 +2427,7 @@ ai-visibility-v1-source-cited-sources-export:
             examples:
               citedSourcesExport:
                 $ref: './examples.yaml#/AiVisibilityV1SourceCitedSourcesExport'
-      <<: *errorResponses
+      <<: *unsupportedErrorResponses
     security:
       - api_key: []
 
@@ -2368,6 +2443,7 @@ ai-visibility-v1-source-cited-sources-totals:
     operationId: getAiVisibilityV1SourceCitedSourcesTotals
     parameters:
       - *domainParam
+      - *scopeParam
       - *countryParam
       - *regionParam
       - *engineParam
@@ -2382,7 +2458,7 @@ ai-visibility-v1-source-cited-sources-totals:
             examples:
               citedSourcesTotals:
                 $ref: './examples.yaml#/AiVisibilityV1SourceCitedSourcesTotals'
-      <<: *errorResponses
+      <<: *unsupportedErrorResponses
     security:
       - api_key: []
 

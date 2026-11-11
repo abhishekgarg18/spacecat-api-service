@@ -23,6 +23,11 @@ import { parse as parseDomain } from 'tldts';
 
 export { COUNTRY_ENUM, LLM_ENUM, TOPIC_INTENT_ENUM };
 
+export const AI_VISIBILITY_SCOPE = Object.freeze({
+  DOMAIN: 'domain',
+  SITE_ONLY: 'site-only',
+});
+
 /**
  * Shared JSON read options for v1 protobuf-es handlers. Ignores unknown fields so
  * incoming JSON forwarded into `fromJson` does not fail on extra keys.
@@ -316,8 +321,17 @@ export function normalizeAiVisibilityTarget(raw) {
   return path ? `${host}/${path}` : host;
 }
 
-export function brandTarget(domain) {
-  const d = normalizeAiVisibilityTarget(domain);
+export function normalizeAiVisibilitySiteTarget(domain) {
+  const normalized = normalizeAiVisibilityTarget(domain);
+  return parseDomain(normalized).subdomain === 'www'
+    ? normalized.replace(/^www\./, '')
+    : normalized;
+}
+
+export function brandTarget(domain, sp) {
+  const d = sp?.get?.('scope') === AI_VISIBILITY_SCOPE.SITE_ONLY
+    ? normalizeAiVisibilitySiteTarget(domain)
+    : normalizeAiVisibilityTarget(domain);
   return { domain: d, name: d };
 }
 
@@ -331,14 +345,21 @@ export function brandTarget(domain) {
  * Without this, Semrush interprets a bare host as the registrable domain and a path is
  * silently dropped, collapsing subfolder/subdomain brands to the parent domain. Uses
  * tldts for the subdomain check so multi-part TLDs (`.co.uk`, `.com.au`) are handled.
- * Inference is purely from the target string shape (a documented contract constraint:
- * a caller cannot request DOMAIN scoping for a path-bearing target, and URL mode is not
- * reachable through this resolver).
+ * A validated optional `scope` overrides inference for apex/www inputs:
+ * `domain` selects DOMAIN; `site-only` selects SUBFOLDER. Omission keeps the
+ * historical shape-based inference. Exact URL mode is not exposed.
  *
  * @param {string|null|undefined} target target host, `host/path`, or full URL
+ * @param {URLSearchParams} [sp] validated optional explicit scope
  * @returns {number} SEARCH_TYPE_ENUM.{SUBFOLDER|SUBDOMAIN|DOMAIN}
  */
-export function resolveSearchType(target) {
+export function resolveSearchType(target, sp) {
+  if (sp?.get('scope') === AI_VISIBILITY_SCOPE.SITE_ONLY) {
+    return SEARCH_TYPE_ENUM.SUBFOLDER;
+  }
+  if (sp?.get('scope') === AI_VISIBILITY_SCOPE.DOMAIN) {
+    return SEARCH_TYPE_ENUM.DOMAIN;
+  }
   const norm = normalizeAiVisibilityTarget(target);
   if (!norm) {
     return SEARCH_TYPE_ENUM.DOMAIN;
