@@ -1,3 +1,19 @@
+# [1.947.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.946.1...v1.947.0) (2026-11-11)
+
+
+### Bug Fixes
+
+* **routes:** classify kill-switch route in required-capabilities and test fixture ([#463](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/463)) ([fe23c6d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fe23c6d5e95b6a8b41792f30b7c3b2f65f85838e)), closes [#460](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/460) [#460](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/460) [Hi#level](https://github.com/Hi/issues/level) [#460](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/460) [#460](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/460) [Adobe-AEM-Sites/spacecat-api-service#460](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/460) [Adobe-AEM-Sites/spacecat-api-service#460](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/460)
+* skip brand role sync without sub-workspace ([#461](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/461)) ([23eef27](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/23eef2700a1f02434d9e4ff06299f77333586361)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
+
+### Features
+
+* **brands:** Brand Context text and suggestion endpoints (LLMO-9750) ([#455](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/455)) ([d07f325](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d07f325ba2d3207e575652f858d72fbe5183dda5)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **feature-flags:** add a pipeline-wide kill switch for cut-over brands ([#460](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/460)) ([181ab87](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/181ab871dd332156a59faddadcd9a63742a83e4d)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **llmo:** accept FACS ABV role-change events from Hoolihan (LLMO-9764) ([#459](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/459)) ([d264db1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d264db1e0445fae851ff8f3bb10a999a2eccec7a)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **llmo:** relay GSC Mystique write-back through the locked decision-write endpoint ([#464](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/464)) ([14f97fa](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/14f97fa65d085be8c86487d8bf85177eefd1e4d6)), closes [mystique#2243](https://github.com/mystique/issues/2243) [Hi#level](https://github.com/Hi/issues/level) [mysticat-architecture#207](https://github.com/mysticat-architecture/issues/207) [mystique#2243](https://github.com/mystique/issues/2243) [mystique#2234](https://github.com/mystique/issues/2234) [2243/#2234](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/2234) [727/#736](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/736) [727/#736](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/736) [project-elmo-ui#727](https://github.com/project-elmo-ui/issues/727) [project-elmo-ui#736](https://github.com/project-elmo-ui/issues/736)
+
 ## [1.946.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.946.0...v1.946.1) (2026-11-11)
 
 
