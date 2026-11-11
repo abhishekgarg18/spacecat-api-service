@@ -342,6 +342,234 @@ describe('Fulfillment Controller', () => {
     });
   });
 
+  describe('facs-direct-relation-changed events', () => {
+    const roleAdded = {
+      eventId: 'evt-1',
+      eventTime: '2026-11-11T15:00:00Z',
+      eventType: 'ROLE_CHANGED',
+      eventSubtype: 'ROLE_ADDED',
+      relation: 'llmo/manager',
+      object: { type: 'org', id: 'ORG1@AdobeOrg' },
+      subject: { type: 'user', id: 'USER1@AdobeID' },
+      context: { actorId: 'ADMIN1@AdobeID' },
+    };
+    const toHoolihan = (content) => ({
+      id: 'hool-1',
+      value: { content: Buffer.from(JSON.stringify(content)).toString('base64') },
+    });
+    const legacyKeyAuth = { attributes: { authInfo: { getType: () => 'legacyApiKey' } } };
+    let log;
+
+    beforeEach(() => {
+      log = {
+        info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
+      };
+      fulfillmentController = FulfillmentController({ ...baseContext, log });
+    });
+
+    const processRoleEvents = (events) => fulfillmentController.processFulfillmentEvents({
+      ...legacyKeyAuth,
+      data: events.map(toHoolihan),
+      params: { eventType: 'facs-direct-relation-changed' },
+    });
+
+    it('rejects callers other than the legacy API key integration before reading the body', async () => {
+      for (const attributes of [{ authInfo: { getType: () => 'jwt' } }, {}, undefined]) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await fulfillmentController.processFulfillmentEvents({
+          attributes,
+          data: {},
+          params: { eventType: 'facs-direct-relation-changed' },
+        });
+        expect(response.status).to.equal(403);
+      }
+      expect(baseContext.sqs.sendMessage).to.not.have.been.called;
+    });
+
+    it('queues a minimal message for an ABV role change', async () => {
+      const response = await processRoleEvents([roleAdded]);
+
+      expect(response.status).to.equal(202);
+      expect(await response.json()).to.deep.equal([{ status: 'accepted', requestId: 'evt-1' }]);
+      expect(baseContext.sqs.sendMessage).to.have.been.calledOnce;
+      expect(baseContext.sqs.sendMessage.firstCall.args[1]).to.deep.equal({
+        fulfillment_event_type: 'facs-direct-relation-changed',
+        owner_id: 'ORG1@AdobeOrg',
+        ims_org_id: 'ORG1@AdobeOrg',
+        subject_type: 'user',
+        subject_id: 'USER1@AdobeID',
+        relation: 'llmo/manager',
+        event_subtype: 'ROLE_ADDED',
+        event_id: 'evt-1',
+        event_time: '2026-11-11T15:00:00Z',
+      });
+      // The subject id is not logged.
+      expect(log.info).to.have.been.calledWith('Queueing ABV role-change event for org ORG1@AdobeOrg (requestId: evt-1, llmo/manager ROLE_ADDED, subject: user)');
+      const logged = ['info', 'warn', 'error', 'debug']
+        .flatMap((level) => log[level].args.map((args) => args.join(' ')));
+      expect(logged.filter((line) => line.includes('USER1@AdobeID'))).to.deep.equal([]);
+    });
+
+    it('accepts removals, the user role, group subjects and a bare org ident', async () => {
+      const response = await processRoleEvents([
+        {
+          ...roleAdded,
+          eventSubtype: 'ROLE_REMOVED',
+          relation: 'llmo/user',
+          object: { type: 'ORG', id: ' ORG2 ' },
+          subject: { type: 'Group', id: ' 123456 ' },
+          eventId: undefined,
+          eventTime: 42,
+        },
+      ]);
+
+      expect(baseContext.sqs.sendMessage.firstCall.args[1]).to.deep.equal({
+        fulfillment_event_type: 'facs-direct-relation-changed',
+        owner_id: 'ORG2@AdobeOrg',
+        ims_org_id: 'ORG2@AdobeOrg',
+        subject_type: 'group',
+        subject_id: '123456',
+        relation: 'llmo/user',
+        event_subtype: 'ROLE_REMOVED',
+        event_id: undefined,
+        event_time: undefined,
+      });
+      expect(response.status).to.equal(202);
+      expect(await response.json()).to.deep.equal([{ status: 'accepted', requestId: 'no-request-id' }]);
+      expect(baseContext.sqs.sendMessage).to.have.been.calledOnce;
+    });
+
+    it('trims a padded user id and matches selectors exactly', async () => {
+      const response = await processRoleEvents([
+        { ...roleAdded, subject: { type: 'user', id: ' USER1@AdobeID ' } },
+        { ...roleAdded, eventType: 'role_changed' },
+        { ...roleAdded, eventType: ' ROLE_CHANGED' },
+        { ...roleAdded, eventSubtype: 'role_added' },
+        { ...roleAdded, eventSubtype: 'ROLE_ADDED ' },
+        { ...roleAdded, relation: 'LLMO/Manager' },
+        { ...roleAdded, relation: ' llmo/manager' },
+      ]);
+
+      expect((await response.json()).map((r) => r.status))
+        .to.deep.equal(['accepted', ...Array(6).fill('ignored')]);
+      expect(baseContext.sqs.sendMessage).to.have.been.calledOnce;
+      expect(baseContext.sqs.sendMessage.firstCall.args[1].subject_id).to.equal('USER1@AdobeID');
+    });
+
+    it('rejects group ids that are not IMS group idents', async () => {
+      const response = await processRoleEvents(['0', '0123', '1'.repeat(20)].map((id) => ({
+        ...roleAdded, subject: { type: 'group', id },
+      })));
+
+      expect((await response.json()).map((r) => r.status)).to.deep.equal(Array(3).fill('ignored'));
+      expect(baseContext.sqs.sendMessage).to.not.have.been.called;
+    });
+
+    it('never logs or queues an event id with unsafe characters', async () => {
+      const response = await processRoleEvents([
+        { ...roleAdded, eventId: 'evt-1\nUSER1@AdobeID' },
+        { ...roleAdded, eventId: 'evt-2 forged' },
+      ]);
+
+      expect((await response.json()).map((r) => r.requestId))
+        .to.deep.equal(['no-request-id', 'no-request-id']);
+      expect(baseContext.sqs.sendMessage.args.map(([, message]) => message.event_id))
+        .to.deep.equal([undefined, undefined]);
+      const logged = ['info', 'warn', 'error', 'debug']
+        .flatMap((level) => log[level].args.map((args) => args.join(' ')));
+      expect(logged.filter((line) => /USER1|forged|\n/.test(line))).to.deep.equal([]);
+    });
+
+    it('reports a mixed batch in order and queues only the accepted events', async () => {
+      const response = await fulfillmentController.processFulfillmentEvents({
+        ...legacyKeyAuth,
+        data: [
+          toHoolihan({ ...roleAdded, eventId: 'evt-a' }),
+          toHoolihan({ ...roleAdded, relation: 'aso/manager', eventId: 'evt-b' }),
+          { id: 'hool-bad', value: { content: 'not base64 json' } },
+          toHoolihan({ ...roleAdded, eventSubtype: 'ROLE_REMOVED', eventId: 'evt-c' }),
+        ],
+        params: { eventType: 'facs-direct-relation-changed' },
+      });
+
+      expect(response.status).to.equal(202);
+      expect(await response.json()).to.deep.equal([
+        { status: 'accepted', requestId: 'evt-a' },
+        { status: 'ignored', requestId: 'evt-b' },
+        { status: 'rejected' },
+        { status: 'accepted', requestId: 'evt-c' },
+      ]);
+      expect(baseContext.sqs.sendMessage.args
+        .map(([, message]) => [message.event_id, message.event_subtype]))
+        .to.deep.equal([['evt-a', 'ROLE_ADDED'], ['evt-c', 'ROLE_REMOVED']]);
+    });
+
+    it('fails the request when queueing a later event fails, so Hoolihan retries', async () => {
+      baseContext.sqs.sendMessage.onSecondCall().rejects(new Error('SQS down'));
+
+      await expect(processRoleEvents([
+        { ...roleAdded, eventId: 'evt-a' },
+        { ...roleAdded, eventId: 'evt-b' },
+      ])).to.be.rejectedWith('SQS down');
+      expect(baseContext.sqs.sendMessage).to.have.been.calledTwice;
+    });
+
+    it('silently ignores relation changes that are not ABV org role assignments', async () => {
+      const response = await processRoleEvents([
+        { ...roleAdded, relation: 'aso/manager' },
+        { ...roleAdded, relation: 'llmo/can_view' },
+        { ...roleAdded, eventType: 'ROLE_CAPABILITY_CHANGED' },
+        { ...roleAdded, eventSubtype: 'ROLE_ASSIGNED_USER' },
+        { ...roleAdded, eventSubtype: 'RELATION_ADDED', eventId: undefined },
+      ]);
+
+      const results = await response.json();
+      expect(results.map((r) => r.status)).to.deep.equal(Array(5).fill('ignored'));
+      expect(results[4].requestId).to.equal('no-request-id');
+      expect(baseContext.sqs.sendMessage).to.not.have.been.called;
+      // Only the per-batch summary is logged; no line per ignored event.
+      expect(log.warn).to.not.have.been.called;
+      expect(log.error).to.not.have.been.called;
+      expect(log.debug).to.not.have.been.called;
+      expect(log.info.args).to.deep.equal([[
+        'Fulfillment events processed [facs-direct-relation-changed]. Total: 5 (Accepted: 0, Ignored: 5, Rejected: 0)',
+      ]]);
+    });
+
+    it('warns about ABV role changes that cannot be acted on', async () => {
+      const response = await processRoleEvents([
+        { ...roleAdded, object: undefined },
+        { ...roleAdded, object: { type: 'user', id: 'ORG1@AdobeOrg' } },
+        { ...roleAdded, object: { type: 'org', id: '' } },
+        { ...roleAdded, object: { type: 'org', id: 'not an org' } },
+        { ...roleAdded, subject: undefined },
+        { ...roleAdded, subject: { type: 'mesh', id: 'MESH1' } },
+        { ...roleAdded, subject: { type: 'user', id: '' } },
+        { ...roleAdded, subject: { type: 'user', id: 'a b' } },
+        { ...roleAdded, subject: { type: 'user', id: 'USER1' } },
+        { ...roleAdded, subject: { type: 'user', id: 'USER1@Adobe_ID' } },
+        { ...roleAdded, subject: { type: 'group', id: 'not-a-group' } },
+        { ...roleAdded, subject: { type: 'constructor', id: 'USER1@AdobeID' } },
+      ]);
+
+      expect((await response.json()).map((r) => r.status)).to.deep.equal(Array(12).fill('ignored'));
+      expect(baseContext.sqs.sendMessage).to.not.have.been.called;
+      expect(log.warn.args.map(([message]) => message)).to.deep.equal([
+        ...Array(4).fill('Ignoring ABV role-change event (requestId: evt-1): invalid org object'),
+        ...Array(2).fill('Ignoring ABV role-change event (requestId: evt-1): unsupported subject type'),
+        ...Array(5).fill('Ignoring ABV role-change event (requestId: evt-1): invalid subject id'),
+        'Ignoring ABV role-change event (requestId: evt-1): unsupported subject type',
+      ]);
+    });
+
+    it('rejects content that is not a JSON object', async () => {
+      const response = await processRoleEvents(['not-an-object']);
+
+      expect(await response.json()).to.deep.equal([{ status: 'rejected' }]);
+      expect(baseContext.sqs.sendMessage).to.not.have.been.called;
+    });
+  });
+
   it('rejects when SQS fails', async () => {
     const failingSqs = {
       sendMessage: sandbox.stub().rejects(new Error('Error queueing message')),

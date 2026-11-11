@@ -47,6 +47,7 @@ process-typed-fulfillment-events:
           - aem-sites-optimizer
           - llm-optimizer
           - ims-group-changed
+          - facs-direct-relation-changed
   post:
     tags:
       - hooks
@@ -61,8 +62,23 @@ process-typed-fulfillment-events:
       revokes every active user-level FACS access mapping that the departing users
       hold in that org. Every other notification is reported as `ignored`. The
       queued message carries only the fields the worker needs, so optional PII
-      such as `pers_email` is never forwarded. Because these events revoke
-      access, `ims-group-changed` accepts only legacy API key callers (the
+      such as `pers_email` is never forwarded.
+
+      For `facs-direct-relation-changed` (FACS `direct_relation_changed`
+      notifications), only Admin Console assignments and removals of an ABV org
+      role are queued:
+      `eventType` `ROLE_CHANGED`, `eventSubtype` `ROLE_ADDED` or `ROLE_REMOVED`,
+      and `relation` `llmo/manager` or `llmo/user`. The org (`object.id`, the bare
+      ident or the `@AdobeOrg` form) and the subject (`subject.type` `user` with
+      an IMS user ID, or `group` with an IMS group ident) must be present. For a
+      user, the worker treats the event as a trigger: it reads the user's
+      current ABV role and reconciles their Semrush workspace membership. Roles
+      assigned to a group are not synced; a removal from a group is flagged for
+      a manual review. Every other notification is reported as `ignored`, and
+      only identifiers are queued.
+
+      Because these events change access, `ims-group-changed` and
+      `facs-direct-relation-changed` accept only legacy API key callers (the
       route-scoped key the Hoolihan integration uses); any other caller receives
       403 before the envelope is validated.
     operationId: processTypedFulfillmentEvents

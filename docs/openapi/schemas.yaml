@@ -2268,7 +2268,8 @@ HoolihanEvents:
 ProcessingStatus:
   description: |
     `ignored` means the event was well-formed but not relevant to the handler
-    (e.g. an `ims-group-changed` event that is not an org leave), so it was not queued.
+    (e.g. an `ims-group-changed` event that is not an org leave, or a
+    `facs-direct-relation-changed` event that is not an ABV role change), so it was not queued.
   type: string
   enum:
     - 'accepted'

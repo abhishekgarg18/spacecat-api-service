@@ -15,8 +15,9 @@ import { createResponse, forbidden } from '@adobe-aem-sites/spacecat-shared-http
 
 /**
  * Fulfillment controller. Provides a method to handle fulfillment_completed
- * events from the Fulfillment Gateway, and IMS `group_changed` notifications
- * (event type `ims-group-changed`), both delivered by Hoolihan. Events are queued
+ * events from the Fulfillment Gateway, IMS `group_changed` notifications
+ * (event type `ims-group-changed`) and FACS `direct_relation_changed` notifications
+ * (event type `facs-direct-relation-changed`), all delivered by Hoolihan. Events are queued
  * for processing onto the provided SQS queue URL.
  *
  * @param {UniversalContext} context - The context object.
@@ -40,6 +41,8 @@ function FulfillmentController(context) {
   const IMS_ORG_ID_RE = /^[A-Za-z0-9]+@AdobeOrg$/i;
   const MAX_EVENT_ID_LENGTH = 128;
   const NO_REQUEST_ID = 'no-request-id';
+  // Characters an event id may carry into logs and the queue (the worker's REQUEST_ID_RE).
+  const LOG_SAFE_ID_RE = /^[A-Za-z0-9._:-]+$/;
 
   const FULFILLMENT_EVENT_TYPES = {
     EDGE_DELIVERY_SERVICES: 'edge-delivery-services',
@@ -47,7 +50,27 @@ function FulfillmentController(context) {
     LLM_OPTIMIZER: 'llm-optimizer',
     // Must match IMS_GROUP_CHANGED_EVENT_TYPE in spacecat-fulfillment-worker.
     IMS_GROUP_CHANGED: 'ims-group-changed',
+    // Must match FACS_DIRECT_RELATION_CHANGED_EVENT_TYPE in spacecat-fulfillment-worker.
+    FACS_DIRECT_RELATION_CHANGED: 'facs-direct-relation-changed',
   };
+
+  // These events change access downstream, so only the Hoolihan integration's
+  // route-scoped legacy API key may submit them.
+  const LEGACY_KEY_ONLY_EVENT_TYPES = new Set([
+    FULFILLMENT_EVENT_TYPES.IMS_GROUP_CHANGED,
+    FULFILLMENT_EVENT_TYPES.FACS_DIRECT_RELATION_CHANGED,
+  ]);
+
+  // Admin Console ABV roles (mac-verse/access-control-schema, llmo.facs).
+  const ABV_ROLE_RELATIONS = new Set(['llmo/manager', 'llmo/user']);
+  const ROLE_CHANGE_SUBTYPES = new Set(['ROLE_ADDED', 'ROLE_REMOVED']);
+  const ROLE_SUBJECT_ID_RE = new Map([
+    // Must match IMS_USER_ID_RE in spacecat-fulfillment-worker.
+    ['user', /^[A-Za-z0-9]+@[A-Za-z0-9.]+$/],
+    // IMS group ident, as in the state-layer access mappings.
+    ['group', /^[1-9][0-9]{0,18}$/],
+  ]);
+  const IMS_ORG_IDENT_RE = /^[A-Za-z0-9]+$/;
 
   /**
    * `ims_group_changed` is a high-volume topic, so only events that can revoke
@@ -79,6 +102,12 @@ function FulfillmentController(context) {
     return hasText(value) ? value.slice(0, MAX_EVENT_ID_LENGTH) : undefined;
   }
 
+  /** An event identifier that is safe to log and queue, or undefined. */
+  function logSafeId(value) {
+    const id = eventId(value);
+    return id && LOG_SAFE_ID_RE.test(id) ? id : undefined;
+  }
+
   /** Forwards the notification timestamp only when it is numeric. */
   function numericTimestamp(value) {
     if (typeof value === 'number' && Number.isFinite(value)) {
@@ -107,6 +136,97 @@ function FulfillmentController(context) {
     };
   }
 
+  /**
+   * FACS `facs_direct_relation_changed` carries every direct relation change in every
+   * namespace, so only Admin Console assignments and removals of an ABV org role are queued.
+   */
+  function isAbvRoleChangeCandidate(event) {
+    return event.eventType === 'ROLE_CHANGED'
+      && ROLE_CHANGE_SUBTYPES.has(event.eventSubtype)
+      && ABV_ROLE_RELATIONS.has(event.relation);
+  }
+
+  /**
+   * Returns the IMS org ID of a FACS org object, accepting the bare ident or the
+   * `@AdobeOrg` form, or null when it is neither.
+   */
+  function facsOrgId(object) {
+    if (!isObject(object) || String(object.type).toLowerCase() !== 'org' || !hasText(object.id)) {
+      return null;
+    }
+    const id = object.id.trim();
+    if (IMS_ORG_ID_RE.test(id)) {
+      return id;
+    }
+    return IMS_ORG_IDENT_RE.test(id) ? `${id}@AdobeOrg` : null;
+  }
+
+  /**
+   * Returns why an ABV role-change candidate cannot be queued, or null when it can.
+   */
+  function roleChangeDefect(event) {
+    if (!facsOrgId(event.object)) {
+      return 'invalid org object';
+    }
+    const { subject } = event;
+    const subjectIdRe = isObject(subject)
+      ? ROLE_SUBJECT_ID_RE.get(String(subject.type).toLowerCase()) : undefined;
+    if (!subjectIdRe) {
+      return 'unsupported subject type';
+    }
+    if (!hasText(subject.id) || !subjectIdRe.test(subject.id.trim())) {
+      return 'invalid subject id';
+    }
+    return null;
+  }
+
+  /**
+   * Builds the queued message for an ABV role change. The worker treats it as a
+   * trigger and reads the subject's current role from FACS, so only identifiers
+   * are forwarded.
+   */
+  function toRoleChangeMessage(event, eventType) {
+    const imsOrgId = facsOrgId(event.object);
+    return {
+      fulfillment_event_type: eventType,
+      // The worker's generic error logging keys on owner_id.
+      owner_id: imsOrgId,
+      ims_org_id: imsOrgId,
+      subject_type: event.subject.type.toLowerCase(),
+      subject_id: event.subject.id.trim(),
+      relation: event.relation,
+      event_subtype: event.eventSubtype,
+      event_id: logSafeId(event.eventId),
+      event_time: eventId(event.eventTime),
+    };
+  }
+
+  /** Validates and converts one decoded FACS direct relation-change event; null when ignored. */
+  function processRoleChangeEvent(event, validationStatus) {
+    if (!isObject(event)) {
+      throw new Error('Invalid event, content must be a JSON object');
+    }
+    const requestId = logSafeId(event.eventId) || NO_REQUEST_ID;
+    if (!isAbvRoleChangeCandidate(event)) {
+      validationStatus.push({ status: IGNORED, requestId });
+      return null;
+    }
+    const defect = roleChangeDefect(event);
+    if (defect) {
+      // An ABV role change that cannot be acted on may mean a payload change upstream.
+      log.warn(`Ignoring ABV role-change event (requestId: ${requestId}): ${defect}`);
+      validationStatus.push({ status: IGNORED, requestId });
+      return null;
+    }
+    const message = toRoleChangeMessage(
+      event,
+      FULFILLMENT_EVENT_TYPES.FACS_DIRECT_RELATION_CHANGED,
+    );
+    log.info(`Queueing ABV role-change event for org ${message.ims_org_id} (requestId: ${requestId}, ${message.relation} ${message.event_subtype}, subject: ${message.subject_type})`);
+    validationStatus.push({ status: ACCEPTED, requestId });
+    return message;
+  }
+
   async function queueEventsForProcessing(hoolihanEventArray, eventType) {
     if (!Array.isArray(hoolihanEventArray)) {
       const error = new Error('Invalid event envelope, must be an array');
@@ -125,6 +245,10 @@ function FulfillmentController(context) {
         // Parse the event payload from Base64 to JSON
         const eventContent = Buffer.from(hoolihanEvent.value.content, 'base64').toString('utf-8');
         const fulfillmentEvent = JSON.parse(eventContent);
+
+        if (eventType === FULFILLMENT_EVENT_TYPES.FACS_DIRECT_RELATION_CHANGED) {
+          return processRoleChangeEvent(fulfillmentEvent, validationStatus);
+        }
 
         if (eventType === FULFILLMENT_EVENT_TYPES.IMS_GROUP_CHANGED) {
           if (!isObject(fulfillmentEvent)) {
@@ -208,10 +332,10 @@ function FulfillmentController(context) {
         });
       }
 
-      // Org-leave events revoke grants downstream, so only legacy API key callers (the
-      // Hoolihan integration's route-scoped key) may submit them, not any signed-in user.
-      // This runs before the envelope is validated.
-      if (eventType === FULFILLMENT_EVENT_TYPES.IMS_GROUP_CHANGED
+      // Org-leave and ABV role-change events change access downstream, so only legacy API
+      // key callers (the Hoolihan integration's route-scoped key) may submit them, not any
+      // signed-in user. This runs before the envelope is validated.
+      if (LEGACY_KEY_ONLY_EVENT_TYPES.has(eventType)
         && requestContext.attributes?.authInfo?.getType?.() !== 'legacyApiKey') {
         log.warn(`Rejected ${eventType} events from a non-legacy-API-key caller`);
         return forbidden('Only legacy API key callers may submit this event type');
