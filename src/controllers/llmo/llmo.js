@@ -127,6 +127,7 @@ import {
   handleGscAdminRefresh,
   handleGscAdminRefreshStatus,
 } from './gsc-admin-refresh.js';
+import { callMystiqueRealCutoverDecision } from './real-cutover-decision-relay.js';
 import {
   handleBrandClaimsDismissalAction,
   handleBrandClaimsDismissals,
@@ -3259,18 +3260,28 @@ function LlmoController(ctx) {
     'shared-Semrush': {
       pipeline: 'semrush',
       getStatus: getSemrushMystiqueDataSourceStatus,
-      realSheetType: 'strategic-recommendations',
-      realDataSource: 'strategic_recommendations_mystique',
+      // Mystique's own route path segment (mystique#2234) -- underscore vs hyphen
+      // differs from this repo's own `pipeline` name for citation_attempt below,
+      // so this is kept as its own explicit field rather than derived.
+      relayPipeline: 'semrush',
     },
     'shared-Citation Attempt': {
       pipeline: 'citation_attempt',
       getStatus: getCitationAttemptMystiqueDataSourceStatus,
-      realSheetType: 'strategic-recommendations',
-      realDataSource: 'strategic-recommendations-citation-attempt-mystique',
+      relayPipeline: 'citation-attempt',
     },
     'shared-Source GSC+Keywords': {
       pipeline: 'gsc',
       getStatus: getGscMystiqueDataSourceStatus,
+      // NO relayPipeline: GSC's real-cutover path in mystique hasn't migrated onto the
+      // market-aware writer (write_market_workbook) yet -- confirmed directly in
+      // gsc_prompts_projector_config.py, still the older single-key project_real_cutover_prompts
+      // writer -- so mystique#2234's locked decision-write endpoint doesn't support it yet
+      // (its own SUPPORTED_PIPELINES excludes "gsc" on purpose). GSC therefore keeps the
+      // OLD unlocked direct-SharePoint-write path below (realSheetType/realDataSource) for
+      // now -- a known, deliberately out-of-scope gap, not an oversight: add relayPipeline
+      // here once GSC's own real-cutover migration lands, and this entry's realSheetType/
+      // realDataSource fields can be removed.
       realSheetType: 'gsc',
       realDataSource: 'ai-prompts-gsc-mystique',
     },
@@ -3279,12 +3290,12 @@ function LlmoController(ctx) {
   // Resolves where a PATCH /row write should actually land: the caller-requested
   // DRS path, unless every entry in `updates` targets a single sheet owned by a
   // pipeline that is confirmed cut over to Mystique for this site -- in which case
-  // the real Mystique file is used instead. The request body itself needs no
-  // change: `sheet`/`match`/`values` already match Mystique's own real-cutover row
-  // shape (same `topic_id`/`market_key` match keys, same `deleted`/`reason`/
-  // `reason_note`/`card_id`/`decision`/`decided_at` value columns), confirmed
-  // against the real `SHEET_NAME`/`decisionUpdate`/`buildDismissUpdates` wiring in
-  // project-elmo-ui and the real-cutover schema in mystique.
+  // either Mystique's own locked decision-write endpoint (semrush, citation_attempt)
+  // or, for GSC only (see the map above), its real-cutover SharePoint file directly.
+  // The request body itself needs no new top-level shape for the relay path: the
+  // UI's existing `match` payload gains one more key, `market_key` (split back out
+  // by `patchLlmoDataRow` before relaying to Mystique, which takes it as a separate
+  // parameter from `match`) -- see that handler's own comment.
   const resolveSheetWriteTarget = async (
     writeContext,
     llmoConfig,
@@ -3329,6 +3340,11 @@ function LlmoController(ctx) {
     if (status.dataSource !== 'mystique' || status.readiness?.status !== 'ready') {
       return drsTarget;
     }
+    if (mystiqueTarget.relayPipeline) {
+      return { relayPipeline: mystiqueTarget.relayPipeline };
+    }
+    // GSC only, reaching here -- see the map's own comment on why this still uses
+    // the old unlocked direct write rather than the relay.
     return {
       sharepointPath: sharepointPathFor(
         llmoConfig.dataFolder,
@@ -3385,6 +3401,61 @@ function LlmoController(ctx) {
       if (writeTarget.error) {
         return writeTarget.error;
       }
+
+      if (writeTarget.relayPipeline) {
+        // Mystique's locked decision-write endpoint handles exactly one row per call --
+        // `brand_id` is required here (never re-derived from `site_id`: the caller
+        // already knows which brand's row this is, same reasoning the data-source-status
+        // read side's own `?brandId=` param documents) and `market_key` is split back out
+        // of each update's own `match` object, which the UI now includes it in.
+        const { brandId } = data;
+        if (!hasText(brandId)) {
+          return badRequest('brandId is required in the request body once a pipeline is cut over to Mystique');
+        }
+        const relayResults = [];
+        for (const update of updates) {
+          const { market_key: marketKey, ...match } = update.match ?? {};
+          if (!hasText(marketKey)) {
+            return badRequest('match.market_key is required once a pipeline is cut over to Mystique');
+          }
+          // Sequential, not Promise.all: each call takes Mystique's own workbook lock,
+          // so concurrent calls from this one request would only contend with each other.
+          const relayBody = {
+            brandId, marketKey, match, values: update.values,
+          };
+          // eslint-disable-next-line no-await-in-loop
+          const relayResponse = await callMystiqueRealCutoverDecision(
+            context,
+            siteId,
+            writeTarget.relayPipeline,
+            relayBody,
+          );
+          if (relayResponse.status !== 200) {
+            return relayResponse;
+          }
+          // eslint-disable-next-line no-await-in-loop
+          const relayResponseBody = await relayResponse.json();
+          relayResults.push({
+            sheet: update.sheet, rowNumber: null, updated: relayResponseBody.status === 'written',
+          });
+        }
+
+        if (!isBatch) {
+          const [single] = relayResults;
+          return ok({
+            siteId,
+            sheetType: sheetType || null,
+            dataSource,
+            sheet: single.sheet,
+            rowNumber: single.rowNumber,
+            updated: single.updated,
+          });
+        }
+        return ok({
+          siteId, sheetType: sheetType || null, dataSource, updates: relayResults,
+        });
+      }
+
       const { sharepointPath, publishPath } = writeTarget;
 
       log.info(`Patching LLMO sheet rows for site ${siteId} at ${sharepointPath} (${updates.length} update(s))`);

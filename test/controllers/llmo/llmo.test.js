@@ -4766,8 +4766,11 @@ describe('LlmoController', () => {
       return { updates: [data], isBatch: false };
     };
 
-    const buildControllerWithSheetWriteStub = async (patchSheetRowsImpl) => {
+    const buildControllerWithSheetWriteStub = async (patchSheetRowsImpl, relayImpl) => {
       const patchSheetRowsStub = sinon.stub().callsFake(patchSheetRowsImpl);
+      const relayStub = sinon.stub().callsFake(relayImpl ?? (async () => {
+        throw new Error('callMystiqueRealCutoverDecision must not be called in this test');
+      }));
       const LlmoControllerWithStub = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/controllers/llmo/llmo-sheet-write.js': {
           patchSheetRows: patchSheetRowsStub,
@@ -4781,10 +4784,15 @@ describe('LlmoController', () => {
             type ? `${folder}/${type}/${src}.json` : `${folder}/${src}.json`
           ),
         },
+        '../../../src/controllers/llmo/real-cutover-decision-relay.js': {
+          callMystiqueRealCutoverDecision: relayStub,
+        },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
         ...getCommonMocks(),
       });
-      return { subjectController: LlmoControllerWithStub(mockContext), stub: patchSheetRowsStub };
+      return {
+        subjectController: LlmoControllerWithStub(mockContext), stub: patchSheetRowsStub, relayStub,
+      };
     };
 
     const baseParams = {
@@ -5120,26 +5128,101 @@ describe('LlmoController', () => {
         wireFrom();
       });
 
-      it('redirects a semrush dismiss to Mystique\'s real-cutover file when the brand is cut over and ready', async () => {
+      it('relays a semrush dismiss to Mystique\'s locked decision-write endpoint when the brand is cut over and ready', async () => {
         featureFlagRows = [{
           id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
         }];
         wireFrom();
-        const { subjectController, stub } = await buildControllerEchoingWrites();
+        const relayImpl = async () => new Response(JSON.stringify({
+          site_id: TEST_SITE_ID, pipeline: 'semrush', market_key: 'us', status: 'written',
+        }), { status: 200 });
+        const { subjectController, relayStub } = await buildControllerWithSheetWriteStub(
+          async () => { throw new Error('patchSheetRows must not be called for a relayed pipeline'); },
+          relayImpl,
+        );
         const result = await subjectController.patchLlmoDataRow({
           ...mockContext,
           params: baseParams,
-          data: { sheet: 'shared-Semrush', match: { topic_id: '111', prompt: 'first' }, values: { deleted: 'ignored' } },
+          data: {
+            brandId: TEST_BRAND_ID,
+            sheet: 'shared-Semrush',
+            match: { topic_id: '111', prompt: 'first', market_key: 'us' },
+            values: { deleted: 'ignored' },
+          },
         });
         expect(result.status).to.equal(200);
-        expect(stub).to.have.been.calledOnce;
-        const callArg = stub.firstCall.args[0];
-        expect(callArg.sharepointPath).to.include('/strategic-recommendations/strategic_recommendations_mystique.xlsx');
-        expect(callArg.publishPath).to.equal('test-folder/strategic-recommendations/strategic_recommendations_mystique.json');
-        // The request body itself is forwarded unchanged -- no transform needed.
-        expect(callArg.updates).to.deep.equal([
-          { sheet: 'shared-Semrush', match: { topic_id: '111', prompt: 'first' }, values: { deleted: 'ignored' } },
-        ]);
+        expect(relayStub).to.have.been.calledOnce;
+        const [, relaySiteId, relayPipeline, relayBody] = relayStub.firstCall.args;
+        expect(relaySiteId).to.equal(TEST_SITE_ID);
+        expect(relayPipeline).to.equal('semrush');
+        // market_key is split OUT of `match` -- Mystique's own endpoint takes it as a
+        // separate parameter, never merged into the row's own key columns.
+        expect(relayBody).to.deep.equal({
+          brandId: TEST_BRAND_ID,
+          marketKey: 'us',
+          match: { topic_id: '111', prompt: 'first' },
+          values: { deleted: 'ignored' },
+        });
+      });
+
+      it('rejects a semrush dismiss with 400 when brandId is missing once the pipeline is cut over', async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        wireFrom();
+        const { subjectController, relayStub } = await buildControllerWithSheetWriteStub(
+          async () => { throw new Error('patchSheetRows must not be called'); },
+        );
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: { sheet: 'shared-Semrush', match: { topic_id: '111', market_key: 'us' }, values: { deleted: 'ignored' } },
+        });
+        expect(result.status).to.equal(400);
+        expect(relayStub).to.not.have.been.called;
+      });
+
+      it('rejects a semrush dismiss with 400 when match.market_key is missing once the pipeline is cut over', async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        wireFrom();
+        const { subjectController, relayStub } = await buildControllerWithSheetWriteStub(
+          async () => { throw new Error('patchSheetRows must not be called'); },
+        );
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: {
+            brandId: TEST_BRAND_ID, sheet: 'shared-Semrush', match: { topic_id: '111' }, values: { deleted: 'ignored' },
+          },
+        });
+        expect(result.status).to.equal(400);
+        expect(relayStub).to.not.have.been.called;
+      });
+
+      it('relays a non-200 response from Mystique verbatim, without falling back to drs', async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        wireFrom();
+        const relayImpl = async () => new Response(JSON.stringify({ message: 'The requested row was not found in the real-cutover workbook' }), { status: 404 });
+        const { subjectController, stub } = await buildControllerWithSheetWriteStub(
+          async () => { throw new Error('patchSheetRows must not be called'); },
+          relayImpl,
+        );
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: {
+            brandId: TEST_BRAND_ID,
+            sheet: 'shared-Semrush',
+            match: { topic_id: '111', market_key: 'us' },
+            values: { deleted: 'ignored' },
+          },
+        });
+        expect(result.status).to.equal(404);
+        expect(stub).to.not.have.been.called;
       });
 
       it('uses the DRS path when the semrush data-source flag is off (default, today\'s behavior)', async () => {
@@ -5171,20 +5254,34 @@ describe('LlmoController', () => {
         expect(callArg.sharepointPath).to.include('/strategic-recommendations/strategic-recommendations-template.xlsx');
       });
 
-      it('redirects a citation_attempt dismiss to its own Mystique real-cutover file when ready', async () => {
+      it('relays a citation_attempt dismiss to its own Mystique locked decision-write endpoint when ready', async () => {
         featureFlagRows = [{
           id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_citation_attempt_data_source_enabled', flag_value: true, brand_id: null,
         }];
         wireFrom();
-        const { subjectController, stub } = await buildControllerEchoingWrites();
+        const relayImpl = async () => new Response(JSON.stringify({
+          site_id: TEST_SITE_ID, pipeline: 'citation-attempt', market_key: 'us', status: 'written',
+        }), { status: 200 });
+        const { subjectController, relayStub } = await buildControllerWithSheetWriteStub(
+          async () => { throw new Error('patchSheetRows must not be called for a relayed pipeline'); },
+          relayImpl,
+        );
         const result = await subjectController.patchLlmoDataRow({
           ...mockContext,
           params: baseParams,
-          data: { sheet: 'shared-Citation Attempt', match: { source_url: 'https://x.com' }, values: { deleted: 'ignored' } },
+          data: {
+            brandId: TEST_BRAND_ID,
+            sheet: 'shared-Citation Attempt',
+            match: { source_url: 'https://x.com', market_key: 'us' },
+            values: { deleted: 'ignored' },
+          },
         });
         expect(result.status).to.equal(200);
-        const callArg = stub.firstCall.args[0];
-        expect(callArg.sharepointPath).to.include('/strategic-recommendations/strategic-recommendations-citation-attempt-mystique.xlsx');
+        expect(relayStub).to.have.been.calledOnce;
+        // Mystique's own route segment is hyphenated ("citation-attempt"), unlike this
+        // repo's own internal pipeline name ("citation_attempt") -- confirms the map's
+        // own relayPipeline translation, not the raw MYSTIQUE_CUTOVER_WRITE_TARGETS key.
+        expect(relayStub.firstCall.args[2]).to.equal('citation-attempt');
       });
 
       it('redirects a GSC dismiss (gsc/ai-prompts-gsc route) to its Mystique real-cutover file when ready', async () => {
