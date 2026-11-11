@@ -272,21 +272,33 @@ an identical retry after a persisted reduction follows the grant path.
 Cleanup ignores inherited grants and accepts a deleted brand's existing own workspace.
 Missing or unsafe workspaces and unresolvable recipients return `409` with the saved
 mapping ID and manual-reconciliation guidance, not an endlessly retryable `502`.
-Missing client configuration returns `503`; transient lookup or upstream failures
-return `502`. None restore local permissions. Correct the missing
+Missing client configuration returns `503`. None of these errors restore local permissions. Correct the missing
 configuration/workspace/recipient information and retry, or manually reconcile
 Semrush membership when the recipient can no longer be resolved.
-Semrush failures return
-an explicit `502` with the mapping ID, not success or automatic rollback.
+Transient lookup or upstream failures after the change is saved are retried
+asynchronously (LLMO-9009): the API queues a `brand-role-sync` message with the
+mapping ID on `FULFILLMENT_EVENTS_QUEUE_URL` and returns its normal success
+response. This covers grants, upgrades, strict reductions and DELETE. The fulfillment
+worker reads the user's current direct grant on the brand and re-applies it
+(add/update, or remove when revoked). Retries of reductions and revokes are marked
+`cleanup: true` and, like inline cleanup, only lower an existing member's role or
+remove the member; they never add access or raise a role. The worker retries transient
+failures up to its `SEMRUSH_SYNC_MAX_DELIVERIES` cap and logs anything it cannot sync
+for manual reconciliation. Only transient failures are queued: a network error, a Semrush
+transport failure, a Semrush workspace-call 401, or a Semrush or IMS 408/429/5xx. Every
+other post-save failure keeps an explicit `502` with the mapping ID (never a rollback): any
+other Semrush or IMS 4xx (including IMS 401 and Semrush token-endpoint failures), an
+unreadable 2xx, an undeterminable direct membership, an unrecognized error, and a transient
+failure whose retry cannot be queued.
 When the shared Semrush client supplies a sanitized upstream message, the response
 appends it to the saved-state guidance so the UI can display actionable failures
 such as insufficient corporate-account user units. Raw response bodies, recipient
 lists, OAuth failures, and transport diagnostics are not forwarded.
-For failed grants/upgrades, repeat the identical request to reconcile.
-After a saved reduction, reconcile Semrush manually, or use DELETE if all access
-should be removed. An identical reduction retry requires grant preflight and can
-be denied for offboarded recipients or deleted brands. DELETE remains
-cleanup-only and can be retried after failure. POST exact retries return
+When a post-save failure still returns `502`, repeat the identical request to reconcile a
+failed grant/upgrade; after a saved reduction, reconcile Semrush manually, or use DELETE if all access should be
+removed. An identical reduction retry requires grant preflight and can be denied for
+offboarded recipients or deleted brands. DELETE remains cleanup-only and can be
+retried after failure. Preflight failures before the write are never queued. POST exact retries return
 `200` without rewriting/notifying; another existing role still returns `409`.
 PATCH can reconcile an identical stored role despite a stale `updatedAt`, without
 a new write; a different role still returns `412`. DELETE retries reconcile even

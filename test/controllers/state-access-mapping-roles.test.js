@@ -492,4 +492,155 @@ describe('state mapping role validation and sync lifecycle', () => {
     res = await Controller(ctx).getProductCapabilities(ctx);
     expect(await res.json()).not.to.have.property('roles');
   });
+
+  describe('queued Semrush retry after a saved change (LLMO-9009)', () => {
+    const QUEUE = 'https://sqs.example/fulfillment';
+    const retryMessage = {
+      fulfillment_event_type: 'brand-role-sync',
+      owner_id: ORG,
+      ims_org_id: ORG,
+      mapping_id: ID,
+      request_id: 'inv-1',
+      cleanup: false,
+    };
+    const cleanupMessage = { ...retryMessage, cleanup: true };
+    const semrush = (status) => new SemrushRbacError('updateMemberRole', `HTTP ${status}`, status);
+    const transient = (message) => new BrandRoleSyncError(502, message, { cause: semrush(503) });
+
+    beforeEach(() => {
+      ctx.env.FULFILLMENT_EVENTS_QUEUE_URL = QUEUE;
+      ctx.sqs = { sendMessage: sandbox.stub().resolves() };
+      ctx.invocation = { id: 'inv-1' };
+    });
+
+    [['createMapping', 201], ['adminCreateMapping', 201], ['patchMapping', 200]]
+      .forEach(([handler, status]) => {
+        it(`${handler} succeeds and queues a retry when Semrush fails after the save`, async () => {
+          row.granted_capabilities = [];
+          synchronize.rejects(transient('Capabilities saved but sync failed'));
+          const res = await Controller(ctx)[handler](ctx);
+          expect(res.status).to.equal(status);
+          expect((await res.json()).id).to.equal(ID);
+          expect(ctx.sqs.sendMessage).to.have.been.calledOnceWith(QUEUE, retryMessage);
+          expect(ctx.log.warn).to.have.been.calledWithMatch(
+            { tag: 'brand-role-sync', mappingId: ID, upstreamStatus: 503 },
+          );
+          expect(ctx.log.error.called).to.equal(false);
+        });
+      });
+
+    it('deleteMapping succeeds and queues a retry when the saved revoke cannot reach Semrush', async () => {
+      prepare.rejects(new BrandRoleSyncError(502, 'Unable to prepare Semrush role synchronization', {
+        cause: new Error('IMS getAdminProfile request failed with status: 503'),
+      }));
+      const res = await Controller(ctx).deleteMapping(ctx);
+      expect(res.status).to.equal(200);
+      expect(ctx.log.error.called).to.equal(false);
+      expect(stubs.update.calledBefore(prepare)).to.equal(true);
+      expect(ctx.sqs.sendMessage).to.have.been.calledOnceWith(QUEUE, cleanupMessage);
+    });
+
+    it('patchMapping queues a cleanup retry when a saved strict reduction cannot reach Semrush', async () => {
+      row.granted_capabilities = getProductRoles('LLMO')[0].capabilities;
+      stubs.update.resolves({ ...row, granted_capabilities: ['llmo/can_view'] });
+      synchronize.rejects(transient('Transient failure'));
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(200);
+      expect(prepare.firstCall.args[2]).to.deep.equal({ cleanup: true });
+      expect(ctx.sqs.sendMessage).to.have.been.calledOnceWith(QUEUE, cleanupMessage);
+      expect(ctx.log.error.called).to.equal(false);
+    });
+
+    it('keeps the 502 for a revoke that Semrush permanently rejects', async () => {
+      synchronize.rejects(new BrandRoleSyncError(502, 'Capabilities saved but sync failed', {
+        cause: semrush(403),
+      }));
+      const res = await Controller(ctx).deleteMapping(ctx);
+      expect(res.status).to.equal(502);
+      expect(await res.json()).to.include({ id: ID });
+      expect(stubs.update.called).to.equal(true);
+      expect(ctx.sqs.sendMessage.called).to.equal(false);
+    });
+
+    it('queues a retry for an exact grant retry that still cannot reach Semrush', async () => {
+      stubs.create.resolves({ created: [], skipped: [{ id: ID }] });
+      stubs.list.resolves([row]);
+      synchronize.rejects(transient('Capabilities saved but sync failed'));
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(200);
+      expect(ctx.sqs.sendMessage).to.have.been.calledOnceWith(QUEUE, retryMessage);
+    });
+
+    it('queues a retry for a stale identical PATCH whose sync fails after preflight', async () => {
+      ctx.data.updatedAt = 'older-write-token';
+      synchronize.rejects(transient('Capabilities saved but sync failed'));
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(200);
+      expect(stubs.update.called).to.equal(false);
+      expect(prepare.firstCall.args).to.have.lengthOf(2);
+      expect(ctx.sqs.sendMessage).to.have.been.calledOnceWith(QUEUE, retryMessage);
+    });
+
+    it('does not queue a failed grant preflight on a stale identical PATCH', async () => {
+      ctx.data.updatedAt = 'older-write-token';
+      prepare.rejects(transient('Unable to prepare Semrush role synchronization'));
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(502);
+      expect(ctx.sqs.sendMessage.called).to.equal(false);
+    });
+
+    it('admin upsert succeeds and queues a grant retry when an updated existing row cannot reach Semrush', async () => {
+      stubs.create.resolves({ created: [], skipped: [{}] });
+      stubs.list.resolves([row]);
+      ctx.data.grantedCapabilities = getProductRoles('LLMO')[0].capabilities;
+      synchronize.rejects(transient('Capabilities saved but sync failed'));
+      const res = await Controller(ctx).adminCreateMapping(ctx);
+      expect(res.status).to.equal(200);
+      expect(stubs.update.calledOnce).to.equal(true);
+      expect(prepare.firstCall.args).to.have.lengthOf(2);
+      expect(ctx.sqs.sendMessage).to.have.been.calledOnceWith(QUEUE, retryMessage);
+    });
+
+    it('admin upsert succeeds and queues a retry when a saved reduction cannot reach Semrush', async () => {
+      const existing = { ...row, granted_capabilities: getProductRoles('LLMO')[0].capabilities };
+      ctx.data.grantedCapabilities = ['llmo/can_view'];
+      stubs.list.resolves([existing]);
+      synchronize.rejects(transient('Transient failure'));
+      const res = await Controller(ctx).adminCreateMapping(ctx);
+      expect(res.status).to.equal(200);
+      expect(stubs.update.calledBefore(prepare)).to.equal(true);
+      expect(prepare.firstCall.args[2]).to.deep.equal({ cleanup: true });
+      expect(ctx.sqs.sendMessage).to.have.been.calledOnceWith(QUEUE, cleanupMessage);
+    });
+
+    it('keeps the 502 when the retry cannot be queued', async () => {
+      row.granted_capabilities = [];
+      ctx.sqs.sendMessage.rejects(new Error('SQS unavailable'));
+      synchronize.rejects(transient('Capabilities saved but sync failed'));
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(502);
+      expect(await res.json()).to.deep.equal({
+        id: ID, message: 'Capabilities saved but sync failed',
+      });
+      expect(ctx.log.error).to.have.been.calledWithMatch(
+        { tag: 'brand-role-sync', mappingId: ID, err: 'Error' },
+      );
+    });
+
+    it('does not queue non-retryable failures after the save', async () => {
+      row.granted_capabilities = getProductRoles('LLMO')[0].capabilities;
+      prepare.rejects(new BrandRoleSyncError(503, 'Semrush role synchronization is not configured'));
+      const res = await Controller(ctx).deleteMapping(ctx);
+      expect(res.status).to.equal(503);
+      expect(ctx.sqs.sendMessage.called).to.equal(false);
+    });
+
+    it('does not queue a preflight failure, where nothing was saved', async () => {
+      prepare.rejects(transient('Unable to prepare Semrush role synchronization'));
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(502);
+      expect(stubs.create.called).to.equal(false);
+      expect(ctx.sqs.sendMessage.called).to.equal(false);
+    });
+  });
 });

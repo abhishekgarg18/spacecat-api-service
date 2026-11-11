@@ -112,9 +112,16 @@ state-access-mappings:
       and does not compute or propagate that union.
       Grant/upgrade preflight validation failures return `400` or `409`, missing client
       configuration returns `503`, and lookup failures return `502` without changing
-      capabilities. For reductions and revokes, the local update is authoritative before
-      Semrush cleanup; a cleanup failure returns an error with the saved mapping `id` and an explicit
-      saved-but-unsynchronized message.
+      capabilities. Transient lookup or upstream failures after persistence (a network
+      error, a Semrush transport failure, a Semrush workspace-call 401, or a Semrush or
+      IMS 408/429/5xx) are retried asynchronously: the request keeps its normal
+      `200`/`201` response and the fulfillment worker re-applies the user's current
+      grant to Semrush, with capped retries. For reductions and revokes, the local
+      update is authoritative before Semrush cleanup. Every other post-save failure
+      returns `502` with the mapping `id` and an explicit saved-but-unsynchronized
+      message: any other Semrush or IMS 4xx (including IMS 401 and Semrush
+      token-endpoint failures), an unreadable 2xx, an undeterminable direct membership,
+      an unrecognized error, and a transient failure whose retry cannot be queued.
       Sanitized Semrush error messages, when available, are appended to failure
       messages for display in the UI; raw response bodies and OAuth diagnostics
       are not forwarded. The HTTP status and saved mapping ID are unchanged.
@@ -126,8 +133,8 @@ state-access-mappings:
       synchronization for grants/upgrades. Strict role reductions via admin upsert or
       PATCH, and DELETE, persist locally before Semrush cleanup; synchronization failures then return
       an explicit error with the saved mapping ID: `409` for deterministic workspace
-      or identity issues requiring manual cleanup, `503` for missing configuration,
-      or `502` for lookup/upstream failures. Org/group subjects are not propagated to Semrush.
+      or identity issues requiring manual cleanup, or `503` for missing configuration;
+      lookup/upstream failures are retried asynchronously as above. Org/group subjects are not propagated to Semrush.
       If the Semrush client is not configured, the request returns `503` before
       any grant/upgrade write. Recipient JWT-wide grants are not read or projected
       into the direct Semrush role.
@@ -367,12 +374,13 @@ state-access-mapping-by-id:
       `409` for manual reconciliation. Deleted brands may use their existing own
       workspace for cleanup. Deterministic workspace/identity failures return `409`
       with the saved mapping ID and manual cleanup guidance; missing configuration
-      returns `503`, and transient lookup/upstream failures return `502`.
+      returns `503`, and transient lookup/upstream failures are retried asynchronously
+      (`502` only when the retry cannot be queued).
       These errors do not restore local capabilities. An identical retry after a
       reduction was saved is an equal-set request and follows the grant path.
-      If cleanup fails after a saved reduction, reconcile Semrush manually or use
-      DELETE if all access should be removed. An identical PATCH retry may be denied
-      for an offboarded recipient or deleted brand; it is not a guaranteed
+      If cleanup cannot be retried or queued after a saved reduction, reconcile Semrush
+      manually or use DELETE if all access should be removed. An identical PATCH retry may
+      be denied for an offboarded recipient or deleted brand; it is not a guaranteed
       cleanup retry. DELETE remains cleanup-only and can be retried after failure.
 
       For LLMO user-to-brand mappings, IMS must confirm the recipient's membership
@@ -500,7 +508,9 @@ state-access-mapping-by-id:
       grants and may use a deleted brand's existing own workspace. A missing/parent
       workspace or unresolvable identity returns `409` after the local row is emptied,
       with the mapping ID and manual-reconciliation guidance. Missing client configuration
-      returns `503`; transient lookup/upstream failures return `502`.
+      returns `503`; transient lookup/upstream failures are retried asynchronously by the
+      fulfillment worker and the request returns `200` (`502` only when the retry cannot
+      be queued).
       Repeat DELETE after correcting configuration/workspace/recipient problems or
       manually reconcile the member in Semrush. Org/group mappings and
       other products do not propagate to Semrush.

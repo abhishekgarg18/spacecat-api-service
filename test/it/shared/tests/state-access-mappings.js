@@ -31,6 +31,7 @@ import {
   UNMANAGED_MAPPING_ID,
 } from '../seed-ids.js';
 import { startSemrushRbacMock, trustSemrushRbacMock } from '../helpers/semrush-rbac-mock.js';
+import { SQS } from '../../../../src/support/sqs.js';
 
 /**
  * Asserts a value is a parseable ISO 8601 timestamp. Unlike the shared
@@ -199,6 +200,105 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
     });
 
     afterEach(() => sandbox.restore());
+
+    describe('queued Semrush retry after a saved change (LLMO-9009)', () => {
+      const QUEUE = 'https://sqs.us-east-1.amazonaws.com/000000000000/dummy-fulfillment-events';
+      let previousQueue;
+      let sendMessage;
+
+      before(() => resetData());
+      after(() => resetData());
+
+      beforeEach(() => {
+        previousQueue = process.env.FULFILLMENT_EVENTS_QUEUE_URL;
+        process.env.FULFILLMENT_EVENTS_QUEUE_URL = QUEUE;
+        // The worker never runs in IT; the queue boundary is the assertion point.
+        sendMessage = sandbox.stub(SQS.prototype, 'sendMessage').resolves();
+      });
+
+      afterEach(() => {
+        if (previousQueue === undefined) {
+          delete process.env.FULFILLMENT_EVENTS_QUEUE_URL;
+        } else {
+          process.env.FULFILLMENT_EVENTS_QUEUE_URL = previousQueue;
+        }
+      });
+
+      async function createGrant(subjectId, grantedCapabilities) {
+        const created = await getHttpClient().facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId,
+          resourceType: 'brand',
+          resourceId: BRAND_1_ID,
+          grantedCapabilities,
+        });
+        expect(created.status).to.equal(201);
+        sendMessage.resetHistory();
+        return created.body;
+      }
+
+      function expectQueued(mapping, cleanup) {
+        expect(sendMessage.calledOnce, 'one retry should be queued').to.equal(true);
+        const [queueUrl, message] = sendMessage.firstCall.args;
+        expect(queueUrl).to.equal(QUEUE);
+        expect(message).to.include({
+          fulfillment_event_type: 'brand-role-sync',
+          owner_id: mapping.imsOrgId,
+          ims_org_id: mapping.imsOrgId,
+          mapping_id: mapping.id,
+          cleanup,
+        });
+        expect(Object.keys(message)).to.have.members([
+          'fulfillment_event_type', 'owner_id', 'ims_org_id', 'mapping_id', 'request_id', 'cleanup',
+        ]);
+      }
+
+      it('returns 200 and queues a cleanup retry when a saved reduction cannot reach Semrush', async () => {
+        const mapping = await createGrant('queuedreduction@AdobeID', LLMO_CAPS);
+        semrushRbacMock.failNextMemberOperation(503);
+        const response = await getHttpClient().facsManager.patch(`${BASE}/${mapping.id}`, {
+          grantedCapabilities: ['llmo/can_view'],
+        });
+
+        expect(response.status).to.equal(200);
+        expect(response.body.grantedCapabilities).to.deep.equal(['llmo/can_view']);
+        expectQueued(mapping, true);
+      });
+
+      it('returns 200 and queues a grant retry when a saved upgrade cannot reach Semrush', async () => {
+        const mapping = await createGrant('queuedupgrade@AdobeID', ['llmo/can_view']);
+        semrushRbacMock.failNextMemberOperation(503);
+        const response = await getHttpClient().facsManager.patch(`${BASE}/${mapping.id}`, {
+          grantedCapabilities: LLMO_CAPS_UPDATED,
+        });
+
+        expect(response.status).to.equal(200);
+        expect(response.body.grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+        expectQueued(mapping, false);
+      });
+
+      it('returns 200 and queues a cleanup retry when a saved revoke cannot reach Semrush', async () => {
+        const mapping = await createGrant('queuedrevoke@AdobeID', LLMO_CAPS);
+        semrushRbacMock.failNextMemberOperation(503);
+        const response = await getHttpClient().facsManager.delete(`${BASE}/${mapping.id}`);
+
+        expect(response.status).to.equal(200);
+        expect(response.body.grantedCapabilities).to.deep.equal([]);
+        expectQueued(mapping, true);
+      });
+
+      it('keeps the 502 and queues nothing when Semrush permanently rejects a saved reduction', async () => {
+        const mapping = await createGrant('rejectedreduction@AdobeID', LLMO_CAPS);
+        semrushRbacMock.failNextMemberOperation(403);
+        const response = await getHttpClient().facsManager.patch(`${BASE}/${mapping.id}`, {
+          grantedCapabilities: ['llmo/can_view'],
+        });
+
+        expect(response.status).to.equal(502);
+        expect(response.body.id).to.equal(mapping.id);
+        expect(sendMessage.called).to.equal(false);
+      });
+    });
 
     describe('additive brand role synchronization', () => {
       before(() => resetData());

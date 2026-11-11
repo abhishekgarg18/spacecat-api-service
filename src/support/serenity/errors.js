@@ -43,7 +43,7 @@ export function isRateLimited(e) {
   return isSemrushTransportError(e) && e.status === 429;
 }
 
-const TRANSIENT_NETWORK_ERROR_CODES = new Set([
+export const TRANSIENT_NETWORK_ERROR_CODES = new Set([
   'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH',
   'ENOTFOUND', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_BODY_TIMEOUT',
   'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET',

@@ -29,6 +29,7 @@ import { getExactRole, getProductRoles } from '../support/product-role-resolver.
 import {
   BrandRoleSyncError, isBrandRoleSyncTarget, prepareBrandRoleSync,
 } from '../support/brand-role-sync.js';
+import { synchronizeOrQueueRetry } from '../support/brand-role-sync-retry.js';
 import {
   createFacsAccessMappings,
   getFacsAccessMappingById,
@@ -1134,7 +1135,8 @@ function StateAccessMappingsController(context) {
             resourceId: updated.resource_id,
             grantedCapabilities: capabilitiesToStore,
           });
-          await synchronizeSavedBrandRole(ctx, updated);
+          const synchronizeReduction = () => synchronizeSavedBrandRole(ctx, updated);
+          await synchronizeOrQueueRetry(ctx, synchronizeReduction, updated, { cleanup: true });
           return ok(toMappingDto(updated));
         }
       }
@@ -1188,7 +1190,7 @@ function StateAccessMappingsController(context) {
           if (isBrandRoleSyncTarget(proposed) && existingRole
             && existingRole.id === getExactRole(product, capabilitiesToStore)?.id) {
             mappingId = conflictId;
-            await synchronize();
+            await synchronizeOrQueueRetry(ctx, synchronize, existingRow);
             return ok(toMappingDto(existingRow));
           }
           return createResponse(
@@ -1234,7 +1236,7 @@ function StateAccessMappingsController(context) {
         if (notifyOnWrite) {
           await notifyBrandUserOnCapabilityChange(ctx, existing[0], updated, role);
         }
-        await synchronize();
+        await synchronizeOrQueueRetry(ctx, synchronize, updated);
         return ok(toMappingDto(updated));
       }
       const createdRow = result.created[0];
@@ -1257,7 +1259,7 @@ function StateAccessMappingsController(context) {
       if (notifyOnWrite) {
         await notifyBrandUser(ctx, createdRow, role);
       }
-      await synchronize();
+      await synchronizeOrQueueRetry(ctx, synchronize, createdRow);
       return createResponse(toMappingDto(createdRow), 201);
     } catch (error) {
       const syncFailure = roleSyncFailure(error, mappingId);
@@ -1781,7 +1783,8 @@ function StateAccessMappingsController(context) {
         if (isBrandRoleSyncTarget(existing)
           && getExactRole(product, existing.granted_capabilities)?.id
             === getExactRole(product, capabilitiesToStore)?.id) {
-          await (await prepareBrandRoleSync(ctx, existing))();
+          const synchronize = await prepareBrandRoleSync(ctx, existing);
+          await synchronizeOrQueueRetry(ctx, synchronize, existing);
           return ok(toMappingDto(existing));
         }
         return createResponse(
@@ -1826,7 +1829,7 @@ function StateAccessMappingsController(context) {
         grantedCapabilities: capabilitiesToStore,
       });
       await notifyBrandUserOnCapabilityChange(ctx, existing, updated, role);
-      await synchronize();
+      await synchronizeOrQueueRetry(ctx, synchronize, updated, { cleanup: isStrictReduction });
       return ok(toMappingDto(updated));
     } catch (error) {
       const syncFailure = roleSyncFailure(error, id);
@@ -1911,7 +1914,9 @@ function StateAccessMappingsController(context) {
         resourceId: updated.resource_id,
         grantedCapabilities: [],
       });
-      await synchronizeSavedBrandRole(ctx, { ...updated, granted_capabilities: [] });
+      const revoked = { ...updated, granted_capabilities: [] };
+      const synchronize = () => synchronizeSavedBrandRole(ctx, revoked);
+      await synchronizeOrQueueRetry(ctx, synchronize, revoked, { cleanup: true });
       return ok(toMappingDto(updated));
     } catch (error) {
       const syncFailure = roleSyncFailure(error, id);

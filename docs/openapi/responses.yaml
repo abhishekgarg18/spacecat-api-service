@@ -219,11 +219,17 @@ semrush-admin-rate-limited-head:
 '502-brand-role-sync':
   description: |
     IMS membership or synchronization preflight failed before persistence, or
-    Semrush synchronization failed after capabilities were saved. The message
-    distinguishes these cases. Post-save synchronization failures include the
-    mapping id and require retrying the same request or manual reconciliation;
-    they are not success. Reductions and revokes persist locally before preflight,
-    so transient lookup failures also return this post-save response. Deterministic
+    Semrush synchronization failed after capabilities were saved and could not be
+    retried automatically. The message distinguishes these cases. A transient
+    post-save failure (a network error, a Semrush transport failure, a Semrush
+    workspace-call 401, or a Semrush or IMS 408/429/5xx) is queued for the fulfillment
+    worker, which re-applies the user's current grant to Semrush, and the request
+    returns its usual success response. These post-save failures return this response
+    with the mapping id instead: any other Semrush or IMS 4xx (including IMS 401 and
+    Semrush token-endpoint failures), an unreadable 2xx, an undeterminable direct
+    membership, an unrecognized error, and a transient failure whose retry cannot be
+    queued. Retry the same request or reconcile manually. Reductions and revokes persist locally before preflight, so transient
+    lookup failures follow the same post-save path. Deterministic
     workspace/identity cleanup failures instead return409; missing configuration
     returns503. These responses also identify the already-saved mapping.
   content:
