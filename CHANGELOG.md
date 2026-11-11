@@ -1,3 +1,10 @@
+## [1.943.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.2...v1.943.3) (2026-11-11)
+
+
+### Bug Fixes
+
+* allow direct brand role sync alongside additive grants ([#442](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/442)) ([d9ab3e0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d9ab3e04e1c40db70bde5721d113801be37dfa47)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 ## [1.943.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.1...v1.943.2) (2026-11-11)
 
 
