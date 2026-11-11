@@ -1,3 +1,10 @@
+# [1.944.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.8...v1.944.0) (2026-11-11)
+
+
+### Features
+
+* **llmo:** parallel onboarding_plg prompts-table writes with DRS fallback ([#454](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/454)) ([19cb2fe](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/19cb2fe19d889ca9e689276ca63d11df44c6cfaf)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.943.8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.7...v1.943.8) (2026-11-11)
 
 
