@@ -54,6 +54,15 @@ import {
   parseBrandContextChanges,
   parseBrandContextSections,
 } from '../support/brand-context-details.js';
+import {
+  BRAND_CONTEXT_STALE_WRITE_CODE,
+  BRAND_CONTEXT_STALE_WRITE_MESSAGE,
+  getBrandContextText,
+  markBrandContextSuggestionReviewed,
+  parseBrandContextTextInput,
+  saveBrandContextText,
+  validateSuggestionFingerprint,
+} from '../support/brand-context-text.js';
 import { requireOrgCapability } from '../support/org-capability-gate.js';
 import {
   listPrompts,
@@ -2263,6 +2272,235 @@ function BrandsController(ctx, log, env) {
       // One log line per failure; a database rejection carries its SQLSTATE as the cause.
       const clientError = error?.status >= 400 && error.status < 500;
       log[clientError ? 'warn' : 'error'](`Error updating brand context details ${brandId} for organization ${spaceCatId}`, errorDiagnosticFields(error));
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * Reads the Brand Context text back after a write. The RPC commits on the writer; a lagging
+   * reader could return the old text.
+   */
+  const readBrandContextTextBack = async (context, brandUuid, postgrestClient) => {
+    const { spaceCatId, brandId } = context.params;
+    let readClient = postgrestClient;
+    try {
+      readClient = createWriterPostgrestClient(context, log);
+    } catch (error) {
+      log.warn('brands: writer-consistent read unavailable, reading brand context text from the primary client', errorDiagnosticFields(error));
+    }
+    const text = await getBrandContextText(spaceCatId, brandUuid, readClient);
+    return text ? ok(text) : notFound(`Brand not found: ${brandId}`);
+  };
+
+  /**
+   * GET /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text — the approved Brand Context,
+   * the AI suggestion and whether the UI should offer it (LLMO-9750).
+   */
+  const getBrandContextTextForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+
+    try {
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!isValidUUID(brandId)) {
+        return badRequest('Brand ID must be a valid UUID');
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+      if (!await canReadBrandProfile(context, organization)) {
+        return forbidden('LLMO product access is required to read the brand context');
+      }
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+      const text = await getBrandContextText(spaceCatId, brandId, postgrestClient);
+      if (!text) {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+      return ok(text);
+    } catch (error) {
+      log.error(`Error getting brand context text ${brandId} for organization ${spaceCatId}`, errorDiagnosticFields(error));
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * PUT /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text — saves the approved Brand
+   * Context through wrpc_save_brand_context_text (LLMO-9750). `expectedApprovedAt` is the
+   * optimistic lock; `fingerprint` also marks that suggestion as reviewed.
+   *
+   * @returns {Promise<Response>} the Brand Context text, read back; 409 on a stale write.
+   */
+  const saveBrandContextTextForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+
+    try {
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!isValidUUID(brandId)) {
+        return badRequest('Brand ID must be a valid UUID');
+      }
+      const { input, error: invalid } = parseBrandContextTextInput(context.data);
+      if (invalid) {
+        return badRequest(invalid);
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+      if (!await canReadBrandProfile(context, organization)) {
+        return forbidden('LLMO product access is required to edit the brand context');
+      }
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+      const brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
+      if (!brand || brand.status === 'deleted') {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'PUT /v2/orgs/:spaceCatId/brands/:brandId/brand-context/text',
+        brandUuid: brand.id,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
+
+      const { outcome, approvedAt } = await saveBrandContextText({
+        organizationId: spaceCatId,
+        brandId: brand.id,
+        ...input,
+        updatedBy: context.attributes?.authInfo?.profile?.email || 'system',
+        postgrestClient,
+      });
+      if (outcome === 'not_found') {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+      if (outcome === 'conflict') {
+        return createResponse(
+          { message: BRAND_CONTEXT_STALE_WRITE_MESSAGE, code: BRAND_CONTEXT_STALE_WRITE_CODE },
+          409,
+          { [HEADER_ERROR]: BRAND_CONTEXT_STALE_WRITE_MESSAGE },
+        );
+      }
+      if (outcome !== 'saved') {
+        throw new Error(`Unexpected brand context save outcome: ${outcome}`);
+      }
+      // The save is committed: a failed read-back must not turn it into a 500 that invites a
+      // retry (which would get a 409 against its own save). Return what the save wrote.
+      try {
+        return await readBrandContextTextBack(context, brand.id, postgrestClient);
+      } catch (readError) {
+        log.warn(`brands: brand context text ${brand.id} saved, but the read-back failed`, errorDiagnosticFields(readError));
+        return createResponse({
+          approved: { text: input.text, approvedAt, approvedBy: null },
+          suggestion: null,
+          showSuggestion: false,
+          reviewedFingerprint: null,
+          reviewedAt: null,
+        }, 200);
+      }
+    } catch (error) {
+      const clientError = error?.status >= 400 && error.status < 500;
+      log[clientError ? 'warn' : 'error'](`Error saving brand context text ${brandId} for organization ${spaceCatId}`, errorDiagnosticFields(error));
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * POST /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/suggestion/dismiss — records that
+   * the customer dismissed the suggestion with `fingerprint`, so it is not offered again
+   * (LLMO-9750). Idempotent.
+   *
+   * @returns {Promise<Response>} the Brand Context text, read back.
+   */
+  const dismissBrandContextSuggestionForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+
+    try {
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!isValidUUID(brandId)) {
+        return badRequest('Brand ID must be a valid UUID');
+      }
+      const fingerprint = context.data?.fingerprint;
+      const invalid = validateSuggestionFingerprint(fingerprint);
+      if (invalid) {
+        return badRequest(invalid);
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+      if (!await canReadBrandProfile(context, organization)) {
+        return forbidden('LLMO product access is required to edit the brand context');
+      }
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+      const brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
+      if (!brand || brand.status === 'deleted') {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+      const denied = await requireOrgCapability({
+        context,
+        accessControlUtil,
+        organization,
+        capability: 'llmo/can_configure',
+        route: 'POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context/suggestion/dismiss',
+        brandUuid: brand.id,
+        legacy: 'llmo-admin',
+        log,
+      });
+      if (denied) {
+        return denied;
+      }
+
+      const { matched } = await markBrandContextSuggestionReviewed({
+        organizationId: spaceCatId,
+        brandId: brand.id,
+        fingerprint,
+        postgrestClient,
+      });
+      if (!matched) {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+      return await readBrandContextTextBack(context, brand.id, postgrestClient);
+    } catch (error) {
+      const clientError = error?.status >= 400 && error.status < 500;
+      log[clientError ? 'warn' : 'error'](`Error dismissing brand context suggestion ${brandId} for organization ${spaceCatId}`, errorDiagnosticFields(error));
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -5411,6 +5649,9 @@ function BrandsController(ctx, log, env) {
     getBrandContextForOrg,
     updateBrandContextForOrg,
     getBrandContextDetailsForOrg,
+    getBrandContextTextForOrg,
+    saveBrandContextTextForOrg,
+    dismissBrandContextSuggestionForOrg,
     updateBrandContextDetailsForOrg,
     listBrandDocumentsForOrg,
     getBrandDocumentForOrg,

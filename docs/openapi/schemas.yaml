@@ -8222,7 +8222,9 @@ CustomerConfigBrand:
         - string
         - 'null'
       maxLength: 4000
+      deprecated: true
       description: >-
+        Deprecated: use GET/PUT /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text.
         Optional claims extraction context for this brand. Blank values clear the stored value.
         While it is blank, or still an unreviewed draft (`brandContextStatus: pending`),
         mystique may write a generated draft through
@@ -9256,12 +9258,17 @@ V2Brand:
         - string
         - 'null'
       maxLength: 4000
-      description: Optional claims extraction context for this brand. Blank values clear the stored value.
+      deprecated: true
+      description: >-
+        Deprecated: use GET/PUT /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text.
+        Optional claims extraction context for this brand. Blank values clear the stored value.
     brandContextStatus:
       type: string
       enum: [pending, active]
       readOnly: true
+      deprecated: true
       description: >-
+        Deprecated: use GET/PUT /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text.
         `pending` while brandContext is an unreviewed generated draft, `active` once the
         customer owns it. Set by the server: only the brand-context-prefill route sets
         `pending`; a save that changes or clears brandContext sets `active`. A write may send
@@ -9550,11 +9557,16 @@ V2BrandInput:
         - string
         - 'null'
       maxLength: 4000
-      description: Optional claims extraction context for this brand. Omit to preserve, blank or null to clear.
+      deprecated: true
+      description: >-
+        Deprecated: use GET/PUT /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text.
+        Optional claims extraction context for this brand. Omit to preserve, blank or null to clear.
     brandContextStatus:
       type: string
       enum: [pending, active]
+      deprecated: true
       description: >-
+        Deprecated: use GET/PUT /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text.
         Changing or clearing brandContext sets `active` whatever is sent here. Send `active` to
         accept an unchanged draft; omit it, or echo back `pending` from a read, to leave the
         status unchanged.
@@ -9724,11 +9736,16 @@ V2BrandUpdateInput:
         - string
         - 'null'
       maxLength: 4000
-      description: Optional claims extraction context for this brand. Omit to preserve, blank or null to clear.
+      deprecated: true
+      description: >-
+        Deprecated: use GET/PUT /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text.
+        Optional claims extraction context for this brand. Omit to preserve, blank or null to clear.
     brandContextStatus:
       type: string
       enum: [pending, active]
+      deprecated: true
       description: >-
+        Deprecated: use GET/PUT /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text.
         Changing or clearing brandContext sets `active` whatever is sent here. Send `active` to
         accept an unchanged draft; omit it, or echo back `pending` from a read, to leave the
         status unchanged.
@@ -10202,6 +10219,110 @@ BrandContextDetailsSections:
       productLineCompetitors, associatedBrands, buyerPersonas, focusAreas, businessGoals,
       templateOfferings, templateAudiences, templateGoals, relatedBrands with urls) are arrays of
       BrandContextListItem. serenity, experienceContext, sourceUrls and facts are read-only.
+BrandContextText:
+  type: object
+  description: >-
+    The customer-approved Brand Context and the latest AI suggestion (LLMO-9750). Without a
+    stored row, `approved` fields are null, `suggestion` is null and `showSuggestion` is false.
+  required:
+    - approved
+    - suggestion
+    - showSuggestion
+    - reviewedFingerprint
+    - reviewedAt
+  properties:
+    approved:
+      type: object
+      required:
+        - text
+        - approvedAt
+        - approvedBy
+      properties:
+        text:
+          type: [string, 'null']
+          maxLength: 4000
+          description: The Brand Context to show. Null when none was saved.
+        approvedAt:
+          type: [string, 'null']
+          format: date-time
+          description: When the text last changed. Send it back as `expectedApprovedAt`.
+        approvedBy:
+          type: [string, 'null']
+          description: Who saved the text.
+    suggestion:
+      type: [object, 'null']
+      description: The latest generated suggestion, or null when there is none.
+      required:
+        - text
+        - fingerprint
+        - generatedAt
+      properties:
+        text:
+          type: string
+        fingerprint:
+          type: string
+          description: Identifies this suggestion. Send it when accepting, editing or dismissing.
+        generatedAt:
+          type: [string, 'null']
+          format: date-time
+    showSuggestion:
+      type: boolean
+      description: >-
+        True when the UI should offer the suggestion: it was generated, the customer has not
+        reviewed this fingerprint yet, and it differs from the approved text.
+    reviewedFingerprint:
+      type: [string, 'null']
+      description: Fingerprint of the last suggestion the customer accepted, edited or dismissed.
+    reviewedAt:
+      type: [string, 'null']
+      format: date-time
+  example:
+    approved:
+      text: "Example Brand is a B2B analytics platform."
+      approvedAt: '2026-05-04T10:15:30.123+00:00'
+      approvedBy: 'jane@example.com'
+    suggestion:
+      text: "Example Brand is a B2B analytics platform for retail teams."
+      fingerprint: 'sha256:4f2a9c'
+      generatedAt: '2026-05-05T08:00:00+00:00'
+    showSuggestion: true
+    reviewedFingerprint: null
+    reviewedAt: null
+BrandContextTextInput:
+  type: object
+  required:
+    - text
+    - expectedApprovedAt
+  properties:
+    text:
+      type: [string, 'null']
+      maxLength: 4000
+      description: >-
+        The Brand Context to save. Unsafe control characters are stripped and the value is
+        trimmed. Blank or null clears it.
+    expectedApprovedAt:
+      type: [string, 'null']
+      format: date-time
+      description: >-
+        `approved.approvedAt` from the last GET; null when there was no approved text. A
+        different stored value returns 409.
+    fingerprint:
+      type: [string, 'null']
+      minLength: 1
+      maxLength: 200
+      description: >-
+        `suggestion.fingerprint` when this save accepts or edits the shown suggestion; marks it
+        reviewed. Omit for a plain edit.
+BrandContextSuggestionDismissInput:
+  type: object
+  required:
+    - fingerprint
+  properties:
+    fingerprint:
+      type: string
+      minLength: 1
+      maxLength: 200
+      description: The `suggestion.fingerprint` from GET .../brand-context/text.
 BrandContextDetailsResponse:
   type: object
   properties:

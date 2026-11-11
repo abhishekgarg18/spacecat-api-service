@@ -996,6 +996,169 @@ v2-brand-context-details-for-org:
           transaction was aborted by a concurrent one (code brand_context_edit_busy; retry).
           Nothing was saved.
 
+v2-brand-context-text-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags:
+      - brands
+      - customer-config
+    summary: Get the Brand Context text and suggestion (v2)
+    description: |
+      Returns the customer-approved Brand Context and the latest AI suggestion. Replaces
+      `brandContext` on `/brands`.
+
+      UI flow:
+      - Load: show `approved.text`. If `showSuggestion`, show `suggestion.text` with Accept,
+        Edit and Dismiss.
+      - Accept: `PUT .../brand-context/text` with `text: suggestion.text`,
+        `fingerprint: suggestion.fingerprint` and `expectedApprovedAt: approved.approvedAt`.
+      - Edit from the suggestion: the same PUT with the edited text. A plain edit with no
+        suggestion shown omits `fingerprint`.
+      - Dismiss: `POST .../brand-context/suggestion/dismiss` with the fingerprint.
+      - 409 on PUT: reload with GET and reapply the edit.
+    operationId: getBrandContextTextForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    responses:
+      '200':
+        description: The approved text and the suggestion
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandContextText'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: No organization access or no LLMO product access
+      '404':
+        description: Organization or brand not found or deleted
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+  put:
+    tags:
+      - brands
+      - customer-config
+    summary: Save the Brand Context text (v2)
+    description: |
+      Saves the customer-approved Brand Context. Send `expectedApprovedAt` from the last GET
+      (null when there was no approved text); a different stored value returns 409. Send
+      `fingerprint` when the save accepts or edits the shown suggestion, so it is not offered
+      again. Same access as `PATCH .../brand-context`.
+
+      When the save commits but reading it back fails, the response is still 200, with
+      `approved.text` and `approved.approvedAt` from the save, `approved.approvedBy`,
+      `suggestion`, `reviewedFingerprint` and `reviewedAt` null, and `showSuggestion` false.
+      Call GET to refresh.
+    operationId: saveBrandContextTextForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/BrandContextTextInput'
+    responses:
+      '200':
+        description: The saved state, read back
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandContextText'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: |
+          No organization access, no LLMO product access, or the caller lacks
+          `llmo/can_configure` (body message: "Missing required capability: <capability>").
+      '404':
+        description: Organization or brand not found or deleted
+      '409':
+        description: |
+          The Brand Context changed since it was loaded (code `brand_context_stale_write`).
+          Nothing was saved; reload with GET and reapply the edit.
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
+v2-brand-context-suggestion-dismiss-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  post:
+    tags:
+      - brands
+      - customer-config
+    summary: Dismiss the suggested Brand Context (v2)
+    description: |
+      Records that the customer dismissed the suggestion with this `fingerprint` (from
+      `GET .../brand-context/text`), so it is not offered again until a new suggestion
+      arrives. The approved text is unchanged. Repeating the call is a no-op. Dismissing a
+      fingerprint that is not the current suggestion's, or for a brand with no generated
+      suggestion, is also a no-op that still returns 200 with the current state; 404 is
+      returned only for an unknown, deleted or other-organization brand. Same access as
+      `PATCH .../brand-context`.
+    operationId: dismissBrandContextSuggestionForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/BrandContextSuggestionDismissInput'
+    responses:
+      '200':
+        description: The current Brand Context text, read back
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandContextText'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: |
+          No organization access, no LLMO product access, or the caller lacks
+          `llmo/can_configure` (body message: "Missing required capability: <capability>").
+      '404':
+        description: Organization or brand not found or deleted
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
 v2-brand-documents-for-org:
   parameters:
     - name: spaceCatId

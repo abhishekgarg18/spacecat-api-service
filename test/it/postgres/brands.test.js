@@ -20,6 +20,7 @@ import {
   seedBrandCandidateLifecycleFixture,
   seedBrandContextFixture,
   seedBrandContextDetailsFixture,
+  seedBrandContextSuggestionFixture,
   seedBrandReviewCandidatesFixture,
   seedBrandBoundConfigurationFixture,
   withCompetitorWriteBlocked,
@@ -44,6 +45,7 @@ brandsTests(() => ctx.httpClient, resetPostgres, {
   candidateLifecycle: seedBrandCandidateLifecycleFixture,
   brandContext: seedBrandContextFixture,
   brandContextDetails: seedBrandContextDetailsFixture,
+  brandContextSuggestion: seedBrandContextSuggestionFixture,
   boundConfiguration: seedBrandBoundConfigurationFixture,
   withCompetitorWriteBlocked,
 });

@@ -974,6 +974,51 @@ export async function seedBrandContextFixture(brandId, { status = 'active' } = {
 }
 
 /**
+ * Optional per-test fixture (LLMO-9750): a generated Brand Context template, with an unreviewed
+ * suggestion, for an ORG_1 brand. brand_context_generated_template is not writable through the
+ * REST tables, so it is written through wrpc_project_brand_context as postgrest_writer, the path
+ * Mystique uses. Needs a data-service image carrying mysticat-data-service#225.
+ */
+export async function seedBrandContextSuggestionFixture(brandId, {
+  text = 'Suggested brand context from the generator.',
+  fingerprint = 'fp-suggestion-1',
+  generatedAt = '2026-11-01T10:00:00.000Z',
+} = {}) {
+  const res = await fetch(`${POSTGREST_URL}/rpc/wrpc_project_brand_context`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+    },
+    body: JSON.stringify({
+      p_organization_id: ORG_1_ID,
+      p_brand_id: brandId,
+      p_payload: {
+        generated_template: {
+          fields: {
+            template_status: 'generated',
+            input_fingerprint: fingerprint,
+            generated_at: generatedAt,
+            text,
+          },
+          sources: { text: 'discovered' },
+        },
+      },
+      p_updated_by: 'seed',
+    }),
+  });
+  const body = await res.text();
+  if (!res.ok) {
+    throw new Error(`Failed to project the brand context suggestion: ${res.status} ${body}`);
+  }
+  const failed = Object.entries(JSON.parse(body).sections ?? {})
+    .filter(([, section]) => section.status !== 'ok');
+  if (failed.length > 0) {
+    throw new Error(`Failed to project the brand context suggestion: ${JSON.stringify(failed)}`);
+  }
+}
+
+/**
  * Optional per-test fixture (LLMO-9462): one Unified Brand Context run for an ORG_1 brand,
  * written into the typed brand_context_* tables through wrpc_project_brand_context as
  * postgrest_writer, the path Mystique uses. Every value lands pending. Needs a data-service

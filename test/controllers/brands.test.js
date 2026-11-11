@@ -433,6 +433,9 @@ describe('Brands Controller', () => {
       ['updateBrandContextForOrg', { brandId: GATE_BRAND_UUID }, { brandTagline: 'Edited' }],
       // LLMO-9462: the edit is one RPC call, recorded as a write by fakePostgrest.
       ['updateBrandContextDetailsForOrg', { brandId: GATE_BRAND_UUID }, { items: [{ section: 'aliases', id: GATE_TOPIC_UUID, status: 'active' }] }],
+      // LLMO-9750: a save or a dismissal is one RPC call.
+      ['saveBrandContextTextForOrg', { brandId: GATE_BRAND_UUID }, { text: 'Edited', expectedApprovedAt: null }],
+      ['dismissBrandContextSuggestionForOrg', { brandId: GATE_BRAND_UUID }, { fingerprint: 'fp-1' }],
       // LLMO-8877
       ['createPromptsByBrand', { brandId: GATE_BRAND_UUID }, [{ prompt: 'New', regions: ['us'] }]],
       ['updatePromptByBrandAndId', { brandId: GATE_BRAND_UUID, promptId: 'prompt-8877' }, { prompt: 'Edited' }],
@@ -5724,6 +5727,264 @@ describe('Brands Controller', () => {
         expect(loggerStub.error).to.have.been.calledWithMatch('Error updating brand context details', { providerCode: '55P03' });
       });
     });
+
+    describe('brand context text', () => {
+      const TEMPLATE = {
+        template_status: 'generated',
+        input_fingerprint: 'fp-1',
+        text: 'New text',
+        generated_at: 'g',
+        approved_text: 'Old text',
+        approved_at: '2026-11-01T00:00:00.123+00:00',
+        approved_by: 'a@example.com',
+        reviewed_fingerprint: null,
+        reviewed_at: null,
+      };
+      const TEXT_ROW = { id: BRAND_UUID, status: 'active', template: TEMPLATE };
+      const SAVED_ROW = {
+        ...TEXT_ROW,
+        template: {
+          ...TEMPLATE, approved_text: 'New text', approved_at: 's', reviewed_fingerprint: 'fp-1', reviewed_at: 'r',
+        },
+      };
+      const save = { text: ' New text ', expectedApprovedAt: TEMPLATE.approved_at, fingerprint: 'fp-1' };
+      const dismiss = { fingerprint: 'fp-1' };
+      const savedWith = (outcome) => ({ data: [{ outcome, approved_at: 's' }], error: null });
+
+      beforeEach(() => {
+        rpc.resolves(savedWith('saved'));
+      });
+
+      it('returns the approved text, the suggestion and whether to show it', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ details: TEXT_ROW });
+
+        const response = await call('getBrandContextTextForOrg');
+
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          approved: { text: 'Old text', approvedAt: TEMPLATE.approved_at, approvedBy: 'a@example.com' },
+          suggestion: { text: 'New text', fingerprint: 'fp-1', generatedAt: 'g' },
+          showSuggestion: true,
+          reviewedFingerprint: null,
+          reviewedAt: null,
+        });
+        expect(selects.at(-1)).to.match(/^id,status,template:brand_context_generated_template\(/);
+      });
+
+      it('saves the text through the RPC and reads it back', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ details: SAVED_ROW });
+        const authInfo = new AuthInfo().withType('jwt').withScopes([{ name: 'admin' }])
+          .withProfile({ is_admin: true, email: 'editor@example.com' })
+          .withAuthenticated(true);
+
+        const response = await brandsController.saveBrandContextTextForOrg({
+          ...context,
+          params: DEFAULT_PARAMS,
+          data: save,
+          dataAccess: mockDataAccess,
+          attributes: { authInfo },
+        });
+
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.include({ showSuggestion: false, reviewedFingerprint: 'fp-1' });
+        expect(rpc).to.have.been.calledOnceWith('wrpc_save_brand_context_text', {
+          p_organization_id: ORGANIZATION_ID,
+          p_brand_id: BRAND_UUID,
+          p_text: 'New text',
+          p_expected_approved_at: TEMPLATE.approved_at,
+          p_fingerprint: 'fp-1',
+          p_updated_by: 'editor@example.com',
+        });
+      });
+
+      it('returns the saved text with a 200 when the save committed but the read-back fails', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ readError: { message: 'boom' } });
+
+        const response = await call('saveBrandContextTextForOrg', { data: save });
+
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          approved: { text: 'New text', approvedAt: 's', approvedBy: null },
+          suggestion: null,
+          showSuggestion: false,
+          reviewedFingerprint: null,
+          reviewedAt: null,
+        });
+        expect(loggerStub.warn).to.have.been.calledWithMatch('saved, but the read-back failed');
+        expect(loggerStub.error).to.not.have.been.called;
+      });
+
+      it('saves a plain edit without a fingerprint, and clears blank text', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ details: SAVED_ROW });
+
+        const response = await call('saveBrandContextTextForOrg', { data: { text: '  ', expectedApprovedAt: null } });
+
+        expect(response.status).to.equal(200);
+        expect(rpc).to.have.been.calledOnceWith('wrpc_save_brand_context_text', sinon.match({
+          p_text: null, p_expected_approved_at: null, p_fingerprint: null, p_updated_by: 'system',
+        }));
+      });
+
+      it('returns 409 brand_context_stale_write when the approved text changed since it was loaded', async () => {
+        rpc.resolves(savedWith('conflict'));
+
+        const response = await call('saveBrandContextTextForOrg', { data: save });
+
+        expect(response.status).to.equal(409);
+        expect(await response.json()).to.deep.equal({
+          message: 'The Brand Context was changed since it was loaded - reload and reapply your edit.',
+          code: 'brand_context_stale_write',
+        });
+        expect(response.headers.get('x-error')).to.match(/^The Brand Context was changed/);
+      });
+
+      it('records a dismissed suggestion through the RPC and reads it back', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ details: SAVED_ROW });
+        rpc.resolves({ data: [{ matched: true, changed: true, reviewed_at: 'r' }], error: null });
+
+        const response = await call('dismissBrandContextSuggestionForOrg', { data: dismiss });
+
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.include({ showSuggestion: false, reviewedAt: 'r' });
+        expect(rpc).to.have.been.calledOnceWith('wrpc_set_brand_context_suggestion_reviewed', {
+          p_organization_id: ORGANIZATION_ID, p_brand_id: BRAND_UUID, p_fingerprint: 'fp-1',
+        });
+      });
+
+      it('validates the ids and the body before any write', async () => {
+        const handlers = ['getBrandContextTextForOrg', 'saveBrandContextTextForOrg', 'dismissBrandContextSuggestionForOrg'];
+        for (const handler of handlers) {
+          const data = handler === 'saveBrandContextTextForOrg' ? save : dismiss;
+          // eslint-disable-next-line no-await-in-loop
+          expect((await call(handler, { params: { spaceCatId: 'x', brandId: BRAND_UUID }, data })).status).to.equal(400);
+          // eslint-disable-next-line no-await-in-loop
+          expect((await call(handler, { params: { spaceCatId: ORGANIZATION_ID, brandId: 'x' }, data })).status).to.equal(400);
+          // eslint-disable-next-line no-await-in-loop
+          const bare = await brandsController[handler]({
+            ...context, data, dataAccess: mockDataAccess,
+          });
+          expect(bare.status).to.equal(400);
+        }
+        const missing = await call('saveBrandContextTextForOrg', { data: { text: 'x' } });
+        expect(missing.status).to.equal(400);
+        expect((await missing.json()).message).to.equal('expectedApprovedAt is required (null when there was no approved text)');
+        expect((await call('saveBrandContextTextForOrg', { data: { ...save, text: 'x'.repeat(4001) } })).status).to.equal(400);
+        expect((await call('saveBrandContextTextForOrg', { data: { ...save, expectedApprovedAt: 'now' } })).status).to.equal(400);
+        expect((await call('dismissBrandContextSuggestionForOrg', { data: { fingerprint: ' ' } })).status).to.equal(400);
+        expect((await call('dismissBrandContextSuggestionForOrg', {})).status).to.equal(400);
+        expect(rpc).to.not.have.been.called;
+      });
+
+      it('returns 404 for an unknown organization or a deleted or unknown brand', async () => {
+        mockDataAccess.services.postgrestClient = postgrestWith({ details: { ...TEXT_ROW, status: 'deleted' } });
+        expect((await call('getBrandContextTextForOrg')).status).to.equal(404);
+        for (const identity of [{ id: BRAND_UUID, status: 'deleted' }, null]) {
+          mockDataAccess.services.postgrestClient = postgrestWith({ identity });
+          // eslint-disable-next-line no-await-in-loop
+          expect((await call('saveBrandContextTextForOrg', { data: save })).status).to.equal(404);
+          // eslint-disable-next-line no-await-in-loop
+          expect((await call('dismissBrandContextSuggestionForOrg', { data: dismiss })).status).to.equal(404);
+        }
+        expect(rpc).to.not.have.been.called;
+
+        // The brand moved or was deleted between the lookup and the write, or the read-back.
+        mockDataAccess.services.postgrestClient = postgrestWith();
+        rpc.resolves(savedWith('not_found'));
+        expect((await call('saveBrandContextTextForOrg', { data: save })).status).to.equal(404);
+        rpc.resolves({ data: [], error: null });
+        expect((await call('dismissBrandContextSuggestionForOrg', { data: dismiss })).status).to.equal(404);
+        mockDataAccess.services.postgrestClient = postgrestWith({ details: null });
+        rpc.resolves(savedWith('saved'));
+        expect((await call('saveBrandContextTextForOrg', { data: save })).status).to.equal(404);
+        expect(rpc).to.have.been.calledThrice;
+
+        mockDataAccess.Organization.findById = sinon.stub().resolves(null);
+        expect((await call('getBrandContextTextForOrg')).status).to.equal(404);
+        expect((await call('saveBrandContextTextForOrg', { data: save })).status).to.equal(404);
+        expect((await call('dismissBrandContextSuggestionForOrg', { data: dismiss })).status).to.equal(404);
+      });
+
+      it('returns 400 for an RPC input rejection, 500 when the read or the RPC fails, 503 without PostgREST', async () => {
+        rpc.resolves({ data: null, error: { code: '22023', message: 'fingerprint is too long' } });
+        let response = await call('saveBrandContextTextForOrg', { data: save });
+        expect([response.status, (await response.json()).message]).to.deep.equal([400, 'fingerprint is too long']);
+        expect((await call('dismissBrandContextSuggestionForOrg', { data: dismiss })).status).to.equal(400);
+        expect(loggerStub.warn).to.have.been.calledWithMatch('Error saving brand context text', { status: '400' });
+        expect(loggerStub.warn).to.have.been.calledWithMatch('Error dismissing brand context suggestion', { status: '400' });
+
+        rpc.resolves({ data: null, error: { code: 'XX000', message: 'boom' } });
+        response = await call('saveBrandContextTextForOrg', { data: save });
+        expect([response.status, (await response.json()).message]).to.deep.equal([500, 'Internal server error']);
+        expect((await call('dismissBrandContextSuggestionForOrg', { data: dismiss })).status).to.equal(500);
+        expect(loggerStub.error).to.have.been.calledWithMatch('Error saving brand context text', { providerCode: 'XX000' });
+        expect(loggerStub.error).to.have.been.calledWithMatch('Error dismissing brand context suggestion');
+
+        rpc.resolves({ data: [], error: null });
+        expect((await call('saveBrandContextTextForOrg', { data: save })).status).to.equal(500);
+        expect(loggerStub.error).to.have.been.calledWithMatch('Error saving brand context text', { error: 'Unexpected brand context save outcome: null' });
+
+        mockDataAccess.services.postgrestClient = postgrestWith({ readError: { message: 'boom' } });
+        expect((await call('getBrandContextTextForOrg')).status).to.equal(500);
+        expect(loggerStub.error).to.have.been.calledWithMatch('Error getting brand context text');
+
+        mockDataAccess.services.postgrestClient = null;
+        expect((await call('getBrandContextTextForOrg')).status).to.equal(503);
+        expect((await call('saveBrandContextTextForOrg', { data: save })).status).to.equal(503);
+        expect((await call('dismissBrandContextSuggestionForOrg', { data: dismiss })).status).to.equal(503);
+      });
+
+      describe('read-back client', () => {
+        let writerClient;
+        let MockedController;
+        const callMocked = (handler, data) => MockedController(
+          context,
+          loggerStub,
+          mockEnv,
+        )[handler]({
+          ...context, params: DEFAULT_PARAMS, data, dataAccess: mockDataAccess,
+        });
+
+        before(async () => {
+          ({ default: MockedController } = await esmock('../../src/controllers/brands.js', {
+            '../../src/support/data-access.js': {
+              createWriterPostgrestClient: (...args) => {
+                if (!writerClient) {
+                  throw new Error('Writer-consistent PostgREST routing is unsupported');
+                }
+                return writerClient(...args);
+              },
+            },
+          }));
+        });
+
+        beforeEach(() => {
+          writerClient = null;
+        });
+
+        it('reads the saved text from the writer when the reader lags', async () => {
+          mockDataAccess.services.postgrestClient = postgrestWith({ details: TEXT_ROW });
+          const writer = postgrestWith({ details: SAVED_ROW });
+          writerClient = () => writer;
+
+          const response = await callMocked('saveBrandContextTextForOrg', save);
+
+          expect(response.status).to.equal(200);
+          expect((await response.json()).approved.text).to.equal('New text');
+          expect(writer.from).to.have.been.calledWith('brands');
+        });
+
+        it('reads from the primary client and warns when no writer client is available', async () => {
+          mockDataAccess.services.postgrestClient = postgrestWith({ details: SAVED_ROW });
+          rpc.resolves({ data: [{ matched: true, changed: true }], error: null });
+
+          const response = await callMocked('dismissBrandContextSuggestionForOrg', dismiss);
+
+          expect(response.status).to.equal(200);
+          expect((await response.json()).reviewedFingerprint).to.equal('fp-1');
+          expect(loggerStub.warn).to.have.been.calledWithMatch('writer-consistent read unavailable, reading brand context text');
+        });
+      });
+    });
   });
 
   describe('getBrandContextForOrg', () => {
@@ -6456,6 +6717,36 @@ describe('Brands Controller', () => {
       const own = controllerFor('ACO', memberAuth({ isS2SConsumer: () => true }));
       const ownRead = await call(own.controller.getBrandContextDetailsForOrg, own.ctx);
       expect(ownRead.status).to.equal(200);
+    });
+
+    it('rejects brand-context text reads, saves and dismissals without organization or LLMO access', async () => {
+      const rpc = sandbox.stub().resolves({ data: null, error: null });
+      mockDataAccess.services.postgrestClient.rpc = rpc;
+      const save = { text: 'x', expectedApprovedAt: null };
+      const dismiss = { fingerprint: 'fp-1' };
+      const foreign = controllerFor('ACO', memberAuth({
+        isS2SConsumer: () => true,
+        hasOrganization: () => false,
+      }));
+      const other = controllerFor('ACO');
+
+      const responses = await Promise.all([foreign, other].flatMap(({ controller, ctx }) => [
+        call(controller.getBrandContextTextForOrg, ctx),
+        call(controller.saveBrandContextTextForOrg, { ...ctx, data: save }),
+        call(controller.dismissBrandContextSuggestionForOrg, { ...ctx, data: dismiss }),
+      ]));
+
+      expect(await Promise.all(responses.map(async (r) => [r.status, (await r.json()).message])))
+        .to.deep.equal([
+          [403, 'User does not have access to this organization'],
+          [403, 'User does not have access to this organization'],
+          [403, 'User does not have access to this organization'],
+          [403, 'LLMO product access is required to read the brand context'],
+          [403, 'LLMO product access is required to edit the brand context'],
+          [403, 'LLMO product access is required to edit the brand context'],
+        ]);
+      expect(selects.map(([table]) => table)).to.not.include('brands');
+      expect(rpc).to.not.have.been.called;
     });
 
     it('rejects brand-context details reads and edits for a member who selects another product', async () => {

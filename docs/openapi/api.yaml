@@ -186,6 +186,10 @@ paths:
     $ref: './brands-v2-api.yaml#/v2-brand-context-for-org'
   /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/details:
     $ref: './brands-v2-api.yaml#/v2-brand-context-details-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text:
+    $ref: './brands-v2-api.yaml#/v2-brand-context-text-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/suggestion/dismiss:
+    $ref: './brands-v2-api.yaml#/v2-brand-context-suggestion-dismiss-for-org'
   /v2/orgs/{spaceCatId}/brands/{brandId}/documents:
     $ref: './brands-v2-api.yaml#/v2-brand-documents-for-org'
   /v2/orgs/{spaceCatId}/brands/{brandId}/documents/{name}:

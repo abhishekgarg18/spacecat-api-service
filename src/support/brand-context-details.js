@@ -92,7 +92,11 @@ const SECTIONS = {
     embeds: ['%s:brand_context_generated_template(*)'],
     metadata: ['template_status', 'is_regulated', 'is_estimated', 'input_fingerprint',
       'web_text_omitted', 'generated_at'],
-    exclude: ['id'],
+    // The approved Brand Context and its review state belong to .../brand-context/text.
+    exclude: ['id', 'approved_text', 'approved_at', 'approved_by', 'reviewed_fingerprint',
+      'reviewed_at'],
+    // A row that only holds the approved text has no generated template yet.
+    nullWhenEmpty: true,
   },
   industry: {
     kind: 'industry',
@@ -221,6 +225,11 @@ function mapScalar(name, def, row) {
     }
   }
   const metadata = Object.fromEntries(def.metadata.map((key) => [toCamel(key), data[key] ?? null]));
+  if (def.nullWhenEmpty && Object.values(metadata).every((value) => value === null)
+    && Object.values(fields).every(({ value }) => value === null
+      || (Array.isArray(value) && value.length === 0))) {
+    return null;
+  }
   return {
     fields, metadata, updatedAt: data.updated_at ?? null, updatedBy: data.updated_by ?? null,
   };
@@ -435,6 +444,8 @@ function parseField(change) {
     || ((typeof change.field !== 'string' || !CAMEL_NAME.test(change.field))
       && 'fields[].field must be a camelCase field name')
     || (RESERVED_KEYS.has(change.field) && `fields[].field must not be one of: ${[...RESERVED_KEYS].join(', ')}`)
+    || (SECTIONS[change.section].exclude?.includes(toSnake(change.field))
+      && `${change.section}.${change.field} is not editable here`)
     || (change.status === undefined && change.value === undefined
       && 'A field change needs status or value')
     || checkStatus(change);

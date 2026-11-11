@@ -48,7 +48,7 @@ services:
       retries: 10
 
   data-service:
-    image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.195.0
+    image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.199.0
     container_name: "${IT_CONTAINER_PREFIX:-spacecat-it}-data-service"
     depends_on:
       db:

@@ -35,7 +35,8 @@ use(sinonChai);
  * @param {Function} resetData
  * @param {object} [fixtures] - optional backend-specific seeders (LLMO-7617); a test whose
  *   seeder is absent skips: `reviewCandidates(brandId)`, `candidateLifecycle(brandId)`,
- *   `brandContext(brandId, { status })`, `brandContextDetails(brandId)`.
+ *   `brandContext(brandId, { status })`, `brandContextDetails(brandId)`,
+ *   `brandContextSuggestion(brandId, { text, fingerprint, generatedAt })`.
  */
 export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
   describe('Brands v2 competitor aliases', () => {
@@ -1388,6 +1389,270 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(res.body.code).to.equal('brand_context_edit_rejected');
       expect(await stored(brandId)).to.deep.equal(own);
       expect(await stored(otherId)).to.deep.equal(other);
+    });
+  });
+
+  describe('Brands v2 brand-context text (LLMO-9750)', () => {
+    const textUrl = (id, orgId = ORG_1_ID) => `/v2/orgs/${orgId}/brands/${id}/brand-context/text`;
+    const dismissUrl = (id, orgId = ORG_1_ID) => (
+      `/v2/orgs/${orgId}/brands/${id}/brand-context/suggestion/dismiss`
+    );
+    const brandUrl = (id) => `/v2/orgs/${ORG_1_ID}/brands/${id}`;
+    const emptyText = {
+      approved: { text: null, approvedAt: null, approvedBy: null },
+      suggestion: null,
+      showSuggestion: false,
+      reviewedFingerprint: null,
+      reviewedAt: null,
+    };
+    const createBrand = async (name) => {
+      const res = await getHttpClient().admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name, status: 'pending', region: ['us'],
+      });
+      expect(res.status).to.equal(201);
+      return res.body.id;
+    };
+    const readText = async (id) => {
+      const res = await getHttpClient().admin.get(textUrl(id));
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+      return res.body;
+    };
+    const requireSuggestionFixture = (context) => {
+      if (!fixtures.brandContextSuggestion) {
+        context.skip();
+      }
+    };
+
+    before(() => resetData());
+
+    it('serves an empty text for a brand without a template row and 404s for unknown or deleted brands', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Empty Brand');
+
+      const res = await http.admin.get(textUrl(brandId));
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+      expect(res.body).to.deep.equal(emptyText);
+
+      expect((await http.admin.get(textUrl('00000000-0000-4000-8000-000000000000'))).status).to.equal(404);
+      const deleted = await http.admin.delete(brandUrl(brandId));
+      expect(deleted.status, JSON.stringify(deleted.body)).to.be.oneOf([200, 204]);
+      expect((await http.admin.get(textUrl(brandId))).status).to.equal(404);
+    });
+
+    it('saves a first approval, reads it back and mirrors it to the brand', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Text First Save Brand');
+
+      const saved = await http.admin.put(textUrl(brandId), {
+        text: '  Customer approved context  ', expectedApprovedAt: null,
+      });
+      expect(saved.status, JSON.stringify(saved.body)).to.equal(200);
+      expect(saved.body.approved.text).to.equal('Customer approved context');
+      expect(saved.body.approved.approvedAt).to.be.a('string');
+      expect(saved.body.approved.approvedBy).to.be.a('string').and.not.to.equal('');
+      expect(saved.body.suggestion).to.equal(null);
+      expect(saved.body.showSuggestion).to.equal(false);
+
+      expect(await readText(brandId)).to.deep.equal(saved.body);
+
+      const brand = await http.admin.get(brandUrl(brandId));
+      expect(brand.status).to.equal(200);
+      expect(brand.body.brandContext).to.equal('Customer approved context');
+      expect(brand.body.brandContextStatus).to.equal('active');
+    });
+
+    it('rejects a stale write by a few milliseconds and accepts sub-millisecond differences', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Stale Brand');
+      const first = await http.admin.put(textUrl(brandId), {
+        text: 'Original text', expectedApprovedAt: null,
+      });
+      expect(first.status, JSON.stringify(first.body)).to.equal(200);
+      const stored = first.body.approved.approvedAt;
+      const storedMs = Date.parse(stored);
+
+      for (const offset of [-5, 5]) {
+        // eslint-disable-next-line no-await-in-loop
+        const stale = await http.admin.put(textUrl(brandId), {
+          text: 'Lost edit', expectedApprovedAt: new Date(storedMs + offset).toISOString(),
+        });
+        expect(stale.status, JSON.stringify(stale.body)).to.equal(409);
+        expect(stale.body.code).to.equal('brand_context_stale_write');
+      }
+      expect(await readText(brandId)).to.deep.equal(first.body);
+
+      // Same millisecond, different microseconds: the lock compares at millisecond precision.
+      const sameMillisecond = new Date(storedMs).toISOString().replace('Z', '789Z');
+      const accepted = await http.admin.put(textUrl(brandId), {
+        text: 'Second text', expectedApprovedAt: sameMillisecond,
+      });
+      expect(accepted.status, JSON.stringify(accepted.body)).to.equal(200);
+      expect(accepted.body.approved.text).to.equal('Second text');
+      expect(Date.parse(accepted.body.approved.approvedAt)).to.be.greaterThan(storedMs);
+    });
+
+    it('moves approvedAt only when the text changes and clears the text on a blank save', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Clear Brand');
+      const first = await http.admin.put(textUrl(brandId), { text: 'Keep me', expectedApprovedAt: null });
+      expect(first.status).to.equal(200);
+      const { approvedAt } = first.body.approved;
+
+      const same = await http.admin.put(textUrl(brandId), { text: 'Keep me', expectedApprovedAt: approvedAt });
+      expect(same.status).to.equal(200);
+      expect(same.body.approved.approvedAt).to.equal(approvedAt);
+
+      const cleared = await http.admin.put(textUrl(brandId), { text: '   ', expectedApprovedAt: approvedAt });
+      expect(cleared.status, JSON.stringify(cleared.body)).to.equal(200);
+      expect(cleared.body.approved.text).to.equal(null);
+      expect(Date.parse(cleared.body.approved.approvedAt))
+        .to.be.greaterThan(Date.parse(approvedAt));
+    });
+
+    it('copies an active brandContext written through /brands to the approved text', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Trigger Brand');
+      const edited = await http.admin.patch(brandUrl(brandId), {
+        brandContext: 'Written through brands', brandContextStatus: 'active',
+      });
+      expect(edited.status, JSON.stringify(edited.body)).to.equal(200);
+
+      const text = await readText(brandId);
+      expect(text.approved.text).to.equal('Written through brands');
+      expect(text.approved.approvedAt).to.be.a('string');
+    });
+
+    it('offers a seeded suggestion and records it as reviewed when it is saved with its fingerprint', async function suggestion() {
+      requireSuggestionFixture(this);
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Suggestion Brand');
+      await fixtures.brandContextSuggestion(brandId);
+
+      const offered = await readText(brandId);
+      expect(offered.showSuggestion).to.equal(true);
+      expect(offered.suggestion).to.include({
+        text: 'Suggested brand context from the generator.', fingerprint: 'fp-suggestion-1',
+      });
+      expect(Date.parse(offered.suggestion.generatedAt)).to.equal(Date.parse('2026-11-01T10:00:00.000Z'));
+      expect(offered.approved.text).to.equal(null);
+      expect(offered.reviewedFingerprint).to.equal(null);
+
+      const accepted = await http.admin.put(textUrl(brandId), {
+        text: offered.suggestion.text,
+        expectedApprovedAt: null,
+        fingerprint: offered.suggestion.fingerprint,
+      });
+      expect(accepted.status, JSON.stringify(accepted.body)).to.equal(200);
+      expect(accepted.body.approved.text).to.equal(offered.suggestion.text);
+      expect(accepted.body.reviewedFingerprint).to.equal('fp-suggestion-1');
+      expect(accepted.body.reviewedAt).to.be.a('string');
+      expect(accepted.body.showSuggestion).to.equal(false);
+      expect(await readText(brandId)).to.deep.equal(accepted.body);
+    });
+
+    it('saves the text but ignores a fingerprint that is not the current suggestion', async function staleFingerprint() {
+      requireSuggestionFixture(this);
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Old Fingerprint Brand');
+      await fixtures.brandContextSuggestion(brandId);
+
+      const saved = await http.admin.put(textUrl(brandId), {
+        text: 'My own text', expectedApprovedAt: null, fingerprint: 'fp-older-run',
+      });
+      expect(saved.status, JSON.stringify(saved.body)).to.equal(200);
+      expect(saved.body.approved.text).to.equal('My own text');
+      expect(saved.body.reviewedFingerprint).to.equal(null);
+      expect(saved.body.showSuggestion).to.equal(true);
+    });
+
+    it('dismisses the current suggestion once, idempotently, and ignores a non-current fingerprint', async function dismiss() {
+      requireSuggestionFixture(this);
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Dismiss Brand');
+      await fixtures.brandContextSuggestion(brandId);
+
+      const stale = await http.admin.post(dismissUrl(brandId), { fingerprint: 'fp-older-run' });
+      expect(stale.status, JSON.stringify(stale.body)).to.equal(200);
+      expect(stale.body.showSuggestion).to.equal(true);
+      expect(stale.body.reviewedFingerprint).to.equal(null);
+
+      const dismissed = await http.admin.post(dismissUrl(brandId), { fingerprint: 'fp-suggestion-1' });
+      expect(dismissed.status, JSON.stringify(dismissed.body)).to.equal(200);
+      expect(dismissed.body.showSuggestion).to.equal(false);
+      expect(dismissed.body.reviewedFingerprint).to.equal('fp-suggestion-1');
+      expect(dismissed.body.reviewedAt).to.be.a('string');
+      expect(dismissed.body.approved.text).to.equal(null);
+
+      const again = await http.admin.post(dismissUrl(brandId), { fingerprint: 'fp-suggestion-1' });
+      expect(again.status).to.equal(200);
+      expect(again.body).to.deep.equal(dismissed.body);
+      expect(await readText(brandId)).to.deep.equal(dismissed.body);
+    });
+
+    it('answers a dismissal for a brand without a template row with the empty text', async () => {
+      const brandId = await createBrand('Text Dismiss Empty Brand');
+
+      const res = await getHttpClient().admin.post(dismissUrl(brandId), { fingerprint: 'fp-any' });
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+      expect(res.body).to.deep.equal(emptyText);
+    });
+
+    it('rejects a write by a caller without access to the org or the capability and persists nothing', async function authorization() {
+      requireSuggestionFixture(this);
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Authorization Brand');
+      await fixtures.brandContextSuggestion(brandId);
+      const before = await readText(brandId);
+      const body = { text: 'Unauthorized text', expectedApprovedAt: null, fingerprint: 'fp-suggestion-1' };
+      const dismissBody = { fingerprint: 'fp-suggestion-1' };
+
+      // trialUser is an ORG_1 member that passes the LLMO product gate but holds no
+      // llmo/can_configure and is not an LLMO administrator. The FACS view-only and the plain
+      // sessions of this org have no LLMO trial identity and stop at the product gate.
+      const missing = 'Missing required capability: llmo/can_configure';
+      const memberPut = await http.trialUser.put(textUrl(brandId), body);
+      expect(memberPut.status, JSON.stringify(memberPut.body)).to.equal(403);
+      expect(memberPut.body.message).to.equal(missing);
+      const memberDismiss = await http.trialUser.post(dismissUrl(brandId), dismissBody);
+      expect(memberDismiss.status, JSON.stringify(memberDismiss.body)).to.equal(403);
+      expect(memberDismiss.body.message).to.equal(missing);
+      for (const persona of ['facsViewer', 'user']) {
+        // eslint-disable-next-line no-await-in-loop
+        expect((await http[persona].put(textUrl(brandId), body)).status).to.equal(403);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await http[persona].post(dismissUrl(brandId), dismissBody)).status).to.equal(403);
+      }
+      // The member can still read.
+      expect((await http.trialUser.get(textUrl(brandId))).status).to.equal(200);
+
+      // A caller of another organization, and the brand reached through the wrong organization.
+      expect((await http.user.get(textUrl(brandId, ORG_2_ID))).status).to.equal(403);
+      expect((await http.user.put(textUrl(brandId, ORG_2_ID), body)).status).to.equal(403);
+      const dismissViaOrg2 = await http.user.post(dismissUrl(brandId, ORG_2_ID), dismissBody);
+      expect(dismissViaOrg2.status).to.equal(403);
+      expect((await http.admin.get(textUrl(brandId, ORG_2_ID))).status).to.equal(404);
+      expect((await http.admin.put(textUrl(brandId, ORG_2_ID), body)).status).to.equal(404);
+      const dismissViaOrg2Admin = await http.admin.post(dismissUrl(brandId, ORG_2_ID), dismissBody);
+      expect(dismissViaOrg2Admin.status).to.equal(404);
+
+      expect(await readText(brandId)).to.deep.equal(before);
+      const brand = await http.admin.get(brandUrl(brandId));
+      expect(brand.body.brandContext).to.equal(null);
+    });
+
+    it('rejects an impossible expectedApprovedAt with 400 and persists nothing', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Bad Input Brand');
+
+      // Matches the ISO pattern, but PostgreSQL refuses to cast February 30th (SQLSTATE 22008).
+      const res = await http.admin.put(textUrl(brandId), {
+        text: 'Never saved', expectedApprovedAt: '2026-02-30T00:00:00Z',
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(400);
+
+      expect(await readText(brandId)).to.deep.equal(emptyText);
+      const brand = await http.admin.get(brandUrl(brandId));
+      expect(brand.body.brandContext).to.equal(null);
     });
   });
 

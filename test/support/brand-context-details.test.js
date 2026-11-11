@@ -46,7 +46,15 @@ const ROW = {
   },
   identity: [],
   generated_template: [{
-    id: 't1', ...KEYS, text: 'Acme makes sofas.', template_status: 'ok',
+    id: 't1',
+    ...KEYS,
+    text: 'Acme makes sofas.',
+    template_status: 'ok',
+    approved_text: 'Acme sells furniture.',
+    approved_at: '2026-11-10T00:00:00Z',
+    approved_by: 'a@example.com',
+    reviewed_fingerprint: 'fp-1',
+    reviewed_at: '2026-11-10T00:00:00Z',
   }],
   field_status: [
     {
@@ -164,8 +172,19 @@ describe('brand-context-details', () => {
       });
       expect(all.profile.updatedBy).to.equal('mystique');
       expect(all.generatedTemplate.metadata.templateStatus).to.equal('ok');
+      expect(all.generatedTemplate.fields).to.have.all.keys('text');
       expect(all.generatedTemplate.updatedAt).to.equal(null);
       expect(all.identity).to.equal(null);
+    });
+
+    it('maps a template row that only holds the approved text to null', () => {
+      const row = {
+        id: 'x',
+        generated_template: [{
+          id: 't1', ...KEYS, text: null, aliases: [], approved_text: 'Mine', approved_at: '2026-11-10T00:00:00Z',
+        }],
+      };
+      expect(mapBrandContextDetails(row, ['generatedTemplate']).generatedTemplate).to.equal(null);
     });
 
     it('lists industries primary first with the field review status', () => {
@@ -315,6 +334,7 @@ describe('brand-context-details', () => {
       [{ fields: [{ section: 'profile', field: 'updatedBy', value: 'x' }] }, 'fields[].field must not be one of: id, organizationId, brandId, createdAt, createdBy, updatedAt, updatedBy'],
       [{ add: [{ section: 'aliases', values: { brandId: ID, alias: 'x' } }] }, 'values keys must not include: id, organizationId, brandId, createdAt, createdBy, updatedAt, updatedBy'],
       [{ items: [{ section: 'aliases', id: ID, values: { id: ID } }] }, 'values keys must not include: id, organizationId, brandId, createdAt, createdBy, updatedAt, updatedBy'],
+      [{ fields: [{ section: 'generatedTemplate', field: 'approvedText', value: 'x' }] }, 'generatedTemplate.approvedText is not editable here'],
       [{ fields: [{ section: 'profile', field: 'brandTagline' }] }, 'A field change needs status or value'],
       [{ fields: [{ section: 'profile', field: 'brandTagline', status: 'nope' }] }, 'status must be one of: active, ignored, deleted'],
     ].forEach(([body, message]) => {
