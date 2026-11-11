@@ -189,11 +189,31 @@ describe('direct brand Semrush role synchronization', () => {
     scope.done();
   });
 
-  it('fails explicitly before any lookup when the client is not configured', async () => {
+  it('fails after resolving a configured workspace when the client is not configured', async () => {
     delete ctx.semrushRbacClient;
     await expect(prepare(ctx, row)).to.be.rejectedWith('not configured');
-    expect(findBrand.called).to.equal(false);
+    expect(findBrand.calledOnce).to.equal(true);
     expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+  });
+
+  [undefined, null, '', ' \t '].forEach((workspaceId) => {
+    [false, true].forEach((cleanup) => {
+      it(`skips ${cleanup ? 'cleanup' : 'grant'} for missing workspace ${JSON.stringify(workspaceId)} without a client`, async () => {
+        findBrand.resolves({ status: 'active', semrushSubWorkspaceId: workspaceId });
+        delete ctx.semrushRbacClient;
+        if (cleanup) {
+          row.granted_capabilities = [];
+        }
+        await (await prepare(ctx, row, { cleanup }))();
+        expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+        expect(client.getMemberRole.called || client.addMembers.called
+          || client.updateMemberRole.called || client.removeMembers.called).to.equal(false);
+        expect(ctx.log.warn.calledOnceWithExactly(
+          { tag: 'brand-role-sync', cleanup },
+          'Skipped Semrush role synchronization: brand has no sub-workspace ID',
+        )).to.equal(true);
+      });
+    });
   });
 
   [
@@ -437,16 +457,48 @@ describe('direct brand Semrush role synchronization', () => {
     expect(findBrand.called).to.equal(false);
   });
 
-  [null, { status: 'deleted', semrushSubWorkspaceId: 'brand-workspace' }, {
-    status: 'active', semrushSubWorkspaceId: null,
-  }, {
-    status: 'active', semrushSubWorkspaceId: 'parent-workspace',
-  }].forEach((brand) => {
+  [null, { status: 'deleted', semrushSubWorkspaceId: 'brand-workspace' },
+    { status: 'deleted', semrushSubWorkspaceId: null },
+    { status: 'ignored', semrushSubWorkspaceId: null },
+    { status: 'pending', semrushSubWorkspaceId: null },
+    { status: 'active', semrushSubWorkspaceId: 42 },
+    { status: 'active', semrushSubWorkspaceId: 'parent-workspace' }].forEach((brand) => {
     it(`fails closed without parent fallback for brand ${JSON.stringify(brand)}`, async () => {
       findBrand.resolves(brand);
       await expect(prepare(ctx, row)).to.be.rejectedWith(/workspace/);
       expect(client.addMembers.called).to.equal(false);
     });
+  });
+
+  it('rejects a parent workspace even without a configured client', async () => {
+    delete ctx.semrushRbacClient;
+    findBrand.resolves({ status: 'active', semrushSubWorkspaceId: 'parent-workspace' });
+    await expect(prepare(ctx, row)).to.be.rejectedWith('must not be the organization parent');
+    expect(ctx.log.warn.called).to.equal(false);
+  });
+
+  it('skips cleanup of a deleted brand with no workspace', async () => {
+    delete ctx.semrushRbacClient;
+    findBrand.resolves({ status: 'deleted', semrushSubWorkspaceId: null });
+    row.granted_capabilities = [];
+    await (await prepare(ctx, row, { cleanup: true }))();
+    expect(ctx.log.warn.calledOnce).to.equal(true);
+    expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+  });
+
+  it('does not skip an unresolved organization even when the client is missing', async () => {
+    delete ctx.semrushRbacClient;
+    ctx.dataAccess.Organization.findByImsOrgId.resolves(null);
+    await expect(prepare(ctx, row)).to.be.rejectedWith('organization could not be resolved');
+    expect(findBrand.called).to.equal(false);
+    expect(ctx.log.warn.called).to.equal(false);
+  });
+
+  it('does not skip a failed brand lookup even when the client is missing', async () => {
+    delete ctx.semrushRbacClient;
+    findBrand.rejects(new Error('database unavailable'));
+    await expect(prepare(ctx, row)).to.be.rejectedWith('Unable to prepare Semrush');
+    expect(ctx.log.warn.called).to.equal(false);
   });
 
   it('updates a direct Viewer to Editor without querying inherited grants', async () => {

@@ -23,6 +23,7 @@ const ORG = 'org@AdobeOrg';
 
 describe('state mapping role validation and sync lifecycle', () => {
   let Controller;
+  let ControllerWithRealSync;
   let sandbox;
   let stubs;
   let prepare;
@@ -49,6 +50,20 @@ describe('state mapping role validation and sync lifecycle', () => {
       },
     });
     Controller = module.default;
+    const realSyncModule = await esmock('../../src/controllers/state-access-mappings.js', {
+      '../../src/support/state-access-mapping-utils.js': {
+        createFacsAccessMappings: (...args) => stubs.create(...args),
+        getFacsAccessMappingById: (...args) => stubs.get(...args),
+        listFacsAccessMappings: (...args) => stubs.list(...args),
+        updateFacsAccessMappingCapabilities: (...args) => stubs.update(...args),
+        insertFacsAccessMappingAuditEvent: (...args) => stubs.audit(...args),
+        getResourceImsOrgId: (...args) => stubs.resourceOrg(...args),
+      },
+      '../../src/support/brand-user-notification.js': {
+        notifyBrandUser: (...args) => stubs.notify(...args),
+      },
+    });
+    ControllerWithRealSync = realSyncModule.default;
   });
 
   beforeEach(() => {
@@ -103,6 +118,78 @@ describe('state mapping role validation and sync lifecycle', () => {
   });
 
   afterEach(() => sandbox.restore());
+
+  ['createMapping', 'adminCreateMapping', 'patchMapping', 'deleteMapping'].forEach((handler) => {
+    it(`${handler} saves a direct brand change without sync or retry when the workspace and client are missing`, async () => {
+      const isReduction = handler === 'deleteMapping';
+      const isUpgrade = handler === 'patchMapping';
+      const adminCapabilities = getProductRoles('LLMO')[0].capabilities;
+      if (isReduction) {
+        row.granted_capabilities = adminCapabilities;
+      }
+      if (isUpgrade) {
+        ctx.data.grantedCapabilities = adminCapabilities;
+      }
+      const desired = isReduction ? [] : ctx.data.grantedCapabilities;
+      stubs.update.resolves({ ...row, granted_capabilities: desired });
+      stubs.create.resolves({ created: [{ ...row, granted_capabilities: desired }], skipped: [] });
+      const query = {
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        maybeSingle: sandbox.stub().resolves({
+          data: { id: BRAND, status: 'active', semrush_sub_workspace_id: null }, error: null,
+        }),
+      };
+      ctx.dataAccess.services.postgrestClient.from = sandbox.stub().returns(query);
+      ctx.dataAccess.Organization = {
+        findByImsOrgId: sandbox.stub().resolves({
+          getId: () => 'organization-id',
+          getSemrushWorkspaceId: () => 'parent-workspace',
+        }),
+      };
+      ctx.imsClient.getImsAdminProfile = sandbox.stub();
+      ctx.env.FULFILLMENT_EVENTS_QUEUE_URL = 'queue-url';
+      ctx.sqs = { sendMessage: sandbox.stub() };
+
+      const response = await ControllerWithRealSync(ctx)[handler](ctx);
+      expect(response.status).to.equal(handler === 'createMapping' || handler === 'adminCreateMapping' ? 201 : 200);
+      expect((await response.json()).grantedCapabilities).to.deep.equal(desired);
+      const write = isReduction || isUpgrade ? stubs.update : stubs.create;
+      expect(write.calledOnce).to.equal(true);
+      expect(query.maybeSingle.calledOnce).to.equal(true);
+      expect(isReduction
+        ? write.calledBefore(query.maybeSingle) : query.maybeSingle.calledBefore(write))
+        .to.equal(true);
+      expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+      expect(ctx.sqs.sendMessage.called).to.equal(false);
+      expect(ctx.log.warn.calledWithMatch({ tag: 'brand-role-sync', cleanup: isReduction })).to.equal(true);
+    });
+  });
+
+  it('saves a strict reduction before skipping the missing workspace without a client', async () => {
+    row.granted_capabilities = getProductRoles('LLMO')[0].capabilities;
+    stubs.update.resolves({ ...row, granted_capabilities: ['llmo/can_view'] });
+    const query = {
+      select: sandbox.stub().returnsThis(),
+      eq: sandbox.stub().returnsThis(),
+      maybeSingle: sandbox.stub().resolves({
+        data: { id: BRAND, status: 'active', semrush_sub_workspace_id: '' }, error: null,
+      }),
+    };
+    ctx.dataAccess.services.postgrestClient.from = sandbox.stub().returns(query);
+    ctx.dataAccess.Organization = {
+      findByImsOrgId: sandbox.stub().resolves({ getId: () => 'organization-id' }),
+    };
+    ctx.imsClient.getImsAdminProfile = sandbox.stub();
+    ctx.env.FULFILLMENT_EVENTS_QUEUE_URL = 'queue-url';
+    ctx.sqs = { sendMessage: sandbox.stub() };
+    const response = await ControllerWithRealSync(ctx).patchMapping(ctx);
+    expect(response.status).to.equal(200);
+    expect((await response.json()).grantedCapabilities).to.deep.equal(['llmo/can_view']);
+    expect(stubs.update.calledBefore(query.maybeSingle)).to.equal(true);
+    expect(ctx.imsClient.getImsAdminProfile.called || ctx.sqs.sendMessage.called).to.equal(false);
+    expect(ctx.log.warn.calledWithMatch({ tag: 'brand-role-sync', cleanup: true })).to.equal(true);
+  });
 
   ['createMapping', 'adminCreateMapping', 'patchMapping'].forEach((handler) => {
     [[], ['llmo/can_configure'], ['llmo/can_view', 'llmo/can_deploy'],

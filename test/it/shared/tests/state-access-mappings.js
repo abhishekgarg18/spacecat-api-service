@@ -201,6 +201,23 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
 
     afterEach(() => sandbox.restore());
 
+    async function withoutSemrushSync(run) {
+      const previousQueue = process.env.FULFILLMENT_EVENTS_QUEUE_URL;
+      process.env.FULFILLMENT_EVENTS_QUEUE_URL = 'https://sqs.us-east-1.amazonaws.com/000000000000/dummy-fulfillment-events';
+      const sendMessage = sandbox.stub(SQS.prototype, 'sendMessage').resolves();
+      try {
+        await run();
+        expect(semrushRbacMock.requests).to.have.lengthOf(0);
+        expect(sendMessage.called).to.equal(false);
+      } finally {
+        if (previousQueue === undefined) {
+          delete process.env.FULFILLMENT_EVENTS_QUEUE_URL;
+        } else {
+          process.env.FULFILLMENT_EVENTS_QUEUE_URL = previousQueue;
+        }
+      }
+    }
+
     describe('queued Semrush retry after a saved change (LLMO-9009)', () => {
       const QUEUE = 'https://sqs.us-east-1.amazonaws.com/000000000000/dummy-fulfillment-events';
       let previousQueue;
@@ -577,27 +594,35 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(semrushRbacMock.requests).to.have.lengthOf(0);
       });
 
-      it('returns 409 without persisting when the brand has no Semrush sub-workspace', async () => {
+      it('persists and revokes a grant without Semrush sync when the brand has no sub-workspace', async () => {
         const http = getHttpClient();
-        const response = await http.facsManager.post(BASE, {
-          subjectType: 'user',
-          subjectId: 'missingworkspace@AdobeID',
-          resourceType: 'brand',
-          resourceId: BRAND_WITHOUT_SUB_WORKSPACE_ID,
-          grantedCapabilities: LLMO_CAPS,
+        await withoutSemrushSync(async () => {
+          const response = await http.facsManager.post(BASE, {
+            subjectType: 'user',
+            subjectId: 'missingworkspace@AdobeID',
+            resourceType: 'brand',
+            resourceId: BRAND_WITHOUT_SUB_WORKSPACE_ID,
+            grantedCapabilities: LLMO_CAPS,
+          });
+          expect(response.status).to.equal(201);
+          const listed = await http.admin.get(
+            `${BASE}?subjectType=user&subjectId=missingworkspace%40AdobeID`,
+          );
+          expect(listed.status).to.equal(200);
+          expect(listed.body.items).to.have.lengthOf(1);
+          expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+          const revoked = await http.facsManager.delete(`${BASE}/${response.body.id}`);
+          expect(revoked.status).to.equal(200);
+          const afterRevoke = await http.admin.get(
+            `${BASE}?subjectType=user&subjectId=missingworkspace%40AdobeID`,
+          );
+          expect(afterRevoke.status).to.equal(200);
+          expect(afterRevoke.body.items).to.have.lengthOf(1);
+          expect(afterRevoke.body.items[0].grantedCapabilities).to.deep.equal([]);
         });
-
-        expect(response.status).to.equal(409);
-        expect(response.body.message).to.equal('Brand has no active Semrush sub-workspace');
-        const listed = await http.admin.get(
-          `${BASE}?subjectType=user&subjectId=missingworkspace%40AdobeID`,
-        );
-        expect(listed.status).to.equal(200);
-        expect(listed.body.items).to.have.lengthOf(0);
-        expect(semrushRbacMock.requests).to.have.lengthOf(0);
       });
 
-      it('keeps an upgrade unchanged when Semrush preflight fails', async () => {
+      it('persists an upgrade without Semrush sync when the brand has no sub-workspace', async () => {
         const http = getHttpClient();
         const mappingId = 'aa000005-0000-4000-8000-000000000005';
         const subjectId = 'upgradepreflight@AdobeID';
@@ -607,10 +632,34 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           resourceId: BRAND_WITHOUT_SUB_WORKSPACE_ID,
         });
 
+        await withoutSemrushSync(async () => {
+          const response = await http.facsManager.patch(`${BASE}/${mappingId}`, {
+            grantedCapabilities: LLMO_CAPS_UPDATED,
+          });
+          expect(response.status).to.equal(200);
+          expect(response.body.id).to.equal(mappingId);
+          expect(membership.calledOnce).to.equal(true);
+          const listed = await http.admin.get(
+            `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
+          );
+          expect(listed.status).to.equal(200);
+          expect(listed.body.items).to.have.lengthOf(1);
+          expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+        });
+      });
+
+      it('keeps an upgrade unchanged when its brand cannot be resolved', async () => {
+        const http = getHttpClient();
+        const mappingId = 'aa000007-0000-4000-8000-000000000007';
+        const subjectId = 'missingbrandupgrade@AdobeID';
+        await seedMapping({
+          id: mappingId,
+          subjectId,
+          resourceId: 'aa000008-0000-4000-8000-000000000008',
+        });
         const response = await http.facsManager.patch(`${BASE}/${mappingId}`, {
           grantedCapabilities: LLMO_CAPS_UPDATED,
         });
-
         expect(response.status).to.equal(409);
         expect(response.body.id).to.equal(mappingId);
         expect(membership.calledOnce).to.equal(true);
@@ -1283,7 +1332,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           .to.have.members(LLMO_CAPS_UPDATED);
       });
 
-      it('persists an admin role reduction before workspace cleanup fails', async () => {
+      it('persists an admin role reduction without sync when the brand has no sub-workspace', async () => {
         const http = getHttpClient();
         const mappingId = 'aa000006-0000-4000-8000-000000000006';
         const subjectId = 'admincleanup@AdobeID';
@@ -1294,29 +1343,26 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
           grantedCapabilities: LLMO_CAPS_UPDATED,
         });
 
-        const res = await http.admin.post(ADMIN_BASE, {
-          imsOrgId: ORG_1_IMS_ORG_ID,
-          product: 'LLMO',
-          subjectType: 'user',
-          subjectId,
-          resourceType: 'brand',
-          resourceId: BRAND_WITHOUT_SUB_WORKSPACE_ID,
-          grantedCapabilities: LLMO_CAPS,
+        await withoutSemrushSync(async () => {
+          const res = await http.admin.post(ADMIN_BASE, {
+            imsOrgId: ORG_1_IMS_ORG_ID,
+            product: 'LLMO',
+            subjectType: 'user',
+            subjectId,
+            resourceType: 'brand',
+            resourceId: BRAND_WITHOUT_SUB_WORKSPACE_ID,
+            grantedCapabilities: LLMO_CAPS,
+          });
+          expect(res.status).to.equal(200);
+          expect(res.body.id).to.equal(mappingId);
+          const listed = await http.admin.get(
+            `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
+          );
+          expect(listed.status).to.equal(200);
+          const persisted = listed.body.items.find(({ id }) => id === mappingId);
+          expect(persisted).to.be.an('object');
+          expect(persisted.grantedCapabilities).to.have.members(LLMO_CAPS);
         });
-
-        expect(res.status).to.equal(409);
-        expect(res.body).to.include({
-          id: mappingId,
-          message: 'Capabilities saved locally; Semrush cleanup requires manual reconciliation: Brand has no active Semrush sub-workspace',
-        });
-        const listed = await http.admin.get(
-          `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
-        );
-        expect(listed.status).to.equal(200);
-        const persisted = listed.body.items.find(({ id }) => id === mappingId);
-        expect(persisted).to.be.an('object');
-        expect(persisted.grantedCapabilities).to.have.members(LLMO_CAPS);
-        expect(semrushRbacMock.requests).to.have.lengthOf(0);
       });
 
       it('400s when the payload is missing product', async () => {

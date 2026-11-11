@@ -79,10 +79,6 @@ export async function prepareBrandRoleSync(ctx, row, { cleanup = false } = {}) {
   if (!IMS_ID_RE.test(row.subject_id ?? '')) {
     throw new BrandRoleSyncError(409, 'Recipient has no canonical IMS ID in the required <ident>@<authSrc> form');
   }
-  const client = ctx.semrushRbacClient;
-  if (!client) {
-    throw new BrandRoleSyncError(503, 'Semrush role synchronization is not configured; no capabilities changed');
-  }
   try {
     const organization = await ctx.dataAccess.Organization.findByImsOrgId(row.ims_org_id);
     if (!organization) {
@@ -91,11 +87,28 @@ export async function prepareBrandRoleSync(ctx, row, { cleanup = false } = {}) {
     const pg = ctx.dataAccess.services.postgrestClient;
     const brand = await getBrandById(organization.getId(), row.resource_id, pg);
     const workspaceId = brand?.semrushSubWorkspaceId;
-    if (!brand || (!isCleanup && brand.status === 'deleted') || !hasText(workspaceId)) {
+    if (!brand || (!isCleanup && brand.status === 'deleted')) {
+      throw new BrandRoleSyncError(409, 'Brand has no active Semrush sub-workspace');
+    }
+    if (workspaceId == null || (typeof workspaceId === 'string' && !hasText(workspaceId.trim()))) {
+      if (!isCleanup && brand.status !== 'active') {
+        throw new BrandRoleSyncError(409, 'Brand has no active Semrush sub-workspace');
+      }
+      ctx.log?.warn(
+        { tag: 'brand-role-sync', cleanup: isCleanup },
+        'Skipped Semrush role synchronization: brand has no sub-workspace ID',
+      );
+      return async () => {};
+    }
+    if (!hasText(workspaceId)) {
       throw new BrandRoleSyncError(409, 'Brand has no active Semrush sub-workspace');
     }
     if (workspaceId === organization.getSemrushWorkspaceId?.()) {
       throw new BrandRoleSyncError(409, 'Brand workspace must not be the organization parent workspace');
+    }
+    const client = ctx.semrushRbacClient;
+    if (!client) {
+      throw new BrandRoleSyncError(503, 'Semrush role synchronization is not configured; no capabilities changed');
     }
     const profile = await ctx.imsClient.getImsAdminProfile(row.subject_id);
     const email = profile?.email?.trim();

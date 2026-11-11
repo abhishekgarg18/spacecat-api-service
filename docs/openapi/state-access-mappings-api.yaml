@@ -105,7 +105,16 @@ state-access-mappings:
       already matches and sending PATCH only if a different nonblank role is
       present. An absent role or any failure is surfaced without another POST
       or a retry loop. A conflict alone does not prove membership.
-      Missing/parent workspaces return `409` before either mutation.
+      For an existing active brand without a sub-workspace ID, Semrush sync is
+      skipped and the local change succeeds, even if the Semrush client is not
+      configured; no parent workspace is used and no sync retry is queued.
+      Provisioning a sub-workspace later does not automatically replay or backfill
+      skipped changes. To reconcile a saved direct grant after provisioning, repeat
+      the identical POST or an equal-set PATCH, subject to normal grant validation.
+      If an earlier workspace binding was removed, reductions and revokes cannot
+      remove memberships from that old workspace; reconcile them manually.
+      An unresolved brand or organization, or a parent workspace mapping, still
+      returns `409` before a grant/upgrade mutation.
       Org/group grants do not block direct-user synchronization. State-layer
       authorization remains the additive union of applicable org, group and user
       grants; Semrush synchronization projects the direct user's saved role only
@@ -135,8 +144,8 @@ state-access-mappings:
       an explicit error with the saved mapping ID: `409` for deterministic workspace
       or identity issues requiring manual cleanup, or `503` for missing configuration;
       lookup/upstream failures are retried asynchronously as above. Org/group subjects are not propagated to Semrush.
-      If the Semrush client is not configured, the request returns `503` before
-      any grant/upgrade write. Recipient JWT-wide grants are not read or projected
+      If a brand has a sub-workspace ID but the Semrush client is not configured,
+      the request returns `503` before any grant/upgrade write. Recipient JWT-wide grants are not read or projected
       into the direct Semrush role.
 
       **Brand-user capability notification:** a fresh LLMO `user` + `brand` binding
@@ -372,7 +381,9 @@ state-access-mapping-by-id:
       lower an existing known Semrush role, but never adds a missing member or
       increases an existing role. An absent, unknown, or weaker member role returns
       `409` for manual reconciliation. Deleted brands may use their existing own
-      workspace for cleanup. Deterministic workspace/identity failures return `409`
+      workspace for cleanup. A missing sub-workspace ID skips sync, including for
+      cleanup of a deleted brand, and does not require the Semrush client.
+      Deterministic workspace/identity failures return `409`
       with the saved mapping ID and manual cleanup guidance; missing configuration
       returns `503`, and transient lookup/upstream failures are retried asynchronously
       (`502` only when the retry cannot be queued).
@@ -460,7 +471,7 @@ state-access-mapping-by-id:
       '409':
         description: >-
           The stored LLMO brand-user mapping has a non-canonical recipient IMS ID,
-          or an unsafe/missing workspace during sync.
+          or an unresolved brand/organization or unsafe workspace during sync.
           Grants/upgrades are not persisted when their preflight fails; cleanup of
           reductions may return this status after the local save. The response identifies the mapping.
         content:
@@ -505,8 +516,10 @@ state-access-mapping-by-id:
       from the brand's own sub-workspace after persistence. Already-empty retries
       still reconcile; an upstream not-found is an already-absent result.
       Local removal never depends on Semrush preflight. Cleanup ignores inherited
-      grants and may use a deleted brand's existing own workspace. A missing/parent
-      workspace or unresolvable identity returns `409` after the local row is emptied,
+      grants and may use a deleted brand's existing own workspace. If the resolved
+      brand has no sub-workspace ID, sync is skipped without requiring the Semrush
+      client or queueing a retry. An unresolved brand/organization, parent workspace
+      mapping, or unresolvable identity returns `409` after the local row is emptied,
       with the mapping ID and manual-reconciliation guidance. Missing client configuration
       returns `503`; transient lookup/upstream failures are retried asynchronously by the
       fulfillment worker and the request returns `200` (`502` only when the retry cannot

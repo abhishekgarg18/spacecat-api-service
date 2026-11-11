@@ -235,7 +235,7 @@ elevates access and is not used to accept invalid writes.
 DELETE synchronize direct LLMO user-brand bindings. The client is initialized in
 `src/index.js` by `semrushRbacClientWrapper` (like the IMS/Slack clients) via
 `SemrushRbacClient.createFrom(context)` and exposed as `context.semrushRbacClient`.
-If configuration is missing, grants/upgrades fail with an explicit `503` before
+For brands with a sub-workspace ID, if configuration is missing, grants/upgrades fail with an explicit `503` before
 capabilities are written. Reductions and revokes persist locally first and return
 an explicit cleanup error if Semrush reconciliation cannot complete. Required runtime configuration:
 
@@ -253,8 +253,16 @@ source files. There is no `config/default.json` in this repository; root
 Workspace resolution uses the tenant-scoped brand's
 `brands.semrush_sub_workspace_id`, never the organization's parent
 `semrushWorkspaceId`. Recipient email comes from IMS Admin profile, not input.
-Missing/deleted/unbound brands or a parent-workspace binding return `409` before
-either grant/upgrade write. Org/group bindings do not block direct-user synchronization:
+An unresolved or deleted brand or a parent-workspace binding returns `409` before
+either grant/upgrade write. For an existing active brand with no sub-workspace ID,
+the local change succeeds and Semrush sync is skipped, including when client configuration
+is missing. Reductions and revokes also skip sync for a resolved brand without an ID.
+No retry is queued and later provisioning does not automatically replay or backfill
+skipped changes. Once provisioned, an identical POST or equal-set PATCH reconciles a
+saved direct grant, subject to the normal grant checks. If an earlier workspace binding
+was removed, reductions and revokes cannot remove memberships from that old workspace;
+those memberships require manual reconciliation.
+Org/group bindings do not block direct-user synchronization:
 state-layer authorization remains the additive union of applicable org, group and user grants.
 Org/group mutations remain local state operations (with the same exact-role
 validation for LLMO) and are **not propagated to Semrush**. Semrush synchronization
@@ -270,7 +278,7 @@ checks so an identical retry can recover a failed grant or upgrade. Only a reque
 that strictly reduces the currently stored capabilities uses cleanup-only reconciliation;
 an identical retry after a persisted reduction follows the grant path.
 Cleanup ignores inherited grants and accepts a deleted brand's existing own workspace.
-Missing or unsafe workspaces and unresolvable recipients return `409` with the saved
+Unresolved brands, unsafe workspace bindings and unresolvable recipients return `409` with the saved
 mapping ID and manual-reconciliation guidance, not an endlessly retryable `502`.
 Missing client configuration returns `503`. None of these errors restore local permissions. Correct the missing
 configuration/workspace/recipient information and retry, or manually reconcile
