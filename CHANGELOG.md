@@ -1,3 +1,10 @@
+## [1.943.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.3...v1.943.4) (2026-11-11)
+
+
+### Bug Fixes
+
+* forward sanitized Semrush role synchronization errors ([#443](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/443)) ([e1225c1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e1225c12c5f7626b674e1e52400a2d0bec6799d3)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity) [#275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/275)
+
 ## [1.943.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.2...v1.943.3) (2026-11-11)
 
 
