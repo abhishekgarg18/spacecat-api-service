@@ -60,6 +60,38 @@ describe('Brand Claims Enterprise OAuth transport', () => {
 
   afterEach(() => sandbox.restore());
 
+  it('reuses one OAuth exchange across every machine AI element without using IMS or the old key', async () => {
+    transport = createElementsTransport({
+      env, isS2SConsumer: true, imsToken: 'unused-ims', log,
+    });
+    const ids = [...new Set(Object.values(ELEMENT_IDS))];
+    await Promise.all(ids.map((id) => transport.fetchElement('workspace-1', id, { filters: {} })));
+    expect(fetch.getCalls().filter((call) => call.args[0] === TOKEN_URL)).to.have.length(1);
+    ids.forEach((id, index) => {
+      const [url, options] = fetch.getCall(index + 1).args;
+      expect(url).to.equal(`https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0/workspaces/workspace-1/products/ai/elements/${id}/data`);
+      expect(options.headers.Authorization).to.equal('Bearer enterprise-access-token');
+      expect(JSON.parse(options.body)).to.deep.equal({ filters: {} });
+      expect(options.redirect).to.equal('error');
+    });
+  });
+
+  it('refreshes an expiring general machine token and invalidates a rejected credential', async () => {
+    const clock = sandbox.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    transport = createElementsTransport({ env, isS2SConsumer: true, log });
+    fetch.onCall(0).resolves(token({ expires_in: 60 }));
+    await transport.fetchElement('workspace-1', ELEMENT_IDS.PROMPTS, {}, { timeoutMs: 1000 });
+    clock.tick(54_001);
+    fetch.onCall(2).resolves(token());
+    fetch.onCall(3).resolves(json({}, 403));
+    await expect(transport.fetchElement('workspace-1', ELEMENT_IDS.PROMPTS, {}, { timeoutMs: 1000 }))
+      .to.be.rejected.and.eventually.have.property('status', 503);
+    fetch.onCall(4).resolves(token({ access_token: 'replacement' }));
+    await transport.fetchElement('workspace-1', ELEMENT_IDS.URL_PROMPTS, {});
+    expect(fetch.getCalls().filter((call) => call.args[0] === TOKEN_URL)).to.have.length(3);
+    expect(fetch.lastCall.args[1].headers.Authorization).to.equal('Bearer replacement');
+  });
+
   it('uses the exact token URL, form credentials and explicit Enterprise read scope', async () => {
     const payload = buildBrandClaimsResponsesPayload({ date: '2026-09-07' });
     await transport.fetchElement('workspace-1', ELEMENT_ID, payload);
@@ -413,18 +445,18 @@ describe('Brand Claims Enterprise OAuth transport', () => {
     expect(fetch.callCount).to.equal(0);
   });
 
-  it('leaves other S2S elements on the API-key gateway and render_data wrapper', async () => {
-    fetch.onCall(0).resolves(page());
+  it('moves other S2S elements to Enterprise OAuth despite configured legacy credentials', async () => {
     transport = createElementsTransport({
       env: { ...env, SEO_API_BASE_URL: 'https://legacy.example.com' },
       isS2SConsumer: true,
       log,
     });
     await transport.fetchElement('workspace-1', 'other-element', { test: true });
-    expect(fetch.callCount).to.equal(1);
-    expect(fetch.firstCall.args[0]).to.equal('https://legacy.example.com/apis/v4-raw/external-api/v1/workspaces/workspace-1/products/ai/elements/other-element');
-    expect(fetch.firstCall.args[1].headers.Authorization).to.equal('Apikey legacy-api-key');
-    expect(JSON.parse(fetch.firstCall.args[1].body)).to.deep.equal({ render_data: { test: true } });
+    expect(fetch.callCount).to.equal(2);
+    expect(fetch.firstCall.args[0]).to.equal(TOKEN_URL);
+    expect(fetch.secondCall.args[0]).to.equal('https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0/workspaces/workspace-1/products/ai/elements/other-element/data');
+    expect(fetch.secondCall.args[1].headers.Authorization).to.equal('Bearer enterprise-access-token');
+    expect(JSON.parse(fetch.secondCall.args[1].body)).to.deep.equal({ test: true });
   });
 
   it('leaves other user elements on the IMS gateway with bare payloads', async () => {

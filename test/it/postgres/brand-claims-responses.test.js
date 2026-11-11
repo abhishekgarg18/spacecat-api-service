@@ -28,6 +28,7 @@ import { clearSerenityFlagCache } from '../../../src/support/serenity/serenity-a
 import { createFacsSubjectToken } from '../shared/auth.js';
 import { createHttpClient } from '../shared/http-client.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
+import { enterpriseTokenUrl, enterpriseTokenResponse } from '../shared/enterprise-elements.js';
 import {
   BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, BRAND_CLAIMS_EMPTY_WORKSPACE_ID, NON_EXISTENT_BRAND_ID,
   ORG_1_ID, ORG_2_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID, SERENITY_ORG_PARENT_WS_ID,
@@ -42,23 +43,8 @@ const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem
 const feedUrl = (brandId, query = 'geoTargetId=2356&languageCode=en&date=2026-09-07') => (
   `/v2/orgs/${ORG_1_ID}/brands/${brandId}/serenity/brand-presence/responses?${query}`
 );
-const enterpriseTokenUrl = 'https://api.semrush.com/apis/v4-raw/auth/v0/oauth2/access_token';
 const enterpriseDataUrl = 'https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0'
   + `/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}/data`;
-
-function enterpriseTokenResponse(init) {
-  expect(init.method).to.equal('POST');
-  expect(init.headers['Content-Type']).to.equal('application/x-www-form-urlencoded');
-  expect(Object.fromEntries(new URLSearchParams(init.body))).to.deep.equal({
-    client_id: 'it-enterprise-client',
-    client_secret: 'it-enterprise-secret',
-    grant_type: 'client_credentials',
-    scope: 'enterprise.element-data.read',
-  });
-  return new Response(JSON.stringify({
-    access_token: 'it-enterprise-access-token', expires_in: 3600, token_type: 'Bearer',
-  }), { status: 200 });
-}
 
 function expectBodyless(response, status, count = null) {
   expect(response.status).to.equal(status);
@@ -109,7 +95,7 @@ function stubPromptUsageCache(sandbox) {
   const s3Send = S3Client.prototype.send;
   sandbox.stub(S3Client.prototype, 'send').callsFake(function send(command, ...args) {
     if (command.input.Bucket === 'spacecat-it-test'
-      && command.input.Key?.startsWith('semrush/prompt-usage/v1/')) {
+      && command.input.Key?.startsWith('semrush/prompt-usage/v2/')) {
       throw new Error('Unexpected prompt usage refresh: this fixture requires a fresh snapshot');
     }
     if (command.input.Bucket !== 'spacecat-it-test' || command.input.Key !== key) {
@@ -449,7 +435,8 @@ describe('Brand Claims response feed persistence boundaries', () => {
         globalThis.fetch = async (input, init) => {
           const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
           if (url === enterpriseDataUrl
-            || (url.includes('/apis/v4-raw/external-api/') && url.includes('/elements/'))) {
+            || (url.startsWith('https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0/')
+              && url.includes('/products/seo/elements/'))) {
             intercepted += 1;
             return new Response(null, {
               status: 429,
@@ -463,7 +450,7 @@ describe('Brand Claims response feed persistence boundaries', () => {
         expect(response.headers.get('retry-after')).to.equal(retryAfter ?? null);
         expect(response.headers.get('cache-control')).to.equal('no-store');
         expect(intercepted).to.equal(1);
-        expect(tokenCalls).to.equal(method === 'get' ? 1 : 0);
+        expect(tokenCalls).to.equal(1);
         if (method === 'head') {
           expectBodyless(response, 429);
         } else {
@@ -919,7 +906,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
       if (method === 'head') {
         expectBodyless(response, 429);
         expect(response.headers.get('retry-after')).to.equal('60');
-        expect(tokenCalls).to.equal(0);
+        expect(tokenCalls).to.equal(1);
       } else {
         expect(response.body.error).to.equal('semrushAdminRateLimited');
         expect(tokenCalls).to.equal(1);

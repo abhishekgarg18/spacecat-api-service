@@ -11,6 +11,7 @@
  */
 
 import { expect } from 'chai';
+import { enterpriseTokenUrl, enterpriseTokenResponse } from '../enterprise-elements.js';
 import { ELEMENT_IDS } from '../../../../src/support/elements/element-ids.js';
 import {
   ORG_1_ID,
@@ -147,7 +148,7 @@ export default function sentimentAnalysisIntegrationTests(
     const elementsOrigin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
     const userElementsPrefix = `/enterprise/pages/api/v3/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
       + '/products/ai/elements/';
-    const s2sElementsPrefix = '/apis/v4-raw/external-api/v1/workspaces/'
+    const s2sElementsPrefix = '/apis/v4-raw/entsol/pagemanager/v0/workspaces/'
       + `${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/`;
 
     beforeEach(async () => {
@@ -164,15 +165,20 @@ export default function sentimentAnalysisIntegrationTests(
           ? String(input)
           : input.url;
         const url = new URL(requestUrl);
+        if (url.href === enterpriseTokenUrl) {
+          return enterpriseTokenResponse(init);
+        }
         const elementsPrefix = [userElementsPrefix, s2sElementsPrefix]
           .find((prefix) => url.pathname.startsWith(prefix));
-        if (url.origin !== elementsOrigin || !elementsPrefix) {
+        const expectedOrigin = elementsPrefix === s2sElementsPrefix
+          ? 'https://api.semrush.com' : elementsOrigin;
+        if (url.origin !== expectedOrigin || !elementsPrefix) {
           return originalFetch(input, init);
         }
         const elementId = url.pathname.slice(elementsPrefix.length).split('/')[0];
-        // S2S calls wrap the Elements payload in `{ render_data }`; record the payload.
         const requestBody = JSON.parse(init.body);
-        elementRequests.push({ elementId, body: requestBody.render_data ?? requestBody });
+        expect(requestBody).not.to.have.property('render_data');
+        elementRequests.push({ elementId, body: requestBody });
         if (!elementResponses.has(elementId)) {
           return new Response('Element fixture not found', { status: 404 });
         }

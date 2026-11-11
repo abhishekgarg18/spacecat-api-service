@@ -12,6 +12,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { expect } from 'chai';
+import { enterpriseTokenUrl, enterpriseTokenResponse } from '../shared/enterprise-elements.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 import { ctx } from './harness.js';
 import {
@@ -31,9 +32,9 @@ describe('Elements shared primary-site membership (LLMO-8295)', () => {
   let elementCalls;
   const siblingProjectId = 'af829501-0000-4000-8000-000000000003';
   const siblingTotal = 73;
-  const elementOrigin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
-  const elementPath = (workspaceId, elementId) => `/apis/v4-raw/external-api/v1/workspaces/${workspaceId}`
-    + `/products/ai/elements/${elementId}`;
+  const elementOrigin = 'https://api.semrush.com';
+  const elementPath = (workspaceId, elementId) => `/apis/v4-raw/entsol/pagemanager/v0/workspaces/${workspaceId}`
+    + `/products/ai/elements/${elementId}/data`;
   const totalCall = (workspaceId, projectId) => ({
     method: 'POST',
     workspaceId,
@@ -105,14 +106,19 @@ describe('Elements shared primary-site membership (LLMO-8295)', () => {
     // Only Elements is synthetic; API, authorization, DB and other vendor requests stay real.
     globalThis.fetch = async (input, init) => {
       const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+      if (url.href === enterpriseTokenUrl) {
+        return enterpriseTokenResponse(init);
+      }
       const elementId = [ELEMENT_IDS.TOTAL_RESPONSES, ELEMENT_IDS.STATS_PER_URL]
-        .find((id) => url.pathname.endsWith(`/products/ai/elements/${id}`));
+        .find((id) => url.pathname.endsWith(`/products/ai/elements/${id}/data`));
       const workspaceId = [SERENITY_MOCK_WORKSPACE_ID, SHARED_PRIMARY_SIBLING_WORKSPACE_ID]
         .find((id) => url.pathname === elementPath(id, elementId));
       if (url.origin !== elementOrigin || !workspaceId) {
         return originalFetch(input, init);
       }
-      const { render_data: payload } = JSON.parse(init.body);
+      const payload = JSON.parse(init.body);
+      expect(init.headers.Authorization).to.equal('Bearer it-enterprise-access-token');
+      expect(payload).not.to.have.property('render_data');
       elementCalls.push({
         method: init.method, workspaceId, elementId, payload,
       });

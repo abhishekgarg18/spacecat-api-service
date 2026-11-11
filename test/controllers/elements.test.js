@@ -1397,7 +1397,7 @@ describe('ElementsController', () => {
       expect(res.status).to.equal(403);
     });
 
-    it('maps a 401 ElementsTransportError to 502 (not 401) for an S2S consumer, logging the admin credential', async () => {
+    it('maps a 401 ElementsTransportError to 502 (not 401) for an S2S consumer, logging the machine credential', async () => {
       serviceStub.getUrlInspectorFilterDimensions
         .rejects(new MockElementsTransportError(401, 'upstream auth failed'));
       const ctx = fakeContext({ isS2SConsumer: true, authType: 'jwt', bearer: null });
@@ -1407,7 +1407,7 @@ describe('ElementsController', () => {
       expect(res.status).to.equal(502);
       const body = await readBody(res);
       expect(body.error).to.equal('elementsUpstreamError');
-      expect(log.error).to.have.been.calledWithMatch(/SEMRUSH_ADMIN_ELEMENT_API_KEY/);
+      expect(log.error).to.have.been.calledWithMatch(/Enterprise OAuth/);
     });
 
     it('maps a 403 ElementsTransportError to 502 (not 403) for an S2S consumer', async () => {
@@ -1418,7 +1418,7 @@ describe('ElementsController', () => {
       const ctrl = ElementsController(ctx, log, ENV);
       const res = await ctrl.listUrlInspectorFilterDimensions(ctx);
       expect(res.status).to.equal(502);
-      expect(log.error).to.have.been.calledWithMatch(/SEMRUSH_ADMIN_ELEMENT_API_KEY/);
+      expect(log.error).to.have.been.calledWithMatch(/Enterprise OAuth/);
     });
 
     it('maps other ElementsTransportError statuses to 502', async () => {

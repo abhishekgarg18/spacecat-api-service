@@ -70,12 +70,12 @@ Because the session token is customer-scoped and short-lived (15 min), you'll re
 
 ## Upstream call shape (informational)
 
-Server-side, these routes proxy to Semrush's Elements API. For S2S callers specifically, the server uses a different upstream gateway (`Apikey` auth, no forwarded IMS token) than it does for human/IMS callers — this is transparent to you as a consumer; you only ever need the session token from Step 2. See the [S2S Elements Access](../elements/semrush-elements-api-reference.md#s2s-elements-access) section of the Elements API reference if you need the implementation details.
+Server-side, these routes proxy to Semrush's Elements API. S2S callers use the service's Enterprise OAuth credential without forwarding IMS or using an API key. Ordinary human calls retain IMS. This is transparent to consumers: you only need the customer-scoped session token from Step 2. See the [S2S Elements Access](../elements/semrush-elements-api-reference.md#s2s-elements-access) section for implementation details.
 
 The Brand Claims response feed is an exception: dated GET and `latest=true`
 discovery use the service's separate Enterprise OAuth credential for all callers,
 with no forwarded IMS/promise token or API-key fallback. HEAD continues to use the
-shared prompt-usage freshness snapshot. Consumer authentication and tenant/brand
+shared prompt-usage freshness snapshot, whose SEO refresh also uses Enterprise OAuth. Consumer authentication and tenant/brand
 authorization are unchanged. GET and latest discovery additionally validate LLMO
 product access and entitlement server-side before using the shared Enterprise
 credential. Use the LLMO host for both login and API calls so Fastly sets

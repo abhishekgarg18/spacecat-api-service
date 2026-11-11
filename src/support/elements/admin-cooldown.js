@@ -13,17 +13,17 @@
 export function createAdminCooldown() {
   const deadlines = new Map();
   return {
-    remainingMs(apiKey) {
-      const remaining = (deadlines.get(apiKey) || 0) - Date.now();
+    remainingMs(principal) {
+      const remaining = (deadlines.get(principal) || 0) - Date.now();
       if (remaining <= 0) {
-        deadlines.delete(apiKey);
+        deadlines.delete(principal);
         return 0;
       }
       return remaining;
     },
-    block(apiKey, delayMs) {
-      deadlines.set(apiKey, Math.max(
-        deadlines.get(apiKey) || 0,
+    block(principal, delayMs) {
+      deadlines.set(principal, Math.max(
+        deadlines.get(principal) || 0,
         Date.now() + delayMs,
       ));
     },

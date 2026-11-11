@@ -325,6 +325,7 @@ The images are private: CI logs in to `ghcr.io` with the workflow token (`it-pos
 - **Asserting a write through `__dump`.** For state the service cannot read back faithfully, the mock's own store snapshot is the assertion surface. Prompt authorship metadata is the case in point: the upstream `by_tags` list gates the `metadata` block behind an `include_metadata=true` query param, so reading the list DTO cannot distinguish "the write never stamped" from "the read never asked". `dumpPeMock()` inspects what actually persisted, which keeps the write-path tests honest and independent of the read path.
 - **Seed alignment:** the mock fixtures use fixed workspace/project UUIDs, so the api-service seed (org `semrush_workspace_id` = the mock parent workspace, brand `semrush_workspace_id` = the mock child) is aligned to them. See the upstream `mock/seeds.js`.
 - **Test factory:** `shared/tests/serenity.js`, wired in `postgres/serenity.test.js`.
+- **Brand Presence Elements:** the owning suite intercepts the fixed Enterprise OAuth token endpoint with synthetic credentials and forwards only Enterprise data requests to the local Caddy fixtures. It asserts the Bearer token and bare payload, and restores fetch after every test. Caddy matches the Enterprise `/entsol/pagemanager/v0/.../data` path; the production machine origin remains fixed rather than configurable for tests.
 
 ### Where the mocks are developed (and how to learn more)
 
@@ -351,8 +352,9 @@ and frozen `test/fixtures/product-analysis/` captures. The adapter constructs
 explicitly synthetic complete catalogs; captured catalog excerpts are not proof
 of complete live sources. Mutable page/error/large-text fixtures belong to the
 test case, not the frozen captures. The exact existing Elements `globalThis.fetch`
-seam records and checks gateway paths, API-key/Bearer headers, v4 `render_data`
-wrapping, bodies and selected data legs. Other HTTP/DB requests remain real.
+seam records and checks gateway paths, Enterprise OAuth exchanges, Bearer headers,
+bare bodies and selected data legs. Machine token fixtures share the exact form
+contract in `shared/enterprise-elements.js`. Other HTTP/DB requests remain real.
 The suite rejects unexpected vendor/notes requests.
 
 Interactive sessions use signed harness JWTs plus an encoded promise header.

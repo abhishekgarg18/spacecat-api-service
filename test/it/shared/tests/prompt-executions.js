@@ -19,6 +19,7 @@ import {
 } from '../seed-ids.js';
 import { createUserToken } from '../auth.js';
 import { createHttpClient } from '../http-client.js';
+import { enterpriseTokenUrl, enterpriseTokenResponse } from '../enterprise-elements.js';
 import { ELEMENT_IDS } from '../../../../src/support/elements/element-ids.js';
 import {
   clearBrandWorkspaceCache, clearWorkspaceCache,
@@ -104,7 +105,7 @@ export default function promptExecutionsTests(
     const elementPath = `/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
       + `/products/ai/elements/${elementId}`;
     const interactiveUrl = `${origin}/enterprise/pages/api/v3${elementPath}/data`;
-    const s2sUrl = `${origin}/apis/v4-raw/external-api/v1${elementPath}`;
+    const s2sUrl = `https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0${elementPath}/data`;
     const promiseHeaders = { 'x-promise-token': encodeURIComponent('it promise/token') };
     let originalFetch;
     let sandbox;
@@ -162,14 +163,17 @@ export default function promptExecutionsTests(
       // Only the Elements fetch is synthetic; HTTP, FACS, capabilities and PostgreSQL stay real.
       globalThis.fetch = async (input, init) => {
         const url = String(typeof input === 'string' || input instanceof URL ? input : input.url);
-        if (new URL(url).origin !== origin) {
+        if (url === enterpriseTokenUrl) {
+          return enterpriseTokenResponse(init);
+        }
+        if (new URL(url).origin !== origin && url !== s2sUrl) {
           return originalFetch(input, init);
         }
         expect([interactiveUrl, s2sUrl]).to.include(url);
         expect(init.method).to.equal('POST');
         const headers = new Headers(init.headers);
         expect(headers.get('authorization')).to.equal(url === s2sUrl
-          ? 'Apikey it-elements-api-key' : 'Bearer it-exchanged-ims-token');
+          ? 'Bearer it-enterprise-access-token' : 'Bearer it-exchanged-ims-token');
         calls.push({ url, payload: JSON.parse(init.body) });
         return new Response(JSON.stringify({ blocks: { data: rows } }), {
           status: 200,
@@ -199,7 +203,7 @@ export default function promptExecutionsTests(
         [endpoint]: expectedRows,
       });
       expect(calls).to.deep.equal([{
-        url: s2sUrl, payload: { render_data: expectedPayload() },
+        url: s2sUrl, payload: expectedPayload(),
       }]);
       expect(exchangeToken).not.to.have.been.called;
     });
@@ -233,7 +237,7 @@ export default function promptExecutionsTests(
             op: 'or', filters: models.map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
           });
         }
-        expect(calls).to.deep.equal([{ url: s2sUrl, payload: { render_data: payload } }]);
+        expect(calls).to.deep.equal([{ url: s2sUrl, payload }]);
       });
     });
 
@@ -263,7 +267,7 @@ export default function promptExecutionsTests(
             op: 'or', filters: models.map((val) => ({ op: 'eq', val, col: 'CBF_model' })),
           });
         }
-        expect(calls).to.deep.equal([{ url: s2sUrl, payload: { render_data: payload } }]);
+        expect(calls).to.deep.equal([{ url: s2sUrl, payload }]);
       });
     });
 
@@ -274,7 +278,7 @@ export default function promptExecutionsTests(
       expect(response.status).to.equal(200);
       expect(response.body).to.deep.equal({ prompt: query.promptText, [endpoint]: [] });
       expect(calls).to.deep.equal([{
-        url: s2sUrl, payload: { render_data: expectedPayload(model) },
+        url: s2sUrl, payload: expectedPayload(model),
       }]);
     });
 
@@ -287,7 +291,7 @@ export default function promptExecutionsTests(
           error: 'elementsUpstreamError', message: 'Upstream request failed',
         });
         expect(calls).to.deep.equal([{
-          url: s2sUrl, payload: { render_data: expectedPayload(model) },
+          url: s2sUrl, payload: expectedPayload(model),
         }]);
       });
     }
@@ -325,7 +329,7 @@ export default function promptExecutionsTests(
               });
               expect(calls).to.deep.equal([{
                 url: interactive ? interactiveUrl : s2sUrl,
-                payload: interactive ? payload : { render_data: payload },
+                payload,
               }]);
             });
           });

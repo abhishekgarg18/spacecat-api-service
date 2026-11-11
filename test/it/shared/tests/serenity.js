@@ -21,6 +21,7 @@ import { createSerenityTransport } from '../../../../src/support/serenity/rest-t
 import { pollProjectPublished, PUBLISH_OUTCOME } from '../../../../src/support/serenity/handlers/publish-status.js';
 import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
 import { createUserToken } from '../auth.js';
+import { enterpriseTokenUrl, enterpriseTokenResponse } from '../enterprise-elements.js';
 
 async function readDefaultMarketState(brandId) {
   const base = `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`;
@@ -2576,16 +2577,41 @@ export default function serenityTests(
     // (project-engine.Caddyfile, keyed by element id) → parse/shape. The Elements
     // controller's IMS gate has no non-IMS escape hatch (unlike /serenity/*'s
     // SERENITY_ALLOW_NON_IMS_AUTH), so the reads use the S2S `brand:read` client, which
-    // takes the S2S transport (Apikey on /apis/v4-raw/...). The fixtures answer the same
+    // takes the Enterprise OAuth transport. Token requests are intercepted and data
+    // requests are forwarded to Caddy over HTTPS. The fixtures answer the same
     // JSON regardless of the request payload; payload shape is covered by the unit suites.
     const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence`;
     const s2s = () => getHttpClient().s2sSentimentRead;
     const { seedBrandPresenceProject, seedFlatModeBrand } = mockControls;
+    const elementsOrigin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
+    let originalFetch;
 
     before(async () => {
       await resetData();
       await seedBrandPresenceProject();
       await seedFlatModeBrand();
+    });
+
+    beforeEach(() => {
+      originalFetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(typeof input === 'string' || input instanceof URL
+          ? String(input) : input.url);
+        if (url.href === enterpriseTokenUrl) {
+          return enterpriseTokenResponse(init);
+        }
+        if (url.origin === 'https://api.semrush.com'
+          && url.pathname.startsWith('/apis/v4-raw/entsol/pagemanager/v0/workspaces/')) {
+          expect(init.headers.Authorization).to.equal('Bearer it-enterprise-access-token');
+          expect(JSON.parse(init.body)).not.to.have.property('render_data');
+          return originalFetch(`${elementsOrigin}${url.pathname}`, init);
+        }
+        return originalFetch(input, init);
+      };
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
     });
 
     // Leave the baseline (no BRAND_1 project mapping, no extra ORG_1 brand) for anything

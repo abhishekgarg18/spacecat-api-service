@@ -22,14 +22,17 @@ import {
 const ENV = {
   SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com',
   SEO_API_BASE_URL: 'https://api.semrush.com',
-  SEMRUSH_ADMIN_ELEMENT_API_KEY: 'test-admin-key',
+  SEMRUSH_ENTERPRISE_CLIENT_ID: 'test-enterprise-client',
+  SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'test-enterprise-secret',
 };
+const COOLDOWN_KEY = `https://api.semrush.com|${ENV.SEMRUSH_ENTERPRISE_CLIENT_ID}`;
 
-describe('Admin-key 429 forwarding and local cooldown', () => {
+describe('Machine OAuth 429 forwarding and principal-local cooldown', () => {
   let sandbox;
   let clock;
   let cooldown;
   let fetchStub;
+  let tokenStub;
   let log;
   let transport;
   const record = (stub) => JSON.parse(stub.lastCall.args[0].split('Semrush Elements request ')[1]);
@@ -38,7 +41,15 @@ describe('Admin-key 429 forwarding and local cooldown', () => {
     sandbox = sinon.createSandbox();
     clock = sandbox.useFakeTimers({ now: new Date('2026-10-21T12:00:00Z'), toFake: ['Date'] });
     cooldown = createAdminCooldown();
-    fetchStub = sandbox.stub(globalThis, 'fetch').callsFake(async () => new Response('{}'));
+    fetchStub = sandbox.stub().callsFake(async () => new Response('{}'));
+    tokenStub = sandbox.stub().callsFake(async () => new Response(JSON.stringify({
+      access_token: 'oauth-token', expires_in: 3600,
+    })));
+    sandbox.stub(globalThis, 'fetch').callsFake(async (url, options) => (
+      url.endsWith('/oauth2/access_token')
+        ? tokenStub(url, options)
+        : fetchStub(url, options)
+    ));
     log = { info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub() };
     transport = (options = {}) => createElementsTransport({
       env: ENV, isS2SConsumer: true, cooldown, log, ...options,
@@ -57,7 +68,7 @@ describe('Admin-key 429 forwarding and local cooldown', () => {
     expect(text).not.to.have.been.called;
     expect(record(log.warn)).to.include({
       event: 'semrush_elements_request',
-      authMode: 'admin_key',
+      authMode: 'enterprise_oauth',
       status: 429,
       outcome: 'rate_limited',
       upstreamAttempted: true,
@@ -80,7 +91,7 @@ describe('Admin-key 429 forwarding and local cooldown', () => {
       }));
       await expect(transport().fetchElement('ws', 'el', {})).to.be.rejectedWith(AdminRateLimitError)
         .and.eventually.have.property('retryAfter', undefined);
-      expect(cooldown.remainingMs(ENV.SEMRUSH_ADMIN_ELEMENT_API_KEY)).to.equal(30_000);
+      expect(cooldown.remainingMs(COOLDOWN_KEY)).to.equal(30_000);
     });
   });
 
@@ -92,12 +103,49 @@ describe('Admin-key 429 forwarding and local cooldown', () => {
     await expect(transport().fetchElement('ws-b', 'el', {})).to.be.rejectedWith(AdminRateLimitError)
       .and.eventually.have.property('retryAfter', '55');
     expect(fetchStub).to.have.been.calledOnce;
+    expect(tokenStub).to.have.been.calledOnce;
     expect(record(log.warn)).to.include({ outcome: 'local_cooldown', upstreamAttempted: false });
     await transport({ cooldown: createAdminCooldown() }).fetchElement('ws-c', 'el', {});
     expect(fetchStub).to.have.been.calledTwice;
     clock.setSystemTime(Date.now() + 55_000);
     await transport().fetchElement('ws-b', 'el', {});
     expect(fetchStub).to.have.been.calledThrice;
+    expect(tokenStub).to.have.been.calledThrice;
+  });
+
+  it('returns an active cooldown without contacting an unavailable token endpoint', async () => {
+    cooldown.block(COOLDOWN_KEY, 60_000);
+    tokenStub.rejects(new Error('token endpoint unavailable'));
+    await expect(transport().fetchElement('private-workspace', 'el', {}, {
+      redactWorkspaceInErrors: true,
+    })).to.be.rejectedWith(AdminRateLimitError)
+      .and.eventually.have.property('retryAfter', '60');
+    expect(tokenStub).not.to.have.been.called;
+    expect(fetchStub).not.to.have.been.called;
+    expect(record(log.warn)).to.include({
+      authMode: 'enterprise_oauth', outcome: 'local_cooldown', upstreamAttempted: false,
+    });
+    expect(log.warn.lastCall.args[0]).not.to.include('private-workspace');
+  });
+
+  it('validates OAuth configuration before returning an active cooldown', async () => {
+    cooldown.block(COOLDOWN_KEY, 60_000);
+    await expect(transport({
+      env: { ...ENV, SEMRUSH_ENTERPRISE_CLIENT_SECRET: ' ' },
+    }).fetchElement('ws', 'el', {})).to.be.rejected.and.eventually.have.property('status', 503);
+    expect(tokenStub).not.to.have.been.called;
+    expect(fetchStub).not.to.have.been.called;
+  });
+
+  it('rechecks a cooldown established while acquiring the token', async () => {
+    tokenStub.callsFake(async () => {
+      cooldown.block(COOLDOWN_KEY, 60_000);
+      return new Response(JSON.stringify({ access_token: 'oauth-token', expires_in: 3600 }));
+    });
+    await expect(transport().fetchElement('ws', 'el', {})).to.be.rejectedWith(AdminRateLimitError)
+      .and.eventually.have.property('retryAfter', '60');
+    expect(tokenStub).to.have.been.calledOnce;
+    expect(fetchStub).not.to.have.been.called;
   });
 
   it('does not shorten a cooldown when another in-flight response asks for less time', () => {
@@ -109,15 +157,15 @@ describe('Admin-key 429 forwarding and local cooldown', () => {
     expect(cooldown.remainingMs('key')).to.equal(0);
   });
 
-  it('does not coordinate cooldowns for different admin keys', async () => {
-    cooldown.block(ENV.SEMRUSH_ADMIN_ELEMENT_API_KEY, 60_000);
-    await transport({ env: { ...ENV, SEMRUSH_ADMIN_ELEMENT_API_KEY: 'other-admin-key' } })
+  it('does not coordinate cooldowns for different OAuth principals', async () => {
+    cooldown.block(COOLDOWN_KEY, 60_000);
+    await transport({ env: { ...ENV, SEMRUSH_ENTERPRISE_CLIENT_ID: 'other-client' } })
       .fetchElement('ws', 'el', {});
     expect(fetchStub).to.have.been.calledOnce;
   });
 
   it('does not apply cooldowns or change retries for IMS bearer calls', async () => {
-    cooldown.block(ENV.SEMRUSH_ADMIN_ELEMENT_API_KEY, 60_000);
+    cooldown.block(COOLDOWN_KEY, 60_000);
     fetchStub.onFirstCall().resolves(new Response('{}', { status: 429 }));
     await transport({ isS2SConsumer: false, imsToken: 'test-ims-token', retryBaseDelayMs: 0 })
       .fetchElement('ws', 'el', {});
@@ -175,13 +223,13 @@ describe('Admin-key 429 forwarding and local cooldown', () => {
 
   it('bounds and scrubs only allowlisted metadata, never credentials or raw headers', () => {
     const result = safeRequestLogContext({
-      source: `source-${ENV.SEMRUSH_ADMIN_ELEMENT_API_KEY}`,
+      source: `source-${ENV.SEMRUSH_ENTERPRISE_CLIENT_SECRET}`,
       reportedSource: 'Bearer some-long-secret-token',
       clientId: 'c'.repeat(400),
       Authorization: 'do-not-log',
       requestId: 123,
       traceId: '',
-    }, [ENV.SEMRUSH_ADMIN_ELEMENT_API_KEY, '']);
+    }, [ENV.SEMRUSH_ENTERPRISE_CLIENT_SECRET, '']);
     expect(result).to.deep.equal({
       source: 'source-[redacted]',
       reportedSource: '[[REDACTED:bearer_token]]',
@@ -216,7 +264,7 @@ describe('Admin-key 429 forwarding and local cooldown', () => {
 
   it('records network failures and timeouts as failed attempted requests', async () => {
     fetchStub.rejects(new Error('private failure text'));
-    await expect(transport().fetchElement('ws', 'el', {})).to.be.rejectedWith('private failure text');
+    await expect(transport().fetchElement('ws', 'el', {})).to.be.rejectedWith('Semrush Enterprise Elements request failed');
     expect(record(log.error)).to.include({ outcome: 'request_error', status: null, upstreamAttempted: true });
     expect(log.error.firstCall.args[0]).not.to.include('private failure text');
     fetchStub.rejects(Object.assign(new Error('aborted'), { name: 'AbortError' }));
@@ -228,7 +276,7 @@ describe('Admin-key 429 forwarding and local cooldown', () => {
     fetchStub.resolves(new Response('{}', { status: 500 }));
     await expect(transport().fetchElement('ws', 'el', {})).to.be.rejectedWith('failed: 500');
     expect(fetchStub).to.have.been.calledOnce;
-    expect(cooldown.remainingMs(ENV.SEMRUSH_ADMIN_ELEMENT_API_KEY)).to.equal(0);
+    expect(cooldown.remainingMs(COOLDOWN_KEY)).to.equal(0);
     expect(record(log.error)).to.include({ outcome: 'upstream_error', status: 500 });
   });
 

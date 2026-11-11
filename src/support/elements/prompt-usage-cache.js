@@ -84,18 +84,21 @@ export function createPromptUsageCache({
   const table = env.SEMRUSH_PROMPT_USAGE_CACHE_TABLE;
   const bucket = env.S3_BUCKET_NAME;
   const executionWorkspaceId = env.SEMRUSH_PROMPT_USAGE_WORKSPACE_ID;
-  if (!table || !bucket || !executionWorkspaceId || !env.SEMRUSH_ADMIN_ELEMENT_API_KEY) {
+  const clientId = env.SEMRUSH_ENTERPRISE_CLIENT_ID;
+  if (!table || !bucket || !executionWorkspaceId
+    || ![clientId, env.SEMRUSH_ENTERPRISE_CLIENT_SECRET]
+      .every((value) => typeof value === 'string' && value.trim().length > 0)) {
     throw new ErrorWithStatusCode(
-      'Prompt usage cache table, S3_BUCKET_NAME, execution workspace and admin key must be configured',
+      'Prompt usage cache table, S3_BUCKET_NAME, execution workspace and Enterprise OAuth credentials must be configured',
       503,
     );
   }
   const scope = createHash('sha256')
     .update([
-      env.SEO_API_BASE_URL, env.SEMRUSH_ADMIN_ELEMENT_API_KEY, executionWorkspaceId,
+      'https://api.semrush.com', clientId, executionWorkspaceId,
     ].join('|'))
     .digest('hex');
-  const prefix = `semrush/prompt-usage/v1/${scope}`;
+  const prefix = `semrush/prompt-usage/v2/${scope}`;
   const upstream = fetchUsage ?? (async () => createElementsTransport({
     env, log, isS2SConsumer: true, product: 'seo', maxRetries: 0,
   }).fetchElement(executionWorkspaceId, PROMPT_USAGE_ELEMENT_ID, {

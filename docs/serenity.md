@@ -177,14 +177,19 @@ deploying the API:
 - Existing `S3_BUCKET_NAME`: must point to `<profile>-importer`, where the cache
   IAM permissions and seven-day lifecycle apply.
 - `SEMRUSH_PROMPT_USAGE_WORKSPACE_ID`: the fixed execution workspace supplied by Semrush
-- Existing `SEO_API_BASE_URL` and `SEMRUSH_ADMIN_ELEMENT_API_KEY`.
+- Existing `SEMRUSH_ENTERPRISE_CLIENT_ID` and `SEMRUSH_ENTERPRISE_CLIENT_SECRET`.
 
 The infrastructure IAM module provisions the encrypted on-demand DynamoDB table
 and Lambda grants; importer lifecycle removes immutable cache objects after seven
 days (well beyond their freshness window). Never delete metadata to release a lock.
 The cache deliberately shares the importer bucket under the reserved
-`semrush/prompt-usage/v1/` prefix, covered by the cache-specific IAM and lifecycle
+`semrush/prompt-usage/v2/` prefix, covered by the cache-specific IAM and lifecycle
 rules for `semrush/prompt-usage/`. It does not need a dedicated bucket.
+The namespace hashes the fixed Enterprise endpoint, OAuth client ID and execution
+workspace, never secrets. Both nonblank OAuth credentials are required before cache
+reads. Client-ID or workspace changes select a cold namespace; rotating the secret
+for the same principal preserves fresh data. Existing v1 objects age out normally;
+there is no backfill, deletion, new storage resource or retention change.
 Verify the bucket target in every deployment environment, including stage and
 ephemeral. DynamoDB metadata stores object keys, not bucket names: changing the
 bucket while a snapshot is live requires migrating its objects or coordinating
@@ -807,8 +812,12 @@ OpenAPI sources are authoritative. Noncanonical `docs:build` hash-only churn in
 
 Except for the Brand Claims response feed described below, user Elements calls
 forward the caller's IMS bearer token. S2S Elements calls
-instead use `SEMRUSH_ADMIN_ELEMENT_API_KEY` against the external-api gateway
-and forward rate limiting with an execution-local cooldown.
+instead use Enterprise OAuth against the fixed `https://api.semrush.com` gateway
+and forward rate limiting with an execution-local, OAuth-principal cooldown.
+Forced-machine SEO snapshots and the ChatGPT Paid PROMPTS eligibility fallback use
+the same provider; eligibility still tries Project Engine first when available.
+The conditional URL Inspector bridge uses OAuth for S2S and IMS for humans,
+preserving its DRS data-source fallback.
 
 Brand Claims response-feed GET (including `latest=true` date/run discovery) uses
 Enterprise Styx OAuth for element `ba1264b1-7386-4f84-bed7-ab76f0f8f2b8`, regardless
@@ -822,7 +831,8 @@ Caller authentication, organization/brand ownership,
 project validation, execution-row schema, filtering, byte limits and pagination
 are unchanged. This feed does not exchange or forward an IMS/promise token.
 HEAD still reads the shared prompt-usage freshness snapshot; it does not call
-this element and its existing snapshot credentials/availability headers are unchanged.
+this element. Its refresh uses Enterprise OAuth; availability/count headers,
+bodyless responses and no-store behavior are unchanged.
 
 The trial-identity and S2S bookkeeping changes are in shared `validateEntitlement`,
 so they also apply to other product-gated callers, not just Brand Claims or LLMO.
@@ -855,25 +865,25 @@ and each checks its remaining data-call budget after that exchange.
 Token exchange is bounded to five seconds
 and charged to the existing call timeout. Brand Claims retains its zero-retry
 data policy and deployed 429/Retry-After response contract (including the legacy
-`semrushAdminRateLimited` error name); no admin-key cooldown is used for OAuth.
+`semrushAdminRateLimited` error name and message); the dedicated Claims GET path
+does not use the general machine cooldown.
 Enterprise data errors are handled from their headers without reading the body:
 401/403 remain service-credential failures (503), and 429 retains Retry-After,
 even when the body stalls or breaks. Attempt logs retain the upstream status,
 Retry-After for 429, and allowlisted error names for request failures. Missing
 credentials and upstream credential rejection return the same generic public 503;
 configuration details and original upstream statuses stay server-side.
-Other Elements keep their existing auth/retry/cooldown behavior.
+Ordinary human Elements keep their existing IMS authentication and retries.
 
-The following describes the original, bearer-only integration before the S2S
-Elements path was added; its credential description is historical:
-
-api-service exposes the Serenity endpoint surface documented in OpenAPI and fronts the Adobe-hosted Semrush AIO API at `https://www.semrush.com`. Authentication is IMS-bearer-only: the client sends an `Authorization: Bearer <ims_user_token>`, api-service forwards that header verbatim to Semrush, and the Adobe gateway exchanges the IMS token for Semrush's internal credential server-side. There are no Semrush cookies, API keys, or service accounts in api-service — every outbound request carries the caller's IMS user token. The brand-to-project mapping lives in the `brand_to_semrush_projects` table in mysticat-data-service; the Semrush workspace per org is read from `organizations.semrush_workspace_id` (already in place since PR #2403).
+The brand-to-project mapping lives in `brand_to_semrush_projects` in
+mysticat-data-service; the organization's Semrush workspace comes from
+`organizations.semrush_workspace_id`.
 
 ## Environment configuration
 
-### Admin-key Elements backpressure
+### Machine Elements backpressure
 
-Outbound Elements calls authenticated with `SEMRUSH_ADMIN_ELEMENT_API_KEY`
+General machine Elements calls authenticated with Enterprise OAuth
 forward 429 without transport retries. Valid Retry-After delta-seconds and
 HTTP-date hints are forwarded unchanged; missing or invalid hints are omitted.
 Vendor response bodies are not exposed. Claims HEAD responses remain bodyless.
@@ -888,19 +898,22 @@ admin throttling there returns 429 with the optional Retry-After intact, never
 a misleading malformed-catalog 503. Existing best-effort enrichments and the
 URL Inspector DRS fallback remain best-effort.
 
-Each warm API Lambda environment stores a cooldown-expiry timestamp per admin
-key in the execution-local `deadlines` map in
+Each warm API Lambda environment stores a cooldown-expiry timestamp per fixed
+Enterprise endpoint and OAuth client ID in the execution-local `deadlines` map in
 [`admin-cooldown.js`](../src/support/elements/admin-cooldown.js).
-During that interval it returns 429 locally with the remaining Retry-After
-seconds, without sending a vendor request. A 429 without a usable hint establishes
+During that interval it validates OAuth configuration and returns 429 locally with
+the remaining Retry-After seconds, without exchanging a token or sending an Elements
+data request. A cooldown established during token acquisition also prevents the
+data request. A 429 without a usable hint establishes
 a 30-second local cooldown; queued callers independently use exponential backoff.
 Concurrent 429s can extend but never shorten the local deadline. Cold starts,
 other Lambda environments and other services have independent state. This is
 reactive backpressure, not a global rate guarantee. There is no database,
 Terraform resource, activation flag, or application-defined requests/minute cap.
 
-Deploy audit-worker deferral before API service. No Vault configuration change
-is needed. This change does not add snapshots or change response page sizes.
+Configure both Enterprise OAuth credentials in API-service Vault before deployment.
+The retired Elements key is not a fallback. Deployment/config cleanup and credential
+revocation are separate operational work; response page sizes remain unchanged.
 
 #### Client-attributed request logs
 
@@ -915,7 +928,7 @@ failure) and every local cooldown rejection emits one JSON record prefixed
 | `reportedSource`, `reportedTraceId` | Optional caller-supplied `x-spacecat-source` / `x-trace-id` hints. These are diagnostic claims, not authenticated identity or authorization. |
 | `requestId`, `traceId`, `lambdaFunction` | API invocation, available server trace and execution function. |
 | `route`, `requestMethod`, `spaceCatId`, `brandId`, `siteId` | Incoming route without query parameters and available tenant context. |
-| `authMode`, `elementId`, `endpoint`, `method`, `attempt` | Credential class (`admin_key` / `ims_bearer`), upstream operation and attempt number. |
+| `authMode`, `elementId`, `endpoint`, `method`, `attempt` | Credential class (`enterprise_oauth` / `ims_bearer`), upstream operation and attempt number. |
 | `startedAt`, `durationMs`, `status`, `outcome`, `retryAfter` | Attempt timing, upstream status (null if no response), result and validated retry hint. |
 | `upstreamAttempted` | False for `local_cooldown`; true for actual outbound attempts. |
 
@@ -923,7 +936,7 @@ Only bounded, allowlisted caller metadata is logged; credentials and recognizabl
 secret patterns are scrubbed. Raw headers, payloads, query strings and vendor
 bodies are excluded. Existing endpoint/workspace redaction is preserved.
 Noisy rejected traffic must not be mistaken for real vendor load: filter
-`authMode=admin_key` and `upstreamAttempted=true` when counting Semrush attempts.
+`authMode=enterprise_oauth` and `upstreamAttempted=true` when counting machine Elements attempts.
 Group by minute, `clientId`, `source`, `reportedSource` and `elementId` to identify
 spikes; compare `rate_limited` against `local_cooldown` outcomes.
 

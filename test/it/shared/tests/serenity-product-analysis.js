@@ -23,6 +23,7 @@ import {
 } from '../seed-ids.js';
 import { createFacsSubjectToken, createUserToken } from '../auth.js';
 import { createHttpClient } from '../http-client.js';
+import { enterpriseTokenUrl, enterpriseTokenResponse } from '../enterprise-elements.js';
 import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
 import { loadBundledSpec } from '../../../openapi-contract/_lib/openapi-loader.js';
 import { productAnalysisResponses } from '../../../support/elements/product-analysis-fixtures.js';
@@ -108,7 +109,7 @@ export default function productAnalysisIntegrationTests(getHttpClient, resetData
     const origin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
     const prefixes = [
       `/enterprise/pages/api/v3/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/`,
-      `/apis/v4-raw/external-api/v1/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/`,
+      `/apis/v4-raw/entsol/pagemanager/v0/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/`,
     ];
 
     before(() => {
@@ -208,25 +209,25 @@ export default function productAnalysisIntegrationTests(getHttpClient, resetData
       // HTTP routing, FACS, capabilities, organization checks and PostgreSQL remain real.
       globalThis.fetch = async (input, init) => {
         const url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url);
+        if (url.href === enterpriseTokenUrl) {
+          return enterpriseTokenResponse(init);
+        }
         const prefix = prefixes.find((value) => url.pathname.startsWith(value));
-        if (url.origin !== origin || !prefix) {
+        const expectedOrigin = prefix === prefixes[1] ? 'https://api.semrush.com' : origin;
+        if (url.origin !== expectedOrigin || !prefix) {
           expect(url.origin, 'No unapproved vendor/notes API reads').not.to.equal(origin);
           return originalFetch(input, init);
         }
         const id = url.pathname.slice(prefix.length).split('/')[0];
-        expect(url.pathname).to.equal(`${prefix}${id}${prefix === prefixes[0] ? '/data' : ''}`);
+        expect(url.pathname).to.equal(`${prefix}${id}/data`);
         expect(init.method).to.equal('POST');
         const envelope = JSON.parse(init.body);
         const headers = new Headers(init.headers);
         const s2s = prefix === prefixes[1];
-        expect(headers.get('authorization')).to.equal(s2s ? 'Apikey it-elements-api-key' : 'Bearer it-exchanged-ims-token');
+        expect(headers.get('authorization')).to.equal(s2s ? 'Bearer it-enterprise-access-token' : 'Bearer it-exchanged-ims-token');
         expect(headers.get('content-type')).to.equal('application/json');
-        if (s2s) {
-          expect(Object.keys(envelope)).to.deep.equal(['render_data']);
-        } else {
-          expect(envelope).not.to.have.property('render_data');
-        }
-        const payload = s2s ? envelope.render_data : envelope;
+        expect(envelope).not.to.have.property('render_data');
+        const payload = envelope;
         expect(payload.project_id).to.equal(SERENITY_MOCK_PROJECT_ID);
         expect(payload.filters.simple.project_id).to.equal(SERENITY_MOCK_PROJECT_ID);
         expect(init.signal).to.be.instanceOf(AbortSignal);

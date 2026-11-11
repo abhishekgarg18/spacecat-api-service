@@ -53,7 +53,7 @@ https://:8443 {
 	# element id and answered with deterministic JSON (the payload is not inspected, except by the
 	# model-sensitive PROMPTS_BY_TOPIC fixture below):
 	#   user (IMS):  /enterprise/pages/api/v3/workspaces/{ws}/products/ai/elements/{id}/data  + Bearer
-	#   S2S:         /apis/v4-raw/external-api/v1/workspaces/{ws}/products/ai/elements/{id}   + Apikey
+	#   S2S:         /apis/v4-raw/entsol/pagemanager/v0/workspaces/{ws}/products/ai/elements/{id}/data + Bearer
 	# `rewrite` runs before `handle` in Caddy's directive order, so these never reach the catch-all.
 	@elements_user {
 		method POST
@@ -64,15 +64,15 @@ https://:8443 {
 
 	@elements_empty_claims {
 		method POST
-		path /apis/v4-raw/external-api/v1/workspaces/bc222222-2222-4222-b222-222222222222/products/ai/elements/ba1264b1-7386-4f84-bed7-ab76f0f8f2b8
-		header Authorization "Apikey *"
+		path /apis/v4-raw/entsol/pagemanager/v0/workspaces/bc222222-2222-4222-b222-222222222222/products/ai/elements/ba1264b1-7386-4f84-bed7-ab76f0f8f2b8/data
+		header Authorization "Bearer *"
 	}
 	rewrite @elements_empty_claims /__it_elements/empty-claims
 
 	@elements_s2s {
 		method POST
-		path_regexp elements_s2s ^/apis/v4-raw/external-api/v1/workspaces/[^/]+/products/ai/elements/([^/]+)$
-		header Authorization "Apikey *"
+		path_regexp elements_s2s ^/apis/v4-raw/entsol/pagemanager/v0/workspaces/[^/]+/products/ai/elements/([^/]+)/data$
+		header Authorization "Bearer *"
 	}
 	rewrite @elements_s2s /__it_elements/{re.elements_s2s.1}
 
@@ -125,7 +125,7 @@ https://:8443 {
 		respond `{"message":"element fixture not found"}` 404
 	}
 
-	@elements_unauthorized path_regexp elements_unauthorized ^/(enterprise/pages/api/v3|apis/v4-raw/external-api/v1)/workspaces/[^/]+/products/ai/elements/
+	@elements_unauthorized path_regexp elements_unauthorized ^/(enterprise/pages/api/v3|apis/v4-raw/entsol/pagemanager/v0)/workspaces/[^/]+/products/ai/elements/
 	handle @elements_unauthorized {
 		respond `{"message":"unauthorized"}` 401
 	}

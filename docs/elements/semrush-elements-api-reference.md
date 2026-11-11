@@ -620,9 +620,7 @@ rate limit, an internal error) keeps its `mapError` response.
 | Variable | Source | Used by |
 |---|---|---|
 | `SEMRUSH_PROJECTS_BASE_URL` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `baseUrl()` — the Elements API base host (e.g. `https://www.semrush.com`) for regular (IMS-authenticated) callers |
-| `SEO_API_BASE_URL` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `s2sBaseUrl()` — the v4-raw external-api host (`https://api.semrush.com`) used for S2S-consumer calls |
-| `SEMRUSH_ADMIN_ELEMENT_API_KEY` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `buildS2SHeaders()` — the `Apikey` credential used to authenticate S2S-consumer calls to the Elements API |
-| `SEMRUSH_ENTERPRISE_CLIENT_ID` / `SEMRUSH_ENTERPRISE_CLIENT_SECRET` | Separate Vault fields in `dx_mysticat/<env>/api-service` | Enterprise OAuth credentials for Brand Claims response-feed GET and latest-date/run discovery only; never `SEO_CLIENT_ID` / `SEO_CLIENT_SECRET` |
+| `SEMRUSH_ENTERPRISE_CLIENT_ID` / `SEMRUSH_ENTERPRISE_CLIENT_SECRET` | Separate Vault fields in `dx_mysticat/<env>/api-service` | Enterprise OAuth credentials for all machine AI/SEO Elements calls, including prompt-usage snapshots, eligibility fallback and Brand Claims GET/latest; never `SEO_CLIENT_ID` / `SEO_CLIENT_SECRET` |
 | `BRAND_CLAIMS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed `ba1264b1` response body read before the transport cancels and fails with 502 |
 | `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES` | Optional environment override; default 24 MiB | Bound on the sum of the per-model `PROMPTS_BY_TOPIC` bodies read for one all-models or multi-model Prompt Rankings request; the model whose body crosses it fails the request with 502 `responseTooLarge` |
 | `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed Prompt Rankings `PROMPTS_BY_TOPIC` response body read per call (one call per model for all-models requests) before the transport cancels and fails with 502 `responseTooLarge` |
@@ -641,15 +639,15 @@ Enterprise credentials, `grant_type=client_credentials` and explicit
 `POST https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0/workspaces/{workspaceId}/products/ai/elements/{elementId}/data`,
 a Bearer token and the unchanged bare payload, not `{ "render_data": payload }`.
 No caller IMS exchange or legacy/PLG credential fallback occurs on that path.
-HEAD uses the existing prompt-usage snapshot instead of this element and remains
-unchanged. See [Serenity architecture](../serenity.md#architecture) for token
+HEAD uses the existing prompt-usage snapshot instead of this element; its refresh
+uses the same Enterprise OAuth credentials with product `seo`. See [Serenity architecture](../serenity.md#architecture) for token
 lifetime, timeout and failure behavior.
 
 ### S2S Elements Access
 
-An S2S consumer holding the `brand:read` capability can call all 21 Elements/brand-presence routes, exactly like a regular user — there is no dedicated cross-tenant capability (no `organization:readAll`/`brand:readAll`) for this feature. Authorization works in two layers:
+An S2S consumer holding the `brand:read` capability can call the corresponding Elements/brand-presence routes, like a regular user — there is no dedicated cross-tenant capability (no `organization:readAll`/`brand:readAll`) for this feature. Authorization works in two layers:
 
-1. **Layer 1** (`s2sAuthWrapper`, `src/routes/required-capabilities.js`): the consumer's registered `capabilities` (in its `Consumer` DB row) must include `brand:read` — every one of the 21 routes requires it.
+1. **Layer 1** (`s2sAuthWrapper`, `src/routes/required-capabilities.js`): the consumer's registered `capabilities` (in its `Consumer` DB row) must include the route's required capability, such as `brand:read`.
 2. **Layer 2** (`authorizeOrgAccess` in `controllers/elements.js`): the same, **unmodified** `AccessControlUtil.hasAccess(organization)` check a human session-token user goes through. This checks whether the target `:spaceCatId`'s IMS org ID appears in the caller's own JWT `tenants` claim. An S2S consumer must be issued a session token (via `POST /auth/s2s/login`, naming the target customer's `imsOrgId`) for this to succeed — see `docs/s2s/SEMRUSH_SERENITY_ACCESS_GUIDE.md` for the full consumer-facing flow.
 
 Brand Claims GET/latest additionally supplies the `LLMO` product code to this
@@ -660,19 +658,21 @@ for elements other than the Brand Claims response-feed exception above:
 
 | | Regular (IMS bearer) | S2S consumer |
 |---|---|---|
-| Base URL | `SEMRUSH_PROJECTS_BASE_URL` | `SEO_API_BASE_URL` (`https://api.semrush.com`) |
-| Path | `/enterprise/pages/api/v3/workspaces/{workspaceId}/products/ai/elements/{elementId}/data` | `/apis/v4-raw/external-api/v1/workspaces/{workspaceId}/products/ai/elements/{elementId}` (no trailing `/data`) |
-| `Authorization` header | `Bearer <ims-token>` | `Apikey <SEMRUSH_ADMIN_ELEMENT_API_KEY>` |
-| Request body | `payload` | `{ "render_data": payload }` |
+| Base URL | `SEMRUSH_PROJECTS_BASE_URL` | Fixed `https://api.semrush.com` |
+| Path | `/enterprise/pages/api/v3/workspaces/{workspaceId}/products/ai/elements/{elementId}/data` | `/apis/v4-raw/entsol/pagemanager/v0/workspaces/{workspaceId}/products/ai/elements/{elementId}/data` |
+| `Authorization` header | `Bearer <ims-token>` | `Bearer <enterprise-access-token>` |
+| Request body | `payload` | `payload` |
 | Response shape | unchanged | unchanged |
 
 `workspaceId` and `elementId` are the same values either way. The S2S vs. regular branch is decided once per request in `ElementsController.buildService()` (`ctx.attributes.authInfo.isS2SConsumer()`) and threaded into `createElementsTransport({ isS2SConsumer })`; `elements-service.js` is unaware of the distinction and calls `transport.fetchElement(...)` identically in both cases.
 
-A missing `SEMRUSH_ADMIN_ELEMENT_API_KEY` is treated as a server-side config gap (503), not a caller auth failure (401) — consistent with how a missing `SEO_API_BASE_URL`/`SEMRUSH_PROJECTS_BASE_URL` is handled.
+Missing or blank Enterprise credentials return a generic server configuration failure (503), not a caller authentication failure. Machine Elements never use `SEMRUSH_ADMIN_ELEMENT_API_KEY` or `SEO_API_BASE_URL`, even when configured. There is no API-key, PLG or IMS fallback after OAuth failure. The request-local provider coalesces token exchanges across calls on one transport. Immediate machine 429 forwarding and worker-local cooldowns remain, keyed by OAuth client identity; dedicated Claims GET retains its separate zero-retry behavior.
+
+The ChatGPT Paid eligibility fallback deliberately uses machine OAuth even for human requests; Project Engine remains its first source when a promise token is available. Shared-workspace reads retain project scoping and failed lookups still prevent deployment. These data-source decisions do not relax caller authorization.
 
 **Other routes depending on the Elements transport.** Two routes outside this controller also call `createElementsTransport`/`createElementsService` — both in `src/controllers/llmo/llmo-url-inspector.js` (`createUrlInspectorPromptsByUrlHandler`), and only conditionally (when the caller passes a `url` query param **and** the brand is Semrush-eligible; otherwise they fall back to Mysticat/Postgres data and never touch this transport):
 
 - `GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/prompts-by-url` — requires `organization:read` (returns org-wide, cross-brand data)
 - `GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/prompts-by-url` — requires `brand:read` (`:brandId`-scoped, like the elements.js routes above)
 
-Both now have the same `isS2SConsumer` branch as `ElementsController.buildService()`: S2S callers skip IMS token resolution and get the `Apikey`/v4-raw transport instead. Authorization for the `all` variant still goes through `getOrgAndValidateAccess` → `AccessControlUtil.hasAccess(organization, '', 'LLMO')` (same tenant-claim mechanism as the elements.js routes, plus an `x-product: LLMO` header check satisfied by calling via the LLMO host).
+Both have the same `isS2SConsumer` branch as `ElementsController.buildService()`: S2S callers skip IMS token resolution and use Enterprise OAuth. Human callers retain IMS. Authorization for the `all` variant goes through `getOrgAndValidateAccess` → `AccessControlUtil.hasAccess(organization, '', 'LLMO')` (same tenant-claim mechanism as the elements.js routes, plus an `x-product: LLMO` header check satisfied by calling via the LLMO host). DRS remains the intentional data-source fallback when Semrush is unavailable, not a credential fallback.

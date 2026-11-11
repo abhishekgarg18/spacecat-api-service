@@ -175,8 +175,7 @@ export function buildEnv(publicKeyB64) {
     SEMRUSH_PROJECTS_BASE_URL: `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`,
     SEMRUSH_USERS_BASE_URL: `https://localhost:${process.env.IT_UM_MOCK_PORT || '8444'}`,
     SEO_API_BASE_URL: `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`,
-    SEMRUSH_ADMIN_ELEMENT_API_KEY: 'it-elements-api-key',
-    // Synthetic credentials only; Brand Claims suites intercept the Enterprise HTTP boundary.
+    // Synthetic credentials only; machine Elements suites intercept the Enterprise HTTP boundary.
     SEMRUSH_ENTERPRISE_CLIENT_ID: 'it-enterprise-client',
     SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'it-enterprise-secret',
     SEMRUSH_PROMPT_USAGE_CACHE_TABLE: 'it-prompt-usage-cache',

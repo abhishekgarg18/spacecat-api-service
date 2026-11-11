@@ -11,6 +11,7 @@
  */
 
 import { expect } from 'chai';
+import { enterpriseTokenUrl, enterpriseTokenResponse } from '../shared/enterprise-elements.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 import { ctx } from './harness.js';
 import { resetPostgres, seedSentimentAnalysisProjectFixture } from './seed.js';
@@ -33,7 +34,7 @@ describe('Brand Presence topic, intent, category and branding query parameters',
     originalFetch = globalThis.fetch;
     elementCalls = [];
     topicRows = [];
-    const origin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
+    const origin = 'https://api.semrush.com';
     const elementIds = [
       ELEMENT_IDS.TRENDS_MV, ELEMENT_IDS.MARKET_CITATIONS_TREND,
       ELEMENT_IDS.KPI_SHARE_OF_VOICE, ELEMENT_IDS.KPI_BRAND_VISIBILITY,
@@ -43,13 +44,18 @@ describe('Brand Presence topic, intent, category and branding query parameters',
     // Keep routing, authorization and database scope real; replace only vendor Elements calls.
     globalThis.fetch = async (input, init) => {
       const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+      if (url.href === enterpriseTokenUrl) {
+        return enterpriseTokenResponse(init);
+      }
       const elementId = elementIds.find((id) => url.pathname
-        === `/apis/v4-raw/external-api/v1/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
-          + `/products/ai/elements/${id}`);
+        === `/apis/v4-raw/entsol/pagemanager/v0/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
+          + `/products/ai/elements/${id}/data`);
       if (url.origin !== origin || !elementId) {
         return originalFetch(input, init);
       }
-      const { render_data: payload } = JSON.parse(init.body);
+      const payload = JSON.parse(init.body);
+      expect(init.headers.Authorization).to.equal('Bearer it-enterprise-access-token');
+      expect(payload).not.to.have.property('render_data');
       elementCalls.push({ elementId, payload });
       const blocks = elementId === ELEMENT_IDS.BRAND_URLS
         ? { value: [{ value: 'example.com' }] }

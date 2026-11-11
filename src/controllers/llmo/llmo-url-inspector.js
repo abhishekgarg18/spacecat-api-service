@@ -855,10 +855,7 @@ export function createUrlInspectorPromptsByUrlHandler(
 
       if (eligible) {
         try {
-          // S2S consumers authenticate to the upstream Semrush gateway with an Apikey, not a
-          // forwarded IMS bearer token (see elements.js's ElementsController.buildService for
-          // the same pattern) - resolveSemrushImsToken's default fallback would otherwise
-          // reject the S2S JWT (authInfo.getType() === 'jwt', not 'ims').
+          // Machine callers use Enterprise OAuth, not a forwarded human IMS token.
           const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
           const imsToken = isS2SConsumer
             ? undefined
@@ -883,8 +880,7 @@ export function createUrlInspectorPromptsByUrlHandler(
           });
           return cachedOk({ prompts });
         } catch (e) {
-          // Semrush failed (e.g. an S2S caller has no IMS token to forward) — fall
-          // back to the DRS/mysticat RPC below instead of failing the request.
+          // Preserve the DRS data-source fallback when Semrush is unavailable.
           const statusPart = e?.status ? ` [status=${e.status}]` : '';
           ctx.log.warn(`URL Inspector prompts-by-url Semrush error, falling back to DRS: ${e?.message || e}${statusPart}`);
         }

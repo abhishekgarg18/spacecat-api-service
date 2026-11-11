@@ -117,7 +117,8 @@ describe('ElementsController Product Analysis S06', function suite() {
       '../../src/support/utils.js': { resolveSemrushImsToken: token },
     })).default;
     controller = ElementsController(ctx, ctx.log, {
-      SEMRUSH_ADMIN_ELEMENT_API_KEY: 'test', SEO_API_BASE_URL: 'https://api.semrush.test',
+      SEMRUSH_ENTERPRISE_CLIENT_ID: 'test-client',
+      SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'test-secret',
     });
   });
   afterEach(() => sandbox.restore());
@@ -165,6 +166,9 @@ describe('ElementsController Product Analysis S06', function suite() {
       const fetchStub = sandbox.stub(globalThis, 'fetch').resolves(new Response(null, {
         status: 429, headers: { 'Retry-After': '60' },
       }));
+      fetchStub.onFirstCall().resolves(new Response(JSON.stringify({
+        access_token: 'oauth-token', expires_in: 3600,
+      })));
       createTransport.callsFake((options) => createElementsTransport({
         ...options, cooldown: createAdminCooldown(),
       }));
@@ -172,8 +176,9 @@ describe('ElementsController Product Analysis S06', function suite() {
       expect(result.status).to.equal(429);
       expect(result.headers.get('retry-after')).to.equal('60');
       expect(result.body.error).to.equal('semrushAdminRateLimited');
-      expect(fetchStub).to.have.been.calledOnce;
-      expect(String(fetchStub.firstCall.args[0])).to.include(`/elements/${F.models}`);
+      expect(fetchStub).to.have.been.calledTwice;
+      expect(String(fetchStub.secondCall.args[0])).to.include(`/elements/${F.models}`);
+      expect(fetchStub.secondCall.args[1].headers.Authorization).to.equal('Bearer oauth-token');
       expect(ctx.log.error).not.to.have.been.called;
     });
   });

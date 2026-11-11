@@ -277,7 +277,7 @@ function mapError(e, log, reqCtx, onMappedError) {
   if (e instanceof ErrorWithStatusCode) {
     const status = Number.isInteger(e.status) ? e.status : 400;
     const errorToken = hasText(e.code) ? e.code : errorTokenForStatus(status);
-    // A 5xx raised here (e.g. a 503 configurationError for a missing S2S key) is
+    // A 5xx raised here (e.g. missing machine OAuth credentials) is
     // otherwise invisible server-side: only the caller sees it. 4xx stay unlogged
     // (caller mistakes, and too noisy). A tag tree over the full-fetch caps is a known
     // size limit rather than a fault, so it is logged at warn.
@@ -293,16 +293,9 @@ function mapError(e, log, reqCtx, onMappedError) {
   if (e instanceof ElementsTransportError) {
     logUpstreamError(log, 'Elements upstream error', e, requestContext);
     if (e.status === 401 || e.status === 403) {
-      // An S2S caller presents no upstream credential of its own - the request is
-      // authenticated with the shared SEMRUSH_ADMIN_ELEMENT_API_KEY, so a 401/403 here
-      // means THAT credential was rotated, expired, or lost workspace access, not that
-      // the caller's own JWT/capability is bad. Mirroring 401/403 back would make a
-      // correctly-authorized consumer retry a doomed request and would surface a
-      // platform-wide credential outage as scattered per-tenant auth errors instead of
-      // one clear signal - mirrors buildS2SHeaders' missing-key case, which is
-      // deliberately 503 rather than 401 for the same reason.
+      // Machine credential failures are service outages, not caller authentication failures.
       if (requestContext.isS2SConsumer) {
-        log.error(`Elements upstream rejected the SEMRUSH_ADMIN_ELEMENT_API_KEY credential (status=${e.status}) - check whether it was rotated, expired, or lost workspace access`);
+        log.error(`Elements upstream rejected the Enterprise OAuth credential (status=${e.status})`);
       } else {
         const errorToken = errorTokenForStatus(e.status);
         onMappedError?.({ status: e.status, error: errorToken });
@@ -1939,11 +1932,7 @@ export default function ElementsController(context, log, env) {
 
   async function buildService(ctx, { enterpriseBrandClaims = false } = {}) {
     // The response feed uses its own Enterprise machine identity for every caller.
-    // It must not mint/forward IMS tokens or reuse the PLG/admin-key credential.
-    // S2S consumers authenticate to the upstream Semrush gateway with an Apikey
-    // (SEMRUSH_ADMIN_ELEMENT_API_KEY), not a forwarded IMS bearer token, so skip
-    // IMS token resolution entirely for them - requireImsBearer would otherwise
-    // reject the S2S JWT (authInfo.getType() === 'jwt', not 'ims').
+    // Machine paths must not mint/forward IMS tokens or reuse PLG credentials.
     const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
     const imsToken = isS2SConsumer || enterpriseBrandClaims
       ? undefined : await resolveElementsImsToken(ctx);
@@ -2217,7 +2206,7 @@ export default function ElementsController(context, log, env) {
    * upstream User Manager resource-allowance endpoint at all (see the short-circuit below).
    * An S2S consumer authorized for a brand gets access to all of that brand's Semrush
    * elements — there is no narrower, per-workspace S2S grant this probe could usefully
-   * check. One consequence: if the Semrush-side `SEMRUSH_ADMIN_ELEMENT_API_KEY` credential
+   * check. One consequence: if the Semrush-side Enterprise OAuth credential
    * itself lost access to a specific brand's workspace, this endpoint would NOT reflect
    * that for S2S callers (only actual data-fetching calls would fail); it only ever
    * reflects the caller's own org/brand authorization, never Semrush-side credential health.

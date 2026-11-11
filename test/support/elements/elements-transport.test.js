@@ -126,7 +126,9 @@ describe('createElementsTransport', () => {
 
   describe('product option', () => {
     const S2S_BASE_URL = 'https://api.semrush.com';
-    const S2S_ENV = { SEO_API_BASE_URL: S2S_BASE_URL, SEMRUSH_ADMIN_ELEMENT_API_KEY: 'k' };
+    const S2S_ENV = {
+      SEMRUSH_ENTERPRISE_CLIENT_ID: 'client', SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'secret',
+    };
     const urlFor = (product) => `${BASE_URL}/enterprise/pages/api/v3/workspaces/${WORKSPACE_ID}`
       + `/products/${product}/elements/${ELEMENT_ID}/data`;
 
@@ -168,16 +170,17 @@ describe('createElementsTransport', () => {
 
     it('also applies to the S2S path, so a seo transport can never call the ai product by accident', async () => {
       fetchStub.resolves(makeResponse(200, {}));
+      fetchStub.onCall(0).resolves(makeResponse(200, { access_token: 'oauth', expires_in: 3600 }));
       await createElementsTransport({ env: S2S_ENV, isS2SConsumer: true, product: 'seo' })
         .fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
-      expect(fetchStub.firstCall.args[0]).to.equal(
-        `${S2S_BASE_URL}/apis/v4-raw/external-api/v1/workspaces/${WORKSPACE_ID}`
-        + `/products/seo/elements/${ELEMENT_ID}`,
+      expect(fetchStub.secondCall.args[0]).to.equal(
+        `${S2S_BASE_URL}/apis/v4-raw/entsol/pagemanager/v0/workspaces/${WORKSPACE_ID}`
+        + `/products/seo/elements/${ELEMENT_ID}/data`,
       );
       fetchStub.resetHistory();
       await createElementsTransport({ env: S2S_ENV, isS2SConsumer: true })
         .fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
-      expect(fetchStub.firstCall.args[0]).to.include('/products/ai/elements/');
+      expect(fetchStub.secondCall.args[0]).to.include('/products/ai/elements/');
     });
   });
 
@@ -860,69 +863,65 @@ describe('createElementsTransport', () => {
 
   describe('S2S consumer transport', () => {
     const S2S_BASE_URL = 'https://api.semrush.com';
-    const API_KEY = 'test-admin-element-api-key';
-    const S2S_ENV = { SEO_API_BASE_URL: S2S_BASE_URL, SEMRUSH_ADMIN_ELEMENT_API_KEY: API_KEY };
-    const EXPECTED_S2S_URL = `${S2S_BASE_URL}/apis/v4-raw/external-api/v1/workspaces/${WORKSPACE_ID}/products/ai/elements/${ELEMENT_ID}`;
+    const S2S_ENV = {
+      SEMRUSH_ENTERPRISE_CLIENT_ID: 'client',
+      SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'secret',
+      SEMRUSH_ADMIN_ELEMENT_API_KEY: 'retired-key-must-not-be-used',
+    };
+    const EXPECTED_S2S_URL = `${S2S_BASE_URL}/apis/v4-raw/entsol/pagemanager/v0/workspaces/${WORKSPACE_ID}/products/ai/elements/${ELEMENT_ID}/data`;
 
-    describe('SEO_API_BASE_URL validation', () => {
-      it('throws 503 when SEO_API_BASE_URL is not set', () => {
-        expect(() => createElementsTransport({ env: {}, isS2SConsumer: true }))
-          .to.throw().with.property('status', 503);
-      });
+    beforeEach(() => {
+      fetchStub.onCall(0).resolves(makeResponse(200, { access_token: 'oauth', expires_in: 3600 }));
+    });
 
-      it('throws 503 when SEO_API_BASE_URL is not a valid URL', () => {
-        expect(() => createElementsTransport({
-          env: { SEO_API_BASE_URL: 'not a url' },
-          isS2SConsumer: true,
-        })).to.throw().with.property('status', 503);
-      });
-
-      it('throws 503 when SEO_API_BASE_URL uses http instead of https', () => {
-        expect(() => createElementsTransport({
-          env: { SEO_API_BASE_URL: 'http://api.semrush.com' },
-          isS2SConsumer: true,
-        })).to.throw().with.property('status', 503);
-      });
-
+    describe('machine configuration', () => {
       it('does not require SEMRUSH_PROJECTS_BASE_URL when isS2SConsumer is true', () => {
         expect(() => createElementsTransport({ env: S2S_ENV, isS2SConsumer: true })).to.not.throw();
       });
+      it('ignores the retired gateway configuration', async () => {
+        fetchStub.resolves(makeResponse(200, {}));
+        await createElementsTransport({
+          env: { ...S2S_ENV, SEO_API_BASE_URL: 'http://untrusted.invalid' }, isS2SConsumer: true,
+        }).fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
+        expect(fetchStub.secondCall.args[0]).to.equal(EXPECTED_S2S_URL);
+      });
     });
 
-    it('POSTs to the v4-raw external-api URL with no trailing /data', async () => {
+    it('POSTs to the Enterprise data URL', async () => {
       fetchStub.resolves(makeResponse(200, { blocks: { value: [] } }));
       const transport = createElementsTransport({ env: S2S_ENV, isS2SConsumer: true });
       await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, { foo: 'bar' });
-      const [url] = fetchStub.firstCall.args;
+      const [url] = fetchStub.secondCall.args;
       expect(url).to.equal(EXPECTED_S2S_URL);
     });
 
-    it('sends an Apikey Authorization header instead of Bearer', async () => {
+    it('sends the exchanged Bearer token, never the retired key', async () => {
       fetchStub.resolves(makeResponse(200, {}));
       const transport = createElementsTransport({ env: S2S_ENV, isS2SConsumer: true });
       await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
-      const [, init] = fetchStub.firstCall.args;
-      expect(init.headers.Authorization).to.equal(`Apikey ${API_KEY}`);
+      const [, init] = fetchStub.secondCall.args;
+      expect(init.headers.Authorization).to.equal('Bearer oauth');
     });
 
-    it('wraps the payload in { render_data: payload }', async () => {
+    it('sends the bare payload without render_data', async () => {
       fetchStub.resolves(makeResponse(200, {}));
       const transport = createElementsTransport({ env: S2S_ENV, isS2SConsumer: true });
       const payload = { comparison_data_formatting: 'union' };
       await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, payload);
-      const [, init] = fetchStub.firstCall.args;
-      expect(JSON.parse(init.body)).to.deep.equal({ render_data: payload });
+      const [, init] = fetchStub.secondCall.args;
+      expect(JSON.parse(init.body)).to.deep.equal(payload);
     });
 
-    it('throws 503 when SEMRUSH_ADMIN_ELEMENT_API_KEY is missing (server config gap, not caller auth failure)', async () => {
+    it('throws 503 for missing OAuth even when the retired key is available', async () => {
       const transport = createElementsTransport({
-        env: { SEO_API_BASE_URL: S2S_BASE_URL },
+        env: { SEMRUSH_ADMIN_ELEMENT_API_KEY: 'retired-key' },
         isS2SConsumer: true,
       });
       await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}))
         .to.be.rejected.then((err) => {
           expect(err).to.have.property('status', 503);
         });
+      expect(fetchStub).not.to.have.been.called;
     });
 
     it('returns the same response shape as the regular (IMS) path', async () => {
@@ -934,7 +933,7 @@ describe('createElementsTransport', () => {
     });
 
     it('forwards a 429 without in-process retries for S2S calls', async () => {
-      fetchStub.onCall(0).resolves(makeResponse(429, {}));
+      fetchStub.onCall(1).resolves(makeResponse(429, {}));
       const transport = createElementsTransport({
         env: S2S_ENV,
         isS2SConsumer: true,
@@ -943,7 +942,7 @@ describe('createElementsTransport', () => {
       });
       await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}))
         .to.be.rejectedWith('rate-limited');
-      expect(fetchStub.callCount).to.equal(1);
+      expect(fetchStub.callCount).to.equal(2);
     });
   });
 });

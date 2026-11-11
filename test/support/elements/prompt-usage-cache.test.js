@@ -132,8 +132,8 @@ describe('shared prompt usage cache', () => {
         SEMRUSH_PROMPT_USAGE_CACHE_TABLE: 'cache',
         S3_BUCKET_NAME: 'bucket',
         SEMRUSH_PROMPT_USAGE_WORKSPACE_ID: EXECUTION_WORKSPACE,
-        SEMRUSH_ADMIN_ELEMENT_API_KEY: 'secret',
-        SEO_API_BASE_URL: 'https://api.semrush.com',
+        SEMRUSH_ENTERPRISE_CLIENT_ID: 'client',
+        SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'secret',
       },
       dynamo,
       s3,
@@ -279,6 +279,30 @@ describe('shared prompt usage cache', () => {
     expect(upstream.callCount).to.equal(2);
   });
 
+  it('isolates OAuth principals and reuses fresh data across secret rotation', async () => {
+    await createPromptUsageCache(options).get(PARENT);
+    await createPromptUsageCache({
+      ...options, env: { ...options.env, SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'rotated-secret' },
+    }).get(PARENT);
+    expect(upstream.callCount).to.equal(1);
+    await createPromptUsageCache({
+      ...options, env: { ...options.env, SEMRUSH_ENTERPRISE_CLIENT_ID: 'other-client' },
+    }).get(PARENT);
+    expect(upstream.callCount).to.equal(2);
+    expect([...records.keys()].every((key) => key.startsWith('semrush/prompt-usage/v2/'))).to.equal(true);
+    expect([...records.keys()].join('')).not.to.contain('secret');
+  });
+
+  ['SEMRUSH_ENTERPRISE_CLIENT_ID', 'SEMRUSH_ENTERPRISE_CLIENT_SECRET'].forEach((key) => {
+    it(`rejects missing ${key} even with a fresh snapshot and a retired key`, async () => {
+      await createPromptUsageCache(options).get(PARENT);
+      options.env.SEMRUSH_ADMIN_ELEMENT_API_KEY = 'retired-key';
+      options.env[key] = ' ';
+      expect(() => createPromptUsageCache(options)).to.throw().with.property('status', 503);
+      expect(upstream.callCount).to.equal(1);
+    });
+  });
+
   it('requires an explicitly configured execution workspace rather than a customer fallback', () => {
     delete options.env.SEMRUSH_PROMPT_USAGE_WORKSPACE_ID;
     expect(() => createPromptUsageCache(options)).to.throw(/execution workspace/);
@@ -304,7 +328,7 @@ describe('shared prompt usage cache', () => {
     });
   });
 
-  it('uses the SEO admin transport and exact payload once with bounded timeout and no retries', async () => {
+  it('uses the SEO machine transport and exact payload once with bounded timeout and no retries', async () => {
     const fetchElement = sinon.stub().resolves(raw());
     const transport = sinon.stub().returns({ fetchElement });
     const module = await esmock('../../../src/support/elements/prompt-usage-cache.js', {

@@ -11,6 +11,7 @@
  */
 
 import { expect } from 'chai';
+import { enterpriseTokenUrl, enterpriseTokenResponse } from '../shared/enterprise-elements.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 import { ctx } from './harness.js';
 import { resetPostgres, seedSentimentAnalysisProjectFixture } from './seed.js';
@@ -20,7 +21,7 @@ import {
 
 describe('Topic cited sources — assembled route, authorization and project-aware join', () => {
   const foreignProject = 'af829501-0000-4000-8000-000000000003';
-  const origin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
+  const origin = 'https://api.semrush.com';
   let originalFetch;
   let elementCalls;
   const path = (topic = 'Running', query = '', org = ORG_1_ID) => (
@@ -36,13 +37,18 @@ describe('Topic cited sources — assembled route, authorization and project-awa
     originalFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+      if (url.href === enterpriseTokenUrl) {
+        return enterpriseTokenResponse(init);
+      }
       const element = [ELEMENT_IDS.PROMPTS_BY_TOPIC, ELEMENT_IDS.SOURCES_DATES].find(
-        (id) => url.pathname === `/apis/v4-raw/external-api/v1/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/${id}`,
+        (id) => url.pathname === `/apis/v4-raw/entsol/pagemanager/v0/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/${id}/data`,
       );
       if (url.origin !== origin || !element) {
         return originalFetch(input, init);
       }
-      const { render_data: payload } = JSON.parse(init.body);
+      const payload = JSON.parse(init.body);
+      expect(init.headers.Authorization).to.equal('Bearer it-enterprise-access-token');
+      expect(payload).not.to.have.property('render_data');
       elementCalls.push({ element, payload });
       const source = (projectId, prompt, sourceUrl) => ({
         project_id: projectId,
