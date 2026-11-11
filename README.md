@@ -281,15 +281,23 @@ PATCH can reconcile an identical stored role despite a stale `updatedAt`, withou
 a new write; a different role still returns `412`. DELETE retries reconcile even
 when the stored set is already empty. An upstream DELETE `404` means already
 absent. Both ABV adds and updates first look up the Semrush member's role:
-lookup with a nonblank string in upstream `data.role` sends PATCH.
+lookup with a nonblank string in upstream `data.role` skips the membership write
+when the trimmed role matches the requested role, including an effective Admin
+role inherited from the parent workspace. A different role sends PATCH.
+For a mismatched effective Admin role, synchronization first lists the
+sub-workspace's direct members. It PATCHes when the recipient is listed;
+otherwise it preserves inherited parent Admin access without a membership write.
+Malformed or incomplete lists and lookup failures are surfaced as synchronization
+errors, never interpreted as proof of inherited access. This check also applies
+to reductions and reconciliation after a POST conflict; DELETE is unchanged.
 The shared response wrapper means this is read as `response.data.data.role`.
 An HTTP `200` with an absent, empty, whitespace-only or non-string role, or lookup
 `404`, sends POST. Other lookup failures
 stop synchronization without a membership mutation. A POST `409` allows one
-additional role lookup followed by PATCH only when a nonblank role is present.
+additional role lookup, skipping PATCH when the role already matches and sending
+PATCH only when a different nonblank role is present.
 An absent role after the conflict, or lookup/PATCH failures, are surfaced,
 not retried in a loop. A conflict alone is **not** synchronization.
-PATCH is deliberately sent even if the returned role already matches.
 Best-effort grant/change notifications
 run after local persistence, before synchronization, so a failed sync does not lose
 the email. Exact retries do not resend them.

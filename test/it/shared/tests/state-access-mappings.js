@@ -204,6 +204,29 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
       before(() => resetData());
       after(() => resetData());
 
+      it('preserves inherited Semrush Admin while saving a direct Viewer grant and Editor update', async () => {
+        const http = getHttpClient();
+        semrushRbacMock.seedInheritedAdmin(STATE_ACCESS_MAPPINGS_MANAGED_WORKSPACE_ID, 'inheritedadmin@example.com');
+        const offset = semrushRbacMock.requests.length;
+        const created = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId: 'inheritedadmin@AdobeID',
+          resourceType: 'brand',
+          resourceId: MANAGED_BRAND_ID,
+          grantedCapabilities: ['llmo/can_view'],
+        });
+        expect(created.status).to.equal(201);
+        const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: LLMO_CAPS,
+          updatedAt: created.body.updatedAt,
+        });
+        expect(patched.status).to.equal(200);
+        expect(patched.body.grantedCapabilities).to.have.members(LLMO_CAPS);
+        const requests = semrushRbacMock.requests.slice(offset);
+        expect(requests.map(({ method }) => method)).to.deep.equal(['GET', 'GET', 'GET', 'GET']);
+        expect(requests.filter(({ pathname }) => pathname.endsWith('/members'))).to.have.lengthOf(2);
+      });
+
       it('upgrades a direct user alongside additive org and group grants without changing them', async () => {
         const http = getHttpClient();
         const inheritedIds = [
@@ -330,7 +353,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(retried.body.id).to.equal(created.body.id);
         expect(retried.body.grantedCapabilities).to.have.members(LLMO_CAPS);
         expect(semrushRbacMock.requests.map(({ method }) => method))
-          .to.deep.equal(['GET', 'POST', 'GET', 'PATCH']);
+          .to.deep.equal(['GET', 'POST', 'GET']);
 
         const changedPost = await http.facsManager.post(BASE, {
           ...payload,
@@ -354,7 +377,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(updated.body.grantedCapabilities)
           .to.have.members(LLMO_CAPS_UPDATED);
         expect(semrushRbacMock.requests.map(({ method }) => method))
-          .to.deep.equal(['GET', 'POST', 'GET', 'PATCH', 'GET', 'PATCH']);
+          .to.deep.equal(['GET', 'POST', 'GET', 'GET']);
 
         const persisted = await http.admin.get(
           `${BASE}?resourceType=brand&resourceId=${MANAGED_BRAND_ID}&subjectType=user&subjectId=${encodeURIComponent(USER_SUBJECT)}`,

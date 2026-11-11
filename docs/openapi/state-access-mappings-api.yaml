@@ -90,11 +90,20 @@ state-access-mappings:
       synchronize after persistence using the brand's own sub-workspace and the
       recipient's IMS email. There is no parent-workspace fallback.
       Both adds and updates first look up the Semrush member role. A nonblank string
-      in upstream `data.role` sends PATCH. An HTTP `200` with an absent, empty,
+      in upstream `data.role` skips the membership write when the trimmed role
+      matches the requested role, including inherited Admin access; a different
+      role sends PATCH. An HTTP `200` with an absent, empty,
       whitespace-only or non-string role, or lookup `404`, sends POST.
       Other lookup failures stop synchronization.
-      A POST `409` permits one additional role lookup and PATCH only if a nonblank
-      role is present. An absent role or any failure is surfaced without another POST
+      For a mismatched effective Admin role, the sub-workspace members list
+      distinguishes direct membership from inherited parent Admin access:
+      PATCH a listed recipient, otherwise preserve inherited Admin without a
+      membership write. Malformed or incomplete lists and failed lookups return
+      synchronization errors rather than guessing. This also applies to
+      reductions and POST-conflict reconciliation; DELETE is unchanged.
+      A POST `409` permits one additional role lookup, skipping PATCH if the role
+      already matches and sending PATCH only if a different nonblank role is
+      present. An absent role or any failure is surfaced without another POST
       or a retry loop. A conflict alone does not prove membership.
       Missing/parent workspaces return `409` before either mutation.
       Org/group grants do not block direct-user synchronization. State-layer

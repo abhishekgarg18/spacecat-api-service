@@ -77,6 +77,7 @@ export function trustSemrushRbacMock(sandbox) {
 export async function startSemrushRbacMock() {
   const requests = [];
   const membersByWorkspace = new Map();
+  const inheritedAdminsByWorkspace = new Map();
   let nextMemberOperationStatus;
   const certificate = createTestCertificate();
   const server = createServer({
@@ -148,12 +149,23 @@ export async function startSemrushRbacMock() {
     }
 
     if (resource === 'role' && request.method === 'GET') {
-      const role = workspaceMembers.get(url.searchParams.get('email'));
+      const email = url.searchParams.get('email');
+      const role = inheritedAdminsByWorkspace.get(workspaceId)?.has(email)
+        ? 'role/workspace/admin' : workspaceMembers.get(email);
       if (!role) {
         sendJson(200, { meta: { success: true, status_code: 200 }, data: { role: null } });
         return;
       }
       sendJson(200, { meta: { success: true, status_code: 200 }, data: { role } });
+      return;
+    }
+
+    if (resource === 'members' && request.method === 'GET') {
+      const items = [...workspaceMembers].map(([email, role]) => ({ email, role }));
+      sendJson(200, {
+        meta: { success: true, status_code: 200 },
+        data: { page: 1, total: items.length, items },
+      });
       return;
     }
 
@@ -186,6 +198,11 @@ export async function startSemrushRbacMock() {
 
   return {
     requests,
+    seedInheritedAdmin(workspaceId, email) {
+      const admins = inheritedAdminsByWorkspace.get(workspaceId) ?? new Set();
+      admins.add(email);
+      inheritedAdminsByWorkspace.set(workspaceId, admins);
+    },
     seedMember(workspaceId, email, role) {
       const workspaceMembers = membersByWorkspace.get(workspaceId) ?? new Map();
       workspaceMembers.set(email, role);
@@ -194,6 +211,7 @@ export async function startSemrushRbacMock() {
     reset() {
       requests.length = 0;
       membersByWorkspace.clear();
+      inheritedAdminsByWorkspace.clear();
       nextMemberOperationStatus = undefined;
     },
     failNextMemberOperation(status) {

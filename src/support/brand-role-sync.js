@@ -39,6 +39,26 @@ function hasMemberRole(response) {
   return typeof memberRole === 'string' && hasText(memberRole.trim());
 }
 
+async function shouldSkipRoleUpdate(client, workspaceId, email, currentRole, desiredRole) {
+  const effectiveRole = typeof currentRole === 'string' ? currentRole.trim() : '';
+  if (effectiveRole === desiredRole) {
+    return true;
+  }
+  if (effectiveRole !== 'role/workspace/admin') {
+    return false;
+  }
+  const response = await client.listMembers(workspaceId);
+  const members = response?.data?.data;
+  if (!Array.isArray(members?.items)
+    || members.page !== 1
+    || !Number.isInteger(members.total)
+    || members.total !== members.items.length
+    || !members.items.every((member) => isValidEmail(member?.email))) {
+    throw new BrandRoleSyncError(502, 'Capabilities saved but Semrush direct membership could not be determined; reconcile membership before retrying');
+  }
+  return !members.items.some((member) => member.email.trim().toLowerCase() === email.toLowerCase());
+}
+
 /**
  * Preflight runs before grants/upgrades, but after local reductions/revokes.
  * The returned operation is
@@ -109,6 +129,10 @@ export async function prepareBrandRoleSync(ctx, row, { cleanup = false } = {}) {
           }
         }
         const memberExists = typeof currentRole === 'string' && hasText(currentRole.trim());
+        if (memberExists
+          && await shouldSkipRoleUpdate(client, workspaceId, email, currentRole, desiredRole)) {
+          return;
+        }
         if (isCleanup) {
           if (!memberExists) {
             throw new BrandRoleSyncError(
@@ -143,6 +167,16 @@ export async function prepareBrandRoleSync(ctx, row, { cleanup = false } = {}) {
           const member = await client.getMemberRole(workspaceId, email);
           if (!hasMemberRole(member)) {
             throw error;
+          }
+          const skipUpdate = await shouldSkipRoleUpdate(
+            client,
+            workspaceId,
+            email,
+            member.data.data.role,
+            desiredRole,
+          );
+          if (skipUpdate) {
+            return;
           }
           await client.updateMemberRole(workspaceId, email, desiredRole);
         }

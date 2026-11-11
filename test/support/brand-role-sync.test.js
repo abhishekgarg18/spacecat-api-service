@@ -65,6 +65,9 @@ describe('direct brand Semrush role synchronization', () => {
       granted_capabilities: ['llmo/can_view'],
     };
     client = {
+      listMembers: sandbox.stub().resolves({
+        data: { data: { page: 1, total: 1, items: [{ email: 'member@example.com' }] } },
+      }),
       addMembers: sandbox.stub().resolves({ status: 201, data: null }),
       getMemberRole: sandbox.stub().rejects(Object.assign(new Error('not a member'), { status: 404 })),
       updateMemberRole: sandbox.stub().resolves({ status: 200, data: null }),
@@ -111,6 +114,8 @@ describe('direct brand Semrush role synchronization', () => {
     const scope = configureGateway()
       .get(`${base}/role`).query({ email: 'member@example.com' })
       .reply(200, { meta: { success: true, status_code: 200 }, data: { role: 'role/workspace/admin' } })
+      .get(`${base}/members`)
+      .reply(200, { data: { page: 1, total: 1, items: [{ email: 'member@example.com' }] } })
       .patch(`${base}/members`, {
         member: 'member@example.com', role: 'role/workspace/viewer',
       })
@@ -135,6 +140,23 @@ describe('direct brand Semrush role synchronization', () => {
     scope.done();
   });
 
+  it('preserves inherited Admin through the real client when the direct members list excludes the recipient', async () => {
+    const base = '/apis/v4/entsol/user-manager/v0/workspaces/brand-workspace';
+    const scope = configureGateway()
+      .get(`${base}/role`).query({ email: 'member@example.com' })
+      .reply(200, { data: { role: 'role/workspace/admin' } })
+      .get(`${base}/members`)
+      .reply(200, {
+        data: {
+          page: 1,
+          total: 1,
+          items: [{ email: 'another@example.com', role: 'role/workspace/editor' }],
+        },
+      });
+    await (await prepare(ctx, row))();
+    scope.done();
+  });
+
   it('reconciles real-client 409 and nested role data with PATCH at the configured host', async () => {
     const base = '/apis/v4/entsol/user-manager/v0/workspaces/brand-workspace';
     const scope = configureGateway()
@@ -146,6 +168,8 @@ describe('direct brand Semrush role synchronization', () => {
       .get(`${base}/role`)
       .query({ email: 'member@example.com' })
       .reply(200, { meta: { success: true, status_code: 200 }, data: { role: 'role/workspace/admin' } })
+      .get(`${base}/members`)
+      .reply(200, { data: { page: 1, total: 1, items: [{ email: 'member@example.com' }] } })
       .patch(`${base}/members`, {
         member: 'member@example.com', role: 'role/workspace/viewer',
       })
@@ -202,7 +226,80 @@ describe('direct brand Semrush role synchronization', () => {
     });
   });
 
-  ['role/workspace/viewer', 'role/workspace/admin', ' role/workspace/editor '].forEach((memberRole) => {
+  [false, true].forEach((cleanup) => {
+    [false, true].forEach((directMember) => {
+      it(`${cleanup ? 'cleanup' : 'grant'} ${directMember ? 'patches direct' : 'preserves inherited'} Admin on a role mismatch`, async () => {
+        client.getMemberRole.resolves({ data: { data: { role: 'role/workspace/admin' } } });
+        const items = directMember ? [{ email: 'MEMBER@example.com' }] : [];
+        client.listMembers.resolves({ data: { data: { page: 1, total: items.length, items } } });
+        await (await prepare(ctx, row, { cleanup }))();
+        expect(client.listMembers.calledOnceWithExactly('brand-workspace')).to.equal(true);
+        expect(client.updateMemberRole.called).to.equal(directMember);
+        if (directMember) {
+          expect(client.updateMemberRole.calledOnceWithExactly('brand-workspace', 'member@example.com', 'role/workspace/viewer')).to.equal(true);
+        }
+        expect(client.addMembers.called).to.equal(false);
+      });
+    });
+  });
+
+  it('preserves inherited Admin discovered after an add conflict', async () => {
+    client.addMembers.rejects(Object.assign(new Error('conflict'), { status: 409 }));
+    client.getMemberRole.onSecondCall().resolves({ data: { data: { role: 'role/workspace/admin' } } });
+    client.listMembers.resolves({ data: { data: { page: 1, total: 0, items: [] } } });
+    await (await prepare(ctx, row))();
+    expect(client.listMembers.calledOnceWithExactly('brand-workspace')).to.equal(true);
+    expect(client.updateMemberRole.called).to.equal(false);
+  });
+
+  [
+    null,
+    { page: 1, total: 2, items: [] },
+    { page: 2, total: 0, items: [] },
+    { page: 1, total: 1, items: [{}] },
+  ].forEach((data) => {
+    it(`rejects incomplete or malformed direct membership ${JSON.stringify(data)}`, async () => {
+      client.getMemberRole.resolves({ data: { data: { role: 'role/workspace/admin' } } });
+      client.listMembers.resolves({ data: { data } });
+      await expect((await prepare(ctx, row))()).to.be.rejectedWith('direct membership could not be determined');
+      expect(client.updateMemberRole.called).to.equal(false);
+      expect(client.addMembers.called).to.equal(false);
+    });
+  });
+
+  it('surfaces a direct-membership lookup failure without changing the role', async () => {
+    client.getMemberRole.resolves({ data: { data: { role: 'role/workspace/admin' } } });
+    client.listMembers.rejects(new Error('unavailable'));
+    await expect((await prepare(ctx, row))()).to.be.rejectedWith('Capabilities saved but Semrush');
+    expect(client.updateMemberRole.called).to.equal(false);
+    expect(client.addMembers.called).to.equal(false);
+  });
+
+  getProductRoles('LLMO').forEach(({ id, capabilities, semrushRole }) => {
+    [semrushRole, ` ${semrushRole} `].forEach((memberRole) => {
+      it(`skips writes for ${id} when the effective role is ${JSON.stringify(memberRole)}`, async () => {
+        row.granted_capabilities = capabilities;
+        client.getMemberRole.resolves({ data: { data: { role: memberRole } } });
+        await (await prepare(ctx, row))();
+        expect(client.getMemberRole.calledOnceWithExactly('brand-workspace', 'member@example.com')).to.equal(true);
+        expect(client.addMembers.called).to.equal(false);
+        expect(client.updateMemberRole.called).to.equal(false);
+        expect(client.listMembers.called).to.equal(false);
+      });
+
+      it(`skips PATCH after an add conflict when ${id} already has the desired effective role`, async () => {
+        row.granted_capabilities = capabilities;
+        client.addMembers.rejects(Object.assign(new Error('conflict'), { status: 409 }));
+        client.getMemberRole.onSecondCall().resolves({ data: { data: { role: memberRole } } });
+        await (await prepare(ctx, row))();
+        expect(client.getMemberRole.callCount).to.equal(2);
+        expect(client.addMembers.calledOnceWithExactly('brand-workspace', ['member@example.com'], semrushRole)).to.equal(true);
+        expect(client.updateMemberRole.called).to.equal(false);
+      });
+    });
+  });
+
+  ['role/workspace/admin', ' role/workspace/editor '].forEach((memberRole) => {
     it(`patches an existing member with ${memberRole} without trying to add`, async () => {
       client.getMemberRole.resolves({
         status: 200,
