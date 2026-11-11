@@ -89,6 +89,8 @@ const PLATFORM_CODE_TO_DB = {
   meta: 'meta',
   deepseek: 'deepseek',
   mistral: 'mistral',
+  doubao: 'doubao',
+  'duck.ai': 'duck.ai',
 };
 
 // A comma in the `platform` param signals a multi-select (Serenity). Returns the

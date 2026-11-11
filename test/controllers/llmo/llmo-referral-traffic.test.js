@@ -1755,6 +1755,29 @@ describe('llmo-referral-traffic', () => {
       expect(client.rpc.getCall(0).args[1].p_platform).to.equal('claude');
     });
 
+    it('maps "doubao" to DB "doubao"', async () => {
+      const client = makeRpcClient({ data: [] });
+      const handler = createReferralTrafficKpisHandler(stubbedValidateAccess);
+      await handler(makeContext({ client, data: { platform: 'doubao' } }));
+      expect(client.rpc.getCall(0).args[1].p_platform).to.equal('doubao');
+    });
+
+    it('maps "duck.ai" to DB "duck.ai"', async () => {
+      const client = makeRpcClient({ data: [] });
+      const handler = createReferralTrafficKpisHandler(stubbedValidateAccess);
+      await handler(makeContext({ client, data: { platform: 'duck.ai' } }));
+      expect(client.rpc.getCall(0).args[1].p_platform).to.equal('duck.ai');
+    });
+
+    it('maps "doubao,duck.ai" to DB platform list', async () => {
+      const client = makeRpcClient({ data: [] });
+      const handler = createReferralTrafficKpisHandler(stubbedValidateAccess);
+      await handler(makeContext({ client, data: { platform: 'doubao,duck.ai' } }));
+      const rpcArgs = client.rpc.getCall(0).args[1];
+      expect(rpcArgs.p_platform).to.equal(null);
+      expect(rpcArgs.p_platforms).to.deep.equal(['doubao', 'duck.ai']);
+    });
+
     it('passes null for unknown platforms', async () => {
       const client = makeRpcClient({ data: [] });
       const handler = createReferralTrafficKpisHandler(stubbedValidateAccess);
