@@ -5284,20 +5284,33 @@ describe('LlmoController', () => {
         expect(relayStub.firstCall.args[2]).to.equal('citation-attempt');
       });
 
-      it('redirects a GSC dismiss (gsc/ai-prompts-gsc route) to its Mystique real-cutover file when ready', async () => {
+      it('redirects a GSC dismiss (gsc/ai-prompts-gsc route) to Mystique\'s locked decision-write relay when ready', async () => {
         featureFlagRows = [{
           id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_gsc_data_source_enabled', flag_value: true, brand_id: null,
         }];
         wireFrom();
-        const { subjectController, stub } = await buildControllerEchoingWrites();
+        const relayImpl = async () => new Response(JSON.stringify({
+          site_id: TEST_SITE_ID, pipeline: 'gsc', market_key: 'us', status: 'written',
+        }), { status: 200 });
+        const { subjectController, relayStub } = await buildControllerWithSheetWriteStub(
+          async () => { throw new Error('patchSheetRows must not be called for a relayed pipeline'); },
+          relayImpl,
+        );
         const result = await subjectController.patchLlmoDataRow({
           ...mockContext,
           params: { siteId: TEST_SITE_ID, sheetType: 'gsc', dataSource: 'ai-prompts-gsc' },
-          data: { sheet: 'shared-Source GSC+Keywords', match: { query: 'best shoes' }, values: { deleted: 'ignored' } },
+          data: {
+            brandId: TEST_BRAND_ID,
+            sheet: 'shared-Source GSC+Keywords',
+            match: { cluster_id: 'cluster-1', site_id: TEST_SITE_ID, market_key: 'us' },
+            values: { deleted: 'ignored' },
+          },
         });
         expect(result.status).to.equal(200);
-        const callArg = stub.firstCall.args[0];
-        expect(callArg.sharepointPath).to.include('/gsc/ai-prompts-gsc-mystique.xlsx');
+        expect(relayStub).to.have.been.calledOnce;
+        // GSC's own `pipeline`/relayPipeline names happen to be identical ("gsc"), unlike
+        // citation_attempt above -- still asserted explicitly so a future divergence is caught.
+        expect(relayStub.firstCall.args[2]).to.equal('gsc');
       });
 
       it('rejects a batch mixing a Mystique-eligible sheet with another sheet in one request', async () => {

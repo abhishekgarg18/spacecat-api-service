@@ -3273,25 +3273,21 @@ function LlmoController(ctx) {
     'shared-Source GSC+Keywords': {
       pipeline: 'gsc',
       getStatus: getGscMystiqueDataSourceStatus,
-      // NO relayPipeline: GSC's real-cutover path in mystique hasn't migrated onto the
-      // market-aware writer (write_market_workbook) yet -- confirmed directly in
-      // gsc_prompts_projector_config.py, still the older single-key project_real_cutover_prompts
-      // writer -- so mystique#2234's locked decision-write endpoint doesn't support it yet
-      // (its own SUPPORTED_PIPELINES excludes "gsc" on purpose). GSC therefore keeps the
-      // OLD unlocked direct-SharePoint-write path below (realSheetType/realDataSource) for
-      // now -- a known, deliberately out-of-scope gap, not an oversight: add relayPipeline
-      // here once GSC's own real-cutover migration lands, and this entry's realSheetType/
-      // realDataSource fields can be removed.
-      realSheetType: 'gsc',
-      realDataSource: 'ai-prompts-gsc-mystique',
+      // GSC's real-cutover path migrated onto the market-aware writer (mystique#2243,
+      // write_market_workbook) -- it's now registered in mystique#2234's locked
+      // decision-write endpoint's own SUPPORTED_PIPELINES, so this uses the same relay
+      // path as semrush/citation_attempt above. The old unlocked direct-SharePoint-write
+      // path (realSheetType/realDataSource) this entry used before that migration is
+      // removed, not merely unused -- it would bypass the new writer's lock/archive/meta
+      // mechanism and risk corrupting a market-workbook-shaped file.
+      relayPipeline: 'gsc',
     },
   };
 
   // Resolves where a PATCH /row write should actually land: the caller-requested
   // DRS path, unless every entry in `updates` targets a single sheet owned by a
   // pipeline that is confirmed cut over to Mystique for this site -- in which case
-  // either Mystique's own locked decision-write endpoint (semrush, citation_attempt)
-  // or, for GSC only (see the map above), its real-cutover SharePoint file directly.
+  // Mystique's own locked decision-write endpoint (semrush, citation_attempt, GSC).
   // The request body itself needs no new top-level shape for the relay path: the
   // UI's existing `match` payload gains one more key, `market_key` (split back out
   // by `patchLlmoDataRow` before relaying to Mystique, which takes it as a separate
@@ -3340,23 +3336,11 @@ function LlmoController(ctx) {
     if (status.dataSource !== 'mystique' || status.readiness?.status !== 'ready') {
       return drsTarget;
     }
-    if (mystiqueTarget.relayPipeline) {
-      return { relayPipeline: mystiqueTarget.relayPipeline };
-    }
-    // GSC only, reaching here -- see the map's own comment on why this still uses
-    // the old unlocked direct write rather than the relay.
-    return {
-      sharepointPath: sharepointPathFor(
-        llmoConfig.dataFolder,
-        mystiqueTarget.realSheetType,
-        mystiqueTarget.realDataSource,
-      ),
-      publishPath: publishPathFor(
-        llmoConfig.dataFolder,
-        mystiqueTarget.realSheetType,
-        mystiqueTarget.realDataSource,
-      ),
-    };
+    // Every current entry in MYSTIQUE_CUTOVER_WRITE_TARGETS has a relayPipeline (GSC's own
+    // old unlocked direct-SharePoint-write fallback was removed once its real-cutover writer
+    // migrated onto the market-aware mechanism, mystique#2243) -- this is now unconditional,
+    // not a per-pipeline branch.
+    return { relayPipeline: mystiqueTarget.relayPipeline };
   };
 
   // Updates a single row in an LLMO XLSX data sheet stored in SharePoint.
