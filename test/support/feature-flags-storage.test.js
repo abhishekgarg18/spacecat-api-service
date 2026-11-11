@@ -16,6 +16,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import {
   isValidFeatureFlagName,
+  listBrandsWithFlagEnabled,
   listFeatureFlagsByOrgAndProduct,
   normalizeFeatureFlagProduct,
   readFeatureFlag,
@@ -628,6 +629,84 @@ describe('feature-flags-storage', () => {
     it('falls back to the org row when no brand id is given', () => {
       const scopes = { orgRow, brandRows: new Map([[BRAND, brandRow]]) };
       expect(resolveFlagRowForBrand(scopes, undefined)).to.equal(orgRow);
+    });
+  });
+
+  describe('listBrandsWithFlagEnabled', () => {
+    const ORG_2 = '323e4567-e89b-42d3-a456-426614174002';
+    const BRAND_2 = '423e4567-e89b-42d3-a456-426614174003';
+
+    it('throws when client missing', async () => {
+      await expect(
+        listBrandsWithFlagEnabled({
+          product: 'LLMO',
+          flagName: 'mystique_gsc_data_source_enabled',
+          postgrestClient: {},
+        }),
+      ).to.be.rejectedWith('PostgREST client is required');
+    });
+
+    it('returns empty array when data is null', async () => {
+      const notStub = sandbox.stub().resolves({ data: null, error: null });
+      const eq3 = sandbox.stub().returns({ not: notStub });
+      const eq2 = sandbox.stub().returns({ eq: eq3 });
+      const eq1 = sandbox.stub().returns({ eq: eq2 });
+      const selectStub = sandbox.stub().returns({ eq: eq1 });
+      const fromStub = sandbox.stub().returns({ select: selectStub });
+
+      const out = await listBrandsWithFlagEnabled({
+        product: 'LLMO',
+        flagName: 'mystique_gsc_data_source_enabled',
+        postgrestClient: { from: fromStub },
+      });
+      expect(out).to.deep.equal([]);
+    });
+
+    it('queries by product/flagName/flag_value=true, brand rows only, and maps to camelCase', async () => {
+      const rows = [
+        { organization_id: ORG, brand_id: BRAND },
+        { organization_id: ORG_2, brand_id: BRAND_2 },
+      ];
+      const notStub = sandbox.stub().resolves({ data: rows, error: null });
+      const eq3 = sandbox.stub().returns({ not: notStub });
+      const eq2 = sandbox.stub().returns({ eq: eq3 });
+      const eq1 = sandbox.stub().returns({ eq: eq2 });
+      const selectStub = sandbox.stub().returns({ eq: eq1 });
+      const fromStub = sandbox.stub().returns({ select: selectStub });
+
+      const out = await listBrandsWithFlagEnabled({
+        product: 'LLMO',
+        flagName: 'mystique_gsc_data_source_enabled',
+        postgrestClient: { from: fromStub },
+      });
+
+      expect(fromStub).to.have.been.calledWith('feature_flags');
+      expect(selectStub).to.have.been.calledWith('organization_id, brand_id');
+      expect(eq1).to.have.been.calledWith('product', 'LLMO');
+      expect(eq2).to.have.been.calledWith('flag_name', 'mystique_gsc_data_source_enabled');
+      expect(eq3).to.have.been.calledWith('flag_value', true);
+      expect(notStub).to.have.been.calledWith('brand_id', 'is', null);
+      expect(out).to.deep.equal([
+        { organizationId: ORG, brandId: BRAND },
+        { organizationId: ORG_2, brandId: BRAND_2 },
+      ]);
+    });
+
+    it('throws a wrapped error when the query fails', async () => {
+      const notStub = sandbox.stub().resolves({ data: null, error: { message: 'boom' } });
+      const eq3 = sandbox.stub().returns({ not: notStub });
+      const eq2 = sandbox.stub().returns({ eq: eq3 });
+      const eq1 = sandbox.stub().returns({ eq: eq2 });
+      const selectStub = sandbox.stub().returns({ eq: eq1 });
+      const fromStub = sandbox.stub().returns({ select: selectStub });
+
+      await expect(
+        listBrandsWithFlagEnabled({
+          product: 'LLMO',
+          flagName: 'mystique_gsc_data_source_enabled',
+          postgrestClient: { from: fromStub },
+        }),
+      ).to.be.rejectedWith('Failed to list brands with feature flag enabled: boom');
     });
   });
 });

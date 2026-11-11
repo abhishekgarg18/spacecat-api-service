@@ -7087,6 +7087,39 @@ FeatureFlagBulkBrandResponse:
       items:
         $ref: '#/FeatureFlagBulkBrandResult'
 
+FeatureFlagKillSwitchResult:
+  type: object
+  description: One brand's outcome from the pipeline-wide kill switch. Includes organizationId,
+    unlike FeatureFlagBulkBrandResult, since this operation spans every organization.
+  required: [organizationId, brandId, success]
+  properties:
+    organizationId:
+      $ref: '#/Id'
+    brandId:
+      $ref: '#/Id'
+    success:
+      type: boolean
+    error:
+      description: Present only when success is false
+      type: string
+
+FeatureFlagKillSwitchResponse:
+  type: object
+  description: Result of reverting every brand currently enabled for one feature flag, across
+    every organization, to `false`.
+  required: [product, flagName, flagValue, results]
+  properties:
+    product:
+      $ref: '#/FeatureFlagProduct'
+    flagName:
+      type: string
+    flagValue:
+      type: boolean
+    results:
+      type: array
+      items:
+        $ref: '#/FeatureFlagKillSwitchResult'
+
 AgenticTrafficGlobalWeek:
   type: object
   description: Weekly aggregate global agentic traffic row from mysticat `agentic_traffic_global`

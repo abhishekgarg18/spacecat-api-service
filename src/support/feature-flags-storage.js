@@ -240,6 +240,50 @@ export async function upsertFeatureFlag({
 }
 
 /**
+ * Every brand that currently has one flag turned ON, across EVERY organization — not scoped to
+ * one organization or product code, unlike every other query in this file. This is the one query
+ * the pipeline-wide kill switch (mysticat-architecture#207 §3.2, "a pipeline-wide kill switch...
+ * is needed before any pipeline's cutover is considered safe to run at scale") needs: finding
+ * exactly which brands are actually cut over for a flag like `mystique_gsc_data_source_enabled`,
+ * so a revert only touches brands that need it rather than writing `false` to every brand that
+ * exists. Deliberately brand-scoped only (`brand_id IS NOT NULL`) — an organization's own row
+ * (`brand_id IS NULL`) is a different, unrelated default and is never part of "which brands are
+ * cut over."
+ *
+ * @param {object} params
+ * @param {'ASO'|'LLMO'} params.product
+ * @param {string} params.flagName
+ * @param {object} params.postgrestClient
+ * @returns {Promise<{organizationId: string, brandId: string}[]>}
+ */
+export async function listBrandsWithFlagEnabled({
+  product,
+  flagName,
+  postgrestClient,
+}) {
+  if (!postgrestClient?.from) {
+    throw new Error('PostgREST client is required for feature flags');
+  }
+
+  const { data, error } = await postgrestClient
+    .from('feature_flags')
+    .select('organization_id, brand_id')
+    .eq('product', product)
+    .eq('flag_name', flagName)
+    .eq('flag_value', true)
+    .not('brand_id', 'is', null);
+
+  if (error) {
+    throw new Error(`Failed to list brands with feature flag enabled: ${error.message}`);
+  }
+
+  return (data ?? []).map((row) => ({
+    organizationId: row.organization_id,
+    brandId: row.brand_id,
+  }));
+}
+
+/**
  * Reads an organization's own value for a feature flag, ignoring any brand's
  * override of it.
  *

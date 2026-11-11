@@ -33,6 +33,7 @@ import { fetchOrganizationsForProductCode } from '../support/organizations-by-pr
 import { listBrands } from '../support/brands-storage.js';
 import {
   isValidFeatureFlagName,
+  listBrandsWithFlagEnabled,
   listFeatureFlagsByOrgAndProduct,
   normalizeFeatureFlagProduct,
   readFeatureFlagScopes,
@@ -564,6 +565,98 @@ function FeatureFlagsController(ctx) {
     'disabling',
   );
 
+  /**
+   * The pipeline-wide kill switch (mysticat-architecture#207 §3.2): "a pipeline-wide kill switch
+   * (one operation that reverts every cut-over brand for a given pipeline to DRS at once) is
+   * needed before any pipeline's cutover is considered safe to run at scale." Neither existing
+   * bulk mechanism above closes this gap: `bulkPersistFlag` (by product code) only ever reaches
+   * the organization row, never a brand's own override (see that function's own docstring), and
+   * `bulkPersistFlagForBrands` is scoped to one organization's brands, not every organization.
+   *
+   * This is deliberately NOT scoped by organization or entitlement product code at all --
+   * `listBrandsWithFlagEnabled` finds every brand-scoped row that is actually `true` for this
+   * flag, across every organization, so a revert only touches brands genuinely cut over rather
+   * than writing `false` to every brand that exists (which could be orders of magnitude more
+   * writes for no reason). There is no PUT counterpart: a kill switch only ever reverts to DRS
+   * (`value=false`); turning pipelines back on brand-by-brand already has `PUT .../brands`.
+   */
+  const killSwitchFeatureFlagForBrands = async (context) => {
+    if (!accessControlUtil.hasAdminAccess()) {
+      return forbidden('Only admins can set organization feature flags');
+    }
+    const unavailable = requirePostgrest(context);
+    if (unavailable) {
+      return unavailable;
+    }
+
+    const { product: pathProduct, flagName: rawFlagName } = context.params;
+    const pathProductNorm = normalizeFeatureFlagProduct(pathProduct);
+    if (!pathProductNorm) {
+      return badRequest('Path parameter "product" must be ASO or LLMO');
+    }
+    let flagName = rawFlagName;
+    try {
+      flagName = decodeURIComponent(rawFlagName);
+    } catch {
+      flagName = rawFlagName;
+    }
+    if (!isValidFeatureFlagName(flagName)) {
+      return badRequest(
+        'Invalid flag name: use non-empty lowercase snake_case (^[a-z][a-z0-9_]*$), max 255 characters',
+      );
+    }
+
+    try {
+      const { postgrestClient } = context.dataAccess.services;
+      const targets = await listBrandsWithFlagEnabled({
+        product: pathProductNorm,
+        flagName,
+        postgrestClient,
+      });
+      const updatedBy = resolveUpdatedBy(context);
+
+      const outcomes = await Promise.allSettled(targets.map(({ organizationId, brandId }) => (
+        upsertFeatureFlag({
+          organizationId,
+          product: pathProductNorm,
+          flagName,
+          value: false,
+          updatedBy,
+          brandId,
+          postgrestClient,
+        })
+      )));
+
+      const results = outcomes.map((outcome, i) => (
+        outcome.status === 'fulfilled'
+          ? {
+            organizationId: targets[i].organizationId,
+            brandId: targets[i].brandId,
+            success: true,
+          }
+          : {
+            organizationId: targets[i].organizationId,
+            brandId: targets[i].brandId,
+            success: false,
+            error: outcome.reason?.message || 'Unknown error',
+          }
+      ));
+
+      const failedCount = results.filter((r) => !r.success).length;
+      if (failedCount > 0) {
+        context.log.error(`Kill switch for feature flag ${pathProductNorm}/${flagName}: ${failedCount}/${results.length} brand(s) failed to revert`);
+      }
+      context.log.info(`Kill switch for feature flag ${pathProductNorm}/${flagName}: reverted ${results.length - failedCount}/${results.length} brand(s) to false`);
+
+      return ok({
+        product: pathProductNorm, flagName, flagValue: false, results,
+      });
+    } catch (e) {
+      context.log.error(`Error running kill switch for feature flag ${pathProductNorm}/${flagName}: ${e.message}`);
+      return internalServerError('Failed to run kill switch for feature flag');
+    }
+  };
+
   return {
     listByOrganization,
     putByOrganizationProductAndName,
@@ -572,6 +665,7 @@ function FeatureFlagsController(ctx) {
     bulkDeleteOrganizationFeatureFlagByProductCode,
     bulkPutOrganizationFeatureFlagForBrands,
     bulkDeleteOrganizationFeatureFlagForBrands,
+    killSwitchFeatureFlagForBrands,
   };
 }
 

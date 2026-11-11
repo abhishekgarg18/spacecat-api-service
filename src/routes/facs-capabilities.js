@@ -185,6 +185,7 @@ const routeFacsCapabilities = {
     'DELETE /organizations/by-product-code/:productCode/feature-flags/:product/:flagName', // hasAdminAccess (bulk)
     'PUT /organizations/:organizationId/feature-flags/:product/:flagName/brands', // hasAdminAccess (bulk brands)
     'DELETE /organizations/:organizationId/feature-flags/:product/:flagName/brands', // hasAdminAccess (bulk brands)
+    'DELETE /feature-flags/:product/:flagName/brands', // hasAdminAccess (pipeline-wide kill switch, no org/brand scope)
     'POST /plg/records', // hasAdminAccess
     'PATCH /plg/records/:plgOnboardingId', // hasAdminAccess
     'DELETE /plg/records/:plgOnboardingId', // hasAdminAccess

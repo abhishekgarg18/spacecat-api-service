@@ -405,6 +405,8 @@ paths:
     $ref: './feature-flags-api.yaml#/organization-feature-flags-bulk-by-product-code'
   /organizations/{organizationId}/feature-flags/{product}/{flagName}/brands:
     $ref: './feature-flags-api.yaml#/organization-feature-flags-bulk-by-brands'
+  /feature-flags/{product}/{flagName}/brands:
+    $ref: './feature-flags-api.yaml#/feature-flags-kill-switch'
 
   /organizations/{organizationId}/trial-users:
     $ref: './trial-users-api.yaml#/trial-users-by-organization'

@@ -338,3 +338,53 @@ organization-feature-flags-bulk-by-brands:
       - admin_key: [ ]
 
 
+feature-flags-kill-switch:
+  parameters:
+    - name: product
+      in: path
+      required: true
+      description: Product surface (`ASO` or `LLMO`)
+      schema:
+        $ref: './schemas.yaml#/FeatureFlagProduct'
+    - name: flagName
+      in: path
+      required: true
+      description: |
+        Stable flag key (`flag_name` in DB): lowercase snake_case, max 255 characters (`^[a-z][a-z0-9_]*$`).
+      schema:
+        type: string
+        pattern: '^[a-z][a-z0-9_]*$'
+        maxLength: 255
+  delete:
+    tags:
+      - organization
+    summary: Pipeline-wide kill switch - revert every brand currently enabled for one feature flag, across every organization, to false
+    description: |
+      Not scoped to one organization or product code, unlike every other feature-flag endpoint -
+      queries every brand-scoped `feature_flags` row that is currently `true` for this flag, across
+      every organization, and reverts each one to `false`. Never touches an organization's own row
+      (`brand_id IS NULL`), and never touches a brand whose row is already `false` or unset - only
+      brands genuinely enabled for this flag are written. There is no corresponding `PUT`: a kill
+      switch only ever reverts to `false`; re-enabling a pipeline is a deliberate per-brand or
+      per-organization decision via the existing endpoints. A per-brand write failure is reported in
+      its own result entry and does not stop the remaining brands. Admin only. No request body.
+    operationId: killSwitchFeatureFlagForBrands
+    responses:
+      '200':
+        description: Per-brand outcome of the kill switch, across every organization
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/FeatureFlagKillSwitchResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '503':
+        description: PostgREST / mysticat not configured for this deployment
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - admin_key: [ ]

@@ -974,6 +974,8 @@ export default function getRouteHandlers(
       featureFlagsController.bulkPutOrganizationFeatureFlagForBrands,
     'DELETE /organizations/:organizationId/feature-flags/:product/:flagName/brands':
       featureFlagsController.bulkDeleteOrganizationFeatureFlagForBrands,
+    'DELETE /feature-flags/:product/:flagName/brands':
+      featureFlagsController.killSwitchFeatureFlagForBrands,
 
     // Sandbox audit route
     'POST /sites/:siteId/sandbox/audit': sandboxAuditController.triggerAudit,

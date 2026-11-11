@@ -1211,4 +1211,159 @@ describe('FeatureFlagsController', () => {
       });
     });
   });
+
+  describe('killSwitchFeatureFlagForBrands (pipeline-wide kill switch)', () => {
+    const killSwitchParams = { product: 'LLMO', flagName: 'mystique_gsc_data_source_enabled' };
+    const orgA = 'a23e4567-e89b-42d3-a456-426614174000';
+    const orgB = 'b23e4567-e89b-42d3-a456-426614174000';
+    const killSwitchBrandA = 'c23e4567-e89b-42d3-a456-426614174000';
+    const killSwitchBrandB = 'd23e4567-e89b-42d3-a456-426614174000';
+
+    /**
+     * `from('feature_flags')` serves two different call shapes here: the listing query
+     * (`select('organization_id, brand_id')...not(...)`) and each per-brand upsert's own
+     * read-then-insert (`select('*')...` then `insert().select().single()`) -- dispatched by
+     * the `select` argument, same table throughout.
+     */
+    function killSwitchChain(targetRows, writtenRow) {
+      const listNot = sandbox.stub().resolves({ data: targetRows, error: null });
+      const listEq3 = sandbox.stub().returns({ not: listNot });
+      const listEq2 = sandbox.stub().returns({ eq: listEq3 });
+      const listEq1 = sandbox.stub().returns({ eq: listEq2 });
+
+      const upsertEq3 = sandbox.stub().resolves({ data: [], error: null });
+      const upsertEq2 = sandbox.stub().returns({ eq: upsertEq3 });
+      const upsertEq1 = sandbox.stub().returns({ eq: upsertEq2 });
+
+      const select = sandbox.stub();
+      select.withArgs('organization_id, brand_id').returns({ eq: listEq1 });
+      select.withArgs('*').returns({ eq: upsertEq1 });
+
+      const single = sandbox.stub().resolves({ data: writtenRow, error: null });
+      const insert = sandbox.stub().returns({ select: sandbox.stub().returns({ single }) });
+      return {
+        select, insert, listNot, listEq1, listEq2, listEq3,
+      };
+    }
+
+    it('returns 403 for non-admin', async () => {
+      mockHasAdmin.returns(false);
+      const res = await controller.killSwitchFeatureFlagForBrands({
+        ...baseCtx, params: killSwitchParams,
+      });
+      expect(res.status).to.equal(403);
+    });
+
+    it('returns 503 when PostgREST unavailable', async () => {
+      const res = await controller.killSwitchFeatureFlagForBrands({
+        ...baseCtx,
+        dataAccess: { ...mockDataAccess, services: {} },
+        params: killSwitchParams,
+      });
+      expect(res.status).to.equal(503);
+    });
+
+    it('returns 400 when path product is invalid', async () => {
+      const res = await controller.killSwitchFeatureFlagForBrands({
+        ...baseCtx,
+        params: { ...killSwitchParams, product: 'ACO' },
+      });
+      expect(res.status).to.equal(400);
+    });
+
+    it('returns 400 when flag name is invalid', async () => {
+      const res = await controller.killSwitchFeatureFlagForBrands({
+        ...baseCtx,
+        params: { ...killSwitchParams, flagName: 'InvalidFlag' },
+      });
+      expect(res.status).to.equal(400);
+    });
+
+    it('returns 200 with an empty results array when no brand currently has the flag on', async () => {
+      const chain = killSwitchChain([], null);
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().returns(chain);
+      const res = await controller.killSwitchFeatureFlagForBrands({
+        ...baseCtx, log: { error: sandbox.stub(), info: sandbox.stub() }, params: killSwitchParams,
+      });
+
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body).to.deep.equal({
+        product: 'LLMO', flagName: 'mystique_gsc_data_source_enabled', flagValue: false, results: [],
+      });
+      expect(chain.listEq1).to.have.been.calledWith('product', 'LLMO');
+      expect(chain.listEq2).to.have.been.calledWith('flag_name', 'mystique_gsc_data_source_enabled');
+      expect(chain.listEq3).to.have.been.calledWith('flag_value', true);
+      expect(chain.listNot).to.have.been.calledWith('brand_id', 'is', null);
+    });
+
+    it('reverts only the brands the listing query found, across different organizations, each its own result entry', async () => {
+      const targets = [
+        { organization_id: orgA, brand_id: killSwitchBrandA },
+        { organization_id: orgB, brand_id: killSwitchBrandB },
+      ];
+      const chain = killSwitchChain(targets, {
+        id: 'f1', organization_id: orgA, brand_id: killSwitchBrandA, product: 'LLMO', flag_name: 'mystique_gsc_data_source_enabled', flag_value: false,
+      });
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().returns(chain);
+      const res = await controller.killSwitchFeatureFlagForBrands({
+        ...baseCtx, log: { error: sandbox.stub(), info: sandbox.stub() }, params: killSwitchParams,
+      });
+
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.results).to.deep.equal([
+        { organizationId: orgA, brandId: killSwitchBrandA, success: true },
+        { organizationId: orgB, brandId: killSwitchBrandB, success: true },
+      ]);
+      expect(chain.insert).to.have.been.calledTwice;
+      const writtenValues = chain.insert.getCalls().map((call) => call.args[0].flag_value);
+      expect(writtenValues.every((v) => v === false)).to.equal(true);
+      const writtenBrandIds = chain.insert.getCalls().map((call) => call.args[0].brand_id);
+      expect(writtenBrandIds).to.have.members([killSwitchBrandA, killSwitchBrandB]);
+    });
+
+    it('reports one brand\'s failure without aborting the others', async () => {
+      const targets = [
+        { organization_id: orgA, brand_id: killSwitchBrandA },
+        { organization_id: orgB, brand_id: killSwitchBrandB },
+      ];
+      const chain = killSwitchChain(targets, {
+        id: 'f1', organization_id: orgA, brand_id: killSwitchBrandA, product: 'LLMO', flag_name: 'mystique_gsc_data_source_enabled', flag_value: false,
+      });
+      const single = sandbox.stub();
+      single.onFirstCall().rejects(new Error('db write failed'));
+      single.onSecondCall().resolves({
+        data: {
+          id: 'f2', organization_id: orgB, brand_id: killSwitchBrandB, product: 'LLMO', flag_name: 'mystique_gsc_data_source_enabled', flag_value: false,
+        },
+        error: null,
+      });
+      chain.insert = sandbox.stub().returns({ select: sandbox.stub().returns({ single }) });
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().returns(chain);
+
+      const logError = sandbox.stub();
+      const res = await controller.killSwitchFeatureFlagForBrands({
+        ...baseCtx, log: { error: logError, info: sandbox.stub() }, params: killSwitchParams,
+      });
+
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.results).to.deep.equal([
+        {
+          organizationId: orgA, brandId: killSwitchBrandA, success: false, error: 'db write failed',
+        },
+        { organizationId: orgB, brandId: killSwitchBrandB, success: true },
+      ]);
+      expect(logError).to.have.been.called;
+    });
+
+    it('returns 500 when the listing query itself throws', async () => {
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().throws(new Error('db unavailable'));
+      const res = await controller.killSwitchFeatureFlagForBrands({
+        ...baseCtx, log: { error: sandbox.stub(), info: sandbox.stub() }, params: killSwitchParams,
+      });
+      expect(res.status).to.equal(500);
+    });
+  });
 });
