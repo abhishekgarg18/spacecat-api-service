@@ -544,7 +544,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(response.status).to.equal(502);
         expect(response.body.id).to.equal(created.body.id);
         expect(response.body.message)
-          .to.equal('Capabilities saved locally; Semrush cleanup failed; reconcile Semrush access manually or use DELETE to remove all access');
+          .to.equal('Capabilities saved locally; Semrush cleanup failed; reconcile Semrush access manually or use DELETE to remove all access: Synthetic Semrush RBAC failure');
         expect(membership.called).to.equal(false);
         const listed = await http.admin.get(
           `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
