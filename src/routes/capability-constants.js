@@ -50,3 +50,8 @@ export const CAP_PROMPT_SUGGESTION_SCHEDULE_WRITE = 'promptSuggestionSchedule:wr
 export const CAP_PROMPT_GENERATION_WRITE = 'promptGeneration:write';
 
 export const CAP_BRAND_WRITE = 'brand:write';
+
+// Scrape jobs (LLMO-8475). Also checked in the scrape controllers for S2S consumers,
+// including on `GET /sites/:siteId/files`, whose route only requires `site:read`.
+export const CAP_SCRAPE_JOB_READ = 'scrapeJob:read';
+export const CAP_SCRAPE_JOB_WRITE = 'scrapeJob:write';

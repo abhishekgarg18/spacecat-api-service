@@ -58,6 +58,20 @@ function fetchError(message, props) {
 }
 
 /**
+ * A retryable 503: `X-Error` and `Retry-After`, for a transient failure of something
+ * the request depends on (a resolver, a storage read). Nothing was done; retry later.
+ *
+ * @param {string} message
+ * @returns {Response}
+ */
+export function retryableUnavailableResponse(message) {
+  return createResponse({ message }, 503, {
+    'x-error': message,
+    'retry-after': String(DNS_RETRY_AFTER_SECONDS),
+  });
+}
+
+/**
  * The 503 for a transient resolver failure (`dns-unavailable`), with `X-Error` and
  * `Retry-After` as `responses.yaml#/503-dns-unavailable` declares.
  *
@@ -65,10 +79,7 @@ function fetchError(message, props) {
  * @returns {Response}
  */
 export function dnsUnavailableResponse(message) {
-  return createResponse({ message }, 503, {
-    'x-error': message,
-    'retry-after': String(DNS_RETRY_AFTER_SECONDS),
-  });
+  return retryableUnavailableResponse(message);
 }
 
 // One site for redirect scope and header purposes: the same host name, or that name with

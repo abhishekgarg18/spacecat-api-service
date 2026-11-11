@@ -11,17 +11,38 @@ create-scrape-job:
       Create a new async URL scrape job. URLs are fed into a queue and processed
       one at a time. The returned `jobId` can be used to poll for status and results.
 
+      ### Who may submit what
+
+      - **Scrape operators** (admins, S2S admins, and S2S consumers holding
+        `scrapeJob:write`) may submit any public URLs and any options.
+      - **Everyone else** must bind the job to a site they can access with
+        `metaData.siteId`; every URL must be on that site's origin (scheme, host
+        and port). The job is rebuilt from an allowlist: `options` may only hold
+        `enableJavascript`, `hideConsentBanners`, `pageLoadTimeout`,
+        `waitForSelector`, `sectionLoadWaitTime`, `screenshotTypes` and
+        `enableAuthentication`, each with a value `ScrapeOptions` allows;
+        `processingType` must be `default`,
+        `accessibility`, `form-accessibility`, `form` or `text-content`;
+        `metaData` may only hold `siteId`; `maxScrapeAge` must be a non-negative
+        integer; `customHeaders` must be absent or empty. Other top-level fields are
+        ignored.
+      - **Every URL, for every caller,** must be a public http(s) destination on
+        the default port with no credentials: internal names, IP literals and names
+        that resolve to any non-public address are rejected with `400` before a job
+        is created or queued.
+
+      The response never includes `customHeaders`.
+
       ### Optional per-site authentication
 
       When `options.enableAuthentication` is `true`, the server resolves a
       per-site `Authorization` header (HEAD probe + optional IMS promise-token
       exchange + `retrievePageAuthentication`), injects it into `customHeaders`,
       and strips `options.enableAuthentication` before delegating to the scrape
-      pipeline. In this mode `metaData.siteId` is required (returns `400`
-      otherwise); the site must exist and the caller must have access to it.
-
-      Callers that do not set `enableAuthentication` get the legacy behavior —
-      no site lookup, no HEAD probe, no Secrets Manager call.
+      pipeline. In this mode `metaData.siteId` is required for every caller
+      (returns `400` otherwise); the site must exist and the caller must have
+      access to it. The HEAD probe connects to the address the destination
+      policy checked and does not follow redirects.
     operationId: createScrapeJob
     requestBody:
       content:
@@ -36,25 +57,37 @@ create-scrape-job:
             schema:
               $ref: './schemas.yaml#/CreateAsyncJobAcceptedResponse'
       '400':
-        $ref: './responses.yaml#/400-max-scrape-urls-exceeded'
+        description: |
+          Invalid request: malformed body, too many URLs, a URL that is not a public
+          http(s) destination, a missing `metaData.siteId` for a site-bound job, a URL
+          outside the site's origin, or a field outside the site-bound allowlist
+          (including non-empty `customHeaders`) from a non-operator.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
       '401':
         $ref: './responses.yaml#/401'
       '403':
-        description: Caller does not have access to the specified site (only when `options.enableAuthentication` is true).
+        description: Caller does not have access to the specified site (site-bound jobs).
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
       '404':
-        description: Site not found for the provided `metaData.siteId` (only when `options.enableAuthentication` is true).
+        description: Site not found for the provided `metaData.siteId` (site-bound jobs).
       '500':
         $ref: './responses.yaml#/500'
       '502':
         description: |
           Authentication requirement could not be verified for the site's preview origin
           (only when `options.enableAuthentication` is true). Returned when the HEAD probe
-          against the site's preview URL fails — network/DNS error, timeout, 3xx redirect
-          (manual-redirect mode), or 5xx — or when the resolved `(authoringType, deliveryType)`
+          against the site's origin fails — network error, timeout, a 3xx redirect
+          (redirects are never followed), or 5xx — or when the resolved `(authoringType, deliveryType)`
           combination is not a verified token-scheme pairing. The caller should treat this
           as transient (retry after backoff) or, if persistent, surface to the site owner
           to confirm the preview origin is reachable and the site is correctly configured
           for authenticated scraping.
+      '503':
+        $ref: './responses.yaml#/503-dns-unavailable'
 
 get-scrape-job-status:
   parameters:
@@ -69,6 +102,10 @@ get-scrape-job-status:
       ⚠️ **EXPERIMENTAL / PROTOTYPE**
       This endpoint is used to retrieve the status of an async scrape job.
       The jobId must be provided in the path parameter. (see samples)
+
+      Restricted to scrape operators (admins, read-only admins, S2S admins, and
+      S2S consumers holding `scrapeJob:read`): scrape jobs have no server-resolved owner yet. The
+      response never includes `customHeaders`.
     operationId: getScrapeJobStatus
     responses:
       '200':
@@ -77,6 +114,8 @@ get-scrape-job-status:
           application/json:
             schema:
               $ref: './schemas.yaml#/ScrapeResponse'
+      '403':
+        $ref: './responses.yaml#/403'
       '404':
         description: Job not found
 
@@ -93,6 +132,9 @@ get-scrape-job-url-results:
       ⚠️ **EXPERIMENTAL / PROTOTYPE**
       This endpoint is used to retrieve the results of an async scrape job.
       The jobId must be provided in the path parameter. (see samples)
+
+      Restricted to scrape operators (admins, read-only admins, S2S admins, and
+      S2S consumers holding `scrapeJob:read`).
     operationId: getScrapeJobUrlResults
     responses:
       '200':
@@ -101,6 +143,8 @@ get-scrape-job-url-results:
           application/json:
             schema:
               $ref: './schemas.yaml#/ScrapeJobUrlResultsResponse'
+      '403':
+        $ref: './responses.yaml#/403'
       '404':
         description: Job not found
       '500':
@@ -120,6 +164,9 @@ get-scrape-jobs-by-date-range:
       ⚠️ **EXPERIMENTAL / PROTOTYPE**
       This endpoint is used to retrieve the scrape jobs by date range.
       The startDate and endDate must be provided in the path parameter. (see samples)
+
+      Restricted to scrape operators (admins, read-only admins, S2S admins, and
+      S2S consumers holding `scrapeJob:read`). The response never includes `customHeaders`.
     operationId: getScrapeJobsByDateRange
     responses:
       '200':
@@ -130,6 +177,8 @@ get-scrape-jobs-by-date-range:
               $ref: './schemas.yaml#/ScrapeJobsByDateRangeResponse'
       '400':
         $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
       '500':
         $ref: './responses.yaml#/500'
 
@@ -146,6 +195,9 @@ get-scrape-jobs-by-base-url:
       ⚠️ **EXPERIMENTAL / PROTOTYPE**
       This endpoint is used to retrieve the scrape jobs by base URL.
       The baseURL must be provided in the path parameter. (see samples)
+
+      Restricted to scrape operators (admins, read-only admins, S2S admins, and
+      S2S consumers holding `scrapeJob:read`). The response never includes `customHeaders`.
     operationId: getScrapeJobsByBaseURL
     responses:
       '200':
@@ -156,6 +208,8 @@ get-scrape-jobs-by-base-url:
               $ref: './schemas.yaml#/ScrapeJobsByBaseURLResponse'
       '400':
         $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
       '500':
         $ref: './responses.yaml#/500'
 
@@ -173,6 +227,9 @@ get-scrape-jobs-by-base-url-and-processing-type:
       ⚠️ **EXPERIMENTAL / PROTOTYPE**
       This endpoint is used to retrieve the scrape jobs by base URL.
       The baseURL and processingType must be provided in the path parameter
+
+      Restricted to scrape operators (admins, read-only admins, S2S admins, and
+      S2S consumers holding `scrapeJob:read`). The response never includes `customHeaders`.
     operationId: getScrapeJobsByBaseURLAndProcessingType
     responses:
       '200':
@@ -183,6 +240,8 @@ get-scrape-jobs-by-base-url-and-processing-type:
               $ref: './schemas.yaml#/ScrapeJobsByBaseURLResponse'
       '400':
         $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
       '500':
         $ref: './responses.yaml#/500'
 
@@ -212,6 +271,9 @@ get-scrape-urls-by-url-and-processing-type:
       Returns an array of scrape URL results sorted by creation date (newest first).
       By default, only captures created within the last 168 hours (7 days) are returned.
       For example, pass maxAge=672 to search the last 28 days. Stored artifacts may expire independently.
+
+      Restricted to scrape operators (admins, read-only admins, S2S admins, and
+      S2S consumers holding `scrapeJob:read`).
     operationId: getScrapeUrlByProcessingType
     responses:
       '200':
@@ -222,6 +284,8 @@ get-scrape-urls-by-url-and-processing-type:
               $ref: './schemas.yaml#/ScrapeUrlsByProcessingTypeResponse'
       '400':
         $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
       '500':
         $ref: './responses.yaml#/500'
 
@@ -314,7 +378,23 @@ get-files:
         - scrape
       summary: Get a file by its storage key
       description: |
-        Returns a pre-signed URL for accessing a file stored in S3.
+        Returns a pre-signed URL for accessing a file stored in S3. The URL
+        expires after 15 minutes.
+        - The key must belong to the site. Allowed:
+          - `scrapes/`, `imports/`, `accessibility/` or `prerender/scrapes/`
+            followed by exactly this site's ID and a `/`;
+          - `prerender/scrapes/{jobId}/…` when this site's prerender status
+            (`prerender/scrapes/{siteId}/status.json`, written by the audit) records
+            that scrape job, and the job's base URL is this site's host;
+          - for scrape operators only (admins, read-only admins, S2S admins, and S2S
+            consumers holding `scrapeJob:read`; this route's own `site:read` is
+            not enough),
+            `scrapes/{jobId}/…` or `prerender/scrapes/{jobId}/…` for any scrape job
+            whose base URL is this site's host.
+
+          Any other key is denied with `403` before the requested object is touched.
+          If the site's prerender status or the scrape job cannot be read for a
+          transient reason, the request fails with a retryable `503` instead.
         - By default, does not verify the object exists (a missing/purged key
           still 302s to a URL that 404s later, client-side, against S3).
         - Pass `verifyKeyExists=true` to HEAD-check first and get a direct,
@@ -352,10 +432,25 @@ get-files:
               description: Pre-signed URL for accessing the file
         '401':
           $ref: './responses.yaml#/401'
+        '403':
+          description: |
+            The caller cannot access the site, or the key does not belong to the site.
+          headers:
+            X-Error:
+              $ref: './headers.yaml#/xError'
         '404':
           $ref: './responses.yaml#/404'
         '500':
           $ref: './responses.yaml#/500'
+        '503':
+          description: |
+            The site's prerender status or the scrape job could not be read to verify a
+            job-keyed key. Nothing was signed; retry after `Retry-After` seconds.
+          headers:
+            X-Error:
+              $ref: './headers.yaml#/xError'
+            Retry-After:
+              $ref: './headers.yaml#/retryAfterSeconds'
       security:
         - cookie_auth: [ ]
         - session_token: [ ]

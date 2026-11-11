@@ -96,6 +96,21 @@ Additionally:
   handlers in the same file calling `hasAccess` does not satisfy this. Require a foreign-tenant
   regression test with the operation permission kept true that gets 403 and asserts zero
   unauthorized I/O (storage client, reader, writer and notifier not called).
+* **Exact-record ownership and execution secrets (Critical, Security):** flag a tenant record
+  read/list or presigned download whose exact record/key is not bound to a server-trusted owner
+  and authorized for the caller before data release or probe/signing; an ACL on a different object
+  does not count. Also flag credential-bearing execution fields (for example a scrape job's
+  `customHeaders`) projected into responses or logs. Require a test where a caller with access to
+  their own site asks for another site's existing record/key and gets 403/404 with no probe,
+  read or sign call. Reference: `getFileByKey` (`src/controllers/scrape.js`) and the scrape job
+  reads in `src/controllers/scrapeJob.js`.
+* **Outbound destination policy (Critical, Security):** flag changes that let untrusted URL data
+  reach an HTTP client or browser without a non-bypassable destination policy on the connecting
+  path: all-address DNS/IP classification, connect-time pinning or constrained egress,
+  redirect/subresource coverage, fail-closed resolver errors and denial before I/O. `isValidUrl`,
+  same-host checks or late redirect detection are not proof. In this repo, require
+  `src/support/outbound-destination.js` and a test where a non-public literal, an internal name and
+  a mixed or failed DNS answer are each rejected with no job created, no queue send and no probe.
 * **Credential-type privilege:** flag as **Critical (Security)** a customer-mintable or
   tenant-scoped credential that gains global authority through an auth-type fallback, an injected
   admin scope or an "internal identity" bypass.

@@ -10,18 +10,28 @@
  * governing permissions and limitations under the License.
  */
 
-import { expect } from 'chai';
+import { expect, use } from 'chai';
+import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 
 import ScrapeController from '../../src/controllers/scrape.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
 
+use(chaiAsPromised);
+
 const TEST_SITE = {
   id: '0b4dcf79-fe5f-410b-b11f-641f0bf56da3',
   name: 'Test Site',
+  getId: () => '0b4dcf79-fe5f-410b-b11f-641f0bf56da3',
   getBaseURL: () => 'https://example.com',
 };
+
+// Another tenant's site. Its objects exist in the same bucket.
+const FOREIGN_SITE_ID = '9c1e0a43-5f2b-4c7d-8e6a-1b2c3d4e5f60';
+const OWNED_KEY = `scrapes/${TEST_SITE.id}/test/path/file.txt`;
+const JOB_ID = '7d3c9a1e-2b4f-4e6d-9a8b-0c1d2e3f4a5b';
+const JOB_ARTIFACT_KEY = `prerender/scrapes/${JOB_ID}/products-chair/server-side.html`;
 
 const TEST_FILE = {
   Key: 'scrapes/0b4dcf79-fe5f-410b-b11f-641f0bf56da3/foo/file1.txt',
@@ -53,10 +63,15 @@ describe('ScrapeController', () => {
       Site: {
         findById: sandbox.stub().resolves(TEST_SITE),
       },
+      ScrapeJob: {
+        findById: sandbox.stub().resolves(null),
+      },
     };
 
     mockAccessControlUtil = {
       hasAccess: sandbox.stub().resolves(true),
+      // A site member, not a scrape operator, unless a test says otherwise.
+      scrapeOperatorAccess: sandbox.stub().resolves({ allowed: false, reason: 'not-operator' }),
     };
 
     mockS3 = {
@@ -96,7 +111,7 @@ describe('ScrapeController', () => {
         siteId: TEST_SITE.id,
       },
       data: {
-        key: 'test/path/file.txt',
+        key: OWNED_KEY,
       },
       dataAccess: mockDataAccess,
       attributes: {
@@ -133,8 +148,10 @@ describe('ScrapeController', () => {
       expect(mockS3.s3Client.send).to.not.have.been.called;
       expect(mockS3.GetObjectCommand).to.have.been.calledWith({
         Bucket: 'test-bucket',
-        Key: 'test/path/file.txt',
+        Key: OWNED_KEY,
       });
+      // Short-lived URL (LLMO-8475).
+      expect(mockS3.getSignedUrl.getCall(0).args[2]).to.deep.equal({ expiresIn: 900 });
     });
 
     it('should HEAD-check the object and return a found response when verifyKeyExists=true', async () => {
@@ -148,11 +165,11 @@ describe('ScrapeController', () => {
       expect(response.headers.get('Location')).to.equal(presignedUrl);
       expect(mockS3.HeadObjectCommand).to.have.been.calledWith({
         Bucket: 'test-bucket',
-        Key: 'test/path/file.txt',
+        Key: OWNED_KEY,
       });
       expect(mockS3.GetObjectCommand).to.have.been.calledWith({
         Bucket: 'test-bucket',
-        Key: 'test/path/file.txt',
+        Key: OWNED_KEY,
       });
     });
 
@@ -230,18 +247,17 @@ describe('ScrapeController', () => {
       expect(response.status).to.equal(404);
     });
 
-    it('should strip control characters from key before logging (log injection guard)', async () => {
+    it('should deny a control-character key without logging it (log injection guard)', async () => {
       requestContext.data.verifyKeyExists = 'true';
-      requestContext.data.key = 'scrapes/foo\r\nFAKE_LOG_LINE injected=true\tbar';
-      const error = new Error('Not Found');
-      error.name = 'NotFound';
-      mockS3.s3Client.send.rejects(error);
+      requestContext.data.key = `scrapes/${TEST_SITE.id}/foo\r\nFAKE_LOG_LINE injected=true\tbar`;
 
-      await scrapeController.getFileByKey(requestContext);
+      const response = await scrapeController.getFileByKey(requestContext);
 
-      expect(mockContext.log.error).to.have.been.calledOnceWith(
-        `FILE_NOT_FOUND siteId=${TEST_SITE.id} baseURL=${TEST_SITE.getBaseURL()} key=scrapes/foo  FAKE_LOG_LINE injected=true bar`,
-      );
+      expect(response.status).to.equal(403);
+      expect(mockS3.HeadObjectCommand).to.not.have.been.called;
+      expect(mockS3.getSignedUrl).to.not.have.been.called;
+      const logged = mockContext.log.warn.getCalls().map((call) => call.args.join(' ')).join('\n');
+      expect(logged).to.not.include('FAKE_LOG_LINE');
     });
 
     it('should log a warning and still return a pre-signed URL when the HEAD check fails for an unexpected reason and verifyKeyExists=true', async () => {
@@ -270,6 +286,298 @@ describe('ScrapeController', () => {
       }
 
       expect(mockContext.log.error).to.have.been.calledOnce;
+    });
+
+    // LLMO-8475 / LLMO-8513: the site ACL covers the site, not the object. A caller
+    // with access to their own site must not get another site's object signed.
+    describe('key ownership', () => {
+      // No probe, read or signing of the REQUESTED key. Reading the authorized
+      // site's own prerender status (to bind job-keyed artifacts) is allowed.
+      const expectDeniedWithoutStorageAccess = (response) => {
+        expect(response.status).to.equal(403);
+        const requested = requestContext.data.key;
+        expect(mockS3.HeadObjectCommand).to.not.have.been.called;
+        expect(mockS3.GetObjectCommand.getCalls().map((call) => call.args[0].Key))
+          .to.not.include(requested);
+        expect(mockS3.getSignedUrl).to.not.have.been.called;
+      };
+
+      [
+        ['another site\'s scrape', `scrapes/${FOREIGN_SITE_ID}/foreign-scrape/scrape.json`],
+        ['another site\'s prerender status', `prerender/scrapes/${FOREIGN_SITE_ID}/status.json`],
+        ['another site\'s import', `imports/${FOREIGN_SITE_ID}/report.json`],
+        ['a look-alike site prefix', `scrapes/${TEST_SITE.id}x/scrape.json`],
+        ['the bare site prefix', `scrapes/${TEST_SITE.id}`],
+        ['a key without a site segment', 'scrapes/it-fixture/existing-file.txt'],
+        ['an unknown family', `reports/${TEST_SITE.id}/x.json`],
+        ['a dot segment', `scrapes/${TEST_SITE.id}/../${FOREIGN_SITE_ID}/scrape.json`],
+        ['an empty segment', `scrapes/${TEST_SITE.id}//scrape.json`],
+        ['a leading slash', `/scrapes/${TEST_SITE.id}/scrape.json`],
+        ['a backslash', `scrapes/${TEST_SITE.id}\\..\\x.json`],
+      ].forEach(([name, key]) => {
+        ['true', undefined].forEach((verifyKeyExists) => {
+          it(`denies ${name} (verifyKeyExists=${verifyKeyExists})`, async () => {
+            requestContext.data.key = key;
+            requestContext.data.verifyKeyExists = verifyKeyExists;
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+          });
+        });
+      });
+
+      it('logs the denial without the raw key', async () => {
+        requestContext.data.key = `scrapes/${FOREIGN_SITE_ID}/foreign-scrape/scrape.json`;
+        await scrapeController.getFileByKey(requestContext);
+        expect(mockContext.log.warn).to.have.been.calledOnce;
+        const [message] = mockContext.log.warn.getCall(0).args;
+        expect(message).to.include('[acl] Denied');
+        expect(message).to.not.include(FOREIGN_SITE_ID);
+        expect(message).to.not.include('scrape.json');
+      });
+
+      it('denies an over-long key', async () => {
+        requestContext.data.key = `scrapes/${TEST_SITE.id}/${'a'.repeat(1100)}`;
+        expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+      });
+
+      ['imports', 'accessibility', 'prerender/scrapes'].forEach((family) => {
+        it(`signs the site's own ${family} object`, async () => {
+          requestContext.data.key = `${family}/${TEST_SITE.id}/status.json`;
+          mockS3.getSignedUrl.resolves('https://signed.example.com/x');
+          const response = await scrapeController.getFileByKey(requestContext);
+          expect(response.status).to.equal(302);
+        });
+      });
+
+      // A suggestion's `data` is caller-writable, and a job's base URL names only a
+      // host that several sites may share, so neither alone ties a job to a site.
+      describe('artifacts keyed by scrape job', () => {
+        const STATUS_KEY = `prerender/scrapes/${TEST_SITE.id}/status.json`;
+        const OTHER_JOB_ID = '0f9e8d7c-6b5a-4c3d-8e2f-1a0b9c8d7e6f';
+        const jobWithBaseURL = (baseURL) => ({ getBaseURL: () => baseURL });
+        const statusRecording = (status) => {
+          mockS3.s3Client.send.resolves({
+            Body: { transformToString: async () => JSON.stringify(status) },
+          });
+        };
+
+        beforeEach(() => {
+          requestContext.data.key = JOB_ARTIFACT_KEY;
+          mockS3.getSignedUrl.resolves('https://signed.example.com/x');
+          mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID)
+            .resolves(jobWithBaseURL('https://example.com'));
+          statusRecording({ scrapeJobId: OTHER_JOB_ID, pages: [{ scrapeJobId: JOB_ID }, null] });
+        });
+
+        describe('site member', () => {
+          it('signs a prerender artifact of a job the site\'s own prerender status records', async () => {
+            const response = await scrapeController.getFileByKey(requestContext);
+            expect(response.status).to.equal(302);
+            expect(mockS3.GetObjectCommand).to.have.been.calledWith({
+              Bucket: 'test-bucket', Key: STATUS_KEY,
+            });
+            expect(mockDataAccess.ScrapeJob.findById).to.have.been.calledOnceWith(JOB_ID);
+          });
+
+          it('accepts the job id recorded at the top level of the status', async () => {
+            statusRecording({ scrapeJobId: JOB_ID });
+            const response = await scrapeController.getFileByKey(requestContext);
+            expect(response.status).to.equal(302);
+          });
+
+          // Review finding: two sites on one host (other paths, other orgs) must not
+          // reach each other's job artifacts. The job is on this site's host, but
+          // this site's status does not record it.
+          it('denies a job on the same host that the site\'s status does not record', async () => {
+            statusRecording({ scrapeJobId: OTHER_JOB_ID, pages: [{ scrapeJobId: OTHER_JOB_ID }] });
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+            expect(mockS3.GetObjectCommand).to.have.been.calledWith({
+              Bucket: 'test-bucket', Key: STATUS_KEY,
+            });
+            expect(mockDataAccess.ScrapeJob.findById).to.not.have.been.called;
+            expect(mockContext.log.warn).to.have.been.calledWithMatch(
+              /reason=job-not-in-site-status siteId=\S+ operator=not-operator clientId=n\/a consumerId=n\/a/,
+            );
+          });
+
+          // Throttling or an outage must not look like a permanent 403; it still
+          // fails closed.
+          it('answers a retryable 503 when the status cannot be fetched', async () => {
+            mockS3.s3Client.send.rejects(Object.assign(new Error('slow down'), { name: 'SlowDown' }));
+            const response = await scrapeController.getFileByKey(requestContext);
+            expect(response.status).to.equal(503);
+            expect(response.headers.get('retry-after')).to.equal('5');
+            expect(mockDataAccess.ScrapeJob.findById).to.not.have.been.called;
+            expect(mockS3.HeadObjectCommand).to.not.have.been.called;
+            expect(mockS3.getSignedUrl).to.not.have.been.called;
+          });
+
+          // Same as an unreadable status: retryable, and still fails closed.
+          it('answers a retryable 503 when the job lookup fails', async () => {
+            mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID).rejects(new Error('db down'));
+            const response = await scrapeController.getFileByKey(requestContext);
+            expect(response.status).to.equal(503);
+            expect(response.headers.get('retry-after')).to.equal('5');
+            expect(response.headers.get('x-error'))
+              .to.equal('Could not verify file ownership; retry later');
+            expect(mockContext.log.error).to.have.been.calledWithMatch(/Could not look up scrape job/);
+            expect(mockS3.getSignedUrl).to.not.have.been.called;
+          });
+
+          it('denies a non-prerender job artifact without reading anything', async () => {
+            requestContext.data.key = `scrapes/${JOB_ID}/products/chair/scrape.json`;
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+            expect(mockS3.s3Client.send).to.not.have.been.called;
+            expect(mockDataAccess.ScrapeJob.findById).to.not.have.been.called;
+          });
+
+          it('denies when the recorded job is not on the site\'s host', async () => {
+            mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID)
+              .resolves(jobWithBaseURL('https://foreign-tenant.example.org'));
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+          });
+
+          it('denies when the site has no prerender status, without a warning', async () => {
+            mockS3.s3Client.send.rejects(Object.assign(new Error('missing'), { name: 'NoSuchKey' }));
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+            expect(mockContext.log.warn.getCalls().map((call) => call.args[0]).join('\n'))
+              .to.not.include('Could not read prerender status');
+          });
+
+          it('denies, and warns without the key, when the status cannot be read', async () => {
+            mockS3.s3Client.send.resolves({ Body: { transformToString: async () => 'not json' } });
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+            const logged = mockContext.log.warn.getCalls().map((call) => call.args[0]).join('\n');
+            expect(logged).to.include('Could not read prerender status');
+            expect(logged).to.not.include(JOB_ID);
+          });
+
+          it('ignores a status without a page list', async () => {
+            statusRecording({ scrapeJobId: OTHER_JOB_ID, pages: 'unexpected' });
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+          });
+        });
+
+        describe('scrape operator', () => {
+          beforeEach(() => {
+            mockAccessControlUtil.scrapeOperatorAccess.resolves({ allowed: true, reason: 'admin' });
+          });
+
+          it('signs a scrape result of a job on the site\'s host, without the status', async () => {
+            requestContext.data.key = `scrapes/${JOB_ID}/products/chair/scrape.json`;
+            const response = await scrapeController.getFileByKey(requestContext);
+            expect(response.status).to.equal(302);
+            expect(mockS3.s3Client.send).to.not.have.been.called;
+            expect(mockAccessControlUtil.scrapeOperatorAccess)
+              .to.have.been.calledWith({ read: true });
+          });
+
+          it('matches the job base URL the way the scrape client derives it (www, case)', async () => {
+            mockDataAccess.Site.findById.resolves({
+              ...TEST_SITE,
+              getBaseURL: () => 'https://WWW.Example.com/en/',
+            });
+            const response = await scrapeController.getFileByKey(requestContext);
+            expect(response.status).to.equal(302);
+          });
+
+          it('denies a job on another host', async () => {
+            mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID)
+              .resolves(jobWithBaseURL('https://foreign-tenant.example.org'));
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+          });
+
+          it('denies a job key that names no scrape job', async () => {
+            mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID).resolves(null);
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+          });
+
+          it('denies a job key when the site has an invalid base URL', async () => {
+            mockDataAccess.Site.findById.resolves({ ...TEST_SITE, getBaseURL: () => 'not a url' });
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+          });
+
+          // Pinned: a failed job lookup is a server error (500 via the router), not a
+          // silent allow or deny.
+          it('answers a retryable 503 when the job lookup fails', async () => {
+            mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID).rejects(new Error('db down'));
+            const response = await scrapeController.getFileByKey(requestContext);
+            expect(response.status).to.equal(503);
+            expect(mockS3.getSignedUrl).to.not.have.been.called;
+          });
+        });
+
+        // Review finding (round 3): this route only requires `site:read`, so an S2S
+        // credential must not be enough to reach every job artifact on the host. The
+        // real access predicate runs here; only the site ACL is stubbed.
+        describe('S2S consumer', () => {
+          const s2sContextWith = (capabilities) => {
+            AccessControlUtil.fromContext.callThrough();
+            sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(true);
+            Object.assign(mockDataAccess, {
+              Consumer: {
+                findByClientIdAndImsOrgId: sandbox.stub().resolves({
+                  getId: () => 'consumer-1',
+                  getCapabilities: () => capabilities,
+                  getStatus: () => 'ACTIVE',
+                  isRevoked: () => false,
+                }),
+              },
+              Entitlement: {},
+              TrialUser: {},
+              OrganizationIdentityProvider: {},
+            });
+            return {
+              ...mockContext,
+              pathInfo: { method: 'GET', suffix: `/sites/${TEST_SITE.id}/files`, headers: {} },
+              attributes: {
+                authInfo: new AuthInfo().withType('jwt')
+                  .withProfile({ is_s2s_consumer: true }).withAuthenticated(true),
+              },
+              s2sConsumer: {
+                getClientId: () => 'client-1',
+                getImsOrgId: () => 'AAA111111111111111111111@AdobeOrg',
+              },
+              params: requestContext.params,
+              data: requestContext.data,
+            };
+          };
+
+          beforeEach(() => {
+            // A co-host job: on the site's host, not in the site's status.
+            statusRecording({ scrapeJobId: OTHER_JOB_ID });
+          });
+
+          it('denies a co-host job artifact to a consumer holding only site:read', async () => {
+            const context = s2sContextWith(['site:read']);
+            expectDeniedWithoutStorageAccess(await ScrapeController(context).getFileByKey(context));
+            expect(mockDataAccess.Consumer.findByClientIdAndImsOrgId).to.have.been.calledOnce;
+            expect(mockDataAccess.ScrapeJob.findById).to.not.have.been.called;
+            // The denial log names the consumer, so an S2S 403 can be traced.
+            expect(mockContext.log.warn).to.have.been.calledWithMatch(
+              /operator=missing-capability clientId=client-1 consumerId=consumer-1/,
+            );
+          });
+
+          it('signs it for a consumer holding scrapeJob:read', async () => {
+            const context = s2sContextWith(['site:read', 'scrapeJob:read']);
+            const response = await ScrapeController(context).getFileByKey(context);
+            expect(response.status).to.equal(302);
+            expect(mockS3.s3Client.send).to.not.have.been.called;
+          });
+        });
+
+        it('denies an upper-case job id without a lookup (keys are case-sensitive)', async () => {
+          requestContext.data.key = JOB_ARTIFACT_KEY.toUpperCase().replace('PRERENDER/SCRAPES', 'prerender/scrapes');
+          expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+          expect(mockDataAccess.ScrapeJob.findById).to.not.have.been.called;
+        });
+
+        it('denies a job key with nothing after the job id', async () => {
+          requestContext.data.key = `scrapes/${JOB_ID}`;
+          expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+          expect(mockDataAccess.ScrapeJob.findById).to.not.have.been.called;
+        });
+      });
     });
   });
 

@@ -81,7 +81,10 @@ consent-banner:
                   status: 'PENDING'
                   message: 'Screenshot job has been queued for processing'
       '400':
-        description: Bad request - Invalid or missing URL
+        description: |
+          Bad request - invalid or missing URL, or a URL that is not a public http(s)
+          destination (internal names, IP literals, non-default ports, credentials, or a
+          name that resolves to any non-public address).
         content:
           application/json:
             schema:
@@ -93,7 +96,16 @@ consent-banner:
       '401':
         $ref: './responses.yaml#/401'
       '503':
-        description: Service temporarily unavailable
+        description: |
+          Service temporarily unavailable, or the URL could not be resolved because
+          of a transient DNS failure (no job was created; retry later).
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+          Retry-After:
+            description: |
+              Seconds to wait before retrying (transient DNS failure only).
+            $ref: './headers.yaml#/retryAfterSeconds'
         content:
           application/json:
             schema:

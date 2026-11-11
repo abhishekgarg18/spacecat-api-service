@@ -795,6 +795,23 @@ For this repo:
     - Add a unit test proving an org member holding only `<product>/can_view` gets 403 with
       nothing persisted or sent. `test/routes/facs-write-gates.test.js` fails the build when an
       org-scoped write handler has no recognised gate; fix the handler, do not add an exemption.
+15. **Bind the exact record or artifact to its trusted owner, and keep execution secrets out.**
+    MUST authorize the trusted owner of the exact record or artifact being returned or signed and
+    enforce its relationship to the authorized site/org before returning data or probing/signing
+    storage (scope collection queries before execution), and MUST exclude execution secrets from
+    public responses and logs; client-selected IDs, URLs, keys and metadata are selectors, never
+    ownership evidence. A record with no server-resolved owner is operator-only until it has one.
+    See `getFileByKey` (`src/controllers/scrape.js`) and the scrape job reads in
+    `src/controllers/scrapeJob.js` (VULN-40059).
+16. **Enforce the destination policy at the connection boundary for every fetched URL.**
+    A component fetching caller-, record-, queue- or page-derived URLs MUST enforce an approved
+    destination policy at the actual connection boundary, including every redirect and
+    browser-generated request, and MUST NOT rely on URL syntax, a pre-queue DNS check, caller
+    options or post-fetch rejection as that boundary. In this service, use
+    `src/support/outbound-destination.js`: `findNonPublicDestination` / `resolvePublicDestination`
+    reject a request before anything is created, queued or probed, and a probe this service makes
+    itself connects through `pinnedHttp` to the address that was checked. A URL handed to a worker
+    is only pre-checked here; the worker must enforce the policy when it connects (VULN-40058).
 
 ## Troubleshooting
 

@@ -11,7 +11,12 @@
  */
 
 import { ctx } from './harness.js';
+import { resetPostgres, seedScrapeArtifactJobsFixture } from './seed.js';
 import scrapeFilesTests from '../shared/tests/scrape-files.js';
 
-// S3-only endpoint (against an already-seeded site): no PostgREST seed/reset needed.
-scrapeFilesTests(() => ctx.httpClient);
+// Job-keyed artifacts are bound through scrape_jobs rows, so this suite seeds two jobs
+// on SITE_1's host; the objects themselves live in MinIO.
+scrapeFilesTests(() => ctx.httpClient, async () => {
+  await resetPostgres();
+  await seedScrapeArtifactJobsFixture();
+}, resetPostgres);

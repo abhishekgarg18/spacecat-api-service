@@ -19,14 +19,28 @@ import {
   DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 
-import { SITE_1_ID } from '../seed-ids.js';
+import { SITE_1_ID, SITE_3_ID } from '../seed-ids.js';
+import {
+  SITE_1_COHOST_JOB_ID,
+  SITE_1_RECORDED_JOB_ID,
+} from '../../postgres/seed-data/scrape-artifact-jobs.js';
 
 // Must match S3_SCRAPER_BUCKET in test/it/env.js.
 const SCRAPER_BUCKET = 'dummy-scraper-bucket';
 const MINIO_PORT = process.env.IT_MINIO_PORT || '9100';
 
-const EXISTING_KEY = 'scrapes/it-fixture/existing-file.txt';
-const MISSING_KEY = 'scrapes/it-fixture/missing-file.txt';
+// Keys bound to SITE_1 (ORG_1, accessible to `user`).
+const EXISTING_KEY = `scrapes/${SITE_1_ID}/it-fixture/existing-file.txt`;
+const MISSING_KEY = `scrapes/${SITE_1_ID}/it-fixture/missing-file.txt`;
+// An existing object of SITE_3 (ORG_2, denied to `user`) in the same bucket.
+const FOREIGN_KEY = `scrapes/${SITE_3_ID}/it-fixture/existing-file.txt`;
+// Job-keyed prerender artifacts (LLMO-8475). SITE_1's audit-written status records
+// only SITE_1_RECORDED_JOB_ID; the co-host job is on the same host but not recorded.
+const STATUS_KEY = `prerender/scrapes/${SITE_1_ID}/status.json`;
+const RECORDED_ARTIFACT_KEY = `prerender/scrapes/${SITE_1_RECORDED_JOB_ID}/page/server-side.html`;
+const COHOST_ARTIFACT_KEY = `prerender/scrapes/${SITE_1_COHOST_JOB_ID}/page/server-side.html`;
+const SEEDED_KEYS = [EXISTING_KEY, FOREIGN_KEY, RECORDED_ARTIFACT_KEY, COHOST_ARTIFACT_KEY];
+const NOT_OWNED = 'File does not belong to this site';
 
 function s3() {
   return new S3Client({
@@ -51,16 +65,29 @@ async function seedExistingObject() {
     }
     await client.send(new CreateBucketCommand({ Bucket: SCRAPER_BUCKET }));
   }
-  await client.send(new PutObjectCommand({
+  await Promise.all(SEEDED_KEYS.map((Key) => client.send(new PutObjectCommand({
     Bucket: SCRAPER_BUCKET,
-    Key: EXISTING_KEY,
+    Key,
     Body: 'fixture content',
     ContentType: 'text/plain',
+  }))));
+  // The shape the prerender audit writes (top-level and per-page scrapeJobId).
+  await client.send(new PutObjectCommand({
+    Bucket: SCRAPER_BUCKET,
+    Key: STATUS_KEY,
+    Body: JSON.stringify({
+      scrapeJobId: SITE_1_RECORDED_JOB_ID,
+      pages: [{ url: 'https://site1.example.com/page', scrapeJobId: SITE_1_RECORDED_JOB_ID }],
+    }),
+    ContentType: 'application/json',
   }));
 }
 
 async function removeExistingObject() {
-  await s3().send(new DeleteObjectCommand({ Bucket: SCRAPER_BUCKET, Key: EXISTING_KEY }));
+  const client = s3();
+  await Promise.all([...SEEDED_KEYS, STATUS_KEY].map((Key) => client.send(
+    new DeleteObjectCommand({ Bucket: SCRAPER_BUCKET, Key }),
+  )));
 }
 
 /**
@@ -73,15 +100,19 @@ async function removeExistingObject() {
  * tests" requirement.
  *
  * @param {() => object} getHttpClient - Getter returning the IT http-client.
+ * @param {() => Promise<void>} seed - Seeds the scrape_jobs rows.
+ * @param {() => Promise<void>} reset - Resets PostgreSQL.
  */
-export default function scrapeFilesTests(getHttpClient) {
+export default function scrapeFilesTests(getHttpClient, seed, reset) {
   describe('Scraped file access (GET /sites/:siteId/files)', () => {
     before(async () => {
+      await seed();
       await seedExistingObject();
     });
 
     after(async () => {
       await removeExistingObject();
+      await reset();
     });
 
     it('existing key + verifyKeyExists=true → 302 redirect to a pre-signed URL', async () => {
@@ -113,6 +144,59 @@ export default function scrapeFilesTests(getHttpClient) {
       const location = new URL(res.headers.get('location'));
       expect(location.pathname).to.include(`/${SCRAPER_BUCKET}/${MISSING_KEY}`);
       expect(location.searchParams.has('X-Amz-Signature')).to.be.true;
+    });
+
+    // LLMO-8475 / LLMO-8513: access to SITE_1 must not sign SITE_3's object.
+    ['true', null].forEach((verifyKeyExists) => {
+      it(`another tenant's existing key via an owned site → 403 (verifyKeyExists=${verifyKeyExists})`, async () => {
+        const http = getHttpClient();
+        const verify = verifyKeyExists ? `&verifyKeyExists=${verifyKeyExists}` : '';
+        const res = await http.user.getNoRedirect(
+          `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(FOREIGN_KEY)}${verify}`,
+        );
+        expect(res.status).to.equal(403);
+        expect(res.headers.get('x-error')).to.equal(NOT_OWNED);
+        expect(res.headers.get('location')).to.equal(null);
+      });
+    });
+
+    it('key without a site segment → 403', async () => {
+      const http = getHttpClient();
+      const res = await http.user.getNoRedirect(
+        `/sites/${SITE_1_ID}/files?key=${encodeURIComponent('scrapes/it-fixture/existing-file.txt')}`,
+      );
+      expect(res.status).to.equal(403);
+      expect(res.headers.get('x-error')).to.equal(NOT_OWNED);
+    });
+
+    // LLMO-8475: a site member gets a job-keyed prerender artifact only when the
+    // site's own audit-written status records the job and the job is on its host.
+    it('job-keyed artifact of a job the site status records → 302', async () => {
+      const http = getHttpClient();
+      const res = await http.user.getNoRedirect(
+        `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(RECORDED_ARTIFACT_KEY)}&verifyKeyExists=true`,
+      );
+      expect(res.status).to.equal(302);
+      const location = new URL(res.headers.get('location'));
+      expect(location.pathname).to.include(`/${SCRAPER_BUCKET}/${RECORDED_ARTIFACT_KEY}`);
+    });
+
+    it('job-keyed artifact of a co-host job the site status does not record → 403', async () => {
+      const http = getHttpClient();
+      const res = await http.user.getNoRedirect(
+        `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(COHOST_ARTIFACT_KEY)}&verifyKeyExists=true`,
+      );
+      expect(res.status).to.equal(403);
+      expect(res.headers.get('x-error')).to.equal(NOT_OWNED);
+      expect(res.headers.get('location')).to.equal(null);
+    });
+
+    it('job-keyed artifact of the co-host job for an admin (scrape operator) → 302', async () => {
+      const http = getHttpClient();
+      const res = await http.admin.getNoRedirect(
+        `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(COHOST_ARTIFACT_KEY)}`,
+      );
+      expect(res.status).to.equal(302);
     });
 
     it('no key param → 500 (pre-existing behavior, unrelated to this change)', async () => {

@@ -22,6 +22,8 @@ import {
 import {
   hasText,
 } from '@adobe-aem-sites/spacecat-shared-utils';
+import { findNonPublicDestination } from '../support/outbound-destination.js';
+import { dnsUnavailableResponse } from '../support/public-fetch.js';
 
 function ConsentBannerController(ctx) {
   const { s3 } = ctx;
@@ -73,7 +75,18 @@ function ConsentBannerController(ctx) {
 
     try {
       if (!hasText(url) || !URL.canParse(url)) {
-        return badRequest(`No valid URL provided: ${url}`);
+        return badRequest('No valid URL provided');
+      }
+
+      // Same scrape pipeline as POST /tools/scrape/jobs: reject non-public
+      // destinations before a job is created (LLMO-8164).
+      const denial = await findNonPublicDestination([url]);
+      if (denial) {
+        log.warn(`Consent banner destination rejected: reason=${denial.reason} host=${denial.hostname}`);
+        if (denial.reason === 'dns-unavailable') {
+          return dnsUnavailableResponse('Could not resolve the URL; retry later');
+        }
+        return badRequest('Invalid request: URL must be a public http(s) destination');
       }
 
       const job = await scrapeClient.createScrapeJob({

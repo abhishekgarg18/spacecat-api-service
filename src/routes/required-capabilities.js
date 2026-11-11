@@ -19,6 +19,8 @@ import {
   CAP_ORG_READ_ALL,
   CAP_ORGANIZATION_CREATE,
   CAP_PROMPT_SUGGESTION_SCHEDULE_WRITE,
+  CAP_SCRAPE_JOB_READ,
+  CAP_SCRAPE_JOB_WRITE,
   CAP_SITE_CREATE,
   CAP_SITE_READ_ALL,
   CAP_SUGGESTION_READ,
@@ -302,7 +304,7 @@ const routeRequiredCapabilities = {
   // Consent Banner — POST is a screenshot *scrape* trigger, so it's gated like
   // the sibling `/tools/scrape/jobs` POST (scrapeJob:write) rather than
   // organization:write, letting S2S scrape consumers (e.g. Mystique) trigger it.
-  'POST /consent-banner': 'scrapeJob:write',
+  'POST /consent-banner': CAP_SCRAPE_JOB_WRITE,
   'GET /consent-banner/:jobId': 'organization:read',
 
   // Configuration
@@ -829,14 +831,14 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/files': 'site:read',
 
   // Scrape Jobs
-  'POST /tools/scrape/jobs': 'scrapeJob:write',
-  'GET /tools/scrape/jobs/:jobId': 'scrapeJob:read',
-  'GET /tools/scrape/jobs/:jobId/results': 'scrapeJob:read',
-  'GET /tools/scrape/jobs/by-date-range/:startDate/:endDate/all-jobs': 'scrapeJob:read',
-  'GET /tools/scrape/jobs/by-base-url/:baseURL': 'scrapeJob:read',
-  'GET /tools/scrape/jobs/by-base-url/:baseURL/by-processingtype/:processingType': 'scrapeJob:read',
-  'GET /tools/scrape/jobs/by-url/:url/:processingType': 'scrapeJob:read',
-  'GET /tools/scrape/jobs/by-url/:url': 'scrapeJob:read',
+  'POST /tools/scrape/jobs': CAP_SCRAPE_JOB_WRITE,
+  'GET /tools/scrape/jobs/:jobId': CAP_SCRAPE_JOB_READ,
+  'GET /tools/scrape/jobs/:jobId/results': CAP_SCRAPE_JOB_READ,
+  'GET /tools/scrape/jobs/by-date-range/:startDate/:endDate/all-jobs': CAP_SCRAPE_JOB_READ,
+  'GET /tools/scrape/jobs/by-base-url/:baseURL': CAP_SCRAPE_JOB_READ,
+  'GET /tools/scrape/jobs/by-base-url/:baseURL/by-processingtype/:processingType': CAP_SCRAPE_JOB_READ,
+  'GET /tools/scrape/jobs/by-url/:url/:processingType': CAP_SCRAPE_JOB_READ,
+  'GET /tools/scrape/jobs/by-url/:url': CAP_SCRAPE_JOB_READ,
 
   // Fixes
   'GET /sites/:siteId/fixes': 'fixEntity:read',

@@ -2542,6 +2542,71 @@ describe('Access Control Util', () => {
     });
   });
 
+  describe('scrapeOperatorAccess (LLMO-8475)', () => {
+    let findConsumer;
+
+    const utilFor = (profile, capabilities = []) => {
+      findConsumer = sinon.stub().resolves({
+        getId: () => 'consumer-1',
+        getCapabilities: () => capabilities,
+        getStatus: () => 'ACTIVE',
+        isRevoked: () => false,
+      });
+      return AccessControlUtil.fromContext({
+        pathInfo: { method: 'GET', suffix: '/tools/scrape/jobs/x', headers: {} },
+        attributes: { authInfo: new AuthInfo().withType('jwt').withProfile(profile).withScopes([]) },
+        dataAccess: {
+          Consumer: { findByClientIdAndImsOrgId: findConsumer },
+          Entitlement: {},
+          TrialUser: {},
+          OrganizationIdentityProvider: {},
+        },
+        s2sConsumer: { getClientId: () => 'client-1', getImsOrgId: () => 'AAA111111111111111111111@AdobeOrg' },
+      });
+    };
+
+    it('admits an admin for reads and writes, without a consumer lookup', async () => {
+      const util = utilFor({ is_admin: true });
+      expect(await util.scrapeOperatorAccess()).to.deep.equal({ allowed: true, reason: 'admin' });
+      expect((await util.scrapeOperatorAccess({ read: true })).allowed).to.be.true;
+      expect(findConsumer).to.not.have.been.called;
+    });
+
+    it('admits a read-only admin for reads only', async () => {
+      const util = utilFor({ is_read_only_admin: true });
+      expect(await util.scrapeOperatorAccess()).to.deep.equal({ allowed: false, reason: 'not-operator' });
+      expect((await util.scrapeOperatorAccess({ read: true })).allowed).to.be.true;
+    });
+
+    it('admits an S2S admin', async () => {
+      expect(await utilFor({ is_s2s_admin: true }).scrapeOperatorAccess())
+        .to.deep.equal({ allowed: true, reason: 's2s-admin' });
+    });
+
+    // An S2S consumer's authority comes from its consumer record, never from the
+    // credential type (CLAUDE.md rule 13).
+    it('admits an S2S consumer only for the scrape capability it holds', async () => {
+      const reader = utilFor({ is_s2s_consumer: true }, ['site:read', 'scrapeJob:read']);
+      expect(await reader.scrapeOperatorAccess({ read: true })).to.deep.equal({
+        allowed: true, reason: 'granted', clientId: 'client-1', consumerId: 'consumer-1',
+      });
+      expect(await reader.scrapeOperatorAccess()).to.deep.equal({
+        allowed: false, reason: 'missing-capability', clientId: 'client-1', consumerId: 'consumer-1',
+      });
+
+      const writer = utilFor({ is_s2s_consumer: true }, ['scrapeJob:write']);
+      expect((await writer.scrapeOperatorAccess()).allowed).to.be.true;
+      expect((await writer.scrapeOperatorAccess({ read: true })).allowed).to.be.false;
+    });
+
+    it('denies an org member, even an LLMO administrator, without a consumer lookup', async () => {
+      const util = utilFor({ is_admin: false, is_llmo_administrator: true });
+      expect(await util.scrapeOperatorAccess()).to.deep.equal({ allowed: false, reason: 'not-operator' });
+      expect((await util.scrapeOperatorAccess({ read: true })).allowed).to.be.false;
+      expect(findConsumer).to.not.have.been.called;
+    });
+  });
+
   // Pins the current semantics (LLMO-8807 owns any change): unlike hasOrgCapability, a
   // missing wrapper marker on an enrolled session reads as "the wrapper confirmed".
   describe('hasLlmoAdminCapability', () => {

@@ -14,6 +14,8 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 
+import { outboundDns } from '../../src/support/outbound-destination.js';
+
 describe('ConsentBannerController', () => {
   let sandbox;
   let mockContext;
@@ -21,9 +23,14 @@ describe('ConsentBannerController', () => {
   let mockScrapeClient;
   let mockS3;
   let mockFetch;
+  let lookupAll;
 
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
+
+    // Unit runs must never resolve real names.
+    lookupAll = sandbox.stub(outboundDns, 'lookupAll')
+      .resolves([{ address: '93.184.216.34', family: 4 }]);
 
     mockScrapeClient = {
       createScrapeJob: sandbox.stub(),
@@ -52,6 +59,7 @@ describe('ConsentBannerController', () => {
     mockContext = {
       log: {
         info: sandbox.stub(),
+        warn: sandbox.stub(),
         error: sandbox.stub(),
       },
       env: {
@@ -307,7 +315,7 @@ describe('ConsentBannerController', () => {
       const response = await consentBannerController.takeScreenshots(requestContext);
 
       expect(response.status).to.equal(400);
-      expect(response.headers.get('x-error')).to.include('No valid URL provided: null');
+      expect(response.headers.get('x-error')).to.equal('No valid URL provided');
       expect(mockScrapeClient.createScrapeJob).to.not.have.been.called;
     });
 
@@ -335,7 +343,45 @@ describe('ConsentBannerController', () => {
       const response = await consentBannerController.takeScreenshots(requestContext);
 
       expect(response.status).to.equal(400);
-      expect(response.headers.get('x-error')).to.include('No valid URL provided: not-a-valid-url');
+      // The 400 does not echo request input back.
+      expect(response.headers.get('x-error')).to.equal('No valid URL provided');
+      expect(mockScrapeClient.createScrapeJob).to.not.have.been.called;
+    });
+
+    // LLMO-8164: same scrape pipeline as /tools/scrape/jobs.
+    it('rejects an internal-only host before creating a job, without a DNS lookup', async () => {
+      const response = await consentBannerController.takeScreenshots({
+        data: { url: 'https://data-svc.internal/admin' },
+      });
+
+      expect(response.status).to.equal(400);
+      expect(response.headers.get('x-error')).to.equal(
+        'Invalid request: URL must be a public http(s) destination',
+      );
+      expect(lookupAll).to.not.have.been.called;
+      expect(mockScrapeClient.createScrapeJob).to.not.have.been.called;
+      expect(mockContext.log.warn).to.have.been.calledWithMatch(/reason=non-public-hostname/);
+    });
+
+    it('rejects a public name that resolves to a private address', async () => {
+      lookupAll.resolves([{ address: '10.0.0.7', family: 4 }]);
+      const response = await consentBannerController.takeScreenshots({
+        data: { url: 'https://rebind.example.com/' },
+      });
+
+      expect(response.status).to.equal(400);
+      expect(mockScrapeClient.createScrapeJob).to.not.have.been.called;
+    });
+
+    it('returns a retryable 503 on a transient resolver failure', async () => {
+      lookupAll.rejects(Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }));
+      const response = await consentBannerController.takeScreenshots({
+        data: { url: 'https://flaky.example.com/' },
+      });
+
+      expect(response.status).to.equal(503);
+      expect(response.headers.get('x-error')).to.equal('Could not resolve the URL; retry later');
+      expect(response.headers.get('retry-after')).to.equal('5');
       expect(mockScrapeClient.createScrapeJob).to.not.have.been.called;
     });
 

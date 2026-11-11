@@ -16,6 +16,7 @@ import { POSTGRES_CONTAINER } from './setup.js';
 
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import { scrapeJobAgeFixture } from './seed-data/scrape-job-age.js';
+import { scrapeArtifactJobsFixture } from './seed-data/scrape-artifact-jobs.js';
 import { IT_BRAND24_PROJECT_ID } from '../env.js';
 import {
   ABV_CONSUMER_ID,
@@ -172,6 +173,10 @@ export async function seedScrapeJobAgeFixture() {
   const { jobs, urls } = scrapeJobAgeFixture();
   await insertRows('scrape_jobs', jobs);
   await insertRows('scrape_urls', urls);
+}
+
+export async function seedScrapeArtifactJobsFixture() {
+  await insertRows('scrape_jobs', scrapeArtifactJobsFixture(), { batch: true });
 }
 
 export async function seedAliasReconciliationPlanFixture() {

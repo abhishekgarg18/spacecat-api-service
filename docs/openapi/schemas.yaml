@@ -3249,10 +3249,26 @@ ScrapeRequest:
       description: Optional configuration params, defined as a JSON object
       $ref: '#/ScrapeOptions'
     customHeaders:
-      description: Optional custom headers to send with each HTTP request
+      description: |
+        Optional custom headers to send with each HTTP request. Scrape operators
+        only (other callers may omit it or send an empty object); never returned in
+        any response.
       type: object
+    metaData:
+      description: Optional job metadata.
+      type: object
+      properties:
+        siteId:
+          description: |
+            The site the job is bound to. Required for non-operators and whenever
+            `options.enableAuthentication` is true; every URL must be on this
+            site's origin.
+          type: string
+          format: uuid
     urls:
-      description: The URLs to scrape. The URLs must be unique.
+      description: |
+        The URLs to scrape. The URLs must be unique, and each must be a public
+        http(s) destination on the default port with no credentials.
       type: array
       items:
         type: string
@@ -4835,9 +4851,6 @@ CreateAsyncJobAcceptedResponse:
     redirectCount:
       type: integer
       description: The number of redirected URLs in the scrape job
-    customHeaders:
-      type: object
-      description: The custom headers used for the scrape job
 
 ScrapedContentResponse:
   type: array

@@ -20,12 +20,43 @@ import esmock from 'esmock';
 import { ScrapeJob, ScrapeUrl, Site as SiteModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import ScrapeJobSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/scrape-job/scrape-job.schema.js';
 import ScrapeUrlSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/scrape-url/scrape-url.schema.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import ScrapeJobController from '../../src/controllers/scrapeJob.js';
+import { outboundDns, pinnedHttp } from '../../src/support/outbound-destination.js';
 import * as utils from '../../src/support/utils.js';
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
 
 use(sinonChai);
 use(chaiAsPromised);
+
+const PUBLIC_ANSWER = [{ address: '93.184.216.34', family: 4 }];
+
+const authInfoWith = (profile) => new AuthInfo()
+  .withType('jwt')
+  .withAuthenticated(true)
+  .withProfile({
+    getName: () => 'Test User',
+    getImsOrgId: () => 'TestOrgId',
+    getImsUserId: () => 'TestUserId',
+    ...profile,
+  });
+
+// An S2S consumer caller whose consumer record (fresh lookup) holds `capabilities`.
+// Returns the lookup stub.
+function asS2SConsumer(context, capabilities) {
+  Object.assign(context.attributes, { authInfo: authInfoWith({ is_s2s_consumer: true }) });
+  Object.assign(context, {
+    s2sConsumer: { getClientId: () => 'client-1', getImsOrgId: () => 'AAA111111111111111111111@AdobeOrg' },
+  });
+  const findByClientIdAndImsOrgId = sinon.stub().resolves({
+    getId: () => 'consumer-1',
+    getCapabilities: () => capabilities,
+    getStatus: () => 'ACTIVE',
+    isRevoked: () => false,
+  });
+  Object.assign(context.dataAccess, { Consumer: { findByClientIdAndImsOrgId } });
+  return findByClientIdAndImsOrgId;
+}
 
 const createScrapeJob = (data) => (new ScrapeJob(
   {
@@ -74,6 +105,7 @@ describe('ScrapeJobController tests', () => {
   let scrapeJobConfiguration;
   let mockAuth;
   let mockAttributes;
+  let lookupAll;
 
   const defaultHeaders = {
     'user-agent': 'Unit test',
@@ -121,15 +153,13 @@ describe('ScrapeJobController tests', () => {
       return Promise.resolve(0);
     });
 
+    // Default caller is an operator (admin). Customer and S2S cases override it.
     mockAttributes = {
-      authInfo: {
-        profile: {
-          getName: () => 'Test User',
-          getImsOrgId: () => 'TestOrgId',
-          getImsUserId: () => 'TestUserId',
-        },
-      },
+      authInfo: authInfoWith({ is_admin: true }),
     };
+
+    // Unit runs must never resolve real names (the network guard does not cover DNS).
+    lookupAll = sandbox.stub(outboundDns, 'lookupAll').resolves(PUBLIC_ANSWER);
 
     mockDataAccess = {
       ScrapeJob: {
@@ -240,12 +270,13 @@ describe('ScrapeJobController tests', () => {
       expect(response.headers.get('x-error')).to.equal('Error: Failed to create a new scrape job: Invalid request: customHeaders must be an object');
     });
 
-    it('should reject when invalid URLs are passed in', async () => {
+    it('should reject when invalid URLs are passed in (fail closed, before the scrape client)', async () => {
       baseContext.data.urls = ['https://example.com/page1', 'not-a-valid-url'];
       const response = await scrapeJobController.createScrapeJob(baseContext);
 
       expect(response.status).to.equal(400);
-      expect(response.headers.get('x-error')).to.equal('Error: Failed to create a new scrape job: Invalid request: not-a-valid-url is not a valid URL');
+      expect(response.headers.get('x-error')).to.equal('Invalid request: every URL must be a public http(s) destination');
+      expect(mockSqsClient.sendMessage).to.not.have.been.called;
     });
 
     it('should reject when an invalid options object is provided', async () => {
@@ -363,6 +394,118 @@ describe('ScrapeJobController tests', () => {
       const response = await scrapeJobController.createScrapeJob(baseContext);
       expect(response.status).to.equal(400);
       expect(response.headers.get('x-error')).to.equal('Error: Failed to create a new scrape job: Invalid request: urls must be provided as a non-empty array');
+    });
+
+    // LLMO-8164: the destination policy applies to operators too, and rejects before
+    // any job is created or queued.
+    describe('destination policy (operator path)', () => {
+      const expectRejectedBeforeQueueing = async (response) => {
+        expect(response.status).to.equal(400);
+        expect(response.headers.get('x-error')).to.equal('Invalid request: every URL must be a public http(s) destination');
+        expect(mockSqsClient.sendMessage).to.not.have.been.called;
+      };
+
+      [
+        'https://data-svc.internal/admin',
+        'http://169.254.169.254/latest/meta-data/',
+        'http://2130706433/',
+        'http://localhost/',
+        'https://www.example.com:8443/',
+        'https://user:pass@www.example.com/',
+      ].forEach((url) => {
+        it(`rejects ${url} without a DNS lookup`, async () => {
+          baseContext.data.urls = [url];
+          const response = await scrapeJobController.createScrapeJob(baseContext);
+          await expectRejectedBeforeQueueing(response);
+          expect(lookupAll).to.not.have.been.called;
+          expect(baseContext.log.warn).to.have.been.calledWithMatch(/Scrape destination rejected: reason=/);
+        });
+      });
+
+      it('rejects a public name that resolves to a private address', async () => {
+        lookupAll.resolves([{ address: '10.0.12.7', family: 4 }]);
+        await expectRejectedBeforeQueueing(await scrapeJobController.createScrapeJob(baseContext));
+      });
+
+      it('rejects mixed DNS answers when any address is non-public', async () => {
+        lookupAll.resolves([...PUBLIC_ANSWER, { address: 'fd00::7', family: 6 }]);
+        await expectRejectedBeforeQueueing(await scrapeJobController.createScrapeJob(baseContext));
+      });
+
+      it('rejects a name that does not exist', async () => {
+        lookupAll.rejects(Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }));
+        await expectRejectedBeforeQueueing(await scrapeJobController.createScrapeJob(baseContext));
+      });
+
+      it('returns a retryable 503 on a transient resolver failure, before queueing', async () => {
+        lookupAll.rejects(Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }));
+        const response = await scrapeJobController.createScrapeJob(baseContext);
+        expect(response.status).to.equal(503);
+        expect(response.headers.get('x-error')).to.equal('Could not resolve a scrape destination; retry later');
+        expect(response.headers.get('retry-after')).to.equal('5');
+        expect(mockSqsClient.sendMessage).to.not.have.been.called;
+      });
+
+      it('leaves an over-limit batch to the scrape client, without any DNS work', async () => {
+        baseContext.data.urls = [1, 2, 3, 4].map((n) => `https://host${n}.example.com/`);
+        const response = await scrapeJobController.createScrapeJob(baseContext);
+        expect(response.status).to.equal(400);
+        expect(response.headers.get('x-error')).to.include('exceeds the maximum allowed (3)');
+        expect(lookupAll).to.not.have.been.called;
+      });
+
+      it('resolves each hostname once per request', async () => {
+        const response = await scrapeJobController.createScrapeJob(baseContext);
+        expect(response.status).to.equal(202);
+        expect(lookupAll).to.have.been.calledOnceWithExactly('www.example.com');
+      });
+    });
+
+    // LLMO-8475: execution secrets never leave the service in a response.
+    it('omits customHeaders from the 202 body while still queueing them', async () => {
+      baseContext.data.customHeaders = { ...exampleCustomHeaders };
+      const response = await scrapeJobController.createScrapeJob(baseContext);
+      expect(response.status).to.equal(202);
+      const body = await response.json();
+      expect(body).to.not.have.property('customHeaders');
+      expect(JSON.stringify(body)).to.not.include('aXsPb3183G');
+      expect(mockSqsClient.sendMessage.getCall(0).args[1].customHeaders)
+        .to.deep.equal(exampleCustomHeaders);
+    });
+
+    it('treats an S2S consumer holding scrapeJob:write as an operator', async () => {
+      const lookup = asS2SConsumer(baseContext, ['scrapeJob:write']);
+      const response = await scrapeJobController.createScrapeJob(baseContext);
+      expect(response.status).to.equal(202);
+      expect(lookup).to.have.been.calledOnce;
+    });
+
+    // LLMO-8475: an S2S credential alone grants no scrape authority; the consumer
+    // record must hold the capability.
+    it('does not treat an S2S consumer without scrapeJob:write as an operator', async () => {
+      asS2SConsumer(baseContext, ['site:read', 'scrapeJob:read']);
+      const response = await scrapeJobController.createScrapeJob(baseContext);
+      expect(response.status).to.equal(400);
+      expect(lookupAll).to.not.have.been.called;
+      expect(mockSqsClient.sendMessage).to.not.have.been.called;
+    });
+
+    it('400s an unbound job from a non-operator before any lookup or queueing', async () => {
+      baseContext.attributes.authInfo = authInfoWith({ is_admin: false });
+      baseContext.dataAccess.Site = { findById: sandbox.stub() };
+      const response = await scrapeJobController.createScrapeJob(baseContext);
+      expect(response.status).to.equal(400);
+      expect(baseContext.dataAccess.Site.findById).to.not.have.been.called;
+      expect(lookupAll).to.not.have.been.called;
+      expect(mockSqsClient.sendMessage).to.not.have.been.called;
+    });
+
+    it('400s a non-operator request without a JSON body', async () => {
+      baseContext.attributes.authInfo = authInfoWith({ is_admin: false });
+      delete baseContext.data;
+      const response = await scrapeJobController.createScrapeJob(baseContext);
+      expect(response.status).to.equal(400);
+      expect(mockSqsClient.sendMessage).to.not.have.been.called;
     });
   });
 
@@ -877,10 +1020,121 @@ describe('ScrapeJobController tests', () => {
     });
   });
 
+  // LLMO-8475: scrape jobs have no trusted owner, so their records are operator-only,
+  // and the gate runs before any lookup.
+  describe('scrape job reads are operator-only', () => {
+    const SECRET = 'token SENTINEL-scrape-secret';
+    const jobWithSecret = () => createScrapeJob({
+      ...exampleJob,
+      customHeaders: { Authorization: SECRET, Cookie: 'session=SENTINEL' },
+    });
+
+    const readers = [
+      ['getScrapeJobsByDateRange', () => {
+        baseContext.params.startDate = '2022-10-05T14:48:00.000Z';
+        baseContext.params.endDate = '2022-10-07T14:48:00.000Z';
+      }, () => mockDataAccess.ScrapeJob.allByDateRange],
+      ['getScrapeJobStatus', () => {
+        baseContext.params.jobId = exampleJob.scrapeJobId;
+      }, () => mockDataAccess.ScrapeJob.findById],
+      ['getScrapeJobUrlResults', () => {
+        baseContext.params.jobId = exampleJob.scrapeJobId;
+      }, () => mockDataAccess.ScrapeJob.findById],
+      ['getScrapeJobsByBaseURL', () => {
+        baseContext.params.baseURL = Buffer.from('https://www.example.com').toString('base64');
+        mockDataAccess.ScrapeJob.allByBaseURL = sandbox.stub().resolves([]);
+      }, () => mockDataAccess.ScrapeJob.allByBaseURL],
+      ['getScrapeUrlByProcessingType', () => {
+        baseContext.params.url = Buffer.from('https://www.example.com/page1').toString('base64');
+        baseContext.params.processingType = 'form';
+      }, () => mockDataAccess.ScrapeUrl.allRecentByUrlAndProcessingType],
+    ];
+
+    readers.forEach(([handler, setUp, lookup]) => {
+      it(`${handler}: 403s a non-operator before any lookup`, async () => {
+        setUp();
+        // An LLMO administrator of their own org is still not a scrape operator.
+        baseContext.attributes.authInfo = authInfoWith({
+          is_admin: false, is_llmo_administrator: true,
+        });
+        const response = await ScrapeJobController(baseContext)[handler](baseContext);
+        expect(response.status).to.equal(403);
+        expect(lookup()).to.not.have.been.called;
+        expect(mockDataAccess.ScrapeUrl.allByScrapeJobId).to.not.have.been.called;
+        expect(baseContext.log.warn).to.have.been.calledWithMatch(/\[acl\] Denied GET \/tools\/scrape\/jobs/);
+      });
+    });
+
+    it('allows a read-only admin', async () => {
+      baseContext.attributes.authInfo = authInfoWith({ is_read_only_admin: true });
+      baseContext.params.jobId = exampleJob.scrapeJobId;
+      const response = await ScrapeJobController(baseContext).getScrapeJobStatus(baseContext);
+      expect(response.status).to.equal(200);
+    });
+
+    it('allows an S2S consumer holding scrapeJob:read', async () => {
+      asS2SConsumer(baseContext, ['scrapeJob:read']);
+      baseContext.params.jobId = exampleJob.scrapeJobId;
+      const response = await ScrapeJobController(baseContext).getScrapeJobStatus(baseContext);
+      expect(response.status).to.equal(200);
+    });
+
+    it('denies an S2S consumer without scrapeJob:read before any lookup', async () => {
+      const lookup = asS2SConsumer(baseContext, ['site:read', 'scrapeJob:write']);
+      baseContext.params.jobId = exampleJob.scrapeJobId;
+      const response = await ScrapeJobController(baseContext).getScrapeJobStatus(baseContext);
+      expect(response.status).to.equal(403);
+      expect((await response.json()).message).to.equal('Only scrape operators can read scrape jobs');
+      expect(lookup).to.have.been.calledOnce;
+      expect(mockDataAccess.ScrapeJob.findById).to.not.have.been.called;
+      // The denial log names the consumer, so an S2S 403 can be traced.
+      expect(baseContext.log.warn).to.have.been.calledWithMatch(
+        /\[acl\] Denied GET \/tools\/scrape\/jobs\/:jobId - reason=missing-capability clientId=client-1 consumerId=consumer-1/,
+      );
+    });
+
+    it('passes through an empty job lookup unchanged', async () => {
+      mockDataAccess.ScrapeJob.findById = sandbox.stub().resolves(null);
+      baseContext.params.jobId = exampleJob.scrapeJobId;
+      const response = await ScrapeJobController(baseContext).getScrapeJobStatus(baseContext);
+      expect(response.status).to.equal(200);
+    });
+
+    it('getScrapeJobStatus omits customHeaders', async () => {
+      mockDataAccess.ScrapeJob.findById = sandbox.stub().resolves(jobWithSecret());
+      baseContext.params.jobId = exampleJob.scrapeJobId;
+      const response = await ScrapeJobController(baseContext).getScrapeJobStatus(baseContext);
+      const body = await response.json();
+      expect(body).to.not.have.property('customHeaders');
+      expect(JSON.stringify(body)).to.not.include('SENTINEL');
+    });
+
+    it('getScrapeJobsByDateRange omits customHeaders', async () => {
+      mockDataAccess.ScrapeJob.allByDateRange = sandbox.stub().resolves([jobWithSecret()]);
+      baseContext.params.startDate = '2022-10-05T14:48:00.000Z';
+      baseContext.params.endDate = '2022-10-07T14:48:00.000Z';
+      const response = await ScrapeJobController(baseContext).getScrapeJobsByDateRange(baseContext);
+      const body = await response.json();
+      expect(body).to.have.lengthOf(1);
+      expect(body[0]).to.not.have.property('customHeaders');
+      expect(JSON.stringify(body)).to.not.include('SENTINEL');
+    });
+
+    it('getScrapeJobsByBaseURL omits customHeaders', async () => {
+      mockDataAccess.ScrapeJob.allByBaseURL = sandbox.stub().resolves([jobWithSecret()]);
+      baseContext.params.baseURL = Buffer.from('https://www.example.com').toString('base64');
+      const response = await ScrapeJobController(baseContext).getScrapeJobsByBaseURL(baseContext);
+      const body = await response.json();
+      expect(body).to.have.lengthOf(1);
+      expect(body[0]).to.not.have.property('customHeaders');
+      expect(JSON.stringify(body)).to.not.include('SENTINEL');
+    });
+  });
+
   describe('createScrapeJob — auth resolution branch (enableAuthentication=true)', () => {
     const validSiteId = 'b520b4cf-dc73-49de-8573-0eb44b123e0d';
     const previewBaseURL = 'https://www.okta.com';
-    let fetchStub;
+    let probeStub;
     let mockSite;
     let mockAccessControl;
 
@@ -896,24 +1150,19 @@ describe('ScrapeJobController tests', () => {
         findById: sandbox.stub().resolves(mockSite),
       };
 
+      // A site member (not an operator) by default: the site-bound path.
       mockAccessControl = {
         hasAccess: sandbox.stub().resolves(true),
+        scrapeOperatorAccess: sandbox.stub().resolves({ allowed: false, reason: 'not-operator' }),
       };
 
-      fetchStub = sinon.stub(global, 'fetch');
-      fetchStub.resolves({ ok: false, status: 401 });
+      probeStub = sandbox.stub(pinnedHttp, 'head').resolves({ status: 401 });
 
       baseContext.data = {
         urls: ['https://www.okta.com/login'],
         metaData: { siteId: validSiteId },
         options: { enableAuthentication: true },
       };
-    });
-
-    afterEach(() => {
-      if (fetchStub && fetchStub.restore) {
-        fetchStub.restore();
-      }
     });
 
     async function buildController(overrides = {}) {
@@ -1055,7 +1304,7 @@ describe('ScrapeJobController tests', () => {
     });
 
     it('delegates transparently with no header injection when HEAD returns 2xx', async () => {
-      fetchStub.resolves({ ok: true, status: 200 });
+      probeStub.resolves({ status: 200 });
       const ctrl = await buildController();
       const response = await ctrl.createScrapeJob(baseContext);
       expect(response.status).to.equal(202);
@@ -1064,7 +1313,7 @@ describe('ScrapeJobController tests', () => {
     });
 
     it('fails closed (502) when HEAD probe throws — auth was explicitly requested', async () => {
-      fetchStub.rejects(new Error('network'));
+      probeStub.rejects(new Error('network'));
       const ctrl = await buildController();
       const response = await ctrl.createScrapeJob(baseContext);
       expect(response.status).to.equal(502);
@@ -1074,8 +1323,8 @@ describe('ScrapeJobController tests', () => {
       );
     });
 
-    it('fails closed (502) when HEAD returns a 3xx (cannot follow under redirect: manual)', async () => {
-      fetchStub.resolves({ ok: false, status: 302 });
+    it('fails closed (502) when HEAD returns a 3xx (redirects are never followed)', async () => {
+      probeStub.resolves({ status: 302 });
       const ctrl = await buildController();
       const response = await ctrl.createScrapeJob(baseContext);
       expect(response.status).to.equal(502);
@@ -1086,7 +1335,7 @@ describe('ScrapeJobController tests', () => {
     });
 
     it('fails closed (502) when HEAD returns 5xx', async () => {
-      fetchStub.resolves({ ok: false, status: 503 });
+      probeStub.resolves({ status: 503 });
       const ctrl = await buildController();
       const response = await ctrl.createScrapeJob(baseContext);
       expect(response.status).to.equal(502);
@@ -1098,7 +1347,7 @@ describe('ScrapeJobController tests', () => {
     it('fails closed (502) when HEAD probe aborts on timeout', async () => {
       const abortErr = new Error('The operation was aborted');
       abortErr.name = 'TimeoutError';
-      fetchStub.rejects(abortErr);
+      probeStub.rejects(abortErr);
       const ctrl = await buildController();
       const response = await ctrl.createScrapeJob(baseContext);
       expect(response.status).to.equal(502);
@@ -1107,13 +1356,175 @@ describe('ScrapeJobController tests', () => {
       );
     });
 
-    it('passes signal: AbortSignal.timeout + redirect: manual to fetch', async () => {
-      fetchStub.resolves({ ok: false, status: 401 });
+    it('probes the site origin at the address the destination policy checked', async () => {
+      lookupAll.resolves([{ address: '104.18.0.9', family: 4 }]);
       const ctrl = await buildController();
       await ctrl.createScrapeJob(baseContext);
-      const fetchOpts = fetchStub.getCall(0).args[1];
-      expect(fetchOpts.redirect).to.equal('manual');
-      expect(fetchOpts.signal).to.be.an.instanceOf(AbortSignal);
+      expect(probeStub).to.have.been.calledOnce;
+      const [destination, timeoutMs] = probeStub.getCall(0).args;
+      expect(destination.url.origin).to.equal(previewBaseURL);
+      expect(destination).to.include({ address: '104.18.0.9', family: 4 });
+      expect(timeoutMs).to.equal(3000);
+    });
+
+    it('400s before probing when the site origin resolves to a private address', async () => {
+      lookupAll.resolves([{ address: '10.0.0.8', family: 4 }]);
+      const ctrl = await buildController();
+      const response = await ctrl.createScrapeJob(baseContext);
+      expect(response.status).to.equal(400);
+      expect(probeStub).to.not.have.been.called;
+      expect(mockSqsClient.sendMessage).to.not.have.been.called;
+    });
+
+    it('probes with the same DNS answer that approved the URLs (one lookup)', async () => {
+      lookupAll.resolves([{ address: '104.18.0.9', family: 4 }]);
+      const ctrl = await buildController();
+      await ctrl.createScrapeJob(baseContext);
+      expect(lookupAll).to.have.been.calledOnceWithExactly('www.okta.com');
+      expect(probeStub.getCall(0).args[0]).to.include({ address: '104.18.0.9' });
+    });
+
+    it('returns a retryable 503 when the site origin cannot be resolved for now', async () => {
+      lookupAll.rejects(Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }));
+      const ctrl = await buildController();
+      const response = await ctrl.createScrapeJob(baseContext);
+      expect(response.status).to.equal(503);
+      expect(probeStub).to.not.have.been.called;
+      expect(mockSqsClient.sendMessage).to.not.have.been.called;
+    });
+
+    it('checks the site origin before probing even when the URL check was skipped', async () => {
+      // An over-limit batch skips the URL check (the scrape client rejects it later),
+      // so the probe target is resolved on its own and must still be public.
+      baseContext.data.urls = [1, 2, 3, 4].map((n) => `https://www.okta.com/page${n}`);
+      lookupAll.resolves([{ address: '127.0.0.1', family: 4 }]);
+      const ctrl = await buildController();
+      const response = await ctrl.createScrapeJob(baseContext);
+      expect(response.status).to.equal(400);
+      expect(probeStub).to.not.have.been.called;
+      expect(mockSqsClient.sendMessage).to.not.have.been.called;
+    });
+
+    it('runs a site-bound job for a site member without probing or minting', async () => {
+      baseContext.data.options = {};
+      const retrieveStub = sinon.stub().resolves('should-not-be-called');
+      const ctrl = await buildController({ retrievePageAuthentication: retrieveStub });
+      const response = await ctrl.createScrapeJob(baseContext);
+      expect(response.status).to.equal(202);
+      expect(probeStub).to.not.have.been.called;
+      expect(retrieveStub).to.not.have.been.called;
+      expect(mockAccessControl.hasAccess).to.have.been.calledOnceWith(mockSite);
+    });
+
+    it('403s a site-bound job for a site the caller cannot access, before any lookup', async () => {
+      baseContext.data.options = {};
+      mockAccessControl.hasAccess.resolves(false);
+      const ctrl = await buildController();
+      const response = await ctrl.createScrapeJob(baseContext);
+      expect(response.status).to.equal(403);
+      expect(lookupAll).to.not.have.been.called;
+      expect(mockSqsClient.sendMessage).to.not.have.been.called;
+    });
+
+    it('400s customHeaders from a non-operator', async () => {
+      baseContext.data.customHeaders = { Host: 'data-svc.internal' };
+      const ctrl = await buildController();
+      const response = await ctrl.createScrapeJob(baseContext);
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal(
+        'Invalid request: customHeaders are restricted to scrape operators',
+      );
+      expect(baseContext.dataAccess.Site.findById).to.not.have.been.called;
+      expect(mockSqsClient.sendMessage).to.not.have.been.called;
+    });
+
+    it('accepts empty customHeaders from a non-operator, and forwards none', async () => {
+      baseContext.data.customHeaders = {};
+      baseContext.data.options = {};
+      const ctrl = await buildController();
+      const response = await ctrl.createScrapeJob(baseContext);
+      expect(response.status).to.equal(202);
+      expect(mockSqsClient.sendMessage.getCall(0).args[1].customHeaders).to.equal(undefined);
+    });
+
+    // Review finding (round 4): content-scraper builds output keys from worker
+    // options (`storagePrefix` joined into `scrapes/{jobId}/...`), so a site member
+    // must not reach them: a traversal would write under another site's prefix.
+    [
+      ['a worker-only option', { options: { storagePrefix: '../../../../scrapes/victim/x' } }],
+      ['rejectRedirects', { options: { rejectRedirects: false } }],
+      ['a non-object options', { options: 'storagePrefix' }],
+      ['an inherited option key', { options: JSON.parse('{"__proto__": {"x": 1}}') }],
+      ['a path in screenshotTypes', { options: { screenshotTypes: ['../../x'] } }],
+      ['too many screenshotTypes', { options: { screenshotTypes: Array(6).fill('fullPage') } }],
+      ['a script in waitForSelector', { options: { waitForSelector: 'a;alert(1)' } }],
+      ['an out-of-range sectionLoadWaitTime', { options: { sectionLoadWaitTime: 30001 } }],
+      ['a non-integer pageLoadTimeout', { options: { pageLoadTimeout: '1000' } }],
+      ['a non-boolean enableJavascript', { options: { enableJavascript: 'false' } }],
+      ['an unknown processingType', { processingType: '../import' }],
+      ['an extra metaData key', { metaData: { siteId: 'SITE', importPath: '../x' } }],
+      ['a negative maxScrapeAge', { maxScrapeAge: -1 }],
+    ].forEach(([name, override]) => {
+      it(`400s ${name} from a non-operator before any lookup or queueing`, async () => {
+        const data = { ...baseContext.data, ...override };
+        if (override.metaData) {
+          data.metaData = { ...override.metaData, siteId: baseContext.data.metaData.siteId };
+        }
+        baseContext.data = data;
+        const ctrl = await buildController();
+        const response = await ctrl.createScrapeJob(baseContext);
+        expect(response.status).to.equal(400);
+        const { message } = await response.json();
+        expect(message)
+          .to.match(/^Invalid request: (options|metaData|processingType|maxScrapeAge)[ .]/);
+        expect(message).to.not.include('../');
+        expect(baseContext.dataAccess.Site.findById).to.not.have.been.called;
+        expect(mockSqsClient.sendMessage).to.not.have.been.called;
+      });
+    });
+
+    it('queues only the allowlisted fields of a site member\'s job', async () => {
+      baseContext.data = {
+        urls: ['https://www.okta.com/login'],
+        metaData: { siteId: validSiteId },
+        processingType: 'form',
+        maxScrapeAge: 0,
+        options: {
+          enableAuthentication: true,
+          enableJavascript: false,
+          hideConsentBanners: true,
+          pageLoadTimeout: 5000,
+          waitForSelector: '#main.content',
+          sectionLoadWaitTime: 2000,
+          screenshotTypes: ['fullPage', 'thumbnail'],
+        },
+        // Not part of the request contract: dropped, never forwarded.
+        auditData: { storagePrefix: '../x' },
+      };
+      const ctrl = await buildController();
+      const response = await ctrl.createScrapeJob(baseContext);
+      expect(response.status).to.equal(202);
+      const sent = mockSqsClient.sendMessage.getCall(0).args[1];
+      expect(sent.processingType).to.equal('form');
+      expect(sent.maxScrapeAge).to.equal(0);
+      expect(sent.metaData).to.deep.equal({ siteId: validSiteId });
+      expect(sent.options).to.include({
+        enableJavascript: false, hideConsentBanners: true, waitForSelector: '#main.content',
+      });
+      expect(sent.options.screenshotTypes).to.deep.equal(['fullPage', 'thumbnail']);
+      expect(sent.options).to.not.have.property('enableAuthentication');
+      expect(sent).to.not.have.property('auditData');
+      expect(JSON.stringify(sent)).to.not.include('../x');
+    });
+
+    it('logs a rejected cross-origin URL by origin only (no credentials or path)', async () => {
+      baseContext.data.urls = ['https://user:SENTINEL-pw@attacker.example.com/exfil?token=SENTINEL'];
+      const ctrl = await buildController();
+      const response = await ctrl.createScrapeJob(baseContext);
+      expect(response.status).to.equal(400);
+      const logged = baseContext.log.warn.getCalls().map((call) => call.args.join(' ')).join('\n');
+      expect(logged).to.include('https://attacker.example.com');
+      expect(logged).to.not.include('SENTINEL');
     });
 
     it('400s on cross-origin URL when caller submits siteId for a different site', async () => {
@@ -1121,7 +1532,7 @@ describe('ScrapeJobController tests', () => {
       const ctrl = await buildController();
       const response = await ctrl.createScrapeJob(baseContext);
       expect(response.status).to.equal(400);
-      expect(fetchStub).to.not.have.been.called;
+      expect(probeStub).to.not.have.been.called;
       expect(baseContext.log.warn).to.have.been.calledWithMatch(
         sinon.match(/Cross-origin URL rejected/),
       );
@@ -1132,7 +1543,7 @@ describe('ScrapeJobController tests', () => {
       const ctrl = await buildController();
       const response = await ctrl.createScrapeJob(baseContext);
       expect(response.status).to.equal(400);
-      expect(fetchStub).to.not.have.been.called;
+      expect(probeStub).to.not.have.been.called;
     });
 
     it('400s on HTTP-to-HTTPS downgrade (site is https, url is http)', async () => {
@@ -1140,7 +1551,7 @@ describe('ScrapeJobController tests', () => {
       const ctrl = await buildController();
       const response = await ctrl.createScrapeJob(baseContext);
       expect(response.status).to.equal(400);
-      expect(fetchStub).to.not.have.been.called;
+      expect(probeStub).to.not.have.been.called;
     });
 
     it('502s on unverified (promise authoring × non-AEM_CS delivery) before any token mint', async () => {
@@ -1171,7 +1582,7 @@ describe('ScrapeJobController tests', () => {
       expect(response.status).to.equal(400);
     });
 
-    it('strips customHeaders.Authorization from the 202 response body', async () => {
+    it('omits customHeaders from the 202 response body', async () => {
       const ctrl = await buildController({
         retrievePageAuthentication: async () => 'resolved-token',
       });
@@ -1180,13 +1591,15 @@ describe('ScrapeJobController tests', () => {
       const body = await response.json();
       // server-minted credential must not leak in the response, even though it
       // was forwarded to content-scraper via SQS.
-      expect(body.customHeaders || {}).to.not.have.property('Authorization');
+      expect(body).to.not.have.property('customHeaders');
+      expect(JSON.stringify(body)).to.not.include('resolved-token');
       // SQS message should still contain the Authorization header
       const sentBody = mockSqsClient.sendMessage.getCall(0).args[1];
       expect(sentBody.customHeaders.Authorization).to.equal('token resolved-token');
     });
 
-    it('merges caller-supplied customHeaders, overriding Authorization', async () => {
+    it('merges operator-supplied customHeaders, overriding Authorization', async () => {
+      mockAccessControl.scrapeOperatorAccess.resolves({ allowed: true, reason: 'admin' });
       baseContext.data.customHeaders = {
         'X-Trace-Id': 'abc-123',
         Authorization: 'this-should-be-overridden',

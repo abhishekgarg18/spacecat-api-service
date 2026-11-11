@@ -30,6 +30,7 @@ import {
   resolveSubjectGroupIds,
 } from './state-access-mapping-utils.js';
 import routeFacsCapabilities from '../routes/facs-capabilities.js';
+import { CAP_SCRAPE_JOB_READ, CAP_SCRAPE_JOB_WRITE } from '../routes/capability-constants.js';
 
 const ANONYMOUS_ENDPOINTS = [
   // NOTE: no `GET /slack/events` — the route was removed (VULN-39365). Slack only ever POSTs,
@@ -478,6 +479,39 @@ export default class AccessControlUtil {
       }
     }
     return result(false, 'missing-capability');
+  }
+
+  /**
+   * Whether the caller is a scrape operator (LLMO-8475). Scrape jobs record no trusted
+   * owner site, so only operators may run free-form jobs, read job records, or download
+   * job-keyed artifacts that are not otherwise bound to a site. Operators are:
+   * - an admin, or a read-only admin when `read` is true;
+   * - an S2S admin;
+   * - an S2S consumer whose consumer record holds `scrapeJob:read` (`read`) or
+   *   `scrapeJob:write`, checked with a fresh lookup (`hasS2SCapability`).
+   *
+   * Being an S2S consumer is a credential type, not a capability (CLAUDE.md rule 13),
+   * and some routes that reach scrape artifacts (e.g. `GET /sites/:siteId/files`) only
+   * require `site:read` at the wrapper, so the capability is checked on every call.
+   *
+   * @param {{read?: boolean}} [options]
+   * @returns {Promise<{ allowed: boolean, reason: string,
+   *   consumerId: (string|undefined), clientId: (string|undefined) }>} `reason` is
+   *   `admin`, `s2s-admin`, `not-operator`, or a `hasS2SCapability` reason.
+   */
+  async scrapeOperatorAccess({ read = false } = {}) {
+    if (read ? this.hasAdminReadAccess() : this.hasAdminAccess()) {
+      return { allowed: true, reason: 'admin' };
+    }
+    if (this.hasS2SAdminAccess() === true) {
+      return { allowed: true, reason: 's2s-admin' };
+    }
+    if (this.authInfo.isS2SConsumer?.() !== true) {
+      return { allowed: false, reason: 'not-operator' };
+    }
+    return read
+      ? this.hasS2SCapability(CAP_SCRAPE_JOB_READ)
+      : this.hasS2SCapability(CAP_SCRAPE_JOB_WRITE);
   }
 
   /**
