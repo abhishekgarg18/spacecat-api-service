@@ -1,3 +1,16 @@
+# [1.945.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.944.0...v1.945.0) (2026-11-11)
+
+
+### Bug Fixes
+
+* **deps:** bump Semrush RBAC client to 0.1.0 ([#453](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/453)) ([43acc81](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/43acc81d63a663baf18d6a3aa525c043541ee09d)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
+
+### Features
+
+* **llmo:** add count-based brand sentiment comparison ([#441](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/441)) ([6171096](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6171096b640b8f7ff7b72ff998fd443320e2fc43)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+* **llmo:** queue Semrush role-sync retries for saved brand grants (LLMO-9009) ([#373](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/373)) ([bb2659e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/bb2659eb55d2a59a35da3a35dddf3cbe1a17a176)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity) [#275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/275) [#442](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/442) [#443](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/443) [#447](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/447) [Adobe-AEM-Sites/spacecat-fulfillment-worker#17](https://github.com/Adobe-AEM-Sites/spacecat-fulfillment-worker/issues/17) [#16](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/16) [#275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/275) [#275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/275) [#275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/275) [#275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/275) [#17](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/17) [auth-service#12](https://github.com/auth-service/issues/12) [#275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/275) [#442](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/442)
+
 # [1.944.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.8...v1.944.0) (2026-11-11)
 
 
