@@ -14,6 +14,7 @@ import { expect } from 'chai';
 import {
   buildSentimentOverviewPayload,
   transformSentimentOverviewResponse,
+  transformBrandSentimentDistribution,
   SENTIMENT_COLORS,
 } from '../../../../src/support/elements/definitions/sentiment-overview.js';
 import {
@@ -42,6 +43,100 @@ function findProjectFilterVal(payload) {
 }
 
 describe('sentiment-overview definitions', () => {
+  describe('brand distribution', () => {
+    it('uses overlapping prompt buckets, not mentions or distinct prompt totals', () => {
+      const result = transformBrandSentimentDistribution('Lovesac', RAW_SENTIMENT_WEEK, 'prompts');
+      expect(result.counts).to.deep.equal(SENTIMENT_PROMPT_COUNTS);
+      expect(result.sentimentTotal).to.equal(SENTIMENT_PROMPTS_TOTAL);
+      expect(result.positivePercentage).to.equal((165 / 380) * 100);
+      expect(result.neutralPercentage).to.equal((208 / 380) * 100);
+      expect(result.negativePercentage).to.equal((7 / 380) * 100);
+    });
+
+    it('preserves confirmed zero counts as unknown percentages', () => {
+      const result = transformBrandSentimentDistribution('Lovesac', { blocks: { data: [] } }, 'prompts');
+      expect(result.sentimentTotal).to.equal(0);
+      expect(result.positivePercentage).to.equal(null);
+      expect(result.neutralPercentage).to.equal(null);
+      expect(result.negativePercentage).to.equal(null);
+    });
+
+    it('selects raw mention counts independently of the prompt-based percentages', () => {
+      const result = transformBrandSentimentDistribution('Lovesac', RAW_SENTIMENT_WEEK, 'mentions');
+      expect(result.counts).to.deep.equal(SENTIMENT_MENTION_COUNTS);
+      expect(result.sentimentTotal).to.equal(SENTIMENT_MENTIONS_TOTAL);
+      expect(result.positivePercentage)
+        .to.equal((SENTIMENT_MENTION_COUNTS.positive / SENTIMENT_MENTIONS_TOTAL) * 100);
+    });
+
+    it('sums repeated sentiment buckets across periods for both count bases', () => {
+      const raw = {
+        blocks: {
+          data: [
+            ...RAW_SENTIMENT_WEEK.blocks.data,
+            ...RAW_SENTIMENT_WEEK.blocks.data.map((row) => ({ ...row, bar: '2026-09-14' })),
+          ],
+        },
+      };
+      for (const [metric, expected] of [
+        ['prompts', SENTIMENT_PROMPT_COUNTS],
+        ['mentions', SENTIMENT_MENTION_COUNTS],
+      ]) {
+        const result = transformBrandSentimentDistribution('Lovesac', raw, metric);
+        expect(result.counts).to.deep.equal({
+          positive: expected.positive * 2,
+          neutral: expected.neutral * 2,
+          negative: expected.negative * 2,
+        });
+        const total = (expected.positive + expected.neutral + expected.negative) * 2;
+        expect(result.sentimentTotal).to.equal(total);
+        expect(result.positivePercentage).to.equal(((expected.positive * 2) / total) * 100);
+        expect(result.neutralPercentage).to.equal(((expected.neutral * 2) / total) * 100);
+        expect(result.negativePercentage).to.equal(((expected.negative * 2) / total) * 100);
+      }
+    });
+
+    it('rejects missing prompt counts rather than substituting mention values', () => {
+      expect(() => transformBrandSentimentDistribution('Lovesac', {
+        blocks: { data: [{ legend: 'Positive', value: 44 }] },
+      }, 'prompts')).to.throw('Invalid selected counts');
+      expect(() => transformBrandSentimentDistribution('Lovesac', {
+        blocks: { data: [{ legend: 'Positive', value__prompts: 1.5 }] },
+      }, 'prompts')).to.throw('Invalid selected counts');
+      expect(() => transformBrandSentimentDistribution('Lovesac', {}, 'prompts'))
+        .to.throw('has no data array');
+    });
+
+    it('rejects malformed, negative and overflowing counts instead of returning partial totals', () => {
+      const invalid = [
+        null,
+        { legend: 'Other', value__prompts: 1 },
+        { legend: 'Positive', value__prompts: -1 },
+      ];
+      for (const row of invalid) {
+        expect(() => transformBrandSentimentDistribution('Lovesac', {
+          blocks: { data: [row] },
+        }, 'prompts')).to.throw('Invalid selected counts');
+      }
+      expect(() => transformBrandSentimentDistribution('Lovesac', {
+        blocks: {
+          data: [
+            { legend: 'Positive', value__prompts: Number.MAX_SAFE_INTEGER },
+            { legend: 'Positive', value__prompts: 1 },
+          ],
+        },
+      }, 'prompts')).to.throw('Invalid selected counts');
+      expect(() => transformBrandSentimentDistribution('Lovesac', {
+        blocks: {
+          data: [
+            { legend: 'Positive', value__prompts: Number.MAX_SAFE_INTEGER },
+            { legend: 'Neutral', value__prompts: 1 },
+          ],
+        },
+      }, 'prompts')).to.throw('exceeds the count limit');
+    });
+  });
+
   describe('buildSentimentOverviewPayload', () => {
     it('requests weekly server-side bucketing', () => {
       expect(buildSentimentOverviewPayload().auto_bucketing).to.equal('week');

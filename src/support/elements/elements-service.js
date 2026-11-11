@@ -80,6 +80,7 @@ import {
   transformPromptTopicsToFilterDimensions,
   buildSentimentOverviewPayload,
   transformSentimentOverviewResponse,
+  transformBrandSentimentDistribution,
   buildOwnedUrlsStatsPayload,
   buildOwnedUrlsTrendPayload,
   transformOwnedUrlsResponse,
@@ -1175,6 +1176,48 @@ export function createElementsService(transport, log) {
         metric: params?.metric,
         granularity: params?.granularity,
       });
+    },
+
+    async getSentimentLeaderboard(workspaceId, params) {
+      const deadline = Date.now() + 25_000;
+      const options = () => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new ElementsTimeoutError(25_000, 'Sentiment leaderboard exceeded its upstream budget');
+        }
+        return { timeoutMs: Math.min(12_000, remaining), maxRetries: 0 };
+      };
+      const discovery = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.TRENDS_MV,
+        buildMarketMentionsTrendPayload(params),
+        options(),
+      );
+      if (!Array.isArray(discovery?.blocks?.lines)) {
+        throw new ElementsTransportError(502, 'Sentiment comparison has no brand series');
+      }
+      const names = new Set([params.brandName]);
+      for (const line of discovery.blocks.lines) {
+        if (typeof line?.legend !== 'string' || !line.legend.trim()) {
+          throw new ElementsTransportError(502, 'Sentiment comparison has an invalid brand name');
+        }
+        names.add(line.legend.trim());
+      }
+      if (names.size > 25) {
+        throw new ElementsTransportError(502, 'Sentiment comparison exceeds the brand limit');
+      }
+      const rows = await mapWithConcurrency([...names], 5, async (brandName) => {
+        const raw = await transport.fetchElement(
+          workspaceId,
+          ELEMENT_IDS.SENTIMENT,
+          buildSentimentOverviewPayload({ ...params, brandName }),
+          options(),
+        );
+        return transformBrandSentimentDistribution(brandName, raw, params.metric);
+      }, { stopOnError: true });
+      rows.sort((a, b) => b.sentimentTotal - a.sentimentTotal
+        || (a.brand < b.brand ? -1 : Number(a.brand > b.brand)));
+      return { metric: params.metric, groupBy: 'brand', rows };
     },
 
     /**

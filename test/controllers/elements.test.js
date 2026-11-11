@@ -348,6 +348,7 @@ describe('ElementsController', () => {
       getMarketTrackingTrends: sandbox.stub().resolves({ weeklyTrends: [] }),
       getCompetitorSummary: sandbox.stub().resolves({ competitors: [] }),
       getSentimentOverview: sandbox.stub().resolves({ metric: 'prompts', weeklyTrends: [] }),
+      getSentimentLeaderboard: sandbox.stub().resolves({ metric: 'prompts', groupBy: 'brand', rows: [] }),
       getKpiHeadlines: sandbox.stub().resolves({
         shareOfVoice: { value: 0, comparisonValue: null },
         brandVisibility: { value: 0, comparisonValue: null },
@@ -3746,6 +3747,58 @@ describe('ElementsController', () => {
         const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&granularity=week');
         await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
         expect(serviceStub.getSentimentOverview.firstCall.args[1].granularity).to.equal('week');
+      });
+
+      it('sentiment comparison forwards only owned projects and keeps the original response path untouched', async () => {
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand');
+        const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({ metric: 'prompts', groupBy: 'brand', rows: [] });
+        expect(serviceStub.getSentimentOverview).not.to.have.been.called;
+        expect(serviceStub.getSentimentLeaderboard).to.have.been.calledOnceWithExactly(
+          SUB_WORKSPACE_ID,
+          sinon.match({
+            brandName: 'Adobe Brand',
+            projectIds: [PROJECT_ID_A],
+            metric: 'prompts',
+            startDate: '2026-09-03',
+            endDate: '2026-10-02',
+          }),
+        );
+      });
+
+      it('sentiment comparison refuses parent-workspace fallback without querying elements', async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+        });
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand');
+        const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(response.status).to.equal(404);
+        expect(serviceStub.getSentimentLeaderboard).not.to.have.been.called;
+      });
+
+      it('sentiment comparison denies a foreign organization before resolving or querying its workspace', async () => {
+        accessControlHasAccessStub.resolves(false);
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand');
+        const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(response.status).to.equal(403);
+        expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+        expect(serviceStub.getSentimentLeaderboard).not.to.have.been.called;
+        expect(serviceStub.getSentimentOverview).not.to.have.been.called;
+      });
+
+      it('sentiment comparison rejects foreign projects and conflicting time grouping', async () => {
+        const foreign = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand&projectId=99999999-9999-4999-8999-999999999999');
+        const foreignResponse = await ElementsController(foreign, fakeLog(), ENV)
+          .listSentimentOverview(foreign);
+        expect(foreignResponse.status).to.equal(403);
+        expect(await foreignResponse.text()).to.include('projectId not owned by this brand');
+        const conflicting = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand&granularity=week');
+        const conflictingResponse = await ElementsController(conflicting, fakeLog(), ENV)
+          .listSentimentOverview(conflicting);
+        expect(conflictingResponse.status).to.equal(400);
+        expect(await conflictingResponse.text()).to.include('groupBy cannot be combined with granularity');
+        expect(serviceStub.getSentimentLeaderboard).not.to.have.been.called;
       });
 
       it('sentiment-overview flags a suspect zero-basis bucket in explicit trends by its period', async () => {

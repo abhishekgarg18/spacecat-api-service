@@ -41,6 +41,152 @@ const INTENT_VALUES = Object.values(INTENT_VALUE);
 use(chaiAsPromised);
 use(sinonChai);
 
+describe('brand sentiment leaderboard', () => {
+  let sandbox;
+  let transport;
+  let service;
+  const params = {
+    brandName: 'Lovesac',
+    metric: 'prompts',
+    projectIds: ['project-a'],
+    model: 'openai',
+    startDate: '2026-09-01',
+    endDate: '2026-09-07',
+  };
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    transport = { fetchElement: sandbox.stub() };
+    service = createElementsService(transport);
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.TRENDS_MV).resolves({
+      blocks: { lines: [{ legend: 'Rival' }, { legend: ' Lovesac ' }, { legend: 'Rival' }] },
+    });
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SENTIMENT).resolves(RAW_SENTIMENT_WEEK);
+  });
+
+  afterEach(() => sandbox.restore());
+
+  it('discovers exact comparison names inside the authorized scope and reuses prompt counts', async () => {
+    const result = await service.getSentimentLeaderboard('ws-1', params);
+    expect(result).to.include({ metric: 'prompts', groupBy: 'brand' });
+    expect(result.rows.map((row) => row.brand)).to.deep.equal(['Lovesac', 'Rival']);
+    expect(result.rows[0].positivePercentage).to.equal((165 / 380) * 100);
+    expect(transport.fetchElement).to.have.been.calledThrice;
+    const sentimentCalls = transport.fetchElement.getCalls()
+      .filter((call) => call.args[1] === ELEMENT_IDS.SENTIMENT);
+    expect(sentimentCalls.map((call) => call.args[2].filters.advanced.filters
+      .find((filter) => filter.col === 'CBF_brand')?.val)).to.have.members(['Lovesac', 'Rival']);
+    for (const call of transport.fetchElement.getCalls()) {
+      const payload = call.args[2];
+      expect(payload.filters.simple).to.include({
+        start_date: params.startDate, end_date: params.endDate,
+      });
+      expect(JSON.stringify(payload.filters.advanced)).to.include('project-a');
+      expect(call.args[3]).to.include({ maxRetries: 0 });
+      expect(call.args[3].timeoutMs).to.be.at.most(12_000);
+    }
+  });
+
+  it('fails an invalid discovery response instead of reporting an empty leaderboard', async () => {
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.TRENDS_MV).resolves({});
+    await expect(service.getSentimentLeaderboard('ws-1', params))
+      .to.be.rejectedWith('has no brand series');
+    expect(transport.fetchElement).to.have.been.calledOnce;
+  });
+
+  [null, { legend: 42 }, { legend: ' ' }].forEach((line) => {
+    it(`rejects a malformed discovery entry: ${JSON.stringify(line)}`, async () => {
+      transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.TRENDS_MV).resolves({
+        blocks: { lines: [line] },
+      });
+      await expect(service.getSentimentLeaderboard('ws-1', params))
+        .to.be.rejectedWith('has an invalid brand name');
+      expect(transport.fetchElement).to.have.been.calledOnce;
+    });
+  });
+
+  it('orders larger totals first and exact brand names only break equal-total ties', async () => {
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.TRENDS_MV).resolves({
+      blocks: { lines: [{ legend: 'Zeta' }, { legend: 'Rival' }] },
+    });
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SENTIMENT)
+      .callsFake(async (_workspace, _element, payload) => {
+        const brand = payload.filters.advanced.filters.find((filter) => filter.col === 'CBF_brand').val;
+        return {
+          blocks: {
+            data: [{
+              legend: 'Positive', value__prompts: brand === 'Lovesac' ? 1 : 2,
+            }],
+          },
+        };
+      });
+    const result = await service.getSentimentLeaderboard('ws-1', params);
+    expect(result.rows.map((row) => [row.brand, row.sentimentTotal]))
+      .to.deep.equal([['Rival', 2], ['Zeta', 2], ['Lovesac', 1]]);
+  });
+
+  it('reduces per-call timeouts by elapsed time and stops at the shared deadline', async () => {
+    const now = sandbox.stub(Date, 'now').returns(0);
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.TRENDS_MV).callsFake(async () => {
+      now.returns(20_000);
+      return { blocks: { lines: [{ legend: 'Rival' }] } };
+    });
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SENTIMENT).callsFake(async () => {
+      now.returns(25_000);
+      return RAW_SENTIMENT_WEEK;
+    });
+    await expect(service.getSentimentLeaderboard('ws-1', params))
+      .to.be.rejectedWith('exceeded its upstream budget');
+    expect(transport.fetchElement).to.have.been.calledTwice;
+    expect(transport.fetchElement.secondCall.args[3])
+      .to.include({ timeoutMs: 5000, maxRetries: 0 });
+  });
+
+  it('limits concurrent sentiment calls to five across batches', async () => {
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.TRENDS_MV).resolves({
+      blocks: { lines: Array.from({ length: 7 }, (_, index) => ({ legend: `Rival ${index}` })) },
+    });
+    let active = 0;
+    let peak = 0;
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SENTIMENT).callsFake(async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active -= 1;
+      return RAW_SENTIMENT_WEEK;
+    });
+    const result = await service.getSentimentLeaderboard('ws-1', params);
+    expect(result.rows).to.have.lengthOf(8);
+    expect(peak).to.equal(5);
+    expect(active).to.equal(0);
+  });
+
+  it('does not launch queued sentiment calls after an upstream failure', async () => {
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.TRENDS_MV).resolves({
+      blocks: { lines: Array.from({ length: 7 }, (_, index) => ({ legend: `Rival ${index}` })) },
+    });
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SENTIMENT)
+      .onFirstCall().rejects(new Error('vendor failed'));
+    await expect(service.getSentimentLeaderboard('ws-1', params))
+      .to.be.rejectedWith('vendor failed');
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    const sentimentCalls = transport.fetchElement.getCalls()
+      .filter((call) => call.args[1] === ELEMENT_IDS.SENTIMENT);
+    expect(sentimentCalls).to.have.lengthOf(5);
+  });
+
+  it('bounds comparison fan-out instead of silently truncating the brand set', async () => {
+    transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.TRENDS_MV).resolves({
+      blocks: { lines: Array.from({ length: 25 }, (_, i) => ({ legend: `Rival ${i}` })) },
+    });
+    await expect(service.getSentimentLeaderboard('ws-1', params))
+      .to.be.rejectedWith('exceeds the brand limit');
+    expect(transport.fetchElement).to.have.been.calledOnce;
+  });
+});
+
 describe('createElementsService brand-wide response feed', () => {
   let sandbox;
   let transport;

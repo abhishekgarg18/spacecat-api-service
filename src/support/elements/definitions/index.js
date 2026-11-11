@@ -69,6 +69,7 @@ export {
 export {
   buildSentimentOverviewPayload,
   transformSentimentOverviewResponse,
+  transformBrandSentimentDistribution,
   normalizeSentimentMetric,
   SENTIMENT_METRICS,
 } from './sentiment-overview.js';

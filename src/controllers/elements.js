@@ -2606,12 +2606,23 @@ export default function ElementsController(context, log, env) {
   /* c8 ignore start -- LLMO-6300 POC endpoint; unit tests intentionally deferred */
   const listSentimentOverview = async (ctx) => {
     try {
-      const auth = await authorizeOrg(ctx);
+      const query = extractQuery(ctx, ['topic', 'category', 'categoryId']);
+      if (query.groupBy !== undefined && query.groupBy !== 'brand') {
+        return badRequest('groupBy must be brand when supplied');
+      }
+      if (query.groupBy && query.granularity !== undefined) {
+        return badRequest('groupBy cannot be combined with granularity');
+      }
+      if (query.groupBy && ['region', 'category', 'categoryId', 'tag', 'topic', 'intent', 'origin', 'source', 'type']
+        .some((key) => query[key] !== undefined)) {
+        return badRequest('Brand sentiment comparison supports date, model/platform and projectId filters only');
+      }
+      const auth = query.groupBy
+        ? await authorizeBrandSubWorkspace(ctx, log) : await authorizeOrg(ctx);
       if (auth.error) {
         return auth.error;
       }
       const { workspaceId, brand } = auth;
-      const query = extractQuery(ctx, ['topic', 'category', 'categoryId']);
       const unsupported = firstUnsupportedQueryKey(query, new Set(), RETIRED_METRIC_TAG_QUERY_KEYS);
       if (unsupported) {
         return badRequest(`Unsupported query parameter: ${unsupported}`);
@@ -2673,6 +2684,18 @@ export default function ElementsController(context, log, env) {
         source: query.source,
         granularity: granularityResult.granularity,
       };
+
+      if (query.groupBy) {
+        params.projectIds = projectIds.length ? projectIds
+          : brandSemrushProjects.map((project) => project.semrushProjectId).filter(hasText);
+        if (!params.projectIds.length) {
+          return ok({ metric: params.metric, groupBy: 'brand', rows: [] });
+        }
+        if (!hasText(params.brandName) || !params.brandName.trim()) {
+          return badRequest('A tracked brand name is required for sentiment comparison');
+        }
+        return ok(await service.getSentimentLeaderboard(workspaceId, params));
+      }
 
       const result = await service.getSentimentOverview(workspaceId, params);
       // The metric parse is deliberately permissive and this handler is

@@ -16474,7 +16474,7 @@ SerenityWorkspaceAccess:
 SerenityBrandPresenceSentimentOverview:
   description: |
     Brand sentiment for the Serenity (Semrush Elements-backed) brand presence
-    dashboard, sourced from the Semrush Sentiment element. Exactly one of two
+    dashboard, sourced from the Semrush Sentiment element. Exactly one of three
     shapes:
 
     - **Legacy** (no `granularity` query param) — exactly the original
@@ -16484,12 +16484,52 @@ SerenityBrandPresenceSentimentOverview:
       `week`) — `{ metric, granularity, trends, pointsTotal, pointsReturned,
       truncated }`; no `weeklyTrends`. Every `trends` row has the same keys for
       all three granularities.
+    - **Brand distribution** (`groupBy=brand`) — aggregate percentages and their
+      selected raw count basis per tracked brand, without time buckets.
 
     The values differ from the Postgres-backed legacy endpoint (Semrush metrics),
-    but `sentiment[]` ordering and colors are identical in both shapes.
+    but `sentiment[]` ordering and colors are identical in both time-series shapes.
   oneOf:
     - $ref: '#/SerenityBrandPresenceSentimentOverviewLegacy'
     - $ref: '#/SerenityBrandPresenceSentimentOverviewEnriched'
+    - $ref: '#/SerenityBrandSentimentDistribution'
+SerenityBrandSentimentDistribution:
+  type: object
+  additionalProperties: false
+  required: [metric, groupBy, rows]
+  properties:
+    metric:
+      type: string
+      enum: [prompts, mentions]
+    groupBy:
+      type: string
+      enum: [brand]
+    rows:
+      type: array
+      maxItems: 25
+      items:
+        $ref: '#/SerenityBrandSentimentDistributionRow'
+SerenityBrandSentimentDistributionRow:
+  type: object
+  additionalProperties: false
+  required: [brand, counts, sentimentTotal, positivePercentage, neutralPercentage, negativePercentage]
+  properties:
+    brand: { type: string }
+    counts:
+      type: object
+      additionalProperties: false
+      required: [positive, neutral, negative]
+      properties:
+        positive: { type: integer, minimum: 0 }
+        neutral: { type: integer, minimum: 0 }
+        negative: { type: integer, minimum: 0 }
+    sentimentTotal:
+      type: integer
+      minimum: 0
+      description: Sum of the three selected sentiment counts, not distinct prompts.
+    positivePercentage: { type: [number, 'null'], minimum: 0, maximum: 100 }
+    neutralPercentage: { type: [number, 'null'], minimum: 0, maximum: 100 }
+    negativePercentage: { type: [number, 'null'], minimum: 0, maximum: 100 }
 SerenityBrandPresenceSentimentOverviewLegacy:
   type: object
   additionalProperties: false

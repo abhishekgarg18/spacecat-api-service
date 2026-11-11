@@ -13,6 +13,7 @@
 import { buildAdvancedFilters, buildModelFilter } from '../constants.js';
 import { dateToIsoWeek } from '../week-utils.js';
 import { capTrendPoints, toAutoBucketing } from '../granularity.js';
+import { ElementsTransportError } from '../errors.js';
 import {
   buildFacetedTagFilters, buildIntentFilters, buildTopicFilters, buildPromptTagFilters,
 } from './prompts.js';
@@ -443,3 +444,39 @@ export function transformSentimentOverviewResponse(raw, { metric, granularity } 
 
 export { SENTIMENT_COLORS };
 /* c8 ignore stop */
+
+/**
+ * Aggregate the same verified SENTIMENT value/value__prompts fields used by the
+ * existing percentage KPIs. Never infer counts from its rounded percentages.
+ */
+export function transformBrandSentimentDistribution(brand, raw, metric) {
+  const rows = raw?.blocks?.data;
+  if (!Array.isArray(rows)) {
+    throw new ElementsTransportError(502, 'Sentiment distribution has no data array');
+  }
+  const field = metric === 'mentions' ? 'value' : 'value__prompts';
+  const counts = { positive: 0, neutral: 0, negative: 0 };
+  for (const row of rows) {
+    const bucket = typeof row?.legend === 'string' ? row.legend.toLowerCase().trim() : '';
+    if (!SENTIMENT_BUCKETS.includes(bucket)
+      || !Number.isSafeInteger(row[field]) || row[field] < 0
+      || !Number.isSafeInteger(counts[bucket] + row[field])) {
+      throw new ElementsTransportError(502, 'Invalid selected counts in sentiment distribution');
+    }
+    counts[bucket] += row[field];
+  }
+  const sentimentTotal = counts.positive + counts.neutral + counts.negative;
+  if (!Number.isSafeInteger(sentimentTotal)) {
+    throw new ElementsTransportError(502, 'Sentiment distribution exceeds the count limit');
+  }
+  const percentage = (bucket) => (sentimentTotal > 0
+    ? (counts[bucket] / sentimentTotal) * 100 : null);
+  return {
+    brand,
+    counts,
+    sentimentTotal,
+    positivePercentage: percentage('positive'),
+    neutralPercentage: percentage('neutral'),
+    negativePercentage: percentage('negative'),
+  };
+}

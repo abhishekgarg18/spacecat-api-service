@@ -205,6 +205,48 @@ export default function sentimentAnalysisIntegrationTests(
       expect(concepts.body.rows[0].concept).to.equal('quality');
     });
 
+    it('serves the prompt-based brand comparison without the vendor-volume leaderboard', async () => {
+      elementResponses.set(ELEMENT_IDS.TRENDS_MV, {
+        blocks: { lines: [{ legend: 'Test Brand' }, { legend: 'Rival' }] },
+      });
+      elementResponses.set(ELEMENT_IDS.SENTIMENT, {
+        blocks: {
+          data: [
+            {
+              bar: '2026-09-28', legend: 'Positive', value: 50, value__prompts: 6,
+            },
+            {
+              bar: '2026-09-28', legend: 'Neutral', value: 20, value__prompts: 3,
+            },
+            {
+              bar: '2026-09-28', legend: 'Negative', value: 30, value__prompts: 1,
+            },
+          ],
+        },
+      });
+      const url = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`
+        + '/serenity/brand-presence/sentiment-overview'
+        + '?startDate=2026-09-01&endDate=2026-09-30&metric=prompts&groupBy=brand';
+      const response = await getHttpClient().s2sSentimentRead.get(url);
+      expect(response.status).to.equal(200);
+      expect(response.body).to.include({ groupBy: 'brand', metric: 'prompts' });
+      expect(response.body.rows.map((row) => row.brand)).to.have.members(['Test Brand', 'Rival']);
+      expect(response.body.rows[0]).to.include({
+        positivePercentage: 60,
+        neutralPercentage: 30,
+        negativePercentage: 10,
+        sentimentTotal: 10,
+      });
+      expect(elementRequests.map((request) => request.elementId))
+        .not.to.include(ELEMENT_IDS.SENTIMENT_ANALYSIS_LEADERBOARD);
+      const sentimentCalls = elementRequests
+        .filter((request) => request.elementId === ELEMENT_IDS.SENTIMENT);
+      expect(sentimentCalls).to.have.lengthOf(2);
+      expect(sentimentCalls.map((request) => request.body.filters.advanced.filters
+        .find((filter) => filter.col === 'CBF_brand')?.val))
+        .to.have.members(['Test Brand', 'Rival']);
+    });
+
     it('pages every dashboard table to ten rows, like the Semrush page (LLMO-8528)', async () => {
       // Sentiment Change is fetched whole and trimmed in SpaceCat, so twelve upstream rows
       // prove that rows 6-10 reach the client and that the total still counts all twelve.

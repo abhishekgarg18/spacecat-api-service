@@ -39,6 +39,17 @@ and explicit day/week/month requests; it accepts at most one of `tag`,
 Omit `tag` for unfiltered behavior. Metadata, citation/execution drill-downs,
 and Source Visibility's brand-URL catalog lookup remain unchanged.
 
+### Brand Sentiment Comparison
+
+The brand-scoped Serenity `brand-presence/sentiment-overview` GET accepts
+`groupBy=brand` to return percentages and raw counts per tracked brand, using
+`metric=prompts` (default) or `metric=mentions`. This opt-in requires an active
+brand-exclusive sub-workspace and scopes discovery and sentiment reads to the
+brand's owned projects. It supports dates, model/platform and project IDs;
+granularity and other facets are rejected. Zero totals yield null percentages.
+The existing time-series responses are unchanged. See the request and response
+examples in [the API specification](docs/openapi/serenity-api.yaml).
+
 ### Prompt Citations
 
 `GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/owned-citations`

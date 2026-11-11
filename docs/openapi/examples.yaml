@@ -1,3 +1,21 @@
+SerenityBrandSentimentDistribution:
+  summary: groupBy=brand - percentages and their selected raw count basis
+  value:
+    metric: prompts
+    groupBy: brand
+    rows:
+      - brand: Example Brand
+        counts: { positive: 6, neutral: 3, negative: 1 }
+        sentimentTotal: 10
+        positivePercentage: 60
+        neutralPercentage: 30
+        negativePercentage: 10
+      - brand: Competitor
+        counts: { positive: 0, neutral: 0, negative: 0 }
+        sentimentTotal: 0
+        positivePercentage: null
+        neutralPercentage: null
+        negativePercentage: null
 BrandRoleSyncFailure:
   summary: Capabilities persisted but Semrush must be reconciled by an identical retry
   value:

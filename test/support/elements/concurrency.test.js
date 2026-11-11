@@ -12,7 +12,7 @@
 
 import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
-import { createConcurrencyLimiter } from '../../../src/support/elements/concurrency.js';
+import { createConcurrencyLimiter, mapWithConcurrency } from '../../../src/support/elements/concurrency.js';
 
 use(chaiAsPromised);
 
@@ -29,6 +29,27 @@ function deferred() {
   });
   return { promise, resolve, reject };
 }
+
+describe('mapWithConcurrency failure scheduling', () => {
+  for (const stopOnError of [false, true]) {
+    it(`stops queued work only when requested: ${stopOnError}`, async () => {
+      const gates = [deferred(), deferred()];
+      const started = [];
+      const run = mapWithConcurrency([0, 1, 2], 2, async (index) => {
+        started.push(index);
+        return index < 2 ? gates[index].promise : 'queued';
+      }, stopOnError ? { stopOnError: true } : undefined);
+      const rejection = expect(run).to.be.rejectedWith('first failure');
+      gates[0].reject(new Error('first failure'));
+      await rejection;
+      gates[1].resolve('in flight');
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(started).to.deep.equal(stopOnError ? [0, 1] : [0, 1, 2]);
+    });
+  }
+});
 
 describe('createConcurrencyLimiter', () => {
   it('never runs more than `limit` tasks at once and drains the queue', async () => {

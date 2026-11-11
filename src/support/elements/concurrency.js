@@ -23,28 +23,33 @@
  * @param {Array<T>} items - Items to map over.
  * @param {number} limit - Max concurrent invocations.
  * @param {(item: T, index: number) => Promise<R>} mapper - Async mapper.
+ * @param {{ stopOnError?: boolean }} [options] - Stop starting queued work after a failure.
  * @returns {Promise<Array<R>>} Results in input order.
  * @template T, R
  */
-/* c8 ignore start -- LLMO-6086 POC endpoint; unit tests intentionally deferred */
-export async function mapWithConcurrency(items, limit, mapper) {
+export async function mapWithConcurrency(items, limit, mapper, { stopOnError = false } = {}) {
   const out = new Array(items.length);
   let cursor = 0;
+  let failed = false;
   const workers = Array.from(
     { length: Math.max(1, Math.min(limit, items.length)) },
     async () => {
-      while (cursor < items.length) {
+      while (cursor < items.length && !(stopOnError && failed)) {
         const idx = cursor;
         cursor += 1;
-        // eslint-disable-next-line no-await-in-loop
-        out[idx] = await mapper(items[idx], idx);
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          out[idx] = await mapper(items[idx], idx);
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
       }
     },
   );
   await Promise.all(workers);
   return out;
 }
-/* c8 ignore stop */
 
 /**
  * Creates a request-scoped scheduler that runs at most `limit` async tasks at once.

@@ -3229,6 +3229,19 @@ v2-serenity-brand-presence-sentiment-overview:
       raw Semrush bucket start (weeks begin on Sunday), and `trends` is capped to
       the latest 400 buckets. See `SerenityBrandPresenceSentimentOverview`.
 
+      With `groupBy=brand`, returns aggregate sentiment percentages for the selected
+      brand and tracked competitors in its authorized sub-workspace and owned projects.
+      The response is `{ metric, groupBy: "brand", rows }`, ordered by the selected
+      count total descending, then exact brand name ascending. Percentages use the
+      sum of the three sentiment buckets, not distinct prompt totals. A zero total
+      yields null percentages. This mode cannot be combined with `granularity`.
+      It currently supports dates, `model`/`platform` and owned `projectId` filters
+      only; tag/topic/category/intent and direct `region` filters return HTTP 400.
+      Resolve a selected market to its owned project ID before requesting this mode.
+      Upstream shape/count errors fail explicitly rather than becoming zeroes.
+      Example request:
+      `GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/sentiment-overview?groupBy=brand&metric=prompts&startDate=2026-09-01&endDate=2026-09-30`.
+
       Brand-scoped via the brand's Semrush sub-workspace (resolved from `:brandId`);
       `projectId` (CSV of Semrush project UUIDs) scopes directly to those
       projects via a `CBF_project` filter, `category` supplies full category or
@@ -3242,6 +3255,15 @@ v2-serenity-brand-presence-sentiment-overview:
     security:
       - session_token: []
     parameters:
+      - name: groupBy
+        in: query
+        required: false
+        description: |
+          Opt in to a date-range brand/competitor distribution instead of time buckets.
+          Requires a brand sub-workspace. Comparison names are discovered server-side
+          from this brand's owned projects, never caller-selected workspace/brand IDs.
+          Bounded to 25 brands and a shared upstream request budget.
+        schema: { type: string, enum: [brand] }
       - &brandPresenceIntentParameter
         name: intent
         in: query
@@ -3438,8 +3460,10 @@ v2-serenity-brand-presence-sentiment-overview:
           non-blank string, so a present-but-empty `metric` does not shadow a
           populated alias.
 
-          `mentionCounts` and `promptCounts` are returned regardless of this
-          value, so both definitions can be compared from a single call.
+          Time-series responses return `mentionCounts` and `promptCounts`
+          regardless of this value, so both definitions can be compared from
+          a single call. With `groupBy=brand`, each row's `counts` contains only
+          the selected basis; comparing both bases requires separate requests.
 
           Temporary (LLMO-7457): the default flips to `mentions` and this
           parameter is removed once the UI has migrated.
@@ -3465,11 +3489,13 @@ v2-serenity-brand-presence-sentiment-overview:
       '429':
         $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
-        description: Sentiment retrieved (legacy or enriched shape).
+        description: Sentiment retrieved (legacy, enriched or brand-distribution shape).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityBrandPresenceSentimentOverview' }
             examples:
+              brandDistribution:
+                $ref: './examples.yaml#/SerenityBrandSentimentDistribution'
               legacy:
                 summary: No granularity — original weekly contract
                 value:
