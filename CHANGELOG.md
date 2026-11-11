@@ -1,3 +1,10 @@
+## [1.945.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.945.0...v1.945.1) (2026-11-11)
+
+
+### Bug Fixes
+
+* **elements:** migrate machine requests to Enterprise OAuth ([#451](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/451)) ([aadcc99](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/aadcc99f389e60cc38a82976de42bb187c2ab438)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.945.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.944.0...v1.945.0) (2026-11-11)
 
 
