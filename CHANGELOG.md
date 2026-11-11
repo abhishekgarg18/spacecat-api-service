@@ -1,3 +1,10 @@
+## [1.943.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.1...v1.943.2) (2026-11-11)
+
+
+### Bug Fixes
+
+* **referral-traffic:** recognize doubao and duck.ai referral traffic filters ([#426](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/426)) ([eea86c4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/eea86c4277efe227565f99920cb33c64338d7343)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 ## [1.943.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.0...v1.943.1) (2026-11-10)
 
 
