@@ -1,3 +1,10 @@
+## [1.943.5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.4...v1.943.5) (2026-11-11)
+
+
+### Bug Fixes
+
+* **scrape:** block SSRF and cross-tenant reads (LLMO-8164, LLMO-8475) ([#345](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/345)) ([fc406bf](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fc406bfba373c6354069dd4e0fca902b59c0d719)), closes [#367](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/367)
+
 ## [1.943.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.3...v1.943.4) (2026-11-11)
 
 
