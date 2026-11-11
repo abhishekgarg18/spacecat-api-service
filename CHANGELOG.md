@@ -1,3 +1,10 @@
+## [1.943.8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.7...v1.943.8) (2026-11-11)
+
+
+### Bug Fixes
+
+* skip Semrush updates when effective role already matches ([#447](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/447)) ([57df7ac](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/57df7ac9c7cfa57bdb392f23ebda7999a36bc67f)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity) [#275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/275)
+
 ## [1.943.7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.6...v1.943.7) (2026-11-11)
 
 
