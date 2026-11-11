@@ -267,6 +267,10 @@ configuration/workspace/recipient information and retry, or manually reconcile
 Semrush membership when the recipient can no longer be resolved.
 Semrush failures return
 an explicit `502` with the mapping ID, not success or automatic rollback.
+When the shared Semrush client supplies a sanitized upstream message, the response
+appends it to the saved-state guidance so the UI can display actionable failures
+such as insufficient corporate-account user units. Raw response bodies, recipient
+lists, OAuth failures, and transport diagnostics are not forwarded.
 For failed grants/upgrades, repeat the identical request to reconcile.
 After a saved reduction, reconcile Semrush manually, or use DELETE if all access
 should be removed. An identical reduction retry requires grant preflight and can

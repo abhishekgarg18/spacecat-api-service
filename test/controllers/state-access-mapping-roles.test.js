@@ -13,6 +13,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
+import { SemrushRbacError } from '@adobe-aem-sites/spacecat-shared-semrush-rbac-client';
 import { BrandRoleSyncError } from '../../src/support/brand-role-sync.js';
 import { getProductRoles } from '../../src/support/product-role-resolver.js';
 
@@ -351,6 +352,44 @@ describe('state mapping role validation and sync lifecycle', () => {
     expect(stubs.update.called).to.equal(false);
     expect(synchronize.calledOnce).to.equal(true);
     expect(stubs.notify.called).to.equal(false);
+  });
+
+  ['createMapping', 'patchMapping', 'deleteMapping'].forEach((handler) => {
+    it(`${handler} includes a sanitized upstream message without losing saved-state guidance`, async () => {
+      const cause = Object.assign(new SemrushRbacError('addMembers', 'HTTP 422', 422), {
+        upstreamMessage: 'corporate account does not have enough user units',
+      });
+
+      synchronize.rejects(new BrandRoleSyncError(
+        502,
+        'Capabilities saved but Semrush role synchronization failed; retry the same request',
+        { cause },
+      ));
+      const response = await Controller(ctx)[handler](ctx);
+      expect(response.status).to.equal(502);
+      const body = await response.json();
+      expect(body.id).to.equal(ID);
+      expect(body.message).to.include('Capabilities saved');
+      expect(body.message).to.include(cause.upstreamMessage);
+      expect(body).not.to.have.property('cause');
+    });
+  });
+
+  it('does not forward arbitrary errors or upstream response objects', async () => {
+    const cause = Object.assign(new Error('private upstream content'), {
+      upstreamMessage: 'untrusted message',
+      response: { error: { message: 'private-email@example.com' } },
+    });
+    synchronize.rejects(new BrandRoleSyncError(
+      502,
+      'Capabilities saved but Semrush role synchronization failed; retry the same request',
+      { cause },
+    ));
+    const response = await Controller(ctx).createMapping(ctx);
+    expect(await response.json()).to.deep.equal({
+      message: 'Capabilities saved but Semrush role synchronization failed; retry the same request',
+      id: ID,
+    });
   });
 
   it('does not allow POST retry to overwrite a different role', async () => {

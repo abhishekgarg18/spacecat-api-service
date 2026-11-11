@@ -105,7 +105,11 @@ state-access-mappings:
       configuration returns `503`, and lookup failures return `502` without changing
       capabilities. For reductions and revokes, the local update is authoritative before
       Semrush cleanup; a cleanup failure returns an error with the saved mapping `id` and an explicit
-      saved-but-unsynchronized message. Retrying an identical POST reconciles
+      saved-but-unsynchronized message.
+      Sanitized Semrush error messages, when available, are appended to failure
+      messages for display in the UI; raw response bodies and OAuth diagnostics
+      are not forwarded. The HTTP status and saved mapping ID are unchanged.
+      Retrying an identical POST reconciles
       Semrush and returns `200` without overwriting or notifying; a different
       existing role still returns `409`. This describes customer POST retries;
       admin upserts may rewrite an identical mapping and emit an audit event,

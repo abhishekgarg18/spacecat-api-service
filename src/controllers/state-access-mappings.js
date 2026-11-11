@@ -20,6 +20,7 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
+import { SemrushRbacError } from '@adobe-aem-sites/spacecat-shared-semrush-rbac-client';
 
 import routeFacsCapabilities, { PRODUCTS_CAPABILITIES } from '../routes/facs-capabilities.js';
 import { isLlmoBrandUser, notifyBrandUser } from '../support/brand-user-notification.js';
@@ -474,7 +475,13 @@ function StateAccessMappingsController(context) {
       },
       cause instanceof BrandRoleSyncError ? cause.message : error.message,
     );
-    return createResponse({ message: error.message, id: mappingId }, error.status);
+    const upstreamMessage = upstreamError instanceof SemrushRbacError
+      ? upstreamError.upstreamMessage
+      : undefined;
+    const message = hasText(upstreamMessage)
+      ? `${error.message}: ${upstreamMessage}`
+      : error.message;
+    return createResponse({ message, id: mappingId }, error.status);
   }
 
   function isBrandRoleStrictReduction(existing, capabilities) {
