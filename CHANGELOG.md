@@ -1,3 +1,11 @@
+## [1.943.7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.6...v1.943.7) (2026-11-11)
+
+
+### Bug Fixes
+
+* **deps:** bump spacecat-shared-utils to 1.128.5 ([#449](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/449)) ([3a26b81](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3a26b81ce29a437a3c1fd75f766039195555b000)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **llmo:** relay the real-cutover decision write-back through Mystique's locked endpoint ([#450](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/450)) ([16ec213](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/16ec213fddc1e4c2b651f5499d2bc64210c3e5e1)), closes [mystique#2234](https://github.com/mystique/issues/2234) [Hi#level](https://github.com/Hi/issues/level) [mysticat-architecture#207](https://github.com/mysticat-architecture/issues/207) [Adobe-AEM-Sites/mystique#2234](https://github.com/Adobe-AEM-Sites/mystique/issues/2234) [mystique#2234](https://github.com/mystique/issues/2234) [mystique#2234](https://github.com/mystique/issues/2234)
+
 ## [1.943.6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.943.5...v1.943.6) (2026-11-11)
 
 
