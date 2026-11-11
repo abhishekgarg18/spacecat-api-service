@@ -177,6 +177,9 @@ export const INTERNAL_ROUTES = [
   'DELETE /organizations/by-product-code/:productCode/feature-flags/:product/:flagName',
   'PUT /organizations/:organizationId/feature-flags/:product/:flagName/brands',
   'DELETE /organizations/:organizationId/feature-flags/:product/:flagName/brands',
+  // Pipeline-wide kill switch (admin only) - every brand across every organization with the
+  // flag enabled, no org/brand scope in the path at all (mysticat-architecture#207 §3.2).
+  'DELETE /feature-flags/:product/:flagName/brands',
 
   // IMS org access (delegation grants) - admin-only, cross-org grant management
   'POST /sites/:siteId/ims-org-access',

@@ -1634,6 +1634,7 @@ describe('getRouteHandlers', () => {
       'DELETE /organizations/by-product-code/:productCode/feature-flags/:product/:flagName',
       'PUT /organizations/:organizationId/feature-flags/:product/:flagName/brands',
       'DELETE /organizations/:organizationId/feature-flags/:product/:flagName/brands',
+      'DELETE /feature-flags/:product/:flagName/brands',
       'POST /sites/:siteId/sandbox/audit',
       'GET /ephemeral-run/batch/:batchId/status',
       'POST /sites/:siteId/reports',
