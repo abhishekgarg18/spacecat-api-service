@@ -115,7 +115,7 @@ function parsePagination({ page, pageSize } = {}) {
  *
  * The element is a `table` (rows in `blocks.data`). Field mapping:
  *   domain          ← domain
- *   totalCitations  ← mentions_end
+ *   totalCitations  ← mentions_range
  *   totalUrls       ← urls_count
  *   promptsCited    ← prompts_with_citations
  *   contentType     ← domain_type  (Owned/Other/Social/Earned/Benchmark Competitors)
@@ -143,7 +143,7 @@ function extractDomainRows(raw) {
     domain: row.domain || '',
     // `Number(x) || 0` (not `Number(x ?? 0)`) so a non-numeric value coerces to 0 instead
     // of NaN — NaN would corrupt the totalCitations sort and serialize as null.
-    totalCitations: Number(row.mentions_end) || 0,
+    totalCitations: Number(row.mentions_range) || 0,
     totalUrls: Number(row.urls_count) || 0,
     promptsCited: Number(row.prompts_with_citations) || 0,
     // Semrush ownership classification; drives the UI's owned-vs-third-party filter.

@@ -20,7 +20,7 @@ import { DEFAULT_ELEMENT_MODEL } from '../../../../src/support/elements/constant
 
 const domainRow = (overrides = {}) => ({
   domain: 'example.com',
-  mentions_end: 5,
+  mentions_range: 5,
   urls_count: 2,
   prompts_with_citations: 3,
   domain_type: 'Other',
@@ -146,9 +146,15 @@ describe('cited-domains definitions', () => {
       }]);
     });
 
+    it('maps totalCitations from the whole-range mentions_range, not the end-date mentions_end', () => {
+      const raw = rawWith(domainRow({ mentions_start: 21, mentions_end: 14, mentions_range: 128 }));
+      const { domains } = transformCitedDomainsResponse(raw);
+      expect(domains[0].totalCitations).to.equal(128);
+    });
+
     it('coerces non-numeric citation/url/prompt fields to 0 instead of NaN', () => {
       const raw = rawWith(domainRow({
-        mentions_end: 'n/a', urls_count: undefined, prompts_with_citations: null,
+        mentions_range: 'n/a', urls_count: undefined, prompts_with_citations: null,
       }));
       const { domains } = transformCitedDomainsResponse(raw);
       expect(domains[0]).to.include({ totalCitations: 0, totalUrls: 0, promptsCited: 0 });
@@ -163,8 +169,8 @@ describe('cited-domains definitions', () => {
 
     it('sorts by totalCitations descending', () => {
       const raw = rawWith(
-        domainRow({ domain: 'low.com', mentions_end: 1 }),
-        domainRow({ domain: 'high.com', mentions_end: 9 }),
+        domainRow({ domain: 'low.com', mentions_range: 1 }),
+        domainRow({ domain: 'high.com', mentions_range: 9 }),
       );
       const { domains } = transformCitedDomainsResponse(raw);
       expect(domains.map((d) => d.domain)).to.deep.equal(['high.com', 'low.com']);
@@ -181,7 +187,7 @@ describe('cited-domains definitions', () => {
     });
 
     it('paginates client-side using page/pageSize (0-based, default size 50)', () => {
-      const rows = Array.from({ length: 3 }, (_, i) => domainRow({ domain: `d${i}.com`, mentions_end: 3 - i }));
+      const rows = Array.from({ length: 3 }, (_, i) => domainRow({ domain: `d${i}.com`, mentions_range: 3 - i }));
       const raw = rawWith(...rows);
       const { domains, totalCount } = transformCitedDomainsResponse(raw, { page: 1, pageSize: 1 });
       expect(totalCount).to.equal(3);
@@ -208,10 +214,10 @@ describe('cited-domains definitions', () => {
     it('sums numeric fields for a domain cited under more than one project', () => {
       const rawList = [
         rawWith(domainRow({
-          domain: 'shared.com', mentions_end: 5, urls_count: 2, prompts_with_citations: 3,
+          domain: 'shared.com', mentions_range: 5, urls_count: 2, prompts_with_citations: 3,
         })),
         rawWith(domainRow({
-          domain: 'shared.com', mentions_end: 4, urls_count: 1, prompts_with_citations: 2,
+          domain: 'shared.com', mentions_range: 4, urls_count: 1, prompts_with_citations: 2,
         })),
       ];
       const { domains, totalCount } = transformCitedDomainsResponses(rawList);
@@ -221,9 +227,9 @@ describe('cited-domains definitions', () => {
 
     it('does not double-count a domain across 3+ projects (sums all of them, not just 2)', () => {
       const rawList = [
-        rawWith(domainRow({ domain: 'shared.com', mentions_end: 1 })),
-        rawWith(domainRow({ domain: 'shared.com', mentions_end: 2 })),
-        rawWith(domainRow({ domain: 'shared.com', mentions_end: 3 })),
+        rawWith(domainRow({ domain: 'shared.com', mentions_range: 1 })),
+        rawWith(domainRow({ domain: 'shared.com', mentions_range: 2 })),
+        rawWith(domainRow({ domain: 'shared.com', mentions_range: 3 })),
       ];
       const { domains } = transformCitedDomainsResponses(rawList);
       expect(domains[0].totalCitations).to.equal(6);
@@ -240,8 +246,8 @@ describe('cited-domains definitions', () => {
 
     it('sorts and paginates the MERGED set once, not per-project', () => {
       const rawList = [
-        rawWith(domainRow({ domain: 'a.com', mentions_end: 1 })),
-        rawWith(domainRow({ domain: 'b.com', mentions_end: 9 })),
+        rawWith(domainRow({ domain: 'a.com', mentions_range: 1 })),
+        rawWith(domainRow({ domain: 'b.com', mentions_range: 9 })),
       ];
       const { domains, totalCount } = transformCitedDomainsResponses(
         rawList,

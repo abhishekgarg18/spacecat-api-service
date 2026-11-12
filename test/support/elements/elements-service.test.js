@@ -2663,7 +2663,7 @@ describe('createElementsService', () => {
   describe('getCitedDomains', () => {
     const rawWith = (...rows) => ({ blocks: { data: rows } });
     const domainRow = (overrides = {}) => ({
-      domain: 'example.com', mentions_end: 5, urls_count: 2, prompts_with_citations: 3, ...overrides,
+      domain: 'example.com', mentions_range: 5, urls_count: 2, prompts_with_citations: 3, ...overrides,
     });
 
     it('makes a single call with no project_id when projectIds is absent', async () => {
@@ -2695,9 +2695,9 @@ describe('createElementsService', () => {
     it('merges domain rows from the fanned-out per-project calls, summing shared domains', async () => {
       transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => {
         if (payload.project_id === 'proj-us') {
-          return rawWith(domainRow({ domain: 'shared.com', mentions_end: 5 }));
+          return rawWith(domainRow({ domain: 'shared.com', mentions_range: 5 }));
         }
-        return rawWith(domainRow({ domain: 'shared.com', mentions_end: 4 }));
+        return rawWith(domainRow({ domain: 'shared.com', mentions_range: 4 }));
       });
       const result = await service.getCitedDomains('ws-1', { projectIds: ['proj-us', 'proj-uk'] });
       expect(result.domains).to.have.length(1);
@@ -2713,7 +2713,7 @@ describe('createElementsService', () => {
     });
 
     it('deduplicates a repeated projectId before fanning out (no double-counted citations)', async () => {
-      transport.fetchElement.resolves(rawWith(domainRow({ mentions_end: 5 })));
+      transport.fetchElement.resolves(rawWith(domainRow({ mentions_range: 5 })));
       const result = await service.getCitedDomains('ws-1', { projectIds: ['proj-us', 'proj-us'] });
       expect(transport.fetchElement).to.have.been.calledOnce;
       expect(result.domains[0].totalCitations).to.equal(5);

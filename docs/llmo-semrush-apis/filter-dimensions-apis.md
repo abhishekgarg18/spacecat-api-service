@@ -298,7 +298,7 @@ The element accepts **only** a date range (`CBF_date__start`/`CBF_date__end`, du
 Rows are sorted by `totalCitations` **descending** and sliced client-side (Semrush has no server-side pagination); `totalCount` is the full pre-slice count. Fields map from the element as:
 
 - **`domain`** ← `domain`
-- **`totalCitations`** ← `mentions_end`
+- **`totalCitations`** ← `mentions_range`
 - **`totalUrls`** ← `urls_count`
 - **`promptsCited`** ← `prompts_with_citations`
 - **`contentType`** ← `domain_type` (Owned / Other / Social / Earned / Benchmark Competitors) — the UI filters its Third-Party table on `contentType !== 'owned'`, so the Semrush ownership class maps directly
