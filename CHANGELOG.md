@@ -1,3 +1,11 @@
+# [1.950.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.949.0...v1.950.0) (2026-11-12)
+
+
+### Features
+
+* **llmo:** add shared UI-telemetry endpoint for Splunk logging ([#467](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/467)) ([cbd56f2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/cbd56f27a17ccd7bc54568d8c87c3ab46ed2d16b)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **plg:** allow S2S admin-tier consumers to call GET /plg/sites ([#472](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/472)) ([760a8c9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/760a8c9998b8f33115ea8ade8ed197b110185267)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.949.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.948.0...v1.949.0) (2026-11-12)
 
 
