@@ -1,3 +1,10 @@
+## [1.947.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.947.0...v1.947.1) (2026-11-12)
+
+
+### Bug Fixes
+
+* **scrape:** drop host check for scrape operators | LLMO-8475 ([#457](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/457)) ([658e260](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/658e26010e54f447900a0b4e97f261842c1a51be)), closes [#345](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/345) [#security-trade-off-deliberate](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/security-trade-off-deliberate) [#345](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/345)
+
 # [1.947.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.946.1...v1.947.0) (2026-11-11)
 
 
