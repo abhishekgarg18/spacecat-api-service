@@ -742,6 +742,7 @@ export default function getRouteHandlers(
     'GET /sites/:siteId/llmo/data/:sheetType/:week/:dataSource': llmoController.queryFiles,
     'PATCH /sites/:siteId/llmo/data/:dataSource/row': llmoController.patchLlmoDataRow,
     'PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row': llmoController.patchLlmoDataRow,
+    'POST /sites/:siteId/llmo/ui-telemetry': llmoMysticatController.postUiTelemetry,
     'GET /sites/:siteId/llmo/gsc/data-source-status': llmoController.getGscMystiqueDataSourceStatus,
     // Admin-only real-cutover refresh proxy to Mystique's own control API (gated by
     // hasAdminAccess() in the controller — see src/routes/facs-capabilities.js

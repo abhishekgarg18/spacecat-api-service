@@ -41,6 +41,7 @@ import {
   createAgenticTrafficGlobalGetHandler,
   createAgenticTrafficGlobalPostHandler,
 } from './llmo-agentic-traffic-global.js';
+import { createUiTelemetryHandler } from './llmo-ui-telemetry.js';
 import {
   createAgenticTrafficKpisHandler,
   createAgenticTrafficKpisTrendHandler,
@@ -268,6 +269,7 @@ function LlmoMysticatController(ctx) {
   const getReferralTrafficWeeks = createReferralTrafficWeeksHandler(getSiteAndValidateAccess);
   const getReferralTrafficByDevice = createReferralTrafficByDeviceHandler(getSiteAndValidateAccess);
   const getReferralTrafficHasData = createReferralTrafficHasDataHandler(getSiteAndValidateAccess);
+  const postUiTelemetry = createUiTelemetryHandler(getSiteAndValidateAccess);
 
   return {
     getFilterDimensions,
@@ -325,6 +327,7 @@ function LlmoMysticatController(ctx) {
     getReferralTrafficWeeks,
     getReferralTrafficByDevice,
     getReferralTrafficHasData,
+    postUiTelemetry,
     getSiteTrafficByUrl,
     getSiteTrafficByDimension,
   };

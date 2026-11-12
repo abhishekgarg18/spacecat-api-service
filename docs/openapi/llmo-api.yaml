@@ -650,6 +650,47 @@ llmo-data-row-with-datasource:
     security:
       - api_key: [ ]
 
+llmo-ui-telemetry:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  post:
+    tags:
+      - llmo
+    summary: Log a batch of UI click/error telemetry events to Splunk
+    description: |
+      Accepts a batch of UI click and error events from the Prompt Strategy and Prompt
+      Library pages (across the GSC, semrush, citation_attempt and synthetic_persona
+      pipelines) and logs them via the existing direct-HEC pipe to Splunk
+      (`service=ui-telemetry`). Fire-and-forget: a malformed entry in the batch is
+      skipped and counted in `rejected`, never failing the whole request — telemetry
+      failures must not surface as a user-facing error.
+    operationId: postUiTelemetry
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/UiTelemetryBatch'
+    responses:
+      '200':
+        description: Batch processed (some entries may have been rejected as malformed)
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/UiTelemetryResult'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - api_key: [ ]
+
 llmo-data-row-with-type:
   parameters:
     - $ref: './parameters.yaml#/siteId'

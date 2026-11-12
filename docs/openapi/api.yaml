@@ -810,6 +810,8 @@ paths:
     $ref: './llmo-api.yaml#/llmo-data-row-with-datasource'
   /sites/{siteId}/llmo/data/{sheetType}/{dataSource}/row:
     $ref: './llmo-api.yaml#/llmo-data-row-with-type'
+  /sites/{siteId}/llmo/ui-telemetry:
+    $ref: './llmo-api.yaml#/llmo-ui-telemetry'
   /sites/{siteId}/llmo/gsc/data-source-status:
     $ref: './llmo-api.yaml#/llmo-gsc-data-source-status'
   /sites/{siteId}/llmo/semrush/data-source-status:

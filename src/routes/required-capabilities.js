@@ -877,6 +877,7 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/llmo/data/:sheetType/:week/:dataSource': 'site:read',
   'PATCH /sites/:siteId/llmo/data/:dataSource/row': 'site:write',
   'PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row': 'site:write',
+  'POST /sites/:siteId/llmo/ui-telemetry': 'site:read',
   'GET /sites/:siteId/llmo/gsc/data-source-status': 'site:read',
   'GET /sites/:siteId/llmo/citation-attempt/data-source-status': 'site:read',
   'GET /sites/:siteId/llmo/semrush/data-source-status': 'site:read',

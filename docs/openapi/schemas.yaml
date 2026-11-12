@@ -6335,6 +6335,53 @@ CustomPersona:
       description: |
         `custom` for customer-added personas; `generated` for rows that only record the
         hiding of a pipeline-generated persona. May be empty on rows written before this column existed.
+UiTelemetryEvent:
+  type: object
+  required:
+    - event
+    - surface
+    - pipeline
+    - outcome
+  properties:
+    event:
+      type: string
+      description: Free-form UI action name (e.g. a click or an error).
+      example: 'dismiss-click'
+    surface:
+      type: string
+      enum: [prompt-strategy, prompt-library]
+    pipeline:
+      type: string
+      enum: [gsc, semrush, citation_attempt, synthetic_persona]
+    outcome:
+      type: string
+      enum: [success, error]
+    error:
+      type: string
+      description: Error detail, present only when outcome is 'error'. Sanitized before logging.
+UiTelemetryBatch:
+  type: object
+  required:
+    - events
+  properties:
+    events:
+      type: array
+      minItems: 1
+      maxItems: 100
+      items:
+        $ref: '#/UiTelemetryEvent'
+UiTelemetryResult:
+  type: object
+  required:
+    - accepted
+    - rejected
+  properties:
+    accepted:
+      type: integer
+      description: Number of events in the batch that were logged.
+    rejected:
+      type: integer
+      description: Number of malformed entries skipped (never fails the whole batch).
 LlmoSheetRowPatchResult:
   description: |
     Successful sheet-row PATCH response. For a single-update body, the row
