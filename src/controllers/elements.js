@@ -41,7 +41,7 @@ import { addDaysToDate } from '../support/elements/week-utils.js';
 import {
   normalizeSentimentMetric, SENTIMENT_METRICS, CITATIONS_SORT_COLUMNS, performanceSortColumns,
   selectPromptRankingsPage, validatePromptRankingsPaging, parsePromptRankingsPlatform,
-  derivePreviousPeriod,
+  derivePreviousPeriod, normalizeProjectId,
   parsePromptExecutionsQuery, PROMPT_EXECUTIONS_QUERY_KEYS,
   parsePromptCitationsQuery, PROMPT_CITATIONS_QUERY_KEYS,
 } from '../support/elements/definitions/index.js';
@@ -64,9 +64,12 @@ import {
 import {
   BrandNotProvisionedError, brandNotProvisionedResponse, resolveBrandWorkspace,
 } from '../support/serenity/workspace-resolver.js';
-import { isSerenityActiveForBrand } from '../support/serenity/serenity-active.js';
+import {
+  isSerenityActiveForBrand, isSerenityV2ActiveForOrg,
+} from '../support/serenity/serenity-active.js';
 import { buildBrandMarketsResponse } from '../support/serenity/brand-markets.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
+import { resolveBrandProjectIds, validateProjectWorkspace } from '../support/serenity/project-workspace.js';
 import { SerenityTransportError } from '../support/serenity/serenity-transport-error.js';
 import { logUpstreamError } from '../support/serenity/upstream-log.js';
 import { cachedOk } from '../support/cached-response.js';
@@ -83,6 +86,8 @@ import {
 import { ProductAnalysisSelectionError } from '../support/elements/product-analysis-service.js';
 
 const MAX_ERR_MSG_LEN = 500;
+const projectWorkspaceTargets = new WeakMap();
+const AUTHORIZED_PROJECT_IDS = Symbol('authorizedProjectIds');
 const BEARER_PREFIX = 'Bearer ';
 // Caps concurrent DB queries / upstream POSTs when fanning out across brands or projects.
 // mapWithConcurrency itself lives in support/elements/concurrency.js (shared with the service).
@@ -174,7 +179,7 @@ function toPlainProject(p) {
  * Fetches all BrandSemrushProject rows for the given brands with bounded
  * concurrency, flattened and mapped to plain objects.
  */
-async function fetchBrandSemrushProjects(BrandSemrushProject, brands) {
+async function fetchBrandSemrushProjects(BrandSemrushProject, brands, ctx) {
   if (!BrandSemrushProject) {
     return [];
   }
@@ -183,7 +188,13 @@ async function fetchBrandSemrushProjects(BrandSemrushProject, brands) {
     FANOUT_CONCURRENCY,
     (b) => BrandSemrushProject.allByBrandId(b.id),
   );
-  return perBrand.flat().map(toPlainProject);
+  const projectIds = projectWorkspaceTargets.get(ctx)?.mappedProjectIds;
+  return perBrand.flat().map(toPlainProject)
+    .filter((project) => !projectIds
+      || projectIds.includes(String(project.semrushProjectId).toLowerCase()))
+    .map((project) => (projectIds
+      ? { ...project, semrushProjectId: String(project.semrushProjectId).toLowerCase() }
+      : project));
 }
 
 /**
@@ -562,10 +573,10 @@ function mapPromptRankingsError(e, log, reqCtx) {
  * Extracts query parameters from the request URL as a plain object.
  */
 function extractQuery(context, multiValueParams = []) {
+  const out = {};
   if (context?.request?.url) {
     try {
       const u = new URL(context.request.url);
-      const out = {};
       for (const [k, v] of u.searchParams) {
         if (k !== 'tagPath') {
           out[k] = v;
@@ -577,10 +588,18 @@ function extractQuery(context, multiValueParams = []) {
           out[name] = name === 'tagPath' || values.length > 1 ? values : values[0];
         }
       }
-      return out;
     } catch { /* fall through */ }
   }
-  return {};
+  const target = projectWorkspaceTargets.get(context);
+  if (target?.serenityV2 && target.projectIds) {
+    out[AUTHORIZED_PROJECT_IDS] = target.projectIds;
+    for (const key of ['projectId', 'project_id']) {
+      if (typeof out[key] === 'string') {
+        out[key] = out[key].toLowerCase();
+      }
+    }
+  }
+  return out;
 }
 
 function brandClaimsReqCtx(ctx) {
@@ -839,6 +858,9 @@ const MAX_PROJECT_IDS = 8;
  *   (deduplicated) ids are given, or any id is not a valid UUID.
  */
 function extractProjectIds(query) {
+  if (query[AUTHORIZED_PROJECT_IDS]) {
+    return query[AUTHORIZED_PROJECT_IDS];
+  }
   const ids = [...new Set(splitCsv(query.projectId || query.project_id))];
   if (ids.length > MAX_PROJECT_IDS) {
     throw new ErrorWithStatusCode(
@@ -854,6 +876,47 @@ function extractProjectIds(query) {
     );
   }
   return ids;
+}
+
+async function registerProjectWorkspaceTarget(ctx, resolved, brandId) {
+  let projectIds;
+  let mappedProjectIds;
+  let implicitProjectSelection = false;
+  if (resolved.serenityV2) {
+    mappedProjectIds = await resolveBrandProjectIds(ctx, brandId, resolved.workspaceId);
+    const requestedIds = [...new Set(
+      extractProjectIds(extractQuery(ctx)).map(normalizeProjectId),
+    )];
+    const allowed = new Set(mappedProjectIds);
+    if (requestedIds.some((id) => !allowed.has(id))) {
+      throw new ErrorWithStatusCode('projectId does not belong to this brand and workspace', 400);
+    }
+    implicitProjectSelection = requestedIds.length === 0;
+    projectIds = implicitProjectSelection ? mappedProjectIds : requestedIds;
+  }
+  projectWorkspaceTargets.set(ctx, {
+    ...resolved, projectIds, mappedProjectIds, implicitProjectSelection,
+  });
+}
+
+async function resolveUrlProjects(ctx, service, workspaceId, projectIds, brandSemrushProjects) {
+  if (!projectIds.length) {
+    return service.getOwnedUrlProjects(workspaceId, { brandSemrushProjects });
+  }
+  const metadata = projectWorkspaceTargets.get(ctx)?.implicitProjectSelection
+    ? await service.getOwnedUrlProjects(workspaceId, { brandSemrushProjects }) : [];
+  return projectIds.map((projectId) => ({
+    ...metadata.find((project) => normalizeProjectId(project.projectId)
+      === normalizeProjectId(projectId)),
+    projectId,
+  }));
+}
+
+function requireSocialProjectId(ctx, query) {
+  if (projectWorkspaceTargets.get(ctx)?.serenityV2
+    && new Set(splitCsv(query.projectId || query.project_id).map(normalizeProjectId)).size !== 1) {
+    throw new ErrorWithStatusCode('Exactly one projectId is required for this v2 report', 400);
+  }
 }
 
 /**
@@ -963,7 +1026,7 @@ function requireImsBearer(ctx) {
  * Validates org + brand access and resolves the Semrush workspace ID for
  * `:brandId`. `workspaceId` is the brand's Semrush sub-workspace ID; a brand
  * with no sub-workspace yet is refused with 409 `semrushProvisioningIncomplete`
- * (the flat-mode fence in `resolveBrandWorkspace`). `brand` is
+ * by `resolveBrandWorkspace`. `brand` is
  * looked up via {@link getBrandIdentity} (a lightweight
  * `id, name, baseSiteId, status` identity) — a missing PostgREST client is reported as
  * 503, not masked as a brand 404.
@@ -971,6 +1034,7 @@ function requireImsBearer(ctx) {
  * Returns `{ workspaceId, brand }` on success or `{ error: Response }` on failure.
  */
 async function authorizeOrg(ctx) {
+  projectWorkspaceTargets.delete(ctx);
   const spaceCatId = ctx?.params?.spaceCatId;
   const brandIdParam = ctx?.params?.brandId;
   const access = await authorizeOrgAccess(ctx, { routeLabel: 'elements-route' });
@@ -993,13 +1057,15 @@ async function authorizeOrg(ctx) {
   if (!await isSerenityActiveForBrand(ctx, spaceCatId, brandIdParam, ctx?.log)) {
     return { error: notFound('Serenity is not active for this brand') };
   }
-  // Fenced: an active brand with no sub-workspace pointer would resolve to the org
-  // parent, and routes that default to the whole workspace would answer org-wide.
-  let workspaceId;
+  let resolved;
   try {
-    ({ workspaceId } = await resolveBrandWorkspace(ctx, spaceCatId, brandIdParam, {
+    const query = extractQuery(ctx);
+    resolved = await resolveBrandWorkspace(ctx, spaceCatId, brandIdParam, {
       log: ctx?.log,
-    }));
+      projectId: extractProjectIds(query)[0],
+      geoTargetId: query.geoTargetId,
+      languageCode: query.languageCode,
+    });
   } catch (e) {
     if (e instanceof BrandNotProvisionedError) {
       return {
@@ -1008,11 +1074,16 @@ async function authorizeOrg(ctx) {
     }
     throw e;
   }
-  // Only reachable with SERENITY_FLAT_FENCE_DISABLED=true (or an org with no parent workspace):
-  // the fence above refuses every serenity-active brand without a sub-workspace pointer.
+  const { workspaceId, parentWorkspaceId } = resolved;
   if (!hasText(workspaceId)) {
     return { error: notFound('Brand has no resolvable Semrush workspace') };
   }
+  if (workspaceId.toLowerCase() === parentWorkspaceId?.toLowerCase()) {
+    return {
+      error: createResponse({ error: 'workspaceMisconfigured', message: 'A project workspace must not be the organization root' }, 409),
+    };
+  }
+  await registerProjectWorkspaceTarget(ctx, resolved, brandIdParam);
   return { workspaceId, brand };
 }
 
@@ -1059,6 +1130,7 @@ async function authorizeBrandAccess(ctx, { productCode } = {}) {
  * @param {boolean} [options.latestDiscovery=false] - Validated brand-wide latest GET.
  */
 async function authorizeBrandSubWorkspace(ctx, log, brandAccess, { latestDiscovery = false } = {}) {
+  projectWorkspaceTargets.delete(ctx);
   const access = brandAccess ?? await authorizeBrandAccess(ctx);
   if (access.error) {
     return access;
@@ -1089,30 +1161,24 @@ async function authorizeBrandSubWorkspace(ctx, log, brandAccess, { latestDiscove
   }
   let resolved;
   try {
-    resolved = await resolveBrandWorkspace(ctx, spaceCatId, brandUuid, { log });
+    const query = extractQuery(ctx);
+    resolved = await resolveBrandWorkspace(ctx, spaceCatId, brandUuid, {
+      log,
+      projectId: extractProjectIds(query)[0],
+      geoTargetId: query.geoTargetId,
+      languageCode: query.languageCode,
+    });
   } catch (e) {
     if (e instanceof BrandNotProvisionedError) {
       return { error: brandNotProvisionedResponse(e, { surface: 'elements', log, spaceCatId }) };
     }
     throw e;
   }
-  const { mode, workspaceId, parentWorkspaceId } = resolved;
-  // Dead unless SERENITY_FLAT_FENCE_DISABLED=true: the fence above already refuses (409) every
-  // serenity-active brand with no sub-workspace, so flat mode only gets here via the kill switch.
-  // Require sub-workspace mode: a flat-mode brand (no semrush_sub_workspace_id)
-  // resolves to the org parent workspace, which holds no projects/prompts.
-  if (mode !== 'subworkspace') {
-    return {
-      error: createResponse(
-        { error: 'subWorkspaceRequired', message: 'Brand has no Semrush sub-workspace; org workspaces have no projects' },
-        404,
-      ),
-    };
-  }
+  const { workspaceId, parentWorkspaceId } = resolved;
   // Safety invariant (mirrors the serenity controller): a sub-workspace must
   // never coincide with the org parent, or a scoped query would run against the
   // shared parent pool.
-  if (workspaceId === parentWorkspaceId) {
+  if (String(workspaceId).toLowerCase() === String(parentWorkspaceId).toLowerCase()) {
     log.error('elements: brand sub-workspace equals org parent workspace - refusing', {
       brandUuid, spaceCatId, workspaceId,
     });
@@ -1123,6 +1189,7 @@ async function authorizeBrandSubWorkspace(ctx, log, brandAccess, { latestDiscove
       ),
     };
   }
+  await registerProjectWorkspaceTarget(ctx, resolved, brandUuid);
   return { workspaceId, brandUuid, brand };
 }
 
@@ -1485,7 +1552,7 @@ function sourceAnalysisProjectIdRequiredResponse(
  */
 async function resolveSourceAnalysisMarket(ctx, brand, query) {
   const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-  const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+  const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand], ctx);
   const markets = brandSemrushProjects
     .filter((p) => p.deletedAt === null && hasText(p.semrushProjectId))
     .map((p) => ({
@@ -2136,12 +2203,30 @@ export default function ElementsController(context, log, env) {
     return resolveSemrushImsToken(ctx, log, 'elements', requireImsBearer);
   }
 
+  async function validateWorkspaceTarget(ctx, imsToken) {
+    const target = projectWorkspaceTargets.get(ctx);
+    if (!target?.serenityV2) {
+      return;
+    }
+    if (AccessControlUtil.isS2SConsumer(ctx)) {
+      throw new ErrorWithStatusCode('Project workspace reachability requires an IMS principal', 503);
+    }
+    const callerImsToken = imsToken ?? await resolveElementsImsToken(ctx);
+    await validateProjectWorkspace(
+      { getSemrushWorkspaceId: () => target.parentWorkspaceId },
+      target.workspaceId,
+      createSerenityTransport({ env, imsToken: callerImsToken }),
+    );
+  }
+
   async function buildService(ctx, { enterpriseBrandClaims = false } = {}) {
     // The response feed uses its own Enterprise machine identity for every caller.
-    // Machine paths must not mint/forward IMS tokens or reuse PLG credentials.
+    // Machine data transport must not mint/forward IMS tokens or reuse PLG credentials.
+    // Caller IMS workspace proof remains separate from that machine data transport.
     const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
     const imsToken = isS2SConsumer || enterpriseBrandClaims
       ? undefined : await resolveElementsImsToken(ctx);
+    await validateWorkspaceTarget(ctx, imsToken);
     return createElementsService(
       createElementsTransport({
         env,
@@ -2177,6 +2262,15 @@ export default function ElementsController(context, log, env) {
         && ctx.attributes?.authInfo?.hasFacsPermission?.(`${facs.product.toLowerCase()}/can_view`);
       let viewableWorkspaces;
       if (facs?.enabled && !hasFacsCapability && isFacsRebacResource(facs.product, 'brand')) {
+        const sharedWorkspaces = await isSerenityV2ActiveForOrg(
+          ctx,
+          ctx.params.spaceCatId,
+          log,
+          { bypassCache: true },
+        );
+        if (sharedWorkspaces) {
+          return forbidden('Shared-workspace prompt usage requires organization-wide access');
+        }
         const postgrestClient = ctx.dataAccess.services?.postgrestClient;
         if (typeof postgrestClient?.from !== 'function') {
           throw new Error('Prompt usage visibility requires PostgREST');
@@ -2209,7 +2303,7 @@ export default function ElementsController(context, log, env) {
           }
           return data;
         });
-        // Snapshot rows carry workspace IDs; provisioning enforces exclusive brand ownership.
+        // V1 snapshot rows carry brand-exclusive workspace IDs, not project IDs.
         viewableWorkspaces = new Set(brands.flat()
           .filter((brand) => hasText(brand.semrush_sub_workspace_id))
           .map((brand) => brand.semrush_sub_workspace_id));
@@ -2261,7 +2355,7 @@ export default function ElementsController(context, log, env) {
 
     const service = await buildService(ctx);
     const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-    const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+    const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand], ctx);
 
     // Scope per project: caller-supplied projectId(s) → those projects; otherwise
     // all the brand's markets — mirrors listOwnedUrls/listDomainUrls.
@@ -2324,6 +2418,7 @@ export default function ElementsController(context, log, env) {
       const brandSemrushProjects = await fetchBrandSemrushProjects(
         BrandSemrushProject,
         spacecatBrands,
+        ctx,
       );
 
       const query = extractQuery(ctx);
@@ -2340,6 +2435,7 @@ export default function ElementsController(context, log, env) {
         {
           ...query,
           projectIds,
+          ...(projectWorkspaceTargets.get(ctx)?.serenityV2 && { projectScoped: true }),
         },
         spacecatBrands,
         brandSemrushProjects,
@@ -2373,11 +2469,13 @@ export default function ElementsController(context, log, env) {
         return membershipError;
       }
 
-      // The workspace/sub-workspace resolved for :brandId already scopes the
-      // WEEKS element to this brand — the CBF_ws_brand name filter is not
-      // passed here (buildWeeksPayload still supports it when a caller opts in).
       const service = await buildService(ctx);
-      const result = await service.getWeeks(auth.workspaceId, query);
+      const projectScope = projectWorkspaceTargets.get(ctx)?.serenityV2
+        ? { projectIds: extractProjectIds(query) } : {};
+      const result = await service.getWeeks(auth.workspaceId, {
+        ...query,
+        ...projectScope,
+      });
       return ok(result);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx));
@@ -2396,9 +2494,9 @@ export default function ElementsController(context, log, env) {
    * whose auth layer returns a clean 401/403 when the caller lacks access to the workspace
    * linked to this brand.
    *
-   * The workspace id comes from the SAME `authorizeOrg` dual-mode resolution the other
-   * brand-presence routes use (brand sub-workspace, falling back to the org parent), so a
-   * flat-mode brand is still checked against the workspace it actually reads from.
+   * The workspace id comes from the same strict `authorizeOrg` resolution the other
+   * brand-presence routes use: the v1 child binding or a validated v2 project mapping,
+   * never the org parent.
    *
    * Contract — a clean 200 boolean so the UI never guesses from a raw HTTP status:
    *   - `200 { hasAccess: true }`  — upstream 2xx: the caller can reach the workspace.
@@ -2431,6 +2529,7 @@ export default function ElementsController(context, log, env) {
       // rather than falling through to resolveElementsImsToken/requireImsBearer, which would
       // reject the S2S JWT with a 401.
       if (AccessControlUtil.isS2SConsumer(ctx)) {
+        await validateWorkspaceTarget(ctx);
         return ok({ hasAccess: true });
       }
       // Forward the caller's own IMS token (x-promise-token flow, falling back to Authorization) so
@@ -2438,13 +2537,15 @@ export default function ElementsController(context, log, env) {
       const imsToken = await resolveElementsImsToken(ctx);
       const transport = createSerenityTransport({ env, imsToken });
       try {
+        await validateWorkspaceTarget(ctx, imsToken);
         await transport.getWorkspaceResources(auth.workspaceId);
         return ok({ hasAccess: true });
       } catch (e) {
         // 401/403 from the User Manager gateway is the authoritative "no access to the linked
         // workspace" signal — the whole point of this endpoint. Everything else is a genuine
         // failure and must NOT be reported as a denial (rethrow → mapError → 502/etc.).
-        if (e instanceof SerenityTransportError && (e.status === 401 || e.status === 403)) {
+        if ((e instanceof SerenityTransportError || e instanceof ErrorWithStatusCode)
+          && (e.status === 401 || e.status === 403)) {
           log.info(`brand-presence access: upstream ${e.status} for workspace ${auth.workspaceId} — no access`);
           return ok({ hasAccess: false });
         }
@@ -2486,6 +2587,7 @@ export default function ElementsController(context, log, env) {
       const brandSemrushProjects = await fetchBrandSemrushProjects(
         BrandSemrushProject,
         [auth.brand],
+        ctx,
       );
       const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
       if (ownershipError) {
@@ -2548,7 +2650,11 @@ export default function ElementsController(context, log, env) {
       // must belong to this brand — otherwise it could scope to another brand's data.
       const projectIds = extractProjectIds(query);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
       const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
       if (ownershipError) {
         return ownershipError;
@@ -2593,6 +2699,7 @@ export default function ElementsController(context, log, env) {
       }
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
+      requireSocialProjectId(ctx, query);
       rejectUnsupportedTagFilter(query);
 
       // Date range is required + validated (mirrors cited-domains/sentiment-overview) —
@@ -2622,7 +2729,11 @@ export default function ElementsController(context, log, env) {
       // the brand's markets. Any supplied id must belong to this brand.
       const projectIds = extractProjectIds(query);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
       const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
       if (ownershipError) {
         return ownershipError;
@@ -2660,6 +2771,7 @@ export default function ElementsController(context, log, env) {
       }
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
+      requireSocialProjectId(ctx, query);
       rejectUnsupportedTagFilter(query);
 
       // Date range is required + validated (mirrors subreddits/cited-domains) —
@@ -2689,7 +2801,11 @@ export default function ElementsController(context, log, env) {
       // the brand's markets. Any supplied id must belong to this brand.
       const projectIds = extractProjectIds(query);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
       const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
       if (ownershipError) {
         return ownershipError;
@@ -2727,6 +2843,7 @@ export default function ElementsController(context, log, env) {
       }
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
+      requireSocialProjectId(ctx, query);
       rejectUnsupportedTagFilter(query);
 
       // Date range is required + validated (mirrors reddit-threads/subreddits) —
@@ -2756,7 +2873,11 @@ export default function ElementsController(context, log, env) {
       // the brand's markets. Any supplied id must belong to this brand.
       const projectIds = extractProjectIds(query);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
       const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
       if (ownershipError) {
         return ownershipError;
@@ -2801,23 +2922,25 @@ export default function ElementsController(context, log, env) {
   /* c8 ignore start -- LLMO-6300 POC endpoint; unit tests intentionally deferred */
   const listSentimentOverview = async (ctx) => {
     try {
-      const query = extractQuery(ctx, ['topic', 'category', 'categoryId']);
-      if (query.groupBy !== undefined && query.groupBy !== 'brand') {
+      const requestedQuery = extractQuery(ctx, ['topic', 'category', 'categoryId']);
+      if (requestedQuery.groupBy !== undefined && requestedQuery.groupBy !== 'brand') {
         return badRequest('groupBy must be brand when supplied');
       }
-      if (query.groupBy && query.granularity !== undefined) {
+      if (requestedQuery.groupBy && requestedQuery.granularity !== undefined) {
         return badRequest('groupBy cannot be combined with granularity');
       }
-      if (query.groupBy && ['region', 'category', 'categoryId', 'tag', 'topic', 'intent', 'origin', 'source', 'type']
-        .some((key) => query[key] !== undefined)) {
+      if (requestedQuery.groupBy && ['region', 'category', 'categoryId', 'tag', 'topic', 'intent', 'origin', 'source', 'type']
+        .some((key) => requestedQuery[key] !== undefined)) {
         return badRequest('Brand sentiment comparison supports date, model/platform and projectId filters only');
       }
-      const auth = query.groupBy
+      const auth = requestedQuery.groupBy
         ? await authorizeBrandSubWorkspace(ctx, log) : await authorizeOrg(ctx);
       if (auth.error) {
         return auth.error;
       }
       const { workspaceId, brand } = auth;
+      // Authorization registers the live v2 project allowlist used during extraction.
+      const query = extractQuery(ctx, ['topic', 'category', 'categoryId']);
       const unsupported = firstUnsupportedQueryKey(query, new Set(), RETIRED_METRIC_TAG_QUERY_KEYS);
       if (unsupported) {
         return badRequest(`Unsupported query parameter: ${unsupported}`);
@@ -2857,7 +2980,11 @@ export default function ElementsController(context, log, env) {
       // must belong to this brand — otherwise it could scope to another brand's data.
       const projectIds = extractProjectIds(query);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
       const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
       if (ownershipError) {
         return ownershipError;
@@ -2975,6 +3102,7 @@ export default function ElementsController(context, log, env) {
       const brandSemrushProjects = await fetchBrandSemrushProjects(
         BrandSemrushProject,
         [{ id: brandId }],
+        ctx,
       );
       const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
       if (ownershipError) {
@@ -3068,6 +3196,7 @@ export default function ElementsController(context, log, env) {
       const brandSemrushProjects = await fetchBrandSemrushProjects(
         BrandSemrushProject,
         [{ id: brandId }],
+        ctx,
       );
       const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
       if (ownershipError) {
@@ -3147,6 +3276,7 @@ export default function ElementsController(context, log, env) {
       const brandSemrushProjects = await fetchBrandSemrushProjects(
         BrandSemrushProject,
         [{ id: brandId }],
+        ctx,
       );
       const ownershipError = checkProjectIdsOwnership(projectIds, brandSemrushProjects);
       if (ownershipError) {
@@ -3238,6 +3368,7 @@ export default function ElementsController(context, log, env) {
       const brandSemrushProjects = await fetchBrandSemrushProjects(
         BrandSemrushProject,
         [{ id: brandUuid }],
+        ctx,
       );
       const requestedProjectIds = extractProjectIds(query);
       const ownershipError = checkProjectIdsOwnership(requestedProjectIds, brandSemrushProjects);
@@ -3324,7 +3455,11 @@ export default function ElementsController(context, log, env) {
       const service = await buildService(ctx);
 
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
 
       // Scope per project: caller-supplied projectId(s) → those projects; otherwise
       // all the brand's markets. Stats-per-URL is paged within each project so
@@ -3332,17 +3467,18 @@ export default function ElementsController(context, log, env) {
       // be tagged with its project.
       // Any caller-supplied id must belong to this brand — otherwise it could scope to
       // another brand's data.
-      let projects;
       const requestedProjectIds = extractProjectIds(query);
       const ownershipError = checkProjectIdsOwnership(requestedProjectIds, brandSemrushProjects);
       if (ownershipError) {
         return ownershipError;
       }
-      if (requestedProjectIds.length > 0) {
-        projects = requestedProjectIds.map((projectId) => ({ projectId }));
-      } else {
-        projects = await service.getOwnedUrlProjects(workspaceId, { brandSemrushProjects });
-      }
+      const projects = await resolveUrlProjects(
+        ctx,
+        service,
+        workspaceId,
+        requestedProjectIds,
+        brandSemrushProjects,
+      );
 
       logModelResolution(log, 'owned-urls', query.model || query.platform);
       const allUrls = await service.getOwnedUrls(workspaceId, {
@@ -3460,7 +3596,11 @@ export default function ElementsController(context, log, env) {
       const service = await buildService(ctx);
 
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
 
       // Scope per project: caller-supplied projectId(s) → those projects; otherwise
       // all the brand's markets. Stats-per-URL is paged within each project so
@@ -3468,17 +3608,18 @@ export default function ElementsController(context, log, env) {
       // be tagged with its project.
       // Any caller-supplied id must belong to this brand — otherwise it could scope to
       // another brand's data.
-      let projects;
       const requestedProjectIds = extractProjectIds(query);
       const ownershipError = checkProjectIdsOwnership(requestedProjectIds, brandSemrushProjects);
       if (ownershipError) {
         return ownershipError;
       }
-      if (requestedProjectIds.length > 0) {
-        projects = requestedProjectIds.map((projectId) => ({ projectId }));
-      } else {
-        projects = await service.getOwnedUrlProjects(workspaceId, { brandSemrushProjects });
-      }
+      const projects = await resolveUrlProjects(
+        ctx,
+        service,
+        workspaceId,
+        requestedProjectIds,
+        brandSemrushProjects,
+      );
       // Normalize whitespace-only hostname to "no filter" explicitly at the API
       // boundary, rather than relying on the transform's downstream `.trim()`.
       const hostname = (query.hostname || query.domain || '').trim() || undefined;
@@ -3597,7 +3738,11 @@ export default function ElementsController(context, log, env) {
 
       const service = await buildService(ctx);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
 
       // Caller-supplied projectId(s) scope directly to those Semrush projects; absent
       // → every project the brand owns (the payload builder ORs them into one call, so
@@ -3697,7 +3842,11 @@ export default function ElementsController(context, log, env) {
 
       const service = await buildService(ctx);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
 
       // Caller-supplied projectId(s) map directly to Semrush project ids — the
       // common case, needing no fan-out. Absent → aggregate "all projects" view,
@@ -3925,7 +4074,11 @@ export default function ElementsController(context, log, env) {
 
       const service = await buildService(ctx);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
 
       // Any caller-supplied id must belong to this brand — otherwise it could scope to
       // another brand's data.
@@ -4026,7 +4179,11 @@ export default function ElementsController(context, log, env) {
 
       const service = await buildService(ctx);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
 
       // Any caller-supplied id must belong to this brand — otherwise it could scope to
       // another brand's data.
@@ -4136,7 +4293,11 @@ export default function ElementsController(context, log, env) {
 
       const service = await buildService(ctx);
       const { BrandSemrushProject } = ctx?.dataAccess ?? {};
-      const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const brandSemrushProjects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [brand],
+        ctx,
+      );
 
       // Any caller-supplied id must belong to this brand — otherwise it could scope to
       // another brand's data.
@@ -4191,8 +4352,8 @@ export default function ElementsController(context, log, env) {
    * an empty result means the brand has no projects and the caller must NOT issue an
    * unscoped upstream query (it would read the whole — possibly parent — workspace).
    *
-   * `requireSubWorkspace` switches auth to {@link authorizeBrandSubWorkspace} (404 for a
-   * flat-mode brand, 409 when the sub-workspace equals the org parent) — required for
+   * `requireSubWorkspace` switches auth to {@link authorizeBrandSubWorkspace} (409 for a
+   * missing workspace or one equal to the org parent) — required for
    * PROMPTS_BY_TOPIC-backed routes, like the topics / topic-prompts routes.
    * `multiValueParams` names the query keys whose repetition the route must see (a repeated
    * key becomes an array in `query` instead of keeping only its last value).
@@ -4224,7 +4385,11 @@ export default function ElementsController(context, log, env) {
   async function resolveOwnedProjectIds(ctx, brand, query) {
     const { BrandSemrushProject } = ctx?.dataAccess ?? {};
     // Tombstoned (soft-deleted) rows are neither owned nor part of the aggregate view.
-    const brandSemrushProjects = (await fetchBrandSemrushProjects(BrandSemrushProject, [brand]))
+    const brandSemrushProjects = (await fetchBrandSemrushProjects(
+      BrandSemrushProject,
+      [brand],
+      ctx,
+    ))
       .filter((p) => !p.deletedAt);
     const requestedProjectIds = extractProjectIds(query);
     const ownershipError = checkProjectIdsOwnership(requestedProjectIds, brandSemrushProjects);
@@ -4287,7 +4452,7 @@ export default function ElementsController(context, log, env) {
    * is by the brand's own Semrush projects (never unscoped). Like the PROMPTS_BY_TOPIC
    * routes it requires the brand's Semrush sub-workspace (409 `semrushProvisioningIncomplete` for a
    * Serenity-active brand with no sub-workspace, 409 `workspaceMisconfigured` when it equals the
-   * org parent), so a flat-mode brand can never read the shared parent workspace's totals.
+   * org parent), so an unprovisioned brand cannot read the shared parent workspace's totals.
    *
    * Query params (all optional, anything else → 400): `startDate`/`endDate` (default
    * trailing window, max 366 days inclusive), `model`/`platform` (absent/`all` → all
@@ -4563,7 +4728,11 @@ export default function ElementsController(context, log, env) {
       }
       const { workspaceId, brandUuid } = auth;
       const { BrandSemrushProject } = ctx.dataAccess;
-      const projects = await fetchBrandSemrushProjects(BrandSemrushProject, [{ id: brandUuid }]);
+      const projects = await fetchBrandSemrushProjects(
+        BrandSemrushProject,
+        [{ id: brandUuid }],
+        ctx,
+      );
       const liveProjects = projects.filter((project) => project.brandId === brandUuid
         && !project.deletedAt);
       if (latest && liveProjects.length === 0) {
@@ -4620,6 +4789,23 @@ export default function ElementsController(context, log, env) {
         BRAND_CLAIMS_MAX_OUTBOUND_BYTES,
       );
       if (isHead) {
+        if (projectWorkspaceTargets.get(ctx)?.serenityV2) {
+          const service = await buildService(ctx);
+          const selected = await service.getLatestResponseFeed(workspaceId, {
+            projectIds: (brandScope ? liveProjects : matches)
+              .map((owned) => owned.semrushProjectId),
+            projectScoped: true,
+            includeRunIds: false,
+            maxUpstreamBytes,
+          });
+          const latestDay = selected?.date;
+          return ok('', {
+            'X-Response-Available': String(Boolean(latestDay && latestDay >= date)),
+            'X-Response-Row-Count': latestDay && latestDay >= date ? '1' : '0',
+            ...(latestDay && { 'X-Latest-Execution-Day': latestDay }),
+            'X-Snapshot-Fetched-At': new Date().toISOString(),
+          });
+        }
         const snapshot = await promptUsage(ctx, {
           minimumFetchedAt: Date.parse(`${date}T00:00:00Z`),
         });
@@ -4644,6 +4830,7 @@ export default function ElementsController(context, log, env) {
         const selected = await service.getLatestResponseFeed(workspaceId, {
           projectIds: selectedProjects.map((owned) => owned.semrushProjectId),
           maxUpstreamBytes,
+          ...(projectWorkspaceTargets.get(ctx)?.serenityV2 && { projectScoped: true }),
         });
         let descriptor = { available: false };
         if (selected) {
@@ -4667,10 +4854,12 @@ export default function ElementsController(context, log, env) {
         });
       }
       const project = matches[0];
-      // Omitting project_id is safe only in the brand-exclusive sub-workspace:
-      // the DB binding is unique and authorization rejects the organization parent.
+      // V1 may read its exclusive workspace; v2 must restrict the feed to mapped projects.
       const result = await service.getResponseFeed(workspaceId, {
         ...(!brandScope && { projectId: project.semrushProjectId }),
+        ...(brandScope && projectWorkspaceTargets.get(ctx)?.serenityV2 && {
+          projectIds: liveProjects.map((owned) => owned.semrushProjectId),
+        }),
         date,
         offset,
         pageSize,
@@ -4976,10 +5165,13 @@ export default function ElementsController(context, log, env) {
       }
       const { workspaceId, brand } = auth;
       const { BrandSemrushProject } = ctx.dataAccess;
+      if (projectWorkspaceTargets.get(ctx)?.serenityV2 && query.projectId) {
+        query.projectId = query.projectId.toLowerCase();
+      }
       if (!BrandSemrushProject) {
         return createResponse({ error: 'configurationError', message: 'Brand project catalog is unavailable' }, 503);
       }
-      const projects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const projects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand], ctx);
       const markets = projects.filter((project) => project.brandId === brand.id
         && project.deletedAt === null && isProductAnalysisUUID(project.semrushProjectId))
         .map((project) => ({

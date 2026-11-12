@@ -17,6 +17,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { ErrorWithStatusCode } from '../../src/support/utils.js';
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 
@@ -9368,7 +9369,7 @@ describe('Suggestions Controller', () => {
           }),
         };
 
-        const deployWithEligibility = async (evaluateChatgptPaidEligibility) => {
+        const deployWithEligibility = async (evaluateChatgptPaidEligibility, expectedStatus = 207) => {
           mockConfiguration.findLatest.resolves({
             getQueues: () => ({ imports: 'https://imports-queue' }),
           });
@@ -9389,7 +9390,7 @@ describe('Suggestions Controller', () => {
             data: { suggestionIds: [SUGGESTION_IDS[0], SUGGESTION_IDS[1]] },
             env: chatgptPaidEnv,
           });
-          expect(response.status).to.equal(207);
+          expect(response.status).to.equal(expectedStatus);
           expect(evaluateChatgptPaidEligibility).to.have.been.calledOnce;
           return response;
         };
@@ -9434,6 +9435,16 @@ describe('Suggestions Controller', () => {
           expect(context.log.error).to.have.been.calledWithMatch(
             /\[edge-deploy-failed\] site: .*could not determine ChatGPT Paid eligibility: Semrush lookup failed for brand b1/,
           );
+        });
+
+        it('returns the typed missing-caller-proof 400 before creating an experiment or queueing work', async () => {
+          const response = await deployWithEligibility(sandbox.stub().rejects(
+            new ErrorWithStatusCode('V2 workspace reachability requires an IMS-authenticated transport', 400),
+          ), 400);
+
+          expect((await response.json()).message).to.include('IMS-authenticated transport');
+          expect(mockSuggestionDataAccess.GeoExperiment.create).not.to.have.been.called;
+          expect(mockSqs.sendMessage).not.to.have.been.called;
         });
       });
 

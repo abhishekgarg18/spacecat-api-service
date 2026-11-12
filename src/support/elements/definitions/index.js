@@ -11,7 +11,7 @@
  */
 
 export { buildBrandsPayload, transformBrandsToFilterDimensions } from './brands.js';
-export { buildMarketsPayload, transformMarketsToFilterDimensions } from './markets.js';
+export { buildMarketsPayload, transformMarketsToFilterDimensions, normalizeProjectId } from './markets.js';
 export {
   buildContentTypesPayload,
   transformContentTypesToFilterDimensions,

@@ -826,6 +826,131 @@ describe('markets-subworkspace handlers', () => {
       });
     });
 
+    it('persists the selected v2 project workspace instead of the brand binding', async () => {
+      const workspaceId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      const create = sinon.stub().resolves({});
+      const query = {
+        upsert: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        single: sinon.stub().resolves({ data: { id: 'mapping-1' }, error: null }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      const transport = makeTransport();
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        workspaceId,
+        null,
+        {
+          serenityV2: true,
+          dataAccess: {
+            BrandSemrushProject: { create }, services: { postgrestClient: client },
+          },
+        },
+      );
+      expect(res.status).to.equal(201);
+      expect(transport.createProject).to.have.been.calledWith(workspaceId);
+      expect(query.upsert).to.have.been.calledOnceWith(sinon.match({
+        semrush_workspace_id: workspaceId,
+        brand_id: BRAND,
+        semrush_project_id: 'new-proj',
+      }));
+      sinon.assert.callOrder(query.single, transport.publishProject);
+    });
+
+    it('fails v2 creation when its workspace mapping cannot be persisted', async () => {
+      const workspaceId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      const transport = makeTransport();
+      await expect(handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        workspaceId,
+        null,
+        { serenityV2: true, dataAccess: { BrandSemrushProject: { create: sinon.stub() } } },
+      )).to.be.rejectedWith('Project mapping storage is unavailable');
+      expect(transport.createProject).not.to.have.been.called;
+      expect(transport.publishProject).not.to.have.been.called;
+    });
+
+    [
+      {
+        code: '23503', adopted: false, cleanup: 'success', held: false,
+      },
+      {
+        code: '23505', adopted: false, cleanup: 'absent', held: false,
+      },
+      {
+        code: '23503', adopted: true, cleanup: 'success', held: false,
+      },
+      {
+        code: '', adopted: false, cleanup: 'success', held: true,
+      },
+      {
+        code: 'PGRST116', adopted: false, cleanup: 'success', held: true,
+      },
+      {
+        code: '23503', adopted: false, cleanup: 'failed', held: true,
+      },
+    ].forEach((scenario) => {
+      it(`holds ambiguous mappings and compensates only a rejected new draft: ${JSON.stringify(scenario)}`, async () => {
+        const workspaceId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+        const query = {
+          upsert: sinon.stub().returnsThis(),
+          select: sinon.stub().returnsThis(),
+          single: sinon.stub().resolves({
+            data: null,
+            error: { code: scenario.code, message: 'mapping write failed' },
+          }),
+        };
+        const transport = makeTransport({
+          listProjects: sinon.stub().resolves({
+            items: scenario.adopted ? [proj({ status: 'draft' })] : [],
+          }),
+        });
+        if (scenario.cleanup === 'absent') {
+          transport.deleteProject.rejects(new SerenityTransportError(404, 'not found'));
+        } else if (scenario.cleanup === 'failed') {
+          transport.deleteProject.rejects(new SerenityTransportError(503, 'unavailable'));
+        }
+        const error = await handleCreateMarketSubworkspace(
+          transport,
+          makeBrand(),
+          PARENT,
+          createBody,
+          log,
+          workspaceId,
+          null,
+          {
+            serenityV2: true,
+            dataAccess: {
+              BrandSemrushProject: { create: sinon.stub() },
+              services: { postgrestClient: { from: sinon.stub().returns(query) } },
+            },
+          },
+        ).catch((e) => e);
+        expect(error).to.be.instanceOf(Error);
+        if (scenario.held) {
+          expect(error).to.include({ status: 409, code: 'projectMappingReconciliationRequired' });
+          expect(error.message).to.include(workspaceId).and.include('new-proj');
+        } else {
+          expect(error.message).to.include('could not be persisted');
+        }
+        if (scenario.adopted || !scenario.code || scenario.code === 'PGRST116') {
+          expect(transport.deleteProject).not.to.have.been.called;
+        } else {
+          expect(transport.deleteProject).to.have.been.calledOnceWithExactly(workspaceId, 'new-proj');
+        }
+        expect(transport.publishProject).not.to.have.been.called;
+        expect(transport.updateProject).not.to.have.been.called;
+      });
+    });
+
     it('does not touch the mapping row when options.dataAccess is omitted', async () => {
       const transport = makeTransport();
       const res = await handleCreateMarketSubworkspace(

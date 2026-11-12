@@ -12,17 +12,14 @@
 
 // @ts-check
 
-import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
 import {
-  ERROR_CODES, isPublishQuotaExceeded, isUpstreamGone, isSemrushTransportError,
+  ERROR_CODES, isPublishQuotaExceeded, isSemrushTransportError,
   toQuotaExceededError,
 } from '../errors.js';
-import { normalizeLanguageCode, normalizeGeoTargetId } from '../validation.js';
 import { resolveLocation } from '../locations.js';
-import { resolveSiteIdentity, resolveMarketIdentity, logMarketCreated } from '../site-linkage.js';
-import { createProvisionAndPublishProject, CreateNoProjectIdError } from '../project-provisioning.js';
 import { alertQuotaRejection } from '../quota-alerts.js';
 import { classifyTagCompatibility } from '../tag-compatibility.js';
 import {
@@ -33,7 +30,6 @@ import {
   TAG_TREE_PAGE_SIZE,
 } from '../tag-search-constants.js';
 
-import { countLivePrompts, RECORD_FAILED_MESSAGE } from '../prompt-deletion-records.js';
 import { startProjectPublish } from './publish-status.js';
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
@@ -141,143 +137,6 @@ export async function resolveLanguageId(transport, languageCode, log) {
 }
 
 /**
- * GET /serenity/markets — list a brand's (geoTargetId, languageCode) slices.
- *
- * Pure DB read: the row's existence IS the contract that the market is
- * active for this brand. We do not enrich with upstream metadata — name
- * and publish_status would require an O(workspace-size) `listWorkspaceProjects`
- * call per request, and the consumer (project-elmo-ui) reads neither.
- *
- * `transport` and `semrushWorkspaceId` are kept on the signature for the
- * controller's parity with the other handlers; they are unused here.
- *
- * @param {SerenityTransport} transport
- * @param {object} dataAccess
- * @param {string} brandId
- * @param {string} semrushWorkspaceId
- * @param {{defaultMarketLocationId?: number|null,
- *   defaultMarketLanguage?: string|null}} [defaultMarket]
- */
-// eslint-disable-next-line no-unused-vars
-export async function handleListMarkets(
-  transport,
-  dataAccess,
-  brandId,
-  semrushWorkspaceId,
-  defaultMarket = {},
-) {
-  const rows = await dataAccess.BrandSemrushProject.allByBrandId(brandId);
-  if (!rows || rows.length === 0) {
-    return { items: [] };
-  }
-  return {
-    items: rows.map((row) => ({
-      brandId,
-      geoTargetId: row.getGeoTargetId(),
-      languageCode: row.getLanguageCode(),
-      isDefault: row.getGeoTargetId() === defaultMarket.defaultMarketLocationId
-        && row.getLanguageCode() === defaultMarket.defaultMarketLanguage,
-      createdAt: row.getCreatedAt(),
-      updatedAt: row.getUpdatedAt(),
-      // The market's SpaceCat Site identity (LLMO-6405 Phase 2). Nullable — a
-      // market predating the site-linkage backfill, or one never linked, has none.
-      siteId: row.getSiteId?.() ?? null,
-    })),
-  };
-}
-
-/**
- * GET /serenity/markets/:geoTargetId/:languageCode — resolve a single slice to
- * its full detail, including the upstream `semrushProjectId`.
- *
- * This is the ONE place on the /serenity/* surface that deliberately exposes
- * the upstream project id. The list endpoint (handleListMarkets) stays
- * provider-free (LLMO-5190); the id surfaces here only because the embedded
- * Semrush AIO renderer MFE needs it to mount the dashboard for the selected
- * market. See docs/specs/2026-05-29-serenity-market-detail-endpoint.md for the
- * decision and the documented deviation from the abstraction spec.
- *
- * Slice-key validation mirrors handleDeleteMarket. A missing row is a hard 404
- * (`marketNotFound`) — unlike the list, "no such slice" is NOT an empty
- * success here, because the caller addressed one specific resource. Pure DB
- * read: no upstream call, so it takes neither `transport` nor
- * `semrushWorkspaceId` (the controller's `authorize()` still enforces the
- * workspace check, keeping parity with handleListMarkets at the boundary).
- */
-export async function handleGetMarket(dataAccess, brandId, geoTargetId, languageCode) {
-  if (normalizeGeoTargetId(geoTargetId) === null) {
-    throw new ErrorWithStatusCode('geoTargetId must be a positive integer', 400);
-  }
-  if (normalizeLanguageCode(languageCode) === null) {
-    throw new ErrorWithStatusCode(
-      'languageCode must match ^[a-z]{2,3}(-[a-z]{2,4})?$',
-      400,
-    );
-  }
-
-  const row = await dataAccess.BrandSemrushProject.findBySlice(
-    brandId,
-    geoTargetId,
-    languageCode,
-  );
-  if (!row) {
-    const err = new ErrorWithStatusCode(
-      'No market for this brand and (geoTargetId, languageCode) slice',
-      404,
-    );
-    err.code = ERROR_CODES.MARKET_NOT_FOUND;
-    throw err;
-  }
-
-  return {
-    brandId,
-    geoTargetId: row.getGeoTargetId(),
-    languageCode: row.getLanguageCode(),
-    semrushProjectId: row.getSemrushProjectId(),
-    createdAt: row.getCreatedAt(),
-    updatedAt: row.getUpdatedAt(),
-    // The market's SpaceCat Site identity (LLMO-6405 Phase 2). Nullable.
-    siteId: row.getSiteId?.() ?? null,
-  };
-}
-
-function validateCreateBody(body) {
-  const errors = [];
-  if (body?.name !== undefined && body.name !== null && !hasText(body.name)) {
-    errors.push('name, when provided, must be a non-empty string');
-  }
-  if (!hasText(body?.market) || !/^[A-Za-z]{2}$/.test(body.market)) {
-    errors.push('market must be an ISO-2 country code');
-  }
-  // Route languageCode through the shared normalizer so POST /markets has the
-  // exact same acceptance contract as every other handler that takes the same
-  // field. The pre-normalizer regex-then-lowercase form rejected uppercase
-  // input here while the rest of the surface silently accepted it — same
-  // field, two different rules. (Review Important #2.)
-  if (normalizeLanguageCode(body?.languageCode) === null) {
-    errors.push('languageCode must match ^[a-z]{2,3}(-[a-z]{2,4})?$');
-  }
-  // brandDomain OR siteId (LLMO-6405 Phase 2): a caller may supply the market's
-  // SpaceCat Site UUID instead of a raw domain — the controller derives both the
-  // domain and the tracked url from it (resolveSiteUrls). One of the two is required.
-  if (!hasText(body?.brandDomain) && !hasText(body?.siteId)) {
-    errors.push('brandDomain or siteId is required');
-  }
-  // Validated even though only the sub-workspace path resolves it: flat mode
-  // records it straight onto `brand_to_semrush_projects.site_id`, a uuid column,
-  // so a malformed value that gets this far surfaces as a write failure rather
-  // than as the bad request it is.
-  if (hasText(body?.siteId) && !isValidUUID(body.siteId)) {
-    errors.push('siteId must be a valid UUID');
-  }
-  if (!Array.isArray(body?.brandNames) || body.brandNames.length === 0
-      || !body.brandNames.every(hasText)) {
-    errors.push('brandNames must be a non-empty array of strings');
-  }
-  return errors;
-}
-
-/**
  * Default market display name. Format: `<REGION>-<language>` — uppercase ISO-2
  * country code + the normalized language code (`US-en`, `CH-de`).
  *
@@ -315,403 +174,6 @@ export function defaultMarketName(market, languageCode) {
     );
   }
   return `${region}-${lang}`;
-}
-
-/**
- * POST /serenity/markets — onboard a new (brand, geoTargetId, languageCode)
- * slice for this brand. Strict ordering: upstream create → upstream publish →
- * DB row. A row is written **only** when both upstream calls succeed.
- *
- * Known gap: orphan upstream projects on partial failure.
- *   If `publishProject` fails after `createProject` succeeds (or the DB
- *   `BrandSemrushProject.create` races / errors after publish succeeds),
- *   the upstream project stays in the Semrush workspace with no row
- *   pointing at it. We log the orphan at error level with everything
- *   needed to reconcile (brandId, semrushWorkspaceId, semrushProjectId,
- *   slice), but the handler does NOT call `transport.deleteProject` to
- *   roll back automatically.
- *
- *   Why not auto-clean: an auto-rollback path has its own failure modes
- *   (the rollback DELETE itself can 5xx, leaving a partially-deleted
- *   upstream project; the rollback can race with a retry that already
- *   succeeded; the rollback can hide a transient publish failure that
- *   would have self-healed on retry). Adding those edges is non-trivial
- *   and the trade-off only becomes obviously right once the storage
- *   contract is stable.
- *
- *   Why we're deferring: the underlying mapping table
- *   (`brand_to_semrush_projects`) and its relationship to upstream
- *   projects is not final — the plan note for LLMO-5190 calls out that
- *   the brand-to-upstream mapping may be restructured independently
- *   (multi-upstream provider, sub-national geo dimension). Investing in
- *   a tight transactional create/rollback flow against a layout that's
- *   about to change is likely wasted work. Once the mapping stabilises,
- *   revisit with the right pattern (saga, outbox, or a reconciliation
- *   job that scans for orphans on a schedule).
- *
- *   Operational stopgap: the orphan log line is greppable
- *   ("handleCreateMarket: orphaned upstream project"); any orphan can
- *   be reconciled by an operator running `transport.deleteProject` (or
- *   via a one-off script reading the same log stream).
- * @param {SerenityTransport} transport
- */
-export async function handleCreateMarket(
-  transport,
-  dataAccess,
-  brandId,
-  semrushWorkspaceId,
-  body,
-  log,
-) {
-  const errors = validateCreateBody(body);
-  if (errors.length > 0) {
-    // Join into a single `message` so the response body matches the
-    // OpenAPI SerenityErrorResponse schema (which declares `message` as
-    // a string, not `messages` as an array). Caller-facing improvement
-    // and unblocks the contract test from rejecting this response.
-    return {
-      status: 400,
-      body: { error: 'invalidRequest', message: errors.join('; ') },
-    };
-  }
-  const location = resolveLocation(body.market);
-  if (!location) {
-    return {
-      status: 400,
-      body: {
-        error: 'unknownMarket',
-        message: `Unknown market '${body.market}' — not in locations table`,
-      },
-    };
-  }
-  // Normalizer already validated this above; re-normalize to grab the
-  // canonical lowercase form (the body value may have been "EN" etc.).
-  const languageCode = normalizeLanguageCode(body.languageCode);
-
-  const existing = await dataAccess.BrandSemrushProject.findBySlice(
-    brandId,
-    location.geoTargetId,
-    languageCode,
-  );
-  if (existing) {
-    return {
-      status: 409,
-      body: {
-        error: 'sliceExists',
-        message: 'Brand already has a market for this (geoTargetId, languageCode) slice',
-      },
-    };
-  }
-
-  const languageId = await resolveLanguageId(transport, languageCode, log);
-  if (!languageId) {
-    return {
-      status: 400,
-      body: {
-        error: 'unknownLanguage',
-        message: `Language '${languageCode}' not found in upstream catalog`,
-      },
-    };
-  }
-
-  const name = hasText(body?.name)
-    ? String(body.name)
-    : defaultMarketName(body.market, languageCode);
-
-  // siteId is authoritative over brandDomain (LLMO-6405 Phase 2, siteId-first):
-  // when the caller supplies a Site UUID, its resolved identity ALWAYS wins,
-  // even alongside a caller-supplied brandDomain that differs from it — a
-  // mismatch is the normal, intended Add Market shape and is never compared or
-  // rejected. brandDomain is only consulted when no siteId was supplied. The
-  // flat handler holds full `dataAccess` (incl. Site), so it self-derives here
-  // — the subworkspace handler cannot (narrowed dataAccess) and relies on the
-  // controller doing the same siteId-first resolution before either mode
-  // dispatches. A supplied-but-unresolvable siteId is a hard 400 below (never
-  // silently falls back to brandDomain). `domain` stays host-only (a path there
-  // is a hard 400 upstream); `primaryUrl` keeps whatever subdomain or subpath
-  // the source carried.
-  const siteIdSupplied = hasText(body.siteId);
-  const siteIdentity = siteIdSupplied
-    ? await resolveSiteIdentity(dataAccess, body.siteId, log)
-    : null;
-  const { domain: brandDomain, primaryUrl } = resolveMarketIdentity(
-    siteIdentity,
-    siteIdSupplied,
-    body.brandDomain,
-    body.primaryUrl,
-  );
-  if (!brandDomain || !hasText(brandDomain)) {
-    return {
-      status: 400,
-      body: {
-        error: 'invalidRequest',
-        message: 'brandDomain or a resolvable siteId is required',
-      },
-    };
-  }
-
-  /** @type {ProjectCreateBody} */
-  const upstreamBody = {
-    name,
-    type: 'ai',
-    brand_name_display: body.brandNames[0],
-    brand_names: body.brandNames,
-    domain: brandDomain,
-    country_code: body.market.toLowerCase(),
-    location_id: location.geoTargetId,
-    location_name: location.locationName,
-    language_id: languageId,
-  };
-
-  // create -> PATCH primary_url -> publish. The middle step is not optional for a
-  // brand whose site is a subdomain or a subpath: `domain` cannot carry a path and
-  // the upstream folds it to the registrable domain, so without the PATCH the
-  // project tracks the parent domain. See project-provisioning.js.
-  let semrushProjectId;
-  let publishPending = false;
-  try {
-    semrushProjectId = await createProvisionAndPublishProject(
-      transport,
-      semrushWorkspaceId,
-      upstreamBody,
-      {
-        primaryUrl,
-        log,
-        caller: 'handleCreateMarket',
-        logContext: { brandId, geoTargetId: location.geoTargetId, languageCode },
-      },
-    );
-  } catch (e) {
-    if (e instanceof ErrorWithStatusCode && e.code === ERROR_CODES.PUBLISH_PENDING) {
-      semrushProjectId = /** @type {ErrorWithStatusCode & { projectId?: string }} */ (e).projectId;
-      publishPending = true;
-    } else {
-      if (e instanceof CreateNoProjectIdError) {
-        return {
-          status: 502,
-          body: {
-            error: 'createNoProjectId',
-            message: 'Upstream createProject returned no id',
-          },
-        };
-      }
-      throw e;
-    }
-  }
-  if (!semrushProjectId) {
-    throw new Error('Market project ID unavailable after provisioning');
-  }
-
-  try {
-    await dataAccess.BrandSemrushProject.create({
-      brandId,
-      semrushProjectId,
-      geoTargetId: location.geoTargetId,
-      languageCode,
-      // The market's own Site, when the caller named one — the per-market source
-      // of truth for the url this project tracks. It is the identity the project
-      // was just provisioned against (`resolveSiteIdentity` above derived both
-      // `brandDomain` and `primaryUrl` from it), so recording it here is what
-      // stops the market resolving to its brand's anchor by fallback later.
-      // A `brandDomain`-only create records none: flat mode resolves no Site from
-      // a raw domain, and inventing the brand's anchor would assert a per-market
-      // fact nobody stated.
-      ...(siteIdSupplied ? { siteId: body.siteId } : {}),
-    });
-  } catch (e) {
-    log?.error?.(
-      'handleCreateMarket: orphaned upstream project after row-create race',
-      {
-        brandId,
-        semrushWorkspaceId,
-        semrushProjectId,
-        geoTargetId: location.geoTargetId,
-        languageCode,
-        error: e.message,
-      },
-    );
-    return {
-      status: 409,
-      body: {
-        error: 'sliceExists',
-        message: 'Brand already has a market for this (geoTargetId, languageCode) slice',
-      },
-    };
-  }
-
-  // This path never generates prompts — the sub-workspace path is the only
-  // one that does, so it always reports generatePrompts:false here.
-  logMarketCreated(log, {
-    brandId,
-    geoTargetId: location.geoTargetId,
-    languageCode,
-    siteId: siteIdSupplied ? body.siteId ?? null : null,
-    brandDomain,
-    primaryUrl,
-    semrushWorkspaceId,
-    semrushProjectId,
-    generatePrompts: false,
-  });
-
-  return {
-    status: 201,
-    body: {
-      brandId,
-      geoTargetId: location.geoTargetId,
-      languageCode,
-      ...(publishPending ? { publishPending: true } : {}),
-    },
-  };
-}
-
-/**
- * DELETE /serenity/markets/:geoTargetId/:languageCode — remove a slice from
- * the brand. Idempotent: missing row → 204. Ordering (spec §3.5):
- *   1. lookup row by slice
- *   2. upstream DELETE the project (404 treated as already-gone success)
- *   3. delete the DB row
- * Upstream non-404 failure → 502, row stays. Half-delete (upstream 204 but
- * DB delete fails) → 500; operator retries (idempotent).
- *
- * Concurrent DELETE on the same slice: low-probability race where two
- * callers both pass the `findBySlice` check and both attempt the upstream
- * delete. The 404-as-success branch absorbs the second call's upstream
- * delete (the first call already removed it); the second `row.remove()`
- * then attempts to delete an electroDB row that's already gone. ElectroDB
- * surfaces this as a `not found` error, which we re-throw as a 500. The
- * client retries idempotently — by then the row is gone and the next
- * lookup returns 204. A pre-lock on the slice (advisory lock, conditional
- * delete) would tighten this further but is out of scope for the LLMO-5190
- * cut-over.
- *
- * Also reports what the deletion ledger needs: the project's live prompt count, read between
- * project resolution and the delete. `promptCount` is null when the count was unavailable or the
- * project was already gone; `alreadyGone` is true for a missing mapping or an upstream 404.
- * @param {SerenityTransport} transport
- * @param {any} dataAccess
- * @param {string|null|undefined} brandId
- * @param {string} semrushWorkspaceId
- * @param {number|null} geoTargetId
- * @param {string|null} languageCode
- * @param {any} log
- * @param {object} [options]
- * @param {string|null} [options.organizationId] - count-failure log context.
- * @param {(projectId: string, promptCount: number) => Promise<unknown>} [options.afterDelete]
- */
-export async function handleDeleteMarket(
-  transport,
-  dataAccess,
-  brandId,
-  semrushWorkspaceId,
-  geoTargetId,
-  languageCode,
-  log,
-  { organizationId = null, afterDelete } = {},
-) {
-  if (normalizeGeoTargetId(geoTargetId) === null) {
-    throw new ErrorWithStatusCode('geoTargetId must be a positive integer', 400);
-  }
-  if (normalizeLanguageCode(languageCode) === null) {
-    throw new ErrorWithStatusCode(
-      'languageCode must match ^[a-z]{2,3}(-[a-z]{2,4})?$',
-      400,
-    );
-  }
-
-  const row = await dataAccess.BrandSemrushProject.findBySlice(
-    brandId,
-    geoTargetId,
-    languageCode,
-  );
-  if (!row) {
-    // Idempotent: missing slice is treated as success. No site to clean up.
-    return {
-      status: 204,
-      deletedSiteId: null,
-      semrushProjectId: null,
-      promptCount: null,
-      alreadyGone: true,
-    };
-  }
-
-  const semrushProjectId = row.getSemrushProjectId();
-  // Capture the deleted market's linked Site (LLMO-6405 R12) BEFORE the row is
-  // removed, so the controller can reference-count and unlink an orphaned
-  // brand_sites row afterwards. Flat mode does not link sites today, so this is
-  // typically null; surfaced anyway for a uniform delete contract.
-  const deletedSiteId = row.getSiteId?.() ?? null;
-  let promptCount = await countLivePrompts(
-    transport,
-    semrushWorkspaceId,
-    semrushProjectId,
-    log,
-    { organizationId, brandId },
-  );
-  let alreadyGone = false;
-  try {
-    await transport.deleteProject(semrushWorkspaceId, semrushProjectId);
-  } catch (e) {
-    if (isUpstreamGone(e)) {
-      promptCount = null;
-      alreadyGone = true;
-      // Already gone upstream — proceed to DB cleanup.
-      log?.info?.('handleDeleteMarket: upstream project already deleted (404 treated as success)', {
-        brandId,
-        semrushWorkspaceId,
-        semrushProjectId,
-      });
-    } else {
-      log?.error?.('handleDeleteMarket: upstream delete failed, leaving DB row intact', {
-        brandId,
-        semrushWorkspaceId,
-        semrushProjectId,
-        error: e.message,
-      });
-      throw e;
-    }
-  }
-
-  // Cleanup can fail after the upstream delete, so persist the count first.
-  if (!alreadyGone && promptCount !== null && afterDelete) {
-    try {
-      await afterDelete(semrushProjectId, promptCount);
-    } catch {
-      log?.error?.(`${RECORD_FAILED_MESSAGE} ${JSON.stringify({
-        organizationId,
-        brandId,
-        reason: 'market',
-        projectId: semrushProjectId,
-        message: 'After-delete hook failed',
-      })}`);
-    }
-  }
-
-  try {
-    await row.remove();
-  } catch (e) {
-    // Half-delete state — upstream gone, DB row still present. Surface as
-    // 500 so the operator retries; on retry the upstream DELETE returns 404
-    // (idempotent) and the DB row gets removed.
-    log?.error?.(
-      'handleDeleteMarket: half-delete — upstream project gone but DB row remains',
-      {
-        brandId,
-        semrushWorkspaceId,
-        semrushProjectId,
-        geoTargetId,
-        languageCode,
-        error: e.message,
-      },
-    );
-    throw new ErrorWithStatusCode(
-      'Market upstream deletion succeeded but DB row removal failed; retry',
-      500,
-    );
-  }
-
-  return {
-    status: 204, deletedSiteId, semrushProjectId, promptCount, alreadyGone,
-  };
 }
 
 // 60s TTL bounds cross-Lambda-container staleness (multiple warm containers
@@ -811,10 +273,8 @@ export function deleteCachedTagTreeSnapshotIfSame(semrushWorkspaceId, projectId,
 }
 
 /**
- * Project-keyed tag aggregation core, shared by the flat and subworkspace tag
- * handlers (serenity dual-mode). The ONLY thing that differs between modes is
- * how the slice resolves to a `projectId` (DB row vs live listing); the cache,
- * pagination, truncation guard, and sort are identical, so they live here once.
+ * Project-keyed tag aggregation core. The cache, pagination, truncation guard
+ * and sort operate on the resolved project identity.
  * `logCtx` is spread into the truncation warning for diagnosability.
  *
  * LIVE-LAYER READ: tags are derived by paginating `transport.listPromptsByTags`,
@@ -1195,81 +655,6 @@ export function tagConstraints() {
   };
 }
 
-/**
- * GET /serenity/tags?geoTargetId=&languageCode= — unique tag names across
- * the slice's prompts. Required filters; one slice → one upstream call set.
- * Short-TTL cache to keep dashboard polling cheap.
- *
- * NESTED-TREE MODE: when the request carries a `parentId` query param (present,
- * even empty), the read switches to the standalone AIO tag TREE instead of the
- * prompt-derived list — `parentId=''` returns the root categories (each with
- * `childrenCount`), a tag id returns that category's children (each with a
- * `path[]` breadcrumb). This is the read the nested Categories view drills with,
- * and the level the id-keyed create/re-parent endpoints operate on. Absent
- * `parentId` preserves the legacy flat, prompt-derived behavior below.
- *
- * TODO: the (legacy) prompt-derived tag set is computed by paginating the
- * project's prompts and aggregating distinct tag names in JS. This is an O(N)
- * approximation — for a project with N prompts we do ceil(N/200) upstream calls.
- * Capped at 50 pages (10k prompts); beyond that the tag set is silently
- * truncated and a `warn` log fires (see TAG_PAGE_LIMIT in
- * `listTagsForProject`). When/if Semrush exposes a dedicated tags endpoint
- * (`GET /v1/workspaces/{ws}/projects/{pid}/tags`), this whole loop
- * collapses to one upstream call and the truncation risk goes away.
- * @param {SerenityTransport} transport
- */
-export async function handleListTags(
-  transport,
-  dataAccess,
-  brandId,
-  semrushWorkspaceId,
-  query,
-  log,
-) {
-  const geoTargetId = normalizeGeoTargetId(query?.geoTargetId);
-  const languageCode = normalizeLanguageCode(query?.languageCode);
-  if (geoTargetId === null || languageCode === null) {
-    throw new ErrorWithStatusCode(
-      'geoTargetId (integer) and languageCode (BCP-47 primary subtag) are required',
-      400,
-    );
-  }
-
-  const row = await dataAccess.BrandSemrushProject.findBySlice(
-    brandId,
-    geoTargetId,
-    languageCode,
-  );
-  if (!row) {
-    return { items: [] };
-  }
-  const projectId = row.getSemrushProjectId();
-  if (query?.parentId !== undefined) {
-    const explicitPaging = query.page !== undefined || query.limit !== undefined;
-    const result = await listProjectTagTree(
-      transport,
-      semrushWorkspaceId,
-      projectId,
-      validateParentIdQuery(String(query.parentId)),
-      log,
-      undefined,
-      {
-        explicit: explicitPaging,
-        page: query.page,
-        limit: query.limit,
-      },
-    );
-    return { ...result, constraints: tagConstraints() };
-  }
-  return listTagsForProject(
-    transport,
-    semrushWorkspaceId,
-    projectId,
-    { brandId, geoTargetId, languageCode },
-    log,
-  );
-}
-
 const AI_MODELS_PAGE = 100;
 const MAX_AI_MODELS_PAGES = 5;
 
@@ -1314,9 +699,8 @@ function assignmentToItem(it) {
 }
 
 /**
- * Global AI-model catalog (no project). Shared by the flat and subworkspace models
- * handlers — the no-params path is workspace-independent, so both modes return
- * the identical catalog. Swallows only 404/405 (endpoint not available); auth
+ * Global AI-model catalog (no project). The no-params path is workspace-independent.
+ * Swallows only 404/405 (endpoint not available); auth
  * and server errors propagate.
  * @param {SerenityTransport} transport
  */
@@ -1415,9 +799,7 @@ export async function listLanguageCatalog(transport, log) {
 }
 
 /**
- * Models configured on one upstream project. Shared by the flat and subworkspace
- * slice-models handlers (the only difference upstream is which projectId the
- * slice resolved to).
+ * Models configured on the upstream project resolved for a market slice.
  * @param {SerenityTransport} transport
  */
 export async function listSliceModels(transport, semrushWorkspaceId, projectId) {
@@ -1470,50 +852,10 @@ export async function listUnionModels(transport, semrushWorkspaceId, projectIds)
   return { items: [...byKey.values()] };
 }
 
-/** @param {SerenityTransport} transport */
-export async function handleListModels(
-  transport,
-  dataAccess,
-  brandId,
-  semrushWorkspaceId,
-  query,
-) {
-  const geoTargetId = normalizeGeoTargetId(query?.geoTargetId);
-  const languageCode = normalizeLanguageCode(query?.languageCode);
-
-  // No-params path: return the union of models enabled across all the brand's
-  // projects (not the global catalog — that lives on the org-scoped endpoint).
-  if (geoTargetId === null && languageCode === null) {
-    const rows = await dataAccess.BrandSemrushProject.allByBrandId(brandId);
-    const projectIds = (rows ?? []).map((r) => r.getSemrushProjectId());
-    return listUnionModels(transport, semrushWorkspaceId, projectIds);
-  }
-
-  // Partial params: both must be provided together.
-  if (geoTargetId === null || languageCode === null) {
-    throw new ErrorWithStatusCode(
-      'Provide both geoTargetId and languageCode to query a specific market, or omit both for the workspace catalog',
-      400,
-    );
-  }
-
-  // Slice path: return models for the specific (brand, geo, language) project.
-  const row = await dataAccess.BrandSemrushProject.findBySlice(
-    brandId,
-    geoTargetId,
-    languageCode,
-  );
-  if (!row) {
-    return { items: [] };
-  }
-  return listSliceModels(transport, semrushWorkspaceId, row.getSemrushProjectId());
-}
-
 /**
- * Project-keyed diff-based model sync, shared by the flat and subworkspace model
- * update handlers. Removes models absent from `modelIds`, adds models present
- * but unassigned, leaves already-assigned models untouched. The only thing that
- * differs between modes is how the slice resolved to `projectId`. `logCtx` is
+ * Project-keyed diff-based model sync. Removes models absent from `modelIds`,
+ * adds models present but unassigned, and leaves already-assigned models untouched.
+ * `logCtx` is
  * spread into the structured logs for diagnosability.
  *
  * `publish` (default true) commits the model-set change to the live project. Set
@@ -1613,9 +955,7 @@ export async function syncModelsForProject(
 
   // Publish so the model-set change goes live. Model assignments are staged on
   // the draft layer (like prompts); without a publish the new set never reaches
-  // the live project. This is the one deliberate exception to the "flat
-  // handlers frozen" rule — the flat-mode PUT /models never published, a latent
-  // bug — and living in the shared core it fixes flat AND subworkspace in one place.
+  // the live project.
   // Only reached when something actually changed (the no-op path returned above).
   // Skipped when the caller batches its own publish (brand-create, see jsdoc).
   let publishStart;
@@ -1629,8 +969,7 @@ export async function syncModelsForProject(
       }
     } catch (e) {
       // The async AIO publish endpoint reports project/prompt limits as 429. Convert that
-      // publish-specific signal to the stable 409 quotaExceeded token; the shared core covers
-      // both flat and sub-workspace model updates.
+      // publish-specific signal to the stable 409 quotaExceeded token.
       if (isPublishQuotaExceeded(e)) {
         log?.warn?.('handleUpdateModels: publish rejected — quota exceeded', {
           ...ctx, semrushWorkspaceId, projectId,
@@ -1660,88 +999,4 @@ export async function syncModelsForProject(
     removed: toRemoveAssignmentIds.length,
   });
   return { items, ...(publish ? { publishPending: true } : {}) };
-}
-
-/**
- * PUT /serenity/models — replaces the AI-model set for a (geoTargetId,
- * languageCode) slice with the caller-supplied list. Implements a diff-based
- * sync: models absent from `modelIds` are removed; models present in
- * `modelIds` but not yet assigned are added. Already-assigned models are
- * left untouched (no unnecessary re-create round-trips).
- *
- * `modelIds` contains catalog model IDs — the `id` field from
- * `AIModelResponse` (i.e. `ProjectAIModelResponse.model.id`), NOT the
- * assignment row's `id`. The caller gets these from a prior `GET /serenity/models`
- * call on the same or any other slice. Duplicate IDs in `modelIds` are
- * silently deduplicated before diffing.
- *
- * Assignment IDs (outer `id` on `ProjectAIModelResponse`) are resolved
- * internally for the DELETE batch and are never exposed to callers.
- *
- * Returns the final model list in the same shape as `handleListModels`.
- *
- * `publish` (default true — the standalone-endpoint contract) commits the
- * model-set change to the live project. Set it false when the caller batches
- * its own publish afterwards (LLMO-5492 publish-after-populate: finalize sets
- * models with publish deferred, then publishes each project once) — the inner
- * publish is forwarded to {@link syncModelsForProject}.
- * @param {SerenityTransport} transport
- * @param {any} dataAccess
- * @param {string | undefined} brandId
- * @param {string} semrushWorkspaceId
- * @param {any} body
- * @param {any} log
- * @param {object} [options]
- * @param {boolean} [options.publish] - see above.
- * @param {string | null} [options.orgId] - serenity-docs#72 §5 alert payload only.
- * @param {object | null} [options.env] - serenity-docs#72 §5 alert kill-switch/config only.
- */
-export async function handleUpdateModels(
-  transport,
-  dataAccess,
-  brandId,
-  semrushWorkspaceId,
-  body,
-  log,
-  { publish = true, orgId = null, env = null } = {},
-) {
-  const geoTargetId = normalizeGeoTargetId(Number(body?.geoTargetId));
-  const languageCode = normalizeLanguageCode(body?.languageCode);
-  if (geoTargetId === null || languageCode === null) {
-    throw new ErrorWithStatusCode(
-      'geoTargetId (integer) and languageCode (BCP-47 primary subtag) are required',
-      400,
-    );
-  }
-  const modelIds = body?.modelIds;
-  if (!Array.isArray(modelIds) || !modelIds.every((id) => hasText(id))) {
-    throw new ErrorWithStatusCode(
-      'modelIds must be an array of non-empty strings',
-      400,
-    );
-  }
-  if (modelIds.length > MAX_MODEL_IDS) {
-    throw new ErrorWithStatusCode(
-      `modelIds must not exceed ${MAX_MODEL_IDS} entries`,
-      400,
-    );
-  }
-
-  const row = await dataAccess.BrandSemrushProject.findBySlice(
-    brandId,
-    geoTargetId,
-    languageCode,
-  );
-  if (!row) {
-    throw new ErrorWithStatusCode('Market not found for this brand', 404);
-  }
-  return syncModelsForProject(
-    transport,
-    semrushWorkspaceId,
-    row.getSemrushProjectId(),
-    modelIds,
-    { brandId, geoTargetId, languageCode },
-    log,
-    { publish, alertContext: { orgId, brandId, env } },
-  );
 }

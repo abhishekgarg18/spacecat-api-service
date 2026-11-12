@@ -214,6 +214,42 @@ describe('createElementsService brand-wide response feed', () => {
 
   afterEach(() => sandbox.restore());
 
+  it('checks availability without scanning a corpus above the run-discovery row limit', async () => {
+    transport.fetchElement.resolves(raw([execution({ project_id: 'project-a' })], 20001));
+    const result = await service.getLatestResponseFeed('workspace-1', {
+      projectIds: ['project-a'], projectScoped: true, includeRunIds: false,
+    });
+    expect(result).to.deep.equal({ date: '2026-09-07' });
+    expect(transport.fetchElement).to.have.been.calledOnce;
+    expect(transport.fetchElement.firstCall.args[2]).to.include({ project_id: 'project-a' });
+    expect(transport.fetchElement.firstCall.args[2].pagination.limit).to.equal(1);
+  });
+
+  it('counts each mapped project once while discovering a multi-page latest feed', async () => {
+    const runs = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+    ];
+    const projects = new Map(['project-a', 'project-b'].map((projectId, index) => [
+      projectId,
+      Array.from({ length: 600 }, () => execution({
+        project_id: projectId, run_id: runs[index],
+      })),
+    ]));
+    transport.fetchElement.callsFake(async (_workspaceId, _elementId, payload) => {
+      const rows = projects.get(payload.project_id);
+      const { offset, limit } = payload.pagination;
+      return raw(rows.slice(offset, offset + limit), rows.length);
+    });
+    const result = await service.getLatestResponseFeed('workspace-1', {
+      projectIds: [...projects.keys()], projectScoped: true,
+    });
+    expect(result.runIds).to.deep.equal(runs);
+    const probes = transport.fetchElement.getCalls()
+      .filter((call) => call.args[2].pagination.limit === 1);
+    expect(probes).to.have.lengthOf(4);
+  });
+
   it('fetches one unrestricted Elements page, retaining every project and brand-total pagination', async () => {
     transport.fetchElement.resolves(raw([
       execution(),
@@ -292,6 +328,80 @@ describe('createElementsService brand-wide response feed', () => {
     });
     expect(result.page.nextOffset).to.equal(null);
     expect(transport.fetchElement).to.have.been.calledOnce;
+  });
+
+  it('paginates mapped projects in upstream project order without a workspace-wide read', async () => {
+    const records = {
+      'project-a': [
+        execution({ project_id: 'project-a', prompt: 'first' }),
+        execution({ project_id: 'project-a', prompt: 'second' }),
+      ],
+      'project-b': [
+        execution({ project_id: 'project-b', prompt: 'third' }),
+        execution({ project_id: 'project-b', prompt: 'fourth' }),
+      ],
+    };
+    transport.fetchElement.callsFake(async (_workspace, _element, payload) => {
+      const rows = records[payload.project_id];
+      expect(rows).to.be.an('array');
+      const { offset, limit } = payload.pagination;
+      return raw(rows.slice(offset, offset + limit), rows.length);
+    });
+    const result = await service.getResponseFeed('workspace-1', {
+      date: '2026-09-07',
+      projectIds: ['project-b', 'project-a'],
+      offset: 1,
+      pageSize: 2,
+    });
+    expect(result.data.map((row) => [row.projectId, row.prompt])).to.deep.equal([
+      ['project-a', 'second'], ['project-b', 'third'],
+    ]);
+    expect(result.page).to.deep.equal({
+      offset: 1, pageSize: 2, returned: 2, rowCount: 4, nextOffset: 3,
+    });
+  });
+
+  it('refuses an empty mapped feed scope without making an unscoped request', async () => {
+    await expect(service.getResponseFeed('workspace-1', {
+      date: '2026-09-07', projectIds: [],
+    })).to.be.rejectedWith('requires mapped project identifiers');
+    expect(transport.fetchElement).not.to.have.been.called;
+  });
+
+  it('refuses a mapped feed when counts change between counting and fetching its page', async () => {
+    transport.fetchElement.callsFake(async (_workspace, _element, payload) => (
+      raw([execution({ project_id: 'project-a' })], payload.pagination.offset ? 3 : 2)
+    ));
+    await expect(service.getResponseFeed('workspace-1', {
+      date: '2026-09-07', projectIds: ['project-a'], offset: 1, pageSize: 1,
+    })).to.be.rejectedWith('count changed during pagination');
+  });
+
+  it('rejects an underfilled project window before merging later projects into a cursor', async () => {
+    transport.fetchElement.callsFake(async (_workspace, _element, payload) => (
+      raw([execution({ project_id: payload.project_id })], 2)
+    ));
+
+    await expect(service.getResponseFeed('workspace-1', {
+      date: '2026-09-07', projectIds: ['project-a', 'project-b'], pageSize: 3,
+    })).to.be.rejectedWith(ElementsTransportError).and.eventually.have.property('status', 502);
+  });
+
+  [4, 5].forEach((offset) => {
+    it(`returns an empty terminal mapped page at exhausted offset ${offset}`, async () => {
+      transport.fetchElement.callsFake(async (_workspace, _element, payload) => (
+        raw([execution({ project_id: payload.project_id })], 2)
+      ));
+
+      const result = await service.getResponseFeed('workspace-1', {
+        date: '2026-09-07', projectIds: ['project-a', 'project-b'], offset, pageSize: 3,
+      });
+
+      expect(result.data).to.be.empty;
+      expect(result.page).to.deep.equal({
+        offset, pageSize: 3, returned: 0, rowCount: 4, nextOffset: null,
+      });
+    });
   });
 
   it('retains upstream project/prompt order and page boundaries without client-side sorting', async () => {
@@ -414,6 +524,71 @@ describe('createElementsService', () => {
     it('calls fetchElement five times, including the prompt element for topic dimensions', async () => {
       await service.getUrlInspectorFilterDimensions('ws-1', {});
       expect(transport.fetchElement.callCount).to.equal(5);
+    });
+
+    it('does not expose another mapped brand market from a shared workspace', async () => {
+      const result = await service.getUrlInspectorFilterDimensions('ws-1', {
+        projectIds: ['proj-1'], projectScoped: true,
+      });
+      expect(result.regions.map((region) => region.semrush_project_id)).to.deep.equal(['proj-1']);
+    });
+
+    it('retains and enriches uppercase owned market IDs without exposing foreign regions', async () => {
+      const projectId = 'abcdefab-1111-2222-3333-444444444444';
+      transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.MARKETS, sinon.match.any)
+        .resolves({
+          blocks: {
+            value: [
+              { value: projectId.toUpperCase(), label: 'US-en' },
+              { value: 'fedcbafe-1111-2222-3333-444444444444', label: 'FR-fr' },
+            ],
+          },
+        });
+
+      const result = await service.getUrlInspectorFilterDimensions('ws-1', {
+        projectIds: [projectId],
+        projectScoped: true,
+      }, [], [{
+        semrushProjectId: projectId, brandId: 'owned-brand', geoTargetId: 2840, languageCode: 'en',
+      }]);
+
+      expect(result.regions).to.deep.equal([{
+        id: 'US',
+        label: 'US-en',
+        semrush_project_id: projectId.toUpperCase(),
+        spacecat_brand_id: 'owned-brand',
+        geoTargetId: 2840,
+        languageCode: 'en',
+      }]);
+    });
+
+    it('scopes brand and content-type dimensions with project contexts', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.BRANDS, sinon.match({ project_id: 'proj-1' }))
+        .resolves({ blocks: { value: [{ value: 'Adobe' }, { value: 'Nike' }] } });
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.BRANDS, sinon.match({ project_id: 'proj-2' }))
+        .resolves({ blocks: { value: [{ value: 'Nike' }, { value: 'Puma' }] } });
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.CONTENT_TYPES, sinon.match({ project_id: 'proj-1' }))
+        .resolves({ blocks: { value: [{ value: 'Owned' }, { value: 'Social' }] } });
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.CONTENT_TYPES, sinon.match({ project_id: 'proj-2' }))
+        .resolves({ blocks: { value: [{ value: 'Social' }, { value: 'Earned' }] } });
+      const result = await service.getUrlInspectorFilterDimensions('ws-1', {
+        projectIds: ['proj-1', 'proj-2'], projectScoped: true,
+      });
+      for (const elementId of [ELEMENT_IDS.BRANDS, ELEMENT_IDS.CONTENT_TYPES]) {
+        const calls = transport.fetchElement.getCalls()
+          .filter((call) => call.args[1] === elementId);
+        expect(calls.map((call) => call.args[2].project_id)).to.deep.equal(['proj-1', 'proj-2']);
+      }
+      expect(result.brands.map((brand) => brand.label)).to.deep.equal(['Adobe', 'Nike', 'Puma']);
+      expect(result.content_types).to.deep.equal([
+        { id: 'owned', label: 'Owned' },
+        { id: 'social', label: 'Social' },
+        { id: 'earned', label: 'Earned' },
+      ]);
     });
 
     it('fetches the prompt topics, TOPICS, BRANDS, MARKETS and CONTENT_TYPES in parallel', async () => {
@@ -616,6 +791,23 @@ describe('createElementsService', () => {
       // toString isn't in the reserved list, so it becomes its own dynamic group —
       // this is safe (a plain data property shadowing the inherited one), just unusual.
       expect(result.toString).to.deep.equal([{ id: 'toString__harmless', label: 'harmless' }]);
+    });
+  });
+
+  describe('getWeeks', () => {
+    it('sends mapped project filters to the Weeks element', async () => {
+      transport.fetchElement.resolves({ blocks: { data: [] } });
+      await service.getWeeks('ws-1', { projectIds: ['proj-1', 'proj-2'] });
+      const [workspaceId, elementId, payload] = transport.fetchElement.firstCall.args;
+      expect(workspaceId).to.equal('ws-1');
+      expect(elementId).to.equal(ELEMENT_IDS.WEEKS);
+      expect(payload.filters.advanced.filters).to.deep.include({
+        op: 'or',
+        filters: [
+          { op: 'eq', val: 'proj-1', col: 'CBF_project' },
+          { op: 'eq', val: 'proj-2', col: 'CBF_project' },
+        ],
+      });
     });
   });
 

@@ -476,55 +476,6 @@ function marketNotFound() {
 }
 
 /**
- * `GET /serenity/tags/search` (flat/brand-level mode): resolves the project
- * for a brand's (geoTargetId, languageCode) market slice, then runs
- * {@link searchProjectTags} against it.
- *
- * @param {SerenityTransport} transport
- * @param {{ BrandSemrushProject: {
- *   findBySlice: (brandId: string, geoTargetId: number, languageCode: string)
- *     => Promise<{ getSemrushProjectId: () => string } | null>,
- * } }} dataAccess
- * @param {string} brandId
- * @param {string} workspaceId - Semrush (sub-)workspace id.
- * @param {object} query - raw, unvalidated request query params; validated
- *   and normalized internally via {@link parseSearchQuery}.
- * @param {object} [log] - logger.
- * @param {object} [budgets] - see {@link searchProjectTags}.
- * @param {TagSearchTelemetry} [telemetry] - see {@link searchProjectTags}.
- * @returns {Promise<TagSearchResult>}
- */
-export async function handleSearchTags(
-  transport,
-  dataAccess,
-  brandId,
-  workspaceId,
-  query,
-  log,
-  budgets,
-  telemetry,
-) {
-  const parsed = parseSearchQuery(query);
-  const row = await dataAccess.BrandSemrushProject.findBySlice(
-    brandId,
-    parsed.geoTargetId,
-    parsed.languageCode,
-  );
-  if (!row) {
-    throw marketNotFound();
-  }
-  return searchProjectTags(
-    transport,
-    workspaceId,
-    row.getSemrushProjectId(),
-    parsed,
-    log,
-    budgets,
-    telemetry,
-  );
-}
-
-/**
  * `GET /serenity/tags/search` (sub-workspace mode): resolves the project for
  * a (geoTargetId, languageCode) slice directly under the workspace (no brand
  * row), then runs {@link searchProjectTags} against it.

@@ -114,4 +114,153 @@ describe('serenity prompt-usage handler', () => {
       { id: 'flat', semrushSubWorkspaceId: null },
     ])).to.be.rejectedWith(err);
   });
+
+  describe('shared v2 workspaces', () => {
+    const root = '11111111-1111-4111-8111-111111111111';
+    const shared = '22222222-2222-4222-8222-222222222222';
+    const other = '33333333-3333-4333-8333-333333333333';
+    const brandA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const brandB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const projectA = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const projectB = 'bbbbbbbb-1111-4111-8111-111111111111';
+    const projectOther = 'cccccccc-1111-4111-8111-111111111111';
+    let sandbox;
+    let transport;
+    let mappings;
+    let mappingError;
+    let options;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      mappings = [
+        {
+          brand_id: brandA,
+          semrush_workspace_id: shared,
+          semrush_project_id: projectA,
+          deleted_at: null,
+        },
+        {
+          brand_id: brandB,
+          semrush_workspace_id: shared,
+          semrush_project_id: projectB,
+          deleted_at: null,
+        },
+        {
+          brand_id: brandA,
+          semrush_workspace_id: other,
+          semrush_project_id: projectOther,
+          deleted_at: null,
+        },
+        {
+          brand_id: brandA,
+          semrush_workspace_id: shared,
+          semrush_project_id: 'dddddddd-1111-4111-8111-111111111111',
+          deleted_at: '2026-01-01T00:00:00Z',
+        },
+      ];
+      mappingError = null;
+      transport = {
+        listWorkspaceFamily: sandbox.stub().resolves([
+          { id: root, title: 'Root', parent_id: null },
+          { id: shared, title: 'Shared', parent_id: root },
+          { id: other, title: 'Other', parent_id: root },
+        ]),
+        getWorkspaceRole: sandbox.stub().resolves({ role: 'role/workspace/editor' }),
+        listProjects: sandbox.stub(),
+      };
+      transport.listProjects.withArgs(shared).resolves({
+        items: [
+          { ...project(6, 2), id: projectA },
+          { ...project(14, 2), id: projectB },
+          { ...project(999, 1), id: 'dddddddd-1111-4111-8111-111111111111' },
+        ],
+      });
+      transport.listProjects.withArgs(other).resolves({
+        items: [{ ...project(25, 5), id: projectOther }],
+      });
+      options = {
+        serenityV2: true,
+        organization: { getSemrushWorkspaceId: () => root },
+        context: {
+          dataAccess: {
+            services: {
+              postgrestClient: {
+                from: sandbox.stub().callsFake(() => {
+                  const filters = {};
+                  return {
+                    select() { return this; },
+                    eq(key, value) {
+                      filters[key] = value;
+                      return this;
+                    },
+                    is(key, value) {
+                      filters[key] = value;
+                      return this;
+                    },
+                    then(resolve, reject) {
+                      return Promise.resolve({
+                        data: mappings.filter((row) => Object.entries(filters)
+                          .every(([key, value]) => row[key] === value)),
+                        error: mappingError,
+                      }).then(resolve, reject);
+                    },
+                  };
+                }),
+              },
+            },
+          },
+        },
+      };
+    });
+
+    afterEach(() => sandbox.restore());
+
+    it('sums only live owned projects across shared workspaces without v1 bindings', async () => {
+      const result = await getOrgPromptUsage(transport, [
+        { id: brandA, semrushSubWorkspaceId: null },
+        { id: brandB, semrushSubWorkspaceId: shared },
+      ], undefined, options);
+
+      expect(result).to.deep.equal({
+        totalPrompts: 15,
+        brands: [{ brandId: brandA, prompts: 8 }, { brandId: brandB, prompts: 7 }],
+      });
+      expect(transport.getWorkspaceRole).to.have.been.calledWithExactly(shared);
+      expect(transport.getWorkspaceRole).to.have.been.calledWithExactly(other);
+      expect(transport.listProjects).not.to.have.been.calledWith(root);
+    });
+
+    it('surfaces unavailable mapping storage rather than reporting a zero total', async () => {
+      mappingError = { message: 'storage unavailable' };
+      const error = await getOrgPromptUsage(transport, [
+        { id: brandA, semrushSubWorkspaceId: null },
+      ], undefined, options).catch((e) => e);
+
+      expect(error.status).to.equal(503);
+      expect(transport.listProjects).not.to.have.been.called;
+    });
+
+    it('returns null for an unmapped v2 brand without reading its legacy workspace', async () => {
+      mappings = [];
+      const result = await getOrgPromptUsage(transport, [
+        { id: brandA, semrushSubWorkspaceId: shared },
+      ], undefined, options);
+
+      expect(result).to.deep.equal({
+        totalPrompts: 0, brands: [{ brandId: brandA, prompts: null }],
+      });
+      expect(transport.getWorkspaceRole).not.to.have.been.called;
+      expect(transport.listProjects).not.to.have.been.called;
+    });
+
+    it('refuses a root mapping before upstream project reads', async () => {
+      mappings[0].semrush_workspace_id = root;
+      const error = await getOrgPromptUsage(transport, [
+        { id: brandA, semrushSubWorkspaceId: null },
+      ], undefined, options).catch((e) => e);
+
+      expect(error.status).to.equal(409);
+      expect(transport.listProjects).not.to.have.been.called;
+    });
+  });
 });

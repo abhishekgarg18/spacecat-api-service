@@ -83,8 +83,7 @@ import { alertQuotaRejection } from '../quota-alerts.js';
 /**
  * GET /serenity/prompts (subworkspace) — list one slice's prompts. The slice resolves
  * to a project via the live listing; a missing project is a hard 404
- * marketNotFound (same contract as the flat-mode single-slice list — "no such
- * slice" must not masquerade as "slice exists but empty").
+ * marketNotFound: "no such slice" must not masquerade as "slice exists but empty".
  * @param {SerenityTransport} transport
  */
 export async function handleListPromptsSubworkspace(transport, workspaceId, query, log) {

@@ -12,16 +12,14 @@
 
 // @ts-check
 
-import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
+import { ErrorWithStatusCode } from '../utils.js';
 
 /**
- * Best-effort maintenance of `brand_to_semrush_projects` rows in sub-workspace
- * mode (serenity-docs brand-semrush-mapping-maintenance.md §4). Every export
- * here catches its own errors, logs a greppable token, and never throws — a
- * mapping-row write failure must never fail a market create/delete that has
- * already succeeded upstream. Callers pass `dataAccess` only when the target
- * brand row is guaranteed to already exist (see `upsertMappingRow` doc); when
- * `dataAccess` is omitted, every helper here is a silent no-op.
+ * Mapping maintenance for non-root project workspaces. V1 bookkeeping is
+ * best-effort. V2 workspace identity is required for subsequent resolution, so
+ * its upsert reports persistence failures. Callers supply data access only
+ * after the target brand exists.
  */
 
 // Alarmed (CloudWatch metric filter, spec §6): a real write failure that needs
@@ -44,6 +42,13 @@ const DUPLICATE_SLICE_SKIPPED_TOKEN = 'SERENITY_MAPPING_DUPLICATE_SLICE_SKIPPED'
 // since the v1 listing omits `created_at`), which is not always the one that
 // was just created.
 const LIVE_SLICE_INDEX = 'uq_brand_to_semrush_slice_live';
+
+export class ProjectMappingWriteError extends ErrorWithStatusCode {
+  constructor(message, status, writeRejected) {
+    super(message, status);
+    this.writeRejected = writeRejected;
+  }
+}
 
 /**
  * Classifies a `BrandSemrushProject.create` failure. `DataAccessError.cause`
@@ -86,13 +91,22 @@ function classifyUpsertError(error) {
  *   semrushProjectId: string|null|undefined,
  *   geoTargetId: number|null|undefined,
  *   languageCode: string|null|undefined,
+ *   workspaceId?: string,
  * }} slice
  * @param {any} [log]
  */
 export async function upsertMappingRow(dataAccess, {
-  brandId, semrushProjectId, geoTargetId, languageCode,
+  brandId, semrushProjectId, geoTargetId, languageCode, workspaceId,
 }, log) {
   const BrandSemrushProject = dataAccess?.BrandSemrushProject;
+  const projectScoped = workspaceId !== undefined;
+  const client = dataAccess?.services?.postgrestClient;
+  if (projectScoped && !isValidUUID(workspaceId)) {
+    throw new ErrorWithStatusCode('Project workspace identity is invalid', 409);
+  }
+  if (projectScoped && (!BrandSemrushProject || !client?.from)) {
+    throw new ErrorWithStatusCode('Project mapping storage is unavailable', 503);
+  }
   if (!BrandSemrushProject) {
     return;
   }
@@ -108,25 +122,54 @@ export async function upsertMappingRow(dataAccess, {
     log?.warn?.('serenity mapping row: upsert skipped — incomplete slice', {
       brandId, semrushProjectId, geoTargetId, languageCode,
     });
+    if (projectScoped) {
+      throw new ErrorWithStatusCode('Project mapping identity is incomplete', 409);
+    }
     return;
   }
   try {
-    await BrandSemrushProject.create(
-      {
-        brandId, semrushProjectId, geoTargetId, languageCode, deletedAt: null,
-      },
-      { upsert: true, onConflict: 'semrushProjectId' },
-    );
+    if (projectScoped) {
+      // The shared model does not yet expose the producer-owned workspace column.
+      const { data, error } = await client.from('brand_to_semrush_projects')
+        .upsert({
+          brand_id: brandId,
+          semrush_project_id: semrushProjectId,
+          semrush_location_id: geoTargetId,
+          language: languageCode,
+          semrush_workspace_id: workspaceId,
+          deleted_at: null,
+        }, { onConflict: 'semrush_project_id' })
+        .select('id')
+        .single();
+      if (error || !data?.id) {
+        throw new Error('Project workspace identity was not persisted', { cause: error });
+      }
+    } else {
+      await BrandSemrushProject.create(
+        {
+          brandId, semrushProjectId, geoTargetId, languageCode, deletedAt: null,
+        },
+        { upsert: true, onConflict: 'semrushProjectId' },
+      );
+    }
   } catch (e) {
     if (classifyUpsertError(e) === 'duplicate-slice') {
       log?.warn?.(`serenity mapping row: ${DUPLICATE_SLICE_SKIPPED_TOKEN} — another live row already owns this slice; not written`, {
         brandId, semrushProjectId, geoTargetId, languageCode, op: 'upsert',
       });
+      if (projectScoped) {
+        throw new ProjectMappingWriteError('Project mapping conflicts with an existing slice', 409, true);
+      }
       return;
     }
     log?.error?.(`serenity mapping row: ${WRITE_FAILED_TOKEN} — upsert failed`, {
       brandId, semrushProjectId, geoTargetId, languageCode, op: 'upsert', error: e?.message,
     });
+    if (projectScoped) {
+      // SQL statement errors prove rollback; transport and response-shape errors do not.
+      const writeRejected = /^(22|23|42)[A-Z0-9]{3}$/.test(e?.cause?.code || '');
+      throw new ProjectMappingWriteError('Project workspace mapping could not be persisted', 503, writeRejected);
+    }
   }
 }
 

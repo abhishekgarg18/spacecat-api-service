@@ -70,7 +70,6 @@ export const ESMOCK_BEFORE_EACH_LEGACY_BASELINE = [
   { file: 'test/support/serenity/allocation-metrics.test.js', target: '../../../src/support/serenity/allocation-metrics.js', count: 1 },
   { file: 'test/support/serenity/async-job-runner.test.js', target: '../../../src/support/serenity/async-job-runner.js', count: 1 },
   { file: 'test/support/serenity/errors.test.js', target: '../../../src/support/serenity/errors.js', count: 1 },
-  { file: 'test/support/serenity/handlers/finalize.test.js', target: 'FINALIZE_PATH', count: 1 },
   { file: 'test/support/serenity/handlers/semrush-market-generation-job.test.js', target: '../../../../src/support/serenity/handlers/semrush-market-generation-job.js', count: 1 },
   { file: 'test/support/serenity/prompt-import.test.js', target: '../../../src/support/serenity/prompt-import.js', count: 1 },
   { file: 'test/support/serenity/quota-alerts.test.js', target: '../../../src/support/serenity/quota-alerts.js', count: 1 },

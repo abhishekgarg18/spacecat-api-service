@@ -12,6 +12,7 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { rejects } from 'node:assert/strict';
 
 import {
   upsertMappingRow, tombstoneMappingRow, tombstoneAllForBrand, linkSiteToLiveRows,
@@ -52,6 +53,61 @@ describe('serenity mapping-rows', () => {
   afterEach(() => sinon.restore());
 
   describe('upsertMappingRow', () => {
+    describe('v2 workspace identity', () => {
+      const workspaceId = '11111111-2222-4333-8444-555555555555';
+      let dataAccess;
+      let query;
+
+      beforeEach(() => {
+        query = {
+          upsert: sinon.stub().returnsThis(),
+          select: sinon.stub().returnsThis(),
+          single: sinon.stub().resolves({ data: { id: 'mapping-1' }, error: null }),
+        };
+        dataAccess = {
+          BrandSemrushProject: { create: sinon.stub().resolves({}) },
+          services: { postgrestClient: { from: sinon.stub().returns(query) } },
+        };
+      });
+
+      it('atomically stores the validated workspace with the project mapping', async () => {
+        await upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log);
+        expect(query.upsert).to.have.been.calledOnceWithExactly({
+          brand_id: BRAND,
+          semrush_project_id: SLICE.semrushProjectId,
+          semrush_location_id: SLICE.geoTargetId,
+          language: SLICE.languageCode,
+          semrush_workspace_id: workspaceId,
+          deleted_at: null,
+        }, { onConflict: 'semrush_project_id' });
+        expect(dataAccess.BrandSemrushProject.create).not.to.have.been.called;
+      });
+
+      it('does not acknowledge an unreadable or missing mapping as successfully bound', async () => {
+        query.single.resolves({ error: { message: 'column unavailable' }, data: null });
+        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /could not be persisted/);
+        query.single.resolves({ error: null, data: null });
+        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /could not be persisted/);
+      });
+
+      it('refuses the write when storage fails or the live slice conflicts', async () => {
+        query.single.resolves({ data: null, error: { message: 'unavailable' } });
+        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /could not be persisted/);
+        query.single.resolves({ data: null, error: slicePartialUniqueError().cause });
+        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /conflicts with an existing slice/);
+        expect(dataAccess.BrandSemrushProject.create).not.to.have.been.called;
+      });
+
+      it('refuses incomplete targets and missing storage before creating a mapping', async () => {
+        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId: '' }, log), /identity is invalid/);
+        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId, brandId: '' }, log), /identity is incomplete/);
+        delete dataAccess.services;
+        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /storage is unavailable/);
+        expect(dataAccess.BrandSemrushProject.create).not.to.have.been.called;
+        expect(query.upsert).not.to.have.been.called;
+      });
+    });
+
     it('no-ops when dataAccess has no BrandSemrushProject', async () => {
       await upsertMappingRow({}, SLICE, log);
       await upsertMappingRow(null, SLICE, log);

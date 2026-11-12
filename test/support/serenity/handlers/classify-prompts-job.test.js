@@ -119,6 +119,19 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
   });
 
   function dataAccessFor(projects) {
+    if (projects.length > 0) {
+      transport.listProjects.resolves({
+        items: projects.filter((project) => !project.getDeletedAt?.()).map((project) => ({
+          id: project.getSemrushProjectId(),
+          settings: {
+            ai: {
+              location: { id: project.getGeoTargetId() },
+              language: { name: project.getLanguageCode() },
+            },
+          },
+        })),
+      });
+    }
     return {
       Brand: { findById: sandbox.stub().resolves({ getName: () => 'Acme' }) },
       services: { postgrestClient: {} },
@@ -246,6 +259,11 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         brandId: 'brand-1',
         semrushWorkspaceId: WORKSPACE,
         promiseToken: { promise_token: 'ptok-current' },
+        orgId: 'owner-org',
+        serenityV2: false,
+        projectId: 'proj-1',
+        geoTargetId: 2840,
+        languageCode: 'en',
         prompts: [{
           text: 'ambiguous text', geoTargetId: 2840, languageCode: 'en', tagIds: [TAG_IDS.categoryRunningShoes],
         }],
@@ -268,6 +286,15 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       const [, enqueueArgs] = createAndEnqueueJobStub.firstCall.args;
       expect(enqueueArgs.jobType).to.equal('serenity-classify-prompts');
       expect(enqueueArgs.metadata.mode).to.equal('reclassify');
+      expect(enqueueArgs.metadata).to.include({
+        brandId: 'brand-1',
+        orgId: 'owner-org',
+        serenityV2: false,
+        projectId: 'proj-1',
+        geoTargetId: 2840,
+        languageCode: 'en',
+        semrushWorkspaceId: WORKSPACE,
+      });
       expect(enqueueArgs.metadata.items).to.have.lengthOf(1);
       expect(enqueueArgs.metadata.items[0].promptId).to.equal('created-prompt');
       // Forwards the CURRENT job's already-exchanged promise token — never
@@ -304,6 +331,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
     });
 
     it('skips a prompt whose slice has no matching project', async () => {
+      transport.listProjects.resolves({ items: [] });
       const intentByTextMap = new Map([['x', 'Task']]);
       const createAndEnqueueJobStub = sandbox.stub();
       const { classifyPromptsHandler } = await load({

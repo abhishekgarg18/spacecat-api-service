@@ -27,6 +27,7 @@ import { ERROR_CODES, isRetryableFailure } from '../errors.js';
 import { createSerenityTransport } from '../rest-transport.js';
 import { readTagTreeSnapshot } from '../tag-tree.js';
 import { resolveBrandWorkspace } from '../workspace-resolver.js';
+import { scopeBrandProjectTransport, validateProjectWorkspace } from '../project-workspace.js';
 import { isSerenityActiveForBrand } from '../serenity-active.js';
 import { buildPromptTypeClassifier } from './classify-prompts-job.js';
 import { listAllProjectPrompts } from './prompts.js';
@@ -402,13 +403,20 @@ export async function aliasReconciliationPlanHandler(context, job, accessToken, 
       metadata.brandId,
       context.dataAccess.services.postgrestClient,
     );
-    if (!brand || brand.semrushSubWorkspaceId !== metadata.workspaceId) {
+    if (!brand) {
       throw new ReconciliationPlanError('RECONCILIATION_INVALID_SCOPE');
     }
     checkDeadline();
-    const scope = await resolveBrandWorkspace(context, metadata.orgId, metadata.brandId);
+    const scope = await resolveBrandWorkspace(context, metadata.orgId, metadata.brandId, {
+      workspaceId: metadata.workspaceId,
+      bypassCache: true,
+      log: context.log,
+    });
     if (scope.mode !== 'subworkspace' || scope.workspaceId !== metadata.workspaceId
-      || scope.workspaceId === scope.parentWorkspaceId) {
+      || scope.workspaceId === scope.parentWorkspaceId
+      || typeof metadata.serenityV2 !== 'boolean'
+      || metadata.serenityV2 !== (scope.serenityV2 === true)
+      || (!scope.serenityV2 && brand.semrushSubWorkspaceId !== metadata.workspaceId)) {
       throw new ReconciliationPlanError('RECONCILIATION_INVALID_SCOPE');
     }
     checkDeadline();
@@ -418,7 +426,7 @@ export async function aliasReconciliationPlanHandler(context, job, accessToken, 
     if (brandClassificationRevision(brand) !== metadata.classificationRevision) {
       throw new ReconciliationPlanError('RECONCILIATION_PLAN_STALE');
     }
-    return brand;
+    return { brand, scope };
   };
   try {
     if (storedResult !== null) {
@@ -439,11 +447,22 @@ export async function aliasReconciliationPlanHandler(context, job, accessToken, 
     if (storedResult === null) {
       await persist();
     }
-    const currentBrand = await readWithinDeadline(checkBrand);
-    const transport = injectedTransport
+    const { brand: currentBrand, scope } = await readWithinDeadline(checkBrand);
+    let transport = injectedTransport
       ?? createSerenityTransport({
         env: context.env, imsToken: accessToken, signal: workController.signal,
       });
+    if (scope.serenityV2) {
+      await readWithinDeadline(() => validateProjectWorkspace(
+        { getSemrushWorkspaceId: () => scope.parentWorkspaceId },
+        metadata.workspaceId,
+        transport,
+      ));
+      const unscoped = transport;
+      transport = await readWithinDeadline(
+        () => scopeBrandProjectTransport(context, metadata.brandId, metadata.workspaceId, unscoped),
+      );
+    }
     const projects = await readWithinDeadline(
       () => listPlanningProjects(transport, metadata.workspaceId, checkDeadline),
     );

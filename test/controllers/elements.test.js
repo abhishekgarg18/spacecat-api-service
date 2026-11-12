@@ -22,10 +22,15 @@ import { ErrorWithStatusCode } from '../../src/support/utils.js';
 import { parseShowTrends, parseUserIntent, parseSentimentMetric } from '../../src/controllers/elements.js';
 import { addDaysToDate } from '../../src/support/elements/week-utils.js';
 import { ELEMENT_MODELS } from '../../src/support/elements/constants.js';
+import { createElementsService } from '../../src/support/elements/elements-service.js';
+import { RAW_SENTIMENT_WEEK } from '../support/elements/fixtures/sentiment-overview.js';
 // Real error class (not a mock) so the controller's `instanceof SerenityTransportError`
 // check in checkAccess matches errors thrown by these tests.
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
-import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
+import {
+  BrandNotProvisionedError,
+  brandNotProvisionedResponse,
+} from '../../src/support/serenity/workspace-resolver.js';
 import AdminRateLimitError from '../../src/support/elements/admin-rate-limit-error.js';
 import { ElementsResponseTooLargeError } from '../../src/support/elements/response-too-large-error.js';
 import { ElementsTransportError as MockElementsTransportError } from '../../src/support/elements/errors.js';
@@ -152,6 +157,20 @@ function brandSemrushProjectsFor(ids) {
   return ids.map((id) => makeBrandSemrushProject({ getSemrushProjectId: () => id }));
 }
 
+function projectMappingClient(ids = [PROJECT_ID_A]) {
+  const query = {
+    select: sandbox.stub().returnsThis(),
+    eq: sandbox.stub().returnsThis(),
+    is: sandbox.stub().returnsThis(),
+    then(resolve) {
+      return Promise.resolve({
+        data: ids.map((id) => ({ semrush_project_id: id })), error: null,
+      }).then(resolve);
+    },
+  };
+  return { from: sandbox.stub().returns(query) };
+}
+
 function fakeContext({
   bearer = IMS_TOKEN,
   authType = 'ims',
@@ -163,7 +182,7 @@ function fakeContext({
   brandSemrushProjects = [],
   withBrandSemrushProject = false,
   promiseToken = undefined,
-  postgrestClient = { from: sandbox.stub() },
+  postgrestClient = projectMappingClient(),
   log = fakeLog(),
   invocationId = 'req-1',
   s2sConsumer = undefined,
@@ -222,7 +241,6 @@ describe('ElementsController', () => {
   let getBrandIdentityStub;
   let resolveBrandWorkspaceStub;
   let isSerenityActiveForBrandStub;
-  let recordFlatFenceRefusedStub;
   let accessControlHasAccessStub;
   let serviceStub;
   let createElementsServiceStub;
@@ -230,12 +248,14 @@ describe('ElementsController', () => {
   let exchangePromiseTokenStub;
   let getWorkspaceResourcesStub;
   let createSerenityTransportStub;
+  let validateProjectWorkspaceStub;
   let ElementsController;
   let promptUsageStub;
   let createPromptUsageCacheStub;
   let workspaceQuery;
   let workspaceRows;
   let listViewableResourceIdsStub;
+  let isSerenityV2ActiveForOrgStub;
 
   before(async function loadElementsController() {
     this.timeout(10000);
@@ -249,13 +269,6 @@ describe('ElementsController', () => {
     // The org pre-flight lives in support/org-access.js: it needs the same access-control mock.
     const orgAccess = await esmock('../../src/support/org-access.js', {
       '../../src/support/access-control-util.js': MockAccessControlUtil,
-    });
-
-    // The real refusal mapper (warn + metric + 409 body), with only the metric sink stubbed.
-    const { brandNotProvisionedResponse } = await esmock('../../src/support/serenity/workspace-resolver.js', {
-      '../../src/support/serenity/flat-fence-metrics.js': {
-        recordFlatFenceRefused: (...args) => recordFlatFenceRefusedStub(...args),
-      },
     });
 
     ElementsController = (await esmock('../../src/controllers/elements.js', {
@@ -282,10 +295,14 @@ describe('ElementsController', () => {
       },
       '../../src/support/serenity/serenity-active.js': {
         isSerenityActiveForBrand: (...args) => isSerenityActiveForBrandStub(...args),
+        isSerenityV2ActiveForOrg: (...args) => isSerenityV2ActiveForOrgStub(...args),
       },
       '../../src/support/serenity/rest-transport.js': {
         createSerenityTransport: (...args) => createSerenityTransportStub(...args),
         SerenityTransportError,
+      },
+      '../../src/support/serenity/project-workspace.js': {
+        validateProjectWorkspace: (...args) => validateProjectWorkspaceStub(...args),
       },
       '../../src/support/access-control-util.js': MockAccessControlUtil,
       '../../src/support/utils.js': {
@@ -298,13 +315,14 @@ describe('ElementsController', () => {
 
   beforeEach(() => {
     sandbox = sinon.createSandbox();
+    validateProjectWorkspaceStub = sandbox.stub().resolves();
     resolveBrandWorkspaceStub = sandbox.stub().resolves({
       mode: 'subworkspace', workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
     });
     // Both authorizers gate on the brand resolving serenity-active; default ON so
     // the existing cases exercise the surface rather than the gate.
     isSerenityActiveForBrandStub = sandbox.stub().resolves(true);
-    recordFlatFenceRefusedStub = sandbox.stub();
+    isSerenityV2ActiveForOrgStub = sandbox.stub().resolves(false);
     accessControlHasAccessStub = sandbox.stub().resolves(true);
     promptUsageStub = sandbox.stub().resolves({
       data: [{
@@ -400,6 +418,30 @@ describe('ElementsController', () => {
       return ctx;
     }
 
+    it('refuses workspace aggregates for a brand-limited v2 caller before reading the snapshot', async () => {
+      isSerenityV2ActiveForOrgStub.resolves(true);
+      const ctx = scopedContext();
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(403);
+      expect(isSerenityV2ActiveForOrgStub).to.have.been.calledOnceWithExactly(
+        ctx,
+        ORG_ID,
+        sinon.match.object,
+        { bypassCache: true },
+      );
+      expect(promptUsageStub).not.to.have.been.called;
+      expect(listViewableResourceIdsStub).not.to.have.been.called;
+    });
+
+    it('does not assume exclusive workspaces when the current model cannot be read', async () => {
+      isSerenityV2ActiveForOrgStub.rejects(new ErrorWithStatusCode('model unavailable', 503));
+      const ctx = scopedContext();
+      const response = await ElementsController(ctx, fakeLog(), ENV).getPromptUsage(ctx);
+      expect(response.status).to.equal(503);
+      expect(promptUsageStub).not.to.have.been.called;
+      expect(listViewableResourceIdsStub).not.to.have.been.called;
+    });
+
     it('narrows a brand-scoped FACS caller to viewable workspace rows without changing the cache', async () => {
       const snapshot = {
         data: [
@@ -471,6 +513,7 @@ describe('ElementsController', () => {
       it(`retains the complete customer snapshot for ${mode} FACS access`, async () => {
         const ctx = scopedContext();
         if (mode === 'org-wide') {
+          isSerenityV2ActiveForOrgStub.resolves(true);
           ctx.attributes.authInfo.hasFacsPermission = sandbox.stub().returns(true);
         } else if (mode === 'disabled') {
           ctx.attributes.facs.enabled = false;
@@ -982,9 +1025,9 @@ describe('ElementsController', () => {
       expect(createElementsServiceStub).to.not.have.been.called;
     });
 
-    it('refuses flat workspaces and a sub-workspace equal to the organization parent', async () => {
-      resolveBrandWorkspaceStub.resolves({ mode: 'flat', workspaceId: WORKSPACE_ID });
-      expect((await invoke(executionContext())).status).to.equal(404);
+    it('refuses a missing child and a child equal to the organization parent', async () => {
+      resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND_ID));
+      expect((await invoke(executionContext())).status).to.equal(409);
       resolveBrandWorkspaceStub.resolves({
         mode: 'subworkspace', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
       });
@@ -1749,9 +1792,6 @@ describe('ElementsController', () => {
       const res = await ctrl.listUrlInspectorFilterDimensions(ctx);
       expect(res.status).to.equal(409);
       expect((await readBody(res)).error).to.equal('semrushProvisioningIncomplete');
-      expect(resolveBrandWorkspaceStub.firstCall.args[3]?.allowFlat).to.not.equal(true);
-      expect(ctx.log.warn).to.have.been.calledWithMatch(/flat-mode fence/, { brandUuid: BRAND_ID });
-      expect(recordFlatFenceRefusedStub).to.have.been.calledOnceWithExactly('elements');
     });
 
     it('rethrows an unexpected resolver failure instead of mapping it to 409', async () => {
@@ -1761,7 +1801,6 @@ describe('ElementsController', () => {
       const res = await ctrl.listUrlInspectorFilterDimensions(ctx);
       expect(res.status).to.equal(500);
       expect((await readBody(res)).error).to.equal('internalServerError');
-      expect(recordFlatFenceRefusedStub).to.not.have.been.called;
     });
 
     it('calls the service with the brand sub-workspace ID and scopes to that single brand', async () => {
@@ -1776,13 +1815,316 @@ describe('ElementsController', () => {
       expect(brands).to.deep.equal([{ id: BRAND_ID, name: 'Adobe Brand' }]);
     });
 
-    it('falls back to the org parent workspace when the brand has no sub-workspace yet', async () => {
-      resolveBrandWorkspaceStub.resolves({ mode: 'flat', workspaceId: WORKSPACE_ID });
+    it('refuses the org root workspace as a project target', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+      });
       const ctx = fakeContext({ params: { brandId: BRAND_ID } });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
-      await ctrl.listUrlInspectorFilterDimensions(ctx);
-      const [workspaceId] = serviceStub.getUrlInspectorFilterDimensions.firstCall.args;
-      expect(workspaceId).to.equal(WORKSPACE_ID);
+      const res = await ctrl.listUrlInspectorFilterDimensions(ctx);
+      expect(res.status).to.equal(409);
+      expect(serviceStub.getUrlInspectorFilterDimensions).not.to.have.been.called;
+    });
+
+    it('validates v2 workspace reachability before constructing the Elements transport', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+      });
+      const ctx = fakeContext({
+        withBrandSemrushProject: true,
+        brandSemrushProjects: brandSemrushProjectsFor([PROJECT_ID_A]),
+      });
+      const res = await ElementsController(ctx, fakeLog(), ENV)
+        .listUrlInspectorFilterDimensions(ctx);
+      expect(res.status).to.equal(200);
+      expect(validateProjectWorkspaceStub).to.have.been.calledOnce;
+      const [org, workspace, transport] = validateProjectWorkspaceStub.firstCall.args;
+      expect(org.getSemrushWorkspaceId()).to.equal(WORKSPACE_ID);
+      expect(workspace).to.equal(SUB_WORKSPACE_ID);
+      expect(transport).to.equal(createSerenityTransportStub.firstCall.returnValue);
+      expect(validateProjectWorkspaceStub).to.have.been.calledBefore(createElementsTransportStub);
+    });
+
+    it('does not call Elements when v2 workspace reachability is refused', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+      });
+      validateProjectWorkspaceStub.rejects(new ErrorWithStatusCode('Not reachable', 403));
+      const ctx = fakeContext({
+        withBrandSemrushProject: true,
+        brandSemrushProjects: brandSemrushProjectsFor([PROJECT_ID_A]),
+      });
+      const res = await ElementsController(ctx, fakeLog(), ENV)
+        .listUrlInspectorFilterDimensions(ctx);
+      expect(res.status).to.equal(403);
+      expect(createElementsTransportStub).not.to.have.been.called;
+    });
+
+    it('refuses v2 S2S without falling back to admin Elements credentials', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+      });
+      const ctx = fakeContext({
+        isS2SConsumer: true,
+        authType: 'jwt',
+        withBrandSemrushProject: true,
+        brandSemrushProjects: brandSemrushProjectsFor([PROJECT_ID_A]),
+      });
+      const res = await ElementsController(ctx, fakeLog(), ENV)
+        .listUrlInspectorFilterDimensions(ctx);
+      expect(res.status).to.equal(503);
+      expect(createElementsTransportStub).not.to.have.been.called;
+      expect(validateProjectWorkspaceStub).not.to.have.been.called;
+    });
+  });
+
+  describe('shared v2 project boundaries', () => {
+    beforeEach(() => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+      });
+      serviceStub.getSubreddits = sandbox.stub().resolves({ subreddits: [], totalCount: 0 });
+      serviceStub.getRedditThreads = sandbox.stub().resolves({ threads: [], totalCount: 0 });
+      serviceStub.getYoutubeVideos = sandbox.stub().resolves({ videos: [], totalCount: 0 });
+    });
+
+    function mappedContext(ids, query = '') {
+      return fakeContext({
+        url: `https://api.example.com/filter-dimensions${query}`,
+        postgrestClient: projectMappingClient(ids),
+        withBrandSemrushProject: true,
+        brandSemrushProjects: brandSemrushProjectsFor([...ids, PROJECT_ID_B]),
+      });
+    }
+
+    [
+      ['listUrlInspectorFilterDimensions', 'getUrlInspectorFilterDimensions'],
+      ['listPrompts', 'getPrompts'],
+    ].forEach(([handler, serviceMethod]) => {
+      it(`${handler} resolves the requested project before a multi-workspace brand is ambiguous`, async () => {
+        resolveBrandWorkspaceStub.callsFake(async (ctx, org, brand, selection) => {
+          if (selection.projectId !== PROJECT_ID_B) {
+            throw new ErrorWithStatusCode('More than one workspace', 409);
+          }
+          return {
+            workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+          };
+        });
+        const ctx = mappedContext([PROJECT_ID_B], `?projectId=${PROJECT_ID_B}`);
+        const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+        expect(response.status).to.equal(200);
+        const selected = sinon.match({ projectIds: [PROJECT_ID_B] });
+        expect(serviceStub[serviceMethod]).to.have.been.calledOnceWith(SUB_WORKSPACE_ID, selected);
+      });
+    });
+
+    [
+      ['listSubreddits', 'getSubreddits'],
+      ['listRedditThreads', 'getRedditThreads'],
+      ['listYoutubeVideos', 'getYoutubeVideos'],
+    ].forEach(([handler, serviceMethod]) => {
+      ['', `&projectId=${PROJECT_ID_A},${PROJECT_ID_B}`].forEach((selection) => {
+        it(`${handler} refuses a v2 social report without exactly one explicit project`, async () => {
+          const ctx = mappedContext(
+            [PROJECT_ID_A, PROJECT_ID_B],
+            `?startDate=2026-09-01&endDate=2026-09-07${selection}`,
+          );
+          const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+          expect(response.status).to.equal(400);
+          expect((await readBody(response)).message).to.include('Exactly one projectId');
+          expect(serviceStub[serviceMethod]).not.to.have.been.called;
+        });
+      });
+
+      it(`${handler} forwards the selected second owned project rather than the first mapping`, async () => {
+        const ctx = mappedContext(
+          [PROJECT_ID_A, PROJECT_ID_B],
+          `?startDate=2026-09-01&endDate=2026-09-07&projectId=${PROJECT_ID_B}`,
+        );
+        const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+        expect(response.status).to.equal(200);
+        const selected = sinon.match({ projectIds: [PROJECT_ID_B] });
+        expect(serviceStub[serviceMethod]).to.have.been.calledOnceWith(SUB_WORKSPACE_ID, selected);
+      });
+
+      it(`${handler} accepts repeated selectors for the same owned v2 project`, async () => {
+        const projectId = 'abcdefab-1111-2222-3333-444444444444';
+        const ctx = mappedContext(
+          [projectId],
+          `?startDate=2026-09-01&endDate=2026-09-07&projectId=${projectId},${projectId.toUpperCase()}`,
+        );
+        const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+        expect(response.status).to.equal(200);
+        const selected = sinon.match({ projectIds: [projectId] });
+        expect(serviceStub[serviceMethod]).to.have.been.calledOnceWith(SUB_WORKSPACE_ID, selected);
+      });
+
+      it(`${handler} preserves the v1 report without an explicit project`, async () => {
+        resolveBrandWorkspaceStub.resolves({
+          workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: false,
+        });
+        const dates = '?startDate=2026-09-01&endDate=2026-09-07';
+        const ctx = mappedContext([PROJECT_ID_A, PROJECT_ID_B], dates);
+        const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+        expect(response.status).to.equal(200);
+        const params = sinon.match({ projectIds: [] });
+        expect(serviceStub[serviceMethod]).to.have.been.calledOnceWith(SUB_WORKSPACE_ID, params);
+      });
+    });
+
+    it('defaults to all mapped projects without inheriting the caller selection cap', async () => {
+      const ids = Array.from({ length: 9 }, (_, i) => (
+        `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+      ));
+      const ctx = mappedContext(ids);
+      const response = await ElementsController(ctx, fakeLog(), ENV)
+        .listUrlInspectorFilterDimensions(ctx);
+      expect(response.status).to.equal(200);
+      expect(serviceStub.getUrlInspectorFilterDimensions.firstCall.args[1].projectIds)
+        .to.deep.equal(ids);
+      expect(serviceStub.getUrlInspectorFilterDimensions.firstCall.args[1].projectScoped)
+        .to.equal(true);
+    });
+
+    it('allows an explicit subset of this brand workspace mappings', async () => {
+      const ctx = mappedContext([PROJECT_ID_A, PROJECT_ID_B], `?projectId=${PROJECT_ID_A}`);
+      const response = await ElementsController(ctx, fakeLog(), ENV)
+        .listUrlInspectorFilterDimensions(ctx);
+      expect(response.status).to.equal(200);
+      expect(serviceStub.getUrlInspectorFilterDimensions.firstCall.args[1].projectIds)
+        .to.deep.equal([PROJECT_ID_A]);
+      expect(serviceStub.getUrlInspectorFilterDimensions.firstCall.args[1].projectScoped)
+        .to.equal(true);
+    });
+
+    it('refuses another project even when an older brand-level inventory includes it', async () => {
+      const ctx = mappedContext([PROJECT_ID_A], `?projectId=${PROJECT_ID_B}`);
+      const response = await ElementsController(ctx, fakeLog(), ENV)
+        .listUrlInspectorFilterDimensions(ctx);
+      expect(response.status).to.equal(400);
+      expect(createElementsTransportStub).not.to.have.been.called;
+      expect(serviceStub.getUrlInspectorFilterDimensions).not.to.have.been.called;
+    });
+
+    it('retains the mapped scope when no request URL is available', async () => {
+      const ctx = mappedContext([PROJECT_ID_A]);
+      delete ctx.request;
+      const response = await ElementsController(ctx, fakeLog(), ENV)
+        .listUrlInspectorFilterDimensions(ctx);
+      expect(response.status).to.equal(200);
+      expect(serviceStub.getUrlInspectorFilterDimensions.firstCall.args[1].projectIds)
+        .to.deep.equal([PROJECT_ID_A]);
+    });
+
+    [
+      ['listOwnedUrls', 'getOwnedUrls'],
+      ['listDomainUrls', 'getDomainUrls'],
+    ].forEach(([handler, serviceMethod]) => {
+      [false, true].forEach((missingMetadata) => {
+        it(`${handler} retains implicit v2 project scope${missingMetadata ? ' when market metadata is absent' : ' with its region metadata'}`, async () => {
+          const ctx = mappedContext([PROJECT_ID_A], '?startDate=2026-09-01&endDate=2026-09-07');
+          serviceStub.getOwnedUrlProjects.resolves(missingMetadata ? [] : [
+            { projectId: PROJECT_ID_A, region: 'US' },
+            { projectId: PROJECT_ID_B, region: 'FR' },
+          ]);
+
+          const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+
+          expect(response.status).to.equal(200);
+          expect(serviceStub[serviceMethod].firstCall.args[1].projects).to.deep.equal([
+            missingMetadata ? { projectId: PROJECT_ID_A }
+              : { projectId: PROJECT_ID_A, region: 'US' },
+          ]);
+          expect(serviceStub.getOwnedUrlProjects).to.have.been.calledOnce;
+          const [workspaceId, options] = serviceStub.getOwnedUrlProjects.firstCall.args;
+          expect(workspaceId).to.equal(SUB_WORKSPACE_ID);
+          expect(options.brandSemrushProjects.map((p) => p.semrushProjectId))
+            .to.deep.equal([PROJECT_ID_A]);
+        });
+      });
+
+      it(`${handler} matches implicit v2 region metadata case-insensitively`, async () => {
+        const projectId = 'abcdefab-1111-2222-3333-444444444444';
+        const ctx = mappedContext([projectId], '?startDate=2026-09-01&endDate=2026-09-07');
+        serviceStub.getOwnedUrlProjects.resolves([
+          { projectId: projectId.toUpperCase(), region: 'US' },
+        ]);
+
+        const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+
+        expect(response.status).to.equal(200);
+        expect(serviceStub[serviceMethod].firstCall.args[1].projects)
+          .to.deep.equal([{ projectId, region: 'US' }]);
+      });
+
+      it(`${handler} keeps explicit v2 selection free of market region metadata`, async () => {
+        const ctx = mappedContext(
+          [PROJECT_ID_A, PROJECT_ID_B],
+          `?startDate=2026-09-01&endDate=2026-09-07&projectId=${PROJECT_ID_B}`,
+        );
+
+        const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getOwnedUrlProjects).not.to.have.been.called;
+        expect(serviceStub[serviceMethod].firstCall.args[1].projects)
+          .to.deep.equal([{ projectId: PROJECT_ID_B }]);
+      });
+
+      it(`${handler} canonicalizes explicit uppercase v2 selectors without a Markets lookup`, async () => {
+        const projectId = 'abcdefab-1111-2222-3333-444444444444';
+        const ctx = mappedContext(
+          [projectId, PROJECT_ID_B],
+          `?startDate=2026-09-01&endDate=2026-09-07&projectId=${projectId.toUpperCase()}`,
+        );
+
+        const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getOwnedUrlProjects).not.to.have.been.called;
+        expect(serviceStub[serviceMethod].firstCall.args[1].projects)
+          .to.deep.equal([{ projectId }]);
+      });
+
+      it(`${handler} fails closed when implicit v2 Markets lookup fails`, async () => {
+        const ctx = mappedContext([PROJECT_ID_A], '?startDate=2026-09-01&endDate=2026-09-07');
+        serviceStub.getOwnedUrlProjects.rejects(new MockElementsTransportError(503, 'Markets unavailable'));
+
+        const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+
+        expect(response.status).to.equal(502);
+        expect((await readBody(response)).error).to.equal('elementsUpstreamError');
+        expect(serviceStub.getOwnedUrlProjects).to.have.been.calledOnce;
+        expect(serviceStub[serviceMethod]).not.to.have.been.called;
+      });
+
+      it(`${handler} associates reversed v2 metadata with the correct owned projects`, async () => {
+        const ctx = mappedContext(
+          [PROJECT_ID_A, PROJECT_ID_B],
+          '?startDate=2026-09-01&endDate=2026-09-07',
+        );
+        serviceStub.getOwnedUrlProjects.resolves([
+          { projectId: PROJECT_ID_B, region: 'FR' },
+          { projectId: PROJECT_ID_A, region: 'US' },
+        ]);
+
+        const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getOwnedUrlProjects).to.have.been.calledOnce;
+        expect(serviceStub[serviceMethod].firstCall.args[1].projects).to.deep.equal([
+          { projectId: PROJECT_ID_A, region: 'US' },
+          { projectId: PROJECT_ID_B, region: 'FR' },
+        ]);
+      });
+    });
+
+    it('reports an inaccessible v2 role as a successful negative access probe', async () => {
+      validateProjectWorkspaceStub.rejects(new ErrorWithStatusCode('Not reachable', 403));
+      const ctx = mappedContext([PROJECT_ID_A]);
+      const response = await ElementsController(ctx, fakeLog(), ENV).checkAccess(ctx);
+      expect(response.status).to.equal(200);
+      expect(await readBody(response)).to.deep.equal({ hasAccess: false });
     });
   });
 
@@ -1895,10 +2237,6 @@ describe('ElementsController', () => {
       const res = await ctrl.listPrompts(ctx);
       expect(res.status).to.equal(409);
       expect((await readBody(res)).error).to.equal('semrushProvisioningIncomplete');
-      const options = resolveBrandWorkspaceStub.firstCall.args[3];
-      expect(options?.allowFlat).to.not.equal(true);
-      expect(ctx.log.warn).to.have.been.calledWithMatch(/flat-mode fence/, { brandUuid: BRAND_ID });
-      expect(recordFlatFenceRefusedStub).to.have.been.calledOnceWithExactly('elements');
     });
 
     it('rethrows an unexpected resolver failure instead of mapping it to 409', async () => {
@@ -1907,7 +2245,6 @@ describe('ElementsController', () => {
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.listPrompts(ctx);
       expect(res.status).to.equal(500);
-      expect(recordFlatFenceRefusedStub).to.not.have.been.called;
     });
 
     it('defaults tags and projectIds to empty arrays when absent', async () => {
@@ -1982,16 +2319,14 @@ describe('ElementsController', () => {
       expect(serviceStub.getPrompts).to.not.have.been.called;
     });
 
-    it('404s (subWorkspaceRequired) when the resolver returns flat mode (only reachable with the kill switch)', async () => {
-      resolveBrandWorkspaceStub.resolves({
-        mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
-      });
+    it('refuses a missing child instead of reading the organization root', async () => {
+      resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND_ID));
       const ctx = fakeContext({ url: promptsUrl() });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.listPrompts(ctx);
-      expect(res.status).to.equal(404);
+      expect(res.status).to.equal(409);
       const body = await readBody(res);
-      expect(body.error).to.equal('subWorkspaceRequired');
+      expect(body.error).to.equal('semrushProvisioningIncomplete');
       expect(serviceStub.getPrompts).to.not.have.been.called;
     });
 
@@ -2006,6 +2341,18 @@ describe('ElementsController', () => {
       const body = await readBody(res);
       expect(body.error).to.equal('workspaceMisconfigured');
       expect(serviceStub.getPrompts).to.not.have.been.called;
+    });
+
+    it('refuses a root workspace with differently cased UUIDs', async () => {
+      const rootId = 'abcdefab-1111-2222-3333-444444444444';
+      resolveBrandWorkspaceStub.resolves({
+        mode: 'subworkspace', workspaceId: rootId, parentWorkspaceId: rootId.toUpperCase(),
+      });
+      const ctx = fakeContext({ url: promptsUrl() });
+      const res = await ElementsController(ctx, fakeLog(), ENV).listPrompts(ctx);
+      expect(res.status).to.equal(409);
+      expect((await readBody(res)).error).to.equal('workspaceMisconfigured');
+      expect(serviceStub.getPrompts).not.to.have.been.called;
     });
 
     it('403s when access control denies org access', async () => {
@@ -3749,6 +4096,91 @@ describe('ElementsController', () => {
         expect(serviceStub.getSentimentOverview.firstCall.args[1].granularity).to.equal('week');
       });
 
+      it('scopes v2 sentiment overview to mapped projects when no project is selected', async () => {
+        const transport = { fetchElement: sandbox.stub().resolves(RAW_SENTIMENT_WEEK) };
+        createElementsServiceStub.returns(createElementsService(transport));
+        resolveBrandWorkspaceStub.resolves({
+          workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+        });
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02', {
+          brandSemrushProjects: brandSemrushProjectsFor([PROJECT_ID_A, PROJECT_ID_B]),
+          postgrestClient: projectMappingClient([PROJECT_ID_A, PROJECT_ID_B]),
+        });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(response.status).to.equal(200);
+        expect(transport.fetchElement).to.have.been.calledOnce;
+        const [workspaceId, , payload] = transport.fetchElement.firstCall.args;
+        expect(workspaceId).to.equal(SUB_WORKSPACE_ID);
+        expect(payload.filters.advanced.filters).to.deep.include({
+          op: 'or',
+          filters: [
+            { op: 'eq', val: PROJECT_ID_A, col: 'CBF_project' },
+            { op: 'eq', val: PROJECT_ID_B, col: 'CBF_project' },
+          ],
+        });
+      });
+
+      it('keeps explicit v2 sentiment project selection within the mapped project set', async () => {
+        resolveBrandWorkspaceStub.resolves({
+          workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+        });
+        const ctx = bpCtx('sentiment-overview', `?startDate=2026-09-03&endDate=2026-10-02&projectId=${PROJECT_ID_B}`, {
+          brandSemrushProjects: brandSemrushProjectsFor([PROJECT_ID_A, PROJECT_ID_B]),
+          postgrestClient: projectMappingClient([PROJECT_ID_A, PROJECT_ID_B]),
+        });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getSentimentOverview.firstCall.args[1].projectIds)
+          .to.deep.equal([PROJECT_ID_B]);
+      });
+
+      [
+        ['stored mapping', true],
+        ['explicit selector', false],
+      ].forEach(([name, uppercaseMapping]) => {
+        it(`canonicalizes a v2 mixed-case UUID ${name} without rejecting owned sentiment data`, async () => {
+          const projectId = 'abcdefab-1111-4222-8333-abcdefabcdef';
+          const storedId = uppercaseMapping ? projectId.toUpperCase() : projectId;
+          const selector = uppercaseMapping ? '' : `&projectId=${projectId.toUpperCase()}`;
+          resolveBrandWorkspaceStub.resolves({
+            workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+          });
+          const ctx = bpCtx('sentiment-overview', `?startDate=2026-09-03&endDate=2026-10-02${selector}`, {
+            brandSemrushProjects: brandSemrushProjectsFor([storedId]),
+            postgrestClient: projectMappingClient([storedId]),
+          });
+
+          const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+
+          expect(response.status).to.equal(200);
+          expect(serviceStub.getSentimentOverview.firstCall.args[1].projectIds)
+            .to.deep.equal([projectId]);
+        });
+      });
+
+      [
+        ['getSourceAnalysisFilters', 'getSourceAnalysisFilters'],
+        ['getSentimentAnalysisFilters', 'getSentimentAnalysisFilters'],
+      ].forEach(([handler, serviceMethod]) => {
+        it(`${handler} accepts a canonical owned v2 UUID when the selector uses uppercase hex`, async () => {
+          const projectId = 'abcdefab-1111-4222-8333-abcdefabcdef';
+          resolveBrandWorkspaceStub.resolves({
+            workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+          });
+          serviceStub[serviceMethod] = sandbox.stub().resolves({ models: [] });
+          const ctx = bpCtx('source-analysis', `?projectId=${projectId.toUpperCase()}`, {
+            brandSemrushProjects: brandSemrushProjectsFor([projectId]),
+            postgrestClient: projectMappingClient([projectId]),
+          });
+
+          const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+
+          expect(response.status).to.equal(200);
+          const serviceCall = serviceStub[serviceMethod];
+          expect(serviceCall).to.have.been.calledOnceWith(SUB_WORKSPACE_ID, projectId);
+        });
+      });
+
       it('sentiment comparison forwards only owned projects and keeps the original response path untouched', async () => {
         const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand');
         const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
@@ -3768,12 +4200,13 @@ describe('ElementsController', () => {
       });
 
       it('sentiment comparison refuses parent-workspace fallback without querying elements', async () => {
-        resolveBrandWorkspaceStub.resolves({
-          mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
-        });
+        resolveBrandWorkspaceStub.rejects(
+          new ErrorWithStatusCode('Brand workspace must not be the organization root', 409),
+        );
         const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand');
         const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
-        expect(response.status).to.equal(404);
+        expect(response.status).to.equal(409);
+        expect((await response.json()).error).to.equal('invalidRequest');
         expect(serviceStub.getSentimentLeaderboard).not.to.have.been.called;
       });
 
@@ -4005,14 +4438,12 @@ describe('ElementsController', () => {
         expect(serviceStub.getTotalResponses.firstCall.args[1]).to.not.have.any.keys('category', 'tagPaths');
       });
 
-      it('404s (subWorkspaceRequired) when the brand is in flat mode', async () => {
-        resolveBrandWorkspaceStub.resolves({
-          mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
-        });
+      it('refuses total responses when the brand has no project workspace', async () => {
+        resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND_ID));
         const ctx = bpCtx('total-responses', '?startDate=2026-09-03&endDate=2026-10-02');
         const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
-        expect(res.status).to.equal(404);
-        expect((await readBody(res)).error).to.equal('subWorkspaceRequired');
+        expect(res.status).to.equal(409);
+        expect((await readBody(res)).error).to.equal('semrushProvisioningIncomplete');
         expect(serviceStub.getTotalResponses.called).to.equal(false);
       });
 
@@ -4411,14 +4842,12 @@ describe('ElementsController', () => {
         });
       });
 
-      it('404s (subWorkspaceRequired) when the brand is in flat mode', async () => {
-        resolveBrandWorkspaceStub.resolves({
-          mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
-        });
+      it('refuses prompt rankings when the brand has no project workspace', async () => {
+        resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND_ID));
         const ctx = bpCtx('prompt-rankings', '?startDate=2026-09-03&endDate=2026-10-02');
         const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
-        expect(res.status).to.equal(404);
-        expect((await readBody(res)).error).to.equal('subWorkspaceRequired');
+        expect(res.status).to.equal(409);
+        expect((await readBody(res)).error).to.equal('semrushProvisioningIncomplete');
         expect(serviceStub.getPromptRankings.called).to.equal(false);
       });
 
@@ -4735,7 +5164,7 @@ describe('ElementsController', () => {
     });
   });
 
-  // ─── extractQuery edge cases ──────────────────────────────────────────────
+  // ───  edge cases ──────────────────────────────────────────────
 
   // ─── listResponseFeed (Brand Claims synchronous page) ─────────────────────
 
@@ -4780,6 +5209,100 @@ describe('ElementsController', () => {
           projectId: PROJECT_ID_A,
           runIds: ['00000000-0000-4000-8000-000000000001'],
         }],
+      });
+    });
+
+    ['?date=2026-09-07', '?latest=true'].forEach((query) => {
+      it(`scopes the v2 brand response feed to mapped projects for ${query}`, async () => {
+        resolveBrandWorkspaceStub.resolves({
+          workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+        });
+        const ctx = validContext({ url: feedUrl(query), promiseToken: 'workspace-proof-token' });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(200);
+        const stub = query.includes('latest')
+          ? serviceStub.getLatestResponseFeed : serviceStub.getResponseFeed;
+        expect(stub).to.have.been.calledOnceWith(
+          SUB_WORKSPACE_ID,
+          sinon.match({ projectIds: [PROJECT_ID_A] }),
+        );
+        if (query.includes('latest')) {
+          expect(stub.firstCall.args[1].projectScoped).to.equal(true);
+        }
+        expect(validateProjectWorkspaceStub).to.have.been.calledOnce;
+        const proofToken = sinon.match({ imsToken: 'exchanged-ims-token' });
+        expect(createSerenityTransportStub).to.have.been.calledOnceWith(proofToken);
+        expect(exchangePromiseTokenStub).to.have.been.calledOnce;
+        expect(createElementsTransportStub.firstCall.args[0]).to.include({
+          enterpriseBrandClaims: true, imsToken: undefined,
+        });
+        expect(promptUsageStub).not.to.have.been.called;
+      });
+
+      it(`refuses the v2 Enterprise feed without caller workspace reachability for ${query}`, async () => {
+        resolveBrandWorkspaceStub.resolves({
+          workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+        });
+        validateProjectWorkspaceStub.rejects(new ErrorWithStatusCode('Not reachable', 403));
+        const ctx = validContext({ url: feedUrl(query) });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(403);
+        expect(createElementsTransportStub).not.to.have.been.called;
+        expect(serviceStub.getResponseFeed).not.to.have.been.called;
+        expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+      });
+    });
+
+    it('probes v2 response availability through mapped history, never a shared snapshot', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+      });
+      const ctx = validContext({ url: feedUrl('?date=2026-09-07') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      expect(response.headers.get('x-response-available')).to.equal('true');
+      expect(response.headers.get('x-response-row-count')).to.equal('1');
+      expect(response.headers.get('x-latest-execution-day')).to.equal('2026-09-08');
+      expect(response.headers.get('x-snapshot-fetched-at')).to.be.a('string');
+      expect(serviceStub.getLatestResponseFeed).to.have.been.calledOnceWith(
+        SUB_WORKSPACE_ID,
+        sinon.match({ projectIds: [PROJECT_ID_A], projectScoped: true, includeRunIds: false }),
+      );
+      expect(validateProjectWorkspaceStub).to.have.been.calledOnce;
+      expect(promptUsageStub).not.to.have.been.called;
+      expect(serviceStub.getResponseFeed).not.to.have.been.called;
+    });
+
+    [
+      { latestDay: undefined, available: false },
+      { latestDay: '2026-09-06', available: false },
+      { latestDay: '2026-09-07', available: true },
+    ].forEach(({ latestDay, available }) => {
+      it(`narrows v2 HEAD to the requested market with inclusive availability: ${latestDay}`, async () => {
+        resolveBrandWorkspaceStub.resolves({
+          workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+        });
+        serviceStub.getLatestResponseFeed.resolves(latestDay ? { date: latestDay } : null);
+        const ctx = validContext({
+          postgrestClient: projectMappingClient([PROJECT_ID_A, PROJECT_ID_B]),
+          brandSemrushProjects: [
+            marketProject(),
+            marketProject({
+              getSemrushProjectId: () => PROJECT_ID_B,
+              getGeoTargetId: () => 2756,
+              getLanguageCode: () => 'de',
+            }),
+          ],
+        });
+        const response = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+        expect(response.status).to.equal(200);
+        expect(response.headers.get('x-response-available')).to.equal(String(available));
+        expect(response.headers.get('x-response-row-count')).to.equal(available ? '1' : '0');
+        expect(serviceStub.getLatestResponseFeed).to.have.been.calledOnceWith(
+          SUB_WORKSPACE_ID,
+          sinon.match({ projectIds: [PROJECT_ID_A], projectScoped: true, includeRunIds: false }),
+        );
+        expect(promptUsageStub).not.to.have.been.called;
       });
     });
 
@@ -5752,10 +6275,8 @@ describe('ElementsController', () => {
       },
       {
         name: 'missing brand sub-workspace',
-        configure: () => resolveBrandWorkspaceStub.resolves({
-          mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
-        }),
-        status: 404,
+        configure: () => resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND_ID)),
+        status: 409,
       },
       {
         name: 'missing owned market',
@@ -5913,12 +6434,10 @@ describe('ElementsController', () => {
     });
 
     it('requires a brand sub-workspace', async () => {
-      resolveBrandWorkspaceStub.resolves({
-        mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
-      });
+      resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND_ID));
       const ctx = validContext();
       const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
-      expect(res.status).to.equal(404);
+      expect(res.status).to.equal(409);
       expect(serviceStub.getResponseFeed).to.not.have.been.called;
     });
 

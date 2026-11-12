@@ -22,6 +22,7 @@ import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import { createWriterDataAccess, createWriterPostgrestClient } from '../support/data-access.js';
 
 import { createSerenityTransport, redactUpstreamMessage } from '../support/serenity/rest-transport.js';
+import { scopeBrandProjectTransport, validateProjectWorkspace } from '../support/serenity/project-workspace.js';
 import {
   ERROR_CODES, isSemrushTransportError, unwrapTransportCause,
 } from '../support/serenity/errors.js';
@@ -32,10 +33,6 @@ import {
   clearBrandWorkspaceCache,
 } from '../support/serenity/workspace-resolver.js';
 import {
-  handleListPrompts,
-  handleCreatePrompts,
-  handleUpdatePrompt,
-  handleBulkDeletePrompts,
   validateAsync,
   BULK_PROMPTS_MAX_ITEMS,
   resolveCallerId,
@@ -78,18 +75,10 @@ import {
 import {
   BULK_TAGS_JOB_TYPE,
   BULK_TAGS_PUBLIC_JOB_TYPE,
-  handleBulkTags,
   handleBulkTagsSubworkspace,
   pageBulkFailures,
 } from '../support/serenity/handlers/bulk-tags-job.js';
 import {
-  handleListMarkets,
-  handleGetMarket,
-  handleCreateMarket,
-  handleDeleteMarket,
-  handleListTags,
-  handleListModels,
-  handleUpdateModels,
   listGlobalModelCatalog,
   listLanguageCatalog,
   resolveLocation,
@@ -110,23 +99,17 @@ import {
   handleBulkDeletePromptsSubworkspace,
 } from '../support/serenity/handlers/prompts-subworkspace.js';
 import {
-  handleFinalizePrompts,
   handleFinalizePromptsSubworkspace,
 } from '../support/serenity/handlers/prompts-finalize.js';
 import { createFinalizeOperation } from '../support/serenity/handlers/prompts-finalize-operation.js';
 import { getOrgPromptUsage as handleGetOrgPromptUsage } from '../support/serenity/handlers/prompt-usage.js';
 import {
-  handleCreateTag,
   handleCreateTagSubworkspace,
-  handleUpdateTag,
   handleUpdateTagSubworkspace,
-  handleDeleteTag,
   handleDeleteTagSubworkspace,
-  handleTagImpact,
   handleTagImpactSubworkspace,
 } from '../support/serenity/handlers/tags.js';
 import {
-  handleSearchTags,
   handleSearchTagsSubworkspace,
   tagSearchUnavailableError,
 } from '../support/serenity/handlers/tag-search.js';
@@ -146,6 +129,7 @@ import { resolveProject } from '../support/serenity/subworkspace-projects.js';
 import { ensureSubworkspace, decommissionBrandWorkspace } from '../support/serenity/workspace-lifecycle.js';
 import {
   isSerenityActiveForBrand,
+  isSerenityV2ActiveForOrg,
   isTagMultiDimensionActiveForBrand,
 } from '../support/serenity/serenity-active.js';
 import { MAX_TOPICS_ON_CREATE } from '../support/serenity/brand-provisioning.js';
@@ -852,6 +836,7 @@ function deactivateDeletionHooks({
 let warnedNonImsAuth = false;
 
 function SerenityController(context, log, env) {
+  const workspaceTargets = new WeakMap();
   if (!isNonEmptyObject(context)) {
     throw new Error('Context required');
   }
@@ -899,29 +884,32 @@ function SerenityController(context, log, env) {
    * brand between page load and a PATCH/DELETE would otherwise silently
    * 404 (or worse, resolve to a different row on a name collision).
    *
-   * Returns either `{ error: Response }` or
-   * `{ brandUuid, siteId, mode, workspaceId, parentWorkspaceId }`:
-   *   - `siteId` is brands.site_id, the stable primary Site identity used for
-   *     privacy-safe domain aggregation
-   *   - `mode` is 'subworkspace' when brands.semrush_sub_workspace_id is set, else 'flat'
-   *   - `workspaceId` is the workspace handlers call upstream (subworkspace ws in subworkspace
-   *     mode, org parent in flat mode)
-   *   - `parentWorkspaceId` is the org parent (needed for subworkspace create/activate)
+   * Returns the authorized brand and its project-operation workspace. The organization
+   * root remains hierarchy context, never a project-operation target.
    *
    * @param {object} ctx - Request context.
    * @param {object} [options] - Authorization options.
    * @param {boolean} [options.requireLlmoWrite=false] - When true, additionally require
    *   `llmo/can_configure` on the brand (see the gate below). Pass it from every mutating
    *   handler, and call `authorize` before any upstream token exchange; reads leave it off.
-   * @param {boolean} [options.fenceFlat=false] - When true, refuse (409
-   *   `semrushProvisioningIncomplete`) a serenity-active brand with no sub-workspace pointer
-   *   instead of resolving it flat to the org parent workspace. Pass it from every
-   *   handler that mutates upstream state, except activate/deactivate, which ARE the
-   *   provisioning/disconnect path and must run flat. Reads degrade as before.
+   * @param {boolean} [options.workspaceLifecycle=false] - V1 provisioning/disconnect only.
+   * @param {boolean} [options.clearingDefaultMarket=false] - Brand-only default clearing.
+   * @param {boolean} [options.creatingMarket=false] - Resolve workspace for slice creation.
+   * @param {boolean} [options.deletingMarket=false] - Permit an authorized absent-slice no-op.
+   * @param {boolean} [options.pollingJob=false] - Permit v1 provisioning status before binding.
+   * @param {boolean} [options.generationJob=false] - Resolve a site-authorized job's stored target.
+   * @param {Array<{geoTargetId?: unknown, languageCode?: unknown}>} [options.marketSlices]
+   *   Nested prompt/finalize locales; every valid slice must select the same workspace.
    * @param {boolean} [options.bindingWrite=false] - Bypass read caches on writer-bound context.
    */
   async function authorize(ctx, {
-    requireLlmoWrite = false, fenceFlat = false, bindingWrite = false,
+    requireLlmoWrite = false, workspaceLifecycle = false, bindingWrite = false,
+    creatingMarket = false,
+    clearingDefaultMarket = false,
+    deletingMarket = false,
+    pollingJob = false,
+    generationJob = false,
+    marketSlices,
   } = {}) {
     const spaceCatId = ctx?.params?.spaceCatId;
     const brandId = ctx?.params?.brandId;
@@ -1017,29 +1005,100 @@ function SerenityController(context, log, env) {
     if (!serenityActive) {
       return { error: notFound('Serenity is not active for this brand') };
     }
-    // resolveBrandWorkspace resolves the parent workspace once and returns it
-    // alongside the mode, so activate can mint a sub-workspace without a second
-    // org lookup. A brand already in subworkspace mode resolves against its OWN
-    // workspace, so a missing/cleared parent must NOT 404 it out of a
-    // functioning sub-workspace - only flat mode without a parent is a genuine
-    // "no workspace" 404 (in flat mode workspaceId IS the parent).
+    if (clearingDefaultMarket) {
+      return { organization, brand, brandUuid };
+    }
+    let polledJob;
+    if (pollingJob || generationJob) {
+      const { jobId } = ctx.params || {};
+      if (!isValidUUID(jobId)) {
+        return {
+          error: createResponse({ error: 'invalidRequest', message: 'jobId must be a UUID' }, 400),
+        };
+      }
+      if (generationJob) {
+        const { job, error } = await loadJobScopedToCaller(ctx, {
+          jobId,
+          allowedJobTypes: [SEMRUSH_MARKET_GENERATION_JOB_TYPE],
+          resolveOwnerSiteId: (j) => j.getMetadata?.()?.siteId,
+        });
+        if (error) {
+          return { error };
+        }
+        polledJob = job;
+      } else {
+        const AsyncJob = ctx.dataAccess?.AsyncJob;
+        if (!AsyncJob || typeof AsyncJob.findById !== 'function') {
+          return { error: internalServerError('AsyncJob data-access not available') };
+        }
+        polledJob = await AsyncJob.findById(jobId);
+      }
+      if (!polledJob || polledJob.getMetadata?.()?.brandId !== brandUuid) {
+        return { error: notFound(`Job not found: ${jobId}`) };
+      }
+    }
     let resolved;
     try {
-      resolved = await resolveBrandWorkspace(ctx, spaceCatId, brandUuid, {
-        allowFlat: !fenceFlat,
+      const jobMetadata = polledJob?.getMetadata?.() ?? {};
+      const slice = pollingJob || generationJob ? {
+        geoTargetId: jobMetadata.geoTargetId ?? jobMetadata.input?.geoTargetId,
+        languageCode: jobMetadata.languageCode ?? jobMetadata.input?.languageCode,
+      } : {
+        ...parsedQuery(ctx), ...ctx.data, ...ctx.multipartFormData, ...ctx.params,
+      };
+      const validSlices = Array.isArray(marketSlices) ? marketSlices.map((entry) => {
+        const geo = entry?.geoTargetId;
+        return {
+          geoTargetId: typeof geo === 'string' || typeof geo === 'number'
+            ? normalizeGeoTargetId(Number(geo)) : null,
+          languageCode: normalizeLanguageCode(entry?.languageCode),
+        };
+      }).filter((entry) => entry.geoTargetId && entry.languageCode) : [];
+      const selectedSlices = [...new Map(validSlices.map((entry) => [
+        `${entry.geoTargetId}:${entry.languageCode}`, entry,
+      ])).values()];
+      const resolveSlice = (selected = slice) => resolveBrandWorkspace(ctx, spaceCatId, brandUuid, {
+        allowUnprovisioned: workspaceLifecycle,
+        ...(pollingJob || generationJob ? {
+          workspaceId: jobMetadata.workspaceId ?? jobMetadata.semrushWorkspaceId,
+          projectId: jobMetadata.projectId,
+        } : {}),
+        geoTargetId: creatingMarket ? undefined : selected.geoTargetId,
+        languageCode: creatingMarket ? undefined : selected.languageCode,
         log,
-        ...(bindingWrite ? { bypassCache: true } : {}),
+        ...(requireLlmoWrite || bindingWrite ? { bypassCache: true } : {}),
       });
-    } catch (e) {
-      if (e instanceof BrandNotProvisionedError) {
-        return { error: brandNotProvisionedResponse(e, { surface: 'serenity', log, spaceCatId }) };
+      resolved = await resolveSlice(selectedSlices[0]);
+      if (resolved.serenityV2 && selectedSlices.length > 1) {
+        const remaining = await Promise.all(selectedSlices.slice(1).map(resolveSlice));
+        if (remaining.some((target) => target.workspaceId !== resolved.workspaceId)) {
+          throw new ErrorWithStatusCode('All requested slices must use the same project workspace', 409);
+        }
       }
-      throw e;
+    } catch (e) {
+      if (deletingMarket && e instanceof ErrorWithStatusCode
+        && e.code === 'PROJECT_WORKSPACE_NOT_FOUND'
+        && /^\d+$/.test(String(ctx.params?.geoTargetId ?? ''))
+        && normalizeGeoTargetId(Number(ctx.params.geoTargetId))
+        && normalizeLanguageCode(ctx.params.languageCode)) {
+        return { brandUuid, missingMarket: true };
+      }
+      if (e instanceof BrandNotProvisionedError) {
+        if (!pollingJob) {
+          return { error: brandNotProvisionedResponse(e, { surface: 'serenity', log, spaceCatId }) };
+        }
+        resolved = {
+          mode: 'subworkspace',
+          workspaceId: null,
+          parentWorkspaceId: organization.getSemrushWorkspaceId?.() ?? undefined,
+        };
+      } else {
+        throw e;
+      }
     }
-    const { mode, workspaceId, parentWorkspaceId } = resolved;
-    if (mode !== 'subworkspace' && (!workspaceId || !hasText(workspaceId))) {
-      return { error: notFound('Organization has no semrush_workspace_id') };
-    }
+    const {
+      mode, workspaceId, parentWorkspaceId, serenityV2,
+    } = resolved;
     // Hard invariant: a brand's sub-workspace must NEVER be the org's shared
     // parent workspace. If they coincide (misconfiguration / bad backfill / a
     // gateway create that handed back the parent id), every sub-workspace
@@ -1047,7 +1106,8 @@ function SerenityController(context, log, env) {
     // projects and releases the allocation - would run against the shared
     // parent pool and wipe it for every brand in the org. Refuse all operations
     // until the pointer is corrected, rather than act on the parent.
-    if (mode === 'subworkspace' && workspaceId === parentWorkspaceId) {
+    if (mode === 'subworkspace' && workspaceId
+      && String(workspaceId).toLowerCase() === String(parentWorkspaceId).toLowerCase()) {
       log.error('serenity: brand sub-workspace equals org parent workspace - refusing', {
         brandUuid, spaceCatId, workspaceId,
       });
@@ -1061,19 +1121,30 @@ function SerenityController(context, log, env) {
         ),
       };
     }
+    workspaceTargets.set(ctx, {
+      organization, workspaceId, serenityV2, brandUuid,
+    });
     return {
+      job: polledJob,
       brandUuid,
       siteId: brand.baseSiteId,
       mode,
       workspaceId,
       parentWorkspaceId,
+      serenityV2,
       defaultMarketLocationId: brand.defaultMarketLocationId,
       defaultMarketLanguage: brand.defaultMarketLanguage,
     };
   }
 
-  function buildTransport(ctx, imsToken) {
-    return createSerenityTransport({ env: ctx.env || env, imsToken });
+  async function buildTransport(ctx, imsToken) {
+    const transport = createSerenityTransport({ env: ctx.env || env, imsToken });
+    const target = workspaceTargets.get(ctx);
+    if (target?.serenityV2) {
+      await validateProjectWorkspace(target.organization, target.workspaceId, transport);
+      return scopeBrandProjectTransport(ctx, target.brandUuid, target.workspaceId, transport);
+    }
+    return transport;
   }
 
   /** Loads the Brand model instance (for subworkspace-mode write/lifecycle flows). */
@@ -1101,7 +1172,6 @@ function SerenityController(context, log, env) {
     isAsyncPromptGenEnabled,
     resolveDefaultModelIds,
     handleCreateMarketSubworkspace,
-    handleCreateMarket,
     brandPointerReloader,
     resolveCallerId,
     ensureMarketSite,
@@ -1175,17 +1245,13 @@ function SerenityController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const transport = buildTransport(ctx, imsToken);
-      const result = auth.mode === 'subworkspace'
-        ? await handleListPromptsSubworkspace(transport, auth.workspaceId, parsedQuery(ctx), log)
-        : await handleListPrompts(
-          transport,
-          ctx.dataAccess,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (auth.workspaceId),
-          parsedQuery(ctx),
-          log,
-        );
+      const transport = await buildTransport(ctx, imsToken);
+      const result = await handleListPromptsSubworkspace(
+        transport,
+        auth.workspaceId,
+        parsedQuery(ctx),
+        log,
+      );
       return createResponse(result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -1195,7 +1261,7 @@ function SerenityController(context, log, env) {
   const createPrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, marketSlices: ctx.data?.prompts });
       if (auth.error) {
         return auth.error;
       }
@@ -1353,7 +1419,7 @@ function SerenityController(context, log, env) {
       // above never reaches here — it forwards the raw token to the worker instead,
       // so the token is exchanged at most once (avoiding a wasted first exchange).
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const classifyPromptType = await buildPromptTypeClassifier(ctx, auth.brandUuid);
       // serenity-docs#32: one shared write-budget deadline for classify + create
       // + publish, computed once at request entry.
@@ -1362,46 +1428,29 @@ function SerenityController(context, log, env) {
       // the request's auth profile — NEVER from the bearer forwarded upstream —
       // and thread it into every write below to stamp created_*/updated_*.
       const callerId = resolveCallerId(ctx);
-      const result = auth.mode === 'subworkspace'
-        ? await handleCreatePromptsSubworkspace(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          classifyPromptType,
-          ctx.env,
-          writeDeadline,
-          callerId,
-          {
-            // serenity-docs#72 §5: feeds the quota-rejection Slack alert (opt-in via
-            // SERENITY_QUOTA_ALERTS_ENABLED) — never required, a no-op when unset.
-            orgId: ctx?.params?.spaceCatId,
-            brandId: auth.brandUuid,
-            originValue,
-          },
-        )
-        : await handleCreatePrompts(
-          transport,
-          ctx.dataAccess,
-          auth.brandUuid,
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          classifyPromptType,
-          ctx.env,
-          writeDeadline,
-          callerId,
-          { orgId: ctx?.params?.spaceCatId, originValue },
-        );
+      const result = await handleCreatePromptsSubworkspace(
+        transport,
+        /** @type {string} */ (auth.workspaceId),
+        ctx.data || {},
+        log,
+        classifyPromptType,
+        ctx.env,
+        writeDeadline,
+        callerId,
+        {
+          // serenity-docs#72 §5: feeds the quota-rejection Slack alert (opt-in via
+          // SERENITY_QUOTA_ALERTS_ENABLED) — never required, a no-op when unset.
+          orgId: ctx?.params?.spaceCatId,
+          brandId: auth.brandUuid,
+          originValue,
+        },
+      );
       return createResponse(result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
     }
   };
 
-  // Deliberately NOT fenced (`fenceFlat`): this writes nothing upstream. It sanitizes a small
-  // client report and emits an alert; `auth.mode` is enrichment only. Fencing it would 409 the
-  // failure-reporting channel exactly when a brand is mid-provisioning.
   const reportPromptCsvImport = async (ctx) => {
     const rawData = ctx.data || {};
     const requestLength = Number(ctx?.pathInfo?.headers?.['content-length']);
@@ -1488,12 +1537,12 @@ function SerenityController(context, log, env) {
   const finalizePrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, marketSlices: ctx.data?.slices });
       if (auth.error) {
         return auth.error;
       }
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const idempotencyKey = headerValue(ctx?.pathInfo?.headers, 'idempotency-key');
       let finalizeProject;
       if (idempotencyKey !== undefined) {
@@ -1510,23 +1559,13 @@ function SerenityController(context, log, env) {
           slices: ctx.data?.slices,
         });
       }
-      const result = auth.mode === 'subworkspace'
-        ? await handleFinalizePromptsSubworkspace(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          { finalizeProject },
-        )
-        : await handleFinalizePrompts(
-          transport,
-          ctx.dataAccess,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          { finalizeProject },
-        );
+      const result = await handleFinalizePromptsSubworkspace(
+        transport,
+        /** @type {string} */ (auth.workspaceId),
+        ctx.data || {},
+        log,
+        { finalizeProject },
+      );
       return createResponse(result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -1540,7 +1579,7 @@ function SerenityController(context, log, env) {
       if (!hasText(semrushPromptId)) {
         throw new ErrorWithStatusCode('Missing semrushPromptId', 400);
       }
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1548,37 +1587,23 @@ function SerenityController(context, log, env) {
       // so doing it first let an unauthorized caller drive an upstream credential
       // operation before being rejected.
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const classifyPromptType = await buildPromptTypeClassifier(ctx, auth.brandUuid);
       const writeDeadline = computeWriteDeadline();
       // Caller identity for the updated_* stamp — resolved from the auth profile,
       // never the forwarded upstream bearer (LLMO-6289).
       const callerId = resolveCallerId(ctx);
-      const result = auth.mode === 'subworkspace'
-        ? await handleUpdatePromptSubworkspace(
-          transport,
-          auth.workspaceId,
-          semrushPromptId,
-          ctx.data || {},
-          log,
-          classifyPromptType,
-          ctx.env,
-          writeDeadline,
-          callerId,
-        )
-        : await handleUpdatePrompt(
-          transport,
-          ctx.dataAccess,
-          auth.brandUuid,
-          auth.workspaceId,
-          semrushPromptId,
-          ctx.data || {},
-          log,
-          classifyPromptType,
-          ctx.env,
-          writeDeadline,
-          callerId,
-        );
+      const result = await handleUpdatePromptSubworkspace(
+        transport,
+        auth.workspaceId,
+        semrushPromptId,
+        ctx.data || {},
+        log,
+        classifyPromptType,
+        ctx.env,
+        writeDeadline,
+        callerId,
+      );
       return createResponse(result.body, result.status);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -1588,37 +1613,30 @@ function SerenityController(context, log, env) {
   const bulkDeletePrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, {
+        requireLlmoWrite: true,
+        marketSlices: ctx.data?.prompts,
+      });
       if (auth.error) {
         return auth.error;
       }
       // Resolved AFTER authorize (LLMO-8182) — see `updatePrompt`.
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       // Requester identity (LLMO-6289 pattern, SITES-50099 audit trail): resolve
       // from the auth profile — NEVER the forwarded upstream bearer — and thread
       // it through so the delete audit log line attributes the caller, not the
       // Semrush service principal.
       const callerId = resolveCallerId(ctx);
-      const result = auth.mode === 'subworkspace'
-        ? await handleBulkDeletePromptsSubworkspace(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          {
-            orgId: ctx?.params?.spaceCatId, brandId: auth.brandUuid, env: ctx.env || env, callerId,
-          },
-        )
-        : await handleBulkDeletePrompts(
-          transport,
-          ctx.dataAccess,
-          auth.brandUuid,
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          { orgId: ctx?.params?.spaceCatId, env: ctx.env || env, callerId },
-        );
+      const result = await handleBulkDeletePromptsSubworkspace(
+        transport,
+        /** @type {string} */ (auth.workspaceId),
+        ctx.data || {},
+        log,
+        {
+          orgId: ctx?.params?.spaceCatId, brandId: auth.brandUuid, env: ctx.env || env, callerId,
+        },
+      );
       const { removedTargets = [], removedDeletionTargets = [], ...body } = result;
       // Best-effort removal feedback (optional reason / note) for the prompts this
       // request actually removed; never fails the delete.
@@ -1664,7 +1682,7 @@ function SerenityController(context, log, env) {
   const bulkTagPrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1699,37 +1717,22 @@ function SerenityController(context, log, env) {
         expires_in: exchangeResult.promise_token_expires_in,
         ...(exchangeResult.token_type ? { token_type: exchangeResult.token_type } : {}),
       };
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const callerId = resolveCallerId(ctx);
       const idempotencyKey = headerValue(ctx?.pathInfo?.headers, 'idempotency-key');
-      const result = auth.mode === 'subworkspace'
-        ? await handleBulkTagsSubworkspace(
-          ctx,
-          transport,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (ctx?.params?.spaceCatId),
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          callerId,
-          idempotencyKey,
-          log,
-          rotatedPromiseToken,
-          /** @type {string} */ (promisePair),
-        )
-        : await handleBulkTags(
-          ctx,
-          transport,
-          ctx.dataAccess,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (ctx?.params?.spaceCatId),
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          callerId,
-          idempotencyKey,
-          log,
-          rotatedPromiseToken,
-          /** @type {string} */ (promisePair),
-        );
+      const result = await handleBulkTagsSubworkspace(
+        ctx,
+        transport,
+        /** @type {string} */ (auth.brandUuid),
+        /** @type {string} */ (ctx?.params?.spaceCatId),
+        /** @type {string} */ (auth.workspaceId),
+        ctx.data || {},
+        callerId,
+        idempotencyKey,
+        log,
+        rotatedPromiseToken,
+        /** @type {string} */ (promisePair),
+      );
       return createResponse(result.body, result.status);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -1744,25 +1747,17 @@ function SerenityController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const transport = buildTransport(ctx, imsToken);
-      const result = auth.mode === 'subworkspace'
-        ? await handleListMarketsSubworkspace(
-          transport,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (auth.workspaceId),
-          // Passed so the live slices can be enriched with each market's siteId
-          // from the brand's mapping rows (LLMO-6405 Phase 2); best-effort.
-          ctx.dataAccess,
-          log,
-          auth,
-        )
-        : await handleListMarkets(
-          transport,
-          ctx.dataAccess,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (auth.workspaceId),
-          auth,
-        );
+      const transport = await buildTransport(ctx, imsToken);
+      const result = await handleListMarketsSubworkspace(
+        transport,
+        /** @type {string} */ (auth.brandUuid),
+        /** @type {string} */ (auth.workspaceId),
+        // Passed so the live slices can be enriched with each market's siteId
+        // from the brand's mapping rows (LLMO-6405 Phase 2); best-effort.
+        ctx.dataAccess,
+        log,
+        auth,
+      );
       return createResponse(result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -1772,13 +1767,12 @@ function SerenityController(context, log, env) {
   const setDefaultMarket = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      const body = ctx.data;
+      const clearing = body?.geoTargetId === null && body?.languageCode === null;
+      auth = await authorize(ctx, { requireLlmoWrite: true, clearingDefaultMarket: clearing });
       if (auth.error) {
         return auth.error;
       }
-      const imsToken = await resolveSemrushImsToken(ctx);
-      const body = ctx.data;
-      const clearing = body?.geoTargetId === null && body?.languageCode === null;
       const geoTargetId = normalizeGeoTargetId(body?.geoTargetId);
       const languageCode = normalizeLanguageCode(body?.languageCode);
       if (!clearing && (geoTargetId === null || languageCode === null)) {
@@ -1788,19 +1782,14 @@ function SerenityController(context, log, env) {
         }, 400);
       }
       if (!clearing) {
-        const market = auth.mode === 'subworkspace'
-          ? await resolveProject(
-            buildTransport(ctx, imsToken),
-            auth.workspaceId,
-            geoTargetId,
-            languageCode,
-            log,
-          )
-          : await ctx.dataAccess.BrandSemrushProject.findBySlice(
-            auth.brandUuid,
-            geoTargetId,
-            languageCode,
-          );
+        const imsToken = await resolveSemrushImsToken(ctx);
+        const market = await resolveProject(
+          await buildTransport(ctx, imsToken),
+          auth.workspaceId,
+          geoTargetId,
+          languageCode,
+          log,
+        );
         if (!market) {
           return createResponse({
             error: ERROR_CODES.MARKET_NOT_FOUND,
@@ -1840,18 +1829,16 @@ function SerenityController(context, log, env) {
       // coerce '2840abc' → 2840 and silently resolve a different slice.
       const geoTargetId = /^\d+$/.test(String(pGeo || '')) ? Number(pGeo) : null;
       const languageCode = pLang ? String(pLang).toLowerCase() : null;
-      const result = auth.mode === 'subworkspace'
-        ? await handleGetMarketSubworkspace(
-          buildTransport(ctx, imsToken),
-          auth.brandUuid,
-          auth.workspaceId,
-          geoTargetId,
-          languageCode,
-          log,
-          // Enrich the resolved slice with its siteId (LLMO-6405 Phase 2).
-          ctx.dataAccess,
-        )
-        : await handleGetMarket(ctx.dataAccess, auth.brandUuid, geoTargetId, languageCode);
+      const result = await handleGetMarketSubworkspace(
+        await buildTransport(ctx, imsToken),
+        auth.brandUuid,
+        auth.workspaceId,
+        geoTargetId,
+        languageCode,
+        log,
+        // Enrich the resolved slice with its siteId (LLMO-6405 Phase 2).
+        ctx.dataAccess,
+      );
       return createResponse(result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -1872,12 +1859,12 @@ function SerenityController(context, log, env) {
       // classification during topic/prompt generation budgets against the true
       // request start (serenity-docs#32).
       const writeDeadline = computeWriteDeadline();
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, creatingMarket: true });
       if (auth.error) {
         return auth.error;
       }
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const result = await runCreateMarket({
         ctx,
         auth,
@@ -1895,11 +1882,10 @@ function SerenityController(context, log, env) {
   const deleteMarket = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, deletingMarket: true });
       if (auth.error) {
         return auth.error;
       }
-      const imsToken = await resolveSemrushImsToken(ctx);
       const { geoTargetId: pGeo, languageCode: pLang } = ctx?.params || {};
       // Strict digit match: `parseInt('2840abc', 10)` returns 2840, which would
       // silently route /markets/2840abc/en to the legit (2840, en) slice. The
@@ -1907,7 +1893,6 @@ function SerenityController(context, log, env) {
       // path segment must be all digits.
       const geoTargetId = /^\d+$/.test(String(pGeo || '')) ? Number(pGeo) : null;
       const languageCode = pLang ? String(pLang).toLowerCase() : null;
-      const transport = buildTransport(ctx, imsToken);
       const organizationId = ctx?.params?.spaceCatId;
       const callerId = resolveCallerId(ctx);
       /** @type {(projectId: string, promptCount: number) => Promise<void>} */
@@ -1929,34 +1914,30 @@ function SerenityController(context, log, env) {
           { organizationId, brandId: auth.brandUuid, reason: 'market' },
         );
       };
-      // Both delete handlers resolve to { status: 204, deletedSiteId, semrushProjectId,
+      // The delete handler resolves to { status: 204, deletedSiteId, semrushProjectId,
       // promptCount, alreadyGone } on success (errors throw → mapError). The response is an
       // empty 204 either way; the rest feeds the deletion ledger and the R12 cleanup below.
-      const deleteResult = await (auth.mode === 'subworkspace'
-        ? handleDeleteMarketSubworkspace(
+      let deleteResult;
+      if (auth.missingMarket) {
+        deleteResult = {
+          alreadyGone: true, deletedSiteId: null, semrushProjectId: null, promptCount: null,
+        };
+      } else {
+        const imsToken = await resolveSemrushImsToken(ctx);
+        const transport = await buildTransport(ctx, imsToken);
+        deleteResult = await handleDeleteMarketSubworkspace(
           transport,
-          auth.workspaceId,
+          auth.workspaceId ?? null,
           geoTargetId,
           languageCode,
           log,
-          // Narrowed to the one model the mapping-row helpers touch — see the
-          // create-market call site above for the same rationale.
           {
             dataAccess: { BrandSemrushProject: ctx.dataAccess.BrandSemrushProject },
             organizationId,
             brandId: auth.brandUuid,
           },
-        )
-        : handleDeleteMarket(
-          transport,
-          ctx.dataAccess,
-          auth.brandUuid,
-          /** @type {string} */ (auth.workspaceId),
-          geoTargetId,
-          languageCode,
-          log,
-          { organizationId, afterDelete: recordMarketDeletion },
-        ));
+        );
+      }
 
       try {
         const result = await clearBrandDefaultMarketIfMatches({
@@ -1975,7 +1956,7 @@ function SerenityController(context, log, env) {
         });
       }
       const { semrushProjectId, promptCount, alreadyGone } = deleteResult;
-      if (auth.mode === 'subworkspace' && alreadyGone === false && promptCount !== null) {
+      if (alreadyGone === false && promptCount !== null) {
         await recordMarketDeletion(semrushProjectId, promptCount);
       }
 
@@ -1986,7 +1967,7 @@ function SerenityController(context, log, env) {
       // the primary-site lookup itself fails, skip the unlink entirely (fail-safe:
       // never risk removing the primary link on a transient read error).
       const deletedSiteId = deleteResult?.deletedSiteId ?? null;
-      if (hasText(deletedSiteId)) {
+      if (typeof deletedSiteId === 'string' && hasText(deletedSiteId)) {
         let primarySiteId = null;
         let primaryResolved = true;
         try {
@@ -2024,17 +2005,13 @@ function SerenityController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const transport = buildTransport(ctx, imsToken);
-      const result = auth.mode === 'subworkspace'
-        ? await handleListTagsSubworkspace(transport, auth.workspaceId, parsedQuery(ctx), log)
-        : await handleListTags(
-          transport,
-          ctx.dataAccess,
-          auth.brandUuid,
-          auth.workspaceId,
-          parsedQuery(ctx),
-          log,
-        );
+      const transport = await buildTransport(ctx, imsToken);
+      const result = await handleListTagsSubworkspace(
+        transport,
+        auth.workspaceId,
+        parsedQuery(ctx),
+        log,
+      );
       return createResponse(result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -2074,26 +2051,15 @@ function SerenityController(context, log, env) {
         return notFound('Tag search is not active for this brand');
       }
       const budgets = resolveTagTreeBudgets(runtimeEnv, log);
-      const transport = buildTransport(ctx, imsToken);
-      const result = auth.mode === 'subworkspace'
-        ? await handleSearchTagsSubworkspace(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          query,
-          log,
-          budgets,
-          telemetry,
-        )
-        : await handleSearchTags(
-          transport,
-          ctx.dataAccess,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (auth.workspaceId),
-          query,
-          log,
-          budgets,
-          telemetry,
-        );
+      const transport = await buildTransport(ctx, imsToken);
+      const result = await handleSearchTagsSubworkspace(
+        transport,
+        /** @type {string} */ (auth.workspaceId),
+        query,
+        log,
+        budgets,
+        telemetry,
+      );
       response = createResponse(result, 200);
       return response;
     } catch (e) {
@@ -2106,9 +2072,7 @@ function SerenityController(context, log, env) {
           : null,
         brandId: typeof auth?.brandUuid === 'string' ? auth.brandUuid : null,
         siteId: typeof auth?.siteId === 'string' ? auth.siteId : null,
-        workspaceMode: auth?.mode === 'flat' || auth?.mode === 'subworkspace'
-          ? auth.mode
-          : 'unknown',
+        workspaceMode: auth?.workspaceId ? 'subworkspace' : 'unknown',
         page,
         httpStatus: response?.status ?? 500,
         durationMs: Date.now() - startedAt,
@@ -2131,12 +2095,12 @@ function SerenityController(context, log, env) {
   const createTag = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const unboundedTagAuthoring = await isTagMultiDimensionActiveForBrand(
         ctx,
         ctx.params.spaceCatId,
@@ -2147,30 +2111,17 @@ function SerenityController(context, log, env) {
       // authorize() guarantees brandUuid (404s a missing brand) and, in flat
       // mode, a non-null workspaceId (404s 'no semrush_workspace_id'); assert
       // the invariant for the typed handler, mirroring activate().
-      const result = auth.mode === 'subworkspace'
-        ? await handleCreateTagSubworkspace(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          unboundedTagAuthoring,
-          tagOptions,
-        )
-        : await handleCreateTag(
-          transport,
-          ctx.dataAccess,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          unboundedTagAuthoring,
-          tagOptions,
-        );
+      const result = await handleCreateTagSubworkspace(
+        transport,
+        /** @type {string} */ (auth.workspaceId),
+        ctx.data || {},
+        log,
+        unboundedTagAuthoring,
+        tagOptions,
+      );
       const response = createResponse(result.body, result.status);
       if (result.status === 201 && result.body?.created === true) {
-        const workspaceMode = auth.mode === 'flat' || auth.mode === 'subworkspace'
-          ? auth.mode
-          : 'unknown';
+        const workspaceMode = 'subworkspace';
         logCustomTagCreatedEvent(log, {
           organizationId: typeof ctx?.params?.spaceCatId === 'string'
             ? ctx.params.spaceCatId
@@ -2203,37 +2154,26 @@ function SerenityController(context, log, env) {
       if (!hasText(tagId)) {
         throw new ErrorWithStatusCode('Missing tagId', 400);
       }
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const unboundedTagAuthoring = await isTagMultiDimensionActiveForBrand(
         ctx,
         ctx.params.spaceCatId,
         /** @type {string} */ (auth.brandUuid),
         log,
       );
-      const result = auth.mode === 'subworkspace'
-        ? await handleUpdateTagSubworkspace(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          tagId,
-          ctx.data || {},
-          log,
-          unboundedTagAuthoring,
-        )
-        : await handleUpdateTag(
-          transport,
-          ctx.dataAccess,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (auth.workspaceId),
-          tagId,
-          ctx.data || {},
-          log,
-          unboundedTagAuthoring,
-        );
+      const result = await handleUpdateTagSubworkspace(
+        transport,
+        /** @type {string} */ (auth.workspaceId),
+        tagId,
+        ctx.data || {},
+        log,
+        unboundedTagAuthoring,
+      );
       return createResponse(result.body, result.status);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -2253,34 +2193,23 @@ function SerenityController(context, log, env) {
       if (!hasText(tagId)) {
         throw new ErrorWithStatusCode('Missing tagId', 400);
       }
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const ifMatch = headerValue(ctx?.pathInfo?.headers, 'if-match');
-      if (auth.mode === 'subworkspace') {
-        await handleDeleteTagSubworkspace(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          tagId,
-          parsedQuery(ctx),
-          log,
-          ifMatch,
-        );
-      } else {
-        await handleDeleteTag(
-          transport,
-          ctx.dataAccess,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (auth.workspaceId),
-          tagId,
-          parsedQuery(ctx),
-          log,
-          ifMatch,
-        );
-      }
+
+      await handleDeleteTagSubworkspace(
+        transport,
+        /** @type {string} */ (auth.workspaceId),
+        tagId,
+        parsedQuery(ctx),
+        log,
+        ifMatch,
+      );
+
       return noContent();
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -2299,24 +2228,14 @@ function SerenityController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const transport = buildTransport(ctx, imsToken);
-      const result = auth.mode === 'subworkspace'
-        ? await handleTagImpactSubworkspace(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          tagId,
-          parsedQuery(ctx),
-          log,
-        )
-        : await handleTagImpact(
-          transport,
-          ctx.dataAccess,
-          /** @type {string} */ (auth.brandUuid),
-          /** @type {string} */ (auth.workspaceId),
-          tagId,
-          parsedQuery(ctx),
-          log,
-        );
+      const transport = await buildTransport(ctx, imsToken);
+      const result = await handleTagImpactSubworkspace(
+        transport,
+        /** @type {string} */ (auth.workspaceId),
+        tagId,
+        parsedQuery(ctx),
+        log,
+      );
       return createResponse(result.body, result.status, { ETag: result.body.revision });
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -2331,16 +2250,13 @@ function SerenityController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const transport = buildTransport(ctx, imsToken);
-      const result = auth.mode === 'subworkspace'
-        ? await handleListModelsSubworkspace(transport, auth.workspaceId, parsedQuery(ctx), log)
-        : await handleListModels(
-          transport,
-          ctx.dataAccess,
-          auth.brandUuid,
-          auth.workspaceId,
-          parsedQuery(ctx),
-        );
+      const transport = await buildTransport(ctx, imsToken);
+      const result = await handleListModelsSubworkspace(
+        transport,
+        auth.workspaceId,
+        parsedQuery(ctx),
+        log,
+      );
       return createResponse(result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -2376,7 +2292,7 @@ function SerenityController(context, log, env) {
       if (!await accessControl.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
       }
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const result = await listGlobalModelCatalog(transport);
       return createResponse(result, 200);
     } catch (e) {
@@ -2413,7 +2329,7 @@ function SerenityController(context, log, env) {
       if (!await accessControl.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
       }
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const result = await listLanguageCatalog(transport, log);
       return createResponse(result, 200);
     } catch (e) {
@@ -2466,8 +2382,11 @@ function SerenityController(context, log, env) {
           brands.push(brand);
         }
       }
-      const transport = buildTransport(ctx, imsToken);
-      const result = await handleGetOrgPromptUsage(transport, brands, log);
+      const serenityV2 = await isSerenityV2ActiveForOrg(ctx, spaceCatId, log);
+      const transport = await buildTransport(ctx, imsToken);
+      const result = await handleGetOrgPromptUsage(transport, brands, log, {
+        serenityV2, context: ctx, organization,
+      });
       // ReBAC collection filter (same guard as GET /v2/orgs/:spaceCatId/brands):
       // a resource-scoped LLMO caller keeps the org-wide totalPrompts but only
       // sees per-brand rows for brands it may view.
@@ -2497,33 +2416,23 @@ function SerenityController(context, log, env) {
   const updateModels = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
-      const result = auth.mode === 'subworkspace'
-        ? await handleUpdateModelsSubworkspace(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          {
-            env: ctx.env || env,
-            orgId: ctx?.params?.spaceCatId,
-            brandId: auth.brandUuid,
-          },
-        )
-        : await handleUpdateModels(
-          transport,
-          ctx.dataAccess,
-          auth.brandUuid,
-          /** @type {string} */ (auth.workspaceId),
-          ctx.data || {},
-          log,
-          { orgId: ctx?.params?.spaceCatId, env: ctx.env || env },
-        );
+      const transport = await buildTransport(ctx, imsToken);
+      const result = await handleUpdateModelsSubworkspace(
+        transport,
+        /** @type {string} */ (auth.workspaceId),
+        ctx.data || {},
+        log,
+        {
+          env: ctx.env || env,
+          orgId: ctx?.params?.spaceCatId,
+          brandId: auth.brandUuid,
+        },
+      );
       return createResponse(result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -2550,7 +2459,9 @@ function SerenityController(context, log, env) {
       // Authorize against writer-backed models: replica authorization/model snapshots
       // must not supply the identity or version used by the binding write.
       ctx = { ...ctx, dataAccess: createWriterDataAccess(ctx, log) };
-      auth = await authorize(ctx, { bindingWrite: true, requireLlmoWrite: true });
+      auth = await authorize(ctx, {
+        bindingWrite: true, requireLlmoWrite: true, workspaceLifecycle: true,
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -2582,7 +2493,7 @@ function SerenityController(context, log, env) {
       } else {
         imsToken = await resolveSemrushImsToken(ctx);
       }
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const result = await runActivateMarkets({
         ctx,
         auth,
@@ -2625,19 +2536,19 @@ function SerenityController(context, log, env) {
    * deletes a sub-workspace (upstream deprovisioning is Semrush CS's act) — it is left empty and
    * unowned. There is no allocation to reclaim: a sub-workspace is created without a `resources`
    * payload and nothing ever transfers units onto it (see docs/serenity.md).
-   * Clearing the pointer flips the brand back to flat mode, so a future
+   * Clearing the pointer leaves the v1 brand unprovisioned, so a future
    * activate allocates a fresh sub-workspace. Sets brands.status = 'pending'.
    * No-op decommission (still 200) for a brand with no sub-workspace.
    */
   const deactivate = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, workspaceLifecycle: true });
       if (auth.error) {
         return auth.error;
       }
       const imsToken = await resolveSemrushImsToken(ctx);
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const brand = await loadBrand(ctx, auth.brandUuid);
       // Fence an in-flight async provisioning attempt BEFORE anything is decommissioned or the
       // status is written: deactivate leaves the brand `pending`, which is inside the
@@ -2751,33 +2662,17 @@ function SerenityController(context, log, env) {
   const getPromptsJobStatus = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { pollingJob: true });
       if (auth.error) {
         return auth.error;
       }
-      const { jobId } = ctx?.params || {};
-      if (!isValidUUID(jobId)) {
-        return createResponse(
-          { error: 'invalidRequest', message: 'jobId must be a UUID' },
-          400,
-        );
-      }
-      const AsyncJob = ctx?.dataAccess?.AsyncJob;
-      if (!AsyncJob || typeof AsyncJob.findById !== 'function') {
-        return internalServerError('AsyncJob data-access not available');
-      }
-      let job = await AsyncJob.findById(jobId);
-      // A job that does not exist AND a job that belongs to another brand answer
-      // the same 404: whether the id is unknown or simply not yours is not the
-      // caller's business (mirrors authorize's brand-not-found contract).
-      const jobBrandId = job?.getMetadata?.()?.brandId;
-      if (!job || jobBrandId !== auth.brandUuid) {
-        return notFound(`Job not found: ${jobId}`);
-      }
+      const { jobId } = ctx.params;
+      const { AsyncJob } = ctx.dataAccess;
+      let { job } = auth;
       const metadata = job.getMetadata?.() ?? {};
       if (metadata.jobType === ALIAS_RECONCILIATION_PLAN_JOB_TYPE
         && (metadata.orgId !== ctx.params.spaceCatId || metadata.workspaceId !== auth.workspaceId
-          || auth.mode !== 'subworkspace')) {
+        )) {
         return notFound(`Job not found: ${jobId}`);
       }
       const isProvisioningJob = metadata.jobType === PROVISION_WORKSPACE_JOB_TYPE;
@@ -2943,7 +2838,13 @@ function SerenityController(context, log, env) {
   const recoverSemrushMarketGeneration = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
+      auth = await authorize(ctx, {
+        requireLlmoWrite: true,
+        marketSlices: [{
+          geoTargetId: resolveLocation(ctx.data?.market)?.geoTargetId,
+          languageCode: ctx.data?.languageCode,
+        }],
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -2986,7 +2887,7 @@ function SerenityController(context, log, env) {
       } else {
         imsToken = await resolveSemrushImsToken(ctx);
       }
-      const transport = buildTransport(ctx, imsToken);
+      const transport = await buildTransport(ctx, imsToken);
       const slice = await handleGetMarketSubworkspace(
         transport,
         auth.brandUuid,
@@ -3078,33 +2979,11 @@ function SerenityController(context, log, env) {
   const getSemrushMarketGenerationJobStatus = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { generationJob: true });
       if (auth.error) {
         return auth.error;
       }
-      const { jobId } = ctx?.params || {};
-      if (!isValidUUID(jobId)) {
-        return createResponse({ error: 'invalidRequest', message: 'jobId must be a UUID' }, 400);
-      }
-      const { job, error: accessError } = await loadJobScopedToCaller(ctx, {
-        jobId,
-        allowedJobTypes: [SEMRUSH_MARKET_GENERATION_JOB_TYPE],
-        resolveOwnerSiteId: (j) => j.getMetadata?.()?.siteId,
-      });
-      if (accessError) {
-        return accessError;
-      }
-      // Additional brand scoping on the serenity surface (the route is brand-scoped).
-      // The producer stamps `metadata.siteId` (from the brand's base site), so
-      // `loadJobScopedToCaller` already enforced site-level ownership. Since #3232
-      // hardened that primitive fail-closed, a resolver-supplied job with NO siteId is
-      // DENIED (404) there before reaching here — so this brand-match is a
-      // defense-in-depth SECONDARY control on top of the site-ownership check, not a
-      // fallback for siteless jobs.
-      if (job.getMetadata?.()?.brandId !== auth.brandUuid) {
-        return notFound(`Job not found: ${jobId}`);
-      }
-      return createResponse(toGenerationJobDto(job), 200);
+      return createResponse(toGenerationJobDto(auth.job), 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
     }
@@ -3119,30 +2998,17 @@ function SerenityController(context, log, env) {
    * the explicit Semrush pair, updates the record atomically, and re-enqueues the
    * SAME job id.
    *
-   * Deliberately NOT fenced (`fenceFlat`): it never writes to a workspace (authorize()
-   * still resolves one, flat allowed). It re-enqueues a job already bound to its workspace at
-   * enqueue time, under the strict same-IMS-user check above, so a fence would only strand a job
    * just its requester can rescue.
    */
   const reauthSemrushMarketGenerationJob = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, generationJob: true });
       if (auth.error) {
         return auth.error;
       }
       const { jobId } = ctx?.params || {};
-      if (!isValidUUID(jobId)) {
-        return createResponse({ error: 'invalidRequest', message: 'jobId must be a UUID' }, 400);
-      }
-      const { job, error: accessError } = await loadJobScopedToCaller(ctx, {
-        jobId,
-        allowedJobTypes: [SEMRUSH_MARKET_GENERATION_JOB_TYPE],
-        resolveOwnerSiteId: (j) => j.getMetadata?.()?.siteId,
-      });
-      if (accessError) {
-        return accessError;
-      }
+      const { job } = auth;
       const metadata = job.getMetadata?.() ?? {};
       // Brand scoping (the route is brand-scoped). Site-level ownership was already
       // enforced by loadJobScopedToCaller (the producer stamps metadata.siteId; a

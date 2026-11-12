@@ -272,16 +272,16 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
       expect(serviceStub.getSourceAnalysisFilters).to.not.have.been.called;
     });
 
-    it('returns 404 when the brand has no Semrush sub-workspace', async () => {
+    it('refuses the organization root as the project workspace', async () => {
       resolveBrandWorkspaceStub.resolves({
-        mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+        mode: 'subworkspace', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
       });
       const ctx = fakeContext({
         brandSemrushProjects: [makeBrandSemrushProject()],
       });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getSourceAnalysisFilters(ctx);
-      expect(res.status).to.equal(404);
+      expect(res.status).to.equal(409);
       expect(serviceStub.getSourceAnalysisFilters).to.not.have.been.called;
     });
 

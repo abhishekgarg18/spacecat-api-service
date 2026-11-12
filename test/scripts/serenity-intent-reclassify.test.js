@@ -289,6 +289,18 @@ function createStore() {
   };
   const postgrestClient = {
     from(table) {
+      if (table === 'brands' || table === 'feature_flags') {
+        const query = {
+          select: () => query,
+          eq: () => query,
+          maybeSingle: async () => ({
+            data: { organization_id: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d' }, error: null,
+          }),
+          then: (resolve, reject) => Promise.resolve({ data: [], error: null })
+            .then(resolve, reject),
+        };
+        return query;
+      }
       if (table !== 'async_jobs') {
         throw new Error(`unexpected table: ${table}`);
       }
@@ -629,6 +641,9 @@ describe('scripts/serenity-intent-reclassify.mjs', () => {
     };
     const dataAccess = new Proxy({
       Brand,
+      Organization: {
+        findById: sandbox.stub().resolves({ getSemrushWorkspaceId: () => 'parent-workspace' }),
+      },
       AsyncJob: store.AsyncJob,
       services: { postgrestClient: store.postgrestClient },
     }, {

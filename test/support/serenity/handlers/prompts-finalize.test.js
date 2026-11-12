@@ -16,11 +16,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 
 import {
-  finalizeProjectPublish,
-  handleFinalizePrompts,
-  handleFinalizePromptsSubworkspace,
-  FINALIZE_OUTCOME,
-  MAX_FINALIZE_SLICES,
+  finalizeProjectPublish, handleFinalizePromptsSubworkspace, FINALIZE_OUTCOME,
 } from '../../../../src/support/serenity/handlers/prompts-finalize.js';
 import { ErrorWithStatusCode } from '../../../../src/support/utils.js';
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
@@ -30,16 +26,10 @@ use(chaiAsPromised);
 use(sinonChai);
 
 const WS = 'workspace-1';
-const BRAND = 'brand-uuid-1';
+
 const noopLog = {
   info: () => {}, warn: () => {}, error: () => {}, debug: () => {},
 };
-
-const row = (semrushProjectId, geoTargetId, languageCode) => ({
-  getSemrushProjectId: () => semrushProjectId,
-  getGeoTargetId: () => geoTargetId,
-  getLanguageCode: () => languageCode,
-});
 
 describe('finalizeProjectPublish (async AIO publish)', () => {
   afterEach(() => sinon.restore());
@@ -284,165 +274,22 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
   });
 });
 
-describe('handleFinalizePrompts (flat mode)', () => {
-  afterEach(() => sinon.restore());
-
-  it('400s when slices is missing or empty', async () => {
-    const dataAccess = { BrandSemrushProject: { allByBrandId: sinon.stub().resolves([]) } };
-    await expect(handleFinalizePrompts({}, dataAccess, BRAND, WS, {}, noopLog))
-      .to.be.rejectedWith(ErrorWithStatusCode, /non-empty slices array/);
-    await expect(handleFinalizePrompts({}, dataAccess, BRAND, WS, { slices: [] }, noopLog))
-      .to.be.rejectedWith(ErrorWithStatusCode, /non-empty slices array/);
-  });
-
-  it('resolves the project per slice through BrandSemrushProject and finalizes it', async () => {
-    const dataAccess = {
-      BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('proj-1', 2840, 'en')]) },
-    };
-    const transport = {
-      getPublishStatus: sinon.stub()
-        .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
-        .onSecondCall()
-        .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
-      publishProject: sinon.stub().resolves(),
-    };
-    const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
-      slices: [{ geoTargetId: 2840, languageCode: 'en' }],
-    }, noopLog);
-
-    expect(result.slices).to.have.lengthOf(1);
-    expect(result.slices[0]).to.include({
-      geoTargetId: 2840, languageCode: 'en', outcome: FINALIZE_OUTCOME.PUBLISHED,
-    });
-  });
-
-  it('never accepts a caller-supplied project or workspace id — only geoTargetId/languageCode '
-    + 'are read from the slice', async () => {
-    const dataAccess = {
-      BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('real-proj', 2840, 'en')]) },
-    };
-    const transport = {
-      getPublishStatus: sinon.stub()
-        .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
-        .onSecondCall()
-        .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
-      publishProject: sinon.stub().resolves(),
-    };
-    await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
-      slices: [{
-        geoTargetId: 2840, languageCode: 'en', projectId: 'attacker-supplied', workspaceId: 'attacker-ws',
-      }],
-    }, noopLog);
-
-    expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'real-proj');
-  });
-
-  it('marketNotFound when a slice has no project, independent of other slices', async () => {
-    const dataAccess = {
-      BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('proj-1', 2840, 'en')]) },
-    };
-    const transport = {
-      getPublishStatus: sinon.stub()
-        .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
-        .onSecondCall()
-        .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
-      publishProject: sinon.stub().resolves(),
-    };
-    const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
-      slices: [
-        { geoTargetId: 2840, languageCode: 'en' },
-        { geoTargetId: 9999, languageCode: 'fr' },
-      ],
-    }, noopLog);
-
-    expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
-    expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.FAILED);
-    expect(result.slices[1].code).to.equal(ERROR_CODES.MARKET_NOT_FOUND);
-  });
-
-  it('400s an individual slice missing geoTargetId/languageCode as a failed entry, not a throw', async () => {
-    const dataAccess = {
-      BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('proj-1', 2840, 'en')]) },
-    };
-    const transport = {
-      getPublishStatus: sinon.stub().resolves({
-        status: 'done', started_at: 'T0', finished_at: 'T1',
-      }),
-      publishProject: sinon.stub().resolves(),
-    };
-    const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
-      slices: [{ languageCode: 'en' }],
-    }, noopLog);
-
-    expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.FAILED);
-    expect(result.slices[0].error).to.match(/geoTargetId and languageCode are required/);
-  });
-
-  it('caps the echoed geoTargetId/languageCode on an invalid slice so an oversized/'
-    + 'non-primitive value is never reflected verbatim', async () => {
-    const dataAccess = { BrandSemrushProject: { allByBrandId: sinon.stub().resolves([]) } };
-    const transport = {};
-    const hugeString = 'x'.repeat(500);
-
-    const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
-      slices: [{ geoTargetId: { nested: 'object' }, languageCode: hugeString }],
-    }, noopLog);
-
-    expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.FAILED);
-    expect(result.slices[0].geoTargetId).to.equal(null);
-    expect(result.slices[0].languageCode).to.have.lengthOf(200);
-  });
-
-  it(`400s when the slices array exceeds maxItems=${MAX_FINALIZE_SLICES}`, async () => {
-    const dataAccess = { BrandSemrushProject: { allByBrandId: sinon.stub().resolves([]) } };
-    const tooMany = Array.from(
-      { length: MAX_FINALIZE_SLICES + 1 },
-      (_, i) => ({ geoTargetId: 2840, languageCode: 'en', note: i }),
-    );
-    await expect(handleFinalizePrompts({}, dataAccess, BRAND, WS, { slices: tooMany }, noopLog))
-      .to.be.rejectedWith(ErrorWithStatusCode, /slices array exceeds maxItems/);
-  });
-
-  it(
-    'dedupes slices resolving to the SAME project — one finalize call, not one per slice',
-    async () => {
-      const dataAccess = {
-        BrandSemrushProject: {
-          allByBrandId: sinon.stub().resolves([
-            row('shared-proj', 2840, 'en'),
-            row('shared-proj', 2276, 'de'),
-          ]),
-        },
-      };
-      const transport = {
-        getPublishStatus: sinon.stub()
-          .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
-          .onSecondCall()
-          .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
-        publishProject: sinon.stub().resolves(),
-      };
-
-      const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
-        slices: [
-          { geoTargetId: 2840, languageCode: 'en' },
-          { geoTargetId: 2276, languageCode: 'de' },
-        ],
-      }, noopLog);
-
-      expect(transport.publishProject).to.have.been.calledOnce;
-      expect(transport.getPublishStatus).to.have.been.calledTwice;
-      expect(result.slices).to.have.lengthOf(2);
-      expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
-      expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
-    },
-  );
-});
-
 describe('handleFinalizePromptsSubworkspace', () => {
   afterEach(() => sinon.restore());
 
   const proj = (id, geo, lang) => ({
     id, settings: { ai: { location: { id: geo }, language: { name: lang } } },
+  });
+
+  it('sanitizes non-primitive and oversized invalid slice values before echoing them', async () => {
+    const transport = { listProjects: sinon.stub().resolves({ items: [] }) };
+    const result = await handleFinalizePromptsSubworkspace(transport, WS, {
+      slices: [{ geoTargetId: { nested: 'object' }, languageCode: 'x'.repeat(500) }],
+    }, noopLog);
+
+    expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.FAILED);
+    expect(result.slices[0].geoTargetId).to.equal(null);
+    expect(result.slices[0].languageCode).to.have.lengthOf(200);
   });
 
   it('resolves the project per slice from one live listing and finalizes it', async () => {

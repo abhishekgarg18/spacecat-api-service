@@ -14,26 +14,15 @@
 
 import { createResponse } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { ErrorWithStatusCode } from '../utils.js';
 
 import { BRAND_CACHE_TTL_MS, MAX_ENTRIES } from './workspace-cache-limits.js';
-import { isSerenityActiveForBrand } from './serenity-active.js';
+import { isSerenityV2ActiveForOrg } from './serenity-active.js';
 import { ERROR_CODES } from './errors.js';
-import { recordFlatFenceRefused } from './flat-fence-metrics.js';
+import { resolveProjectWorkspaceId } from './project-workspace.js';
 
 /**
- * Kill switch for the flat-mode fence. Default-ON (absent means fenced);
- * `'true'` (case/whitespace-insensitive) lets a NULL-pointer brand resolve to
- * the org parent workspace again, per environment, without a redeploy.
- */
-export const FLAT_FENCE_DISABLED_FLAG = 'SERENITY_FLAT_FENCE_DISABLED';
-
-export function isFlatFenceDisabled(env) {
-  return String(env?.[FLAT_FENCE_DISABLED_FLAG] ?? '').trim().toLowerCase() === 'true';
-}
-
-/**
- * Thrown by {@link resolveBrandWorkspace} when the flat-mode fence refuses a
- * Serenity-eligible brand that has no sub-workspace pointer. Controllers map it
+ * Thrown when a brand has no provisioned child workspace. Controllers map it
  * to HTTP 409 `semrushProvisioningIncomplete` (same status family as
  * `workspaceMisconfigured`).
  */
@@ -48,18 +37,16 @@ export class BrandNotProvisionedError extends Error {
 }
 
 /**
- * Maps a {@link BrandNotProvisionedError} to its 409 response, logging a warning and emitting the
- * `FlatFenceRefused` metric so every fence refusal is observable on both route surfaces.
+ * Maps a {@link BrandNotProvisionedError} to its 409 response.
  *
  * @param {BrandNotProvisionedError} e
  * @param {{ surface: 'elements'|'serenity', log?: object, spaceCatId?: string }} options
  * @returns {ReturnType<typeof createResponse>}
  */
 export function brandNotProvisionedResponse(e, { surface, log, spaceCatId }) {
-  log?.warn?.(`${surface}: refusing request on brand with no sub-workspace (flat-mode fence)`, {
+  log?.warn?.(`${surface}: refusing request on brand with no sub-workspace`, {
     brandUuid: e.brandId, spaceCatId,
   });
-  recordFlatFenceRefused(surface);
   return createResponse({ error: e.code, message: e.message }, e.status);
 }
 
@@ -154,7 +141,7 @@ export async function resolveWorkspaceId(ctx, spaceCatId, { bypassCache = false 
 /**
  * Brand-level cache, mirroring the org cache above. Keyed by brandId, it holds
  * the brand's OWN subworkspace id (or null when no subworkspace is bound).
- * The flat-mode parent is NOT cached here — it is resolved fresh via
+ * The organization root is NOT cached here — it is resolved via
  * resolveWorkspaceId (itself cached), so a parent change can never go stale
  * behind a brand entry.
  *
@@ -206,92 +193,60 @@ async function resolveBrandSubworkspaceId(ctx, brandId, { bypassCache = false } 
 
   brandCache.delete(brandId);
   evictBrandIfNeeded();
-  // Both outcomes use the short TTL: the async worker binds the pointer in another container,
-  // so a cached "no sub-workspace" would keep routing the brand to the parent workspace for the
-  // whole (longer) org-level negative window after provisioning settles, and under the flat-mode
-  // fence a longer negative window would 409 a brand that is already provisioned.
+  // Provisioning can bind the pointer in another container.
   brandCache.set(brandId, { value: subworkspaceId, expiresAt: now + BRAND_CACHE_TTL_MS });
   return subworkspaceId;
 }
 
 /**
- * Dual-mode resolution predicate (serenity design §3). Computes, in one place,
- * which workspace a brand's serenity operations run against and which mode the
- * handlers branch on:
- *
- *   { mode: 'subworkspace', workspaceId: <sub ws>,  parentWorkspaceId: <parent ws> }
- *   { mode: 'flat',         workspaceId: <parent ws>, parentWorkspaceId: <parent ws> }
- *
- * `parentWorkspaceId` (the org's shared workspace) is always resolved and
- * returned so callers that mint a sub-workspace on activate do not have to
- * re-resolve it. In flat mode `workspaceId` IS the parent and may be null (org
- * has no parent workspace yet); the controller maps that to 404, exactly as
- * today.
+ * Resolve a project-operation workspace, retaining the root only as hierarchy context.
+ * V2 never reads the brand binding. Lifecycle callers can retain an unprovisioned
+ * v1 child without treating the root as its project workspace.
  *
  * @param {object} ctx - Request context (uses ctx.dataAccess.Brand + .Organization).
- * @param {string} spaceCatId - SpaceCat organization UUID (for the flat-mode parent).
+ * @param {string} spaceCatId - SpaceCat organization UUID.
  * @param {string} brandId - Brand UUID.
  * @param {object} [options]
- * @param {boolean} [options.allowFlat=false] - Opt out of the flat-mode fence.
- *   By default a Serenity-eligible brand whose sub-workspace pointer is NULL
- *   (mid-provisioning, failed, demoted or legacy) is REFUSED with
- *   {@link BrandNotProvisionedError} instead of resolving to the org's shared
- *   parent workspace, where a mutation would hit every brand in the org. Pass
- *   `true` only on read paths that legitimately work flat, or that refuse flat
- *   themselves; the call site then shows the exemption.
- *   Setting `SERENITY_FLAT_FENCE_DISABLED=true` disables the fence for every caller.
+ * @param {boolean} [options.allowUnprovisioned=false] - Workspace lifecycle only.
+ * @param {string} [options.projectId] - An already authorized project selection.
+ * @param {string} [options.workspaceId] - An already authorized workspace selection.
+ * @param {number|string} [options.geoTargetId]
+ * @param {string} [options.languageCode]
  * @param {object} [options.log] - Optional logger.
  * @param {boolean} [options.bypassCache=false] - Read writer-bound models without cached pointers.
- * @returns {Promise<{mode: 'subworkspace'|'flat', workspaceId: string|null,
- *   parentWorkspaceId: string|null}>}
- * @throws {BrandNotProvisionedError} When fenced. Also propagates a failure to
- *   read the eligibility flag (fail closed) — that read only happens when the
- *   fence applies.
+ * @returns {Promise<{mode: 'subworkspace', workspaceId: string|null,
+ *   parentWorkspaceId: string|null, serenityV2?: boolean}>}
  */
 export async function resolveBrandWorkspace(ctx, spaceCatId, brandId, options = {}) {
-  // Independent reads (brand subworkspace + org parent) — resolve concurrently
-  // so a cold cache costs one round-trip, not two, on this hot-path predicate.
+  const serenityV2 = await isSerenityV2ActiveForOrg(ctx, spaceCatId, options.log, options);
+  if (serenityV2) {
+    if (options.allowUnprovisioned) {
+      throw new ErrorWithStatusCode('A project-scoped workspace operation is required', 409);
+    }
+    const [workspaceId, parentWorkspaceId] = await Promise.all([
+      resolveProjectWorkspaceId(ctx, brandId, options),
+      resolveWorkspaceId(ctx, spaceCatId, options),
+    ]);
+    if (workspaceId === parentWorkspaceId?.toLowerCase()) {
+      throw new ErrorWithStatusCode('Project workspace must not be the organization root', 409);
+    }
+    return {
+      mode: 'subworkspace', workspaceId, parentWorkspaceId, serenityV2: true,
+    };
+  }
   const [subworkspaceId, parentWorkspaceId] = await Promise.all([
     resolveBrandSubworkspaceId(ctx, brandId, options),
     resolveWorkspaceId(ctx, spaceCatId, options),
   ]);
-  if (hasText(subworkspaceId)) {
-    return { mode: 'subworkspace', workspaceId: subworkspaceId, parentWorkspaceId };
+  const workspaceId = hasText(subworkspaceId) || options.allowUnprovisioned
+    ? subworkspaceId
+    : await resolveBrandSubworkspaceId(ctx, brandId, { bypassCache: true });
+  if (!hasText(workspaceId) && !options.allowUnprovisioned) {
+    throw new BrandNotProvisionedError(brandId);
   }
-  if (!options.allowFlat && isFlatFenceDisabled(ctx?.env)) {
-    const wouldRefuse = await isSerenityActiveForBrand(
-      ctx,
-      spaceCatId,
-      brandId,
-      options.log,
-      options.bypassCache ? { bypassCache: true } : undefined,
-    );
-    if (wouldRefuse) {
-      options.log?.warn?.(
-        `${FLAT_FENCE_DISABLED_FLAG} is letting a serenity-active brand with no sub-workspace resolve to the org workspace`,
-        { brandId, spaceCatId },
-      );
-    }
-  } else if (!options.allowFlat) {
-    const eligible = await isSerenityActiveForBrand(
-      ctx,
-      spaceCatId,
-      brandId,
-      options.log,
-      { failClosed: true, ...(options.bypassCache ? { bypassCache: true } : {}) },
-    );
-    if (eligible) {
-      // The negative cache can hold a NULL pointer for up to BRAND_CACHE_TTL_MS after the worker
-      // bound one, and the cache is process-local so nothing can invalidate it from the worker.
-      // Re-read once, uncached, before refusing: this is the cold path (serenity-active with a NULL
-      // pointer), so the extra read is cheap, and 409ing a brand that is actually ready is the
-      // worst outcome a write guard can have.
-      const fresh = await resolveBrandSubworkspaceId(ctx, brandId, { bypassCache: true });
-      if (hasText(fresh)) {
-        return { mode: 'subworkspace', workspaceId: fresh, parentWorkspaceId };
-      }
-      throw new BrandNotProvisionedError(brandId);
-    }
+  if (workspaceId && parentWorkspaceId
+    && workspaceId.toLowerCase() === parentWorkspaceId.toLowerCase()) {
+    throw new ErrorWithStatusCode('Brand workspace must not be the organization root', 409);
   }
-  return { mode: 'flat', workspaceId: parentWorkspaceId, parentWorkspaceId };
+  return { mode: 'subworkspace', workspaceId, parentWorkspaceId };
 }

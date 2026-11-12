@@ -16,6 +16,7 @@ import sinon from 'sinon';
 import esmock from 'esmock';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
+import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
 import { bundleOpenApi } from '../openapi-contract/_lib/openapi-loader.js';
 import {
   PRODUCT_ANALYSIS_FILTER_ELEMENTS as F, PRODUCT_ANALYSIS_TABLE_ELEMENTS as T,
@@ -112,16 +113,39 @@ describe('ElementsController Product Analysis S06', function suite() {
       '../../src/support/elements/elements-transport.js': { createElementsTransport: createTransport },
       '../../src/support/brands-storage.js': { getBrandIdentity: identity },
       '../../src/support/serenity/workspace-resolver.js': { resolveBrandWorkspace: workspace },
+      '../../src/support/serenity/project-workspace.js': {
+        validateProjectWorkspace: sandbox.stub().resolves(),
+      },
       '../../src/support/serenity/serenity-active.js': { isSerenityActiveForBrand: active },
       '../../src/support/access-control-util.js': accessControlUtil,
       '../../src/support/utils.js': { resolveSemrushImsToken: token },
     })).default;
     controller = ElementsController(ctx, ctx.log, {
+      SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com',
       SEMRUSH_ENTERPRISE_CLIENT_ID: 'test-client',
       SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'test-secret',
     });
   });
   afterEach(() => sandbox.restore());
+
+  it('accepts an uppercase owned v2 selector after canonicalizing the market identities', async () => {
+    ctx.attributes.authInfo.isS2SConsumer = () => false;
+    workspace.resolves({
+      workspaceId, parentWorkspaceId: 'parent', serenityV2: true,
+    });
+    const query = {
+      select: sandbox.stub().returnsThis(),
+      eq: sandbox.stub().returnsThis(),
+      is: sandbox.stub().resolves({ data: [{ semrush_project_id: projectId }], error: null }),
+    };
+    ctx.dataAccess.services.postgrestClient.from.returns(query);
+
+    const result = await read('filters', `projectId=${projectId.toUpperCase()}&dimension=models`);
+
+    expect(result.status, JSON.stringify(result.body)).to.equal(200);
+    expect(result.body.scope.projectId).to.equal(projectId);
+    expect(transport.fetchElement.called).to.equal(true);
+  });
 
   [401, 403].forEach((status) => {
     [false, true].forEach((isS2SConsumer) => {
@@ -225,9 +249,9 @@ describe('ElementsController Product Analysis S06', function suite() {
       // eslint-disable-next-line no-await-in-loop
       expect((await read('prompt-details', query)).status).to.equal(404);
       active.resolves(true);
-      workspace.resolves({ mode: 'flat', workspaceId: 'parent' });
+      workspace.rejects(new BrandNotProvisionedError(brandId));
       // eslint-disable-next-line no-await-in-loop
-      expect((await read('prompt-details', query)).status).to.equal(404);
+      expect((await read('prompt-details', query)).status).to.equal(409);
       workspace.resolves({ mode: 'subworkspace', workspaceId: 'parent', parentWorkspaceId: 'parent' });
       // eslint-disable-next-line no-await-in-loop
       expect((await read('prompt-details', query)).status).to.equal(409);
@@ -595,9 +619,9 @@ describe('ElementsController Product Analysis S06', function suite() {
       // eslint-disable-next-line no-await-in-loop
       expect((await read('product-details', query)).status).to.equal(404);
       active.resolves(true);
-      workspace.resolves({ mode: 'flat', workspaceId: 'parent', parentWorkspaceId: 'parent' });
+      workspace.rejects(new BrandNotProvisionedError(brandId));
       // eslint-disable-next-line no-await-in-loop
-      expect((await read('product-details', query)).status).to.equal(404);
+      expect((await read('product-details', query)).status).to.equal(409);
       workspace.resolves({ mode: 'subworkspace', workspaceId: 'parent', parentWorkspaceId: 'parent' });
       // eslint-disable-next-line no-await-in-loop
       expect((await read('product-details', query)).status).to.equal(409);
@@ -764,8 +788,8 @@ describe('ElementsController Product Analysis S06', function suite() {
     active.resolves(false);
     expect((await read()).status).to.equal(404);
     active.resolves(true);
-    workspace.resolves({ mode: 'flat', workspaceId: 'parent', parentWorkspaceId: 'parent' });
-    expect((await read()).status).to.equal(404);
+    workspace.rejects(new BrandNotProvisionedError(brandId));
+    expect((await read()).status).to.equal(409);
     workspace.resolves({ mode: 'subworkspace', workspaceId: 'parent', parentWorkspaceId: 'parent' });
     expect((await read()).status).to.equal(409);
     expect(transport.fetchElement.called).to.equal(false);

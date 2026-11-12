@@ -1773,6 +1773,7 @@ describe('URL Inspector Handlers', () => {
     let getUrlPromptsStub;
     let createElementsTransportStub;
     let resolveSemrushImsTokenStub;
+    let validateProjectWorkspaceStub;
     let createUrlInspectorPromptsByUrlHandler;
 
     beforeEach(async () => {
@@ -1785,6 +1786,7 @@ describe('URL Inspector Handlers', () => {
       getUrlPromptsStub = sinon.stub().resolves([]);
       createElementsTransportStub = sinon.stub().returns({ fetchElement: sinon.stub() });
       resolveSemrushImsTokenStub = sinon.stub().resolves('test-ims-token');
+      validateProjectWorkspaceStub = sinon.stub().resolves();
 
       ({ createUrlInspectorPromptsByUrlHandler } = await esmock(
         '../../../src/controllers/llmo/llmo-url-inspector.js',
@@ -1794,6 +1796,12 @@ describe('URL Inspector Handlers', () => {
           },
           '../../../src/support/serenity/workspace-resolver.js': {
             resolveBrandWorkspace: resolveBrandWorkspaceStub,
+          },
+          '../../../src/support/serenity/project-workspace.js': {
+            validateProjectWorkspace: validateProjectWorkspaceStub,
+          },
+          '../../../src/support/serenity/rest-transport.js': {
+            createSerenityTransport: sinon.stub().returns({}),
           },
           '../../../src/support/elements/elements-transport.js': {
             createElementsTransport: createElementsTransportStub,
@@ -2042,10 +2050,8 @@ describe('URL Inspector Handlers', () => {
       expect(rpcStub).to.have.been.calledWith('rpc_url_inspector_url_prompts', sinon.match({ p_url_id: urlId }));
     });
 
-    it('falls back to Mysticat when the brand is flat-mode (no sub-workspace of its own)', async () => {
-      resolveBrandWorkspaceStub.resolves({
-        mode: 'flat', workspaceId: PARENT_WORKSPACE_ID, parentWorkspaceId: PARENT_WORKSPACE_ID,
-      });
+    it('falls back to Mysticat when the brand has no project workspace', async () => {
+      resolveBrandWorkspaceStub.rejects(new Error('Missing project workspace'));
       const urlId = '66666666-6666-6666-6666-666666666666';
       const { context, rpcStub } = createContext(
         { brandId: BRAND_UUID },
@@ -2060,7 +2066,6 @@ describe('URL Inspector Handlers', () => {
         sinon.match.any,
         sinon.match.any,
         sinon.match.any,
-        { allowFlat: true },
       );
       expect(getUrlPromptsStub).to.not.have.been.called;
       expect(rpcStub).to.have.been.calledWith('rpc_url_inspector_url_prompts', sinon.match({ p_url_id: urlId }));
@@ -2127,6 +2132,67 @@ describe('URL Inspector Handlers', () => {
       expect(response.status).to.equal(200);
       expect(getUrlPromptsStub).to.not.have.been.called;
       expect(context.log.error.firstCall.args[0]).to.include('sub-workspace equals org parent workspace');
+    });
+
+    it('validates v2 workspace reachability before reading Elements', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: WORKSPACE_ID, parentWorkspaceId: PARENT_WORKSPACE_ID, serenityV2: true,
+      });
+      const { context, client, rpcStub } = createContext({ brandId: BRAND_UUID }, { url: 'https://example.com/a' });
+      const projectId = '77777777-5555-4666-8777-888888888888';
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        is: sinon.stub().returnsThis(),
+        then(resolve) {
+          return Promise.resolve({
+            data: [{ semrush_project_id: projectId }], error: null,
+          }).then(resolve);
+        },
+      };
+      client.from.withArgs('brand_to_semrush_projects').returns(query);
+      const prompts = [{ prompt: 'Only this brand project' }];
+      getUrlPromptsStub.resolves(prompts);
+      const handler = createUrlInspectorPromptsByUrlHandler(getOrgAndValidateAccess());
+      const response = await handler(context);
+      expect(response.status).to.equal(200);
+      expect(validateProjectWorkspaceStub).to.have.been.calledOnce;
+      expect(validateProjectWorkspaceStub.firstCall.args[0].getSemrushWorkspaceId())
+        .to.equal(PARENT_WORKSPACE_ID);
+      expect(validateProjectWorkspaceStub.firstCall.args[1]).to.equal(WORKSPACE_ID);
+      expect(validateProjectWorkspaceStub).to.have.been.calledBefore(createElementsTransportStub);
+      expect(getUrlPromptsStub).to.have.been.calledOnceWith(
+        WORKSPACE_ID,
+        sinon.match({ projectIds: [projectId] }),
+      );
+      expect(await response.json()).to.deep.equal({ prompts });
+      expect(rpcStub).not.to.have.been.called;
+    });
+
+    it('retains the Mysticat fallback without admin Elements access on v2 role refusal', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: WORKSPACE_ID, parentWorkspaceId: PARENT_WORKSPACE_ID, serenityV2: true,
+      });
+      validateProjectWorkspaceStub.rejects(new Error('Not reachable'));
+      const { context, rpcStub } = createContext({ brandId: BRAND_UUID }, { url: 'https://example.com/a' });
+      const handler = createUrlInspectorPromptsByUrlHandler(getOrgAndValidateAccess());
+      const response = await handler(context);
+      expect(response.status).to.equal(200);
+      expect(createElementsTransportStub).not.to.have.been.called;
+      expect(rpcStub).to.have.been.calledWith('rpc_url_inspector_prompts_by_url', sinon.match.object);
+    });
+
+    it('retains Mysticat fallback for v2 S2S without constructing an admin Elements transport', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: WORKSPACE_ID, parentWorkspaceId: PARENT_WORKSPACE_ID, serenityV2: true,
+      });
+      const { context, rpcStub } = createContext({ brandId: BRAND_UUID }, { url: 'https://example.com/a' }, { isS2SConsumer: true });
+      const handler = createUrlInspectorPromptsByUrlHandler(getOrgAndValidateAccess());
+      const response = await handler(context);
+      expect(response.status).to.equal(200);
+      expect(createElementsTransportStub).not.to.have.been.called;
+      expect(validateProjectWorkspaceStub).not.to.have.been.called;
+      expect(rpcStub).to.have.been.calledWith('rpc_url_inspector_prompts_by_url', sinon.match.object);
     });
 
     it('falls back to Mysticat when the Semrush service call throws', async () => {

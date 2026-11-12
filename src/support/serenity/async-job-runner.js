@@ -13,8 +13,10 @@
 // @ts-check
 
 import * as imsClientPkg from '@adobe-aem-sites/spacecat-shared-ims-client';
-import { getIMSPromiseToken, resolvePromisePair } from '../utils.js';
+import { ErrorWithStatusCode, getIMSPromiseToken, resolvePromisePair } from '../utils.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from './job-types.js';
+import { isSerenityV2ActiveForOrg } from './serenity-active.js';
+import { resolveQueuedProjectOrganization } from './queued-project-workspace.js';
 
 /**
  * Deferred user-context Semrush job runner (serenity-docs#186).
@@ -312,6 +314,23 @@ export async function createAndEnqueueJob(
     throw error;
   }
 
+  let queuedMetadata = metadata;
+  if (metadata.brandId) {
+    const orgId = metadata.orgId ?? metadata.organizationId ?? context.params?.spaceCatId
+      ?? await resolveQueuedProjectOrganization(context, metadata);
+    if (context.params?.spaceCatId && orgId !== context.params.spaceCatId) {
+      throw new ErrorWithStatusCode('Queued project organization does not match its request', 409);
+    }
+    const serenityV2 = await isSerenityV2ActiveForOrg(context, orgId, log, { bypassCache: true });
+    if (typeof metadata.serenityV2 === 'boolean' && metadata.serenityV2 !== serenityV2) {
+      throw new ErrorWithStatusCode('Queued workspace model has changed', 409);
+    }
+    queuedMetadata = {
+      ...metadata,
+      orgId,
+      serenityV2,
+    };
+  }
   const promiseTokenResponse = promiseToken ?? await getIMSPromiseToken(context, pair);
   // Reject a bare-string token before it is persisted (Gap 2).
   assertTypedPromiseToken(promiseTokenResponse);
@@ -320,7 +339,7 @@ export async function createAndEnqueueJob(
     ...(jobId ? { asyncJobId: jobId } : {}),
     status: 'IN_PROGRESS',
     metadata: {
-      ...metadata,
+      ...queuedMetadata,
       jobType,
       promiseToken: promiseTokenResponse,
       promisePair: pair,

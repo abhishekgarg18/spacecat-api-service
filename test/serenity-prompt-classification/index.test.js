@@ -16,7 +16,8 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
-import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
+import { createSerenityTransport, SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
+import { ErrorWithStatusCode } from '../../src/support/utils.js';
 import {
   classifyPromptsHandler as realClassifyPromptsHandler,
 } from '../../src/support/serenity/handlers/classify-prompts-job.js';
@@ -44,6 +45,8 @@ function makeJob(
     jobType,
     orgId: 'org',
     brandId: 'brand',
+    workspaceId: 'workspace-1',
+    serenityV2: false,
     promiseToken: { promise_token: 'ptok' },
     ...(mode ? { mode } : {}),
   };
@@ -89,6 +92,7 @@ describe('serenity-prompt-classification worker entry', () => {
   let promoteProvisioningFailedStub;
   let recordTerminalFailureStub;
   let reportCsvImportStub;
+  let createTransportStub;
 
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
@@ -111,6 +115,7 @@ describe('serenity-prompt-classification worker entry', () => {
     promoteProvisioningFailedStub = sandbox.stub().resolves({ id: 'brand-1' });
     recordTerminalFailureStub = sandbox.stub();
     reportCsvImportStub = sandbox.stub().resolves('posted');
+    createTransportStub = sandbox.stub().callsFake(createSerenityTransport);
 
     ({
       NeedsReauthError,
@@ -122,6 +127,9 @@ describe('serenity-prompt-classification worker entry', () => {
     } = await import('../../src/support/serenity/async-job-runner.js'));
 
     ({ run } = await esmock('../../src/serenity-prompt-classification/index.js', {
+      '../../src/support/serenity/rest-transport.js': {
+        createSerenityTransport: createTransportStub,
+      },
       '../../src/support/serenity/async-job-runner.js': {
         exchangeAndPersistPromiseToken: exchangeAndPersistStub,
         isPromptImportJob,
@@ -175,13 +183,123 @@ describe('serenity-prompt-classification worker entry', () => {
   afterEach(() => sandbox.restore());
 
   function makeContext(job) {
+    const query = {
+      select: () => query,
+      eq: () => query,
+      is: () => query,
+      maybeSingle: async () => ({ data: { organization_id: 'org' }, error: null }),
+      then: (resolve) => resolve({ data: [], error: null }),
+    };
     return {
       log: {
         info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(),
       },
-      dataAccess: { AsyncJob: { findById: sandbox.stub().resolves(job) } },
+      dataAccess: {
+        AsyncJob: { findById: sandbox.stub().resolves(job) },
+        Organization: {
+          findById: sandbox.stub().resolves({ getSemrushWorkspaceId: () => 'root' }),
+        },
+        Brand: {
+          findById: sandbox.stub().resolves({ getSemrushSubWorkspaceId: () => 'workspace-1' }),
+        },
+        services: { postgrestClient: { from: () => query } },
+      },
     };
   }
+
+  it('fails a root-targeted project job before dispatch and still cleans up its token', async () => {
+    const job = makeJob();
+    job.setMetadata({ ...job.getMetadata(), workspaceId: 'root' });
+    exchangeAndPersistStub.resolves('access-token');
+    const context = makeContext(job);
+    context.dataAccess.Brand.findById.resolves({ getSemrushSubWorkspaceId: () => 'root' });
+    await run({ jobId: job.getId(), type: 'serenity-classify-prompts' }, context);
+    expect(classifyPromptsHandlerStub).not.to.have.been.called;
+    expect(job.getStatus()).to.equal('FAILED');
+    expect(invalidateStub).to.have.been.calledOnce;
+  });
+
+  it('retains the token and releases the lease when queued ownership storage is unavailable', async () => {
+    const job = makeJob('IN_PROGRESS', 'serenity-generate-semrush-market');
+    const context = makeContext(job);
+    context.dataAccess.services.postgrestClient.from('brands').maybeSingle = sandbox.stub()
+      .resolves({ error: { message: 'temporarily unavailable' } });
+    exchangeAndPersistStub.resolves('access-token');
+    await expect(run({ jobId: job.getId(), type: 'serenity-generate-semrush-market' }, context))
+      .to.be.rejectedWith('temporarily unavailable')
+      .and.eventually.have.property('code', 'RETRY_JOB');
+    expect(job.getStatus()).to.equal('IN_PROGRESS');
+    expect(semrushMarketGenerationHandlerStub).not.to.have.been.called;
+    expect(invalidateStub).not.to.have.been.called;
+    expect(clearJobLeaseStub).to.have.been.calledOnce;
+  });
+
+  it('retries an import ownership lookup within its deadline before executing project work', async () => {
+    const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+    job.setMetadata({
+      ...job.getMetadata(),
+      input: { kind: 'csv' },
+      deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+    });
+    const context = makeContext(job);
+    const ownerRead = sandbox.stub()
+      .onFirstCall().resolves({ error: { message: 'temporarily unavailable' } })
+      .onSecondCall()
+      .resolves({ data: { organization_id: 'org' }, error: null });
+    context.dataAccess.services.postgrestClient.from('brands').maybeSingle = ownerRead;
+    exchangeAndPersistStub.resolves('access-token');
+    await run({ jobId: job.getId(), type: 'serenity-classify-prompts' }, context);
+    expect(ownerRead).to.have.been.calledTwice;
+    expect(classifyPromptsHandlerStub).to.have.been.calledOnce;
+    expect(job.getStatus()).to.equal('COMPLETED');
+    expect(exchangeAndPersistStub).to.have.been.calledOnce;
+    expect(invalidateStub).to.have.been.calledOnce;
+  });
+
+  [true, false].forEach((callerTokenAvailable) => {
+    it(`keeps v2 bulk-tags retryable without proof: token=${callerTokenAvailable}`, async () => {
+      const root = '11111111-1111-4111-8111-111111111111';
+      const workspaceId = '22222222-2222-4222-8222-222222222222';
+      const job = makeJob('IN_PROGRESS', 'serenity-bulk-tags');
+      job.setMetadata({ ...job.getMetadata(), workspaceId, serenityV2: true });
+      const context = makeContext(job);
+      context.dataAccess.Organization.findById.resolves({ getSemrushWorkspaceId: () => root });
+      context.dataAccess.services.postgrestClient.from = (table) => {
+        const query = {
+          select: () => query,
+          eq: () => query,
+          is: () => query,
+          maybeSingle: async () => ({ data: { organization_id: 'org' }, error: null }),
+          then: (resolve) => resolve({
+            data: table === 'feature_flags'
+              ? [{ flag_value: true }]
+              : [{ semrush_workspace_id: workspaceId }],
+            error: null,
+          }),
+        };
+        return query;
+      };
+      createTransportStub.returns({
+        listWorkspaceFamily: sandbox.stub().resolves([
+          { id: root, parent_id: null }, { id: workspaceId, title: 'Child', parent_id: root },
+        ]),
+        getWorkspaceRole: sandbox.stub().rejects(new SerenityTransportError(503, 'unavailable')),
+      });
+      exchangeAndPersistStub.resolves(callerTokenAvailable ? 'access-token' : undefined);
+      await expect(run({ jobId: job.getId(), type: 'serenity-bulk-tags' }, context))
+        .to.be.rejectedWith('temporarily unavailable')
+        .and.eventually.have.property('code', 'RETRY_JOB');
+      expect(job.getStatus()).to.equal('IN_PROGRESS');
+      if (callerTokenAvailable) {
+        expect(createTransportStub.returnValues[0].getWorkspaceRole)
+          .to.have.been.calledOnceWithExactly(workspaceId);
+      } else {
+        expect(createTransportStub).not.to.have.been.called;
+      }
+      expect(bulkTagsHandlerStub).not.to.have.been.called;
+      expect(invalidateStub).not.to.have.been.called;
+    });
+  });
 
   describe('CSV publication recovery artifacts', () => {
     const sourceKey = 'serenity/prompt-imports/org/job.csv';
@@ -838,6 +956,15 @@ describe('serenity-prompt-classification worker entry', () => {
 
     expect(serverJob.getError().retryable).to.equal(true);
     expect(clientJob.getError().retryable).to.equal(false);
+  });
+
+  it('does not convert a business-handler 503 into an ownership-proof retry', async () => {
+    const job = makeJob();
+    exchangeAndPersistStub.resolves('access-token');
+    classifyPromptsHandlerStub.rejects(new ErrorWithStatusCode('business operation unavailable', 503));
+    await run({ jobId: job.getId(), type: 'serenity-classify-prompts' }, makeContext(job));
+    expect(job.getStatus()).to.equal('FAILED');
+    expect(invalidateStub).to.have.been.calledOnce;
   });
 
   it('marks a wrapped upstream timeout retryable', async () => {
@@ -2076,6 +2203,39 @@ describe('serenity-prompt-classification worker entry', () => {
       expect(invalidateStub).to.not.have.been.called;
       expect(job.getStatus()).to.equal('IN_PROGRESS');
       expect(job.getMetadata().promiseToken).to.deep.equal({ promise_token: 'ptok' });
+    });
+
+    it('replays a v2 handoff after live ownership proof without exchanging the child-owned token', async () => {
+      const root = '11111111-1111-4111-8111-111111111111';
+      const workspaceId = '22222222-2222-4222-8222-222222222222';
+      const job = jobWithPendingHandoff();
+      job.setMetadata({ ...job.getMetadata(), workspaceId, serenityV2: true });
+      const context = makeContext(job);
+      context.dataAccess.Organization.findById.resolves({ getSemrushWorkspaceId: () => root });
+      context.dataAccess.services.postgrestClient.from = (table) => {
+        const query = {
+          select: () => query,
+          eq: () => query,
+          is: () => query,
+          maybeSingle: async () => ({ data: { organization_id: 'org' }, error: null }),
+          then: (resolve) => resolve({
+            data: table === 'feature_flags'
+              ? [{ flag_value: true }]
+              : [{ semrush_workspace_id: workspaceId }],
+            error: null,
+          }),
+        };
+        return query;
+      };
+      classifyPromptsHandlerStub.resolves({ chainedJobId: 'job-next-hop' });
+
+      await run(message, context);
+
+      expect(job.getStatus()).to.equal('COMPLETED');
+      expect(classifyPromptsHandlerStub).to.have.been.calledOnceWith(context, job, null);
+      expect(exchangeAndPersistStub).not.to.have.been.called;
+      expect(createTransportStub).not.to.have.been.called;
+      expect(invalidateStub).not.to.have.been.called;
     });
   });
 });

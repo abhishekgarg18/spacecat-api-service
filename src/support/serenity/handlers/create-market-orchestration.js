@@ -57,7 +57,6 @@ export async function runCreateMarket({
     isAsyncPromptGenEnabled,
     resolveDefaultModelIds,
     handleCreateMarketSubworkspace,
-    handleCreateMarket,
     brandPointerReloader,
     resolveCallerId,
     ensureMarketSite,
@@ -75,12 +74,12 @@ export async function runCreateMarket({
   // `siteId` instead of a raw `brandDomain`. Captured once for both the
   // domain derivation and the direct site link below. Absent → unchanged.
   const suppliedSiteId = hasText(requestBody.siteId) ? requestBody.siteId : null;
-  // A supplied Site is resolved and ownership-checked HERE, before either mode
-  // dispatches, because the id the caller names decides what the market's
+  // A supplied Site is resolved and ownership-checked before project creation,
+  // because the id the caller names decides what the market's
   // project analyses: it lands on `brand_to_semrush_projects.site_id`, the
   // per-market source of truth for `settings.ai.primary_url`. Neither handler
-  // can make that check — the sub-workspace one has no Site access, and the
-  // flat one has no organization — so a Site from another organization would
+  // can make that check: the child-workspace handler has no Site access.
+  // A Site from another organization would
   // otherwise be recorded verbatim and point this project at someone else's
   // site. Unresolvable and cross-org both answer the same 400: whether the id
   // is unknown or simply not yours is not the caller's business.
@@ -100,22 +99,9 @@ export async function runCreateMarket({
       };
     }
   }
-  if (auth.mode !== 'subworkspace') {
-    // Flat handler self-derives brandDomain from siteId (it has Site access).
-    return handleCreateMarket(
-      transport,
-      ctx.dataAccess,
-      auth.brandUuid,
-      auth.workspaceId,
-      requestBody,
-      log,
-    );
-  }
-
   const brand = await loadBrand(ctx, auth.brandUuid);
   // The subworkspace create handler has no Site access (narrowed dataAccess),
-  // so derive the Semrush project domain HERE via the same shared rule the
-  // flat handler uses (resolveMarketIdentity, markets.js): a resolving siteId
+  // so derive the Semrush project domain here via resolveMarketIdentity: a resolving siteId
   // is authoritative over any brandDomain also sent; brandDomain is consulted
   // only when no siteId was supplied; a supplied-but-unresolvable siteId is a
   // hard 400 (see the pre-check above — suppliedSiteIdentity is already
@@ -181,10 +167,11 @@ export async function runCreateMarket({
     auth.parentWorkspaceId ?? '',
     effectiveBody,
     log,
-    null,
-    brandPointerReloader(ctx, auth.brandUuid),
+    auth.serenityV2 ? auth.workspaceId : null,
+    auth.serenityV2 ? null : brandPointerReloader(ctx, auth.brandUuid),
     {
       modelIds: newMarketModelIds,
+      serenityV2: auth.serenityV2 === true,
       generateTopics: syncGenMarketTopics,
       topicCap: syncGenMarketTopics ? maxTopicsOnCreate : 0,
       brandAliases,

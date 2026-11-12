@@ -767,6 +767,9 @@ v2-serenity-prompts:
           (`tagLimitExceeded`), an idempotency key was reused for different
           input.
           Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
+          V2 also returns 409 before writes when project-workspace selection is
+          missing or ambiguous, a valid locale has no live mapping, or requested
+          nested locales span multiple workspaces.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -877,6 +880,9 @@ v2-serenity-prompts-finalize:
           Idempotency conflict (`idempotencyConflict`) — the same key was reused with
           different normalized slices. Also returned as `semrushProvisioningIncomplete`
           when the brand has no Semrush sub-workspace yet.
+          V2 also returns 409 before writes when project-workspace selection is
+          missing or ambiguous, a valid locale has no live mapping, or requested
+          nested locales span multiple workspaces.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -990,6 +996,10 @@ v2-serenity-prompts-bulk-delete:
       `{ prompts: [{semrushPromptId, geoTargetId, languageCode}, ...] }`.
       The server resolves each row's owning upstream project from the slice
       and batches deletes per project. Upstream 404 is idempotent success.
+      In v2, every valid prompt locale must have a live mapping in the same
+      non-root workspace. A cross-workspace batch or a locale without a live
+      mapping rejects the entire request with 409 before upstream writes.
+      Submit separate requests for markets in different workspaces.
       Uses POST instead of DELETE because the body-data middleware does not
       parse DELETE request bodies (see ADR-001).
     operationId: bulkDeleteSerenityPrompts
@@ -1013,7 +1023,7 @@ v2-serenity-prompts-bulk-delete:
       '404':
         description: Organization, brand, or workspace not found, or serenity is not active for the organization.
       '409':
-        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`), a valid v2 prompt locale has no live mapping (`PROJECT_WORKSPACE_NOT_FOUND`), or valid v2 locales span multiple workspaces (`conflict`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1576,9 +1586,11 @@ v2-serenity-market-default:
     tags: [serenity]
     summary: Set or clear the brand's default market
     description: |
-      Replaces the brand-wide default market in both flat and sub-workspace
-      modes. Both fields are required: supply an existing market slice to set
-      it, or two nulls to clear it. Language codes are normalized to lowercase.
+      Replaces the brand-wide default market. Both fields are required: supply
+      an existing market slice in its resolved non-root project workspace to
+      set it, or two nulls to clear it. Clearing is a brand configuration update
+      and requires neither workspace selection nor an upstream IMS token.
+      Language codes are normalized to lowercase.
       Requires organization access and LLMO prompt-write authority, with
       `organization:write` for scoped callers and `llmo/can_configure` for
       FACS-governed callers. Does not change the brand editor's optimistic-lock
@@ -1613,7 +1625,8 @@ v2-serenity-market-default:
       '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: |
-          Unknown market slice (`SerenityErrorResponse` with `marketNotFound`), or
+          Unknown market slice after workspace resolution (`SerenityErrorResponse`
+          with `marketNotFound`), or
           organization, brand or workspace not found or Serenity inactive
           (`SerenityMessageResponse` with an `x-error` header).
         content:
@@ -1623,7 +1636,11 @@ v2-serenity-market-default:
                 - $ref: './schemas.yaml#/SerenityErrorResponse'
                 - $ref: './schemas.yaml#/SerenityMessageResponse'
       '409':
-        description: The brand sub-workspace is misconfigured (`workspaceMisconfigured`).
+        description: |
+          Setting a default has no live v2 workspace mapping for the selected slice
+          (`PROJECT_WORKSPACE_NOT_FOUND`), resolves an organization-root or ambiguous
+          project workspace (`conflict`), or the v1 child workspace is missing
+          (`semrushProvisioningIncomplete`). Brand-wide clearing requires no workspace.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1677,8 +1694,14 @@ v2-serenity-market-by-slice:
       explicit place the upstream project id crosses the API boundary — the
       list endpoint stays provider-free (LLMO-5190). The id is exposed only so
       the embedded Semrush AIO renderer MFE can mount the dashboard for the
-      selected market. A slice with no row returns 404 `marketNotFound` (unlike
-      the list, addressing a specific missing resource is not an empty success).
+      selected market. In v1, a slice with no row returns 404 `marketNotFound`
+      (unlike the list, addressing a specific missing resource is not an empty success).
+      In v2, a missing live workspace mapping for the selected slice returns
+      409 `PROJECT_WORKSPACE_NOT_FOUND` before market resolution.
+      The selected project's workspace and ownership are validated upstream
+      before returning the mapping. An unavailable workspace-family lookup
+      returns 503 `configurationError`; an upstream project lookup failure
+      returns 502.
     operationId: getSerenityMarket
     security:
       - session_token: []
@@ -1690,14 +1713,33 @@ v2-serenity-market-by-slice:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityMarketDetail' }
       '400': { $ref: './responses.yaml#/400' }
+      '403': { $ref: './responses.yaml#/403' }
       '404':
-        description: Organization, brand, workspace, or market slice not found, or serenity is not active for the organization.
+        description: |
+          Organization, brand or workspace not found or Serenity inactive
+          (`SerenityMessageResponse`), or market slice not found after workspace
+          resolution (`SerenityErrorResponse` with `marketNotFound`).
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: './schemas.yaml#/SerenityErrorResponse'
+                - $ref: './schemas.yaml#/SerenityMessageResponse'
+      '409':
+        description: Missing live v2 mapping for the selected slice (`PROJECT_WORKSPACE_NOT_FOUND`), organization-root or ambiguous workspace (`conflict`), or missing v1 child workspace (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
-      # No 502: this is a pure DB read (findBySlice) with no upstream call —
-      # the only error paths are 400 (validation) and 404 (no row). The
-      # sibling delete: legitimately has a 502 because it calls upstream.
+      '502':
+        description: Upstream project lookup failed.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '503':
+        description: Live mapping storage or the upstream workspace hierarchy is unavailable (`configurationError`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
   delete:
     tags: [serenity]
@@ -3465,15 +3507,19 @@ v2-serenity-org-prompt-usage:
     description: |
       Sums the configured prompt-library size of every active, serenity-enabled
       brand in the organization (Prompt Library "All brands total"); brands
-      whose serenity rollout flag is off are not listed. Each sub-workspace
-      brand's markets are listed upstream (bounded fan-out) and each market's
-      metered `promptsCount` is converted to library size
+      whose serenity rollout flag is off are not listed. V1 lists brand-exclusive
+      child workspaces. V2 sums only live mapped projects across the brand's
+      non-root workspaces, proving caller access to each workspace before listing
+      its owned projects; legacy brand workspace bindings are ignored. Reads have
+      bounded fan-out. Each market's metered `promptsCount` is converted to library size
       (`round(promptsCount / modelsCount)`, markets without a convertible count
       skipped). A brand reports `prompts: null` when it cannot be counted —
-      flat mode, no convertible market count, or its upstream listing failed —
+      no provisioned workspace or live mappings, no convertible market count,
+      or workspace validation or listing failed —
       and contributes nothing to `totalPrompts`. Fails only when every
-      sub-workspace brand's listing fails. Org access is enforced (not
-      narrowed by per-brand access); IMS authentication is required.
+      attempted brand fails, or the workspace model cannot be read. Org access
+      is enforced; the total remains org-wide while per-brand rows respect
+      per-brand access. IMS authentication is required.
     operationId: getSerenityOrgPromptUsage
     security:
       - session_token: []
@@ -3488,6 +3534,16 @@ v2-serenity-org-prompt-usage:
         description: Caller lacks access to the organization.
       '404':
         description: Organization not found.
+      '409':
+        description: Every attempted brand has invalid or organization-root v2 workspace mappings.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '503':
+        description: The workspace model is unavailable, or every attempted brand has unavailable mapping storage or workspace proof.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
 
 v2-serenity-brand-presence-prompts:
@@ -3710,17 +3766,18 @@ v2-serenity-brand-presence-access:
     summary: Whether the caller can access the Semrush workspace linked to the brand
     description: |
       Reliable Semrush-workspace access check backing the "Semrush workspace access
-      needed" banner. Probes the User Manager resource-allowance endpoint
+      needed" banner. V1 probes the User Manager resource-allowance endpoint
       (`GET /v1/workspaces/{id}/resources`) with the caller's forwarded IMS token —
       a purpose-built surface whose auth layer returns a clean 401/403 when the caller
       lacks access — instead of the `brand-presence/weeks` reporting endpoint the UI
       previously repurposed (whose 4xx/5xx conflated "no access" with "no data / bad
       query / upstream outage").
 
-      The workspace is resolved from `:brandId` via the same dual-mode resolution the
-      other brand-presence routes use (brand sub-workspace, falling back to the org's
-      parent workspace). Returns a clean `{ hasAccess }` boolean so the client never has
-      to guess from a raw HTTP status; a genuine upstream/config failure surfaces as a
+      V1 resolves the brand's dedicated child workspace. V2 resolves a mapped
+      non-root project workspace and proves both organization-family membership
+      and caller reachability with the caller's IMS token; neither model falls
+      back to the organization's root. Returns a clean `{ hasAccess }` boolean so the
+      client never has to guess from a raw HTTP status; a genuine upstream/config failure surfaces as a
       4xx/5xx and is treated as indeterminate (assume access), not a denial.
     operationId: getSerenityBrandPresenceAccess
     security:
@@ -3783,6 +3840,14 @@ v2-serenity-brand-presence-sentiment-overview:
       contract verbatim so the existing chart consumes it drop-in — absolute
       values differ from the Postgres-backed legacy endpoint, but the shape and
       `sentiment[]` ordering/colors are identical.
+
+      In v2 shared workspaces, every mode is limited to the brand's mapped projects
+      in the resolved workspace. Omitting `projectId` aggregates only that owned set;
+      an explicit project selection can only narrow it. A foreign `projectId`
+      returns 403 in v1. In v2, selecting a single foreign project returns 409
+      because no live workspace mapping matches it; a mixed owned/foreign
+      selection reaching workspace ownership validation returns 400.
+      V2 UUID project identifiers are case-insensitive.
 
       With an explicit `granularity` (`day` | `week` | `month`) the response is
       instead `{ metric, granularity, trends, pointsTotal, pointsReturned,
@@ -4103,12 +4168,12 @@ v2-serenity-brand-presence-sentiment-overview:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        description: Organization not found or brand not found for this organization. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
-        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`). Also returned as `invalidRequest` for rejected root or ambiguous project workspace mappings.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4168,8 +4233,10 @@ v2-serenity-brand-presence-responses:
       The service resolves the brand sub-workspace; callers cannot supply it.
       Market mode also resolves the owned Semrush project and keeps its existing
       response shape, without scope, markets, or per-row market additions.
-      Brand mode makes exactly one Elements call per page, omitting project_id,
-      without per-market fanout. It preserves upstream order:
+      V1 brand mode makes one Elements call per page in its exclusive workspace.
+      V2 brand mode counts each live mapped project and reads only the project
+      windows intersecting the requested page, never the shared workspace corpus.
+      Both modes preserve upstream order:
       project_id asc, prompt asc, model asc, date asc.
       Brand slice metadata is {scope: 'brand', date, model: 'search-gpt', markets};
       markets contains the same live owned market values and order as
@@ -4198,7 +4265,8 @@ v2-serenity-brand-presence-responses:
       not advertised as covered. Discovery validates upstream execution dates with
       one day of tolerance ahead of UTC for project-local timezone boundaries;
       this does not change request-date validation. Legacy HEAD still requires a
-      non-future UTC Monday and reads the prompt-usage snapshot, not discovery rows.
+      non-future UTC Monday. V1 reads the prompt-usage snapshot; v2 validates caller
+      reachability and reads mapped project history instead of shared workspace totals.
       This describes visible rows, not a vendor
       run-completion guarantee. No current-week threshold or generic
       prompt-usage snapshot is used. Multi-project input returns a sorted unique
@@ -4212,9 +4280,10 @@ v2-serenity-brand-presence-responses:
       upstream byte ceiling applies to every call. Errors, missing native identity,
       inconsistent pagination, ownership/configuration gaps and budget exhaustion
       are errors, never `available: false`. HTTP 404 is not a no-history response.
-      `rowCount` is the upstream corpus count and `nextOffset` is null exactly when the
-      returned page reaches it; brand mode uses the brand-total count, not a sum
-      of market probes. Source order is preserved exactly because current Claims
+      `rowCount` is the v1 workspace corpus count or the sum of the v2 mapped
+      project counts. `nextOffset` is null exactly when the returned page reaches
+      that count. Changed counts during v2 page assembly are errors. Source order
+      is preserved exactly because current Claims
       numeric citations resolve by source-array index.
       The SerenityBrandPresenceResponseFeedRecord schema defines complete-row retention,
       field normalization, optional metadata, and upstream validation rules. blocks.data
@@ -4300,10 +4369,13 @@ v2-serenity-brand-presence-responses:
     summary: Check brand execution freshness for Brand Claims admission
     description: |
       Applies the GET operation's organization, brand, sub-workspace, query, and
-      owned-market checks. Reads the customer's rows from the same 24-hour global prompt-usage snapshot as
-      GET /v2/orgs/{spaceCatId}/serenity/prompt-usage/snapshot, not the execution feed.
-      Readiness is brand-wide, regardless of optional market selectors or model:
+      owned-market checks. V1 reads the customer's rows from the same 24-hour global
+      prompt-usage snapshot as GET /v2/orgs/{spaceCatId}/serenity/prompt-usage/snapshot.
+      Its readiness is brand-wide, regardless of optional market selectors or model:
       latest_execution_day on or after the requested Monday is sufficient.
+      V2 validates the caller's workspace reachability and discovers the latest
+      execution only among the brand's mapped projects, narrowed to the requested
+      market when present. It never uses shared workspace aggregates for availability.
       This does not guarantee response rows for a particular market, model, or date.
       Application-returned responses have no body, including on errors, and use Cache-Control: no-store.
       Adapter-generated errors and gateway/CDN-generated responses may differ;
@@ -4314,7 +4386,7 @@ v2-serenity-brand-presence-responses:
       0/1 availability indicator, NOT an exact execution-row count.
       Missing workspace rows or null execution days mean unavailable.
       Malformed data and cache/refresh failures are errors, never successful negatives.
-      A snapshot fetched before the requested Monday is refreshed even within its TTL.
+      A v1 snapshot fetched before the requested Monday is refreshed even within its TTL.
       Future Mondays are rejected with 400.
       Errors omit availability headers and must not be interpreted as an empty feed.
       Optional offset/pageSize parameters are validated as for GET but do not change
@@ -4385,15 +4457,18 @@ v2-serenity-prompt-usage-snapshot:
       Organization-authorized snapshot from Semrush SEO element 919badf7.
       Does not accept query parameters or caller-selected upstream workspace IDs.
       Includes configured prompt counts by origin/source and latest execution day,
-      not execution-row counts. Shared with Brand Claims HEAD admission.
+      not execution-row counts. Shared with v1 Brand Claims HEAD admission.
       Cached globally for 24 hours per upstream credential and fixed execution workspace.
       Only rows matching the authorized organization's parent workspace are returned.
-      Resource-scoped LLMO callers in FACS-enabled organizations additionally receive
+      V1 resource-scoped LLMO callers in FACS-enabled organizations additionally receive
       only rows for brands they may view. No viewable brands yields empty data;
       visibility lookup failures return an error rather than unfiltered rows.
       Callers with no grants, only can_configure grants, or grants only on brands
       without a sub-workspace receive 200 with empty data, not 403. An empty
       collection therefore does not prove that the organization has no usage.
+      V2 resource-scoped brand grants alone return 403: shared workspace aggregates
+      require organization-wide access and cannot be safely narrowed to one brand.
+      An unreadable v2 workspace-model flag fails closed instead of selecting v1.
       S2S consumers require brand:read, as for Brand Claims admission.
       Concurrent cache misses share one refresh lease; callers must honor Retry-After.
     security:
@@ -4481,9 +4556,12 @@ v2-serenity-brand-presence-subreddits:
       (faf56e29). Rows are sorted by `mentions` descending (tie-broken by
       `subredditKey`) and paginated server-side.
 
-      Brand-scoped via the brand's Semrush sub-workspace (resolved from `:brandId`).
-      A single upstream call: the element aggregates across the whole workspace when
-      no `projectId` is sent, and scopes to one project when it is. In workspace-wide
+      V2 requires exactly one explicit `projectId` from the brand's live mappings in
+      the selected non-root workspace. After workspace authorization succeeds,
+      omission or multiple IDs return 400. Missing or ambiguous workspace mappings
+      can return 409 before project-count validation.
+      V1 is scoped via the brand's Semrush sub-workspace. Its single upstream call
+      aggregates across the workspace when no `projectId` is sent. In workspace-wide
       mode the same subreddit can appear once per project. `model`/`platform` are
       translated to a Semrush model server-side.
     operationId: listSerenityBrandPresenceSubreddits
@@ -4614,9 +4692,12 @@ v2-serenity-brand-presence-reddit-threads:
       sorted by `responses` descending (tie-broken by an internal thread key) and
       paginated server-side.
 
-      Brand-scoped via the brand's Semrush sub-workspace (resolved from `:brandId`).
-      A single upstream call: the element aggregates across the whole workspace when
-      no `projectId` is sent, and scopes to one project when it is. `model`/`platform`
+      V2 requires exactly one explicit `projectId` from the brand's live mappings in
+      the selected non-root workspace. After workspace authorization succeeds,
+      omission or multiple IDs return 400. Missing or ambiguous workspace mappings
+      can return 409 before project-count validation.
+      V1 is scoped via the brand's Semrush sub-workspace. Its single upstream call
+      aggregates across the workspace when no `projectId` is sent. `model`/`platform`
       are translated to a Semrush model server-side.
     operationId: listSerenityBrandPresenceRedditThreads
     security:
@@ -4747,9 +4828,12 @@ v2-serenity-brand-presence-youtube-videos:
       after retrieval (the full result set is fetched from the upstream element and
       sliced in-memory; a large page offset is not a cheap upstream query).
 
-      Brand-scoped via the brand's Semrush sub-workspace (resolved from `:brandId`).
-      A single upstream call: the element aggregates across the whole workspace when
-      no `projectId` is sent, and scopes to one project when it is. `model`/`platform`
+      V2 requires exactly one explicit `projectId` from the brand's live mappings in
+      the selected non-root workspace. After workspace authorization succeeds,
+      omission or multiple IDs return 400. Missing or ambiguous workspace mappings
+      can return 409 before project-count validation.
+      V1 is scoped via the brand's Semrush sub-workspace. Its single upstream call
+      aggregates across the workspace when no `projectId` is sent. `model`/`platform`
       are translated to a Semrush model server-side.
     operationId: listSerenityBrandPresenceYoutubeVideos
     security:
@@ -7303,10 +7387,11 @@ v2-serenity-total-responses:
       tag filters are NOT accepted: the query string is strictly allow-listed and
       any other parameter (e.g. `category`, `tagPath`) is a 400.
 
-      Like Prompt Rankings and the other per-brand Prompts-by-Topic routes, this
-      requires the brand's own Semrush sub-workspace: a brand without one (flat
-      mode) is a 409 `semrushProvisioningIncomplete` (previously 404 `subWorkspaceRequired`), and a sub-workspace that equals the
-      organization parent workspace is a 409 `workspaceMisconfigured`.
+      Like Prompt Rankings, this uses the brand-exclusive v1 child workspace or
+      the validated v2 project-mapping workspace. A missing v1 child binding is
+      a 409 `semrushProvisioningIncomplete`; a root target is a 409 `invalidRequest`.
+      V2 reads only the brand's live mapped projects, including when its workspace
+      also contains other brands.
 
       `granularity` maps to Semrush `auto_bucketing` (`day` → `date`, `week` →
       `week`, `month` → `month`). Semrush weeks begin on Sunday; a `week`
@@ -7441,7 +7526,7 @@ v2-serenity-total-responses:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
-        description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`). Also returned as `semrushProvisioningIncomplete` when the brand is Serenity-active but has no Semrush sub-workspace pointer yet (flat-mode fence; mid-provisioning, failed, demoted or legacy brand).
+        description: The target equals the organization root (`invalidRequest`), or v1 has no provisioned child (`semrushProvisioningIncomplete`). V2 also refuses missing or ambiguous project workspace mappings.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -7527,9 +7612,10 @@ v2-serenity-prompt-rankings:
       cross-user isolation).
 
       Like the other Prompts-by-Topic routes (topics, topic prompts), this
-      requires the brand's own Semrush sub-workspace: a brand without one (flat
-      mode) is a 409 `semrushProvisioningIncomplete` (previously 404 `subWorkspaceRequired`), and a sub-workspace that equals the
-      organization parent workspace is a 409 `workspaceMisconfigured`.
+      requires the brand's non-root project workspace. A v1 brand without its
+      child workspace receives 409 `semrushProvisioningIncomplete`; an
+      organization-root binding receives 409 `invalidRequest`. V2 uses live
+      project mappings and rejects missing or ambiguous workspace selection.
 
       Date range is optional and defaults to a 28-day trailing window. Both
       `startDate` and `endDate` must be supplied together or not at all;
@@ -7748,7 +7834,7 @@ v2-serenity-prompt-rankings:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
-        description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`). Also returned as `semrushProvisioningIncomplete` when the brand is Serenity-active but has no Semrush sub-workspace pointer yet (flat-mode fence; mid-provisioning, failed, demoted or legacy brand).
+        description: The target equals the organization root (`invalidRequest`), or v1 has no provisioned child (`semrushProvisioningIncomplete`). V2 also refuses missing or ambiguous project workspace mappings.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

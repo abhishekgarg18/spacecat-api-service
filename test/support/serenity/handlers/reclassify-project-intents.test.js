@@ -204,6 +204,19 @@ function createJobStore() {
 
   const postgrestClient = {
     from(table) {
+      if (table === 'brands' || table === 'feature_flags') {
+        const query = {
+          select: () => query,
+          eq: () => query,
+          maybeSingle: async () => ({ data: { organization_id: 'org-1' }, error: null }),
+          then: (resolve, reject) => Promise.resolve({
+            data: table === 'feature_flags' && hooks.serenityV2 ? [{ flag_value: true }] : [],
+            error: null,
+          })
+            .then(resolve, reject),
+        };
+        return query;
+      }
       if (table !== 'async_jobs') {
         throw new Error(`unexpected table: ${table}`);
       }
@@ -2282,6 +2295,27 @@ describe('handlers/reclassify-project-intents.js', () => {
         });
         const rest = await runToEnd(childJobId);
         expect(rest.at(-1).projectCompletion.status).to.equal('VERIFIED_COMPLETE');
+      });
+
+      [false, true].forEach((serenityV2) => {
+        it(`preserves the accepted v${serenityV2 ? 2 : 1} model and organization in continuation scope`, async () => {
+          setupVendor(makePrompts(3));
+          store.hooks.serenityV2 = serenityV2;
+          const jobId = await startRun();
+
+          const first = await deliverBudgetHandoff(jobId);
+          const child = store.rows.get(first.chainedJobId);
+
+          expect(store.rows.get(jobId).metadata.handoff.metadata)
+            .to.include({ orgId: 'org-1', serenityV2 });
+          expect(child.metadata).to.include({ orgId: 'org-1', serenityV2 });
+          child.metadata.serenityV2 = !serenityV2;
+          const sent = messages.length;
+          const error = await errorOf(deliver(jobId, { leaseNow: redelivery() }));
+
+          expect(error?.code).to.equal('RECLASSIFY_SCOPE_CONFLICT');
+          expect(messages).to.have.lengthOf(sent);
+        });
       });
 
       it('refuses an incomplete handoff record without sending anything', async () => {

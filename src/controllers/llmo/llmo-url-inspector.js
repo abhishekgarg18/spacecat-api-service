@@ -28,11 +28,13 @@ import { parseAgentTypes } from './llmo-agent-types.js';
 import { cachedOk } from '../../support/cached-response.js';
 import { resolveBrandUuid } from '../../support/prompts-storage.js';
 import { resolveBrandWorkspace } from '../../support/serenity/workspace-resolver.js';
+import { createSerenityTransport } from '../../support/serenity/rest-transport.js';
+import { resolveBrandProjectIds, validateProjectWorkspace } from '../../support/serenity/project-workspace.js';
 import { createElementsTransport } from '../../support/elements/elements-transport.js';
 import { elementsRequestLogContext } from '../../support/elements/request-log-context.js';
 import { createElementsService } from '../../support/elements/elements-service.js';
 import { ALL_PLATFORMS } from '../../support/elements/constants.js';
-import { resolveSemrushImsToken } from '../../support/utils.js';
+import { ErrorWithStatusCode, resolveSemrushImsToken } from '../../support/utils.js';
 import AccessControlUtil from '../../support/access-control-util.js';
 
 /**
@@ -760,14 +762,13 @@ export function createUrlInspectorUrlPromptsHandler(
 
 /**
  * True only when brandId resolves to a real brand with its own active
- * Semrush sub-workspace — a flat-mode brand (shared parent workspace) is
- * never eligible, since prompts/projects live only in a brand's own
- * sub-workspace.
+ * Semrush project workspace.
  * @param {object} ctx - Request context.
  * @param {string} spaceCatId - SpaceCat organization UUID.
  * @param {string} brandId - Brand id/name from the route (path param).
  * @param {object} client - PostgREST client (also usable as postgrestClient).
- * @returns {Promise<{eligible: boolean, workspaceId?: string}>}
+ * @returns {Promise<{eligible: boolean, workspaceId?: string,
+ *   parentWorkspaceId?: string|null, serenityV2?: boolean}>}
  */
 async function resolveSemrushEligibility(ctx, spaceCatId, brandId, client) {
   if (!brandId || brandId === 'all') {
@@ -777,23 +778,20 @@ async function resolveSemrushEligibility(ctx, spaceCatId, brandId, client) {
   if (!brandUuid) {
     return { eligible: false };
   }
-  // allowFlat: this read refuses flat mode itself (below).
-  const { mode, workspaceId, parentWorkspaceId } = await resolveBrandWorkspace(
+  const { workspaceId, parentWorkspaceId, serenityV2 } = await resolveBrandWorkspace(
     ctx,
     spaceCatId,
     brandUuid,
-    { allowFlat: true },
   );
-  if (mode !== 'subworkspace') {
-    return { eligible: false };
-  }
   if (workspaceId === parentWorkspaceId) {
     ctx.log.error('url-inspector-prompts-by-url: brand sub-workspace equals org parent workspace - refusing', {
       brandUuid, spaceCatId, workspaceId,
     });
     return { eligible: false };
   }
-  return { eligible: true, workspaceId };
+  return {
+    eligible: true, workspaceId, parentWorkspaceId, serenityV2, brandUuid,
+  };
 }
 
 /**
@@ -845,13 +843,14 @@ export function createUrlInspectorPromptsByUrlHandler(
       // Falls back to the Mysticat branch (rather than propagating) if
       // eligibility resolution itself throws (e.g. Brand/Organization
       // data-access unavailable, or a DB read error).
-      const { eligible, workspaceId } = url
+      const eligibility = url
         ? await resolveSemrushEligibility(ctx, spaceCatId, brandId, client)
           .catch((e) => {
             ctx.log.error(`URL Inspector prompts-by-url Semrush eligibility check failed: ${e?.message || e}`);
             return { eligible: false };
           })
         : { eligible: false };
+      const { eligible, workspaceId } = eligibility;
 
       if (eligible) {
         try {
@@ -860,6 +859,16 @@ export function createUrlInspectorPromptsByUrlHandler(
           const imsToken = isS2SConsumer
             ? undefined
             : await resolveSemrushImsToken(ctx, ctx.log, 'url-inspector-prompts-by-url');
+          if (eligibility.serenityV2) {
+            if (isS2SConsumer) {
+              throw new ErrorWithStatusCode('Project workspace reachability requires an IMS principal', 503);
+            }
+            await validateProjectWorkspace(
+              { getSemrushWorkspaceId: () => eligibility.parentWorkspaceId },
+              workspaceId,
+              createSerenityTransport({ env: ctx.env, imsToken }),
+            );
+          }
           const service = createElementsService(
             createElementsTransport({
               env: ctx.env,
@@ -875,8 +884,15 @@ export function createUrlInspectorPromptsByUrlHandler(
           // rather than `model` (already normalized to the Mysticat enum),
           // so resolveElementModel/isAllPlatforms can do their own translation.
           const semrushModel = shouldApplyFilter(params.model) ? params.model : ALL_PLATFORMS;
+          const projectIds = eligibility.serenityV2
+            ? await resolveBrandProjectIds(
+              { dataAccess: { services: { postgrestClient: client } } },
+              eligibility.brandUuid,
+              workspaceId,
+            )
+            : [];
           const prompts = await service.getUrlPrompts(workspaceId, {
-            url, model: semrushModel, startDate, endDate, projectIds: [],
+            url, model: semrushModel, startDate, endDate, projectIds,
           });
           return cachedOk({ prompts });
         } catch (e) {

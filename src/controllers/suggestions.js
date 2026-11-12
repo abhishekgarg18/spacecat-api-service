@@ -3075,6 +3075,9 @@ function SuggestionsController(ctx, sqs, env) {
           chatgptPaid = await evaluateChatgptPaidEligibility(site, context);
         } catch (eligibilityError) {
           context.log.error(`[edge-deploy-failed] site: ${apexBaseUrl}, could not determine ChatGPT Paid eligibility: ${eligibilityError.message}`);
+          if (eligibilityError instanceof ErrorWithStatusCode && eligibilityError.status === 400) {
+            return badRequest(eligibilityError.message);
+          }
           throw eligibilityError;
         }
 

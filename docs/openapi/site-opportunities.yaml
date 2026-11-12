@@ -683,10 +683,17 @@ site-opportunity-suggestions-edge-deploy:
       AsyncJob for tracking, and returns a 207 Multi-Status with experiment details.
       The experiment proceeds through: pre-analysis -> edge deploy -> post-analysis.
 
+      Async mode evaluates ChatGPT Paid eligibility before creating the experiment.
+      When eligibility requires caller workspace proof for a v2 Semrush brand, supply
+      `x-promise-token` for the caller's IMS session. A missing or unusable token returns
+      HTTP 400 if eligibility cannot otherwise be established; machine credentials
+      do not replace caller proof. Synchronous deployment does not require this proof.
+
       Requires LLMO administrator role and site ownership.
     tags:
       - opportunity-suggestions
     parameters:
+      - $ref: './parameters.yaml#/xPromiseToken'
       - name: Prefer
         in: header
         required: false

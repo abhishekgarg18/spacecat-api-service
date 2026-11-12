@@ -13,6 +13,7 @@
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { listBrandIdsForSite } from './brands-storage.js';
+import { mapWithConcurrency } from './elements/concurrency.js';
 import { buildPromptsPayload, transformPromptsResponse } from './elements/definitions/index.js';
 import { ELEMENT_IDS } from './elements/element-ids.js';
 import { createElementsTransport } from './elements/elements-transport.js';
@@ -21,9 +22,11 @@ import { ElementsTransportError } from './elements/errors.js';
 import { isPayingLlmoSite } from './prompt-suggestion-schedules.js';
 import { resolveProjects } from './serenity/resolve-projects.js';
 import { createSerenityTransport, redactUpstreamMessage } from './serenity/rest-transport.js';
-import { isSerenityActiveForBrand } from './serenity/serenity-active.js';
+import { isSerenityActiveForBrand, isSerenityV2ActiveForOrg } from './serenity/serenity-active.js';
 import { resolveBrandWorkspace } from './serenity/workspace-resolver.js';
+import { validateProjectWorkspace } from './serenity/project-workspace.js';
 import {
+  ErrorWithStatusCode,
   getRawPromiseToken,
   parseCommaSeparatedEnvList,
   resolveSemrushImsToken,
@@ -52,10 +55,6 @@ async function listBrandProjectIds(context, brandId) {
     .filter(hasText))];
 }
 
-function usesSharedWorkspace({ mode, workspaceId, parentWorkspaceId }) {
-  return mode !== 'subworkspace' || workspaceId === parentWorkspaceId;
-}
-
 async function projectChatgptPaidModel(transport, workspaceId, projectId) {
   const resp = await transport.listAiModels(workspaceId, projectId, {
     limit: AI_MODELS_LIMIT, draft: false,
@@ -73,8 +72,8 @@ async function projectChatgptPaidModel(transport, workspaceId, projectId) {
 
 // Published ai_models with prompts on chatgpt-paid means the brand runs prompts on ChatGPT Paid.
 async function brandTracksViaProjectEngine(context, transport, brand) {
-  const projectIds = usesSharedWorkspace(brand)
-    ? await listBrandProjectIds(context, brand.brandId)
+  const projectIds = brand.serenityV2
+    ? brand.projectIds ?? await listBrandProjectIds(context, brand.brandId)
     : (await resolveProjects(transport, brand.workspaceId)).map((project) => String(project.id));
   const projects = await Promise.all(projectIds.map(
     (projectId) => projectChatgptPaidModel(transport, brand.workspaceId, projectId),
@@ -89,9 +88,9 @@ async function brandTracksViaProjectEngine(context, transport, brand) {
 // means the brand runs prompts on ChatGPT Paid.
 async function brandTracksViaElements(context, transport, brand) {
   let projectIds = [];
-  if (usesSharedWorkspace(brand)) {
-    projectIds = await listBrandProjectIds(context, brand.brandId);
-    // A shared workspace queried unscoped would count other brands' prompts.
+  if (brand.serenityV2) {
+    projectIds = brand.projectIds ?? await listBrandProjectIds(context, brand.brandId);
+    // A v2 workspace can contain projects belonging to other brands.
     if (projectIds.length === 0) {
       return { tracked: false, projectIds, promptRowsReturned: null };
     }
@@ -135,6 +134,47 @@ async function createProjectEngineTransport(context, siteLabel) {
 // Never throws: a brand whose lookups all fail is returned with `lookupError`.
 async function brandTracksChatgptPaid(context, transports, brand, siteLabel) {
   const { brandId, mode, workspaceId } = brand;
+  if (brand.workspaceError) {
+    transports.proofErrors.set(brandId, brand.workspaceError);
+    return {
+      brandId,
+      mode,
+      workspaceId,
+      source: null,
+      tracked: false,
+      lookupError: safeUpstreamMessage(brand.workspaceError),
+    };
+  }
+  if (brand.serenityV2) {
+    if (!transports.projectEngine) {
+      return {
+        brandId,
+        mode,
+        workspaceId,
+        source: null,
+        tracked: false,
+        requiresPromiseToken: true,
+        lookupError: 'V2 workspace reachability requires an IMS-authenticated transport',
+      };
+    }
+    try {
+      await validateProjectWorkspace(
+        { getSemrushWorkspaceId: () => brand.parentWorkspaceId },
+        workspaceId,
+        transports.projectEngine,
+      );
+    } catch (error) {
+      transports.proofErrors.set(brandId, error);
+      return {
+        brandId,
+        mode,
+        workspaceId,
+        source: null,
+        tracked: false,
+        lookupError: safeUpstreamMessage(error),
+      };
+    }
+  }
   let projectEngineError;
   if (transports.projectEngine) {
     try {
@@ -179,14 +219,49 @@ async function resolveSemrushBrand(context, organizationId, brandId) {
   )) {
     return null;
   }
-  // allowFlat: a flat-mode brand is scoped to its own brand_semrush_projects (usesSharedWorkspace),
-  // and reads nothing when it has none.
-  const {
-    mode, workspaceId, parentWorkspaceId,
-  } = await resolveBrandWorkspace(context, organizationId, brandId, { allowFlat: true });
-  return hasText(workspaceId) ? {
-    brandId, mode, workspaceId, parentWorkspaceId,
-  } : null;
+  try {
+    if (await isSerenityV2ActiveForOrg(context, organizationId)) {
+      const projectIds = await listBrandProjectIds(context, brandId);
+      const targets = new Map();
+      const failures = [];
+      await mapWithConcurrency(projectIds, 1, async (projectId) => {
+        try {
+          const resolved = await resolveBrandWorkspace(
+            context,
+            organizationId,
+            brandId,
+            { projectId },
+          );
+          if (!resolved.serenityV2) {
+            throw new ErrorWithStatusCode('Workspace model changed during eligibility lookup', 409);
+          }
+          const target = targets.get(resolved.workspaceId) ?? {
+            brandId,
+            mode: 'subworkspace',
+            workspaceId: resolved.workspaceId,
+            parentWorkspaceId: resolved.parentWorkspaceId,
+            serenityV2: true,
+            projectIds: [],
+          };
+          target.projectIds.push(projectId);
+          targets.set(resolved.workspaceId, target);
+        } catch (workspaceError) {
+          failures.push({ brandId, mode: 'subworkspace', workspaceError });
+        }
+      });
+      if (targets.size || failures.length) {
+        return { targets: [...targets.values(), ...failures] };
+      }
+    }
+    const {
+      workspaceId, parentWorkspaceId, serenityV2,
+    } = await resolveBrandWorkspace(context, organizationId, brandId);
+    return hasText(workspaceId) ? {
+      brandId, mode: 'subworkspace', workspaceId, parentWorkspaceId, serenityV2,
+    } : null;
+  } catch (workspaceError) {
+    return { brandId, mode: 'subworkspace', workspaceError };
+  }
 }
 
 /**
@@ -221,6 +296,7 @@ async function lookUpSemrushBrands(site, context, siteLabel) {
   let elementsTransport;
   const transports = {
     projectEngine,
+    proofErrors: new Map(),
     // Server-side S2S credential, created only when a brand falls back to Elements.
     elements: () => {
       elementsTransport ??= createElementsTransport({
@@ -238,14 +314,22 @@ async function lookUpSemrushBrands(site, context, siteLabel) {
     },
   };
   const brands = await Promise.all(
-    semrushBrands.map((brand) => brandTracksChatgptPaid(context, transports, brand, siteLabel)),
+    semrushBrands.flatMap((brand) => brand.targets ?? [brand])
+      .map((brand) => brandTracksChatgptPaid(context, transports, brand, siteLabel)),
   );
   // One tracked brand settles the decision; a failed brand only matters when none tracks it.
   const failed = brands.filter((brand) => brand.lookupError);
   if (failed.length > 0 && !brands.some((brand) => brand.tracked)) {
-    throw new Error(failed
+    if (transports.proofErrors.size > 0) {
+      throw transports.proofErrors.values().next().value;
+    }
+    const message = failed
       .map(({ brandId, lookupError }) => `Semrush lookup failed for brand ${brandId} (${lookupError})`)
-      .join('; '));
+      .join('; ');
+    if (failed.some((brand) => brand.requiresPromiseToken)) {
+      throw new ErrorWithStatusCode(message, 400);
+    }
+    throw new Error(message);
   }
   return { brands, ...promiseTokenStatus };
 }

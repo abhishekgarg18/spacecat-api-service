@@ -194,6 +194,7 @@ describe('guarded alias reconciliation planner', () => {
         orgId: ORG,
         brandId: BRAND,
         workspaceId: WORKSPACE,
+        serenityV2: false,
         classificationRevision: brandClassificationRevision(brand),
         mode: 'plan-only',
         promisePair: 'SEMRUSH',
@@ -232,7 +233,9 @@ describe('guarded alias reconciliation planner', () => {
     ];
     context.pathInfo = { headers: { 'x-promise-token': 'typed-token', 'x-promise-audience': 'semrush' } };
     await producer(context, { orgId: ORG, brandId: BRAND, brand });
-    const metadata = { ...enqueue.firstCall.args[1].metadata, promisePair: 'SEMRUSH' };
+    const metadata = {
+      ...enqueue.firstCall.args[1].metadata, promisePair: 'SEMRUSH', serenityV2: false,
+    };
     job.getMetadata = () => metadata;
     brand.brandAliases.reverse();
     brand.brandAliases[1].regions.reverse();
@@ -294,6 +297,48 @@ describe('guarded alias reconciliation planner', () => {
     await expect(handler(context, job, 'ims', transport))
       .to.be.rejected.and.eventually.have.property('code', 'RECONCILIATION_BLOCKED');
     expect(job.getResult()).to.include({ scannedPromptCount: 1, changedPromptCount: 1 });
+  });
+
+  it('does not scan another brand project in a shared v2 workspace', async () => {
+    brand.semrushSubWorkspaceId = null;
+    const metadata = { ...job.getMetadata(), serenityV2: true };
+    job.getMetadata = () => metadata;
+    readScope.resolves({
+      mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: ORG, serenityV2: true,
+    });
+    const query = {
+      select: sandbox.stub().returnsThis(),
+      eq: sandbox.stub().returnsThis(),
+      is: sandbox.stub().resolves({ data: [{ semrush_project_id: PROJECT }] }),
+    };
+    context.dataAccess.services.postgrestClient.from = sandbox.stub().returns(query);
+    transport.listWorkspaceFamily = sandbox.stub().resolves([
+      { id: ORG, parent_id: null },
+      { id: WORKSPACE, title: 'Shared', parent_id: ORG },
+    ]);
+    transport.getWorkspaceRole = sandbox.stub().resolves({ role: 'role/workspace/viewer' });
+    transport.listProjects.resolves({
+      items: [{ id: PROJECT }, { id: SECOND_PROJECT }], page: 1, total: 2,
+    });
+    await expect(handler(context, job, 'ims', transport))
+      .to.be.rejected.and.eventually.have.property('code', 'RECONCILIATION_BLOCKED');
+    expect(job.getResult().projectCount).to.equal(1);
+    expect(transport.listPromptsByTags.getCalls().every((call) => call.args[1] === PROJECT))
+      .to.equal(true);
+    expect(transport.getWorkspaceRole).to.have.been.calledOnceWithExactly(WORKSPACE);
+    expect(readScope).to.have.been.calledWithMatch(context, ORG, BRAND, {
+      workspaceId: WORKSPACE, bypassCache: true,
+    });
+  });
+
+  [undefined, true].forEach((serenityV2) => {
+    it(`refuses an alias plan with a missing or changed model snapshot: ${serenityV2}`, async () => {
+      const metadata = { ...job.getMetadata(), serenityV2 };
+      job.getMetadata = () => metadata;
+      await expect(handler(context, job, 'ims', transport))
+        .to.be.rejected.and.eventually.have.property('code', 'RECONCILIATION_INVALID_SCOPE');
+      expect(transport.listProjects).not.to.have.been.called;
+    });
   });
 
   it('classifies unknown and absent geo with fresh project-specific taxonomy and bounded safety checks', async () => {

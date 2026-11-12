@@ -47,6 +47,7 @@ import {
   transformBrandsToFilterDimensions,
   buildMarketsPayload,
   transformMarketsToFilterDimensions,
+  normalizeProjectId,
   buildContentTypesPayload,
   transformContentTypesToFilterDimensions,
   buildTopicsPayload,
@@ -685,12 +686,22 @@ export function createElementsService(transport, log) {
       spacecatBrands = [],
       brandSemrushProjects = [],
     ) {
+      const fetchProjectDimension = async (elementId, payload) => {
+        if (!params.projectScoped || !params.projectIds?.length) {
+          return transport.fetchElement(workspaceId, elementId, payload);
+        }
+        const responses = await mapWithConcurrency(params.projectIds, 4, (projectId) => (
+          transport.fetchElement(workspaceId, elementId, { ...payload, project_id: projectId })
+        ));
+        const values = new Map(responses.flatMap((response) => response?.blocks?.value ?? [])
+          .map((item) => [item.value, item]));
+        return { blocks: { value: [...values.values()] } };
+      };
       const [rawTopics, rawBrands, rawMarkets, rawContentTypes, promptTopics] = await Promise.all([
         transport.fetchElement(workspaceId, ELEMENT_IDS.TOPICS, buildTopicsPayload(params)),
-        transport.fetchElement(workspaceId, ELEMENT_IDS.BRANDS, buildBrandsPayload(params)),
+        fetchProjectDimension(ELEMENT_IDS.BRANDS, buildBrandsPayload(params)),
         transport.fetchElement(workspaceId, ELEMENT_IDS.MARKETS, buildMarketsPayload({})),
-        transport.fetchElement(
-          workspaceId,
+        fetchProjectDimension(
           ELEMENT_IDS.CONTENT_TYPES,
           buildContentTypesPayload(params),
         ),
@@ -698,7 +709,9 @@ export function createElementsService(transport, log) {
       ]);
       const result = {
         brands: transformBrandsToFilterDimensions(rawBrands, spacecatBrands),
-        regions: transformMarketsToFilterDimensions(rawMarkets, brandSemrushProjects),
+        regions: transformMarketsToFilterDimensions(rawMarkets, brandSemrushProjects)
+          .filter((region) => !params.projectScoped || !params.projectIds?.length
+            || params.projectIds.includes(normalizeProjectId(region.semrush_project_id))),
         topics: promptTopics,
         categories: transformCategoriesToFilterDimensions(rawTopics),
         page_intents: transformIntentsToFilterDimensions(rawTopics),
@@ -860,12 +873,13 @@ export function createElementsService(transport, log) {
 
     /**
      * Fetches one page of brand-wide or one owned market's Brand Claims executions.
-     * The controller resolves ownership; this layer makes exactly one combined-element call,
-     * validates the returned slice, and derives pagination from explicit upstream rowCount.
+     * The controller resolves ownership. V1 reads one workspace/market page;
+     * v2 counts mapped projects and reads their intersecting pagination windows.
      *
      * @param {string} workspaceId - Server-resolved Semrush sub-workspace UUID.
      * @param {object} params
      * @param {string} [params.projectId] - Server-resolved project; omitted for brand scope.
+     * @param {string[]} [params.projectIds] - Server-resolved v2 brand project allowlist.
      * @param {string} params.date - Exact selected execution date (YYYY-MM-DD).
      * @param {number} params.offset - Non-negative row offset.
      * @param {number} params.pageSize - Page size in 1..500.
@@ -873,12 +887,102 @@ export function createElementsService(transport, log) {
      */
     async getResponseFeed(workspaceId, {
       projectId,
+      projectIds,
       date,
       offset = 0,
       pageSize = DEFAULT_BRAND_CLAIMS_PAGE_SIZE,
       maxUpstreamBytes = BRAND_CLAIMS_UPSTREAM_MAX_BYTES,
       timeoutMs = BRAND_CLAIMS_TIMEOUT_MS,
+      projectCounts = new Map(),
     }) {
+      if (projectIds !== undefined) {
+        if (!Array.isArray(projectIds) || !projectIds.length
+          || projectIds.some((id) => !hasText(id))) {
+          throw new ElementsTransportError(502, 'Brand Claims requires mapped project identifiers');
+        }
+        const deadline = Date.now() + timeoutMs;
+        const remaining = () => {
+          const milliseconds = deadline - Date.now();
+          if (milliseconds <= 0) {
+            throw new ElementsTransportError(503, 'Brand Claims project query time budget exceeded');
+          }
+          return milliseconds;
+        };
+        const ids = [...new Set(projectIds.map((id) => id.toLowerCase()))].sort();
+        const counts = await mapWithConcurrency(
+          ids,
+          BRAND_CLAIMS_DISCOVERY_CONCURRENCY,
+          async (id) => {
+            if (!projectCounts.has(id)) {
+              projectCounts.set(id, {
+                projectId: id,
+                ...await service.getResponseFeed(workspaceId, {
+                  projectId: id, date, pageSize: 1, maxUpstreamBytes, timeoutMs: remaining(),
+                }),
+              });
+            }
+            return projectCounts.get(id);
+          },
+        );
+        const rowCount = counts.reduce((total, result) => total + result.page.rowCount, 0);
+        let skip = offset;
+        let slots = pageSize;
+        const slices = [];
+        for (const result of counts) {
+          if (skip >= result.page.rowCount) {
+            skip -= result.page.rowCount;
+          } else {
+            const limit = Math.min(slots, result.page.rowCount - skip);
+            if (limit > 0) {
+              slices.push({ result, offset: skip, pageSize: limit });
+            }
+            skip = 0;
+            slots -= limit;
+            if (slots === 0) {
+              break;
+            }
+          }
+        }
+        const pages = await mapWithConcurrency(
+          slices,
+          BRAND_CLAIMS_DISCOVERY_CONCURRENCY,
+          async (slice) => {
+            const result = slice.offset === 0 && slice.pageSize === 1
+              ? slice.result
+              : await service.getResponseFeed(workspaceId, {
+                projectId: slice.result.projectId,
+                date,
+                offset: slice.offset,
+                pageSize: slice.pageSize,
+                maxUpstreamBytes,
+                timeoutMs: remaining(),
+              });
+            if (result.page.rowCount !== slice.result.page.rowCount) {
+              throw new ElementsTransportError(502, 'Brand Claims project count changed during pagination');
+            }
+            if (result.data.length !== slice.pageSize) {
+              throw new ElementsTransportError(502, 'Incomplete Brand Claims project pagination');
+            }
+            return result.data;
+          },
+        );
+        const data = pages.flat();
+        const consumed = offset + data.length;
+        const expected = Math.min(pageSize, Math.max(0, rowCount - offset));
+        if (data.length !== expected) {
+          throw new ElementsTransportError(502, 'Malformed Brand Claims project pagination');
+        }
+        return {
+          data,
+          page: {
+            offset,
+            pageSize,
+            returned: data.length,
+            rowCount,
+            nextOffset: consumed < rowCount ? consumed : null,
+          },
+        };
+      }
       const raw = await transport.fetchElement(
         workspaceId,
         ELEMENT_IDS.BRAND_CLAIMS_RESPONSES,
@@ -921,7 +1025,8 @@ export function createElementsService(transport, log) {
       };
     },
     async getLatestResponseFeed(workspaceId, {
-      projectIds, maxUpstreamBytes = BRAND_CLAIMS_UPSTREAM_MAX_BYTES,
+      projectIds, maxUpstreamBytes = BRAND_CLAIMS_UPSTREAM_MAX_BYTES, projectScoped = false,
+      includeRunIds = true,
     }) {
       const owned = new Set(projectIds);
       if (owned.size > BRAND_CLAIMS_DISCOVERY_MAX_PROJECTS) {
@@ -978,8 +1083,12 @@ export function createElementsService(transport, log) {
       if (!date) {
         return null;
       }
+      if (!includeRunIds) {
+        return { date };
+      }
       const runIds = new Set();
       const projectRuns = new Map();
+      const projectCounts = new Map();
       const latestProjects = new Set([...owned].filter((_, index) => dates[index] === date));
       let offset = 0;
       let expectedCount;
@@ -991,6 +1100,7 @@ export function createElementsService(transport, log) {
           pageSize: BRAND_CLAIMS_DISCOVERY_PAGE_SIZE,
           maxUpstreamBytes,
           timeoutMs: remaining(),
+          ...(projectScoped && { projectIds: [...owned], projectCounts }),
         });
         if (result.page.rowCount > BRAND_CLAIMS_DISCOVERY_MAX_ROWS
           || (expectedCount !== undefined && result.page.rowCount !== expectedCount)) {

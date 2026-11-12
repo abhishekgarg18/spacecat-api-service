@@ -16,6 +16,8 @@ import { createHash } from 'node:crypto';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { createSerenityTransport } from '../rest-transport.js';
+import { validateQueuedProjectWorkspace } from '../queued-project-workspace.js';
+import { scopeBrandProjectTransport } from '../project-workspace.js';
 import {
   createAndEnqueueJob,
   exchangeAndPersistPromiseToken,
@@ -39,6 +41,7 @@ import {
 import { confirmPublished, publishConfirmationDeadline } from './classify-prompts-job.js';
 import { DIMENSION, GENERATED_PROMPT_SOURCE_VALUE, ORIGIN_VALUE } from '../prompt-tags.js';
 import { ERROR_CODES } from '../errors.js';
+import { ErrorWithStatusCode } from '../../utils.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -420,8 +423,25 @@ export async function enqueueSemrushMarketGeneration(context, params) {
 export async function semrushMarketGenerationHandler(context, job, _accessToken, deps = {}) {
   const { log } = context;
   const invokeDrs = deps.invokeDrs ?? invokeDrsGeneration;
-  const buildTransport = deps.buildTransport
-    ?? ((args) => createSerenityTransport(args));
+  const buildTransport = async (args) => {
+    const transport = (deps.buildTransport ?? createSerenityTransport)(args);
+    try {
+      const target = await validateQueuedProjectWorkspace(context, job.getMetadata(), transport);
+      return target.serenityV2
+        ? await scopeBrandProjectTransport(
+          context,
+          job.getMetadata().brandId,
+          target.workspaceId,
+          transport,
+        )
+        : transport;
+    } catch (error) {
+      if (error instanceof ErrorWithStatusCode && error.status === 503) {
+        throw retryableJobError('Project job dependency is temporarily unavailable', error);
+      }
+      throw error;
+    }
+  };
 
   let metadata = job.getMetadata() ?? {};
   if (metadata.operationId) {
@@ -472,7 +492,7 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
 
   if (metadata.requiresInitialInventory && !metadata.generatedBatch) {
     const token = await exchangeAndPersistPromiseToken(context, job);
-    const inventoryTransport = buildTransport({ env: context.env, imsToken: token });
+    const inventoryTransport = await buildTransport({ env: context.env, imsToken: token });
     const project = await resolveProject(
       inventoryTransport,
       workspaceId,
@@ -546,7 +566,7 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
 
   // ---- Phase 2: exchange write token AFTER DRS, then write ----------------
   const accessToken = await exchangeAndPersistPromiseToken(context, job);
-  const transport = buildTransport({ env: context.env, imsToken: accessToken });
+  const transport = await buildTransport({ env: context.env, imsToken: accessToken });
   const readPublished = async () => {
     const checkpoint = job.getMetadata();
     const candidates = checkpoint?.writeCandidates;

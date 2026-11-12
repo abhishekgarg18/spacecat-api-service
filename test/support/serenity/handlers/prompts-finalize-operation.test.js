@@ -14,7 +14,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { createFinalizeOperation } from '../../../../src/support/serenity/handlers/prompts-finalize-operation.js';
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
-import { handleFinalizePrompts } from '../../../../src/support/serenity/handlers/prompts-finalize.js';
+import { handleFinalizePromptsSubworkspace } from '../../../../src/support/serenity/handlers/prompts-finalize.js';
 import { ERROR_CODES } from '../../../../src/support/serenity/errors.js';
 
 describe('keyed prompt finalize operations', () => {
@@ -338,14 +338,13 @@ describe('keyed prompt finalize operations', () => {
       }
       return { status: 'done', started_at: transport.publishProject.callCount ? newStart : oldStart };
     });
-    const result = await handleFinalizePrompts(transport, {
-      BrandSemrushProject: {
-        allByBrandId: sandbox.stub().resolves([
-          { getGeoTargetId: () => 2840, getLanguageCode: () => 'en', getSemrushProjectId: () => 'blocked' },
-          { getGeoTargetId: () => 2826, getLanguageCode: () => 'en', getSemrushProjectId: () => 'healthy' },
-        ]),
-      },
-    }, 'brand', 'workspace', { slices }, log, { finalizeProject });
+    transport.listProjects = sandbox.stub().resolves({
+      items: slices.map((slice, index) => ({
+        id: index === 0 ? 'blocked' : 'healthy',
+        settings: { ai: { location: { id: slice.geoTargetId }, language: { name: 'en' } } },
+      })),
+    });
+    const result = await handleFinalizePromptsSubworkspace(transport, 'workspace', { slices }, log, { finalizeProject });
     expect(result.slices[0]).to.include({ outcome: 'failed' });
     expect(result.slices[1]).to.include({ outcome: 'published', publishStatus: 'done' });
     expect(transport.publishProject.callCount).to.equal(1);
@@ -366,15 +365,13 @@ describe('keyed prompt finalize operations', () => {
         throw new SerenityTransportError(409, 'running');
       }
     });
-    const result = await handleFinalizePrompts(transport, {
-      BrandSemrushProject: {
-        allByBrandId: sandbox.stub().resolves(slices.map((slice, index) => ({
-          getGeoTargetId: () => slice.geoTargetId,
-          getLanguageCode: () => 'en',
-          getSemrushProjectId: () => (index === 0 ? 'blocked' : 'healthy'),
-        }))),
-      },
-    }, 'brand', 'workspace', { slices }, log, { finalizeProject });
+    transport.listProjects = sandbox.stub().resolves({
+      items: slices.map((slice, index) => ({
+        id: index === 0 ? 'blocked' : 'healthy',
+        settings: { ai: { location: { id: slice.geoTargetId }, language: { name: 'en' } } },
+      })),
+    });
+    const result = await handleFinalizePromptsSubworkspace(transport, 'workspace', { slices }, log, { finalizeProject });
     expect(result.slices).to.have.length(2);
     expect(result.slices.map((slice) => slice.outcome)).to.deep.equal(['pending', 'pending']);
     expect([...rows.values()].filter((row) => row.phase === 'accepted')).to.have.length(1);
@@ -400,18 +397,15 @@ describe('keyed prompt finalize operations', () => {
       return { status: 'done', started_at: started.has(projectId) ? newStart : baseline };
     });
     const finalizeProject = await createFinalizeOperation(context, { ...params, slices });
-    const dataAccess = {
-      BrandSemrushProject: {
-        allByBrandId: sandbox.stub().resolves(slices.map((slice, index) => ({
-          getGeoTargetId: () => slice.geoTargetId,
-          getLanguageCode: () => 'en',
-          getSemrushProjectId: () => (index === 0 ? 'blocked' : 'healthy'),
-        }))),
-      },
-    };
-    const result = await handleFinalizePrompts(transport, dataAccess, 'brand', 'workspace', { slices }, log, { finalizeProject });
+    transport.listProjects = sandbox.stub().resolves({
+      items: slices.map((slice, index) => ({
+        id: index === 0 ? 'blocked' : 'healthy',
+        settings: { ai: { location: { id: slice.geoTargetId }, language: { name: 'en' } } },
+      })),
+    });
+    const result = await handleFinalizePromptsSubworkspace(transport, 'workspace', { slices }, log, { finalizeProject });
     expect(result.slices.map((slice) => slice.outcome)).to.deep.equal(['pending', 'published']);
-    const replay = await handleFinalizePrompts(transport, dataAccess, 'brand', 'workspace', { slices }, log, { finalizeProject });
+    const replay = await handleFinalizePromptsSubworkspace(transport, 'workspace', { slices }, log, { finalizeProject });
     expect(replay.slices.map((slice) => slice.outcome)).to.deep.equal(['pending', 'published']);
     expect(transport.publishProject.callCount).to.equal(2);
   });

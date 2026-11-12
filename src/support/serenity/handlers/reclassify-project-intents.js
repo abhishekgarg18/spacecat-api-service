@@ -152,6 +152,8 @@ function runScope(metadata) {
   return {
     mode: RECLASSIFY_PROJECT_MODE,
     brandId: metadata.brandId,
+    orgId: metadata.orgId,
+    serenityV2: metadata.serenityV2,
     workspaceId: metadata.workspaceId,
     projectId: metadata.projectId,
     runId: metadata.runId,
@@ -397,7 +399,10 @@ async function ensureContinuation(context, parentMetadata, childJobId, childMeta
     throw retryableJobError('Continuation lookup failed', error);
   }
   if (existing) {
-    if (!sameScope(existing.getMetadata?.(), childMetadata)) {
+    const existingMetadata = existing.getMetadata?.();
+    if (!sameScope(existingMetadata, childMetadata)
+      || existingMetadata?.orgId !== childMetadata.orgId
+      || existingMetadata?.serenityV2 !== childMetadata.serenityV2) {
       throw codedError('RECLASSIFY_SCOPE_CONFLICT', 'The continuation id is bound to another run');
     }
     if (existing.getStatus() === 'IN_PROGRESS') {

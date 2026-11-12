@@ -36,7 +36,7 @@ import {
 import { SerenityTransportError as RealSerenityTransportError } from '../../src/support/serenity/serenity-transport-error.js';
 import { StateLayerUnavailableError } from '../../src/support/state-layer-unavailable-error.js';
 import { assertCreatePromptTagLimits } from '../../src/support/serenity/handlers/prompts.js';
-import { handleDeleteMarket as realHandleDeleteMarket } from '../../src/support/serenity/handlers/markets.js';
+import { handleDeleteMarketSubworkspace as realHandleDeleteMarket } from '../../src/support/serenity/handlers/markets-subworkspace.js';
 import { claimClientCsvImportAlert } from '../../src/support/serenity/csv-import-alert-claim.js';
 import { createAlertStore } from '../support/serenity/csv-import-alert-store.js';
 
@@ -115,6 +115,7 @@ function fakeContext({
   promiseAudience = undefined,
   headers = {},
   multipartFormData = undefined,
+  projectIds = [],
 } = {}) {
   return {
     env,
@@ -135,7 +136,17 @@ function fakeContext({
       services: {
         // No brand row: the on-request repair lookup reads a brand with no failed pointer.
         postgrestClient: {
-          from: () => ({
+          from: (table) => (table === 'brand_to_semrush_projects' ? {
+            select() { return this; },
+            eq() { return this; },
+            is() { return this; },
+            then(resolve) {
+              return Promise.resolve({
+                data: projectIds.map((id) => ({ semrush_project_id: id })),
+                error: null,
+              }).then(resolve);
+            },
+          } : {
             select: () => ({
               eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
             }),
@@ -166,18 +177,6 @@ async function readBody(response) {
 
 describe('SerenityController', () => {
   const handlerNames = [
-    'handleListPrompts',
-    'handleCreatePrompts',
-    'handleUpdatePrompt',
-    'handleBulkDeletePrompts',
-    'handleListMarkets',
-    'handleGetMarket',
-    'handleCreateMarket',
-    'handleDeleteMarket',
-    'handleListTags',
-    'handleSearchTags',
-    'handleListModels',
-    'handleUpdateModels',
     'listGlobalModelCatalog',
     'listLanguageCatalog',
     'getOrgPromptUsage',
@@ -193,17 +192,11 @@ describe('SerenityController', () => {
     'handleCreatePromptsSubworkspace',
     'handleUpdatePromptSubworkspace',
     'handleBulkDeletePromptsSubworkspace',
-    'handleFinalizePrompts',
     'handleFinalizePromptsSubworkspace',
-    'handleCreateTag',
     'handleCreateTagSubworkspace',
-    'handleUpdateTag',
     'handleUpdateTagSubworkspace',
-    'handleDeleteTag',
     'handleDeleteTagSubworkspace',
-    'handleTagImpact',
     'handleTagImpactSubworkspace',
-    'handleBulkTags',
     'handleBulkTagsSubworkspace',
   ];
   let handlers;
@@ -215,8 +208,10 @@ describe('SerenityController', () => {
   let resolveWorkspaceIdStub;
   let resolveBrandWorkspaceStub;
   let isSerenityActiveStub;
+  let isSerenityV2ActiveStub;
   let isTagMultiDimensionActiveStub;
   let createTransportStub;
+  let validateProjectWorkspaceStub;
   let getBrandIdentityStub;
   let getBrandAliasesStub;
   let getBrandUrlSourcesStub;
@@ -254,6 +249,9 @@ describe('SerenityController', () => {
     (...args) => handlers[name](...args),
   ]));
   const controllerMocks = {
+    '../../src/support/serenity/project-workspace.js': {
+      validateProjectWorkspace: callCurrent(() => validateProjectWorkspaceStub),
+    },
     '../../src/support/data-access.js': {
       createWriterDataAccess: (ctx) => ctx.writerDataAccess ?? ctx.dataAccess,
       createWriterPostgrestClient: (ctx) => ctx.writerClient
@@ -270,20 +268,9 @@ describe('SerenityController', () => {
       BrandNotProvisionedError,
     },
     '../../src/support/serenity/handlers/prompts.js': {
-      handleListPrompts: handlerDelegates.handleListPrompts,
-      handleCreatePrompts: handlerDelegates.handleCreatePrompts,
-      handleUpdatePrompt: handlerDelegates.handleUpdatePrompt,
-      handleBulkDeletePrompts: handlerDelegates.handleBulkDeletePrompts,
       assertCreatePromptTagLimits,
     },
     '../../src/support/serenity/handlers/markets.js': {
-      handleListMarkets: handlerDelegates.handleListMarkets,
-      handleGetMarket: handlerDelegates.handleGetMarket,
-      handleCreateMarket: handlerDelegates.handleCreateMarket,
-      handleDeleteMarket: handlerDelegates.handleDeleteMarket,
-      handleListTags: handlerDelegates.handleListTags,
-      handleListModels: handlerDelegates.handleListModels,
-      handleUpdateModels: handlerDelegates.handleUpdateModels,
       listGlobalModelCatalog: handlerDelegates.listGlobalModelCatalog,
       listLanguageCatalog: handlerDelegates.listLanguageCatalog,
     },
@@ -303,24 +290,18 @@ describe('SerenityController', () => {
       handleBulkDeletePromptsSubworkspace: handlerDelegates.handleBulkDeletePromptsSubworkspace,
     },
     '../../src/support/serenity/handlers/prompts-finalize.js': {
-      handleFinalizePrompts: handlerDelegates.handleFinalizePrompts,
       handleFinalizePromptsSubworkspace: handlerDelegates.handleFinalizePromptsSubworkspace,
     },
     '../../src/support/serenity/handlers/prompt-usage.js': {
       getOrgPromptUsage: handlerDelegates.getOrgPromptUsage,
     },
     '../../src/support/serenity/handlers/tags.js': {
-      handleCreateTag: handlerDelegates.handleCreateTag,
       handleCreateTagSubworkspace: handlerDelegates.handleCreateTagSubworkspace,
-      handleUpdateTag: handlerDelegates.handleUpdateTag,
       handleUpdateTagSubworkspace: handlerDelegates.handleUpdateTagSubworkspace,
-      handleDeleteTag: handlerDelegates.handleDeleteTag,
       handleDeleteTagSubworkspace: handlerDelegates.handleDeleteTagSubworkspace,
-      handleTagImpact: handlerDelegates.handleTagImpact,
       handleTagImpactSubworkspace: handlerDelegates.handleTagImpactSubworkspace,
     },
     '../../src/support/serenity/handlers/tag-search.js': {
-      handleSearchTags: handlerDelegates.handleSearchTags,
       handleSearchTagsSubworkspace: handlerDelegates.handleSearchTagsSubworkspace,
     },
     '../../src/support/serenity/workspace-lifecycle.js': {
@@ -329,6 +310,7 @@ describe('SerenityController', () => {
     },
     '../../src/support/serenity/serenity-active.js': {
       isSerenityActiveForBrand: callCurrent(() => isSerenityActiveStub),
+      isSerenityV2ActiveForOrg: callCurrent(() => isSerenityV2ActiveStub),
       isTagMultiDimensionActiveForBrand: callCurrent(() => isTagMultiDimensionActiveStub),
     },
     '../../src/support/access-control-util.js': {
@@ -430,7 +412,6 @@ describe('SerenityController', () => {
     '../../src/support/serenity/handlers/bulk-tags-job.js': {
       BULK_TAGS_JOB_TYPE: 'serenity-bulk-tags',
       BULK_TAGS_PUBLIC_JOB_TYPE: 'bulkTags',
-      handleBulkTags: handlerDelegates.handleBulkTags,
       handleBulkTagsSubworkspace: handlerDelegates.handleBulkTagsSubworkspace,
       pageBulkFailures: (result) => result,
     },
@@ -447,16 +428,17 @@ describe('SerenityController', () => {
 
   beforeEach(() => {
     handlers = Object.fromEntries(handlerNames.map((name) => [name, sinon.stub()]));
+    validateProjectWorkspaceStub = sinon.stub().resolves();
     resolveWorkspaceIdStub = sinon.stub().resolves(WORKSPACE);
-    // Default: flat mode — existing assertions (handlers called with
-    // WORKSPACE) hold unchanged. Subworkspace-mode tests override this stub.
+    // Project operations always use a child workspace distinct from the root.
     resolveBrandWorkspaceStub = sinon.stub().resolves({
-      mode: 'flat', workspaceId: WORKSPACE, parentWorkspaceId: WORKSPACE,
+      mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent-workspace',
     });
     // Default: serenity active (org-wide LLMO/serenity flag ON) so every
     // existing assertion that drives a brand-level route reaches its handler.
     // The "serenity inactive" describe overrides this to false.
     isSerenityActiveStub = sinon.stub().resolves(true);
+    isSerenityV2ActiveStub = sinon.stub().resolves(false);
     // One brand-level flag (LLMO/serenity_tag_multi_dimension) gates BOTH
     // arbitrary-depth tag authoring and GET /serenity/tags/search.
     isTagMultiDimensionActiveStub = sinon.stub().resolves(true);
@@ -614,6 +596,25 @@ describe('SerenityController', () => {
         status: 'blocked', reason: 'async-disabled', retryable: false,
       });
       expect(maybeEnqueueMarketGenerationStub).to.not.have.been.called;
+    });
+
+    it('resolves starter recovery by its selected country and language in a multi-workspace v2 brand', async () => {
+      resolveBrandWorkspaceStub.callsFake(async (_ctx, _org, _brand, selection) => {
+        if (selection.geoTargetId !== 2840 || selection.languageCode !== 'en') {
+          throw new ErrorWithStatusCode('The operation has more than one project workspace', 409);
+        }
+        return {
+          mode: 'subworkspace', workspaceId: SUBWS, parentWorkspaceId: WORKSPACE, serenityV2: true,
+        };
+      });
+      validateProjectWorkspaceStub.resolves();
+      const ctx = recoveryContext({ projectIds: ['project-9'] });
+
+      const response = await call(ctx);
+
+      expect(response.status).to.equal(200);
+      expect(handlers.handleGetMarketSubworkspace).to.have.been.calledOnceWith(sinon.match.any, BRAND, SUBWS, 2840, 'en', sinon.match.any, ctx.dataAccess);
+      expect(validateProjectWorkspaceStub).to.have.been.calledOnce;
     });
 
     it('rejects an expired recovery token without attempting admission', async () => {
@@ -805,12 +806,12 @@ describe('SerenityController', () => {
     // is skipped so the handler runs (the Semrush mock ignores the forwarded
     // bearer). The Authorization header is still required (asserted below).
     it('lets a non-IMS caller through when SERENITY_ALLOW_NON_IMS_AUTH is set (reaches the handler, not 401)', async () => {
-      handlers.handleListPrompts.resolves({ items: [], total: 0 });
+      handlers.handleListPromptsSubworkspace.resolves({ items: [], total: 0 });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({ authType: 'jwt', env: { SERENITY_ALLOW_NON_IMS_AUTH: 'true' } });
       const response = await controller.listPrompts(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleListPrompts).to.have.been.calledOnce;
+      expect(handlers.handleListPromptsSubworkspace).to.have.been.calledOnce;
     });
 
     it('still 401s a non-IMS caller with the flag set but NO Authorization header', async () => {
@@ -845,7 +846,7 @@ describe('SerenityController', () => {
 
     describe('x-promise-token support', () => {
       it('exchanges x-promise-token for an IMS token and forwards it upstream, bypassing the IMS-type gate', async () => {
-        handlers.handleListPrompts.resolves({ items: [], total: 0 });
+        handlers.handleListPromptsSubworkspace.resolves({ items: [], total: 0 });
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         // Authorization carries a spacecat JWT (not IMS) — would 401 via
         // requireImsBearer alone, but the promise-token path never calls it.
@@ -861,7 +862,7 @@ describe('SerenityController', () => {
       });
 
       it('decodes a URI-encoded x-promise-token header before exchanging', async () => {
-        handlers.handleListPrompts.resolves({ items: [], total: 0 });
+        handlers.handleListPromptsSubworkspace.resolves({ items: [], total: 0 });
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         const ctx = fakeContext({ promiseToken: 'promise%20token%20xyz' });
         const response = await controller.listPrompts(ctx);
@@ -870,7 +871,7 @@ describe('SerenityController', () => {
       });
 
       it('falls back to the raw header value when it is not valid percent-encoding', async () => {
-        handlers.handleListPrompts.resolves({ items: [], total: 0 });
+        handlers.handleListPromptsSubworkspace.resolves({ items: [], total: 0 });
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         const ctx = fakeContext({ promiseToken: 'promise%zztoken' });
         const response = await controller.listPrompts(ctx);
@@ -893,7 +894,7 @@ describe('SerenityController', () => {
       });
 
       it('falls back to the Authorization bearer when x-promise-token is absent (existing behavior unchanged)', async () => {
-        handlers.handleListPrompts.resolves({ items: [], total: 0 });
+        handlers.handleListPromptsSubworkspace.resolves({ items: [], total: 0 });
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         const ctx = fakeContext({ bearer: 'ims-token-123' });
         const response = await controller.listPrompts(ctx);
@@ -1084,22 +1085,20 @@ describe('SerenityController', () => {
       });
     });
 
-    it('404s when the org has no semrush_workspace_id (flat mode, no parent)', async () => {
-      // Flat mode resolves the brand against the org parent workspace; when that
-      // is unset, resolveBrandWorkspace returns a null workspaceId → 404.
-      resolveBrandWorkspaceStub.resolves({ mode: 'flat', workspaceId: null, parentWorkspaceId: null });
+    it('refuses an unprovisioned brand without an organization workspace', async () => {
+      resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listPrompts(fakeContext());
-      expect(response.status).to.equal(404);
+      expect(response.status).to.equal(409);
     });
 
-    describe('flat-mode fence (LLMO-8443)', () => {
+    describe('missing project workspace', () => {
       const mutating = [
         'createPrompts', 'finalizePrompts', 'updatePrompt', 'bulkDeletePrompts',
         'bulkTagPrompts', 'createMarket', 'deleteMarket', 'createTag', 'updateTag',
         'deleteTag', 'updateModels',
       ];
-      const exempt = ['listPrompts', 'listMarkets', 'listTags', 'listModels', 'activate', 'deactivate'];
+      const reads = ['listPrompts', 'listMarkets', 'listTags', 'listModels'];
       const params = {
         semrushPromptId: '1', tagId: 't1', geoTargetId: '2840', languageCode: 'en',
       };
@@ -1112,16 +1111,22 @@ describe('SerenityController', () => {
 
           expect(response.status).to.equal(409);
           expect((await readBody(response)).error).to.equal('semrushProvisioningIncomplete');
-          expect(resolveBrandWorkspaceStub.firstCall.args[3].allowFlat).to.equal(false);
+          Object.values(handlers).forEach((handler) => {
+            expect(handler).to.not.have.been.called;
+          });
         });
       });
 
-      exempt.forEach((name) => {
-        it(`${name} keeps working flat (opts out of the fence)`, async () => {
+      reads.forEach((name) => {
+        it(`${name} refuses a missing child instead of using the root`, async () => {
+          resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND));
           const controller = SerenityController({ env: {} }, fakeLog(), {});
-          await controller[name](fakeContext({ params, data: {} }));
+          const response = await controller[name](fakeContext({ params, data: {} }));
 
-          expect(resolveBrandWorkspaceStub.firstCall.args[3].allowFlat).to.equal(true);
+          expect(response.status).to.equal(409);
+          Object.values(handlers).forEach((handler) => {
+            expect(handler).to.not.have.been.called;
+          });
         });
       });
     });
@@ -1153,12 +1158,12 @@ describe('SerenityController', () => {
     it('reaches the handler when serenity is active for the brand and a workspace resolves', async () => {
       // The happy-path composition: brand resolves ON (default stub) + a resolved
       // workspace ⇒ the route is served.
-      handlers.handleListPrompts.resolves({ items: [], total: 0 });
+      handlers.handleListPromptsSubworkspace.resolves({ items: [], total: 0 });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listPrompts(fakeContext());
       expect(response.status).to.equal(200);
       expect(isSerenityActiveStub).to.have.been.calledOnce;
-      expect(handlers.handleListPrompts).to.have.been.calledOnce;
+      expect(handlers.handleListPromptsSubworkspace).to.have.been.calledOnce;
     });
   });
 
@@ -1367,7 +1372,7 @@ describe('SerenityController', () => {
     it('uses a correlated server fallback only after an import handler returns a 5xx', async () => {
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
-      handlers.handleCreatePrompts.rejects(new Error('database failure'));
+      handlers.handleCreatePromptsSubworkspace.rejects(new Error('database failure'));
       const ctx = fakeContext({
         data: { prompts: [{ text: 'CSV-correlated prompt' }] },
       });
@@ -1392,7 +1397,7 @@ describe('SerenityController', () => {
     it('records resolved org and brand names on a server 5xx failure', async () => {
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
-      handlers.handleCreatePrompts.rejects(new Error('database failure'));
+      handlers.handleCreatePromptsSubworkspace.rejects(new Error('database failure'));
       const ctx = fakeContext({
         data: { prompts: [{ text: 'CSV-correlated prompt' }] },
       });
@@ -1416,7 +1421,7 @@ describe('SerenityController', () => {
     it('still records the server 5xx failure with IDs when name lookups fail', async () => {
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
-      handlers.handleCreatePrompts.rejects(new Error('database failure'));
+      handlers.handleCreatePromptsSubworkspace.rejects(new Error('database failure'));
       const ctx = fakeContext({
         data: { prompts: [{ text: 'CSV-correlated prompt' }] },
       });
@@ -1459,7 +1464,7 @@ describe('SerenityController', () => {
     it('correlates sync tag-list requests from the query without passing telemetry to the tag handler', async () => {
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
-      handlers.handleListTags.resolves({ items: [] });
+      handlers.handleListTagsSubworkspace.resolves({ items: [] });
       const ctx = fakeContext();
       ctx.request = {
         url: `https://api.example/v2/orgs/${ORG}/brands/${BRAND}/serenity/tags?geoTargetId=2840&languageCode=en&serenityImportOperation=12345678-1234-1234-1234-123456789012`,
@@ -1468,7 +1473,7 @@ describe('SerenityController', () => {
       const response = await controller.listTags(ctx);
 
       expect(response.status).to.equal(200);
-      expect(handlers.handleListTags.firstCall.args[4]).not.to.have.property('serenityImportOperation');
+      expect(handlers.handleListTagsSubworkspace.firstCall.args[2]).not.to.have.property('serenityImportOperation');
       const requestLog = log.info.getCalls().find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_REQUEST');
       expect(requestLog.args[1]).to.include({
         operationId: '12345678-1234-1234-1234-123456789012',
@@ -1481,7 +1486,7 @@ describe('SerenityController', () => {
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
       readFeatureFlagStub.resolves(false);
-      handlers.handleCreatePrompts.resolves({ created: [{ text: 'Manual prompt' }], updated: [], failed: [] });
+      handlers.handleCreatePromptsSubworkspace.resolves({ created: [{ text: 'Manual prompt' }], updated: [], failed: [] });
       const ctx = fakeContext({
         headers: { 'idempotency-key': '12345678-1234-1234-1234-123456789012' },
         data: { prompts: [{ text: 'Manual prompt' }] },
@@ -1533,7 +1538,7 @@ describe('SerenityController', () => {
     });
 
     it('listPrompts forwards parsed query (geoTargetId as int, page as int) to handleListPrompts', async () => {
-      handlers.handleListPrompts.resolves({
+      handlers.handleListPromptsSubworkspace.resolves({
         items: [], total: 0, page: 1, limit: 50,
       });
       const log = fakeLog();
@@ -1545,16 +1550,16 @@ describe('SerenityController', () => {
 
       await controller.listPrompts(ctx);
 
-      expect(handlers.handleListPrompts).to.have.been.calledOnce;
-      const { args } = handlers.handleListPrompts.firstCall;
-      expect(args[4]).to.include({
+      expect(handlers.handleListPromptsSubworkspace).to.have.been.calledOnce;
+      const { args } = handlers.handleListPromptsSubworkspace.firstCall;
+      expect(args[2]).to.include({
         geoTargetId: 2840, languageCode: 'en', page: 2,
       });
-      expect(args[5]).to.equal(log);
+      expect(args[3]).to.equal(log);
     });
 
     it('listPrompts coerces limit query param to integer and forwards it', async () => {
-      handlers.handleListPrompts.resolves({
+      handlers.handleListPromptsSubworkspace.resolves({
         items: [], total: 0, page: 1, limit: 25,
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1565,12 +1570,12 @@ describe('SerenityController', () => {
 
       await controller.listPrompts(ctx);
 
-      const { args } = handlers.handleListPrompts.firstCall;
-      expect(args[4]).to.include({ limit: 25 });
+      const { args } = handlers.handleListPromptsSubworkspace.firstCall;
+      expect(args[2]).to.include({ limit: 25 });
     });
 
     it('listPrompts forwards null when limit query param is unparseable', async () => {
-      handlers.handleListPrompts.resolves({
+      handlers.handleListPromptsSubworkspace.resolves({
         items: [], total: 0, page: 1, limit: 50,
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1581,12 +1586,12 @@ describe('SerenityController', () => {
 
       await controller.listPrompts(ctx);
 
-      const { args } = handlers.handleListPrompts.firstCall;
-      expect(args[4].limit).to.equal(null);
+      const { args } = handlers.handleListPromptsSubworkspace.firstCall;
+      expect(args[2].limit).to.equal(null);
     });
 
     it('listPrompts collects repeated tagIds query keys into an array', async () => {
-      handlers.handleListPrompts.resolves({
+      handlers.handleListPromptsSubworkspace.resolves({
         items: [], total: 0, page: 1, limit: 50,
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1597,12 +1602,12 @@ describe('SerenityController', () => {
 
       await controller.listPrompts(ctx);
 
-      const { args } = handlers.handleListPrompts.firstCall;
-      expect(args[4].tagIds).to.deep.equal(['t-1', 't-2']);
+      const { args } = handlers.handleListPromptsSubworkspace.firstCall;
+      expect(args[2].tagIds).to.deep.equal(['t-1', 't-2']);
     });
 
     it('listPrompts omits tagIds when no tagIds query key is present', async () => {
-      handlers.handleListPrompts.resolves({
+      handlers.handleListPromptsSubworkspace.resolves({
         items: [], total: 0, page: 1, limit: 50,
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1613,8 +1618,8 @@ describe('SerenityController', () => {
 
       await controller.listPrompts(ctx);
 
-      const { args } = handlers.handleListPrompts.firstCall;
-      expect(args[4]).to.not.have.property('tagIds');
+      const { args } = handlers.handleListPromptsSubworkspace.firstCall;
+      expect(args[2]).to.not.have.property('tagIds');
     });
 
     it('updatePrompt requires :semrushPromptId path param', async () => {
@@ -1624,38 +1629,35 @@ describe('SerenityController', () => {
     });
 
     it('updatePrompt forwards semrushPromptId from path to handleUpdatePrompt', async () => {
-      handlers.handleUpdatePrompt.resolves({ status: 200, body: { semrushPromptId: 'new-sem' } });
+      handlers.handleUpdatePromptSubworkspace.resolves({ status: 200, body: { semrushPromptId: 'new-sem' } });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.updatePrompt(fakeContext({
         params: { semrushPromptId: 'sem-1' },
         data: { geoTargetId: 2840, languageCode: 'en', text: 'next' },
       }));
       expect(response.status).to.equal(200);
-      expect(handlers.handleUpdatePrompt.firstCall.args[4]).to.equal('sem-1');
+      expect(handlers.handleUpdatePromptSubworkspace.firstCall.args[2]).to.equal('sem-1');
     });
 
     it('deleteMarket forwards the path slice params to handleDeleteMarket', async () => {
-      handlers.handleDeleteMarket.resolves({ status: 204 });
+      handlers.handleDeleteMarketSubworkspace.resolves({ status: 204 });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.deleteMarket(fakeContext({
         params: { geoTargetId: '2840', languageCode: 'EN' },
       }));
       expect(response.status).to.equal(204);
-      const { args } = handlers.handleDeleteMarket.firstCall;
-      expect(args[4]).to.equal(2840);
-      expect(args[5]).to.equal('en');
+      const { args } = handlers.handleDeleteMarketSubworkspace.firstCall;
+      expect(args[2]).to.equal(2840);
+      expect(args[3]).to.equal('en');
     });
 
     it('deleteMarket records one market deletion row for a counted delete and keeps the empty 204', async () => {
-      handlers.handleDeleteMarket.callsFake(async (...args) => {
-        await args[7].afterDelete('project-1', 23);
-        return {
-          status: 204,
-          deletedSiteId: null,
-          semrushProjectId: 'project-1',
-          promptCount: 23,
-          alreadyGone: false,
-        };
+      handlers.handleDeleteMarketSubworkspace.resolves({
+        status: 204,
+        deletedSiteId: null,
+        semrushProjectId: 'project-1',
+        promptCount: 23,
+        alreadyGone: false,
       });
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
@@ -1665,8 +1667,9 @@ describe('SerenityController', () => {
 
       expect(response.status).to.equal(204);
       expect(await readBody(response)).to.equal(null);
-      expect(handlers.handleDeleteMarket.firstCall.args[7]).to.include({ organizationId: ORG });
-      expect(handlers.handleDeleteMarket.firstCall.args[7].afterDelete).to.be.a('function');
+      expect(handlers.handleDeleteMarketSubworkspace.firstCall.args[5]).to.include({
+        organizationId: ORG,
+      });
       expect(recordPromptDeletionsStub).to.have.been.calledOnceWithExactly(
         ctx.dataAccess.services.postgrestClient,
         [{
@@ -1686,11 +1689,8 @@ describe('SerenityController', () => {
     });
 
     it('deleteMarket maps a resolved callerId onto deleted_by', async () => {
-      handlers.handleDeleteMarket.callsFake(async (...args) => {
-        await args[7].afterDelete('project-1', 0);
-        return {
-          status: 204, deletedSiteId: null, semrushProjectId: 'project-1', promptCount: 0, alreadyGone: false,
-        };
+      handlers.handleDeleteMarketSubworkspace.resolves({
+        status: 204, deletedSiteId: null, semrushProjectId: 'project-1', promptCount: 0, alreadyGone: false,
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({ params: { geoTargetId: '2840', languageCode: 'en' } });
@@ -1709,7 +1709,9 @@ describe('SerenityController', () => {
       ['an uncounted delete', { semrushProjectId: 'project-1', promptCount: null, alreadyGone: false }],
     ].forEach(([label, fields]) => {
       it(`deleteMarket writes no deletion row for ${label}`, async () => {
-        handlers.handleDeleteMarket.resolves({ status: 204, deletedSiteId: null, ...fields });
+        handlers.handleDeleteMarketSubworkspace.resolves({
+          status: 204, deletedSiteId: null, ...fields,
+        });
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         const response = await controller.deleteMarket(fakeContext({
           params: { geoTargetId: '2840', languageCode: 'en' },
@@ -1719,13 +1721,19 @@ describe('SerenityController', () => {
       });
     });
 
-    it('deleteMarket records before mapping cleanup fails and skips a retry that finds upstream gone', async () => {
-      handlers.handleDeleteMarket.callsFake(realHandleDeleteMarket);
+    it('deleteMarket retains the count when mapping cleanup fails and skips a gone retry', async () => {
+      handlers.handleDeleteMarketSubworkspace.callsFake(realHandleDeleteMarket);
       const remove = sinon.stub();
       remove.onFirstCall().rejects(new Error('db down'));
       remove.onSecondCall().resolves();
-      const row = { getSemrushProjectId: () => 'project-1', remove };
+      const row = { setDeletedAt: sinon.stub(), save: remove };
       const transport = {
+        listProjects: sinon.stub().resolves({
+          items: [{
+            id: 'project-1',
+            settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } },
+          }],
+        }),
         listPromptsByTags: sinon.stub().resolves({ items: [], total: 23 }),
         deleteProject: sinon.stub(),
       };
@@ -1733,17 +1741,19 @@ describe('SerenityController', () => {
       transport.deleteProject.onSecondCall().rejects(new RealSerenityTransportError(404, 'gone'));
       createTransportStub.returns(transport);
       const ctx = fakeContext({ params: { geoTargetId: '2840', languageCode: 'en' } });
-      ctx.dataAccess.BrandSemrushProject = { findBySlice: sinon.stub().resolves(row) };
+      ctx.dataAccess.BrandSemrushProject = {
+        findBySemrushProjectId: sinon.stub().resolves(row),
+      };
       const controller = SerenityController({ env: {} }, fakeLog(), {});
 
       const first = await controller.deleteMarket(ctx);
 
-      expect(first.status).to.equal(500);
+      expect(first.status).to.equal(204);
       expect(recordPromptDeletionsStub).to.have.been.calledOnce;
       expect(recordPromptDeletionsStub.firstCall.args[1][0]).to.include({
         semrush_project_id: 'project-1', prompt_count: 23, reason: 'market',
       });
-      expect(recordPromptDeletionsStub).to.have.been.calledBefore(remove);
+      expect(remove).to.have.been.calledOnce;
 
       const retry = await controller.deleteMarket(ctx);
 
@@ -1754,11 +1764,8 @@ describe('SerenityController', () => {
 
     it('deleteMarket keeps the 204 when the deletion-ledger write fails', async () => {
       recordPromptDeletionsStub.resolves(null);
-      handlers.handleDeleteMarket.callsFake(async (...args) => {
-        await args[7].afterDelete('project-1', 3);
-        return {
-          status: 204, deletedSiteId: null, semrushProjectId: 'project-1', promptCount: 3, alreadyGone: false,
-        };
+      handlers.handleDeleteMarketSubworkspace.resolves({
+        status: 204, deletedSiteId: null, semrushProjectId: 'project-1', promptCount: 3, alreadyGone: false,
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.deleteMarket(fakeContext({
@@ -1773,7 +1780,7 @@ describe('SerenityController', () => {
     // strict /^\d+$/ regex; non-digit suffixes must surface as null so the
     // handler returns 400 instead of resolving to (2840, en).
     it('deleteMarket null-routes a non-digit geoTargetId (e.g. "2840abc") to the handler', async () => {
-      handlers.handleDeleteMarket.rejects(
+      handlers.handleDeleteMarketSubworkspace.rejects(
         new ErrorWithStatusCode('geoTargetId must be a positive integer', 400),
       );
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1781,12 +1788,12 @@ describe('SerenityController', () => {
         params: { geoTargetId: '2840abc', languageCode: 'en' },
       }));
       expect(response.status).to.equal(400);
-      const { args } = handlers.handleDeleteMarket.firstCall;
-      expect(args[4]).to.equal(null);
+      const { args } = handlers.handleDeleteMarketSubworkspace.firstCall;
+      expect(args[2]).to.equal(null);
     });
 
     it('deleteMarket forwards null for an empty geoTargetId path segment', async () => {
-      handlers.handleDeleteMarket.rejects(
+      handlers.handleDeleteMarketSubworkspace.rejects(
         new ErrorWithStatusCode('geoTargetId must be a positive integer', 400),
       );
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1794,12 +1801,12 @@ describe('SerenityController', () => {
         params: { geoTargetId: '', languageCode: 'en' },
       }));
       expect(response.status).to.equal(400);
-      const { args } = handlers.handleDeleteMarket.firstCall;
-      expect(args[4]).to.equal(null);
+      const { args } = handlers.handleDeleteMarketSubworkspace.firstCall;
+      expect(args[2]).to.equal(null);
     });
 
     it('deleteMarket forwards null for an empty languageCode path segment', async () => {
-      handlers.handleDeleteMarket.rejects(
+      handlers.handleDeleteMarketSubworkspace.rejects(
         new ErrorWithStatusCode('languageCode must match', 400),
       );
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1807,8 +1814,8 @@ describe('SerenityController', () => {
         params: { geoTargetId: '2840', languageCode: '' },
       }));
       expect(response.status).to.equal(400);
-      const { args } = handlers.handleDeleteMarket.firstCall;
-      expect(args[5]).to.equal(null);
+      const { args } = handlers.handleDeleteMarketSubworkspace.firstCall;
+      expect(args[3]).to.equal(null);
     });
 
     // '0' is a distinct code path from '2840abc' (regex-reject at the
@@ -1817,7 +1824,7 @@ describe('SerenityController', () => {
     // to the handler. The handler's normalizeGeoTargetId(0) returns null
     // because the OpenAPI contract declares `minimum: 1`, surfacing as a 400.
     it('deleteMarket forwards 0 through to the handler (handler rejects via positive-integer guard)', async () => {
-      handlers.handleDeleteMarket.rejects(
+      handlers.handleDeleteMarketSubworkspace.rejects(
         new ErrorWithStatusCode('geoTargetId must be a positive integer', 400),
       );
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1825,12 +1832,12 @@ describe('SerenityController', () => {
         params: { geoTargetId: '0', languageCode: 'en' },
       }));
       expect(response.status).to.equal(400);
-      const { args } = handlers.handleDeleteMarket.firstCall;
-      expect(args[4]).to.equal(0);
+      const { args } = handlers.handleDeleteMarketSubworkspace.firstCall;
+      expect(args[2]).to.equal(0);
     });
 
     it('listMarkets returns the handler result wrapped in ok()', async () => {
-      handlers.handleListMarkets.resolves({ items: [{ brandId: BRAND, geoTargetId: 2840, languageCode: 'en' }] });
+      handlers.handleListMarketsSubworkspace.resolves({ items: [{ brandId: BRAND, geoTargetId: 2840, languageCode: 'en' }] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(200);
@@ -1839,7 +1846,7 @@ describe('SerenityController', () => {
     });
 
     it('getMarket forwards the path slice params to handleGetMarket and wraps the result in ok()', async () => {
-      handlers.handleGetMarket.resolves({
+      handlers.handleGetMarketSubworkspace.resolves({
         brandId: BRAND,
         geoTargetId: 2840,
         languageCode: 'en',
@@ -1852,17 +1859,17 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(200);
       const body = await readBody(response);
       expect(body.semrushProjectId).to.equal('proj-us-en');
-      const { args } = handlers.handleGetMarket.firstCall;
+      const { args } = handlers.handleGetMarketSubworkspace.firstCall;
       // Slice forwarded as (geoTargetId:int, languageCode:lowercased).
-      expect(args[2]).to.equal(2840);
-      expect(args[3]).to.equal('en');
+      expect(args[3]).to.equal(2840);
+      expect(args[4]).to.equal('en');
     });
 
     // Same strict /^\d+$/ guard as deleteMarket: a non-digit suffix must
     // surface as null so the handler 400s rather than resolving the legit
     // (2840, en) slice.
     it('getMarket null-routes a non-digit geoTargetId (e.g. "2840abc") to the handler', async () => {
-      handlers.handleGetMarket.rejects(
+      handlers.handleGetMarketSubworkspace.rejects(
         new ErrorWithStatusCode('geoTargetId must be a positive integer', 400),
       );
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1870,13 +1877,13 @@ describe('SerenityController', () => {
         params: { geoTargetId: '2840abc', languageCode: 'en' },
       }));
       expect(response.status).to.equal(400);
-      expect(handlers.handleGetMarket.firstCall.args[2]).to.equal(null);
+      expect(handlers.handleGetMarketSubworkspace.firstCall.args[3]).to.equal(null);
     });
 
     it('getMarket forwards null for an empty geoTargetId path segment', async () => {
       // Empty path segment → pGeo is '' → `pGeo || ''` right side → regex rejects
       // '' → geoTargetId forwarded as null (handler 400s).
-      handlers.handleGetMarket.rejects(
+      handlers.handleGetMarketSubworkspace.rejects(
         new ErrorWithStatusCode('geoTargetId must be a positive integer', 400),
       );
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1884,13 +1891,13 @@ describe('SerenityController', () => {
         params: { geoTargetId: '', languageCode: 'en' },
       }));
       expect(response.status).to.equal(400);
-      expect(handlers.handleGetMarket.firstCall.args[2]).to.equal(null);
+      expect(handlers.handleGetMarketSubworkspace.firstCall.args[3]).to.equal(null);
     });
 
     it('getMarket maps a handler 404 marketNotFound to a 404 envelope carrying that token', async () => {
       const err = new ErrorWithStatusCode('No market for this slice', 404);
       err.code = 'marketNotFound';
-      handlers.handleGetMarket.rejects(err);
+      handlers.handleGetMarketSubworkspace.rejects(err);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.getMarket(fakeContext({
         params: { geoTargetId: '2840', languageCode: 'en' },
@@ -1907,11 +1914,11 @@ describe('SerenityController', () => {
         params: { geoTargetId: '2840', languageCode: 'en' },
       }));
       expect(response.status).to.equal(401);
-      expect(handlers.handleGetMarket).not.to.have.been.called;
+      expect(handlers.handleGetMarketSubworkspace).not.to.have.been.called;
     });
 
     it('getMarket forwards null for an empty languageCode path segment (handler 400s)', async () => {
-      handlers.handleGetMarket.rejects(
+      handlers.handleGetMarketSubworkspace.rejects(
         new ErrorWithStatusCode('languageCode must match', 400),
       );
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1920,7 +1927,7 @@ describe('SerenityController', () => {
       }));
       expect(response.status).to.equal(400);
       // Exercises the `: null` side of the `pLang ? ...toLowerCase() : null` guard.
-      expect(handlers.handleGetMarket.firstCall.args[3]).to.equal(null);
+      expect(handlers.handleGetMarketSubworkspace.firstCall.args[4]).to.equal(null);
     });
 
     it('getMarket returns the authorize() error (403) and does not dispatch when the caller lacks org access', async () => {
@@ -1930,11 +1937,11 @@ describe('SerenityController', () => {
         params: { geoTargetId: '2840', languageCode: 'en' },
       }));
       expect(response.status).to.equal(403);
-      expect(handlers.handleGetMarket).not.to.have.been.called;
+      expect(handlers.handleGetMarketSubworkspace).not.to.have.been.called;
     });
 
     it('upstream SerenityTransportError maps to 502 envelope without leaking provider detail', async () => {
-      handlers.handleListMarkets.rejects(new MockTransportError(503, 'upstream down', { secret: 'leak' }));
+      handlers.handleListMarketsSubworkspace.rejects(new MockTransportError(503, 'upstream down', { secret: 'leak' }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(502);
@@ -1945,7 +1952,7 @@ describe('SerenityController', () => {
     });
 
     it('upstream SerenityTransportError 403 propagates as 403 forbidden', async () => {
-      handlers.handleListMarkets.rejects(new MockTransportError(403, 'invalid access attempt', { secret: 'leak' }));
+      handlers.handleListMarketsSubworkspace.rejects(new MockTransportError(403, 'invalid access attempt', { secret: 'leak' }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(403);
@@ -1959,7 +1966,7 @@ describe('SerenityController', () => {
     });
 
     it('upstream SerenityTransportError 401 propagates as 401 authenticationRequired', async () => {
-      handlers.handleListMarkets.rejects(new MockTransportError(401, 'token expired', { secret: 'leak' }));
+      handlers.handleListMarketsSubworkspace.rejects(new MockTransportError(401, 'token expired', { secret: 'leak' }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(401);
@@ -1976,7 +1983,7 @@ describe('SerenityController', () => {
     // its status and the `conflict` token instead of flattening into the
     // generic 502. Message stays redacted like every transport-error branch.
     it('upstream SerenityTransportError 409 propagates as 409 conflict with a redacted message', async () => {
-      handlers.handleUpdatePrompt.rejects(new MockTransportError(409, 'gateway-url-with-uuids', { secret: 'leak' }));
+      handlers.handleUpdatePromptSubworkspace.rejects(new MockTransportError(409, 'gateway-url-with-uuids', { secret: 'leak' }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.updatePrompt(fakeContext({
         params: { semrushPromptId: 'sem-1' },
@@ -1998,7 +2005,7 @@ describe('SerenityController', () => {
     // 'Internal server error'. The error itself is log.error'd server-side
     // so an operator can still reconstruct.
     it('generic Error maps to 500 internalServerError with no upstream detail leakage', async () => {
-      handlers.handleListMarkets.rejects(new Error('boom from somewhere'));
+      handlers.handleListMarketsSubworkspace.rejects(new Error('boom from somewhere'));
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
       const response = await controller.listMarkets(fakeContext());
@@ -2038,7 +2045,7 @@ describe('SerenityController', () => {
     // produced, redacting the body/message. ProjectEngineApiError does NOT extend
     // ErrorWithStatusCode, so it correctly reaches the widened branch.
     it('upstream ProjectEngineApiError (HTTP status) maps to 502 without leaking provider detail', async () => {
-      handlers.handleListMarkets.rejects(new ProjectEngineApiError(503, 'GET', { secret: 'leak' }));
+      handlers.handleListMarketsSubworkspace.rejects(new ProjectEngineApiError(503, 'GET', { secret: 'leak' }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(502);
@@ -2056,7 +2063,7 @@ describe('SerenityController', () => {
     // itself carries no ids), so Logs Insights can group failures by tenant
     // and upstream reason.
     it('logs one structured line with upstream status/method/body and tenant ids (SITES-49993)', async () => {
-      handlers.handleListMarkets.rejects(
+      handlers.handleListMarketsSubworkspace.rejects(
         new ProjectEngineApiError(403, 'GET', { detail: 'workspace role missing' }),
       );
       const log = fakeLog();
@@ -2076,7 +2083,7 @@ describe('SerenityController', () => {
     });
 
     it('upstream ProjectEngineApiError 401 propagates as 401 authenticationRequired (redacted)', async () => {
-      handlers.handleListMarkets.rejects(new ProjectEngineApiError(401, 'GET', { secret: 'leak' }));
+      handlers.handleListMarketsSubworkspace.rejects(new ProjectEngineApiError(401, 'GET', { secret: 'leak' }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(401);
@@ -2086,7 +2093,7 @@ describe('SerenityController', () => {
     });
 
     it('upstream ProjectEngineApiError 409 propagates as 409 conflict (redacted)', async () => {
-      handlers.handleUpdatePrompt.rejects(new ProjectEngineApiError(409, 'POST', { secret: 'leak' }));
+      handlers.handleUpdatePromptSubworkspace.rejects(new ProjectEngineApiError(409, 'POST', { secret: 'leak' }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.updatePrompt(fakeContext({
         params: { semrushPromptId: 'sem-1' },
@@ -2106,7 +2113,7 @@ describe('SerenityController', () => {
     // still maps to 502 — exactly what the retired adaptPE boundary produced.
     it('unwraps a status-undefined ProjectEngineApiError to preserve the auth 401 (not 502)', async () => {
       const authCause = new RealSerenityTransportError(401, 'Missing IMS bearer token');
-      handlers.handleListMarkets.rejects(new ProjectEngineApiError(undefined, 'POST', null, { cause: authCause }));
+      handlers.handleListMarketsSubworkspace.rejects(new ProjectEngineApiError(undefined, 'POST', null, { cause: authCause }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(401);
@@ -2117,7 +2124,7 @@ describe('SerenityController', () => {
 
     it('maps a status-undefined ProjectEngineApiError wrapping a 504 timeout cause to 502', async () => {
       const timeoutCause = new RealSerenityTransportError(504, 'Semrush request timed out');
-      handlers.handleListMarkets.rejects(new ProjectEngineApiError(undefined, 'GET', null, { cause: timeoutCause }));
+      handlers.handleListMarketsSubworkspace.rejects(new ProjectEngineApiError(undefined, 'GET', null, { cause: timeoutCause }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(502);
@@ -2127,7 +2134,7 @@ describe('SerenityController', () => {
 
     it('maps a status-undefined ProjectEngineApiError wrapping a raw network cause to the generic 500', async () => {
       const netCause = Object.assign(new Error('ECONNRESET'), { code: 'ECONNRESET' });
-      handlers.handleListMarkets.rejects(new ProjectEngineApiError(undefined, 'GET', null, { cause: netCause }));
+      handlers.handleListMarketsSubworkspace.rejects(new ProjectEngineApiError(undefined, 'GET', null, { cause: netCause }));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(500);
@@ -2137,17 +2144,17 @@ describe('SerenityController', () => {
     });
 
     it('listTags dispatches to handleListTags and wraps the result in ok()', async () => {
-      handlers.handleListTags.resolves({ items: [{ id: 't1', name: 'tag1' }] });
+      handlers.handleListTagsSubworkspace.resolves({ items: [{ id: 't1', name: 'tag1' }] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext();
       ctx.request = { url: 'https://x?geoTargetId=2840&languageCode=en' };
       const response = await controller.listTags(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleListTags).to.have.been.calledOnce;
+      expect(handlers.handleListTagsSubworkspace).to.have.been.calledOnce;
     });
 
     it('searchTags dispatches the parsed query without any cursor secret', async () => {
-      handlers.handleSearchTags.resolves({ items: [], cursor: null, complete: true });
+      handlers.handleSearchTagsSubworkspace.resolves({ items: [], cursor: null, complete: true });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext();
       ctx.request = {
@@ -2155,29 +2162,27 @@ describe('SerenityController', () => {
       };
       const response = await controller.searchTags(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleSearchTags).to.have.been.calledOnce;
-      expect(handlers.handleSearchTags.firstCall.args[4]).to.deep.include({
+      expect(handlers.handleSearchTagsSubworkspace).to.have.been.calledOnce;
+      expect(handlers.handleSearchTagsSubworkspace.firstCall.args[2]).to.deep.include({
         geoTargetId: '2840',
         languageCode: 'en',
         q: 'campaign',
         limit: '10',
       });
-      expect(handlers.handleSearchTags.firstCall.args).to.have.length(8);
-      expect(handlers.handleSearchTags.firstCall.args[6]).to.deep.equal({
+      expect(handlers.handleSearchTagsSubworkspace.firstCall.args).to.have.length(6);
+      expect(handlers.handleSearchTagsSubworkspace.firstCall.args[4]).to.deep.equal({
         maxParents: 200,
         maxNodes: 10_000,
         maxDurationMs: 15_000,
         concurrency: 6,
         maxPagesPerParent: 50,
       });
-      expect(handlers.handleSearchTags.firstCall.args[7]).to.deep.equal({});
+      expect(handlers.handleSearchTagsSubworkspace.firstCall.args[5]).to.deep.equal({});
     });
 
     it('searchTags emits privacy-safe duration and traversal telemetry on success', async () => {
-      handlers.handleSearchTags.callsFake((
+      handlers.handleSearchTagsSubworkspace.callsFake((
         _transport,
-        _dataAccess,
-        _brandId,
         _workspaceId,
         _query,
         _log,
@@ -2216,7 +2221,7 @@ describe('SerenityController', () => {
         organizationId: ORG,
         brandId: BRAND,
         siteId: 'site-uuid-1',
-        workspaceMode: 'flat',
+        workspaceMode: 'subworkspace',
         outcome: 'success',
         page: 'first',
         httpStatus: 200,
@@ -2233,7 +2238,7 @@ describe('SerenityController', () => {
     });
 
     it('searchTags emits terminal-failure duration telemetry for subsequent pages', async () => {
-      handlers.handleSearchTags.rejects(new ErrorWithStatusCode('invalid search', 400));
+      handlers.handleSearchTagsSubworkspace.rejects(new ErrorWithStatusCode('invalid search', 400));
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
       const ctx = fakeContext();
@@ -2254,7 +2259,7 @@ describe('SerenityController', () => {
         organizationId: ORG,
         brandId: BRAND,
         siteId: 'site-uuid-1',
-        workspaceMode: 'flat',
+        workspaceMode: 'subworkspace',
         outcome: 'client_error',
         page: 'subsequent',
         httpStatus: 400,
@@ -2265,7 +2270,7 @@ describe('SerenityController', () => {
     });
 
     it('searchTags dispatches without a cursor secret even when unrelated secrets exist', async () => {
-      handlers.handleSearchTags.resolves({ items: [], cursor: null, complete: true });
+      handlers.handleSearchTagsSubworkspace.resolves({ items: [], cursor: null, complete: true });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({
         env: {
@@ -2278,12 +2283,11 @@ describe('SerenityController', () => {
       };
       const response = await controller.searchTags(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleSearchTags).to.have.been.calledOnce;
-      expect(handlers.handleSearchTagsSubworkspace).not.to.have.been.called;
+      expect(handlers.handleSearchTagsSubworkspace).to.have.been.calledOnce;
     });
 
     it('searchTags 503s without dispatching when the search kill switch is set', async () => {
-      handlers.handleSearchTags.resolves({ items: [], cursor: null, complete: true });
+      handlers.handleSearchTagsSubworkspace.resolves({ items: [], cursor: null, complete: true });
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
       const ctx = fakeContext({
@@ -2295,7 +2299,7 @@ describe('SerenityController', () => {
       const response = await controller.searchTags(ctx);
       expect(response.status).to.equal(503);
       expect((await readBody(response)).error).to.equal('tagSearchUnavailable');
-      expect(handlers.handleSearchTags).not.to.have.been.called;
+      expect(handlers.handleSearchTagsSubworkspace).not.to.have.been.called;
       const line = log.info.args
         .map(([entry]) => entry)
         .find((entry) => typeof entry === 'string' && entry.startsWith('Serenity tag search '));
@@ -2304,7 +2308,7 @@ describe('SerenityController', () => {
         organizationId: ORG,
         brandId: BRAND,
         siteId: 'site-uuid-1',
-        workspaceMode: 'flat',
+        workspaceMode: 'subworkspace',
         outcome: 'server_error',
         page: 'first',
         httpStatus: 503,
@@ -2322,11 +2326,11 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(404);
       expect((await readBody(response)).message).to.equal('Tag search is not active for this brand');
       expect(isTagMultiDimensionActiveStub).to.have.been.calledWith(sinon.match.any, ORG, BRAND);
-      expect(handlers.handleSearchTags).not.to.have.been.called;
+      expect(handlers.handleSearchTagsSubworkspace).not.to.have.been.called;
     });
 
     it('searchTags stays enabled for any kill-switch value other than "true"', async () => {
-      handlers.handleSearchTags.resolves({ items: [], cursor: null, complete: true });
+      handlers.handleSearchTagsSubworkspace.resolves({ items: [], cursor: null, complete: true });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({
         env: {
@@ -2336,11 +2340,11 @@ describe('SerenityController', () => {
       ctx.request = { url: 'https://x?geoTargetId=2840&languageCode=en&q=campaign' };
       const response = await controller.searchTags(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleSearchTags).to.have.been.calledOnce;
+      expect(handlers.handleSearchTagsSubworkspace).to.have.been.calledOnce;
     });
 
     it('searchTags passes env-resolved traversal budgets to the handler', async () => {
-      handlers.handleSearchTags.resolves({ items: [], cursor: null, complete: true });
+      handlers.handleSearchTagsSubworkspace.resolves({ items: [], cursor: null, complete: true });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({
         env: {
@@ -2351,7 +2355,7 @@ describe('SerenityController', () => {
       ctx.request = { url: 'https://x?geoTargetId=2840&languageCode=en&q=campaign' };
       const response = await controller.searchTags(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleSearchTags.firstCall.args[6]).to.deep.equal({
+      expect(handlers.handleSearchTagsSubworkspace.firstCall.args[4]).to.deep.equal({
         maxParents: 25,
         maxNodes: 10_000,
         maxDurationMs: 4000,
@@ -2367,8 +2371,8 @@ describe('SerenityController', () => {
       const response = await controller.searchTags(fakeContext());
 
       expect(response.status).to.equal(403);
-      expect(handlers.handleSearchTags).not.to.have.been.called;
       expect(handlers.handleSearchTagsSubworkspace).not.to.have.been.called;
+
       const line = log.info.args
         .map(([entry]) => entry)
         .find((entry) => typeof entry === 'string' && entry.startsWith('Serenity tag search '));
@@ -2385,7 +2389,7 @@ describe('SerenityController', () => {
     });
 
     it('searchTags maps handler errors through the Serenity error envelope', async () => {
-      handlers.handleSearchTags.rejects(new ErrorWithStatusCode('invalid search', 400));
+      handlers.handleSearchTagsSubworkspace.rejects(new ErrorWithStatusCode('invalid search', 400));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.searchTags(fakeContext());
 
@@ -2397,7 +2401,7 @@ describe('SerenityController', () => {
       const error = new ErrorWithStatusCode('Unable to read the complete tag tree', 503);
       error.code = ERROR_CODES.TAG_TREE_LIMIT_EXCEEDED;
       error.details = { budget: 'nodes', maximum: 10_000, internal: 'not-public' };
-      handlers.handleSearchTags.rejects(error);
+      handlers.handleSearchTagsSubworkspace.rejects(error);
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
 
@@ -2414,7 +2418,7 @@ describe('SerenityController', () => {
         .find((entry) => typeof entry === 'string' && entry.startsWith('Serenity tag search '));
       expect(JSON.parse(line.slice('Serenity tag search '.length))).to.deep.include({
         event: 'serenity.tag_search.completed',
-        workspaceMode: 'flat',
+        workspaceMode: 'subworkspace',
         outcome: 'server_error',
         httpStatus: 503,
       });
@@ -2429,7 +2433,7 @@ describe('SerenityController', () => {
         tags: [{ id: 'a', name: 'Core', internal: 'x' }, { id: 'b', name: 'core' }],
         internal: 'not-public',
       };
-      handlers.handleSearchTags.rejects(error);
+      handlers.handleSearchTagsSubworkspace.rejects(error);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
 
       const response = await controller.searchTags(fakeContext());
@@ -2447,13 +2451,13 @@ describe('SerenityController', () => {
     });
 
     it('listModels dispatches to handleListModels and wraps the result in ok()', async () => {
-      handlers.handleListModels.resolves({ items: [] });
+      handlers.handleListModelsSubworkspace.resolves({ items: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext();
       ctx.request = { url: 'https://x?geoTargetId=2840&languageCode=en' };
       const response = await controller.listModels(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleListModels).to.have.been.calledOnce;
+      expect(handlers.handleListModelsSubworkspace).to.have.been.calledOnce;
     });
 
     it('listOrgModels returns the global catalog (org-level, no brand)', async () => {
@@ -2583,6 +2587,36 @@ describe('SerenityController', () => {
       expect(handlers.getOrgPromptUsage.firstCall.args[1]).to.deep.equal([onBrand]);
     });
 
+    it('getOrgPromptUsage supplies v2 identity and caller proof context without a brand binding', async () => {
+      isSerenityV2ActiveStub.resolves(true);
+      const brands = [{ id: BRAND, semrushSubWorkspaceId: null }];
+      listBrandsStub.resolves(brands);
+      handlers.getOrgPromptUsage.resolves({
+        totalPrompts: 5, brands: [{ brandId: BRAND, prompts: 5 }],
+      });
+      const ctx = fakeContext();
+      const organization = { getId: () => ORG, getSemrushWorkspaceId: () => WORKSPACE };
+      ctx.dataAccess.Organization.findById.resolves(organization);
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+      const response = await controller.getOrgPromptUsage(ctx);
+
+      expect(response.status).to.equal(200);
+      expect(handlers.getOrgPromptUsage.firstCall.args[3]).to.deep.equal({
+        serenityV2: true, context: ctx, organization,
+      });
+    });
+
+    it('getOrgPromptUsage refuses an unreadable workspace model rather than counting v1 bindings', async () => {
+      isSerenityV2ActiveStub.rejects(new ErrorWithStatusCode('Workspace model unavailable', 503));
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+      const response = await controller.getOrgPromptUsage(fakeContext());
+
+      expect(response.status).to.equal(503);
+      expect(handlers.getOrgPromptUsage).not.to.have.been.called;
+    });
+
     it('getOrgPromptUsage fails (not a 0 total) when the serenity flag cannot be read', async () => {
       listBrandsStub.resolves([{ id: BRAND, semrushSubWorkspaceId: 'ws-sub' }]);
       isSerenityActiveStub.rejects(new Error('could not read the flag'));
@@ -2689,24 +2723,24 @@ describe('SerenityController', () => {
     });
 
     it('updateModels dispatches ctx.data to handleUpdateModels and wraps the result in ok()', async () => {
-      handlers.handleUpdateModels.resolves({ items: [] });
+      handlers.handleUpdateModelsSubworkspace.resolves({ items: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.updateModels(fakeContext({
         data: { geoTargetId: 2840, languageCode: 'en', modelIds: ['cat-gpt'] },
       }));
       expect(response.status).to.equal(200);
-      expect(handlers.handleUpdateModels).to.have.been.calledOnce;
-      expect(handlers.handleUpdateModels.firstCall.args[4]).to.deep.equal({
+      expect(handlers.handleUpdateModelsSubworkspace).to.have.been.calledOnce;
+      expect(handlers.handleUpdateModelsSubworkspace.firstCall.args[2]).to.deep.equal({
         geoTargetId: 2840, languageCode: 'en', modelIds: ['cat-gpt'],
       });
     });
 
     it('updateModels falls back to {} when ctx.data is absent', async () => {
-      handlers.handleUpdateModels.resolves({ items: [] });
+      handlers.handleUpdateModelsSubworkspace.resolves({ items: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.updateModels(fakeContext());
       expect(response.status).to.equal(200);
-      expect(handlers.handleUpdateModels.firstCall.args[4]).to.deep.equal({});
+      expect(handlers.handleUpdateModelsSubworkspace.firstCall.args[2]).to.deep.equal({});
     });
 
     it('updateModels returns 403 and does not dispatch when the caller lacks org access', async () => {
@@ -2716,11 +2750,11 @@ describe('SerenityController', () => {
         data: { geoTargetId: 2840, languageCode: 'en', modelIds: [] },
       }));
       expect(response.status).to.equal(403);
-      expect(handlers.handleUpdateModels).not.to.have.been.called;
+      expect(handlers.handleUpdateModelsSubworkspace).not.to.have.been.called;
     });
 
     it('updateModels maps a thrown Error through mapError (500)', async () => {
-      handlers.handleUpdateModels.rejects(new Error('boom'));
+      handlers.handleUpdateModelsSubworkspace.rejects(new Error('boom'));
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
       const response = await controller.updateModels(fakeContext({
@@ -2733,7 +2767,7 @@ describe('SerenityController', () => {
     });
 
     it('createMarket routes to the flat handler in flat mode', async () => {
-      handlers.handleCreateMarket.resolves({ status: 201, body: { brandId: BRAND } });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { brandId: BRAND } });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.createMarket(fakeContext({
         data: {
@@ -2741,15 +2775,14 @@ describe('SerenityController', () => {
         },
       }));
       expect(response.status).to.equal(201);
-      expect(handlers.handleCreateMarket).to.have.been.calledOnce;
-      expect(handlers.handleCreateMarketSubworkspace).to.not.have.been.called;
+      expect(handlers.handleCreateMarketSubworkspace).to.have.been.calledOnce;
     });
 
     it('createMarket maps MainBrandBenchmarkInvariantError to a generic 502 and logs server-side (MysticatBot review)', async () => {
       // Simulates the sub-workspace path: nothing upstream of mapError sets
       // `serenityLogged`, so this is the error's only log.
       const err = new MainBrandBenchmarkInvariantError('ws-1', 'proj-1', { count: 0 });
-      handlers.handleCreateMarket.rejects(err);
+      handlers.handleCreateMarketSubworkspace.rejects(err);
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
       const response = await controller.createMarket(fakeContext({
@@ -2775,7 +2808,7 @@ describe('SerenityController', () => {
       // already logged this exact failure (and marked it) before rethrowing.
       const err = new MainBrandBenchmarkInvariantError('ws-1', 'proj-1', { count: 2 });
       err.serenityLogged = true;
-      handlers.handleCreateMarket.rejects(err);
+      handlers.handleCreateMarketSubworkspace.rejects(err);
       const log = fakeLog();
       const controller = SerenityController({ env: {} }, log, {});
       const response = await controller.createMarket(fakeContext({
@@ -2788,31 +2821,30 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts routes to the flat handler in flat mode', async () => {
-      handlers.handleBulkDeletePrompts.resolves({ deleted: 1, failed: [] });
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({ deleted: 1, failed: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.bulkDeletePrompts(fakeContext({
         data: { prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }] },
       }));
       expect(response.status).to.equal(200);
-      expect(handlers.handleBulkDeletePrompts).to.have.been.calledOnce;
-      expect(handlers.handleBulkDeletePromptsSubworkspace).to.not.have.been.called;
+      expect(handlers.handleBulkDeletePromptsSubworkspace).to.have.been.calledOnce;
     });
 
     // SITES-50099: the delete audit log needs a requester identity threaded
     // through, resolved via resolveCallerId — the same mechanism createPrompts/
     // updatePrompt already use, never the forwarded upstream bearer.
     it('bulkDeletePrompts threads the resolved callerId into the flat handler options', async () => {
-      handlers.handleBulkDeletePrompts.resolves({ deleted: 0, failed: [] });
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({ deleted: 0, failed: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       await controller.bulkDeletePrompts(fakeContext({
         data: { prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }] },
       }));
-      const options = handlers.handleBulkDeletePrompts.firstCall.args[6];
+      const options = handlers.handleBulkDeletePromptsSubworkspace.firstCall.args[4];
       expect(options.callerId).to.equal('unknown');
     });
 
     it('bulkDeletePrompts records removal feedback for the removed targets and keeps them out of the response', async () => {
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedTargets: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
@@ -2840,14 +2872,14 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts passes no prompts to the recorder when the handler reports none removed', async () => {
-      handlers.handleBulkDeletePrompts.resolves({ deleted: 0, failed: [] });
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({ deleted: 0, failed: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       await controller.bulkDeletePrompts(fakeContext({ data: { prompts: [], reason: 'other' } }));
       expect(recordRemovalFeedbackStub.firstCall.args[1].prompts).to.deep.equal([]);
     });
 
     it('bulkDeletePrompts writes deletion-ledger rows for removedDeletionTargets and strips the field from the response', async () => {
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedDeletionTargets: [{
@@ -2878,7 +2910,7 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts maps a resolved callerId onto deleted_by instead of null', async () => {
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedDeletionTargets: [{
@@ -2895,7 +2927,7 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts writes no deletion-ledger rows when none were removed', async () => {
-      handlers.handleBulkDeletePrompts.resolves({ deleted: 0, failed: [] });
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({ deleted: 0, failed: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       await controller.bulkDeletePrompts(fakeContext({ data: { prompts: [] } }));
       expect(recordPromptDeletionsStub.firstCall.args[1]).to.deep.equal([]);
@@ -2903,7 +2935,7 @@ describe('SerenityController', () => {
 
     it('bulkDeletePrompts keeps the 200 response when the deletion-ledger write fails', async () => {
       recordPromptDeletionsStub.resolves(null);
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedDeletionTargets: [{
@@ -2926,7 +2958,7 @@ describe('SerenityController', () => {
         tagIds: ['tag-1'],
         filter: { tagIds: [], tagFilterMode: 'faceted-v1' },
       };
-      handlers.handleBulkTags.resolves({
+      handlers.handleBulkTagsSubworkspace.resolves({
         status: 202,
         body: {
           jobId: 'job-1', jobType: 'bulkTags', status: 'IN_PROGRESS', replayed: false,
@@ -2943,10 +2975,9 @@ describe('SerenityController', () => {
       const response = await controller.bulkTagPrompts(ctx);
 
       expect(response.status).to.equal(202);
-      expect(handlers.handleBulkTags).to.have.been.calledOnceWith(
+      expect(handlers.handleBulkTagsSubworkspace).to.have.been.calledOnceWith(
         ctx,
         { name: 'transport' },
-        ctx.dataAccess,
         BRAND,
         ORG,
         WORKSPACE,
@@ -2961,7 +2992,7 @@ describe('SerenityController', () => {
         },
         getSemrushPair(),
       );
-      expect(handlers.handleBulkTagsSubworkspace).not.to.have.been.called;
+
       expect(exchangePromiseTokenResponseStub).to.have.been.calledOnceWithExactly(
         ctx,
         'raw-promise-token',
@@ -2978,7 +3009,6 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(400);
       expect((await readBody(response)).message).to.match(/require a promise token/i);
       expect(exchangePromiseTokenResponseStub).not.to.have.been.called;
-      expect(handlers.handleBulkTags).not.to.have.been.called;
       expect(handlers.handleBulkTagsSubworkspace).not.to.have.been.called;
     });
 
@@ -2993,7 +3023,7 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(400);
       expect((await readBody(response)).message).to.match(/x-promise-audience: semrush/);
       expect(exchangePromiseTokenResponseStub).not.to.have.been.called;
-      expect(handlers.handleBulkTags).not.to.have.been.called;
+      expect(handlers.handleBulkTagsSubworkspace).not.to.have.been.called;
     });
 
     it('bulkTagPrompts 400s for an invalid promise audience without exchange or dispatch', async () => {
@@ -3008,11 +3038,11 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(400);
       expect((await readBody(response)).message).to.match(/Unknown promise audience/);
       expect(exchangePromiseTokenResponseStub).not.to.have.been.called;
-      expect(handlers.handleBulkTags).not.to.have.been.called;
+      expect(handlers.handleBulkTagsSubworkspace).not.to.have.been.called;
     });
 
     it('createTag routes to the flat handler in flat mode and returns its status', async () => {
-      handlers.handleCreateTag.resolves({
+      handlers.handleCreateTagSubworkspace.resolves({
         status: 201,
         body: {
           brandId: BRAND, geoTargetId: 2840, languageCode: 'en', type: 'category', name: 'Footwear', tag: 'category:Footwear',
@@ -3024,33 +3054,32 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(201);
       const body = await readBody(response);
       expect(body.tag).to.equal('category:Footwear');
-      expect(handlers.handleCreateTag).to.have.been.calledOnce;
-      expect(handlers.handleCreateTag.firstCall.args[4]).to.deep.equal({});
-      expect(handlers.handleCreateTag.firstCall.args[6]).to.equal(true);
-      expect(handlers.handleCreateTagSubworkspace).to.not.have.been.called;
+      expect(handlers.handleCreateTagSubworkspace).to.have.been.calledOnce;
+      expect(handlers.handleCreateTagSubworkspace.firstCall.args[2]).to.deep.equal({});
+      expect(handlers.handleCreateTagSubworkspace.firstCall.args[4]).to.equal(true);
     });
 
     it('createTag passes acceptPublishPending only for the exact string "true"', async () => {
-      handlers.handleCreateTag.resolves({ status: 201, body: { created: false } });
+      handlers.handleCreateTagSubworkspace.resolves({ status: 201, body: { created: false } });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const optionsFor = async (value) => {
-        handlers.handleCreateTag.resetHistory();
+        handlers.handleCreateTagSubworkspace.resetHistory();
         await controller.createTag(fakeContext({ data: { acceptPublishPending: value } }));
-        return handlers.handleCreateTag.firstCall.args[7];
+        return handlers.handleCreateTagSubworkspace.firstCall.args[5];
       };
       expect(await optionsFor('true')).to.deep.equal({ acceptPublishPending: true });
       expect(await optionsFor('false')).to.deep.equal({ acceptPublishPending: false });
       expect(await optionsFor('TRUE')).to.deep.equal({ acceptPublishPending: false });
       expect(await optionsFor('1')).to.deep.equal({ acceptPublishPending: false });
       expect(await optionsFor(true)).to.deep.equal({ acceptPublishPending: false });
-      handlers.handleCreateTag.resetHistory();
+      handlers.handleCreateTagSubworkspace.resetHistory();
       await controller.createTag(fakeContext());
-      expect(handlers.handleCreateTag.firstCall.args[7])
+      expect(handlers.handleCreateTagSubworkspace.firstCall.args[5])
         .to.deep.equal({ acceptPublishPending: false });
     });
 
     it('createTag counts a newly created customer-authored tag exactly once without sensitive data', async () => {
-      handlers.handleCreateTag.resolves({
+      handlers.handleCreateTagSubworkspace.resolves({
         status: 201,
         body: {
           brandId: BRAND,
@@ -3092,7 +3121,7 @@ describe('SerenityController', () => {
         organizationId: ORG,
         brandId: BRAND,
         siteId: 'site-uuid-1',
-        workspaceMode: 'flat',
+        workspaceMode: 'subworkspace',
         geoTargetId: 2840,
         languageCode: 'en',
         dimension: 'tag',
@@ -3105,7 +3134,7 @@ describe('SerenityController', () => {
     });
 
     it('createTag does not count an existing customer-authored tag', async () => {
-      handlers.handleCreateTag.resolves({
+      handlers.handleCreateTagSubworkspace.resolves({
         status: 200,
         body: {
           brandId: BRAND,
@@ -3136,37 +3165,6 @@ describe('SerenityController', () => {
       ))).to.equal(false);
     });
 
-    it('createTag reports an unexpected workspace mode as unknown', async () => {
-      resolveBrandWorkspaceStub.resolves({
-        mode: 'unexpected',
-        workspaceId: WORKSPACE,
-        parentWorkspaceId: WORKSPACE,
-      });
-      handlers.handleCreateTag.resolves({
-        status: 201,
-        body: {
-          geoTargetId: 2840,
-          languageCode: 'en',
-          type: 'tag',
-          created: true,
-        },
-      });
-      const log = fakeLog();
-      const controller = SerenityController({ env: {} }, log, {});
-
-      const response = await controller.createTag(fakeContext());
-
-      expect(response.status).to.equal(201);
-      const line = log.info.args
-        .map(([entry]) => entry)
-        .find((entry) => (
-          typeof entry === 'string' && entry.startsWith('Serenity custom tag created ')
-        ));
-      expect(JSON.parse(line.slice('Serenity custom tag created '.length))).to.include({
-        workspaceMode: 'unknown',
-      });
-    });
-
     it('createTag returns the authorize() error (403) and does not dispatch when the caller lacks org access', async () => {
       accessControlHasAccessStub.resolves(false);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -3176,12 +3174,12 @@ describe('SerenityController', () => {
         },
       }));
       expect(response.status).to.equal(403);
-      expect(handlers.handleCreateTag).to.not.have.been.called;
+      expect(handlers.handleCreateTagSubworkspace).to.not.have.been.called;
       expect(handlers.handleCreateTagSubworkspace).to.not.have.been.called;
     });
 
     it('createTag maps a handler 400 (bad body) through mapError', async () => {
-      handlers.handleCreateTag.rejects(new ErrorWithStatusCode('name is required', 400));
+      handlers.handleCreateTagSubworkspace.rejects(new ErrorWithStatusCode('name is required', 400));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.createTag(fakeContext({
         data: { type: 'category', geoTargetId: 2840, languageCode: 'en' },
@@ -3193,26 +3191,26 @@ describe('SerenityController', () => {
 
     it('forwards the disabled multi-dimension rollout state to tag mutations', async () => {
       isTagMultiDimensionActiveStub.resolves(false);
-      handlers.handleCreateTag.resolves({ status: 201, body: {} });
-      handlers.handleUpdateTag.resolves({ status: 200, body: {} });
+      handlers.handleCreateTagSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleUpdateTagSubworkspace.resolves({ status: 200, body: {} });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
 
       await controller.createTag(fakeContext());
       await controller.updateTag(fakeContext({ params: { tagId: 'tag-1' } }));
 
-      expect(handlers.handleCreateTag.firstCall.args[6]).to.equal(false);
-      expect(handlers.handleUpdateTag.firstCall.args[7]).to.equal(false);
+      expect(handlers.handleCreateTagSubworkspace.firstCall.args[4]).to.equal(false);
+      expect(handlers.handleUpdateTagSubworkspace.firstCall.args[5]).to.equal(false);
     });
 
     it('updateTag requires the :tagId path param', async () => {
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.updateTag(fakeContext({ params: {} }));
       expect(response.status).to.equal(400);
-      expect(handlers.handleUpdateTag).to.not.have.been.called;
+      expect(handlers.handleUpdateTagSubworkspace).to.not.have.been.called;
     });
 
     it('updateTag forwards tagId + body to the flat handler and returns its status', async () => {
-      handlers.handleUpdateTag.resolves({
+      handlers.handleUpdateTagSubworkspace.resolves({
         status: 200,
         body: {
           brandId: BRAND, tagId: 'tag-1', tag: 'category:Footwear', parentId: 'root-1',
@@ -3228,10 +3226,9 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(200);
       const body = await readBody(response);
       expect(body).to.include({ tagId: 'tag-1', parentId: 'root-1' });
-      expect(handlers.handleUpdateTag).to.have.been.calledOnce;
-      expect(handlers.handleUpdateTag.firstCall.args[4]).to.equal('tag-1');
-      expect(handlers.handleUpdateTag.firstCall.args[7]).to.equal(true);
-      expect(handlers.handleUpdateTagSubworkspace).to.not.have.been.called;
+      expect(handlers.handleUpdateTagSubworkspace).to.have.been.calledOnce;
+      expect(handlers.handleUpdateTagSubworkspace.firstCall.args[2]).to.equal('tag-1');
+      expect(handlers.handleUpdateTagSubworkspace.firstCall.args[5]).to.equal(true);
     });
 
     it('updateTag returns the authorize error without throwing (auth.error short-circuit)', async () => {
@@ -3239,12 +3236,12 @@ describe('SerenityController', () => {
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.updateTag(fakeContext({ params: { tagId: 'tag-1' } }));
       expect(response.status).to.equal(403);
-      expect(handlers.handleUpdateTag).to.not.have.been.called;
+      expect(handlers.handleUpdateTagSubworkspace).to.not.have.been.called;
       expect(handlers.handleUpdateTagSubworkspace).to.not.have.been.called;
     });
 
     it('getTagImpact dispatches flat arguments and returns the revision as ETag', async () => {
-      handlers.handleTagImpact.resolves({
+      handlers.handleTagImpactSubworkspace.resolves({
         status: 200,
         body: {
           tagId: 'tag-1',
@@ -3260,39 +3257,35 @@ describe('SerenityController', () => {
 
       expect(response.status).to.equal(200);
       expect(response.headers.get('etag')).to.equal('"impact-revision"');
-      expect(handlers.handleTagImpact).to.have.been.calledOnceWith(
+      expect(handlers.handleTagImpactSubworkspace).to.have.been.calledOnceWith(
         { name: 'transport' },
-        ctx.dataAccess,
-        BRAND,
         WORKSPACE,
         'tag-1',
         { geoTargetId: 2840, languageCode: 'en' },
         sinon.match.object,
       );
-      expect(handlers.handleTagImpactSubworkspace).not.to.have.been.called;
     });
 
     it('deleteTag requires the :tagId path param', async () => {
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.deleteTag(fakeContext({ params: {} }));
       expect(response.status).to.equal(400);
-      expect(handlers.handleDeleteTag).to.not.have.been.called;
+      expect(handlers.handleDeleteTagSubworkspace).to.not.have.been.called;
     });
 
     it('deleteTag forwards tagId + query slice to the flat handler and returns 204', async () => {
-      handlers.handleDeleteTag.resolves({ status: 204 });
+      handlers.handleDeleteTagSubworkspace.resolves({ status: 204 });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({ params: { tagId: 'tag-1' } });
       ctx.request = { url: 'https://x?geoTargetId=2840&languageCode=en' };
       const response = await controller.deleteTag(ctx);
       expect(response.status).to.equal(204);
-      expect(handlers.handleDeleteTag).to.have.been.calledOnce;
-      expect(handlers.handleDeleteTag.firstCall.args[4]).to.equal('tag-1');
-      expect(handlers.handleDeleteTagSubworkspace).to.not.have.been.called;
+      expect(handlers.handleDeleteTagSubworkspace).to.have.been.calledOnce;
+      expect(handlers.handleDeleteTagSubworkspace.firstCall.args[2]).to.equal('tag-1');
     });
 
     it('deleteTag resolves If-Match case-insensitively', async () => {
-      handlers.handleDeleteTag.resolves({ status: 204 });
+      handlers.handleDeleteTagSubworkspace.resolves({ status: 204 });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({ params: { tagId: 'tag-1' } });
       ctx.request = { url: 'https://x?geoTargetId=2840&languageCode=en' };
@@ -3301,7 +3294,7 @@ describe('SerenityController', () => {
       const response = await controller.deleteTag(ctx);
 
       expect(response.status).to.equal(204);
-      expect(handlers.handleDeleteTag.firstCall.args[7]).to.equal('"impact-revision"');
+      expect(handlers.handleDeleteTagSubworkspace.firstCall.args[5]).to.equal('"impact-revision"');
     });
 
     it('deleteTag returns the authorize error without throwing (auth.error short-circuit)', async () => {
@@ -3309,12 +3302,12 @@ describe('SerenityController', () => {
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.deleteTag(fakeContext({ params: { tagId: 'tag-1' } }));
       expect(response.status).to.equal(403);
-      expect(handlers.handleDeleteTag).to.not.have.been.called;
+      expect(handlers.handleDeleteTagSubworkspace).to.not.have.been.called;
       expect(handlers.handleDeleteTagSubworkspace).to.not.have.been.called;
     });
 
     it('deleteTag maps a handler 400 (server-owned dimension) through mapError', async () => {
-      handlers.handleDeleteTag.rejects(new ErrorWithStatusCode(
+      handlers.handleDeleteTagSubworkspace.rejects(new ErrorWithStatusCode(
         'a value of the server-owned "intent" dimension cannot be deleted',
         400,
       ));
@@ -3335,7 +3328,7 @@ describe('SerenityController', () => {
   // search alone.
   describe('multi-dimension tag rollout matrix (LLMO/serenity_tag_multi_dimension)', () => {
     async function searchWith(env = {}) {
-      handlers.handleSearchTags.resolves({ items: [], cursor: null, complete: true });
+      handlers.handleSearchTagsSubworkspace.resolves({ items: [], cursor: null, complete: true });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({ env });
       ctx.request = { url: 'https://x?geoTargetId=2840&languageCode=en&q=campaign' };
@@ -3343,8 +3336,8 @@ describe('SerenityController', () => {
     }
 
     async function authorWith(env = {}) {
-      handlers.handleCreateTag.resolves({ status: 201, body: {} });
-      handlers.handleUpdateTag.resolves({ status: 200, body: {} });
+      handlers.handleCreateTagSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleUpdateTagSubworkspace.resolves({ status: 200, body: {} });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const createResponse = await controller.createTag(fakeContext({ env }));
       const updateResponse = await controller.updateTag(fakeContext({
@@ -3355,8 +3348,8 @@ describe('SerenityController', () => {
         createResponse,
         updateResponse,
         // The deep-authoring allowance the handlers are told to apply.
-        createAllowsDeep: handlers.handleCreateTag.firstCall.args[6],
-        updateAllowsDeep: handlers.handleUpdateTag.firstCall.args[7],
+        createAllowsDeep: handlers.handleCreateTagSubworkspace.firstCall.args[4],
+        updateAllowsDeep: handlers.handleUpdateTagSubworkspace.firstCall.args[5],
       };
     }
 
@@ -3371,7 +3364,7 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(404);
       expect((await readBody(response)).message)
         .to.equal('Tag search is not active for this brand');
-      expect(handlers.handleSearchTags).to.not.have.been.called;
+      expect(handlers.handleSearchTagsSubworkspace).to.not.have.been.called;
     });
 
     it('flag MISSING (unreadable row → predicate false): same off behaviour as an explicit false', async () => {
@@ -3385,7 +3378,7 @@ describe('SerenityController', () => {
 
       const response = await searchWith();
       expect(response.status).to.equal(404);
-      expect(handlers.handleSearchTags).to.not.have.been.called;
+      expect(handlers.handleSearchTagsSubworkspace).to.not.have.been.called;
     });
 
     it('flag ON: deep authoring is allowed AND search is served', async () => {
@@ -3397,7 +3390,7 @@ describe('SerenityController', () => {
 
       const response = await searchWith();
       expect(response.status).to.equal(200);
-      expect(handlers.handleSearchTags).to.have.been.calledOnce;
+      expect(handlers.handleSearchTagsSubworkspace).to.have.been.calledOnce;
     });
 
     it('flag ON + SERENITY_TAG_SEARCH_DISABLED=true: authoring still allowed, search 503s', async () => {
@@ -3413,7 +3406,7 @@ describe('SerenityController', () => {
       const response = await searchWith(env);
       expect(response.status).to.equal(503);
       expect((await readBody(response)).error).to.equal('tagSearchUnavailable');
-      expect(handlers.handleSearchTags).to.not.have.been.called;
+      expect(handlers.handleSearchTagsSubworkspace).to.not.have.been.called;
     });
 
     it('flag OFF + SERENITY_TAG_SEARCH_DISABLED=true: the env switch wins for search, authoring stays refused', async () => {
@@ -3425,7 +3418,7 @@ describe('SerenityController', () => {
 
       const response = await searchWith(env);
       expect(response.status).to.equal(503);
-      expect(handlers.handleSearchTags).to.not.have.been.called;
+      expect(handlers.handleSearchTagsSubworkspace).to.not.have.been.called;
     });
 
     it('both behaviours read the SAME predicate — no per-capability flag is consulted', async () => {
@@ -3496,12 +3489,55 @@ describe('SerenityController', () => {
 
     afterEach(() => sandbox.restore());
 
-    ['flat', 'subworkspace'].forEach((mode) => {
+    it('clears a multi-workspace brand default without selecting a workspace or exchanging a token', async () => {
+      ctx.data = { geoTargetId: null, languageCode: null };
+      ctx.pathInfo.headers = {};
+      resolveBrandWorkspaceStub.rejects(new ErrorWithStatusCode('Ambiguous project workspace', 409));
+
+      const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+
+      expect(response.status).to.equal(200);
+      expect(await readBody(response)).to.deep.equal({ geoTargetId: null, languageCode: null });
+      expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+      expect(createTransportStub).not.to.have.been.called;
+      expect(rpc).to.have.been.calledOnceWithExactly('wrpc_set_brand_default_market', {
+        p_organization_id: ORG, p_brand_id: BRAND, p_location_id: null, p_language: null,
+      });
+    });
+
+    it('denies clearing to a read-only member before selecting a workspace or writing', async () => {
+      ctx.data = { geoTargetId: null, languageCode: null };
+      accessControlHasOrgCapabilityStub.resolves({
+        allowed: false, reason: 'missing-capability', capability: 'llmo/can_configure',
+      });
+
+      const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+
+      expect(response.status).to.equal(403);
+      expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+      expect(createTransportStub).not.to.have.been.called;
+      expect(rpc).not.to.have.been.called;
+    });
+
+    it('denies clearing in a foreign organization even with write permission', async () => {
+      ctx.data = { geoTargetId: null, languageCode: null };
+      accessControlHasAccessStub.resolves(false);
+
+      const response = await SerenityController(ctx, log, {}).setDefaultMarket(ctx);
+
+      expect(response.status).to.equal(403);
+      expect(getBrandIdentityStub).not.to.have.been.called;
+      expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+      expect(createTransportStub).not.to.have.been.called;
+      expect(rpc).not.to.have.been.called;
+    });
+
+    ['subworkspace'].forEach((mode) => {
       describe(mode, () => {
         beforeEach(() => {
           resolveBrandWorkspaceStub.resolves({
             mode,
-            workspaceId: mode === 'flat' ? WORKSPACE : SUBWS,
+            workspaceId: SUBWS,
             parentWorkspaceId: WORKSPACE,
           });
         });
@@ -3513,14 +3549,8 @@ describe('SerenityController', () => {
           expect(rpc).to.have.been.calledOnceWithExactly('wrpc_set_brand_default_market', {
             p_organization_id: ORG, p_brand_id: BRAND, p_location_id: 2840, p_language: 'en',
           });
-          if (mode === 'flat') {
-            expect(findBySlice).to.have.been.calledOnceWithExactly(BRAND, 2840, 'en');
-            expect(listProjects).not.to.have.been.called;
-          } else {
-            expect(listProjects).to.have.been.calledOnceWithExactly(SUBWS);
-            expect(findBySlice).not.to.have.been.called;
-          }
-          expect(resolveBrandWorkspaceStub.firstCall.args[3].allowFlat).to.equal(true);
+          expect(listProjects).to.have.been.calledOnceWithExactly(SUBWS);
+          expect(findBySlice).not.to.have.been.called;
         });
 
         it('clears the default without resolving a market or calling upstream', async () => {
@@ -3549,7 +3579,7 @@ describe('SerenityController', () => {
             id: BRAND, defaultMarketLocationId: 2840, defaultMarketLanguage: 'en',
           });
           const handler = mode === 'flat'
-            ? handlers.handleListMarkets : handlers.handleListMarketsSubworkspace;
+            ? handlers.handleListMarketsSubworkspace : handlers.handleListMarketsSubworkspace;
           handler.resolves({ items: [] });
           const response = await SerenityController(ctx, log, {}).listMarkets(ctx);
           expect(response.status).to.equal(200);
@@ -3565,7 +3595,7 @@ describe('SerenityController', () => {
           });
           ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
           const handler = mode === 'flat'
-            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+            ? handlers.handleDeleteMarketSubworkspace : handlers.handleDeleteMarketSubworkspace;
           handler.resolves({ status: 204 });
           rpc.resolves({ data: null, error: { message: 'database unavailable' } });
           const response = await SerenityController(ctx, log, {}).deleteMarket(ctx);
@@ -3586,7 +3616,7 @@ describe('SerenityController', () => {
           });
           ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
           const handler = mode === 'flat'
-            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+            ? handlers.handleDeleteMarketSubworkspace : handlers.handleDeleteMarketSubworkspace;
           handler.resolves({ status: 204 });
           const response = await SerenityController(ctx, log, {}).deleteMarket(ctx);
           expect(response.status).to.equal(204);
@@ -3609,7 +3639,7 @@ describe('SerenityController', () => {
           ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
           const controller = SerenityController(ctx, log, {});
           const handler = mode === 'flat'
-            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+            ? handlers.handleDeleteMarketSubworkspace : handlers.handleDeleteMarketSubworkspace;
           handler.callsFake(async () => {
             const selected = await controller.setDefaultMarket({
               ...ctx, data: { geoTargetId: 2840, languageCode: 'fr' },
@@ -3637,7 +3667,7 @@ describe('SerenityController', () => {
           });
           ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
           const handler = mode === 'flat'
-            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+            ? handlers.handleDeleteMarketSubworkspace : handlers.handleDeleteMarketSubworkspace;
           handler.rejects(new Error('delete failed'));
           const response = await SerenityController(ctx, log, {}).deleteMarket(ctx);
           expect(response.status).to.equal(500);
@@ -3650,7 +3680,7 @@ describe('SerenityController', () => {
           });
           ctx.params = { ...ctx.params, geoTargetId: '2840', languageCode: 'en' };
           const handler = mode === 'flat'
-            ? handlers.handleDeleteMarket : handlers.handleDeleteMarketSubworkspace;
+            ? handlers.handleDeleteMarketSubworkspace : handlers.handleDeleteMarketSubworkspace;
           handler.resolves({ status: 204 });
           rpc.resolves({ data: [{ matched: true, changed: false }], error: null });
           const response = await SerenityController(ctx, log, {}).deleteMarket(ctx);
@@ -3750,7 +3780,6 @@ describe('SerenityController', () => {
       expect(listArgs[1]).to.equal(BRAND);
       expect(listArgs[2]).to.equal('subworkspace-ws-1');
       expect(listArgs[3]).to.exist; // ctx.dataAccess passed for siteId enrichment
-      expect(handlers.handleListMarkets).to.not.have.been.called;
     });
 
     it('getMarket routes to the subworkspace handler in subworkspace mode', async () => {
@@ -3761,7 +3790,6 @@ describe('SerenityController', () => {
       const response = await controller.getMarket(fakeContext({ params: { geoTargetId: '2840', languageCode: 'EN' } }));
       expect(response.status).to.equal(200);
       expect(handlers.handleGetMarketSubworkspace).to.have.been.calledOnce;
-      expect(handlers.handleGetMarket).to.not.have.been.called;
     });
 
     it('createMarket routes to the subworkspace handler with the brand + parent workspace', async () => {
@@ -4121,6 +4149,7 @@ describe('SerenityController', () => {
           // Caller identity for the created_* stamp (LLMO-6289); the test context
           // has no auth profile, so it resolves to the `unknown` sentinel.
           callerId: 'unknown',
+          serenityV2: false,
         });
       // The org parent is threaded POSITIONALLY (arg index 2), not in the options bag —
       // the same id given to ensureSubworkspace.
@@ -4319,7 +4348,6 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(200);
       expect(handlers.handleListPromptsSubworkspace).to.have.been.calledOnce;
       expect(handlers.handleListPromptsSubworkspace.firstCall.args[1]).to.equal('subworkspace-ws-1');
-      expect(handlers.handleListPrompts).to.not.have.been.called;
     });
 
     it('createPrompts routes to the subworkspace handler in subworkspace mode', async () => {
@@ -4333,7 +4361,6 @@ describe('SerenityController', () => {
       // earlier positional param, instead of silently checking the wrong arg.
       expect(handlers.handleCreatePromptsSubworkspace.firstCall.lastArg)
         .to.include({ originValue: 'human' });
-      expect(handlers.handleCreatePrompts).to.not.have.been.called;
     });
 
     it('finalizePrompts routes to the subworkspace handler in subworkspace mode', async () => {
@@ -4346,7 +4373,6 @@ describe('SerenityController', () => {
       expect(handlers.handleFinalizePromptsSubworkspace).to.have.been.calledOnce;
       expect(handlers.handleFinalizePromptsSubworkspace.firstCall.args[1])
         .to.equal('subworkspace-ws-1');
-      expect(handlers.handleFinalizePrompts).to.not.have.been.called;
     });
 
     it('updatePrompt routes to the subworkspace handler in subworkspace mode', async () => {
@@ -4360,7 +4386,6 @@ describe('SerenityController', () => {
       }));
       expect(response.status).to.equal(200);
       expect(handlers.handleUpdatePromptSubworkspace).to.have.been.calledOnce;
-      expect(handlers.handleUpdatePrompt).to.not.have.been.called;
     });
 
     it('createTag routes to the subworkspace handler in subworkspace mode', async () => {
@@ -4389,7 +4414,7 @@ describe('SerenityController', () => {
       expect(handlers.handleCreateTagSubworkspace.firstCall.args[1]).to.equal('subworkspace-ws-1');
       expect(handlers.handleCreateTagSubworkspace.firstCall.args[2]).to.deep.equal({});
       expect(handlers.handleCreateTagSubworkspace.firstCall.args[4]).to.equal(true);
-      expect(handlers.handleCreateTag).to.not.have.been.called;
+
       const line = log.info.args
         .map(([entry]) => entry)
         .find((entry) => (
@@ -4421,7 +4446,6 @@ describe('SerenityController', () => {
       expect(handlers.handleUpdateTagSubworkspace.firstCall.args[1]).to.equal('subworkspace-ws-1');
       expect(handlers.handleUpdateTagSubworkspace.firstCall.args[2]).to.equal('tag-1');
       expect(handlers.handleUpdateTagSubworkspace.firstCall.args[5]).to.equal(true);
-      expect(handlers.handleUpdateTag).to.not.have.been.called;
     });
 
     it('deleteTag routes to the subworkspace handler with the brand workspace + tagId', async () => {
@@ -4434,7 +4458,6 @@ describe('SerenityController', () => {
       expect(handlers.handleDeleteTagSubworkspace).to.have.been.calledOnce;
       expect(handlers.handleDeleteTagSubworkspace.firstCall.args[1]).to.equal('subworkspace-ws-1');
       expect(handlers.handleDeleteTagSubworkspace.firstCall.args[2]).to.equal('tag-1');
-      expect(handlers.handleDeleteTag).to.not.have.been.called;
     });
 
     it('getTagImpact dispatches subworkspace arguments', async () => {
@@ -4456,7 +4479,6 @@ describe('SerenityController', () => {
         { geoTargetId: 2840, languageCode: 'en' },
         sinon.match.object,
       );
-      expect(handlers.handleTagImpact).not.to.have.been.called;
     });
 
     it('bulkDeletePrompts routes to the subworkspace handler in subworkspace mode', async () => {
@@ -4465,7 +4487,6 @@ describe('SerenityController', () => {
       const response = await controller.bulkDeletePrompts(fakeContext({ data: { prompts: [] } }));
       expect(response.status).to.equal(200);
       expect(handlers.handleBulkDeletePromptsSubworkspace).to.have.been.calledOnce;
-      expect(handlers.handleBulkDeletePrompts).to.not.have.been.called;
     });
 
     it('bulkDeletePrompts threads the resolved callerId into the subworkspace handler options', async () => {
@@ -4578,7 +4599,7 @@ describe('SerenityController', () => {
         },
         getSemrushPair(),
       );
-      expect(handlers.handleBulkTags).not.to.have.been.called;
+
       expect(exchangePromiseTokenResponseStub).to.have.been.calledOnceWithExactly(
         ctx,
         'raw-subworkspace-promise-token',
@@ -4594,7 +4615,6 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(200);
       expect(handlers.handleListTagsSubworkspace).to.have.been.calledOnce;
       expect(handlers.handleListTagsSubworkspace.firstCall.args[1]).to.equal('subworkspace-ws-1');
-      expect(handlers.handleListTags).to.not.have.been.called;
     });
 
     it('searchTags routes to the subworkspace handler in subworkspace mode', async () => {
@@ -4619,7 +4639,7 @@ describe('SerenityController', () => {
         maxPagesPerParent: 50,
       });
       expect(handlers.handleSearchTagsSubworkspace.firstCall.args[5]).to.deep.equal({});
-      expect(handlers.handleSearchTags).not.to.have.been.called;
+
       const line = log.info.args
         .map(([entry]) => entry)
         .find((entry) => typeof entry === 'string' && entry.startsWith('Serenity tag search '));
@@ -4641,7 +4661,6 @@ describe('SerenityController', () => {
       const response = await controller.listModels(fakeContext());
       expect(response.status).to.equal(200);
       expect(handlers.handleListModelsSubworkspace).to.have.been.calledOnce;
-      expect(handlers.handleListModels).to.not.have.been.called;
     });
 
     it('updateModels routes to the subworkspace handler in subworkspace mode', async () => {
@@ -4652,7 +4671,6 @@ describe('SerenityController', () => {
       }));
       expect(response.status).to.equal(200);
       expect(handlers.handleUpdateModelsSubworkspace).to.have.been.calledOnce;
-      expect(handlers.handleUpdateModels).to.not.have.been.called;
     });
 
     it('returns 500 when the brand model cannot be loaded for a subworkspace write', async () => {
@@ -5878,8 +5896,8 @@ describe('SerenityController', () => {
       expect(opts1).to.deep.equal(expectedOpts);
       expect(opts2).to.deep.equal(expectedOpts);
       // Org parent (JIT units pool) threaded positionally (arg index 2), not in the options bag.
-      expect(firstCall.args[2]).to.equal(WORKSPACE);
-      expect(secondCall.args[2]).to.equal(WORKSPACE);
+      expect(firstCall.args[2]).to.equal('parent-workspace');
+      expect(secondCall.args[2]).to.equal('parent-workspace');
     });
 
     it('activate reads the brand URL sources once and applies them to every market', async () => {
@@ -6438,7 +6456,7 @@ describe('SerenityController', () => {
         { name: 'transport' },
         'subworkspace-ws-1',
         sinon.match.any,
-        WORKSPACE,
+        'parent-workspace',
         { enforceLinkedGuard: false, hooks: sinon.match.object },
       );
       // The pointer is cleared (disconnect) — the workspace itself is never deleted.
@@ -6476,7 +6494,7 @@ describe('SerenityController', () => {
         { name: 'transport' },
         'subworkspace-ws-1',
         sinon.match.any,
-        WORKSPACE,
+        'parent-workspace',
         { enforceLinkedGuard: true, hooks: sinon.match.object },
       );
     });
@@ -6710,6 +6728,55 @@ describe('SerenityController', () => {
     });
   });
 
+  describe('v2 workspace reachability', () => {
+    [
+      ['listMarkets', 'handleListMarketsSubworkspace', undefined, { items: [] }],
+      ['createTag', 'handleCreateTagSubworkspace', {
+        type: 'tag', name: 'Customer', geoTargetId: 2840, languageCode: 'en',
+      }, { status: 201, body: { id: 'tag-1' } }],
+    ].forEach(([route, handler, data, result]) => {
+      it(`validates the v2 target before ${route} dispatch`, async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'subworkspace',
+          workspaceId: SUBWS,
+          parentWorkspaceId: 'parent-workspace',
+          serenityV2: true,
+        });
+        handlers[handler].resolves(result);
+        const ctx = fakeContext({ data, projectIds: ['mapped-project'] });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller[route](ctx);
+        expect(response.status).to.equal(route === 'createTag' ? 201 : 200);
+        const transport = createTransportStub.firstCall.returnValue;
+        expect(validateProjectWorkspaceStub)
+          .to.have.been.calledOnceWith(sinon.match.object, SUBWS, transport);
+        expect(validateProjectWorkspaceStub).to.have.been.calledBefore(handlers[handler]);
+      });
+
+      it(`refuses ${route} before its handler when v2 reachability is denied`, async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'subworkspace',
+          workspaceId: SUBWS,
+          parentWorkspaceId: 'parent-workspace',
+          serenityV2: true,
+        });
+        validateProjectWorkspaceStub.rejects(new ErrorWithStatusCode('Not reachable', 403));
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller[route](fakeContext({ data }));
+        expect(response.status).to.equal(403);
+        expect(handlers[handler]).not.to.have.been.called;
+      });
+    });
+
+    it('does not impose the v2 tree read on v1 project operations', async () => {
+      handlers.handleListMarketsSubworkspace.resolves({ items: [] });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.listMarkets(fakeContext());
+      expect(response.status).to.equal(200);
+      expect(validateProjectWorkspaceStub).not.to.have.been.called;
+    });
+  });
+
   describe('authorize — parent workspace requirement', () => {
     it('does NOT 404 a subworkspace-mode brand when the org parent workspace is missing', async () => {
       // A brand bound to its own sub-workspace is self-sufficient; a cleared org
@@ -6729,11 +6796,11 @@ describe('SerenityController', () => {
       );
     });
 
-    it('404s a flat-mode brand when the org has no parent workspace', async () => {
-      resolveBrandWorkspaceStub.resolves({ mode: 'flat', workspaceId: null, parentWorkspaceId: null });
+    it('refuses a brand without a project workspace', async () => {
+      resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
-      expect(response.status).to.equal(404);
+      expect(response.status).to.equal(409);
     });
 
     it('409s when a brand sub-workspace equals the org parent workspace (forbidden)', async () => {
@@ -6751,6 +6818,17 @@ describe('SerenityController', () => {
   });
 
   describe('authorize error branches', () => {
+    it('refuses a root workspace with differently cased UUIDs', async () => {
+      const rootId = 'abcdefab-1111-2222-3333-444444444444';
+      resolveBrandWorkspaceStub.resolves({
+        mode: 'subworkspace', workspaceId: rootId, parentWorkspaceId: rootId.toUpperCase(),
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.listMarkets(fakeContext());
+      expect(response.status).to.equal(409);
+      expect((await readBody(response)).error).to.equal('workspaceMisconfigured');
+    });
+
     it('500s when Organization data-access is unavailable', async () => {
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext();
@@ -6812,41 +6890,153 @@ describe('SerenityController', () => {
   });
 
   describe('defensive branch coverage', () => {
+    [true, false].forEach((absent) => {
+      it(`${absent ? 'acknowledges a repeated delete' : 'rejects incomplete ownership'} without any upstream target`, async () => {
+        const error = new ErrorWithStatusCode('A project workspace must be selected', 409);
+        if (absent) {
+          error.code = 'PROJECT_WORKSPACE_NOT_FOUND';
+        }
+        resolveBrandWorkspaceStub.rejects(error);
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+        const response = await controller.deleteMarket(fakeContext({
+          params: { geoTargetId: '2840', languageCode: 'en' },
+        }));
+
+        expect(response.status).to.equal(absent ? 204 : 409);
+        expect(handlers.handleDeleteMarketSubworkspace).not.to.have.been.called;
+        expect(createTransportStub).not.to.have.been.called;
+      });
+    });
+
+    [
+      ['createPrompts', 'prompts', 'handleCreatePromptsSubworkspace'],
+      ['finalizePrompts', 'slices', 'handleFinalizePromptsSubworkspace'],
+      ['bulkDeletePrompts', 'prompts', 'handleBulkDeletePromptsSubworkspace'],
+    ].forEach(([method, field, handler]) => {
+      it(`${method} rejects a valid nested locale without a live mapping before writes`, async () => {
+        resolveBrandWorkspaceStub.onFirstCall().resolves({
+          mode: 'subworkspace',
+          serenityV2: true,
+          parentWorkspaceId: WORKSPACE,
+          workspaceId: SUBWS,
+        });
+        resolveBrandWorkspaceStub.onSecondCall().rejects(
+          new ErrorWithStatusCode('A project workspace must be selected', 409),
+        );
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+        const response = await controller[method](fakeContext({
+          data: {
+            [field]: [
+              { text: 'Mapped prompt', geoTargetId: 2840, languageCode: 'en' },
+              { text: 'Unmapped prompt', geoTargetId: 2124, languageCode: 'en' },
+            ],
+          },
+        }));
+
+        expect(response.status).to.equal(409);
+        expect(handlers[handler]).not.to.have.been.called;
+        expect(createTransportStub).not.to.have.been.called;
+      });
+
+      [false, true].forEach((crossWorkspace) => {
+        it(`${method} ${crossWorkspace ? 'rejects cross-workspace' : 'resolves nested'} v2 slices before writing`, async () => {
+          const otherWorkspace = '44444444-5555-4666-8777-888888888888';
+          resolveBrandWorkspaceStub.callsFake(async (_ctx, _org, _brand, selection) => {
+            if (!selection.geoTargetId) {
+              throw new ErrorWithStatusCode('Project workspace is ambiguous', 409);
+            }
+            const isOtherWorkspace = crossWorkspace && selection.geoTargetId === 2124;
+            return {
+              mode: 'subworkspace',
+              serenityV2: true,
+              parentWorkspaceId: WORKSPACE,
+              workspaceId: isOtherWorkspace ? otherWorkspace : SUBWS,
+            };
+          });
+          createTransportStub.returns({
+            listWorkspaceFamily: sinon.stub().resolves([
+              { id: WORKSPACE, title: 'Root', parent_id: null },
+              { id: SUBWS, title: 'Child', parent_id: WORKSPACE },
+              { id: otherWorkspace, title: 'Other child', parent_id: WORKSPACE },
+            ]),
+            getWorkspaceRole: sinon.stub().resolves({ role: 'role/workspace/editor' }),
+          });
+          handlers[handler].resolves(method === 'bulkDeletePrompts'
+            ? { deleted: 2, failed: [] } : { created: 2, slices: [] });
+          const slices = [
+            {
+              text: 'First prompt',
+              geoTargetId: 2840,
+              languageCode: 'en',
+              ...(method === 'bulkDeletePrompts' ? { semrushPromptId: 'prompt-1' } : {}),
+            },
+            {
+              text: 'Second prompt',
+              geoTargetId: '2124',
+              languageCode: 'en',
+              ...(method === 'bulkDeletePrompts' ? { semrushPromptId: 'prompt-2' } : {}),
+            },
+            { geoTargetId: { valueOf: 1, toString: 1 }, languageCode: 'en' },
+          ];
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+          const response = await controller[method](fakeContext({
+            data: { [field]: slices }, projectIds: ['owned-project'],
+          }));
+
+          expect(response.status).to.equal(crossWorkspace ? 409 : 200);
+          if (crossWorkspace) {
+            expect(handlers[handler]).not.to.have.been.called;
+            expect(createTransportStub).not.to.have.been.called;
+          } else {
+            expect(handlers[handler]).to.have.been.calledOnce;
+            expect(handlers[handler].firstCall.args[1]).to.equal(SUBWS);
+            expect(handlers[handler].firstCall.args[2]).to.deep.equal({ [field]: slices });
+            expect(resolveBrandWorkspaceStub).to.have.been.calledWith(sinon.match.any, ORG, BRAND, sinon.match({ geoTargetId: 2124, languageCode: 'en' }));
+          }
+        });
+      });
+    });
+
     // Line 365-372: createPrompts flat-mode dispatch. The default
     // resolveBrandWorkspaceStub returns flat mode, so this reaches handleCreatePrompts.
     it('createPrompts routes to handleCreatePrompts in flat mode and returns ok(result)', async () => {
-      handlers.handleCreatePrompts.resolves({ created: 1, failed: [] });
+      handlers.handleCreatePromptsSubworkspace.resolves({ created: 1, failed: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.createPrompts(fakeContext({
         data: { prompts: [{ text: 'What is your return policy?', region: 'us' }] },
       }));
       expect(response.status).to.equal(200);
-      expect(handlers.handleCreatePrompts).to.have.been.calledOnce;
+      expect(handlers.handleCreatePromptsSubworkspace).to.have.been.calledOnce;
       // .lastArg, not a positional index -- signature-independent (see the
       // sibling assertion above).
-      expect(handlers.handleCreatePrompts.firstCall.lastArg)
+      expect(handlers.handleCreatePromptsSubworkspace.firstCall.lastArg)
         .to.include({ originValue: 'human' });
-      expect(handlers.handleCreatePromptsSubworkspace).not.to.have.been.called;
     });
 
     it('finalizePrompts routes to handleFinalizePrompts in flat mode and returns ok(result)', async () => {
-      handlers.handleFinalizePrompts.resolves({ slices: [] });
+      handlers.handleFinalizePromptsSubworkspace.resolves({ slices: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.finalizePrompts(fakeContext({
         data: { slices: [{ geoTargetId: 2840, languageCode: 'en' }] },
       }));
       expect(response.status).to.equal(200);
-      expect(handlers.handleFinalizePrompts).to.have.been.calledOnce;
-      expect(handlers.handleFinalizePrompts.firstCall.args[2]).to.equal(BRAND);
-      expect(handlers.handleFinalizePrompts.firstCall.args[3]).to.equal(WORKSPACE);
-      expect(handlers.handleFinalizePromptsSubworkspace).not.to.have.been.called;
-      expect(handlers.handleFinalizePrompts.firstCall.lastArg.finalizeProject).to.equal(undefined);
+      expect(handlers.handleFinalizePromptsSubworkspace).to.have.been.calledOnce;
+      expect(handlers.handleFinalizePromptsSubworkspace.firstCall.args[2]).to.deep.equal({
+        slices: [{ geoTargetId: 2840, languageCode: 'en' }],
+      });
+      expect(handlers.handleFinalizePromptsSubworkspace.firstCall.args[1]).to.equal(WORKSPACE);
+
+      expect(handlers.handleFinalizePromptsSubworkspace.firstCall.lastArg.finalizeProject)
+        .to.equal(undefined);
     });
 
     it('wires the durable finalize operation only when a key is provided', async () => {
       const sandbox = sinon.createSandbox();
       try {
-        handlers.handleFinalizePrompts.resolves({ slices: [] });
+        handlers.handleFinalizePromptsSubworkspace.resolves({ slices: [] });
         const ctx = fakeContext({
           headers: { 'Idempotency-Key': 'edit-publication-1' },
           data: { slices: [{ geoTargetId: 2840, languageCode: 'en' }] },
@@ -6864,7 +7054,7 @@ describe('SerenityController', () => {
         expect(response.status).to.equal(200);
         expect(create).to.have.been.calledOnce;
         expect(create.firstCall.args[0]).to.include({ organizationId: ORG, status: 'processing' });
-        expect(handlers.handleFinalizePrompts.firstCall.lastArg.finalizeProject).to.be.a('function');
+        expect(handlers.handleFinalizePromptsSubworkspace.firstCall.lastArg.finalizeProject).to.be.a('function');
       } finally {
         sandbox.restore();
       }
@@ -6877,11 +7067,11 @@ describe('SerenityController', () => {
         data: { slices: [{ geoTargetId: 2840, languageCode: 'en' }] },
       }));
       expect(response.status).to.equal(400);
-      expect(handlers.handleFinalizePrompts).not.to.have.been.called;
+      expect(handlers.handleFinalizePromptsSubworkspace).not.to.have.been.called;
     });
 
     it('passes ai origin to synchronous creates from a service principal', async () => {
-      handlers.handleCreatePrompts.resolves({ created: 1, failed: [] });
+      handlers.handleCreatePromptsSubworkspace.resolves({ created: 1, failed: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.createPrompts(fakeContext({
         // An explicitly listed service-principal type (isServicePrincipal, LLMO-8161).
@@ -6891,7 +7081,7 @@ describe('SerenityController', () => {
       }));
 
       expect(response.status).to.equal(200);
-      expect(handlers.handleCreatePrompts.firstCall.lastArg)
+      expect(handlers.handleCreatePromptsSubworkspace.firstCall.lastArg)
         .to.include({ originValue: 'ai' });
     });
 
@@ -6929,15 +7119,15 @@ describe('SerenityController', () => {
           mode: 'create',
           brandId: BRAND,
           semrushWorkspaceId: WORKSPACE,
-          authMode: 'flat',
+          authMode: 'subworkspace',
           workspaceId: WORKSPACE,
-          parentWorkspaceId: WORKSPACE,
+          parentWorkspaceId: 'parent-workspace',
           prompts,
           originValue: 'human',
           callerId: 'unknown',
         });
         // The synchronous path never runs.
-        expect(handlers.handleCreatePrompts).to.not.have.been.called;
+        expect(handlers.handleCreatePromptsSubworkspace).to.not.have.been.called;
         expect(exchangePromiseTokenStub).to.not.have.been.called;
       });
 
@@ -7001,7 +7191,7 @@ describe('SerenityController', () => {
         });
         // Neither synchronous create handler runs.
         expect(handlers.handleCreatePromptsSubworkspace).to.not.have.been.called;
-        expect(handlers.handleCreatePrompts).to.not.have.been.called;
+        expect(handlers.handleCreatePromptsSubworkspace).to.not.have.been.called;
       });
 
       // Async classify writes to Semrush on the caller's behalf after the request
@@ -7057,7 +7247,7 @@ describe('SerenityController', () => {
       // async — the sync CSV-chunking client sets it on every non-final chunk and
       // must never receive a 202 it does not handle.
       it('stays synchronous when deferPublish is true but async is absent (collision guard)', async () => {
-        handlers.handleCreatePrompts.resolves({ created: 1, failed: [] });
+        handlers.handleCreatePromptsSubworkspace.resolves({ created: 1, failed: [] });
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         const response = await controller.createPrompts(fakeContext({
           data: { deferPublish: true, prompts: [{ text: 'x', geoTargetId: 2840, languageCode: 'en' }] },
@@ -7065,7 +7255,7 @@ describe('SerenityController', () => {
 
         expect(response.status).to.equal(200);
         expect(createAndEnqueueJobStub).to.not.have.been.called;
-        expect(handlers.handleCreatePrompts).to.have.been.calledOnce;
+        expect(handlers.handleCreatePromptsSubworkspace).to.have.been.calledOnce;
       });
 
       it('records ai origin in async job metadata for a service principal', async () => {
@@ -7149,7 +7339,7 @@ describe('SerenityController', () => {
 
       it('retains synchronous manual creation when durable prompt import is disabled', async () => {
         readFeatureFlagStub.resolves(false);
-        handlers.handleCreatePrompts.resolves({ created: 1, failed: [] });
+        handlers.handleCreatePromptsSubworkspace.resolves({ created: 1, failed: [] });
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         const prompts = [{
           text: 'What is your return policy?', geoTargetId: 2840, languageCode: 'en',
@@ -7161,7 +7351,7 @@ describe('SerenityController', () => {
         }));
 
         expect(response.status).to.equal(200);
-        expect(handlers.handleCreatePrompts).to.have.been.calledOnce;
+        expect(handlers.handleCreatePromptsSubworkspace).to.have.been.calledOnce;
         expect(createAndEnqueueJobStub).to.not.have.been.called;
       });
 
@@ -7216,6 +7406,34 @@ describe('SerenityController', () => {
         });
       });
 
+      it('resolves a v2 multipart import workspace from its locale before accepting the job', async () => {
+        resolveBrandWorkspaceStub.callsFake(async (ctx, org, brand, selection) => {
+          if (selection.geoTargetId !== '2840' || selection.languageCode !== 'en') {
+            throw new ErrorWithStatusCode('More than one workspace', 409);
+          }
+          return {
+            mode: 'subworkspace',
+            workspaceId: WORKSPACE,
+            parentWorkspaceId: 'parent-workspace',
+            serenityV2: true,
+          };
+        });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.createPrompts(fakeContext({
+          promiseToken: 'promise-token',
+          promiseAudience: 'semrush',
+          multipartFormData: {
+            file: 'prompt,category\nWhat is Adobe?,Brand',
+            geoTargetId: '2840',
+            languageCode: 'en',
+          },
+        }));
+        expect(response.status).to.equal(202);
+        expect(createAndEnqueueJobStub).to.have.been.calledOnce;
+        const [args] = createAndEnqueueJobStub.firstCall.args;
+        expect(args.input).to.include({ geoTargetId: 2840, languageCode: 'en' });
+      });
+
       it('accepts whole-file CSV imports durably without the flag or an idempotency key', async () => {
         readFeatureFlagStub.resolves(false);
         const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -7246,7 +7464,7 @@ describe('SerenityController', () => {
           geoTargetId: 2840,
           languageCode: 'en',
         });
-        expect(handlers.handleCreatePrompts).not.to.have.been.called;
+        expect(handlers.handleCreatePromptsSubworkspace).not.to.have.been.called;
       });
 
       it('rejects malformed CSV before accepting durable work', async () => {
@@ -7284,7 +7502,7 @@ describe('SerenityController', () => {
       });
 
       it('stays synchronous (no enqueue) when async is absent, even for a large batch', async () => {
-        handlers.handleCreatePrompts.resolves({ created: 1, failed: [] });
+        handlers.handleCreatePromptsSubworkspace.resolves({ created: 1, failed: [] });
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         const response = await controller.createPrompts(fakeContext({
           data: { prompts: [{ text: 'x', geoTargetId: 2840, languageCode: 'en' }] },
@@ -7292,7 +7510,7 @@ describe('SerenityController', () => {
 
         expect(response.status).to.equal(200);
         expect(createAndEnqueueJobStub).to.not.have.been.called;
-        expect(handlers.handleCreatePrompts).to.have.been.calledOnce;
+        expect(handlers.handleCreatePromptsSubworkspace).to.have.been.calledOnce;
       });
 
       it('stays synchronous for subworkspace-mode brands when async is absent', async () => {
@@ -7405,6 +7623,66 @@ describe('SerenityController', () => {
         ctx.dataAccess.AsyncJob = { findById: sinon.stub().resolves(job) };
         return ctx;
       }
+
+      it('polls an owned v1 provisioning job before its child workspace is bound', async () => {
+        resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND));
+        const ctx = ctxWithJob(makeAsyncJob({
+          status: 'IN_PROGRESS', jobType: 'serenity-provision-workspace',
+        }));
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.getPromptsJobStatus(ctx);
+        expect(response.status).to.equal(200);
+        expect((await readBody(response)).status).to.equal('IN_PROGRESS');
+        expect(createTransportStub).not.to.have.been.called;
+      });
+
+      it('retains the brand ownership guard while v1 provisioning is unbound', async () => {
+        resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND));
+        const ctx = ctxWithJob(makeAsyncJob({ brandId: 'another-brand' }));
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        expect((await controller.getPromptsJobStatus(ctx)).status).to.equal(404);
+      });
+
+      it('polls an owned v1 lifecycle job when neither root nor child is bound', async () => {
+        resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND));
+        const ctx = ctxWithJob(makeAsyncJob({
+          status: 'IN_PROGRESS', jobType: 'serenity-provision-workspace',
+        }));
+        const organization = await ctx.dataAccess.Organization.findById(ORG);
+        ctx.dataAccess.Organization.findById.resolves({
+          ...organization, getSemrushWorkspaceId: () => null,
+        });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        expect((await controller.getPromptsJobStatus(ctx)).status).to.equal(200);
+        expect(createTransportStub).not.to.have.been.called;
+      });
+
+      it('polls the owned job workspace when the v2 brand spans multiple workspaces', async () => {
+        resolveBrandWorkspaceStub.callsFake(async (_ctx, _org, _brand, selection) => {
+          if (selection.workspaceId !== SUBWS) {
+            throw new ErrorWithStatusCode('The operation has more than one project workspace', 409);
+          }
+          return {
+            mode: 'subworkspace', workspaceId: SUBWS, parentWorkspaceId: WORKSPACE, serenityV2: true,
+          };
+        });
+        const ctx = ctxWithJob(makeAsyncJob({ workspaceId: SUBWS }));
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.getPromptsJobStatus(ctx);
+        expect(response.status).to.equal(200);
+        expect(ctx.dataAccess.AsyncJob.findById).to.have.been.calledOnce;
+        expect(createTransportStub).not.to.have.been.called;
+      });
+
+      it('does not turn a missing v2 mapping into v1 lifecycle polling', async () => {
+        resolveBrandWorkspaceStub.rejects(
+          new ErrorWithStatusCode('A project workspace must be selected', 409),
+        );
+        const ctx = ctxWithJob(makeAsyncJob());
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        expect((await controller.getPromptsJobStatus(ctx)).status).to.equal(409);
+        expect(ctx.dataAccess.AsyncJob.findById).to.have.been.calledOnce;
+      });
 
       it('exposes secret-free planning progress for running and blocked jobs', async () => {
         resolveBrandWorkspaceStub.resolves({
@@ -8260,7 +8538,7 @@ describe('SerenityController', () => {
     });
 
     it('builds a working type classifier from the brand name + aliases and passes it to the handler (serenity-docs#31)', async () => {
-      handlers.handleCreatePrompts.resolves({ created: 1, failed: [] });
+      handlers.handleCreatePromptsSubworkspace.resolves({ created: 1, failed: [] });
       // Every valid alias classifies regardless of prompt geography.
       getBrandAliasesStub.resolves([{ name: 'Acme', regions: ['us'] }]);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -8270,7 +8548,7 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(200);
       expect(getBrandAliasesStub).to.have.been.calledOnce;
       // The 7th positional arg to handleCreatePrompts is the classifier closure.
-      const classify = handlers.handleCreatePrompts.firstCall.args[6];
+      const classify = handlers.handleCreatePromptsSubworkspace.firstCall.args[4];
       expect(classify).to.be.a('function');
       // US market (geoTargetId 2840): brand name and the US alias both classify.
       // The classifier yields a BARE `type` value; the dimension is the tag's root.
@@ -8311,13 +8589,13 @@ describe('SerenityController', () => {
     });
 
     it('updatePrompt passes {} body to flat handler when ctx.data is absent', async () => {
-      handlers.handleUpdatePrompt.resolves({ status: 200, body: {} });
+      handlers.handleUpdatePromptSubworkspace.resolves({ status: 200, body: {} });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({ params: { semrushPromptId: 'sem-1' } });
       ctx.data = undefined;
       const response = await controller.updatePrompt(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleUpdatePrompt.firstCall.args[5]).to.deep.equal({});
+      expect(handlers.handleUpdatePromptSubworkspace.firstCall.args[3]).to.deep.equal({});
     });
 
     // Lines 426-434: bulkDeletePrompts — `ctx.data || {}` in both subworkspace and
@@ -8350,13 +8628,16 @@ describe('SerenityController', () => {
     // Line 528, 540: createMarket — `ctx.data || {}` in both subworkspace and flat
     // mode. A missing ctx.data must pass {} to the handler.
     it('createMarket passes {} body to flat handler when ctx.data is absent', async () => {
-      handlers.handleCreateMarket.resolves({ status: 200, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 200, body: {} });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext();
       ctx.data = undefined;
       const response = await controller.createMarket(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleCreateMarket.firstCall.args[4]).to.deep.equal({});
+      expect(handlers.handleCreateMarketSubworkspace.firstCall.args[3]).to.deep.equal({
+        brandDomain: null,
+        primaryUrl: null,
+      });
     });
 
     // Line 557: deleteMarket — `ctx?.params || {}`. Same structural reasoning as
@@ -8452,7 +8733,7 @@ describe('SerenityController', () => {
     // (configurationError). These are reached through mapError when a handler
     // throws an ErrorWithStatusCode with those status codes.
     it('mapError maps ErrorWithStatusCode 409 to the conflict error token', async () => {
-      handlers.handleListMarkets.rejects(
+      handlers.handleListMarketsSubworkspace.rejects(
         new ErrorWithStatusCode('Slice already exists', 409),
       );
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -8463,7 +8744,7 @@ describe('SerenityController', () => {
     });
 
     it('mapError maps ErrorWithStatusCode 503 to the configurationError token', async () => {
-      handlers.handleListMarkets.rejects(
+      handlers.handleListMarketsSubworkspace.rejects(
         new ErrorWithStatusCode('Service unavailable', 503),
       );
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -8478,7 +8759,7 @@ describe('SerenityController', () => {
     // string), the ternary falls through to 400.
     it('mapError defaults to 400 when ErrorWithStatusCode carries a non-integer status', async () => {
       const err = new ErrorWithStatusCode('bad request', 'not-a-number');
-      handlers.handleListMarkets.rejects(err);
+      handlers.handleListMarketsSubworkspace.rejects(err);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       expect(response.status).to.equal(400);
@@ -8502,13 +8783,13 @@ describe('SerenityController', () => {
     // Line 434: bulkDeletePrompts — `ctx.data || {}` in the flat branch. The {}
     // fallback fires when ctx.data is absent in flat mode.
     it('bulkDeletePrompts passes {} body to flat handler when ctx.data is absent', async () => {
-      handlers.handleBulkDeletePrompts.resolves({ deleted: 0, failed: [] });
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({ deleted: 0, failed: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext();
       ctx.data = undefined;
       const response = await controller.bulkDeletePrompts(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleBulkDeletePrompts.firstCall.args[4]).to.deep.equal({});
+      expect(handlers.handleBulkDeletePromptsSubworkspace.firstCall.args[2]).to.deep.equal({});
     });
 
     // Line 528: createMarket — `ctx.data || {}` in the subworkspace branch. The {}
@@ -8556,20 +8837,20 @@ describe('SerenityController', () => {
     // Line 370: createPrompts — `ctx.data || {}` in the flat-mode branch. The {}
     // fallback fires when ctx.data is absent in flat mode.
     it('createPrompts passes {} body to flat handler when ctx.data is absent', async () => {
-      handlers.handleCreatePrompts.resolves({ created: 0, failed: [] });
+      handlers.handleCreatePromptsSubworkspace.resolves({ created: 0, failed: [] });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext();
       ctx.data = undefined;
       const response = await controller.createPrompts(ctx);
       expect(response.status).to.equal(200);
-      expect(handlers.handleCreatePrompts.firstCall.args[4]).to.deep.equal({});
+      expect(handlers.handleCreatePromptsSubworkspace.firstCall.args[2]).to.deep.equal({});
     });
 
     // Line 76: safeError — `msg || ''` — the '' fallback fires when msg is falsy.
     // Reached through mapError when an ErrorWithStatusCode has no message (undefined).
     it('mapError handles an ErrorWithStatusCode with an undefined message (safeError || fallback)', async () => {
       const err = new ErrorWithStatusCode(undefined, 400);
-      handlers.handleListMarkets.rejects(err);
+      handlers.handleListMarketsSubworkspace.rejects(err);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listMarkets(fakeContext());
       // The response must still be a valid JSON envelope with a string message.
@@ -8582,7 +8863,7 @@ describe('SerenityController', () => {
     // valid URL and `new URL(...)` throws. The catch returns {} so parsedQuery
     // returns {}.
     it('parsedQuery returns {} when context.request.url is unparseable (extractQuery catch branch)', async () => {
-      handlers.handleListPrompts.resolves({
+      handlers.handleListPromptsSubworkspace.resolves({
         items: [], total: 0, page: 1, limit: 50,
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -8591,32 +8872,32 @@ describe('SerenityController', () => {
       const response = await controller.listPrompts(ctx);
       expect(response.status).to.equal(200);
       // No query params parsed — handler gets an empty query object.
-      const queryArg = handlers.handleListPrompts.firstCall.args[4];
+      const queryArg = handlers.handleListPromptsSubworkspace.firstCall.args[2];
       expect(queryArg).to.deep.equal({});
     });
 
     // Lines 112, 116: parsedQuery — `Number.isFinite(n) ? n : null` null branch for
     // geoTargetId and page when the query value is non-numeric.
     it('parsedQuery coerces an unparseable geoTargetId to null (line 112 null branch)', async () => {
-      handlers.handleListPrompts.resolves({
+      handlers.handleListPromptsSubworkspace.resolves({
         items: [], total: 0, page: 1, limit: 50,
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext();
       ctx.request = { url: 'https://x/prompts?geoTargetId=not-a-number' };
       await controller.listPrompts(ctx);
-      expect(handlers.handleListPrompts.firstCall.args[4].geoTargetId).to.equal(null);
+      expect(handlers.handleListPromptsSubworkspace.firstCall.args[2].geoTargetId).to.equal(null);
     });
 
     it('parsedQuery coerces an unparseable page to null (line 116 null branch)', async () => {
-      handlers.handleListPrompts.resolves({
+      handlers.handleListPromptsSubworkspace.resolves({
         items: [], total: 0, page: 1, limit: 50,
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext();
       ctx.request = { url: 'https://x/prompts?page=xyz' };
       await controller.listPrompts(ctx);
-      expect(handlers.handleListPrompts.firstCall.args[4].page).to.equal(null);
+      expect(handlers.handleListPromptsSubworkspace.firstCall.args[2].page).to.equal(null);
     });
   });
 });

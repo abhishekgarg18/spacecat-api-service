@@ -12,7 +12,10 @@
 
 // @ts-check
 
+import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { mapWithConcurrency } from '../../elements/concurrency.js';
+import { ErrorWithStatusCode } from '../../utils.js';
+import { scopeBrandProjectTransport, validateProjectWorkspace } from '../project-workspace.js';
 import { librarySizeOf, listMarkets } from '../subworkspace-projects.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
@@ -22,32 +25,72 @@ export const BRAND_CONCURRENCY = 5;
 
 /**
  * The org's configured prompt total across all given brands (library size, not
- * metered usage). Semrush has no cross-project prompt listing, so this lists each
- * sub-workspace brand's markets (one v1 GET per brand, bounded fan-out) and sums
- * `librarySizeOf` over them.
+ * metered usage). V1 lists brand-exclusive sub-workspaces; v2 lists only live
+ * mapped projects after proving the caller's access to each non-root workspace.
+ * Workspace reads within each brand are sequential to retain the brand fan-out bound.
  *
- * A brand reports `prompts: null` when it cannot be counted: flat mode (no
- * sub-workspace, so no upstream counts), no market with a convertible count, or
+ * A brand reports `prompts: null` when it cannot be counted: no provisioned
+ * sub-workspace, no market with a convertible count, or
  * its listing failed. One brand failing never fails the request; every attempted
  * brand failing rethrows the first error so the controller maps it.
  *
  * @param {SerenityTransport} transport
  * @param {Array<{ id: string, semrushSubWorkspaceId: string | null }>} brands
  * @param {any} [log]
+ * @param {{serenityV2?: boolean, context?: any, organization?: any}} [options]
  * @returns {Promise<{ totalPrompts: number,
  *   brands: Array<{ brandId: string, prompts: number | null }> }>}
  */
-export async function getOrgPromptUsage(transport, brands, log) {
+export async function getOrgPromptUsage(transport, brands, log, options = {}) {
+  const { serenityV2 = false, context, organization } = options;
   let attempted = 0;
   const errors = [];
   const rows = await mapWithConcurrency(brands, BRAND_CONCURRENCY, async (brand) => {
     const workspaceId = brand.semrushSubWorkspaceId;
-    if (!workspaceId) {
+    if (!serenityV2 && !workspaceId) {
       return { brandId: brand.id, prompts: null };
     }
     attempted += 1;
     try {
-      const markets = await listMarkets(transport, workspaceId, brand.id);
+      let markets;
+      if (serenityV2) {
+        const client = context?.dataAccess?.services?.postgrestClient;
+        if (!client?.from) {
+          throw new ErrorWithStatusCode('Project workspace storage is unavailable', 503);
+        }
+        const { data, error } = await client.from('brand_to_semrush_projects')
+          .select('semrush_workspace_id')
+          .eq('brand_id', brand.id)
+          .is('deleted_at', null);
+        if (error) {
+          throw new ErrorWithStatusCode('Project workspace storage is unavailable', 503);
+        }
+        if (!data?.length) {
+          return { brandId: brand.id, prompts: null };
+        }
+        if (data.some((row) => !isValidUUID(row.semrush_workspace_id))) {
+          throw new ErrorWithStatusCode('Brand project workspace identity is unavailable', 409);
+        }
+        const workspaceIds = [
+          ...new Set(data.map((row) => row.semrush_workspace_id.toLowerCase())),
+        ];
+        if (workspaceIds.includes(organization?.getSemrushWorkspaceId?.()?.toLowerCase())) {
+          throw new ErrorWithStatusCode('Organization root is not a project workspace', 409);
+        }
+        const groups = await mapWithConcurrency(workspaceIds, 1, async (id) => {
+          await validateProjectWorkspace(organization, id, transport);
+          const scopedTransport = await scopeBrandProjectTransport(
+            context,
+            brand.id,
+            id,
+            transport,
+          );
+          return listMarkets(scopedTransport, id, brand.id);
+        });
+        markets = groups.flat();
+      } else {
+        markets = await listMarkets(transport, workspaceId, brand.id);
+      }
       const sizes = markets.map(librarySizeOf).filter((n) => n !== null);
       return {
         brandId: brand.id,

@@ -13,7 +13,6 @@
 import { expect } from 'chai';
 import { createHash } from 'node:crypto';
 import sinon from 'sinon';
-import esmock from 'esmock';
 import {
   acceptBulkTags,
   applyBulkTagOperation,
@@ -38,6 +37,15 @@ const FORWARDED_PROMISE_TOKEN = {
   token_type: 'bearer',
 };
 const SEMRUSH_PROMISE_PAIR = 'SEMRUSH';
+
+function orgFlagStorage() {
+  const query = {
+    select: sinon.stub().returnsThis(),
+    eq: sinon.stub().returnsThis(),
+    then: (resolve) => resolve({ data: [], error: null }),
+  };
+  return { postgrestClient: { from: sinon.stub().withArgs('feature_flags').returns(query) } };
+}
 
 function requestHash(body, scope = {}) {
   return createHash('sha256').update(JSON.stringify({
@@ -373,6 +381,7 @@ describe('acceptBulkTags idempotency', () => {
     const replay = await acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { findById },
           IdempotencyKey: { findActiveKey },
         },
@@ -417,6 +426,7 @@ describe('acceptBulkTags idempotency', () => {
     const replay = await acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { findById: sinon.stub().resolves(job) },
           IdempotencyKey: { findActiveKey: sinon.stub().resolves(lock) },
         },
@@ -450,6 +460,7 @@ describe('acceptBulkTags idempotency', () => {
     await expect(acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { findById: sinon.stub() },
           IdempotencyKey: { findActiveKey: sinon.stub().resolves(lock) },
         },
@@ -478,6 +489,7 @@ describe('acceptBulkTags idempotency', () => {
     await expect(acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { findById: sinon.stub().resolves(null) },
           IdempotencyKey: { findActiveKey: sinon.stub().resolves(lock) },
         },
@@ -504,6 +516,7 @@ describe('acceptBulkTags idempotency', () => {
     await expect(acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { findById: sinon.stub() },
           IdempotencyKey: { findActiveKey: sinon.stub().resolves(existing) },
         },
@@ -536,6 +549,7 @@ describe('acceptBulkTags idempotency', () => {
     const response = await acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { create: createJob },
           IdempotencyKey: {
             findActiveKey: sinon.stub().resolves(null),
@@ -600,6 +614,7 @@ describe('acceptBulkTags idempotency', () => {
     const response = await acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { create: createJob },
           IdempotencyKey: {
             findActiveKey: sinon.stub().resolves(null),
@@ -638,6 +653,7 @@ describe('acceptBulkTags idempotency', () => {
     const replay = await acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { findById: sinon.stub().resolves(replayJob) },
           IdempotencyKey: {
             findActiveKey: sinon.stub().resolves(idempotencyEntry({
@@ -672,6 +688,7 @@ describe('acceptBulkTags idempotency', () => {
     await expect(acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { findById: sinon.stub() },
           IdempotencyKey: { findActiveKey: sinon.stub().resolves(existing) },
         },
@@ -699,6 +716,7 @@ describe('acceptBulkTags idempotency', () => {
     const pending = acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { findById: sinon.stub() },
           IdempotencyKey: { findActiveKey: sinon.stub().resolves(lock) },
         },
@@ -740,6 +758,7 @@ describe('acceptBulkTags idempotency', () => {
     const response = await acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { create: sinon.stub().resolves(job) },
           IdempotencyKey: {
             findActiveKey: sinon.stub().resolves(null),
@@ -797,6 +816,7 @@ describe('acceptBulkTags idempotency', () => {
     const response = await acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { create: sinon.stub().resolves(job) },
           IdempotencyKey: {
             findActiveKey,
@@ -845,6 +865,7 @@ describe('acceptBulkTags idempotency', () => {
     await expect(acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { create: sinon.stub() },
           IdempotencyKey: { findActiveKey },
         },
@@ -949,6 +970,7 @@ describe('acceptBulkTags idempotency', () => {
     const sendMessage = sinon.stub().resolves();
     const context = {
       dataAccess: {
+        services: orgFlagStorage(),
         AsyncJob: { create: createJob, findById: sinon.stub().resolves(job) },
         IdempotencyKey: { findActiveKey, create: createKey },
       },
@@ -1011,6 +1033,7 @@ describe('acceptBulkTags idempotency', () => {
     await expect(acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { create: sinon.stub().resolves(job) },
           IdempotencyKey: {
             findActiveKey: sinon.stub().resolves(null),
@@ -1054,6 +1077,7 @@ describe('acceptBulkTags idempotency', () => {
     await expect(acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { create: sinon.stub().resolves(job) },
           IdempotencyKey: {
             findActiveKey: sinon.stub().resolves(null),
@@ -1101,6 +1125,7 @@ describe('acceptBulkTags idempotency', () => {
     await expect(acceptBulkTags({
       context: {
         dataAccess: {
+          services: orgFlagStorage(),
           AsyncJob: { create: sinon.stub().resolves(job) },
           IdempotencyKey: {
             findActiveKey: sinon.stub().resolves(null),
@@ -1161,7 +1186,7 @@ describe('acceptBulkTags taxonomy freshness', () => {
     const sendMessage = sinon.stub().resolves();
     const response = await acceptBulkTags({
       context: {
-        dataAccess: { AsyncJob: { create } },
+        dataAccess: { services: orgFlagStorage(), AsyncJob: { create } },
         sqs: { sendMessage },
         env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
         log: { error: sinon.stub(), warn: sinon.stub() },
@@ -1200,58 +1225,12 @@ describe('bulk tags promise credential forwarding', () => {
     filter: { tagFilterMode: 'faceted-v1' },
   };
 
-  it('forwards the pre-exchanged rotated token and SEMRUSH pair without emitter minting', async () => {
-    const createAndEnqueueJob = sinon.stub().resolves({
-      getId: () => 'bulk-job',
-      getStatus: () => 'IN_PROGRESS',
-    });
-    const { handleBulkTags: handleBulkTagsWithStubbedEnqueue } = await esmock(
-      '../../../../src/support/serenity/handlers/bulk-tags-job.js',
-      {
-        '../../../../src/support/serenity/async-job-runner.js': { createAndEnqueueJob },
-      },
-    );
-    const context = { dataAccess: { AsyncJob: {} } };
-    const dataAccess = {
-      BrandSemrushProject: {
-        findBySlice: sinon.stub().resolves({ getSemrushProjectId: () => 'project' }),
-      },
-    };
-
-    const response = await handleBulkTagsWithStubbedEnqueue(
-      context,
-      workerTransport([]),
-      dataAccess,
-      'brand',
-      'org',
-      'ws',
-      body,
-      'caller',
-      null,
-      {},
-      { promise_token: 'rotated-token', expires_in: 14399, token_type: 'bearer' },
-      'SEMRUSH',
-    );
-
-    expect(response.status).to.equal(202);
-    expect(createAndEnqueueJob).to.have.been.calledOnceWith(
-      context,
-      sinon.match({
-        jobType: 'serenity-bulk-tags',
-        promiseToken: {
-          promise_token: 'rotated-token',
-          expires_in: 14399,
-          token_type: 'bearer',
-        },
-        promisePair: 'SEMRUSH',
-      }),
-    );
-  });
-
   it('rejects absent forwarded credentials instead of falling back to an emitter token', async () => {
     const create = sinon.stub().throws(new Error('enqueue must not be reached'));
     await expect(acceptBulkTags({
-      context: { dataAccess: { AsyncJob: { create } } },
+      context: {
+        dataAccess: { services: orgFlagStorage(), AsyncJob: { create } },
+      },
       transport: workerTransport([]),
       brandId: 'brand',
       orgId: 'org',
@@ -1277,7 +1256,9 @@ describe('acceptBulkTags ownership guards', () => {
 
         // eslint-disable-next-line no-await-in-loop
         await expect(acceptBulkTags({
-          context: { dataAccess: { AsyncJob: {} } },
+          context: {
+            dataAccess: { services: orgFlagStorage(), AsyncJob: {} },
+          },
           transport,
           brandId: 'brand',
           orgId: 'org',

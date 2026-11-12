@@ -42,6 +42,10 @@ export function buildMarketsPayload({ brand } = {}) {
  * @property {string} label - Human-readable market label (e.g. "AU-en").
  */
 
+export function normalizeProjectId(projectId) {
+  return String(projectId ?? '').toLowerCase();
+}
+
 /**
  * Transforms the raw Semrush Markets element response into URL Inspector filter-dimension regions.
  * Each entry is enriched with SpaceCat brand and project metadata when a matching
@@ -59,11 +63,12 @@ export function transformMarketsToFilterDimensions(raw, brandSemrushProjects = [
   const projectMap = new Map(
     brandSemrushProjects
       .filter((p) => p.semrushProjectId)
-      .map((p) => [p.semrushProjectId, p]),
+      .map((p) => [normalizeProjectId(p.semrushProjectId), p]),
   );
   return (raw?.blocks?.value ?? []).map((item) => {
     const semrushProjectId = item.value || null;
-    const project = (semrushProjectId && projectMap.get(semrushProjectId)) || {};
+    const project = (semrushProjectId
+      && projectMap.get(normalizeProjectId(semrushProjectId))) || {};
     const label = item.label ?? '';
     const id = label.includes('-') ? label.split('-')[0] : null;
     return {

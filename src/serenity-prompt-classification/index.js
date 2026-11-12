@@ -20,6 +20,9 @@ import * as imsClientPkg from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 import dataAccess from '../support/data-access.js';
+import { ErrorWithStatusCode } from '../support/utils.js';
+import { createSerenityTransport } from '../support/serenity/rest-transport.js';
+import { validateQueuedProjectWorkspace } from '../support/serenity/queued-project-workspace.js';
 import sqs from '../support/sqs.js';
 import { s3ClientWrapper } from '../support/s3.js';
 import {
@@ -29,6 +32,7 @@ import {
   isRetryableJobError,
   NeedsReauthError,
   persistTerminalWithoutCredentials,
+  retryableJobError,
   safeErrorLogFields,
 } from '../support/serenity/async-job-runner.js';
 import {
@@ -401,6 +405,9 @@ async function cleanupStoredPromptImportCsv(context, job, jobId) {
  * exchange. (The runner still invalidates the token on terminal state.)
  */
 const DEFERRED_EXCHANGE_JOB_TYPES = new Set([SEMRUSH_MARKET_GENERATION_JOB_TYPE]);
+const PROJECT_WORKSPACE_JOB_TYPES = new Set([
+  CLASSIFY_PROMPTS_JOB_TYPE, BULK_TAGS_JOB_TYPE, SEMRUSH_MARKET_GENERATION_JOB_TYPE,
+]);
 
 /** A PostgREST status of 0 is a fetch failure; 429/5xx are transient responses. */
 function isRetryableLeaseClaim(error) {
@@ -875,11 +882,35 @@ export async function run(message, context) {
   let handlerCompleted = false;
   let result;
   try {
+    const invoke = async () => {
+      try {
+        if (PROJECT_WORKSPACE_JOB_TYPES.has(storedJobType)) {
+          const targetMetadata = job.getMetadata();
+          if (targetMetadata.serenityV2 === true && !hasText(accessToken)
+            && !DEFERRED_EXCHANGE_JOB_TYPES.has(storedJobType)
+            && !hasPendingProjectHandoff(storedJobType, targetMetadata)) {
+            throw new ErrorWithStatusCode('Queued workspace proof is temporarily unavailable', 503);
+          }
+          await validateQueuedProjectWorkspace(
+            context,
+            targetMetadata,
+            targetMetadata.serenityV2 === true && accessToken
+              ? createSerenityTransport({ env: context.env, imsToken: accessToken })
+              : undefined,
+          );
+        }
+      } catch (error) {
+        if (error instanceof ErrorWithStatusCode && error.status === 503) {
+          throw retryableJobError('Project job dependency is temporarily unavailable', error);
+        }
+        throw error;
+      }
+      return handler(context, job, accessToken);
+    };
     if (isPromptImport) {
-      const invoke = () => handler(context, job, accessToken);
       result = await retryPromptImportWithinDeadline(invoke, context, metadata, jobId);
     } else {
-      result = await handler(context, job, accessToken);
+      result = await invoke();
     }
     // Internal signal, stripped below like `tokenHandedOff`: the handler failed after handing
     // the token off, so it cannot throw (that would revoke the token) but must not read COMPLETED.

@@ -15,13 +15,8 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import {
-  handleSearchTags,
-  handleSearchTagsSubworkspace,
-  MAX_TAG_SEARCH_CURSOR_DECODED_BYTES,
-  MAX_TAG_SEARCH_CURSOR_LENGTH,
-  MAX_TAG_SEARCH_LIMIT,
+  handleSearchTagsSubworkspace, searchTagSnapshot,
   MAX_TAG_SEARCH_QUERY_LENGTH,
-  searchTagSnapshot,
 } from '../../../../src/support/serenity/handlers/tag-search.js';
 import { ERROR_CODES } from '../../../../src/support/serenity/errors.js';
 import { clearTagCache } from '../../../../src/support/serenity/handlers/markets.js';
@@ -40,8 +35,6 @@ import {
 
 const WORKSPACE = 'workspace-1';
 const PROJECT = 'project-1';
-const BRAND = '11111111-2222-3333-4444-555555555555';
-const VALID_REVISION = 'A'.repeat(43);
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -50,42 +43,6 @@ function fakeLog() {
   return {
     info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
   };
-}
-
-function dataAccess(projectId = PROJECT) {
-  return {
-    BrandSemrushProject: {
-      findBySlice: sinon.stub().resolves({ getSemrushProjectId: () => projectId }),
-    },
-  };
-}
-
-function encodedCursor(payload) {
-  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-}
-
-function decodedCursor(cursor) {
-  return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-}
-
-function rewriteCursor(cursor, update) {
-  return encodedCursor({ ...decodedCursor(cursor), ...update });
-}
-
-function withoutCursorField(payload, field) {
-  const copy = { ...payload };
-  delete copy[field];
-  return encodedCursor(copy);
-}
-
-function nonCanonicalBase64url(cursor) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  const remainder = cursor.length % 4;
-  if (remainder !== 2 && remainder !== 3) {
-    throw new Error('cursor must end with unused base64url bits');
-  }
-  const index = alphabet.indexOf(cursor.at(-1));
-  return `${cursor.slice(0, -1)}${alphabet[index + 1]}`;
 }
 
 function tag(id, name, parentId, childrenCount, path = undefined) {
@@ -108,16 +65,27 @@ function deepTransport(
   const family = { id: 'family', name: 'Campaign' };
   const branch = { id: 'branch', name: 'Spring' };
   return {
+    listProjects: sinon.stub().resolves({
+      items: [{
+        id: expectedProject,
+        settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } },
+      }],
+    }),
     listProjectTags: sinon.stub().callsFake((workspaceId, projectId, options) => {
       expect(workspaceId).to.equal(expectedWorkspace);
       expect(projectId).to.equal(expectedProject);
       expect(options).to.not.have.property('search');
       const levels = {
         '': [
-          tag('category-root', 'category', null, 0),
+          tag('category-root', 'category', null, 1),
           tag(root.id, root.name, null, 1),
         ],
         [root.id]: [tag(family.id, family.name, root.id, 1, [root])],
+        'category-root': [
+          tag('category-needle', 'Needle', 'category-root', 0, [
+            { id: 'category-root', name: 'category' },
+          ]),
+        ],
         [family.id]: [tag(branch.id, branch.name, family.id, 1, [root, family])],
         [branch.id]: [
           tag('leaf', state.leafName, branch.id, 0, [root, family, branch]),
@@ -160,118 +128,6 @@ describe('Serenity custom-tag search', () => {
     });
   });
 
-  it('finds a deep descendant through nonmatching ancestors without using upstream search', async () => {
-    const transport = deepTransport();
-    const telemetry = {};
-    const log = fakeLog();
-    const result = await handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: ' needle ', limit: 25,
-      },
-      log,
-      undefined,
-      telemetry,
-    );
-
-    expect(result).to.deep.equal({
-      items: [
-        {
-          id: 'leaf',
-          name: 'Needle',
-          parentId: 'branch',
-          depth: 4,
-          path: ['Campaign', 'Spring', 'Needle'],
-          match: 'exact',
-        },
-        {
-          id: 'other-leaf',
-          name: 'Other Needle',
-          parentId: 'branch',
-          depth: 4,
-          path: ['Campaign', 'Spring', 'Other Needle'],
-          match: 'substring',
-        },
-      ],
-      cursor: null,
-      complete: true,
-    });
-    expect(transport.listProjectTags).to.have.callCount(4);
-    expect(telemetry).to.deep.equal({
-      treeNodeCount: 5,
-      expandedParentCount: 3,
-      maximumDepth: 4,
-      resultCount: 2,
-    });
-    const operationalCall = log.info.getCalls().find(
-      (call) => call.args[0] === 'handleSearchTags: complete-tree search finished',
-    );
-    expect(operationalCall).to.exist;
-    expect(operationalCall.args[1]).to.deep.include({
-      workspaceId: WORKSPACE,
-      projectId: PROJECT,
-      nodesVisited: 5,
-      maximumDepth: 4,
-      resultCount: 2,
-      returnedCount: 2,
-      matchCounts: { exact: 1, substring: 1 },
-      offset: 0,
-      nextOffset: 2,
-      cacheBypass: true,
-    });
-    expect(operationalCall.args[1].durationMs).to.be.a('number').and.to.be.at.least(0);
-    expect(JSON.stringify(operationalCall.args[1])).to.not.include('needle');
-    expect(JSON.stringify(operationalCall.args[1])).to.not.include('Needle');
-    expect(JSON.stringify(operationalCall.args[1])).to.not.include('leaf');
-    expect(JSON.stringify(operationalCall.args[1])).to.not.include('branch');
-  });
-
-  it('retrieves every page of a level before searching locally', async () => {
-    const root = { id: 'tag-root', name: 'tag' };
-    const children = Array.from({ length: TAG_TREE_PAGE_SIZE + 1 }, (_, index) => tag(
-      `child-${index}`,
-      index === TAG_TREE_PAGE_SIZE ? 'Page Two Needle' : `Filler ${index}`,
-      root.id,
-      0,
-      [root],
-    ));
-    const transport = {
-      listProjectTags: sinon.stub().callsFake((_workspace, _project, options) => {
-        if (!options.parentId) {
-          return Promise.resolve({
-            items: [tag(root.id, root.name, null, children.length)],
-            page: options.page,
-            total: 1,
-          });
-        }
-        const start = (options.page - 1) * TAG_TREE_PAGE_SIZE;
-        return Promise.resolve({
-          items: children.slice(start, start + TAG_TREE_PAGE_SIZE),
-          page: options.page,
-          total: children.length,
-        });
-      }),
-    };
-
-    const result = await handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 25,
-      },
-      fakeLog(),
-      undefined,
-    );
-
-    expect(result.items.map((item) => item.id)).to.deep.equal([`child-${TAG_TREE_PAGE_SIZE}`]);
-    expect(transport.listProjectTags).to.have.callCount(3);
-  });
-
   it('ranks exact, prefix, label substring, and path matches with deterministic ties', () => {
     const root = { id: 'root', name: 'tag' };
     const item = (id, name, path) => ({
@@ -307,358 +163,9 @@ describe('Serenity custom-tag search', () => {
       ]);
   });
 
-  it('keeps pages stable and rejects a cursor after the taxonomy changes', async () => {
-    const state = { leafName: 'Needle' };
-    const transport = deepTransport(state);
-    const first = await handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 1,
-      },
-      fakeLog(),
-      undefined,
-    );
-    expect(first.items.map((item) => item.id)).to.deep.equal(['leaf']);
-    expect(first.cursor).to.be.a('string');
-    expect(first.cursor).to.match(/^[A-Za-z0-9_-]+$/);
-    expect(first.cursor).not.to.include('=');
-    expect(Buffer.from(first.cursor, 'base64url').toString('base64url')).to.equal(first.cursor);
-    const payload = decodedCursor(first.cursor);
-    expect(payload).to.have.all.keys('v', 'q', 'offset', 'revision');
-    expect(payload).to.deep.include({ v: 1, q: 'needle', offset: 1 });
-    expect(payload.revision).to.match(/^[A-Za-z0-9_-]{43}$/);
-    expect(payload).not.to.have.any.keys('project', 'workspace', 'tenant', 'brandId');
-
-    const second = await handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'needle',
-        limit: 1,
-        cursor: first.cursor,
-      },
-      fakeLog(),
-      undefined,
-    );
-    expect(second.items.map((item) => item.id)).to.deep.equal(['other-leaf']);
-    expect(second.cursor).to.equal(null);
-
-    state.leafName = 'Needle changed';
-    await expect(handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'needle',
-        limit: 1,
-        cursor: first.cursor,
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(409);
-      expect(error.code).to.equal(ERROR_CODES.TAG_SEARCH_SNAPSHOT_CHANGED);
-    });
-  });
-
-  it('rejects tampered cursors and invalid query bounds', async () => {
-    const transport = deepTransport();
-    const first = await handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 1,
-      },
-      fakeLog(),
-      undefined,
-    );
-    await expect(handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'needle',
-        limit: 1,
-        cursor: `${first.cursor}x`,
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(400);
-      expect(error.code).to.equal(ERROR_CODES.TAG_SEARCH_CURSOR_INVALID);
-    });
-
-    for (const query of [
-      { geoTargetId: 2840, languageCode: 'en', q: '   ' },
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'x'.repeat(MAX_TAG_SEARCH_QUERY_LENGTH + 1),
-      },
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'x',
-        limit: MAX_TAG_SEARCH_LIMIT + 1,
-      },
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'x',
-        cursor: '',
-      },
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'x',
-        limit: '1.5',
-      },
-    ]) {
-      // eslint-disable-next-line no-await-in-loop
-      await expect(handleSearchTags(
-        transport,
-        dataAccess(),
-        BRAND,
-        WORKSPACE,
-        query,
-        fakeLog(),
-        undefined,
-      )).to.be.rejected.then((error) => {
-        expect(error.status).to.equal(400);
-      });
-    }
-  });
-
-  it('rejects invalid selectors, a missing query, and malformed cursor payloads', async () => {
-    const transport = deepTransport();
-    for (const query of [
-      { geoTargetId: 'nope', languageCode: 'en', q: 'needle' },
-      { geoTargetId: 2840, languageCode: '', q: 'needle' },
-      { geoTargetId: 2840, languageCode: 'en' },
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle', cursor: 'malformed',
-      },
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'needle',
-        cursor: encodedCursor({
-          v: 1,
-          offset: 'invalid',
-          q: 'needle',
-          revision: VALID_REVISION,
-        }),
-      },
-    ]) {
-      // eslint-disable-next-line no-await-in-loop
-      await expect(handleSearchTags(
-        transport,
-        dataAccess(),
-        BRAND,
-        WORKSPACE,
-        query,
-        fakeLog(),
-        undefined,
-      )).to.be.rejected.then((error) => {
-        expect(error.status).to.equal(400);
-      });
-    }
-  });
-
-  it('binds cursors to the normalized query and safely rejects invalid offsets', async () => {
-    const transport = deepTransport();
-    const first = await handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 1,
-      },
-      fakeLog(),
-      undefined,
-    );
-    await expect(handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'different',
-        limit: 1,
-        cursor: first.cursor,
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(400);
-      expect(error.code).to.equal(ERROR_CODES.TAG_SEARCH_CURSOR_INVALID);
-    });
-    await expect(handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'needle',
-        limit: 1,
-        cursor: rewriteCursor(first.cursor, { offset: 999 }),
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(400);
-      expect(error.code).to.equal(ERROR_CODES.TAG_SEARCH_CURSOR_INVALID);
-    });
-  });
-
-  it('strictly validates cursor encoding, size, JSON shape, version, and fields', async () => {
-    const transport = deepTransport();
-    const first = await handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 1,
-      },
-      fakeLog(),
-      undefined,
-    );
-    const valid = decodedCursor(first.cursor);
-    const invalidCursors = [
-      `${first.cursor}=`,
-      `+${first.cursor.slice(1)}`,
-      nonCanonicalBase64url(first.cursor),
-      Buffer.from('not-json', 'utf8').toString('base64url'),
-      encodedCursor({ ...valid, v: 2 }),
-      withoutCursorField(valid, 'v'),
-      withoutCursorField(valid, 'q'),
-      withoutCursorField(valid, 'offset'),
-      withoutCursorField(valid, 'revision'),
-      encodedCursor({ ...valid, project: `${WORKSPACE}:${PROJECT}` }),
-      encodedCursor({ ...valid, q: ' Needle ' }),
-      encodedCursor({ ...valid, offset: -1 }),
-      encodedCursor({ ...valid, offset: 1.5 }),
-      encodedCursor({ ...valid, offset: Number.MAX_SAFE_INTEGER + 1 }),
-      encodedCursor({ ...valid, revision: 'not-a-sha256-revision' }),
-      'A'.repeat(MAX_TAG_SEARCH_CURSOR_LENGTH + 1),
-      Buffer.alloc(MAX_TAG_SEARCH_CURSOR_DECODED_BYTES + 1, 0x20).toString('base64url'),
-    ];
-
-    for (const cursor of invalidCursors) {
-      // eslint-disable-next-line no-await-in-loop
-      await expect(handleSearchTags(
-        transport,
-        dataAccess(),
-        BRAND,
-        WORKSPACE,
-        {
-          geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 1, cursor,
-        },
-        fakeLog(),
-        undefined,
-      )).to.be.rejected.then((error) => {
-        expect(error.status).to.equal(400);
-        expect(error.code).to.equal(ERROR_CODES.TAG_SEARCH_CURSOR_INVALID);
-      });
-    }
-  });
-
-  it('always derives tenant and project authority server-side on cursor pages', async () => {
-    const first = await handleSearchTags(
-      deepTransport(),
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 1,
-      },
-      fakeLog(),
-      undefined,
-    );
-    const otherWorkspace = 'workspace-2';
-    const otherProject = 'project-2';
-    const otherTransport = deepTransport(
-      { leafName: 'Needle' },
-      otherWorkspace,
-      otherProject,
-    );
-    const result = await handleSearchTags(
-      otherTransport,
-      dataAccess(otherProject),
-      'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-      otherWorkspace,
-      {
-        geoTargetId: 2840,
-        languageCode: 'en',
-        q: 'needle',
-        limit: 1,
-        cursor: first.cursor,
-      },
-      fakeLog(),
-      undefined,
-    );
-
-    expect(result.items.map((item) => item.id)).to.deep.equal(['other-leaf']);
-    for (const call of otherTransport.listProjectTags.getCalls()) {
-      expect(call.args[0]).to.equal(otherWorkspace);
-      expect(call.args[1]).to.equal(otherProject);
-    }
-  });
-
-  it('returns marketNotFound for missing flat and subworkspace slices', async () => {
-    const missingDataAccess = dataAccess();
-    missingDataAccess.BrandSemrushProject.findBySlice.resolves(null);
-    await expect(handleSearchTags(
-      deepTransport(),
-      missingDataAccess,
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle',
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(404);
-      expect(error.code).to.equal(ERROR_CODES.MARKET_NOT_FOUND);
-    });
-
-    await expect(handleSearchTagsSubworkspace(
-      { listProjects: sinon.stub().resolves({ items: [] }) },
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle',
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(404);
-      expect(error.code).to.equal(ERROR_CODES.MARKET_NOT_FOUND);
-    });
-  });
-
   it('searches the resolved subworkspace project', async () => {
+    const log = fakeLog();
+    const telemetry = {};
     const transport = {
       ...deepTransport(),
       listProjects: sinon.stub().resolves({
@@ -680,36 +187,33 @@ describe('Serenity custom-tag search', () => {
       {
         geoTargetId: 2840, languageCode: 'en', q: 'needle',
       },
-      fakeLog(),
+      log,
       undefined,
+      telemetry,
     );
 
     expect(result.items.map((item) => item.id)).to.deep.equal(['leaf', 'other-leaf']);
     expect(transport.listProjects).to.have.been.calledOnceWith(WORKSPACE);
-  });
-
-  it('fails instead of returning partial results for an incomplete Semrush page', async () => {
-    const transport = {
-      listProjectTags: sinon.stub().resolves({
-        items: [tag('tag-root', 'tag', null, 0)],
-        page: 1,
-        total: 2,
-      }),
-    };
-
-    await expect(handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'tag', limit: 25,
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(503);
-      expect(error.code).to.equal(ERROR_CODES.TAG_TREE_READ_INCOMPLETE);
+    expect(telemetry).to.deep.equal({
+      treeNodeCount: 5, expandedParentCount: 3, maximumDepth: 4, resultCount: 2,
+    });
+    const completion = log.info.getCalls().find(
+      (call) => call.args[0] === 'handleSearchTags: complete-tree search finished',
+    );
+    expect(completion).to.exist;
+    expect(completion.args[1]).to.deep.include({
+      workspaceId: WORKSPACE,
+      projectId: PROJECT,
+      nodesVisited: 5,
+      maximumDepth: 4,
+      resultCount: 2,
+      returnedCount: 2,
+      matchCounts: { exact: 1, substring: 1 },
+      cacheBypass: true,
+    });
+    expect(completion.args[1].durationMs).to.be.a('number').and.to.be.at.least(0);
+    ['needle', 'Needle', 'leaf', 'branch'].forEach((privateValue) => {
+      expect(JSON.stringify(completion.args[1])).not.to.include(privateValue);
     });
   });
 
@@ -725,6 +229,64 @@ describe('Serenity custom-tag search', () => {
       expect(error.status).to.equal(503);
       expect(error.code).to.equal(ERROR_CODES.TAG_TREE_LIMIT_EXCEEDED);
       expect(error.details).to.deep.equal({ budget: 'nodes', maximum: 2 });
+    });
+  });
+
+  it('paginates the resolved project without duplicating ranked matches', async () => {
+    const transport = deepTransport();
+    const query = {
+      geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 1,
+    };
+    const first = await handleSearchTagsSubworkspace(transport, WORKSPACE, query, fakeLog());
+    const second = await handleSearchTagsSubworkspace(
+      transport,
+      WORKSPACE,
+      { ...query, cursor: first.cursor },
+      fakeLog(),
+    );
+    expect(first.items.map((item) => item.id)).to.deep.equal(['leaf']);
+    expect(first.cursor).to.be.a('string');
+    expect(second.items.map((item) => item.id)).to.deep.equal(['other-leaf']);
+    expect(second.cursor).to.equal(null);
+    expect(second.complete).to.equal(true);
+  });
+
+  it('rejects a cursor when the resolved project snapshot changes', async () => {
+    const state = { leafName: 'Needle' };
+    const transport = deepTransport(state);
+    const query = {
+      geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 1,
+    };
+    const first = await handleSearchTagsSubworkspace(transport, WORKSPACE, query, fakeLog());
+    state.leafName = 'Updated Needle';
+    const nextPage = handleSearchTagsSubworkspace(
+      transport,
+      WORKSPACE,
+      { ...query, cursor: first.cursor },
+      fakeLog(),
+    );
+    await expect(nextPage).to.be.rejected.and.eventually.include({
+      status: 409, code: ERROR_CODES.TAG_SEARCH_SNAPSHOT_CHANGED,
+    });
+  });
+
+  [
+    { cursor: 'not-a-cursor' },
+    { q: '' },
+    { q: 'x'.repeat(MAX_TAG_SEARCH_QUERY_LENGTH + 1) },
+    { limit: 0 },
+  ].forEach((invalid) => {
+    it(`refuses malformed cursor or query bounds ${Object.keys(invalid)}`, async () => {
+      const transport = deepTransport();
+      await expect(handleSearchTagsSubworkspace(
+        transport,
+        WORKSPACE,
+        {
+          geoTargetId: 2840, languageCode: 'en', q: 'needle', ...invalid,
+        },
+        fakeLog(),
+      )).to.be.rejected.and.eventually.have.property('status', 400);
+      expect(transport.listProjectTags).not.to.have.been.called;
     });
   });
 
@@ -928,95 +490,6 @@ describe('Serenity custom-tag search', () => {
     });
   });
 
-  it('fails closed when a child supplies a stale root name for the correct root id', async () => {
-    const root = { id: 'tag-root', name: 'tag' };
-    const transport = {
-      listProjectTags: sinon.stub().callsFake((_workspace, _project, options) => (
-        Promise.resolve({
-          items: options.parentId
-            ? [tag('leaf', 'Needle', root.id, 0, [{ id: root.id, name: 'Tag' }])]
-            : [tag(root.id, root.name, null, 1)],
-          page: options.page,
-          total: 1,
-        })
-      )),
-    };
-
-    await expect(handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'needle', limit: 25,
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(503);
-      expect(error.code).to.equal(ERROR_CODES.TAG_TREE_DATA_INTEGRITY);
-      expect(error.details).to.deep.equal({ reason: 'pathMismatch', tagId: 'leaf' });
-    });
-  });
-
-  it('fails closed when canonical and case-variant plain-tag roots coexist', async () => {
-    const transport = {
-      listProjectTags: sinon.stub().resolves({
-        items: [
-          tag('tag-root', 'tag', null, 0),
-          tag('variant-root', 'Tag', null, 0),
-        ],
-        page: 1,
-        total: 2,
-      }),
-    };
-
-    await expect(handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'tag', limit: 25,
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(503);
-      expect(error.code).to.equal(ERROR_CODES.TAG_TREE_DATA_INTEGRITY);
-      expect(error.details).to.deep.equal({ reason: 'caseVariantRoot', rootName: 'Tag' });
-    });
-  });
-
-  it('fails closed when duplicate canonical plain-tag roots coexist', async () => {
-    const transport = {
-      listProjectTags: sinon.stub().resolves({
-        items: [
-          tag('tag-root-a', 'tag', null, 0),
-          tag('tag-root-b', 'tag', null, 0),
-        ],
-        page: 1,
-        total: 2,
-      }),
-    };
-
-    await expect(handleSearchTags(
-      transport,
-      dataAccess(),
-      BRAND,
-      WORKSPACE,
-      {
-        geoTargetId: 2840, languageCode: 'en', q: 'tag', limit: 25,
-      },
-      fakeLog(),
-      undefined,
-    )).to.be.rejected.then((error) => {
-      expect(error.status).to.equal(503);
-      expect(error.code).to.equal(ERROR_CODES.TAG_TREE_DATA_INTEGRITY);
-      expect(error.details).to.deep.equal({ reason: 'ambiguousRoot', rootName: 'tag' });
-    });
-  });
-
   it('rejects repeated ids and cycles as data-integrity failures in strict mode', async () => {
     const root = { id: 'tag-root', name: 'tag' };
     const transport = {
@@ -1214,106 +687,6 @@ describe('Serenity custom-tag search', () => {
   });
 
   describe('review follow-ups', () => {
-    it('bounds the RAW q length before NFKC normalization', async () => {
-      // 300 x (base letter + combining acute) normalizes to 300 code points —
-      // under the cap — but arrives as 600. The raw bound rejects it first.
-      const raw = 'e\u0301'.repeat(MAX_TAG_SEARCH_QUERY_LENGTH);
-      expect(Array.from(raw).length).to.be.greaterThan(MAX_TAG_SEARCH_QUERY_LENGTH);
-      expect(Array.from(raw.normalize('NFKC')).length).to.equal(MAX_TAG_SEARCH_QUERY_LENGTH);
-
-      const transport = deepTransport();
-      await expect(handleSearchTags(
-        transport,
-        dataAccess(),
-        BRAND,
-        WORKSPACE,
-        { geoTargetId: 2840, languageCode: 'en', q: raw },
-        fakeLog(),
-        undefined,
-      )).to.be.rejected.then((error) => {
-        expect(error.status).to.equal(400);
-        expect(error.code).to.equal(ERROR_CODES.INVALID_REQUEST);
-      });
-      expect(transport.listProjectTags).to.not.have.been.called;
-    });
-
-    it('returns an explicit empty page rather than a cursor when nothing matches', async () => {
-      const result = await handleSearchTags(
-        deepTransport(),
-        dataAccess(),
-        BRAND,
-        WORKSPACE,
-        { geoTargetId: 2840, languageCode: 'en', q: 'nothing-matches-this' },
-        fakeLog(),
-        undefined,
-      );
-
-      expect(result).to.deep.equal({ items: [], cursor: null, complete: true });
-    });
-
-    it('never returns a matching tag from the category dimension', async () => {
-      const categoryRoot = { id: 'category-root', name: 'category' };
-      const tagRoot = { id: 'tag-root', name: 'tag' };
-      const transport = {
-        listProjectTags: sinon.stub().callsFake((_workspace, _project, options) => {
-          const levels = {
-            '': [
-              tag(categoryRoot.id, categoryRoot.name, null, 1),
-              tag(tagRoot.id, tagRoot.name, null, 1),
-            ],
-            [categoryRoot.id]: [tag('cat-needle', 'Needle', categoryRoot.id, 0, [categoryRoot])],
-            [tagRoot.id]: [tag('tag-needle', 'Needle', tagRoot.id, 0, [tagRoot])],
-          };
-          const items = levels[options.parentId ?? ''] ?? [];
-          return Promise.resolve({ items, page: options.page, total: items.length });
-        }),
-      };
-
-      const result = await handleSearchTags(
-        transport,
-        dataAccess(),
-        BRAND,
-        WORKSPACE,
-        { geoTargetId: 2840, languageCode: 'en', q: 'needle' },
-        fakeLog(),
-        undefined,
-      );
-
-      expect(result.items.map((item) => item.id)).to.deep.equal(['tag-needle']);
-    });
-
-    it('applies caller-supplied (env-resolved) traversal budgets to the walk', async () => {
-      const transport = deepTransport();
-      await expect(handleSearchTags(
-        transport,
-        dataAccess(),
-        BRAND,
-        WORKSPACE,
-        { geoTargetId: 2840, languageCode: 'en', q: 'needle' },
-        fakeLog(),
-        { maxParents: 1 },
-      )).to.be.rejected.then((error) => {
-        expect(error.status).to.equal(503);
-        expect(error.code).to.equal(ERROR_CODES.TAG_TREE_LIMIT_EXCEEDED);
-        expect(error.details).to.deep.equal({ budget: 'parents', maximum: 1 });
-      });
-    });
-
-    it('completes a traversal that sits exactly on the parent budget', async () => {
-      // deepTransport expands tag-root, Campaign and Spring: three parent reads.
-      const result = await handleSearchTags(
-        deepTransport(),
-        dataAccess(),
-        BRAND,
-        WORKSPACE,
-        { geoTargetId: 2840, languageCode: 'en', q: 'needle' },
-        fakeLog(),
-        { maxParents: 3 },
-      );
-
-      expect(result.items.map((item) => item.id)).to.deep.equal(['leaf', 'other-leaf']);
-    });
-
     it('forwards budgets on the subworkspace route too', async () => {
       const transport = {
         ...deepTransport(),

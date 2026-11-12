@@ -171,6 +171,36 @@ describe('createElementsService#getResponseFeed', () => {
       })));
   });
 
+  it('keeps latest project-scoped discovery within the smaller page budget', async () => {
+    const first = '00000000-0000-4000-8000-000000000001';
+    const second = '00000000-0000-4000-8000-000000000002';
+    transport.fetchElement.onCall(0).resolves(page([row()], 501));
+    transport.fetchElement.onCall(1).resolves(page([row({ run_id: first })], 501));
+    const firstPage = Array.from({ length: 250 }, () => row({ run_id: first }));
+    transport.fetchElement.onCall(2).resolves(page(firstPage, 501));
+    transport.fetchElement.onCall(3).resolves(page(firstPage, 501));
+    transport.fetchElement.onCall(4).resolves(page([row({ run_id: second })], 501));
+
+    const result = await service.getLatestResponseFeed('workspace-1', {
+      projectIds: ['project-1'],
+      projectScoped: true,
+    });
+
+    expect(result.runIds).to.deep.equal([first, second]);
+    expect(transport.fetchElement).to.have.callCount(5);
+    expect(transport.fetchElement.getCalls().map((call) => call.args[2].project_id))
+      .to.deep.equal(Array(5).fill('project-1'));
+    expect(transport.fetchElement.getCalls().slice(2).map((call) => call.args[2].pagination))
+      .to.deep.equal([
+        { limit: 250, offset: 0 },
+        { limit: 250, offset: 250 },
+        { limit: 1, offset: 500 },
+      ].map((pagination) => ({
+        ...pagination,
+        sort_columns: ['project_id asc', 'prompt asc', 'model asc', 'date asc'],
+      })));
+  });
+
   it('stops discovery after the last full page for an exact multiple of 250 rows', async () => {
     const first = '00000000-0000-4000-8000-000000000001';
     const second = '00000000-0000-4000-8000-000000000002';

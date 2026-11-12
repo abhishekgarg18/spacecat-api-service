@@ -4635,10 +4635,11 @@ Brand:
       readOnly: true
     semrushSubWorkspaceId:
       description: >-
-        Read-only. The brand's own Semrush sub-workspace id (dual-mode) — the
-        canonical, correctly-named field. Null for brands still in flat mode
-        (no sub-workspace minted yet). Used to scope per-brand Semrush views
-        to the sub-workspace.
+        Read-only. The brand's persisted dedicated Semrush child-workspace binding;
+        null when no binding exists. serenity_v1 uses this binding for project
+        execution. serenity_v2 may retain an existing binding but derives project
+        targets from per-project mappings instead. The organization's root
+        workspace is never a project-execution fallback.
       type: [string, 'null']
       readOnly: true
     serenityActive:
@@ -15537,18 +15538,16 @@ SerenityBulkTagsResult:
 SerenityMarketStatus:
   type: string
   description: |
-    Publish state of the market's upstream project, surfaced only in
-    sub-workspace mode where markets are read live from the brand's own
-    workspace. Maps 1:1 from the upstream `publish_status`
-    (`initial_publish_failed` → `publish_failed`). Absent in flat mode,
-    where market existence is a pure DB-row contract.
+    Publish state of the market's upstream project, read live from its resolved
+    non-root workspace. Maps 1:1 from the upstream `publish_status`
+    (`initial_publish_failed` → `publish_failed`).
   enum: [draft, publishing, publish_failed, live, live_with_unpublished_updates]
 
 SerenityMarket:
   type: object
   description: |
     A (brandId, geoTargetId, languageCode) slice configured for a brand.
-    The row's existence is the contract that the market is active.
+    Resolved from a live upstream project in a non-root workspace.
   required: [brandId, geoTargetId, languageCode]
   properties:
     brandId:
@@ -15560,9 +15559,6 @@ SerenityMarket:
     languageCode:
       type: string
       pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
-    publishPending:
-      type: boolean
-      description: Present and true when a newly staged flat-mode market awaits a later publish.
     createdAt:
       oneOf:
         - $ref: '#/DateTime'
@@ -15571,23 +15567,18 @@ SerenityMarket:
       oneOf:
         - $ref: '#/DateTime'
         - type: 'null'
-    # Additive, sub-workspace mode only. In flat mode the list
-    # is a pure DB read and omits both. status reflects the live publish state;
-    # semrushProjectId is the upstream project id for the slice (same value the
-    # market-detail endpoint exposes). Optional so flat-mode responses still validate.
     status:
       $ref: '#/SerenityMarketStatus'
     semrushProjectId:
       type: string
-      description: Upstream Semrush AIO project id for this slice (sub-workspace mode only).
+      description: Upstream Semrush AIO project id for this slice.
     domain:
       description: |
         The registrable domain the market's upstream project is filed under
         (e.g. "example.com"). Each market has its own domain — the brand itself
         has none. It cannot carry a path, so for a market whose site is a
         subdomain or a subpath it names the parent rather than the tracked site;
-        read `primaryUrl` for that. Additive, sub-workspace mode only. Null when
-        the upstream project carries no domain.
+        read `primaryUrl` for that. Null when the upstream project carries no domain.
       oneOf:
         - type: string
         - type: 'null'
@@ -15596,8 +15587,8 @@ SerenityMarket:
         The url the market's upstream project actually analyses (Semrush
         `settings.ai.primary_url`) — host plus path, scheme-less, e.g.
         "nba.com/lakers". This is the value the market overview displays, since
-        it is the only one that distinguishes markets sharing a domain. Additive,
-        sub-workspace mode only. Null when the upstream project carries none.
+        it is the only one that distinguishes markets sharing a domain.
+        Null when the upstream project carries none.
       oneOf:
         - type: string
         - type: 'null'
@@ -15607,16 +15598,14 @@ SerenityMarket:
       description: |
         Metered prompt count of this market's upstream project (Semrush
         `settings.ai.prompts_count`): configured prompts × enabled AI models.
-        Additive, sub-workspace mode only; absent in flat mode and when the
-        upstream project reports no count. Draft-faithful — a pre-publish
+        Absent when the upstream project reports no count. Draft-faithful — a pre-publish
         (draft) market's count reflects its drafted prompts.
     modelsCount:
       type: integer
       minimum: 0
       description: |
         Number of AI models enabled on this market's upstream project
-        (Semrush `settings.ai.models_stats.models_count`). Additive,
-        sub-workspace mode only; absent in flat mode and when the upstream
+        (Semrush `settings.ai.models_stats.models_count`). Absent when the upstream
         project reports no usable value. It is the divisor of the metered
         `promptsCount`: the market's library size (configured prompts) is
         round(promptsCount / modelsCount). Do not multiply `promptsCount` by it
@@ -15624,8 +15613,7 @@ SerenityMarket:
     siteId:
       description: |
         The SpaceCat Site UUID this market is bound to (LLMO-6405 Phase 2) — the
-        Site whose base_url is the market's domain. Additive; surfaced in BOTH
-        flat and sub-workspace modes. Null when the market is not (yet) linked to
+        Site whose base_url is the market's domain. Null when the market is not (yet) linked to
         a Site (a market predating the site-linkage backfill, or one never linked).
       oneOf:
         - type: string
@@ -15687,10 +15675,10 @@ SerenityMarketDetail:
           description: Upstream Semrush AIO project id for this slice (provider-specific by design).
         initialized:
           description: |
-            AIO readiness for this slice's project (sub-workspace mode only). `true`/`false`
+            AIO readiness for this slice's project. `true`/`false`
             from the upstream init-status probe, or `null` when the probe is
             unavailable or the read failed (best-effort enrichment — never fails
-            the detail read). Absent in flat mode.
+            the detail read).
           oneOf:
             - type: boolean
             - type: 'null'

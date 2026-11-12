@@ -38,13 +38,16 @@ SpaceCat wraps these as standard `GET` REST endpoints, hiding the POST/payload c
 
 | SpaceCat concept | Semrush concept | How it is resolved |
 |---|---|---|
-| Org (`spaceCatId`) | Workspace (`workspaceId`) | `resolveWorkspaceId(ctx, spaceCatId)` in `workspace-resolver.js` |
-| Brand (`brandId`) | Subworkspace (`subworkspaceId`) | `resolveBrandSubworkspaceId(ctx, brandId)` in `workspace-resolver.js` |
+| Org (`spaceCatId`) | Root workspace (hierarchy only) | `resolveWorkspaceId(ctx, spaceCatId)` in `workspace-resolver.js` |
+| V1 brand (`brandId`) | Exclusive child workspace | `resolveBrandWorkspace(ctx, spaceCatId, brandId)` in `workspace-resolver.js` |
+| V2 project (`projectId`) | Live mapped non-root workspace | `brand_to_semrush_projects.semrush_workspace_id`, resolved by `resolveBrandWorkspace` |
 | Location + Language | Project (`projectId`) | Surfaced in the filter-dimensions `regions` array as `semrush_project_id`; pass as `?projectIds=` in Phase 2 calls |
 
 **Important invariants:**
 - `elementId` UUIDs are Semrush-assigned and **never change** regardless of org, brand, or environment.
-- `workspaceId` is org-scoped and read from the Organisation's `semrush_workspace_id` field.
+- Execution `workspaceId` is a v1 brand child or a v2 project's mapped workspace.
+  The organization's `semrush_workspace_id` is hierarchy context, never an execution target.
+- V2 requires the producer-owned mapping workspace column and live-row backfill before rollout.
 - `projectId` values are discovered at runtime via the filter-dimensions `regions` array. Use the returned `semrush_project_id` field as `projectIds` in Phase 2 brand-scoped calls.
 - SpaceCat stores the `brandId → semrushProjectId` mapping in `brand_to_semrush_projects` (`BrandSemrushProject` entity). This table is used to enrich filter-dimension regions with `spacecat_brand_id`, `geoTargetId`, and `languageCode`.
 
@@ -266,7 +269,12 @@ No service-to-service credentials are involved — the user's own IMS token is t
 
 ### Brand-scoped (implemented)
 
-The endpoints below use `authorizeOrg`, which resolves `:brandId` to that brand's Semrush sub-workspace (or the org's parent workspace when the brand has none provisioned yet).
+The endpoints below use `authorizeOrg`, which requires a non-root workspace.
+V1 uses the brand's exclusive child workspace; an unprovisioned brand returns
+409 `semrushProvisioningIncomplete`. V2 resolves a live project-mapping workspace,
+narrowed by the requested project or market, and restricts reads to the brand's
+mapped projects in that workspace. An ambiguous workspace selection returns 409.
+The organization's parent workspace is never a fallback execution target.
 
 | Method | Path | Controller | Description |
 |---|---|---|---|
@@ -368,8 +376,12 @@ omitted, the upstream bucketing keeps its original value and the response is the
 | GET | `/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses` | `getTotalResponses` | `TOTAL_RESPONSES` |
 | GET | `/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings` | `listPromptRankings` | `BRAND_URLS` → `PROMPTS_BY_TOPIC` |
 
-Both new routes require the brand's own Semrush sub-workspace (Serenity-active brand with no sub-workspace → 409
-`semrushProvisioningIncomplete`; sub-workspace equal to the parent → 409 `workspaceMisconfigured`), accept a
+Both routes require a validated non-root execution workspace. V1 uses the brand's
+own Semrush sub-workspace (Serenity-active brand with no sub-workspace → 409
+`semrushProvisioningIncomplete`). V2 resolves the workspace from live owned project
+mappings, without requiring the brand-level sub-workspace binding; a brand spanning
+multiple workspaces requires an owned project selector. Root-equal targets return
+409 `invalidRequest`. Both routes accept a
 strict query allow-list (any other parameter → 400), require `startDate`/`endDate` together, and
 count date ranges inclusively (`endDate - startDate + 1` days).
 

@@ -4,11 +4,24 @@ This document is the runtime reference for the `/v2/orgs/:spaceCatId/brands/:bra
 
 ## Market starter recovery
 
+V2 market creation persists the project workspace mapping before configuring or
+publishing the new draft. A definite SQL statement rejection compensates only the
+draft created by that request; an adopted draft is never deleted. For a newly
+created draft, missing mapping acknowledgement or unsuccessful compensation returns
+`projectMappingReconciliationRequired` with HTTP 409. Retain the reported workspace
+and project IDs for reconciliation; do not retry market creation until the mapping
+and draft have been reconciled. Transport failures and response-shape errors do not
+prove that a write was rejected.
+An adopted draft retains the mapping error response, including HTTP 503 for
+unavailable acknowledgement, without attempting cleanup.
+
 Starter recovery replaces a failed attempt only after fencing its worker and
 acknowledging a compare-and-swap of the complete receipt metadata. A checkpoint
 committed after the recovery snapshot prevents replacement; it is never discarded.
 Recovery contenders use an acknowledged writer snapshot to report the current
 worker or saved completion. Unavailable acknowledgement holds recovery without a job.
+V2 recovery selects the workspace using both the request's `market` country and
+`languageCode`, so same-language markets may live in different child workspaces.
 
 Publication applies to the whole verified target project, including pending and
 concurrent edits. Verification reads the complete unfiltered project inventory,
@@ -20,7 +33,98 @@ count. Without a write acknowledgement, every candidate needs a distinct publish
 match before recovery advances; an uncertain write is never repeated, including
 historical writes without saved candidates.
 
+## Shared-workspace reads and queued jobs
+
+V2 requires the producer-owned `brand_to_semrush_projects.semrush_workspace_id`
+column and its backfill before project operations can resolve a target. The
+producer's `brand_to_semrush_projects_fill_workspace` BEFORE INSERT trigger fills
+an omitted workspace from the brand's `semrush_sub_workspace_id`, including for
+v1 writers. It cannot supply an identity when that binding is absent, repair
+existing rows, or reconcile a later workspace reassignment. Before enabling v2,
+verify the organization's live mappings identify valid, reachable non-root
+workspaces under its root; reconcile missing or stale identities first.
+
+V2 project inventories read all upstream pages before applying the brand's live
+project allowlist and any caller pagination. Alias-reconciliation plans use that
+same scoped inventory after proving workspace membership and caller reachability.
+
+Synchronous prompt creation and finalization resolve every valid nested locale in
+`prompts[]` or `slices[]`. All slices must select one workspace; a cross-workspace
+batch or a valid locale without a live mapping returns 409 before upstream writes.
+Invalid entries alongside valid slices retain their per-item validation outcomes.
+
+Job polling authorizes the organization and brand before loading the owned job.
+Workspace selection comes from the persisted job, not polling query parameters,
+and still requires a live mapping. Queued batches revalidate that saved workspace
+against live brand mappings, including manual imports with only nested locales.
+CSV execution also reuses its saved input locale without changing the target or
+workspace-model snapshot.
+Market-generation reauthentication uses the site-authorized job's saved target
+and still requires the original requester. Dependency retries cover queued
+workspace proof, including deferred generation's refreshed proof, not arbitrary
+business-handler failures. Reclassification handoff replay does not exchange the
+token already forwarded to the child; continuations preserve the accepted
+organization and workspace-model snapshot.
+
+An authorized market DELETE with no live mapping for its valid locale returns
+204 without selecting an upstream workspace or deleting a project. Incomplete
+workspace identity and unavailable mapping storage still fail closed.
+
+Jobs without a boolean workspace-model snapshot fail closed. Drain or explicitly
+reconcile pre-deployment project jobs, including in-flight reclassification
+continuations, before rollout; never infer their accepted model from a live flag.
+V2 reclassification also revalidates every project in the saved active and retry
+items against the brand's live mappings in the accepted workspace. A revoked
+project rejects the batch with 409 before upstream proof or business dispatch;
+unavailable mapping storage remains a retryable dependency failure.
+A v1-to-v2 cutover must also allow existing model-resolution
+caches to expire before sharing a workspace.
+
+Clearing the default market is a brand-wide configuration update. It retains
+organization, brand, activation and configure-capability checks, but does not
+select a project workspace or exchange an upstream token. Setting a non-null
+default still requires the market's authorized non-root project workspace.
+
+ChatGPT Paid eligibility requires caller IMS proof for v2 brands. If that token is
+missing and no other brand establishes eligibility, the request returns HTTP 400.
+Each v2 brand is checked across its live owned projects, grouped by their resolved
+child workspace. Each workspace requires caller proof, and neither Project Engine
+nor Elements fallback reads projects mapped to a different workspace.
+Any independently eligible brand or workspace can settle the decision when another
+workspace resolution or proof fails, without reading that unproven workspace with
+administrator credentials. If none establishes eligibility, the proof failure
+remains an error.
+
+## Project-scoped social reports
+
+V2 URL Inspector owned-URL and domain-URL reads retain the Markets-derived region
+metadata when `projectId` is omitted. Metadata enriches only the effective owned
+project set; missing metadata never changes the request to a workspace-wide read.
+Project UUIDs match case-insensitively without changing the authorized IDs or their
+order. Explicit `projectId` selections use project-only descriptors and do not
+perform the Markets region lookup.
+
+URL Inspector filter-dimension regions use the same case-insensitive project
+identity for the v2 owned-project filter and SpaceCat brand/locale enrichment.
+The response retains each raw Markets `semrush_project_id`; foreign regions stay
+excluded.
+
+V2 `brand-presence/subreddits`, `brand-presence/reddit-threads` and
+`brand-presence/youtube-videos` require exactly one explicit `projectId`. The project
+must belong to the brand's live mappings in the selected non-root workspace.
+Repeated IDs, including case variants, count as one project. Once workspace
+authorization succeeds, omission and multiple distinct IDs return HTTP 400,
+even if the brand has only one mapped project. Ambiguous workspace selection
+returns HTTP 409 before project-selector validation, including when the selector
+is omitted. Each report queries that project only; there is no cross-project statistics
+aggregation. V1 retains its workspace-wide default and existing single-project
+selection behavior.
+
 ## Brand Claims response feed
+
+The feed data uses Enterprise OAuth independently of the caller's credentials.
+V2 still validates caller workspace reachability with IMS before constructing the
+Enterprise data transport; the proof token is never forwarded to the feed.
 
 `GET|HEAD /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses`
 requires `date=<exact execution date>` for GET, or `date=<Monday>` for legacy HEAD.
@@ -28,7 +132,7 @@ Omit both `geoTargetId` and `languageCode` for a brand-wide
 read; supply both for the existing market read. Exactly one selector or any repeated
 query key returns 400, including repeated unknown keys or identical values.
 
-Brand mode makes one combined Elements request per page, without `project_id`.
+V1 brand mode makes one combined Elements request per page, without `project_id`.
 The existing `search-gpt` model, exact date bounds, and stable
 `project_id asc,prompt asc,model asc,date asc` ordering apply. It does not fan out
 over markets or re-sort rows by market. `page.rowCount` is the brand-total upstream
@@ -37,12 +141,14 @@ count; offsets and `nextOffset` remain in that global ordering.
 live owned market values and order as `GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets`.
 Each row adds `market: {geoTargetId, languageCode, region}` or `market: null` when
 its project is unknown, deleted, or not a live owned mapping. Such rows remain in
-the feed and count. No live markets returns 404 on dated reads, not proof of no history.
+the v1 feed and count. V2 brand mode counts and pages only live mapped projects in
+stable project-ID order; unknown, deleted and unmapped projects are outside its corpus.
+No live markets returns 404 on dated reads, not proof of no history.
 Market mode adds no row or envelope keys.
 
 Attribution is server-authoritative: brand mode replaces any upstream `market`
 metadata with the live mapping or null. The API does not drop deleted-project rows
-from this feed: doing so changes brand totals and offsets.
+from the v1 feed: doing so changes brand totals and offsets.
 The catalog projection deliberately uses the markets endpoint's whole-country and
 nonblank-language rules, without adding a project-ID gate. A catalog market whose
 project ID is missing remains in `slice.markets`; unmatched rows have null attribution.
@@ -94,11 +200,12 @@ workspace identifiers.
 Deploy Mystique daily-date/native-run compatibility first, this API second and the
 worker selector last. The worker freezes the actual date in its legacy `monday`
 field and carries optional `run_ids` without changing event schema 2/policy 1.
-Existing HEAD callers remain unchanged. No new worker selection flag is required.
+No new worker selection flag is required.
 
-The unscoped Elements read relies on the brand-exclusive sub-workspace binding
-(`brands_semrush_sub_workspace_id_key`) and the authorization refusal when that
-binding equals the organization parent. Live market uniqueness is enforced by
+V1 workspace-wide Elements reads rely on the brand-exclusive sub-workspace binding
+(`brands_semrush_sub_workspace_id_key`). V2 workspaces may contain several brands;
+their Elements reads use only the brand's live mapped project allowlist. Both
+models refuse organization-root project targets. Live market uniqueness is enforced by
 `uq_brand_to_semrush_slice_live`; project ownership by `uq_brand_to_semrush_project`.
 The feed preserves catalog values/order even if invalid duplicate mappings bypass
 those database constraints; it does not silently deduplicate them. Market mode
@@ -108,21 +215,26 @@ that diagnostic is intentionally retained rather than suppressing data-quality e
 Duplicate query rejection is intentional in both modes; consumers must send each
 key once, and a market fallback is not permission to retry duplicate keys.
 
-HEAD reads its customer's rows from the shared prompt-usage snapshot (see below). A brand is ready
+V1 HEAD reads its customer's rows from the shared prompt-usage snapshot (see below). A brand is ready
 when its `latest_execution_day` is on or after the requested Monday, in UTC.
 Optional market selectors still undergo ownership checks, but readiness is brand-wide,
-not market/model-specific. `X-Response-Available` is `true` or `false`;
+not market/model-specific.
+V2 HEAD uses the caller's promise-authenticated Elements transport to probe the
+latest execution date of each mapped project, narrowed to the requested market
+when supplied. It neither reads workspace aggregates nor scans response pages
+for run IDs, so availability does not depend on the discovery row ceiling.
+`X-Response-Available` is `true` or `false`;
 `X-Latest-Execution-Day` is included when known, along with `X-Snapshot-Fetched-At`.
 For deployed admission callers, `X-Response-Row-Count` remains as a deprecated **0/1
 availability indicator**, not an exact count. Errors omit these headers.
-The response is bodyless with `Cache-Control: no-store`. GET execution-feed behavior,
-pagination, and byte ceilings are unchanged.
+The response is bodyless with `Cache-Control: no-store`. GET retains exact
+pagination and byte ceilings.
 
 ### Shared global prompt-usage snapshot
 
 `GET /v2/orgs/{spaceCatId}/serenity/prompt-usage/snapshot` returns `{ data, fetchedAt, freshUntil }`.
 The existing `/serenity/prompt-usage` prompt-library endpoint remains unchanged.
-`data` contains the customer's brand workspace rows: `customer_ws_id`, `workspace_id`,
+`data` contains the customer's workspace aggregate rows: `customer_ws_id`, `workspace_id`,
 `workspace`, `latest_execution_day` (nullable), `projects`, `source_prompts`,
 `origin_ai/human/other`, and the `src_*` counts. It replaces per-brand/project/tag
 report queries. Call once per organization; the organization-access and LLMO FACS
@@ -131,7 +243,7 @@ IMS bearer-token callers must have access to the organization named in the URL;
 denied callers receive 403 before the cache is read. No brand ID or Semrush
 promise token is required for this organization-level snapshot.
 
-Both GET and HEAD share one 24-hour, all-customer snapshot of SEO element
+Snapshot GET and v1 HEAD share one 24-hour, all-customer snapshot of SEO element
 `919badf7-4e58-4f65-af8f-1c829c0a29d6`, using the admin technical account with
 `filters: { typed_simple: {} }`. The upstream URL uses the server-configured
 `SEMRUSH_PROMPT_USAGE_WORKSPACE_ID`, never the requesting customer's workspace.
@@ -141,15 +253,19 @@ in one unfiltered request. This is an execution context, not a customer filter.
 Confirm access with the deployment's admin key before enabling the feature.
 After authorization, both routes filter the shared snapshot by the organization's
 server-resolved `customer_ws_id`; other customers' rows are never returned.
-For FACS-enabled, resource-scoped LLMO callers, the snapshot is further narrowed
+For v1 FACS-enabled, resource-scoped LLMO callers, the snapshot is further narrowed
 to workspaces belonging to brands they may view. No viewable brands yields empty
 `data` with the snapshot's freshness metadata; visibility lookup failures return
 an error. Org-wide grants and existing FACS bypasses retain all customer rows.
-Grants for unprovisioned brands (no sub-workspace), no grants, or only
+Under v1, grants for unprovisioned brands (no sub-workspace), no grants, or only
 `can_configure` grants also yield 200 with empty `data`, not 403. This is a
 visibility-filtered collection, so an empty result alone does not establish that
 the organization has no usage. Grant discovery is complete; workspace bindings
 are read in bounded, projected batches and incomplete reads fail explicitly.
+Under v2, brand-only resource grants return 403 before snapshot access: shared
+workspace aggregates cannot be attributed safely to one brand. Organization-wide
+callers retain the complete customer snapshot. The model flag is read fresh and
+an unreadable flag fails closed instead of authorizing v1-style narrowing.
 S2S consumers retain `brand:read`, matching the brand-level usage and Claims
 admission surfaces; the prompt-library allocation endpoint remains separate.
 A snapshot fetched before HEAD's requested Monday
@@ -221,7 +337,7 @@ requires the AWS resources and consumer retry handling described above.
 
 ## Prompt deletion audit logs
 
-Flat-workspace and subworkspace bulk deletions emit one `Serenity prompt delete`
+Subworkspace bulk deletions emit one `Serenity prompt delete`
 message per prompt attempted upstream, with a JSON payload containing the
 organization, brand, workspace, prompt ID, market, caller, and outcome.
 `promptText` contains the trimmed text supplied in the delete request, with
@@ -1372,16 +1488,38 @@ curl -X DELETE "${API_BASE}/organizations/${ORG_ID}/feature-flags/llmo/serenity_
   -H "x-api-key: ${SPACECAT_ADMIN_KEY}"
 ```
 
-### Flat-mode fence
+### Project workspace resolution
 
-A Serenity-active brand whose `semrush_sub_workspace_id` is NULL (mid-provisioning,
-failed, demoted or legacy) is refused with `409 semrushProvisioningIncomplete`
-instead of resolving to the org's shared parent workspace. This applies to the
-fenced `/serenity/*` routes and to the brand-presence (elements) routes. The
-environment-wide `SERENITY_FLAT_FENCE_DISABLED=true` kill switch turns the fence
-off, restoring the pre-fence flat resolution (and logs a warning per request that it lets
-through). It is default-ON: when the variable is unset the fence is **active** and such brands
-are refused.
+Serenity project operations require a non-root workspace for every organization.
+The organization's root is only hierarchy, administration and provisioning context.
+There is no root fallback or environment switch that enables root-level projects.
+
+V1 uses the brand's `semrush_sub_workspace_id`; a missing binding returns
+`409 semrushProvisioningIncomplete`. V1 activation and deactivation retain their
+unprovisioned lifecycle handling without using the root as a project target.
+
+The organization-only `LLMO/serenity_v2` flag selects project-mapping resolution.
+Brand-scoped rows do not select this model. V2 resolves a live
+`brand_to_semrush_projects.semrush_workspace_id`, using existing project/locale
+selectors where available. Missing or ambiguous targets fail closed. No public
+workspace selector is introduced, and the brand binding is not a v2 fallback.
+V2 workspaces may be shared across brands; live project mappings, not workspace
+exclusivity, isolate brand operations. Reads, queued imports and market generation
+resolve locale selectors through the brand's mapped project inventory.
+The target must belong to the bound root's workspace tree and be reachable by
+the caller before project operations. V2 calls without IMS tree/role proof are
+refused rather than using admin Elements credentials.
+
+New v2 market mappings atomically persist project and validated workspace identity
+before configuration, generation or publication. The producer-owned
+`semrush_workspace_id` column and its live-row backfill must deploy first; this
+service does not create that column. V1 mapping writes are unchanged.
+Queued work snapshots the organization and model at enqueue and revalidates
+ownership, workspace and model before upstream execution. Missing snapshots or
+changed identities fail closed.
+Ordinary dependency 503 errors use the existing retryable-job contract rather than
+failing the receipt or deleting its token. Prompt-import workspace checks run inside
+the bounded import retry; leased jobs release their lease before SQS retry.
 
 ### Pre-deploy migration off the two retired flags
 
@@ -1593,7 +1731,7 @@ name, and parent.
 | GET | `/serenity/models?geoTargetId=&languageCode=` | AI models for one slice (catalog mode when no params) | `listSerenityModels` |
 | PUT | `/serenity/models` | Replace the AI-model set for one slice (publishes after change) | `updateSerenityModels` |
 | POST | `/serenity/activate` | Ordinary pending approval ensures only a sub-workspace. Slack-created pending brands may opt into `completeOnboarding` to provision explicit markets before activation; active brands support body-driven reactivation | `activateSerenityBrand` |
-| POST | `/serenity/deactivate` | Deactivate: decommission the sub-workspace + disconnect the brand back to flat mode | `deactivateSerenityBrand` |
+| POST | `/serenity/deactivate` | V1 deactivate: decommission the sub-workspace and leave the brand unprovisioned | `deactivateSerenityBrand` |
 
 **Keyed finalize recovery:** deploy the durable keyed-finalize API before a UI relies
 on `Idempotency-Key` to turn retries into status-only confirmation. Keep one key for
@@ -1997,7 +2135,7 @@ public-transport behavior, and remaining annotation/historical gates.
 
 One read-only route over Semrush SEO Enterprise, eight allowlisted operations (`src/controllers/seo.js`, `src/support/seo/`; contract in `openapi/serenity-seo-api.yaml`). It does not use the Serenity (AI-visibility) activation state or the brand's Semrush project ownership. The caller's organization access is checked first (403 `orgAccessDenied`, before the operation name is looked at), then the brand, then the workspace.
 
-**Workspace resolution** (`resolveSeoWorkspace`), first match wins: the brand's `semrushSubWorkspaceId` (source `brand`), the `SEO_WORKSPACE_OVERRIDES` entry of the org (source `override`), the org's `semrushWorkspaceId` (source `org`). Two guards keep a misconfiguration from widening what a brand reads: a brand sub-workspace that equals the org's own workspace is not the brand's (the Serenity surfaces answer 409 `workspaceMisconfigured` for it); it is read as the org's shared workspace; and the override applies only while the org has no `semrushWorkspaceId` of its own. Once the org has one, the override is ignored and a one-time warning (`seo-workspace-override-redundant`) says to remove the entry from `workspace-resolver.js`.
+**Workspace resolution** (`resolveSeoWorkspace`), first match wins: the brand's `semrushSubWorkspaceId` (source `brand`), the `SEO_WORKSPACE_OVERRIDES` entry of the org (source `override`), the org's `semrushWorkspaceId` (source `org`). Two guards keep a misconfiguration from widening what a brand reads: a brand sub-workspace that equals the org's own workspace is not the brand's (the Serenity surfaces reject it with 409; Elements routes use `invalidRequest`); it is read as the org's shared workspace; and the override applies only while the org has no `semrushWorkspaceId` of its own. Once the org has one, the override is ignored and a one-time warning (`seo-workspace-override-redundant`) says to remove the entry from `workspace-resolver.js`.
 
 **The brand boundary is ours, not Semrush's.** Semrush authorises per user (the calls carry the caller's own IMS token), but a user's Semrush identity can see every project of a shared workspace. So in a workspace the brand does not own (source `override` or `org`) the server-side project selection is the ONLY thing separating one brand's projects from another's: only projects whose domain is one of the brand's hosts are selectable (`scope.projectsLimitedToBrand: true`). The match (`matchesBrand`, `src/support/seo/project-scope.js`) is an exact host match with `www.` stripped, not a suffix match, so a brand project on a subdomain such as `blog.example.com` for brand host `example.com` is hidden in a shared workspace (fails closed: not listed, not defaulted, 404 `projectNotAllowed`) until that subdomain is added as an active brand URL. On the brand's own sub-workspace every project with data is selectable.
 
@@ -2013,7 +2151,7 @@ This differs from `GET /serenity/markets` in three ways: it carries no live/draf
 
 ## The onboarding flow
 
-`POST /serenity/markets` writes a row after upstream create, the main-brand benchmark invariant, and an async publish start. A conflicting publish leaves the project staged and still writes the row instead of deleting the project. The `findBySlice` 409 gate runs before upstream creation:
+V1 `POST /serenity/markets` writes a row after upstream create, the main-brand benchmark invariant, and an async publish start. A conflicting publish leaves the project staged and still writes the row instead of deleting the project. The `findBySlice` 409 gate runs before upstream creation:
 
 ```
 1. validate body                                  -> 400 on missing/invalid fields
@@ -2054,9 +2192,23 @@ transitioning to `live` in the background, no completion webhook), so a publishe
 taken immediately after step 8 would race that transition and could fail spuriously even on
 success.
 
-If create or the benchmark invariant fails, no row is written. An accepted or conflicting publish start preserves the staged project and row, but **does not mean the edit is live**: the 201 response carries `published: false` and `publishPending: true`; the operator must finalize and observe `publishStatus: done` before claiming publication. Other publish-start failures still trigger best-effort cleanup. The initial slice 409 gate prevents duplicate projects on retries.
+In v1, if create or the benchmark invariant fails, no row is written. An accepted or conflicting publish start preserves the staged project and row, but **does not mean the edit is live**: the 201 response carries `published: false` and `publishPending: true`; the operator must finalize and observe `publishStatus: done` before claiming publication. Other publish-start failures still trigger best-effort cleanup. The initial slice 409 gate prevents duplicate projects on retries.
 
-**`siteId` is authoritative over `brandDomain` (LLMO-6405 Phase 2).** A market created from an already-onboarded URL can send `siteId` (the SpaceCat Site UUID) instead of, or alongside, a raw `brandDomain`. When `siteId` is supplied, its resolved Site identity is **always** used for the project's Semrush URL values — even if the request also carries a `brandDomain` that differs from it; a mismatch is the normal, intended shape (most brands have markets on Sites other than their apex domain) and is never compared or rejected. `brandDomain` is consulted **only** when no `siteId` was supplied. The server derives **both** Semrush URL values from the resolved Site's `base_url` in one read (`resolveSiteIdentity`): the project `domain` (bare host, the same normalization as every other brand→domain derivation) and the project's tracked `primary_url` (host + path, scheme-less to match the stored upstream form). They come from one read so the two can never describe different URLs; a supplied-but-unresolvable `siteId` is a hard 400, regardless of whether a `brandDomain` was also supplied — it never silently falls back. `primary_url` is always derived server-side and never read from the request body. At least one of `siteId`/`brandDomain` is required. In sub-workspace mode a supplied `siteId` also makes the post-201 mirror link **that** Site directly (skipping the domain→Site find-or-create — see below); the linked `siteId` then surfaces on the market DTO (`GET /serenity/markets[/:slice]`, both modes). The flat handler self-derives (it holds `dataAccess.Site`); the sub-workspace handler relies on the controller (its `dataAccess` is narrowed). Both call sites share one precedence implementation (`resolveMarketIdentity`). When `siteId` is absent, behavior is unchanged: the raw `brandDomain` is used.
+V2 persists the complete brand, project, workspace and locale mapping immediately
+after project creation or draft adoption, before URL configuration, generation,
+benchmark validation or publication. A benchmark failure can therefore leave a
+mapped, unpublished draft. The mapping establishes ownership, not completion.
+Retries retain and reuse that draft rather than treating its mapping as proof
+that it is published.
+
+A definite mapping rejection compensates only a newly created draft. Adopted
+drafts are never deleted. For a newly created draft, an uncertain mapping
+acknowledgement or failed cleanup returns `projectMappingReconciliationRequired`
+with the workspace/project identity;
+reconcile that state before retrying creation. Neither case proceeds to downstream
+configuration, generation or publication without acknowledged mapping persistence.
+
+**`siteId` is authoritative over `brandDomain` (LLMO-6405 Phase 2).** A market created from an already-onboarded URL can send `siteId` (the SpaceCat Site UUID) instead of, or alongside, a raw `brandDomain`. When `siteId` is supplied, its resolved Site identity is **always** used for the project's Semrush URL values — even if the request also carries a `brandDomain` that differs from it; a mismatch is the normal, intended shape (most brands have markets on Sites other than their apex domain) and is never compared or rejected. `brandDomain` is consulted **only** when no `siteId` was supplied. The server derives **both** Semrush URL values from the resolved Site's `base_url` in one read (`resolveSiteIdentity`): the project `domain` (bare host, the same normalization as every other brand→domain derivation) and the project's tracked `primary_url` (host + path, scheme-less to match the stored upstream form). They come from one read so the two can never describe different URLs; a supplied-but-unresolvable `siteId` is a hard 400, regardless of whether a `brandDomain` was also supplied — it never silently falls back. `primary_url` is always derived server-side and never read from the request body. At least one of `siteId`/`brandDomain` is required. A supplied `siteId` also makes the post-201 mirror link **that** Site directly (skipping the domain→Site find-or-create — see below); the linked `siteId` then surfaces on the market DTO (`GET /serenity/markets[/:slice]`). The controller resolves identity through `resolveMarketIdentity` before invoking the child-workspace handler with the derived domain and primary URL. The handler's narrowed data access does not re-resolve Site identity. When `siteId` is absent, the raw `brandDomain` is used.
 
 ## Delete-market semantics
 
@@ -2090,16 +2242,16 @@ For backwards compatibility and integrations, every Semrush market (project) is 
 - The Site is linked to the owning brand via a **`brand_sites` row tagged `type='serenity'`** (`src/support/serenity/site-linkage.js` → `ensureMarketSite`; the marker names the owning feature, not the provider). The marker is load-bearing:
   - **`syncBrandSites` preserves it.** That function rebuilds `brand_sites` from `brand.urls` on every brand edit (delete-all-then-reinsert). A market's domain is generally **not** in `brand.urls`, so an unmarked row would be silently deleted on the next edit. The marker excludes these rows from the delete and keeps their type from being downgraded on re-upsert.
   - **`mapDbBrandToV2` excludes it.** A market's domain is not a brand URL, so `type='serenity'` rows never surface in the brand V2 response (`urls[]` / `siteIds`). Integrations resolve them via the `sites` / `brand_sites` tables directly.
-- **Lifecycle:** the market Site (+ link) is ensured wherever a **market** is provisioned — a **brand create that supplies a market** (that market's domain), an **already-active brand's activation** (the activated markets' domain), and **market creation in sub-workspace mode** (that market's domain — `ensureMarketSite` runs only on the `subworkspace` branch of `POST /serenity/markets`). A **bare** brand create (no market — the LLMO-6405 default) and a **pending** brand's sub-workspace-only activation mirror **no** market Site; the brand's own primary site is recorded as `brands.site_id` from the selected `baseSiteId` at create (a Semrush brand is anchored by BOTH its sub-workspace and its primary Site). A **flat-mode** brand is **not** mirrored on market creation. When a market create supplies a **`siteId`** (LLMO-6405 Phase 2), `ensureMarketSite` links **that** Site directly (skipping the domain→Site find-or-create) and the linked `siteId` is written onto the market's mapping row (`linkSiteToLiveRows`). The Site is **never auto-deleted** — but market **deletion now removes the `brand_sites` link** when the deleted market was the last live one on that (non-primary) site (R12; see Delete-market semantics), leaving the Site itself in place. A market-mirror site's **`baseURL` is immutable at the API**: a `PATCH /sites` that changes it is rejected (the domain is the Semrush project anchor; `isSemrushMarketMirrorSite` gates the guard).
+- **Lifecycle:** the market Site (+ link) is ensured wherever a **market** is provisioned — a **brand create that supplies a market** (that market's domain), an **already-active brand's activation** (the activated markets' domain), and **market creation in the resolved non-root workspace**. A **bare** brand create (no market — the LLMO-6405 default) and a **pending** brand's sub-workspace-only activation mirror **no** market Site; the brand's own primary site is recorded as `brands.site_id` from the selected `baseSiteId` at create. When a market create supplies a **`siteId`** (LLMO-6405 Phase 2), `ensureMarketSite` links **that** Site directly (skipping the domain→Site find-or-create) and the linked `siteId` is written onto the market's mapping row (`linkSiteToLiveRows`). The Site is **never auto-deleted** — market **deletion removes the `brand_sites` link** when the deleted market was the last live one on that (non-primary) site (R12; see Delete-market semantics), leaving the Site itself in place. A market-mirror site's **`baseURL` is immutable at the API**: a `PATCH /sites` that changes it is rejected (the domain is the Semrush project anchor; `isSemrushMarketMirrorSite` gates the guard).
 - **Best-effort, except on active-brand activation:** on the brand-create and market-create paths the Semrush project is the primary outcome and has already succeeded when mirroring runs, so a Site/link failure is logged and swallowed (never fails a live market). On an **already-active brand's activation** (reactivation) the site mirror is part of the all-or-nothing success gate — if the markets are live but the mirror fails, the brand is not marked fully-succeeded and returns **207** (it stays `active`, never downgraded; see Activate below). `Site.create` uses `deliveryType: 'other'` (not an AEM target).
 
-## Activate / deactivate (sub-workspace dual-mode)
+## Activate / deactivate (v1 brand lifecycle)
 
-A brand runs in one of two modes, decided entirely by `brands.semrush_sub_workspace_id`:
-- **flat** (pointer NULL): markets resolve through the shared org parent workspace via the `BrandSemrushProject` mapping.
-- **subworkspace** (pointer set): the brand has its own Semrush sub-workspace; markets resolve live from it via `listProjects`.
+V1 project operations require `brands.semrush_sub_workspace_id`. An absent
+pointer means unprovisioned, never root-level project access. V2 uses project
+mapping identity and refuses these brand-level lifecycle operations.
 
-`POST /serenity/activate` moves a brand into sub-workspace mode. There are two
+`POST /serenity/activate` provisions a v1 brand's sub-workspace. There are two
 paths, keyed on the brand's current status (LLMO-6405):
 
 **Ordinary pending approval → sub-workspace-only.** Without `completeOnboarding`,
@@ -2170,11 +2322,11 @@ linked Site per distinct market domain.)
 - Terminal primary-site write conflicts return **409**, retaining the prior brand status and confirmed upstream market results: `serenityActivationSiteConflict` for legacy/current primary-owner collisions, or the typed `shared_sites_not_enabled` / `shared_site_not_eligible` policy error. These are corrective-action failures, not successful reactivations or blind-retry `502` responses. This classification does not add pre-vendor reservation or compensate markets already provisioned; that recovery remains separate rollout work.
 - Idempotent: an existing market returns 409 `sliceExists` and counts as live only when its latest async status reads `done`; a project with unpublished updates is re-published. A 202 alone never qualifies a market for the site mirror or fully-succeeded response. An already-active brand is not downgraded if confirmation is pending; it receives 207 with each market's `publishStatus`.
 
-`POST /serenity/deactivate` moves a brand back to flat mode:
+`POST /serenity/deactivate` leaves a v1 brand unprovisioned:
 
 ```
 1. decommission the sub-workspace: delete EVERY project
-2. clear `brands.semrush_sub_workspace_id` (disconnect -> flat mode)
+2. clear `brands.semrush_sub_workspace_id` (disconnect; project operations require reactivation)
 3. set brands.status = 'pending'
 ```
 

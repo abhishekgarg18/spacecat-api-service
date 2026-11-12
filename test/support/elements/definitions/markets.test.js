@@ -102,6 +102,26 @@ describe('markets definitions', () => {
       expect(item.languageCode).to.equal('en');
     });
 
+    [false, true].forEach((uppercaseMapping) => {
+      it(`enriches mixed-case project UUIDs with ${uppercaseMapping ? 'an uppercase' : 'a lowercase'} mapping`, () => {
+        const projectId = 'abcdefab-1111-2222-3333-444444444444';
+        const marketId = uppercaseMapping ? projectId : projectId.toUpperCase();
+        const raw = { blocks: { value: [{ value: marketId, label: 'US-en' }] } };
+        const [item] = transformMarketsToFilterDimensions(raw, [{
+          semrushProjectId: uppercaseMapping ? projectId.toUpperCase() : projectId,
+          brandId: 'brand-abc',
+          geoTargetId: 2840,
+          languageCode: 'en',
+        }]);
+        expect(item).to.include({
+          semrush_project_id: marketId,
+          spacecat_brand_id: 'brand-abc',
+          geoTargetId: 2840,
+          languageCode: 'en',
+        });
+      });
+    });
+
     it('defaults SpaceCat fields to null when no matching project', () => {
       const raw = { blocks: { value: [{ value: 'proj-unknown', label: 'US-en' }] } };
       const brandSemrushProjects = [

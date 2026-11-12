@@ -808,60 +808,6 @@ export async function acceptBulkTags({
 /**
  * @param {object} context
  * @param {SerenityTransport} transport
- * @param {object} dataAccess
- * @param {string} brandId
- * @param {string} orgId
- * @param {string} workspaceId
- * @param {any} body
- * @param {string} callerId
- * @param {string | null} idempotencyKey
- * @param {object} log
- * @param {{ promise_token: string, expires_in?: number, token_type?: string }} promiseToken
- * @param {string} promisePair
- * @returns {Promise<{ status: number, body: object }>}
- */
-export async function handleBulkTags(
-  context,
-  transport,
-  dataAccess,
-  brandId,
-  orgId,
-  workspaceId,
-  body,
-  callerId,
-  idempotencyKey,
-  log,
-  promiseToken,
-  promisePair,
-) {
-  const parsed = parseBulkTagsBody(body);
-  const row = await dataAccess.BrandSemrushProject.findBySlice(
-    brandId,
-    parsed.geoTargetId,
-    parsed.languageCode,
-  );
-  if (!row) {
-    throw codedError('No market for this brand and slice', 404, ERROR_CODES.MARKET_NOT_FOUND);
-  }
-  return acceptParsedBulkTags({
-    context,
-    transport,
-    brandId,
-    orgId,
-    workspaceId,
-    projectId: row.getSemrushProjectId(),
-    parsed,
-    callerId,
-    idempotencyKey,
-    log,
-    promiseToken,
-    promisePair,
-  });
-}
-
-/**
- * @param {object} context
- * @param {SerenityTransport} transport
  * @param {string} brandId
  * @param {string} orgId
  * @param {string} workspaceId

@@ -526,7 +526,7 @@ export default function serenityTests(
 
   describe('Serenity API — default market', () => {
     const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity`;
-    const flatBase = `/v2/orgs/${ORG_1_ID}/brands/${FLAT_MODE_BRAND_ID}/serenity`;
+    const unprovisionedBase = `/v2/orgs/${ORG_1_ID}/brands/${FLAT_MODE_BRAND_ID}/serenity`;
     const slice = { geoTargetId: 2840, languageCode: 'en' };
     const clear = { geoTargetId: null, languageCode: null };
 
@@ -541,41 +541,55 @@ export default function serenityTests(
       await waitForPublishedMarket(getHttpClient().admin, base, created);
     });
 
-    [base, flatBase].forEach((marketBase) => {
-      it(`sets, repeats and clears the default without changing editor state: ${marketBase}`, async () => {
-        const client = getHttpClient().admin;
-        const brandId = marketBase === base ? BRAND_1_ID : FLAT_MODE_BRAND_ID;
-        const before = await readDefaultMarketState(brandId);
-        const initial = await client.get(`${marketBase}/markets`);
-        expect(initial.status).to.equal(200);
-        expect(initial.body.items).not.to.be.empty;
-        expect(initial.body.items.every((item) => item.isDefault === false)).to.equal(true);
-        const initialOrder = initial.body.items.map((item) => `${item.geoTargetId}/${item.languageCode}`);
+    it('sets, repeats and clears the child default without changing editor state', async () => {
+      const marketBase = base;
+      const client = getHttpClient().admin;
+      const brandId = BRAND_1_ID;
+      const before = await readDefaultMarketState(brandId);
+      const initial = await client.get(`${marketBase}/markets`);
+      expect(initial.status).to.equal(200);
+      expect(initial.body.items).not.to.be.empty;
+      expect(initial.body.items.every((item) => item.isDefault === false)).to.equal(true);
+      const initialOrder = initial.body.items.map((item) => `${item.geoTargetId}/${item.languageCode}`);
 
-        const set = await client.put(`${marketBase}/markets/default`, slice);
-        expect(set.status).to.equal(200);
-        expect(set.body).to.deep.equal(slice);
-        const repeated = await client.put(`${marketBase}/markets/default`, slice);
-        expect(repeated.status).to.equal(200);
-        const state = await readDefaultMarketState(brandId);
-        expect(state).to.deep.equal({
-          ...before, default_market_location_id: 2840, default_market_language: 'en',
-        });
-        const listed = await client.get(`${marketBase}/markets`);
-        expect(listed.status).to.equal(200);
-        expect(listed.body.items.map((item) => `${item.geoTargetId}/${item.languageCode}`))
-          .to.deep.equal(initialOrder);
-        expect(listed.body.items.filter((item) => item.isDefault))
-          .to.have.lengthOf(1);
-        expect(listed.body.items.find((item) => item.isDefault)).to.include(slice);
+      const set = await client.put(`${marketBase}/markets/default`, slice);
+      expect(set.status).to.equal(200);
+      expect(set.body).to.deep.equal(slice);
+      const repeated = await client.put(`${marketBase}/markets/default`, slice);
+      expect(repeated.status).to.equal(200);
+      const state = await readDefaultMarketState(brandId);
+      expect(state).to.deep.equal({
+        ...before, default_market_location_id: 2840, default_market_language: 'en',
+      });
+      const listed = await client.get(`${marketBase}/markets`);
+      expect(listed.status).to.equal(200);
+      expect(listed.body.items.map((item) => `${item.geoTargetId}/${item.languageCode}`))
+        .to.deep.equal(initialOrder);
+      expect(listed.body.items.filter((item) => item.isDefault))
+        .to.have.lengthOf(1);
+      expect(listed.body.items.find((item) => item.isDefault)).to.include(slice);
 
-        const cleared = await client.put(`${marketBase}/markets/default`, clear);
-        expect(cleared.status).to.equal(200);
-        expect(cleared.body).to.deep.equal(clear);
-        expect(await readDefaultMarketState(brandId)).to.deep.equal(before);
-        const afterClear = await client.get(`${marketBase}/markets`);
-        expect(afterClear.status).to.equal(200);
-        expect(afterClear.body.items.every((item) => item.isDefault === false)).to.equal(true);
+      const cleared = await client.put(`${marketBase}/markets/default`, clear);
+      expect(cleared.status).to.equal(200);
+      expect(cleared.body).to.deep.equal(clear);
+      expect(await readDefaultMarketState(brandId)).to.deep.equal(before);
+      const afterClear = await client.get(`${marketBase}/markets`);
+      expect(afterClear.status).to.equal(200);
+      expect(afterClear.body.items.every((item) => item.isDefault === false)).to.equal(true);
+    });
+
+    it('refuses unprovisioned market reads and default setting but permits brand-wide clearing', async () => {
+      const before = await readDefaultMarketState(FLAT_MODE_BRAND_ID);
+      const client = getHttpClient().admin;
+      const listed = await client.get(`${unprovisionedBase}/markets`);
+      expect(listed.status).to.equal(409);
+      const set = await client.put(`${unprovisionedBase}/markets/default`, slice);
+      expect(set.status).to.equal(409);
+      const cleared = await client.put(`${unprovisionedBase}/markets/default`, clear);
+      expect(cleared.status).to.equal(200);
+      expect(cleared.body).to.deep.equal(clear);
+      expect(await readDefaultMarketState(FLAT_MODE_BRAND_ID)).to.deep.equal({
+        ...before, default_market_location_id: null, default_market_language: null,
       });
     });
 

@@ -28,13 +28,22 @@ import { generateIsoWeekRange, getWeekDateRange } from '../week-utils.js';
  * @param {string} [params.brand] - Brand NAME to scope the weeks to (added as a
  *   `CBF_ws_brand` filter, mirroring the Markets element). Resolved from `siteId` by the
  *   controller. Omitted → workspace-wide weeks.
+ * @param {string[]} [params.projectIds] - Mapped projects, combined with a CBF_project OR filter.
  */
 /* c8 ignore start -- LLMO-6011 POC endpoint; unit tests intentionally deferred */
-export function buildWeeksPayload({ model, platform, brand } = {}) {
+export function buildWeeksPayload({
+  model, platform, brand, projectIds,
+} = {}) {
   const resolvedModel = resolveElementModel(model || platform);
   const filters = [{ op: 'eq', val: resolvedModel, col: 'CBF_model' }];
   if (brand) {
     filters.push({ op: 'eq', val: brand, col: 'CBF_ws_brand' });
+  }
+  if (projectIds?.length) {
+    filters.push({
+      op: 'or',
+      filters: projectIds.map((id) => ({ op: 'eq', val: id, col: 'CBF_project' })),
+    });
   }
   return {
     comparison_data_formatting: 'union',

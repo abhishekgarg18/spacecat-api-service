@@ -51,9 +51,10 @@ function makeJob(metadata) {
 
 function makeProject(projectId) {
   return {
-    getGeoTargetId: () => GEO_TARGET_ID,
-    getLanguageCode: () => LANGUAGE_CODE,
-    getSemrushProjectId: () => projectId,
+    id: projectId,
+    settings: {
+      ai: { location: { id: GEO_TARGET_ID }, language: { name: LANGUAGE_CODE } },
+    },
   };
 }
 
@@ -141,6 +142,7 @@ function makeTransport({ persistCreatedTags = true } = {}) {
       };
     }),
     listProjectTags,
+    listProjects: sinon.stub(),
     listPromptsByTags: sinon.stub().resolves({
       page: 1,
       total: 0,
@@ -154,7 +156,8 @@ function makeTransport({ persistCreatedTags = true } = {}) {
   };
 }
 
-function makeContext(csv, projects) {
+function makeContext(csv, projects, transport) {
+  transport.listProjects.resolves({ items: projects });
   const transformToString = sinon.stub().resolves(csv);
   class GetObjectCommand {
     constructor(input) {
@@ -168,9 +171,6 @@ function makeContext(csv, projects) {
       dataAccess: {
         Brand: {
           findById: sinon.stub().resolves({ getName: () => 'Acme' }),
-        },
-        BrandSemrushProject: {
-          allByBrandId: sinon.stub().resolves(projects),
         },
         services: { postgrestClient: {} },
       },
@@ -250,7 +250,7 @@ describe('prompt import worker whole-file flow', () => {
     const { context, transformToString } = makeContext([
       'prompt,category,subcategory,tags',
       'best hiking boots,Travel,Guides,Audience > Beginners; Seasonal > Winter',
-    ].join('\n'), [makeProject(projectId)]);
+    ].join('\n'), [makeProject(projectId)], transport);
 
     const result = await classifyPromptsHandler(
       context,
@@ -286,6 +286,35 @@ describe('prompt import worker whole-file flow', () => {
     expect(transport.promptWrites[0].tagIds).to.have.members(result.created[0].tagIds);
   });
 
+  it('imports only into the mapped v2 project when another brand shares the same locale', async () => {
+    const foreignId = '11111111-2222-4333-8444-555555555555';
+    const ownedId = '22222222-2222-4333-8444-555555555555';
+    const transport = makeTransport();
+    const { classifyPromptsHandler } = await loadHandler(transport);
+    const { context } = makeContext(
+      'prompt\nbest hiking boots',
+      [makeProject(foreignId), makeProject(ownedId)],
+      transport,
+    );
+    const query = {
+      select: sandbox.stub().returnsThis(),
+      eq: sandbox.stub().returnsThis(),
+      is: sandbox.stub().returnsThis(),
+      then: (resolve) => resolve({
+        data: [{ semrush_project_id: ownedId }], error: null,
+      }),
+    };
+    context.dataAccess.services.postgrestClient.from = sandbox.stub().returns(query);
+    const metadata = { ...promptImportMetadata(), serenityV2: true };
+    const result = await classifyPromptsHandler(context, makeJob(metadata), 'worker-token');
+    expect(result).to.include({ outcome: 'SUCCEEDED', published: true });
+    expect(transport.promptWrites).to.have.lengthOf(1);
+    expect(transport.promptWrites[0]).to.include({ workspaceId: WORKSPACE, projectId: ownedId });
+    expect(query.eq).to.have.been.calledWithExactly('brand_id', metadata.brandId);
+    expect(query.eq).to.have.been.calledWithExactly('semrush_workspace_id', WORKSPACE);
+    expect(query.is).to.have.been.calledWithExactly('deleted_at', null);
+  });
+
   describe('re-importing an existing categorized prompt', () => {
     const storedTags = [
       {
@@ -315,7 +344,7 @@ describe('prompt import worker whole-file flow', () => {
       transport.updatePromptTagsByIds = sinon.stub().resolves();
       transport.patchPromptsMetadataBatch = sinon.stub().resolves();
       const { classifyPromptsHandler } = await loadHandler(transport);
-      const { context } = makeContext(csv, [makeProject('project-upsert')]);
+      const { context } = makeContext(csv, [makeProject('project-upsert')], transport);
       const result = await classifyPromptsHandler(context, makeJob(promptImportMetadata()), 'worker-token');
       expect(result.updated).to.have.lengthOf(1);
       expect(transport.createPromptsWithMetadata).to.not.have.been.called;
@@ -364,7 +393,11 @@ describe('prompt import worker whole-file flow', () => {
       transport.updatePromptTagsByIds = sinon.stub().resolves();
       transport.patchPromptsMetadataBatch = sinon.stub().resolves();
       const { classifyPromptsHandler } = await loadHandler(transport);
-      const { context } = makeContext('prompt,category\nbest hiking boots,Travel', [makeProject('project-upsert')]);
+      const { context } = makeContext(
+        'prompt,category\nbest hiking boots,Travel',
+        [makeProject('project-upsert')],
+        transport,
+      );
 
       await classifyPromptsHandler(context, makeJob(promptImportMetadata()), 'worker-token');
 
@@ -382,7 +415,7 @@ describe('prompt import worker whole-file flow', () => {
       'first question,Travel,Guides,Audience > Beginners',
       'second question,Travel,Guides,Audience > Beginners',
       ',Travel,Guides,Audience > Beginners',
-    ].join('\n'), [makeProject(projectId)]);
+    ].join('\n'), [makeProject(projectId)], transport);
 
     const result = await classifyPromptsHandler(context, makeJob(promptImportMetadata()), 'worker-token');
 
@@ -407,7 +440,7 @@ describe('prompt import worker whole-file flow', () => {
       'prompt,category,subcategory,tags',
       `${'x'.repeat(10_001)},Travel,Guides,Audience > Beginners`,
       '"bad\u0001prompt",Travel,Guides,Audience > Beginners',
-    ].join('\n'), [makeProject('project-invalid-text')]);
+    ].join('\n'), [makeProject('project-invalid-text')], transport);
 
     const result = await classifyPromptsHandler(context, makeJob(promptImportMetadata()), 'worker-token');
 
@@ -433,7 +466,7 @@ describe('prompt import worker whole-file flow', () => {
     const { context, transformToString } = makeContext([
       'prompt,category,subcategory,tags',
       'unknown market prompt,Travel,Guides,Audience > Beginners',
-    ].join('\n'), []);
+    ].join('\n'), [], transport);
 
     const result = await classifyPromptsHandler(
       context,
@@ -460,7 +493,7 @@ describe('prompt import worker whole-file flow', () => {
     const { context, transformToString } = makeContext([
       'prompt,category,subcategory,tags',
       'must not be created,Travel,Guides,Audience > Beginners',
-    ].join('\n'), [makeProject(projectId)]);
+    ].join('\n'), [makeProject(projectId)], transport);
     const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
     const pendingResult = classifyPromptsHandler(

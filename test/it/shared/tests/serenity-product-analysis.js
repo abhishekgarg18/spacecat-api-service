@@ -487,7 +487,7 @@ export default function productAnalysisIntegrationTests(getHttpClient, resetData
     it('enforces active Serenity and own non-parent workspace in PostgreSQL on every dispatch and both transports', async () => {
       for (const [patch, status, error] of [
         [{ semrush_sub_workspace_id: null }, 409, 'semrushProvisioningIncomplete'],
-        [{ semrush_sub_workspace_id: SERENITY_ORG_PARENT_WS_ID }, 409, 'workspaceMisconfigured'],
+        [{ semrush_sub_workspace_id: SERENITY_ORG_PARENT_WS_ID }, 409, 'invalidRequest'],
       ]) {
         await fixture('PATCH', `brands?id=eq.${BRAND_1_ID}`, patch);
         for (const [endpoint, query] of modes) {

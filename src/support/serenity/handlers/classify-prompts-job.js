@@ -39,6 +39,7 @@ import {
 import { ORIGIN_VALUE, PROXY_CREATE_SOURCE_VALUE } from '../prompt-tags.js';
 import { resolveIntentValueInjection } from '../tag-tree.js';
 import { buildSliceProjectMap, sliceKey } from '../subworkspace-projects.js';
+import { scopeBrandProjectTransport } from '../project-workspace.js';
 import {
   loadPromptImportCsv,
   resolveCsvPromptTags,
@@ -366,28 +367,23 @@ export async function confirmPublished(transport, workspaceId, projectId, deadli
 }
 
 async function projectResolver(context, transport, metadata) {
-  if (metadata.authMode === 'subworkspace') {
-    const projectsBySlice = await buildSliceProjectMap(
-      transport,
+  const projectTransport = metadata.serenityV2
+    ? await scopeBrandProjectTransport(
+      context,
+      metadata.brandId,
       metadata.semrushWorkspaceId,
-      context.log,
-    );
-    return (geoTargetId, languageCode) => {
-      const project = projectsBySlice.get(sliceKey(geoTargetId, languageCode));
-      return project ? String(project.id) : null;
-    };
-  }
-  const projects = await context.dataAccess.BrandSemrushProject.allByBrandId(metadata.brandId);
-  const projectsBySlice = new Map();
-  for (const project of projects || []) {
-    projectsBySlice.set(
-      `${project.getGeoTargetId()}:${project.getLanguageCode()}`,
-      project.getSemrushProjectId(),
-    );
-  }
-  return (geoTargetId, languageCode) => (
-    projectsBySlice.get(`${geoTargetId}:${languageCode}`) ?? null
+      transport,
+    )
+    : transport;
+  const projectsBySlice = await buildSliceProjectMap(
+    projectTransport,
+    metadata.semrushWorkspaceId,
+    context.log,
   );
+  return (geoTargetId, languageCode) => {
+    const project = projectsBySlice.get(sliceKey(geoTargetId, languageCode));
+    return project ? String(project.id) : null;
+  };
 }
 
 async function preparePromptImportInputs(context, transport, metadata, resolveProjectId, deadline) {
@@ -1074,6 +1070,12 @@ async function requeuePending(context, job, semrushWorkspaceId, items, retryItem
     promisePair: currentMetadata.promisePair,
     metadata: {
       mode: 'reclassify',
+      brandId: currentMetadata.brandId,
+      orgId: currentMetadata.orgId,
+      serenityV2: currentMetadata.serenityV2,
+      projectId: currentMetadata.projectId,
+      geoTargetId: currentMetadata.geoTargetId,
+      languageCode: currentMetadata.languageCode,
       semrushWorkspaceId,
       items: items.length > 0 ? items : retryItems,
       retryItems: items.length > 0 ? retryItems : [],
@@ -1097,7 +1099,7 @@ async function requeuePending(context, job, semrushWorkspaceId, items, retryItem
  * @param {SerenityTransport} transport - Serenity transport built from the exchanged
  *   access token.
  * @param {object} metadata - the job's metadata (`brandId`, `semrushWorkspaceId`,
- *   `prompts`, and — for a subworkspace-mode CSV import — `authMode`,
+ *   `prompts`,
  *   `workspaceId`, `parentWorkspaceId`).
  * @returns {Promise<object>} the job result.
  */
@@ -1110,39 +1112,13 @@ async function createAndClassify(context, job, transport, metadata) {
   // controller, carried through the async job so classified-on-create prompts are
   // stamped with the human/service that submitted them, not the job runner.
   const {
-    brandId, semrushWorkspaceId, callerId = 'unknown', authMode,
+    brandId, semrushWorkspaceId, callerId = 'unknown',
     // Jobs enqueued before origin propagation default to human authorship.
     originValue = ORIGIN_VALUE.HUMAN,
   } = metadata;
   const inputs = Array.isArray(metadata.prompts) ? metadata.prompts : [];
 
-  // Slice→project resolution is the ONLY create-path difference between the two
-  // modes (mirrors the sync twins handleCreatePrompts vs
-  // handleCreatePromptsSubworkspace): flat mode reads the BrandSemrushProject DB
-  // mapping, subworkspace resolves projects from ONE live listing of the
-  // sub-workspace (buildSliceProjectMap). Everything downstream — the classifier,
-  // tag/intent injectors, per-slice create + publish-once fan-out, the pending
-  // self-requeue — is the shared, project-id-keyed logic below.
-  const isSubworkspace = authMode === 'subworkspace';
-  /** @type {(geoTargetId: number, languageCode: string) => string | null} */
-  let resolveProjectIdForSlice;
-  if (isSubworkspace) {
-    const projectsBySlice = await buildSliceProjectMap(transport, semrushWorkspaceId, log);
-    resolveProjectIdForSlice = (geoTargetId, languageCode) => {
-      const project = projectsBySlice.get(sliceKey(geoTargetId, languageCode));
-      return project ? String(project.id) : null;
-    };
-  } else {
-    const projects = await dataAccess.BrandSemrushProject.allByBrandId(brandId);
-    const projectsBySlice = new Map();
-    for (const p of projects || []) {
-      projectsBySlice.set(`${p.getGeoTargetId()}:${p.getLanguageCode()}`, p);
-    }
-    resolveProjectIdForSlice = (geoTargetId, languageCode) => {
-      const project = projectsBySlice.get(`${geoTargetId}:${languageCode}`);
-      return project ? project.getSemrushProjectId() : null;
-    };
-  }
+  const resolveProjectIdForSlice = await projectResolver(context, transport, metadata);
 
   const classifyPromptType = await buildPromptTypeClassifier(dataAccess, brandId);
   const injectComputedTags = makePromptTagInjector(

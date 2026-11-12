@@ -26,6 +26,21 @@ AsyncJob receipts, separate background workers and GET-only monitoring, without 
 storage or vendor-create retries. Receipt retention and restricted deletion must be
 verified before activation; this change activates no customers.
 
+### Project workspace isolation
+
+V1 project operations use brand-exclusive child workspaces. V2 workspaces may
+contain several brands; each brand's live project mappings define its project
+allowlist, including queued CSV imports and locale-based writes. Organization
+roots remain hierarchy and administration context, never project-execution targets.
+V2 mapping writes persist project and workspace identity atomically before publication.
+
+Elements uses report-specific scoping: Brands and Content Types use project
+contexts, Markets excludes unmapped projects, and Weeks, Topics and Prompts use
+project filters. Brand Claims assembles offset pages from mapped project windows
+and uses mapped history for HEAD availability. Workspace-level prompt-usage
+snapshots require organization-wide access for v2 because their aggregate counts
+cannot be attributed to individual brands in a shared workspace.
+
 ### Brand Presence Tag Filtering
 
 The Serenity brand-presence `kpi-headlines`, `source-visibility-headline`,
@@ -138,7 +153,7 @@ concurrent revisions, replay, and atomic stale-batch rejection.
 
 ### Semrush proxy (`/serenity/*`)
 
-Market lists include an `isDefault` flag in both flat and sub-workspace modes,
+Market lists include an `isDefault` flag in project-workspace mode,
 without changing response order. LLMO prompt writers can replace the brand-wide
 default through `PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/default`:
 send `{ "geoTargetId": 2840, "languageCode": "en" }` to select an existing market,

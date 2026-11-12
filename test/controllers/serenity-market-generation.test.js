@@ -15,6 +15,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { ErrorWithStatusCode } from '../../src/support/utils.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -42,6 +43,7 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
   let resolvePromisePairStub;
   let hasAccessStub;
   let claimJobForReauthStub;
+  let resolveBrandWorkspaceStub;
 
   async function build() {
     loadJobScopedToCallerStub = sinon.stub();
@@ -49,6 +51,9 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
     resolvePromisePairStub = sinon.stub().returns('SEMRUSH');
     hasAccessStub = sinon.stub().resolves(true);
     claimJobForReauthStub = sinon.stub().resolves(true);
+    resolveBrandWorkspaceStub = sinon.stub().resolves({
+      mode: 'subworkspace', workspaceId: 'ws-1', parentWorkspaceId: 'pws-1',
+    });
 
     SerenityController = (await esmock('../../src/controllers/serenity.js', {
       '../../src/support/async-job-access.js': {
@@ -77,9 +82,7 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
         isSerenityActiveForBrand: sinon.stub().resolves(true),
       },
       '../../src/support/serenity/workspace-resolver.js': {
-        resolveBrandWorkspace: sinon.stub().resolves({
-          mode: 'subworkspace', workspaceId: 'ws-1', parentWorkspaceId: 'pws-1',
-        }),
+        resolveBrandWorkspace: resolveBrandWorkspaceStub,
         clearBrandWorkspaceCache: sinon.stub(),
       },
       '../../src/support/utils.js': {
@@ -126,10 +129,14 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
   }
 
   describe('getSemrushMarketGenerationJobStatus (polling)', () => {
-    it('returns a token-safe DTO for an owned job', async () => {
+    it('uses the owned job workspace alias and project for its token-safe DTO', async () => {
       const job = jobStub({
         status: 'COMPLETED',
-        metadata: { promiseToken: { promise_token: 'SECRET' } },
+        metadata: {
+          semrushWorkspaceId: 'ws-stored',
+          projectId: 'owned-project',
+          promiseToken: { promise_token: 'SECRET' },
+        },
         result: {
           promptCount: 4, projectId: 'p1', published: true, verdict: 'ship',
         },
@@ -137,7 +144,9 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
       loadJobScopedToCallerStub.resolves({ job });
       const controller = SerenityController(baseCtx(), fakeLog(), {});
 
-      const res = await controller.getSemrushMarketGenerationJobStatus(baseCtx());
+      const res = await controller.getSemrushMarketGenerationJobStatus(baseCtx({
+        data: { workspaceId: 'caller-workspace', projectId: 'caller-project' },
+      }));
 
       expect(res.status).to.equal(200);
       const body = await res.json();
@@ -148,6 +157,12 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
       expect(loadJobScopedToCallerStub).to.have.been.calledOnce;
       const args = loadJobScopedToCallerStub.firstCall.args[1];
       expect(args.allowedJobTypes).to.deep.equal(['serenity-generate-semrush-market']);
+      expect(resolveBrandWorkspaceStub).to.have.been.calledOnceWith(
+        sinon.match.any,
+        ORG,
+        BRAND,
+        sinon.match({ workspaceId: 'ws-stored', projectId: 'owned-project' }),
+      );
     });
 
     it('404s a job belonging to another brand', async () => {
@@ -185,6 +200,43 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
   });
 
   describe('reauthSemrushMarketGenerationJob (Gap 6)', () => {
+    it('reauthenticates the persisted v2 workspace without a brand-wide or caller-supplied selection', async () => {
+      const job = jobStub({
+        status: 'FAILED',
+        error: { code: 'NEEDS_REAUTH' },
+        metadata: {
+          imsUserId: 'U1',
+          siteId: 'site-1',
+          workspaceId: 'ws-1',
+          projectId: 'project-1',
+          geoTargetId: 2840,
+          languageCode: 'en',
+          serenityV2: true,
+        },
+      });
+      loadJobScopedToCallerStub.resolves({ job });
+      resolveBrandWorkspaceStub.callsFake(async (_ctx, _org, _brand, selection) => {
+        if (selection.workspaceId !== 'ws-1' || selection.projectId !== 'project-1') {
+          throw new ErrorWithStatusCode('Project workspace is ambiguous', 409);
+        }
+        return {
+          mode: 'subworkspace', workspaceId: 'ws-1', parentWorkspaceId: 'pws-1', serenityV2: true,
+        };
+      });
+      const ctx = baseCtx({ data: { workspaceId: 'other', projectId: 'other' } });
+      const controller = SerenityController(ctx, fakeLog(), {});
+
+      const response = await controller.reauthSemrushMarketGenerationJob(ctx);
+
+      expect(response.status).to.equal(202);
+      expect(loadJobScopedToCallerStub).to.have.been.calledOnce;
+      const scope = loadJobScopedToCallerStub.firstCall.args[1];
+      expect(scope.allowedJobTypes).to.deep.equal(['serenity-generate-semrush-market']);
+      expect(scope.resolveOwnerSiteId(job)).to.equal('site-1');
+      expect(claimJobForReauthStub).to.have.been.calledOnceWith(ctx, JOB_ID);
+      expect(ctx.sqs.sendMessage).to.have.been.calledOnce;
+    });
+
     function reauthJob(setters) {
       return jobStub({
         status: 'FAILED',

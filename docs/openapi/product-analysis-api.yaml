@@ -9,7 +9,7 @@ x-path-parameters: &pathParameters
   - name: brandId
     in: path
     required: true
-    description: Brand UUID owned by this organization; its own sub-workspace is required.
+    description: Brand UUID owned by this organization; execution requires its non-root project workspace.
     schema: { $ref: './schemas.yaml#/ProductAnalysisBrand/properties/id' }
 
 x-common-parameters:
@@ -185,7 +185,7 @@ x-errors: &errors
       text/plain:
         schema: { $ref: './schemas.yaml#/ProductAnalysisSharedAuthError' }
   '404':
-    description: Organization/brand missing, inactive Serenity, missing brand sub-workspace, or no market projects. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+    description: Organization/brand missing, inactive Serenity, or no market projects. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's workspace has no data for the element).
     content:
       application/json:
         schema:
@@ -193,7 +193,7 @@ x-errors: &errors
             - $ref: './schemas.yaml#/SerenityErrorResponse'
             - $ref: './schemas.yaml#/ProductAnalysisSharedHttpError'
   '409':
-    description: Brand sub-workspace is misconfigured as the organization's parent workspace (`workspaceMisconfigured`), or the brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+    description: Execution workspace is the organization's root (`invalidRequest`), the v1 brand has no child workspace (`semrushProvisioningIncomplete`), or live v2 project-workspace mappings are missing or ambiguous.
     content:
       application/json:
         schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

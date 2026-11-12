@@ -25,10 +25,10 @@ import {
 } from '../../../src/support/serenity/tag-tree.js';
 import {
   buildTagImpact,
-  handleCreateTag,
-  handleDeleteTag,
-  handleTagImpact,
-  handleUpdateTag,
+  handleCreateTagSubworkspace as handleCreateTag,
+  handleDeleteTagSubworkspace as handleDeleteTag,
+  handleTagImpactSubworkspace as handleTagImpact,
+  handleUpdateTagSubworkspace as handleUpdateTag,
 } from '../../../src/support/serenity/handlers/tags.js';
 import {
   listAllProjectPrompts,
@@ -777,20 +777,13 @@ describe('remaining plain-tags regression coverage', () => {
       return { transport, deepParent };
     }
 
-    function authoringDataAccess() {
-      return {
-        BrandSemrushProject: {
-          findBySlice: sinon.stub().resolves({ getSemrushProjectId: () => PROJECT }),
-        },
-      };
-    }
-
     it('creates a customer-owned tag below a depth-4 parent', async () => {
       const { transport, deepParent } = deepAuthoringFixture();
+      transport.listProjects = sinon.stub().resolves({
+        items: [{ id: PROJECT, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } }],
+      });
       const result = await handleCreateTag(
         transport,
-        authoringDataAccess(),
-        BRAND,
         WS,
         {
           type: 'tag',
@@ -819,10 +812,11 @@ describe('remaining plain-tags regression coverage', () => {
 
     it('re-parents a customer-owned tag below a depth-4 parent', async () => {
       const { transport, deepParent } = deepAuthoringFixture();
+      transport.listProjects = sinon.stub().resolves({
+        items: [{ id: PROJECT, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } }],
+      });
       const result = await handleUpdateTag(
         transport,
-        authoringDataAccess(),
-        BRAND,
         WS,
         'moving',
         {
@@ -849,11 +843,12 @@ describe('remaining plain-tags regression coverage', () => {
 
     it('rejects re-parenting to an unknown tag without calling Semrush update', async () => {
       const { transport } = deepAuthoringFixture();
+      transport.listProjects = sinon.stub().resolves({
+        items: [{ id: PROJECT, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } }],
+      });
 
       await expect(handleUpdateTag(
         transport,
-        authoringDataAccess(),
-        BRAND,
         WS,
         'moving',
         {
@@ -872,11 +867,12 @@ describe('remaining plain-tags regression coverage', () => {
 
     it('keeps deep create disabled by default while preserving the existing tree', async () => {
       const { transport, deepParent } = deepAuthoringFixture();
+      transport.listProjects = sinon.stub().resolves({
+        items: [{ id: PROJECT, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } }],
+      });
 
       await expect(handleCreateTag(
         transport,
-        authoringDataAccess(),
-        BRAND,
         WS,
         {
           type: 'tag',
@@ -899,11 +895,12 @@ describe('remaining plain-tags regression coverage', () => {
 
     it('rejects create under an unknown parent as an invalid request', async () => {
       const { transport } = deepAuthoringFixture();
+      transport.listProjects = sinon.stub().resolves({
+        items: [{ id: PROJECT, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } }],
+      });
 
       await expect(handleCreateTag(
         transport,
-        authoringDataAccess(),
-        BRAND,
         WS,
         {
           type: 'tag',
@@ -924,11 +921,12 @@ describe('remaining plain-tags regression coverage', () => {
 
     it('keeps deep re-parent disabled by default without changing the existing tag', async () => {
       const { transport, deepParent } = deepAuthoringFixture();
+      transport.listProjects = sinon.stub().resolves({
+        items: [{ id: PROJECT, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } }],
+      });
 
       await expect(handleUpdateTag(
         transport,
-        authoringDataAccess(),
-        BRAND,
         WS,
         'moving',
         {
@@ -1015,16 +1013,12 @@ describe('remaining plain-tags regression coverage', () => {
 
     it('handleTagImpact returns exact descendant and prompt-reference counts without internal ids', async () => {
       const { transport } = impactFixture();
-      const dataAccess = {
-        BrandSemrushProject: {
-          findBySlice: sinon.stub().resolves({ getSemrushProjectId: () => PROJECT }),
-        },
-      };
+      transport.listProjects = sinon.stub().resolves({
+        items: [{ id: PROJECT, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } }],
+      });
 
       const result = await handleTagImpact(
         transport,
-        dataAccess,
-        BRAND,
         WS,
         'family',
         { geoTargetId: 2840, languageCode: 'en' },
@@ -1044,18 +1038,14 @@ describe('remaining plain-tags regression coverage', () => {
 
     it('returns 412 after a direct update invalidates If-Match and performs no stale delete mutation', async () => {
       const { transport } = impactFixture();
-      const dataAccess = {
-        BrandSemrushProject: {
-          findBySlice: sinon.stub().resolves({ getSemrushProjectId: () => PROJECT }),
-        },
-      };
+      transport.listProjects = sinon.stub().resolves({
+        items: [{ id: PROJECT, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } }],
+      });
       const query = { geoTargetId: 2840, languageCode: 'en' };
       const before = await buildTagImpact(transport, WS, PROJECT, 'family', fakeLog());
 
       await handleUpdateTag(
         transport,
-        dataAccess,
-        BRAND,
         WS,
         'family',
         { ...query, name: 'Renamed Family' },
@@ -1067,8 +1057,6 @@ describe('remaining plain-tags regression coverage', () => {
 
       await expect(handleDeleteTag(
         transport,
-        dataAccess,
-        BRAND,
         WS,
         'family',
         query,

@@ -12,15 +12,13 @@
 
 // @ts-check
 
-// Shared by workspace-resolver.js and serenity-active.js. Lives apart so the
-// resolver can call isSerenityActiveForBrand (the flat-mode fence) without an
-// import cycle.
+// Shared by workspace-resolver.js and serenity-active.js without an import cycle.
 
-// Brand-subworkspace positive TTL is deliberately short. A brand's mode can
+// Brand-subworkspace positive TTL is deliberately short. A brand's binding can
 // flip at runtime (activate binds a sub-workspace; deactivate clears it), and
 // the caches are process-local: clearBrandWorkspaceCache() only evicts the
 // calling Lambda container, so every OTHER warm container keeps routing the
-// brand in its stale mode until its own entry expires. Bounding the positive
+// brand with its stale binding until its own entry expires. Bounding the positive
 // TTL to a few seconds caps that cross-instance staleness window. The flips are
 // rare and low-QPS, so the extra reads are negligible.
 export const BRAND_CACHE_TTL_MS = 10 * 1000; // 10 seconds

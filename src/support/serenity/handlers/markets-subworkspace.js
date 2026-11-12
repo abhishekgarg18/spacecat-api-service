@@ -63,7 +63,7 @@ import {
   syncCompetitorBenchmarksForProject,
 } from '../competitor-benchmarks.js';
 import { collectAliasNames } from '../brand-aliases.js';
-import { upsertMappingRow, tombstoneMappingRow } from '../mapping-rows.js';
+import { upsertMappingRow, tombstoneMappingRow, ProjectMappingWriteError } from '../mapping-rows.js';
 import { primaryUrlPatchBody } from '../project-provisioning.js';
 import { countLivePrompts } from '../prompt-deletion-records.js';
 
@@ -74,10 +74,8 @@ import {
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
 
 /**
- * Subworkspace-mode market handlers (serenity design §3/§5). The brand has its own
- * Semrush subworkspace; markets are enumerated live (no BrandSemrushProject
- * mapping). The controller dispatches here when resolveBrandWorkspace returns
- * mode === 'subworkspace'; the flat-mode handlers stay frozen and untouched.
+ * Market handlers enumerate projects live in the resolved non-root workspace.
+ * V1 uses the brand's subworkspace; v2 uses validated project mapping identity.
  */
 
 // "live" publish states — a slice that already has a published project (a real
@@ -583,6 +581,7 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   `resolveCallerId`) stamped as `created_by`/`updated_by` on any AI-generated
  *   prompt this create attaches (LLMO-6289). Defaults to the `unknown` sentinel
  *   so a caller that omits it never writes an empty author.
+ * @param {boolean} [options.serenityV2=false] - retain the validated workspace on its mapping.
  */
 export async function handleCreateMarketSubworkspace(
   transport,
@@ -610,6 +609,7 @@ export async function handleCreateMarketSubworkspace(
     orgId = null,
     organizationId = null,
     callerId = 'unknown',
+    serenityV2 = false,
   } = {},
 ) {
   const errors = validateCreateBody(body);
@@ -705,6 +705,11 @@ export async function handleCreateMarketSubworkspace(
       },
     );
 
+  if (serenityV2 && (!dataAccess?.BrandSemrushProject
+    || !dataAccess?.services?.postgrestClient?.from)) {
+    throw new ErrorWithStatusCode('Project mapping storage is unavailable', 503);
+  }
+
   const existing = await resolveProject(
     transport,
     workspaceId,
@@ -759,6 +764,50 @@ export async function handleCreateMarketSubworkspace(
     }
   }
 
+  if (serenityV2) {
+    try {
+      await upsertMappingRow(dataAccess, {
+        brandId: brand.getId(),
+        semrushProjectId: projectId,
+        geoTargetId: location.geoTargetId,
+        languageCode,
+        workspaceId,
+      }, log);
+    } catch (error) {
+      if (existing) {
+        throw error;
+      }
+      if (error instanceof ProjectMappingWriteError && error.writeRejected) {
+        try {
+          await transport.deleteProject(workspaceId, projectId);
+        } catch (cleanupError) {
+          if (cleanupError?.status === 404) {
+            throw error;
+          }
+          log?.error?.('SERENITY_MAPPING_ROW_WRITE_FAILED: draft cleanup failed', {
+            brandId: brand.getId(), workspaceId, projectId, status: cleanupError?.status,
+          });
+          const held = new ErrorWithStatusCode(
+            `Project mapping requires reconciliation for workspace ${workspaceId}, project ${projectId}; do not retry creation`,
+            409,
+          );
+          held.code = 'projectMappingReconciliationRequired';
+          throw held;
+        }
+        throw error;
+      }
+      log?.error?.('SERENITY_MAPPING_ROW_WRITE_FAILED: mapping acknowledgement uncertain; draft retained', {
+        brandId: brand.getId(), workspaceId, projectId,
+      });
+      const held = new ErrorWithStatusCode(
+        `Project mapping requires reconciliation for workspace ${workspaceId}, project ${projectId}; do not retry creation`,
+        409,
+      );
+      held.code = 'projectMappingReconciliationRequired';
+      throw held;
+    }
+  }
+
   // The url the project TRACKS. Create IGNORES `primary_url` — whatever spelling
   // goes in comes back as the apex — so it can only be set by a PATCH, and that
   // PATCH has to land before the publish below or the value stays in draft.
@@ -770,10 +819,8 @@ export async function handleCreateMarketSubworkspace(
   // or a mixed-case host still writes the one spelling the upstream stores — and
   // one the drift check compares equal to.
   //
-  // Best-effort: this handler has no orphan-cleanup seam (unlike handleCreateMarket,
-  // which deletes and rethrows), and failing a whole market create because the
-  // tracked url could not be refined would be a worse outcome than a market that is
-  // live on the apex — the state every market is in today. A divergence is
+  // Best-effort: URL refinement does not trigger draft cleanup. A failed refinement
+  // must not prevent publication with the upstream apex spelling. A divergence is
   // recoverable by the data-service reconcile, which repairs primary_url in place.
   const primaryUrl = siteIdentityFromUrlString(
     hasText(body?.primaryUrl) ? body.primaryUrl : body?.brandDomain,
@@ -851,8 +898,9 @@ export async function handleCreateMarketSubworkspace(
   //   - LLMO-7421: exactly one main_brand:true benchmark must exist in the
   //     DRAFT before this market is allowed to publish, or Brand Presence has
   //     no customer baseline. A project that can't establish its own-brand
-  //     benchmark must not publish and must not reach `upsertMappingRow`
-  //     (recorded as complete). A retry re-enters this handler, re-resolves
+  //     benchmark must not publish. V1 bookkeeping follows this proof; v2
+  //     has already persisted ownership, not benchmark or publish completion.
+  //     A retry re-enters this handler, re-resolves
   //     the same still-draft project via the leftover-draft adopt branch
   //     above, and retries idempotently (ensureOwnBrandBenchmark is safe to
   //     re-run). Checked only pre-publish: publish is asynchronous (a 202
@@ -1034,7 +1082,7 @@ export async function handleCreateMarketSubworkspace(
     }
   }
 
-  if (dataAccess) {
+  if (dataAccess && !serenityV2) {
     await upsertMappingRow(dataAccess, {
       brandId: brand.getId(),
       semrushProjectId: projectId,

@@ -36,9 +36,9 @@ Returns all filter dimensions needed to initialise the URL Inspector dashboard i
 | Name | In | Required | Description |
 |---|---|---|---|
 | `spaceCatId` | path | ✅ | SpaceCat organisation UUID |
-| `brandId` | path | ✅ | SpaceCat brand UUID. Resolves to the brand's Semrush sub-workspace (falling back to the org's parent workspace if the brand has none provisioned yet) |
+| `brandId` | path | ✅ | SpaceCat brand UUID. Resolves to a non-root child workspace: the exclusive brand binding in v1, or a live project mapping in v2. No parent-workspace fallback |
 | `model` | query | ❌ | AI model filter. See [Supported Models](#5-supported-models) for valid values (default: `search-gpt`) |
-| `projectId` / `project_id` | query | ❌ | CSV of Semrush project UUIDs belonging to the brand; scopes topic options and tag-backed dimensions |
+| `projectId` / `project_id` | query | ❌ | CSV of Semrush project UUIDs belonging to the brand. In v2, selects a single workspace and narrows every project-scoped dimension, including regions, to the effective owned project set. Omitted on a multi-workspace brand → `409 invalidRequest`; a selection extending outside the resolved workspace → `400 invalidRequest` |
 
 ### Underlying Elements
 
@@ -55,7 +55,7 @@ Returns all filter dimensions needed to initialise the URL Inspector dashboard i
 A single object with six dimension arrays, each shaped for direct use as filter picker options.
 
 - **`brands`** — workspace brands enriched with `spacecat_brand_id` via case-insensitive name match against SpaceCat brands
-- **`regions`** — all workspace markets enriched with `spacecat_brand_id`, `geoTargetId`, `languageCode` from `brand_to_semrush_projects`
+- **`regions`** — workspace markets enriched with `spacecat_brand_id`, `geoTargetId`, `languageCode` from `brand_to_semrush_projects`. In v2, only the effective owned project set is returned; an explicit project selection can only narrow it
 - **`topics`** — distinct, non-blank prompt topic names from the `prompt_topic` field returned by `PROMPTS_BY_TOPIC`, the same source element used by `/topics`. This filter-dimensions request deliberately does not apply the date or tag filters accepted by `/topics`; model and optional project filters do apply. It lists topics in the workspace, including topics without measurable presence for the brand. Each option uses the exact source topic value as `id` (for exact `CBF_topic` lookups) and a whitespace-trimmed value as `label`; options are ordered by aggregate prompt volume, descending. Exact values differing only by surrounding whitespace remain distinct IDs and may display the same label. A failed prompt-element request logs a warning and returns an empty `topics` array while preserving the other dimensions.
 - **`categories`** — tags prefixed `category:` from the Topics element
 - **`page_intents`** — tags prefixed `intent:`; `id` is uppercased, `label` is kept as-is from Semrush
@@ -119,9 +119,10 @@ Returns the weeks that have Brand Presence data, for the week/date filter dropdo
 | Name | In | Required | Description |
 |---|---|---|---|
 | `spaceCatId` | path | ✅ | SpaceCat organisation UUID |
-| `brandId` | path | ✅ | SpaceCat brand UUID. Weeks are scoped to this brand via its resolved Semrush (sub-)workspace — the request does **not** add a `CBF_ws_brand` name filter (see note below) |
+| `brandId` | path | ✅ | SpaceCat brand UUID. V1 uses its exclusive child workspace; v2 uses its owned projects in the resolved child workspace. The request does **not** add a `CBF_ws_brand` name filter |
 | `model` / `platform` | query | ❌ | AI model filter. Accepts **either** key (`model` wins if both are sent). UI platform codes are translated to Semrush models — see [Supported Models](#5-supported-models) (default: `search-gpt`) |
 | `siteId` / `site_id` | query | ❌ | Site UUID. Must match the requested **active brand's primary site** (`brands.site_id`) — a mismatched, citation-only or market-mirror link is rejected with `400` |
+| `projectId` / `project_id` | query | ❌ | CSV of live brand-owned Semrush project UUIDs, all in one child workspace. Required to disambiguate a v2 brand spanning multiple workspaces; omission then returns `409 invalidRequest`. A selection extending outside the resolved workspace returns `400 invalidRequest`. Within one unambiguous workspace, omission includes only the brand's mapped projects |
 
 ### Underlying Element
 
@@ -150,9 +151,9 @@ The daily rows are rolled up into ISO weeks spanning the earliest→latest day p
 
 > **Primary membership:** Semrush has no concept of a site. When `siteId` is sent, the endpoint checks the already authorized requested brand's active status and primary `brands.site_id`, without choosing among other owners. A mismatch is rejected with `400`. The requested `:brandId` still selects the workspace; `siteId` is not an upstream filter. This read-only check does not enable shared bindings: sharing requires LLMO-8301's authoritative policy rollout and uniqueness-index removal.
 
-> **`CBF_ws_brand` filter:** `buildWeeksPayload` still supports an optional brand-name filter (`{ op: 'eq', val: brand, col: 'CBF_ws_brand' }`), but the controller no longer passes it — brand scoping comes entirely from the resolved workspace/sub-workspace for `:brandId`. Passing a brand name (e.g. `"Lovesac"`) that isn't registered as a `CBF_ws_brand` value in that workspace caused upstream `404 element not found in workspace` errors, so it's omitted by default.
+> **Project scope:** v1 uses its exclusive child workspace. V2 sends `CBF_project` filters for the brand's effective owned projects in the selected child workspace. `CBF_ws_brand` is not used to establish brand ownership.
 
-> **⚠️ Open (POC):** (1) the `openai`→`gpt-5` and `chatgpt`→`search-gpt` model mappings are provisional pending product confirmation; (2) whether the `WEEKS` element honours `CBF_ws_brand` is unverified — if it does not, brand scoping will move to `CBF_project` via the brand's Semrush projects.
+> **⚠️ Open (POC):** the `openai`→`gpt-5` and `chatgpt`→`search-gpt` model mappings are provisional pending product confirmation.
 
 ---
 
@@ -228,7 +229,7 @@ means:
 | `403` | `forbidden` | Caller has no access to the organisation |
 | `404` | `notFound` | Organisation or brand not found |
 | `409` | `semrushProvisioningIncomplete` | Serenity-active brand has no Semrush sub-workspace pointer yet (flat-mode fence) — nothing to query |
-| `409` | `workspaceMisconfigured` | Brand sub-workspace pointer equals the org parent workspace (bad backfill) |
+| `409` | `invalidRequest` | Brand sub-workspace pointer equals the org parent workspace (bad backfill) |
 
 ### Underlying Element
 

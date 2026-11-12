@@ -42,7 +42,6 @@ import {
   resolveSiteIdentity,
 } from '../site-linkage.js';
 import { normalizeLanguageCode } from '../validation.js';
-import { handleCreateMarket } from './markets.js';
 import { handleCreateMarketSubworkspace } from './markets-subworkspace.js';
 import { findFailedProvisioningPointer } from '../start-provisioning.js';
 
@@ -217,7 +216,6 @@ export function buildChainedMarketDeps({
     // The workspace is already resolved; the orchestrations pass `null` here on the request path.
     handleCreateMarketSubworkspace: (transport, brand, parent, body, log, _unused, ...rest) => (
       handleCreateMarketSubworkspace(transport, brand, parent, body, log, workspaceId, ...rest)),
-    handleCreateMarket,
     brandPointerReloader,
     resolveCallerId: () => (callerId && hasText(callerId) ? callerId : undefined),
     ensureMarketSite,

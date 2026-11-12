@@ -23,6 +23,9 @@ import {
 } from '../../../../src/support/serenity/handlers/semrush-market-generation-job.js';
 import { isRetryableJobError } from '../../../../src/support/serenity/async-job-runner.js';
 import { listAllProjectPrompts } from '../../../../src/support/serenity/handlers/prompts.js';
+import { resolveProject } from '../../../../src/support/serenity/subworkspace-projects.js';
+import { validateQueuedProjectWorkspace } from '../../../../src/support/serenity/queued-project-workspace.js';
+import { ErrorWithStatusCode } from '../../../../src/support/utils.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -183,6 +186,8 @@ describe('semrush-market-generation-job — producer', () => {
       const worker = makeJob({
         ...baseParams(),
         jobType: 'serenity-generate-semrush-market',
+        brandId: 'brand-1',
+        orgId: 'org-1',
         operationId: linked ? operationId : 'another-operation',
         promiseToken: { promise_token: 'original-token' },
       });
@@ -348,9 +353,11 @@ describe('semrush-market-generation-job — worker handler', () => {
   let fakeTransport;
   let invokeDrsStub;
   let listPublishedStub;
+  let validateWorkspaceStub;
 
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
+    validateWorkspaceStub = sandbox.stub().callsFake(validateQueuedProjectWorkspace);
     exchangeStub = sandbox.stub().resolves('write-access-token');
     provisionStub = sandbox.stub().resolves({ values: new Map() });
     ensureServerOwnedValueStub = sandbox.stub();
@@ -378,6 +385,9 @@ describe('semrush-market-generation-job — worker handler', () => {
         '../../../../src/support/serenity/async-job-runner.js': {
           exchangeAndPersistPromiseToken: exchangeStub,
         },
+        '../../../../src/support/serenity/queued-project-workspace.js': {
+          validateQueuedProjectWorkspace: (...args) => validateWorkspaceStub(...args),
+        },
         '../../../../src/support/serenity/tag-tree.js': {
           provisionDimensionTree: provisionStub,
           ensureServerOwnedValue: ensureServerOwnedValueStub,
@@ -402,6 +412,9 @@ describe('semrush-market-generation-job — worker handler', () => {
   function baseMeta(overrides = {}) {
     return {
       jobType: 'serenity-generate-semrush-market',
+      brandId: 'brand-1',
+      orgId: 'org-1',
+      serenityV2: false,
       workspaceId: 'ws-1',
       geoTargetId: 2840,
       languageCode: 'en',
@@ -418,7 +431,83 @@ describe('semrush-market-generation-job — worker handler', () => {
   }
 
   const deps = () => ({ invokeDrs: invokeDrsStub, buildTransport: () => fakeTransport });
-  const runCtx = () => ({ env: {}, log: { info: sandbox.stub() } });
+  const runCtx = () => {
+    const query = {
+      select: () => query,
+      eq: () => query,
+      is: () => query,
+      maybeSingle: async () => ({ data: { organization_id: 'org-1' }, error: null }),
+      then: (resolve) => resolve({ data: [], error: null }),
+    };
+    return {
+      env: {},
+      log: { info: sandbox.stub() },
+      dataAccess: {
+        Organization: { findById: async () => ({ getSemrushWorkspaceId: () => 'root' }) },
+        Brand: { findById: async () => ({ getSemrushSubWorkspaceId: () => 'ws-1' }) },
+        services: { postgrestClient: { from: () => query } },
+      },
+    };
+  };
+
+  [true, false].forEach((historical) => {
+    [403, 503].forEach((status) => {
+      it(`${status === 503 ? 'retries' : 'rejects'} refreshed proof before ${historical ? 'inventory' : 'saved batch writes'} on ${status}`, async () => {
+        const job = makeJob(baseMeta({
+          projectId: 'project-9',
+          ...(historical
+            ? { requiresInitialInventory: true }
+            : { generatedBatch: { prompts: [{ prompt: 'saved' }] } }),
+        }));
+        validateWorkspaceStub.rejects(new ErrorWithStatusCode('Workspace proof failed', status));
+
+        const error = await semrushMarketGenerationHandler(runCtx(), job, null, deps())
+          .catch((failure) => failure);
+
+        expect(isRetryableJobError(error)).to.equal(status === 503);
+        expect(error).to.be.instanceOf(Error);
+        expect(invokeDrsStub).not.to.have.been.called;
+        expect(fakeTransport.createPromptsWithMetadata).not.to.have.been.called;
+        expect(confirmPublishedStub).not.to.have.been.called;
+      });
+    });
+  });
+
+  [true, false].forEach((historical) => {
+    it(`scopes shared-v2 projects before ${historical ? 'inventory' : 'saved batch writes'}`, async () => {
+      const ownedId = '22222222-2222-4333-8444-555555555555';
+      const foreignId = '11111111-2222-4333-8444-555555555555';
+      const ctx = runCtx();
+      const query = {
+        select: () => query,
+        eq: () => query,
+        is: () => query,
+        then: (resolve) => resolve({ data: [{ semrush_project_id: ownedId }], error: null }),
+      };
+      ctx.dataAccess.services.postgrestClient.from = () => query;
+      validateWorkspaceStub.resolves({ workspaceId: 'ws-1', serenityV2: true });
+      resolveProjectStub.callsFake(resolveProject);
+      fakeTransport.listProjects = sandbox.stub().resolves({
+        items: [foreignId, ownedId].map((id) => ({
+          id, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } },
+        })),
+      });
+      if (historical) {
+        listPublishedStub.onFirstCall().resolves([]);
+      }
+      const job = makeJob(baseMeta({
+        serenityV2: true,
+        projectId: ownedId,
+        ...(historical
+          ? { requiresInitialInventory: true }
+          : { generatedBatch: { prompts: [{ prompt: 'saved' }] } }),
+      }));
+      const result = await semrushMarketGenerationHandler(ctx, job, null, deps());
+      expect(result.published).to.equal(true);
+      expect(provisionStub).to.have.been.calledWith(sinon.match.any, 'ws-1', ownedId);
+      expect(fakeTransport.createPromptsWithMetadata.firstCall.args[1]).to.equal(ownedId);
+    });
+  });
 
   it('holds historical recovery when publication reveals existing prompts, before calling DRS', async () => {
     const job = makeJob(baseMeta({ requiresInitialInventory: true, projectId: 'project-9' }));

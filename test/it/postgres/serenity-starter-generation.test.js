@@ -192,7 +192,13 @@ describe('starter operation CAS (real Postgres)', () => {
       });
       expect(published.outcome).to.equal(PUBLISH_OUTCOME.PUBLISHED);
       const workerBinding = {
-        ...binding, brandId: BRAND_1_ID, siteId: SITE_1_ID, workspaceId, projectId, recover: true,
+        ...binding,
+        brandId: BRAND_1_ID,
+        siteId: SITE_1_ID,
+        workspaceId,
+        projectId,
+        serenityV2: false,
+        recover: true,
       };
       const { receipt } = await reserveStarterOperation(context, operationId, workerBinding);
       expect(await claimStarterDispatch(context, receipt)).to.equal(true);

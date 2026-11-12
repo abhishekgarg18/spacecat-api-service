@@ -68,6 +68,12 @@ describe('CSV import taxonomy promise lifetime', () => {
     }));
     resolveTags = sandbox.stub().resolves(['category', 'subcategory', 'combined-tag']);
     transport = {
+      listProjects: sandbox.stub().resolves({
+        items: [{
+          id: 'project',
+          settings: { ai: { location: { id: 2724 }, language: { name: 'es' } } },
+        }],
+      }),
       createPromptsWithMetadata: sandbox.stub().callsFake(async (_ws, _project, prompts) => ({
         items: prompts.map(({ name }) => ({ id: name })),
       })),
@@ -83,11 +89,6 @@ describe('CSV import taxonomy promise lifetime', () => {
       dataAccess: {
         Brand: { findById: sandbox.stub().resolves({ getName: () => 'Brand' }) },
         services: { postgrestClient: {} },
-        BrandSemrushProject: {
-          allByBrandId: sandbox.stub().resolves([{
-            getGeoTargetId: () => 2724, getLanguageCode: () => 'es', getSemrushProjectId: () => 'project',
-          }]),
-        },
       },
     };
     job = {

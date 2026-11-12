@@ -18,7 +18,9 @@ import esmock from 'esmock';
 import { CHATGPT_PAID_MODEL_KEY } from '../../src/support/chatgpt-paid-eligibility.js';
 import { buildPromptsPayload } from '../../src/support/elements/definitions/index.js';
 import { ELEMENT_IDS } from '../../src/support/elements/element-ids.js';
-import { parseCommaSeparatedEnvList, getRawPromiseToken } from '../../src/support/utils.js';
+import {
+  ErrorWithStatusCode, parseCommaSeparatedEnvList, getRawPromiseToken,
+} from '../../src/support/utils.js';
 import { X_PROMISE_TOKEN_HEADER } from '../../src/utils/constants.js';
 import { ElementsTransportError } from '../../src/support/elements/errors.js';
 import AdminRateLimitError from '../../src/support/elements/admin-rate-limit-error.js';
@@ -51,6 +53,7 @@ describe('chatgpt-paid-eligibility', () => {
     let isPayingLlmoSite;
     let listBrandIdsForSite;
     let isSerenityActiveForBrand;
+    let isSerenityV2ActiveForOrg;
     let resolveBrandWorkspace;
     let transport;
     let createElementsTransport;
@@ -58,6 +61,7 @@ describe('chatgpt-paid-eligibility', () => {
     let createSerenityTransport;
     let resolveProjects;
     let resolveSemrushImsToken;
+    let validateProjectWorkspace;
     let context;
     let site;
 
@@ -66,6 +70,7 @@ describe('chatgpt-paid-eligibility', () => {
       isPayingLlmoSite = sandbox.stub().resolves(true);
       listBrandIdsForSite = sandbox.stub().resolves(new Set([BRAND_A]));
       isSerenityActiveForBrand = sandbox.stub().resolves(true);
+      isSerenityV2ActiveForOrg = sandbox.stub().resolves(false);
       resolveBrandWorkspace = sandbox.stub().resolves({
         mode: 'subworkspace', workspaceId: 'ws-sub', parentWorkspaceId: 'ws-parent',
       });
@@ -75,14 +80,18 @@ describe('chatgpt-paid-eligibility', () => {
       createSerenityTransport = sandbox.stub().returns(peTransport);
       resolveProjects = sandbox.stub().resolves([{ id: 'proj-sub' }]);
       resolveSemrushImsToken = sandbox.stub().resolves('ims-token');
+      validateProjectWorkspace = sandbox.stub().resolves();
 
       ({ evaluateChatgptPaidEligibility } = await esmock(
         '../../src/support/chatgpt-paid-eligibility.js',
         {
           '../../src/support/prompt-suggestion-schedules.js': { isPayingLlmoSite },
           '../../src/support/brands-storage.js': { listBrandIdsForSite },
-          '../../src/support/serenity/serenity-active.js': { isSerenityActiveForBrand },
+          '../../src/support/serenity/serenity-active.js': {
+            isSerenityActiveForBrand, isSerenityV2ActiveForOrg,
+          },
           '../../src/support/serenity/workspace-resolver.js': { resolveBrandWorkspace },
+          '../../src/support/serenity/project-workspace.js': { validateProjectWorkspace },
           '../../src/support/serenity/resolve-projects.js': { resolveProjects },
           '../../src/support/serenity/rest-transport.js': { createSerenityTransport },
           '../../src/support/elements/elements-transport.js': { createElementsTransport },
@@ -194,10 +203,12 @@ describe('chatgpt-paid-eligibility', () => {
       )).to.be.true;
     });
 
-    it('scopes a flat-mode brand to its live, distinct Semrush projects', async () => {
+    it('scopes a v2 brand to its live, distinct projects in the mapped child workspace', async () => {
       resolveBrandWorkspace.resolves({
-        mode: 'flat', workspaceId: 'ws-parent', parentWorkspaceId: 'ws-parent',
+        workspaceId: 'ws-mapped', parentWorkspaceId: 'ws-parent', serenityV2: true,
       });
+      context.pathInfo = { headers: { [X_PROMISE_TOKEN_HEADER]: 'promise-token' } };
+      peTransport.listAiModels.rejects(new Error('Project Engine unavailable'));
       context.dataAccess.BrandSemrushProject.allByBrandId.resolves([
         { getSemrushProjectId: () => 'proj-1' },
         { getSemrushProjectId: () => 'proj-1', getDeletedAt: () => null },
@@ -208,19 +219,25 @@ describe('chatgpt-paid-eligibility', () => {
       transport.fetchElement.resolves(promptRows(1));
       expect(await isChatgptPaidEligible(site, context)).to.be.true;
       const { allByBrandId } = context.dataAccess.BrandSemrushProject;
-      expect(allByBrandId.calledOnceWith(BRAND_A)).to.be.true;
+      expect(allByBrandId.alwaysCalledWithExactly(BRAND_A)).to.be.true;
+      expect(validateProjectWorkspace.calledOnce).to.be.true;
+      expect(validateProjectWorkspace.firstCall.args[0].getSemrushWorkspaceId())
+        .to.equal('ws-parent');
+      expect(validateProjectWorkspace.firstCall.args.slice(1))
+        .to.deep.equal(['ws-mapped', peTransport]);
       expect(transport.fetchElement.calledOnceWith(
-        'ws-parent',
+        'ws-mapped',
         ELEMENT_IDS.PROMPTS,
         chatgptPaidPayload(['proj-1', 'proj-3']),
         CALL_OPTS,
       )).to.be.true;
     });
 
-    it('never queries a shared workspace unscoped when the brand has no projects', async () => {
+    it('never queries a v2 workspace unscoped if mapped projects disappear', async () => {
       resolveBrandWorkspace.resolves({
-        mode: 'flat', workspaceId: 'ws-parent', parentWorkspaceId: 'ws-parent',
+        workspaceId: 'ws-mapped', parentWorkspaceId: 'ws-parent', serenityV2: true,
       });
+      context.pathInfo = { headers: { [X_PROMISE_TOKEN_HEADER]: 'promise-token' } };
       context.dataAccess.BrandSemrushProject.allByBrandId.resolves([]);
       expect(await isChatgptPaidEligible(site, context)).to.be.false;
       expect(transport.fetchElement.called).to.be.false;
@@ -228,24 +245,96 @@ describe('chatgpt-paid-eligibility', () => {
         context,
         ORG_ID,
         BRAND_A,
-        { allowFlat: true },
       );
     });
 
-    it('scopes by projects when the sub-workspace is the org workspace', async () => {
-      resolveBrandWorkspace.resolves({
-        mode: 'subworkspace', workspaceId: 'ws-parent', parentWorkspaceId: 'ws-parent',
+    [false, true].forEach((fallback) => {
+      it(`checks each owned project in its selected v2 workspace${fallback ? ' through Elements fallback' : ''}`, async () => {
+        isSerenityV2ActiveForOrg.resolves(true);
+        const ambiguity = Object.assign(new Error('The operation has more than one project workspace'), { status: 409 });
+        resolveBrandWorkspace.callsFake(async (_ctx, _org, _brand, selection) => {
+          if (!selection?.projectId) {
+            throw ambiguity;
+          }
+          return {
+            workspaceId: selection.projectId === 'proj-1' ? 'ws-first' : 'ws-second',
+            parentWorkspaceId: 'ws-parent',
+            serenityV2: true,
+          };
+        });
+        context.dataAccess.BrandSemrushProject.allByBrandId.resolves([
+          { getSemrushProjectId: () => 'proj-1' },
+          { getSemrushProjectId: () => 'proj-2' },
+        ]);
+        context.pathInfo = { headers: { [X_PROMISE_TOKEN_HEADER]: 'promise-token' } };
+        peTransport.listAiModels.withArgs('ws-first', 'proj-1').resolves({ items: [] });
+        peTransport.listAiModels.withArgs('ws-second', 'proj-2').resolves({
+          items: [{
+            id: 'ai-model', model: { id: 'chatgpt', key: 'chatgpt-paid' }, prompts_count: 1,
+          }],
+        });
+        if (fallback) {
+          peTransport.listAiModels.withArgs('ws-first', 'proj-1')
+            .rejects(new Error('Project Engine unavailable'));
+          peTransport.listAiModels.withArgs('ws-second', 'proj-2')
+            .rejects(new Error('Project Engine unavailable'));
+          transport.fetchElement.withArgs('ws-first').resolves(promptRows(0));
+          transport.fetchElement.withArgs('ws-second').resolves(promptRows(1));
+        }
+
+        expect(await isChatgptPaidEligible(site, context)).to.be.true;
+        expect(validateProjectWorkspace).to.have.been.calledWith(sinon.match.any, 'ws-first', peTransport);
+        expect(validateProjectWorkspace).to.have.been.calledWith(sinon.match.any, 'ws-second', peTransport);
+        if (fallback) {
+          expect(transport.fetchElement).to.have.been.calledWith('ws-first', ELEMENT_IDS.PROMPTS, chatgptPaidPayload(['proj-1']), CALL_OPTS);
+          expect(transport.fetchElement).to.have.been.calledWith('ws-second', ELEMENT_IDS.PROMPTS, chatgptPaidPayload(['proj-2']), CALL_OPTS);
+        } else {
+          expect(peTransport.listAiModels).to.have.been.calledTwice;
+          expect(peTransport.listAiModels).not.to.have.been.calledWith('ws-first', 'proj-2');
+          expect(peTransport.listAiModels).not.to.have.been.calledWith('ws-second', 'proj-1');
+        }
       });
-      context.dataAccess.BrandSemrushProject.allByBrandId.resolves([
-        { getSemrushProjectId: () => 'proj-1' },
-      ]);
-      expect(await isChatgptPaidEligible(site, context)).to.be.false;
-      expect(transport.fetchElement.calledOnceWith(
-        'ws-parent',
-        ELEMENT_IDS.PROMPTS,
-        chatgptPaidPayload(['proj-1']),
-        CALL_OPTS,
-      )).to.be.true;
+    });
+
+    [false, true].forEach((tracked) => {
+      it(`never reads an unproven v2 workspace when another owned workspace ${tracked ? 'tracks' : 'does not track'} ChatGPT Paid`, async () => {
+        isSerenityV2ActiveForOrg.resolves(true);
+        resolveBrandWorkspace.callsFake(async (_ctx, _org, _brand, selection) => ({
+          workspaceId: selection.projectId === 'proj-1' ? 'ws-first' : 'ws-second',
+          parentWorkspaceId: 'ws-parent',
+          serenityV2: true,
+        }));
+        context.dataAccess.BrandSemrushProject.allByBrandId.resolves([
+          { getSemrushProjectId: () => 'proj-1' },
+          { getSemrushProjectId: () => 'proj-2' },
+        ]);
+        context.pathInfo = { headers: { [X_PROMISE_TOKEN_HEADER]: 'promise-token' } };
+        const denied = Object.assign(new Error('Workspace role denied'), { status: 403 });
+        validateProjectWorkspace.withArgs(sinon.match.any, 'ws-second').rejects(denied);
+        peTransport.listAiModels.withArgs('ws-first', 'proj-1').resolves({
+          items: [{
+            id: 'ai-model',
+            model: { id: 'chatgpt', key: 'chatgpt-paid' },
+            prompts_count: tracked ? 1 : 0,
+          }],
+        });
+
+        if (tracked) {
+          expect(await isChatgptPaidEligible(site, context)).to.be.true;
+        } else {
+          const error = await evaluateChatgptPaidEligibility(site, context).catch((e) => e);
+          expect(error).to.equal(denied);
+        }
+        expect(peTransport.listAiModels).not.to.have.been.calledWith('ws-second');
+        expect(transport.fetchElement.called).to.be.false;
+      });
+    });
+
+    it('propagates root workspace refusal without querying Elements', async () => {
+      resolveBrandWorkspace.rejects(new Error('Organization root is not a project workspace'));
+      await expect(evaluateChatgptPaidEligibility(site, context))
+        .to.be.rejectedWith('Organization root is not a project workspace');
+      expect(transport.fetchElement.called).to.be.false;
     });
 
     it('throws when the Semrush lookup fails so the experiment is not created', async () => {
@@ -283,13 +372,13 @@ describe('chatgpt-paid-eligibility', () => {
       expect(createElementsTransport.called).to.be.false;
     });
 
-    it('throws when the workspace lookup fails for one of two brands', async () => {
+    it('retains the workspace failure when no brand independently tracks the model', async () => {
       listBrandIdsForSite.resolves(new Set([BRAND_A, BRAND_B]));
       resolveBrandWorkspace.withArgs(context, ORG_ID, BRAND_B).rejects(new Error('workspace lookup failed'));
       await expect(evaluateChatgptPaidEligibility(site, context)).to.be.rejectedWith(
         'workspace lookup failed',
       );
-      expect(transport.fetchElement.called).to.be.false;
+      expect(transport.fetchElement).to.have.been.calledOnceWith('ws-sub');
     });
 
     it('includes ChatGPT Paid when one brand tracks it and another brand lookup fails', async () => {
@@ -369,26 +458,27 @@ describe('chatgpt-paid-eligibility', () => {
       });
     });
 
-    it('records a shared-workspace brand with no projects without a prompt count', async () => {
+    it('records an empty v2 project inventory without querying a workspace unscoped', async () => {
       resolveBrandWorkspace.resolves({
-        mode: 'flat', workspaceId: 'ws-parent', parentWorkspaceId: 'ws-parent',
+        workspaceId: 'ws-mapped', parentWorkspaceId: 'ws-parent', serenityV2: true,
       });
+      context.pathInfo = { headers: { [X_PROMISE_TOKEN_HEADER]: 'promise-token' } };
       context.dataAccess.BrandSemrushProject.allByBrandId.resolves([]);
       const { evidence } = await evaluateChatgptPaidEligibility(site, context);
       expect(evidence.brands).to.deep.equal([{
         brandId: BRAND_A,
-        mode: 'flat',
-        workspaceId: 'ws-parent',
-        source: 'elements',
+        mode: 'subworkspace',
+        workspaceId: 'ws-mapped',
+        source: 'project-engine',
         tracked: false,
-        projectIds: [],
-        promptRowsReturned: null,
+        projects: [],
       }]);
     });
 
-    it('treats a Serenity-flagged brand without a workspace as DRS and uses the site list', async () => {
-      resolveBrandWorkspace.resolves({ mode: 'flat', workspaceId: null });
-      expect(await isChatgptPaidEligible(site, context)).to.be.false;
+    it('does not reclassify an unprovisioned Serenity brand as DRS', async () => {
+      resolveBrandWorkspace.rejects(new Error('Missing project workspace'));
+      await expect(evaluateChatgptPaidEligibility(site, context))
+        .to.be.rejectedWith('Missing project workspace');
       expect(createElementsTransport.called).to.be.false;
       expect(transport.fetchElement.called).to.be.false;
     });
@@ -412,6 +502,95 @@ describe('chatgpt-paid-eligibility', () => {
       expect(createElementsTransport.calledOnce).to.be.true;
       expect(resolveSemrushImsToken.called).to.be.false;
       expect(createSerenityTransport.called).to.be.false;
+    });
+
+    it('refuses v2 without caller reachability proof instead of using admin Elements credentials', async () => {
+      resolveBrandWorkspace.resolves({
+        workspaceId: 'ws-mapped', parentWorkspaceId: 'ws-parent', serenityV2: true,
+      });
+
+      await expect(evaluateChatgptPaidEligibility(site, context))
+        .to.be.rejectedWith('V2 workspace reachability requires an IMS-authenticated transport')
+        .and.eventually.have.property('status', 400);
+
+      expect(transport.fetchElement.called).to.be.false;
+      expect(peTransport.listAiModels.called).to.be.false;
+    });
+
+    it('can include an eligible v1 brand without using admin credentials for an unproven v2 brand', async () => {
+      listBrandIdsForSite.resolves(new Set([BRAND_A, BRAND_B]));
+      resolveBrandWorkspace.callsFake(async (_ctx, _org, brandId) => (
+        brandId === BRAND_A
+          ? { workspaceId: 'ws-mapped', parentWorkspaceId: 'ws-parent', serenityV2: true }
+          : { workspaceId: 'ws-sub', parentWorkspaceId: 'ws-parent', serenityV2: false }
+      ));
+      transport.fetchElement.resolves(promptRows(1));
+      const { include, evidence } = await evaluateChatgptPaidEligibility(site, context);
+      expect(include).to.equal(true);
+      expect(evidence.brands[0]).to.include({ brandId: BRAND_A, tracked: false });
+      expect(transport.fetchElement.calledOnce).to.equal(true);
+      expect(transport.fetchElement.firstCall.args[0]).to.equal('ws-sub');
+      expect(peTransport.listAiModels.called).to.equal(false);
+    });
+
+    it('does not fall back to admin Elements when v2 hierarchy or caller reachability fails', async () => {
+      context.pathInfo = { headers: { [X_PROMISE_TOKEN_HEADER]: 'promise-token' } };
+      resolveBrandWorkspace.resolves({
+        workspaceId: 'ws-mapped', parentWorkspaceId: 'ws-parent', serenityV2: true,
+      });
+      validateProjectWorkspace.rejects(new Error('Foreign workspace'));
+
+      await expect(evaluateChatgptPaidEligibility(site, context))
+        .to.be.rejectedWith('Foreign workspace');
+
+      expect(transport.fetchElement.called).to.be.false;
+      expect(peTransport.listAiModels.called).to.be.false;
+    });
+
+    [409, 503].forEach((status) => {
+      it(`lets an independently tracked brand settle eligibility after another brand mapping returns ${status}`, async () => {
+        context.pathInfo = { headers: { [X_PROMISE_TOKEN_HEADER]: 'promise-token' } };
+        listBrandIdsForSite.resolves(new Set([BRAND_A, BRAND_B]));
+        resolveBrandWorkspace.callsFake(async (_ctx, _org, brandId) => {
+          if (brandId === BRAND_A) {
+            throw new ErrorWithStatusCode('Project workspace unavailable', status);
+          }
+          return { workspaceId: 'ws-sub', parentWorkspaceId: 'ws-parent', serenityV2: false };
+        });
+        peTransport.listAiModels.resolves({ items: [aiModel(CHATGPT_PAID_MODEL_KEY, 1)] });
+
+        const { include, evidence } = await evaluateChatgptPaidEligibility(site, context);
+
+        expect(include).to.equal(true);
+        expect(evidence.brands[0]).to.include({ brandId: BRAND_A, tracked: false });
+        expect(evidence.brands[0].lookupError).to.be.a('string');
+        expect(peTransport.listAiModels.calledOnce).to.equal(true);
+        expect(peTransport.listAiModels.firstCall.args[0]).to.equal('ws-sub');
+        expect(transport.fetchElement.called).to.equal(false);
+      });
+    });
+
+    [403, 503].forEach((status) => {
+      it(`lets an independently tracked brand settle eligibility after another brand's proof returns ${status}`, async () => {
+        context.pathInfo = { headers: { [X_PROMISE_TOKEN_HEADER]: 'promise-token' } };
+        listBrandIdsForSite.resolves(new Set([BRAND_A, BRAND_B]));
+        resolveBrandWorkspace.callsFake(async (_ctx, _org, brandId) => ({
+          workspaceId: brandId === BRAND_A ? 'ws-mapped' : 'ws-sub',
+          parentWorkspaceId: 'ws-parent',
+          serenityV2: brandId === BRAND_A,
+        }));
+        validateProjectWorkspace.rejects(new SerenityTransportError(status, 'Workspace proof failed'));
+        peTransport.listAiModels.resolves({ items: [aiModel(CHATGPT_PAID_MODEL_KEY, 1)] });
+
+        const { include, evidence } = await evaluateChatgptPaidEligibility(site, context);
+
+        expect(include).to.equal(true);
+        expect(evidence.brands[0]).to.include({ brandId: BRAND_A, tracked: false });
+        expect(evidence.brands[0].lookupError).to.be.a('string');
+        expect(peTransport.listAiModels.calledOnce).to.equal(true);
+        expect(peTransport.listAiModels.firstCall.args[0]).to.equal('ws-sub');
+        expect(transport.fetchElement.called).to.equal(false);
+      });
     });
 
     describe('with x-promise-token', () => {
@@ -462,9 +641,9 @@ describe('chatgpt-paid-eligibility', () => {
         expect(createElementsTransport.called).to.be.false;
       });
 
-      it('reads a shared-workspace brand from its live, distinct Semrush projects', async () => {
+      it('reads a v2 brand from its live, distinct projects in the mapped workspace', async () => {
         resolveBrandWorkspace.resolves({
-          mode: 'flat', workspaceId: 'ws-parent', parentWorkspaceId: 'ws-parent',
+          workspaceId: 'ws-mapped', parentWorkspaceId: 'ws-parent', serenityV2: true,
         });
         context.dataAccess.BrandSemrushProject.allByBrandId.resolves([
           { getSemrushProjectId: () => 'proj-1' },
@@ -474,13 +653,13 @@ describe('chatgpt-paid-eligibility', () => {
         peTransport.listAiModels.resolves({ items: [aiModel(CHATGPT_PAID_MODEL_KEY, 1)] });
         expect(await isChatgptPaidEligible(site, context)).to.be.true;
         expect(resolveProjects.called).to.be.false;
-        expect(peTransport.listAiModels.calledOnceWith('ws-parent', 'proj-1', AI_MODELS_OPTS))
+        expect(peTransport.listAiModels.calledOnceWith('ws-mapped', 'proj-1', AI_MODELS_OPTS))
           .to.be.true;
       });
 
-      it('excludes a shared-workspace brand with no projects without any lookup', async () => {
+      it('excludes a v2 brand whose project mappings disappear without an unscoped lookup', async () => {
         resolveBrandWorkspace.resolves({
-          mode: 'flat', workspaceId: 'ws-parent', parentWorkspaceId: 'ws-parent',
+          workspaceId: 'ws-mapped', parentWorkspaceId: 'ws-parent', serenityV2: true,
         });
         context.dataAccess.BrandSemrushProject.allByBrandId.resolves([]);
         expect(await isChatgptPaidEligible(site, context)).to.be.false;

@@ -15,6 +15,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { PROVISION_WORKSPACE_JOB_TYPE } from '../../../src/support/serenity/handlers/provision-workspace-job.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -54,6 +55,8 @@ describe('async-job-runner', () => {
   let safeErrorLogFields;
   let PROMISE_PAIR_SEMRUSH;
   let NeedsReauthError;
+  let isSerenityV2ActiveForOrgStub;
+  let resolveQueuedProjectOrganizationStub;
 
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
@@ -61,6 +64,8 @@ describe('async-job-runner', () => {
     invalidatePromiseTokenStub = sandbox.stub().resolves();
     getPromiseTokenStub = sandbox.stub();
     resolvePromisePairStub = sandbox.stub().returns(undefined);
+    isSerenityV2ActiveForOrgStub = sandbox.stub().resolves(false);
+    resolveQueuedProjectOrganizationStub = sandbox.stub().resolves('owner-org');
     createFromStub = sandbox.stub().returns({
       exchangeToken: exchangeTokenStub,
       invalidatePromiseToken: invalidatePromiseTokenStub,
@@ -85,6 +90,12 @@ describe('async-job-runner', () => {
       '../../../src/support/utils.js': {
         getIMSPromiseToken: getPromiseTokenStub,
         resolvePromisePair: resolvePromisePairStub,
+      },
+      '../../../src/support/serenity/serenity-active.js': {
+        isSerenityV2ActiveForOrg: isSerenityV2ActiveForOrgStub,
+      },
+      '../../../src/support/serenity/queued-project-workspace.js': {
+        resolveQueuedProjectOrganization: resolveQueuedProjectOrganizationStub,
       },
     }));
   });
@@ -183,6 +194,99 @@ describe('async-job-runner', () => {
     });
   });
   describe('createAndEnqueueJob', () => {
+    describe('workspace model snapshot', () => {
+      let context;
+
+      beforeEach(() => {
+        context = {
+          dataAccess: { AsyncJob: { create: sandbox.stub().resolves(makeJob()) } },
+          sqs: { sendMessage: sandbox.stub().resolves() },
+          env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
+          log: { error: sandbox.stub(), warn: sandbox.stub() },
+        };
+        getPromiseTokenStub.resolves({ promise_token: 'ptok', expires_in: 14399 });
+      });
+
+      it('resolves a worker producer brand owner and snapshots its fresh org flag', async () => {
+        isSerenityV2ActiveForOrgStub.resolves(true);
+        const metadata = { brandId: 'brand-id', workspaceId: 'child-workspace' };
+
+        await createAndEnqueueJob(context, { jobType: 'serenity-classify-prompts', metadata });
+
+        expect(resolveQueuedProjectOrganizationStub)
+          .to.have.been.calledOnceWithExactly(context, metadata);
+        expect(isSerenityV2ActiveForOrgStub).to.have.been.calledOnceWithExactly(context, 'owner-org', context.log, { bypassCache: true });
+        expect(context.dataAccess.AsyncJob.create.firstCall.args[0].metadata).to.include({
+          brandId: 'brand-id',
+          orgId: 'owner-org',
+          serenityV2: true,
+          workspaceId: 'child-workspace',
+        });
+        expect(isSerenityV2ActiveForOrgStub).to.have.been.calledBefore(getPromiseTokenStub);
+        expect(metadata).to.not.have.property('serenityV2');
+      });
+
+      it('retains the root as provisioning context without treating it as a project target', async () => {
+        await createAndEnqueueJob(context, {
+          jobType: PROVISION_WORKSPACE_JOB_TYPE,
+          metadata: {
+            brandId: 'brand-id',
+            organizationId: 'owner-org',
+            parentWorkspaceId: 'root-workspace',
+          },
+        });
+
+        expect(context.dataAccess.AsyncJob.create.firstCall.args[0].metadata).to.include({
+          orgId: 'owner-org',
+          serenityV2: false,
+          parentWorkspaceId: 'root-workspace',
+        });
+        expect(resolveQueuedProjectOrganizationStub).to.not.have.been.called;
+      });
+
+      [
+        ['missing owner', () => resolveQueuedProjectOrganizationStub.rejects(new Error('no owner'))],
+        ['unreadable flag', () => isSerenityV2ActiveForOrgStub.rejects(new Error('flag unavailable'))],
+        ['changed model', () => isSerenityV2ActiveForOrgStub.resolves(true)],
+        ['request mismatch', () => { context.params = { spaceCatId: 'another-org' }; }],
+      ].forEach(([name, configure]) => {
+        it(`refuses ${name} before minting credentials or creating a job`, async () => {
+          configure();
+          const metadata = {
+            brandId: 'brand-id',
+            serenityV2: false,
+            ...(name === 'request mismatch' ? { orgId: 'owner-org' } : {}),
+          };
+
+          const attempt = createAndEnqueueJob(context, {
+            jobType: 'serenity-classify-prompts', metadata,
+          });
+          if (name === 'changed model' || name === 'request mismatch') {
+            await expect(attempt).to.be.rejected.and.eventually.have.property('status', 409);
+          } else {
+            await expect(attempt).to.be.rejected;
+          }
+
+          expect(getPromiseTokenStub).to.not.have.been.called;
+          expect(context.dataAccess.AsyncJob.create).to.not.have.been.called;
+          expect(context.sqs.sendMessage).to.not.have.been.called;
+        });
+      });
+
+      it('rejects a wrong promise pair before ownership or flag reads', async () => {
+        await expect(createAndEnqueueJob(context, {
+          jobType: 'serenity-classify-prompts',
+          metadata: { brandId: 'brand-id' },
+          promisePair: 'wrong-pair',
+          requirePair: PROMISE_PAIR_SEMRUSH,
+        })).to.be.rejectedWith('requires promise pair');
+
+        expect(resolveQueuedProjectOrganizationStub).to.not.have.been.called;
+        expect(isSerenityV2ActiveForOrgStub).to.not.have.been.called;
+        expect(getPromiseTokenStub).to.not.have.been.called;
+      });
+    });
+
     it('creates the job with the promise token on metadata and sends only { jobId, type }', async () => {
       getPromiseTokenStub.resolves({ promise_token: 'ptok', expires_in: 14399 });
       const job = makeJob();

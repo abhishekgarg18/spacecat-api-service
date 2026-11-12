@@ -15,6 +15,7 @@
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { readFeatureFlagScopes, resolveFlagRowForBrand } from '../feature-flags-storage.js';
+import { ErrorWithStatusCode } from '../utils.js';
 import { BRAND_CACHE_TTL_MS, MAX_ENTRIES } from './workspace-cache-limits.js';
 
 /**
@@ -65,6 +66,7 @@ export const SERENITY_TAG_MULTI_DIMENSION_FEATURE_FLAG_NAME = 'serenity_tag_mult
  * this flag must use the same spelling.
  */
 export const SERENITY_UI_FEATURE_FLAG_NAME = 'serenity_ui';
+export const SERENITY_V2_FEATURE_FLAG_NAME = 'serenity_v2';
 
 /**
  * Module-scoped TTL+size-bounded cache, mirroring the workspace-resolver cache
@@ -375,4 +377,26 @@ export async function isTagMultiDimensionActiveForBrand(
 export async function isSerenityUiActiveForOrg(ctx, spaceCatId, log) {
   const scopes = await readCachedFlagScopes(ctx, spaceCatId, SERENITY_UI_FEATURE_FLAG_NAME, log);
   return scopes?.orgRow?.flag_value === true;
+}
+
+/**
+ * An unreadable v2 flag must not select the brand-binding implementation.
+ * @param {object} ctx
+ * @param {string} spaceCatId
+ * @param {object} [log]
+ * @param {{bypassCache?: boolean}} [options]
+ * @returns {Promise<boolean>}
+ */
+export async function isSerenityV2ActiveForOrg(ctx, spaceCatId, log, options = {}) {
+  const scopes = await readCachedFlagScopes(
+    ctx,
+    spaceCatId,
+    SERENITY_V2_FEATURE_FLAG_NAME,
+    log,
+    options,
+  );
+  if (!scopes) {
+    throw new ErrorWithStatusCode('Unable to determine the organization workspace model', 503);
+  }
+  return scopes.orgRow?.flag_value === true;
 }

@@ -315,56 +315,11 @@ async function resolveAndFinalizeSlices(
 }
 
 /**
- * Flat-mode entry point: resolves each slice's project via the brand's
- * `BrandSemrushProject` DB rows — same lookup `handleCreatePrompts` uses, so
- * finalize can only ever touch a project this brand's prompt-create call
- * could already reach.
- * @param {SerenityTransport} transport
- * @param {object} dataAccess
- * @param {string} brandId
- * @param {string} semrushWorkspaceId
- * @param {object} body - `{ slices: Array<{ geoTargetId, languageCode }> }`
- * @param {any} [log]
- * @param {object} [options]
- * @returns {Promise<{ slices: Array<object> }>}
- */
-export async function handleFinalizePrompts(
-  transport,
-  dataAccess,
-  brandId,
-  semrushWorkspaceId,
-  body,
-  log,
-  options = {},
-) {
-  const rawSlices = assertSlices(body?.slices);
-
-  const projects = await dataAccess.BrandSemrushProject.allByBrandId(brandId);
-  const projectsBySlice = new Map();
-  for (const p of projects || []) {
-    projectsBySlice.set(`${p.getGeoTargetId()}:${p.getLanguageCode()}`, p);
-  }
-
-  const slices = await resolveAndFinalizeSlices(
-    rawSlices,
-    (slice) => projectsBySlice.get(`${slice.geoTargetId}:${slice.languageCode}`)
-      ?.getSemrushProjectId(),
-    transport,
-    semrushWorkspaceId,
-    log,
-    options,
-  );
-
-  return { slices };
-}
-
-/**
  * Subworkspace-mode entry point: resolves every slice's project from ONE live
- * listing ({@link buildSliceProjectMap}) instead of a DB row — the twin of
- * {@link handleFinalizePrompts}.
+ * listing ({@link buildSliceProjectMap}).
  *
- * `buildSliceProjectMap` is itself a live upstream call (unlike the flat
- * twin's local DB read), so it carries the same transient-failure profile the
+ * `buildSliceProjectMap` is itself a live upstream call, so it carries the same
+ * transient-failure profile the
  * existing-prompt-index read had before this ticket's containment fix. A
  * failed listing is therefore CONTAINED here too: every requested slice comes
  * back `failed` with the listing error, rather than throwing an outer 502
