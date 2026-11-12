@@ -1,3 +1,11 @@
+## [1.951.5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.4...v1.951.5) (2026-11-12)
+
+
+### Bug Fixes
+
+* **serenity:** page the Semrush project listing and default limit to 100 ([#465](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/465)) ([aa6975b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/aa6975b45e2a2ff1a8931cfc769b0dfab3d4a082))
+* **serenity:** support native prompt filters in sentiment comparison ([#487](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/487)) ([b5a4250](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b5a42508799fecf0db41333cabc61db3d2989fde)), closes [#485](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/485) [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 ## [1.951.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.3...v1.951.4) (2026-11-12)
 
 
