@@ -1,3 +1,15 @@
+## [1.951.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.1...v1.951.2) (2026-11-12)
+
+
+### Bug Fixes
+
+* **access-control:** create trial_users row for paid LLMO members on access ([#470](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/470)) ([24d1db6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/24d1db68dbf7bf8ef9a47d13b141bacf4f408f64)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Reverts
+
+* **abv:** remove customer-recipe embedder side Lambda and client ([#483](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/483)) ([caf75ba](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/caf75ba34cb2ee47645c01037670794c67933e5e)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.951.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.0...v1.951.1) (2026-11-12)
 
 
