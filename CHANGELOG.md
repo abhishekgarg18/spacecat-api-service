@@ -1,3 +1,10 @@
+# [1.951.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.950.0...v1.951.0) (2026-11-12)
+
+
+### Features
+
+* add AI Rankings serenity endpoints | LLMO-9024 ([#466](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/466)) ([836d84f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/836d84fc0e44ac72cb9d1f7dc3b6c7d1466c129b)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.950.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.949.0...v1.950.0) (2026-11-12)
 
 
