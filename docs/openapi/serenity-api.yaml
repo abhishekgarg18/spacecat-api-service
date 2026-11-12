@@ -9482,3 +9482,616 @@ v2-serenity-competitor-performance-top-brands-by-tag:
           application/json:
             schema: { $ref: './schemas.yaml#/CompetitorPerformanceTopBrandsByTagPageResponse' }
       <<: *competitorPerformanceErrorResponses
+
+# ─── AI Rankings (spec: docs/specs/ai-rankings-dashboard.md) ───
+# Reproduces the Semrush Enterprise "AI Rankings" page: four KPI cards, the
+# Historical Trend and four tables. SpaceCat owns Semrush auth, transport,
+# workspace/project resolution and the normalized contracts. No element id, raw
+# Semrush filter AST or vendor sort column is accepted from a caller. Section
+# titles, descriptions and column labels are the exact Semrush strings.
+
+x-ai-rankings-model-parameter: &aiRankingsModelParameter
+  name: model
+  in: query
+  required: false
+  description: |
+    Comma-separated Semrush model names to OR together (`CBF_model`). Values
+    come from `GET .../ai-rankings/filters`'s `models[].value`. At most 50
+    values are accepted; each value must contain at most 128 printable
+    characters. Omitted → defaults to `search-gpt` (ChatGPT search).
+  schema: { type: string }
+
+x-ai-rankings-brand-parameter: &aiRankingsBrandParameter
+  name: brand
+  in: query
+  required: false
+  description: |
+    Comma-separated Semrush brand names to OR together (`CBF_brand`). These
+    are filter values, not SpaceCat brand resource IDs. Values come from
+    `GET .../ai-rankings/filters?filter=brands`'s `brands.rows[].value`. At
+    most 50 values; each at most 128 printable characters. Omitted → the
+    SpaceCat brand's name, as the Semrush page defaults to the project brand.
+  schema: { type: string }
+
+x-ai-rankings-product-parameter: &aiRankingsProductParameter
+  name: product
+  in: query
+  required: false
+  description: |
+    Comma-separated product values to OR together (`CBF_product`). Values come
+    from `GET .../ai-rankings/filters?filter=products`'s `products.rows[].value`.
+    At most 50 values; each at most 128 printable characters. Omitted → no
+    product filter.
+  schema: { type: string }
+
+x-ai-rankings-limit-parameter: &aiRankingsLimitParameter
+  name: limit
+  in: query
+  required: false
+  description: Page size, clamped to [1, 100]. Defaults to 10, the Semrush page size.
+  schema: { type: integer, default: 10 }
+
+x-ai-rankings-offset-parameter: &aiRankingsOffsetParameter
+  name: offset
+  in: query
+  required: false
+  description: |
+    Row offset. Defaults to 0. Semrush shows at most 1,000 rows, so an offset
+    of 1,000 or more is a 400 `invalidOffset`.
+  schema: { type: integer, default: 0, minimum: 0, maximum: 999 }
+
+x-ai-rankings-sort-direction-parameter: &aiRankingsSortDirectionParameter
+  name: sortDirection
+  in: query
+  required: false
+  description: |
+    Sort direction for `sortBy`. Defaults to `desc`. Without `sortBy` it
+    re-orders the table's default sort column.
+  schema: { type: string, enum: [asc, desc] }
+
+x-ai-rankings-error-responses: &aiRankingsErrorResponses
+  '400':
+    description: |
+      Invalid request — a malformed/invalid `projectId`; an invalid, inverted,
+      incomplete-pair or over-long date range, or a comparison window whose
+      length differs from the primary window; an invalid filter value; an
+      unknown `granularity`, `sortBy` or `sortDirection`; `granularity=day`
+      for a span over 366 days; a filter the route's Semrush table does not
+      apply (`unsupportedFilter`); more than five `competitors`
+      (`tooManyCompetitors`); an `offset` of 1,000 or more (`invalidOffset`);
+      an invalid `parentTag` (`invalidParentTag`) or `prompt`
+      (`invalidPrompt`); or (when `projectId` is omitted and the brand has
+      more than one market) the safe `markets` choices to retry with.
+    content:
+      application/json:
+        schema:
+          oneOf:
+            - $ref: './schemas.yaml#/SerenityErrorResponse'
+            - $ref: './schemas.yaml#/SentimentAnalysisMarketChoices'
+  '403':
+    description: Caller lacks access to the organization, or the supplied `projectId` is not owned by this brand.
+  '404':
+    description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (omitted `projectId`) the brand has no Semrush market projects. Also returned as `elementsNotFound` when the upstream Semrush element responds 404.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '409':
+    description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`), or its sub-workspace equals the organization parent workspace (`workspaceMisconfigured`).
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '429':
+    description: |
+      `upstreamRateLimited`: the caller's Semrush request was rate limited.
+      `semrushAdminRateLimited`: the S2S admin-key Semrush request was rate
+      limited, or this warm Lambda is in its cooldown. Honor Retry-After when
+      present; otherwise back off with jitter.
+    headers:
+      Retry-After:
+        $ref: './headers.yaml#/elementsRetryAfter'
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+        examples:
+          upstreamRateLimited: { $ref: './examples.yaml#/ElementsUpstreamRateLimited' }
+          rateLimited: { $ref: './examples.yaml#/SemrushAdminRateLimited' }
+  '502':
+    description: |
+      `elementsUpstreamError`: a non-2xx upstream response other than 404, 429
+      and 504. `responseTooLarge`: an upstream body exceeded the size limit;
+      narrow the date range or `tagPaths`. `malformedUpstreamResponse`: the
+      upstream body could not be normalized. `tagTreeUnavailable` (Tags
+      Overview): the tag table is over the full-fetch caps, so a tree page
+      cannot be built. `fanOutListUnavailable` (Query Fan-Outs with
+      `prompt` only): the project reached Semrush's 50,000-row cap, so the
+      prompt's query list may be incomplete. The prompt list without `prompt`
+      returns 200 with `truncated: true` instead.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+        examples:
+          upstreamError: { $ref: './examples.yaml#/ElementsUpstreamError' }
+  '503':
+    description: PostgREST client not configured for this deployment.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '504':
+    description: '`upstreamTimeout`: an upstream call timed out (SpaceCat''s per-call timeout or an upstream 504); retrying may succeed.'
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+        examples:
+          upstreamTimeout: { $ref: './examples.yaml#/ElementsUpstreamTimeout' }
+  '500': { $ref: './responses.yaml#/500' }
+
+v2-serenity-ai-rankings-filters:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: AI Rankings filter dimensions for a brand
+    description: |
+      Returns markets (from this brand's BrandSemrushProject rows — never a
+      Semrush element call), plus models, tags, available dates and bounded,
+      searchable Brand and Product pages, scoped to one resolved Semrush
+      project (market).
+
+      When `projectId` is omitted and the brand has several markets, this
+      answers 200 with `needsProjectSelection: true` and the safe `markets`
+      choices — NOT 400. A malformed `projectId` is still 400; an unowned one
+      is still 403.
+
+      `filter=brands` or `filter=products` returns ONLY that page, for a
+      typeahead with `search` (max 200 characters) and `limit`/`offset`.
+      Without `filter`, `search`, `limit` and `offset` are ignored.
+    operationId: getSerenityAiRankingsFilters
+    security:
+      - session_token: []
+    parameters:
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - name: filter
+        in: query
+        required: false
+        description: Narrows the response to ONLY this bounded, searchable dimension.
+        schema: { type: string, enum: [brands, products] }
+      - name: search
+        in: query
+        required: false
+        description: Case-insensitive substring match on the selected catalog. Max 200 characters.
+        schema: { type: string, maxLength: 200 }
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: |
+          AI Rankings filter dimensions retrieved, OR — when `projectId` is
+          omitted and the brand has several markets — a
+          `needsProjectSelection` envelope with the market choices.
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: './schemas.yaml#/AiRankingsFiltersResponse'
+                - $ref: './schemas.yaml#/SentimentAnalysisNeedsProjectSelection'
+      <<: *aiRankingsErrorResponses
+
+v2-serenity-ai-rankings-dashboard:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: The whole AI Rankings page for a brand
+    description: |
+      Returns the nine sections of the Semrush AI Rankings page in page
+      order: Share of Voice, Brand Visibility, Mentions, Avg. Position,
+      Historical Trend (at the default granularity), and the first 10 rows of
+      Prompt Rankings, Tags Overview (root tags), Product Rankings and Query
+      Fan-Outs, each in its Semrush default sort.
+
+      Every filter is accepted. Each section reports the filters its Semrush
+      Element applied (`appliedFilters`) and the requested dimensions it
+      ignores (`ignoredFilters`): for example, Semrush applies `product` only
+      to the KPIs and the trend, and Query Fan-Outs only to dates and tags.
+
+      Sections are fetched concurrently within a 26 s budget. A failed or
+      timed-out section is `null`, never a success-shaped empty dataset, with
+      an `errors` entry and `partial: true`. The route fails only when every
+      section fails: with that error when all sections failed the same way
+      (for example 404 or 429), otherwise with 502 `elementsUpstreamError`.
+      A section skipped because the budget ran out counts as a timeout, so
+      when every section times out the route fails with 504
+      `upstreamTimeout`. The budget starts when the request handler starts.
+      Each Element call is also capped by its own timeout: 12 s for most
+      sections, 20 s for Prompt Rankings and 25 s for Query Fan-Outs, each
+      reduced to the time left in the budget.
+
+      At Semrush's 50,000-row cap the Query Fan-Outs section is still
+      returned, built from the capped rows with `truncated: true`, as the
+      Semrush UI does. `partial` does not reflect `truncated`: a truncated
+      section is a success, so check the section's own `truncated`.
+
+      `granularity` and `competitors` are ignored; use `/historical-trend`.
+    operationId: getSerenityAiRankingsDashboard
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *aiRankingsModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *aiRankingsBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *aiRankingsProductParameter
+      - *sentimentAnalysisProductsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+    responses:
+      '200':
+        description: |
+          Dashboard retrieved. Always 200 even when `partial` is true — check
+          `partial`/`errors` for per-section failures.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/AiRankingsDashboard' }
+      <<: *aiRankingsErrorResponses
+
+v2-serenity-ai-rankings-kpis:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: AI Rankings KPI cards for a brand
+    description: |
+      Returns the four KPI cards: Share of Voice, Brand Visibility, Mentions
+      (with Total Responses) and Avg. Position, each with the current value,
+      the comparison value and the delta. Total Responses counts every
+      response, so it ignores the brand and product filters and says so in
+      its own `ignoredFilters`. Any failure fails the route. `granularity`
+      and `competitors` are ignored.
+    operationId: getSerenityAiRankingsKpis
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *aiRankingsModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *aiRankingsBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *aiRankingsProductParameter
+      - *sentimentAnalysisProductsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+    responses:
+      '200':
+        description: KPI cards retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/AiRankingsKpisResponse' }
+      <<: *aiRankingsErrorResponses
+
+v2-serenity-ai-rankings-historical-trend:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: AI Rankings Historical Trend for a brand
+    description: |
+      Returns the Historical Trend: one current and one previous series per
+      brand, each point with Share of Voice, Visibility, Mentions and Avg.
+      Position. Previous-period points keep their own dates. Model-release
+      annotations are returned as `notes`. `metrics` lists the metrics the
+      Semrush chart offers, with the initially selected one marked `default`.
+      At most 24 series are returned; the cap keeps or drops a brand's
+      current and previous series together.
+    operationId: getSerenityAiRankingsHistoricalTrend
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *aiRankingsModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *aiRankingsBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *aiRankingsProductParameter
+      - *sentimentAnalysisProductsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: granularity
+        in: query
+        required: false
+        description: |
+          Bucket size. Omitted → `day` for spans up to 122 days, `week` up to
+          730 days, `month` otherwise. `day` is rejected for spans over 366
+          days.
+        schema: { type: string, enum: [day, week, month] }
+      - name: competitors
+        in: query
+        required: false
+        description: |
+          Comma-separated Semrush brand names to add to the chart, as the
+          Semrush "Compare with" selector does. At most 5; more is a 400
+          `tooManyCompetitors`. Merged with `brand`.
+        schema: { type: string }
+    responses:
+      '200':
+        description: Historical Trend retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/AiRankingsHistoricalTrendResponse' }
+      <<: *aiRankingsErrorResponses
+
+v2-serenity-ai-rankings-prompt-rankings:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Paginated AI Rankings Prompt Rankings for a brand
+    description: |
+      Returns a page of Prompt Rankings rows (one per prompt and model), with
+      the Semrush `columns` metadata. The table is server-paged by Semrush:
+      `hasMore` comes from fetching one extra row and `total` is absent.
+      Without `sortBy` the rows keep the Semrush order, which is stable
+      across pages.
+
+      Semrush does not apply a product filter to this table, so `product` is
+      a 400 `unsupportedFilter`. The upstream call has a 20 s timeout and no
+      retries.
+    operationId: listSerenityAiRankingsPromptRankings
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *aiRankingsModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *aiRankingsBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: sortBy
+        in: query
+        required: false
+        description: |
+          A column or sub-column `key`. Omitted keeps the Semrush order;
+          `sortDirection` then requires `sortBy`.
+        schema:
+          type: string
+          enum:
+            - prompt
+            - model
+            - topicIntent
+            - daysWithMention
+            - daysWithMentionComparison
+            - responses
+            - responsesComparison
+            - visibility
+            - visibilityComparison
+            - avgPosition
+            - avgPositionComparison
+            - avgPositionDelta
+            - topic
+            - topicVolume
+            - topProduct
+            - tags
+      - *aiRankingsSortDirectionParameter
+      - *aiRankingsLimitParameter
+      - *aiRankingsOffsetParameter
+    responses:
+      '200':
+        description: Prompt Rankings page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/AiRankingsPromptRankingsResponse' }
+      <<: *aiRankingsErrorResponses
+
+v2-serenity-ai-rankings-tags-overview:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Paginated AI Rankings Tags Overview for a brand
+    description: |
+      Returns a page of the Tags Overview tree, with the Semrush `columns`
+      metadata. Without `parentTag` the page holds the root tags; with it,
+      that tag's direct children. Each row carries `depth`, `parentTag` and
+      `childCount`. SpaceCat fetches the whole table and sorts and pages the
+      sibling set in memory, so the page carries an exact `total`. Over the
+      full-fetch caps the route fails with 502 `tagTreeUnavailable`.
+
+      Semrush does not apply a product filter to this table, so `product` is
+      a 400 `unsupportedFilter`.
+    operationId: listSerenityAiRankingsTagsOverview
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *aiRankingsModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *aiRankingsBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - *competitorPerformanceParentTagParameter
+      - name: sortBy
+        in: query
+        required: false
+        description: A column or sub-column `key`. Omitted → `mentions desc`, the Semrush default.
+        schema:
+          type: string
+          enum:
+            - tag
+            - mentions
+            - mentionsComparison
+            - mentionsDelta
+            - avgPosition
+            - avgPositionComparison
+            - avgPositionDelta
+            - shareOfVoice
+            - shareOfVoiceComparison
+            - shareOfVoiceDelta
+            - visibility
+            - visibilityComparison
+            - visibilityDelta
+            - prompts
+            - promptsComparison
+            - promptsDelta
+      - *aiRankingsSortDirectionParameter
+      - *aiRankingsLimitParameter
+      - *aiRankingsOffsetParameter
+    responses:
+      '200':
+        description: Tags Overview page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/AiRankingsTagsOverviewResponse' }
+      <<: *aiRankingsErrorResponses
+
+v2-serenity-ai-rankings-product-rankings:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Paginated AI Rankings Product Rankings for a brand
+    description: |
+      Returns a page of Product Rankings rows, with the Semrush `columns`
+      metadata. Server-paged by Semrush: `hasMore` comes from fetching one
+      extra row and `total` is absent.
+
+      Semrush does not apply a product filter to this table, so `product` is
+      a 400 `unsupportedFilter`.
+    operationId: listSerenityAiRankingsProductRankings
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *aiRankingsModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *aiRankingsBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: sortBy
+        in: query
+        required: false
+        description: A sub-column `key`. Omitted → `mentions desc`, the Semrush default.
+        schema:
+          type: string
+          enum:
+            - mentions
+            - mentionsComparison
+            - mentionsDelta
+            - avgPosition
+            - avgPositionComparison
+            - avgPositionDelta
+            - shareOfVoice
+            - shareOfVoiceComparison
+            - shareOfVoiceDelta
+            - visibility
+            - visibilityComparison
+            - visibilityDelta
+            - prompts
+            - promptsComparison
+            - promptsDelta
+      - *aiRankingsSortDirectionParameter
+      - *aiRankingsLimitParameter
+      - *aiRankingsOffsetParameter
+    responses:
+      '200':
+        description: Product Rankings page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/AiRankingsProductRankingsResponse' }
+      <<: *aiRankingsErrorResponses
+
+v2-serenity-ai-rankings-query-fan-outs:
+  parameters: *competitorPerformancePathParameters
+  get:
+    tags: [serenity]
+    summary: Paginated AI Rankings Query Fan-Outs for a brand
+    description: |
+      Returns a page of Query Fan-Outs: the subqueries Perplexity uses to
+      form a response. Without `prompt`, the rows are prompts with their
+      number of different queries; with `prompt`, the rows are that prompt's
+      queries with the number of days each was used, and `prompt` echoes the
+      parent row. SpaceCat pages in memory, so the page carries a `total`, exact
+      unless `truncated` is `true` (then a lower bound).
+
+      Semrush shows this table project-wide: only the dates and tags apply.
+      `brand`, `model` and `product` are a 400 `unsupportedFilter`.
+
+      Semrush stops the Element response at 50,000 rows (a 30-day window of
+      a large project reaches it), and its own UI then shows the capped list
+      without a notice. Without `prompt`, SpaceCat does the same: at or above
+      the cap it builds the prompt list from the capped rows and returns 200
+      with `truncated: true` (otherwise `false`). Each prompt's `fanouts`
+      comes from its own row and is exact; a prompt with very few fanouts
+      can sort past the cap and be missing. With `prompt`, a response at the
+      cap is a 502 `fanOutListUnavailable`, because that prompt's query list
+      may be incomplete.
+
+      The prompt list gets 25 s for its Semrush call and the drill-down 20 s,
+      each within a 26 s budget that starts when the request handler starts.
+      A call that runs out of time, or would start with under 1 s of the
+      budget left, is a 504 `upstreamTimeout`.
+      Semrush keys drill-down rows as `<prompt>__<query>`, so a prompt that
+      itself contains `__` reads as a drill-down row and is left out of the
+      prompt list; this is a limitation of the Semrush encoding.
+    operationId: listSerenityAiRankingsQueryFanOuts
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: prompt
+        in: query
+        required: false
+        description: |
+          One prompt, exactly as returned in a row's `promptQuery` (not
+          trimmed). Returns that prompt's queries. Empty, blank, repeated,
+          longer than 2,000 characters, or with a control character other
+          than tab or line break → 400 `invalidPrompt`.
+        schema: { type: string, minLength: 1, maxLength: 2000 }
+      - name: sortBy
+        in: query
+        required: false
+        description: Omitted → `fanouts desc`, the Semrush default.
+        schema: { type: string, enum: [promptQuery, fanouts] }
+      - *aiRankingsSortDirectionParameter
+      - *aiRankingsLimitParameter
+      - *aiRankingsOffsetParameter
+    responses:
+      '200':
+        description: Query Fan-Outs page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/AiRankingsQueryFanOutsResponse' }
+      <<: *aiRankingsErrorResponses

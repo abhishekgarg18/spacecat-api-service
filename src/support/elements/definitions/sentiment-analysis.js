@@ -12,6 +12,7 @@
 
 import { ELEMENT_IDS } from '../element-ids.js';
 import { dataRows, pageEnvelope } from './source-analysis.js';
+import { dateFilters, orFilter } from './common.js';
 import {
   resolveBucketGranularity,
   bucketStartDate,
@@ -229,28 +230,6 @@ export function buildSentimentAnalysisSortColumns(route, sortBy, direction = 'de
     columns.push(`${tie} asc`);
   }
   return columns;
-}
-
-/**
- * Builds the `CBF_<column>` OR filter from a list of raw string values.
- * @param {string[]} values
- * @param {string} column
- * @returns {{op: 'or', filters: object[]}|undefined}
- */
-function orFilter(values, column) {
-  if (!Array.isArray(values) || values.length === 0) {
-    return undefined;
-  }
-  return { op: 'or', filters: values.map((val) => ({ op: 'eq', val, col: column })) };
-}
-
-function dateFilters(filters) {
-  return [
-    { op: 'gte', val: filters.startDate, col: 'CBF_date__start' },
-    { op: 'lte', val: filters.endDate, col: 'CBF_date__end' },
-    { op: 'gte', val: filters.comparisonStartDate, col: 'CBF_date__start_comparison' },
-    { op: 'lte', val: filters.comparisonEndDate, col: 'CBF_date__end_comparison' },
-  ];
 }
 
 /**

@@ -28,6 +28,10 @@ import { ErrorWithStatusCode } from '../../src/support/utils.js';
 // adding a second class to this file (max-classes-per-file).
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
 import { ElementsTransportError } from '../../src/support/elements/errors.js';
+import { AI_RANKINGS_CONTRACT_SAMPLES as AI_RANKINGS } from '../fixtures/serenity/ai-rankings-contract.js';
+import { AI_RANKINGS_ELEMENT_RESPONSES } from '../fixtures/serenity/ai-rankings-elements.js';
+import { createElementsService } from '../../src/support/elements/elements-service.js';
+import { ELEMENT_IDS } from '../../src/support/elements/element-ids.js';
 import { ElementsResponseTooLargeError } from '../../src/support/elements/response-too-large-error.js';
 import { ElementsTimeoutError } from '../../src/support/elements/timeout-error.js';
 import { PromptRankingsModelsError } from '../../src/support/elements/prompt-rankings-models-error.js';
@@ -1456,6 +1460,82 @@ const FIXTURES = {
       hasMore: false,
     },
   },
+  getSerenityAiRankingsFilters: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getAiRankingsFilters',
+    serviceMethod: 'getAiRankingsFilters',
+    handlerResult: {
+      models: [{
+        value: 'search-gpt', label: 'ChatGPT', iconName: 'openai', defaultSelected: true,
+      }],
+      tags: [{ value: 'category__Brand', label: 'category__Brand' }],
+      availableDates: ['2026-11-11', '2026-11-10'],
+      brands: {
+        rows: [{ value: 'Example Brand', label: 'Example Brand', defaultSelected: true }],
+        offset: 0,
+        limit: 25,
+        hasMore: false,
+      },
+      products: {
+        rows: [{ value: 'Example Ottoman', label: 'Example Ottoman' }],
+        offset: 0,
+        limit: 25,
+        hasMore: false,
+      },
+    },
+  },
+  getSerenityAiRankingsDashboard: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getAiRankingsDashboard',
+    serviceMethod: 'getAiRankingsDashboard',
+    handlerResult: AI_RANKINGS.dashboard,
+  },
+  getSerenityAiRankingsKpis: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getAiRankingsKpis',
+    serviceMethod: 'getAiRankingsKpis',
+    handlerResult: AI_RANKINGS.kpis,
+  },
+  getSerenityAiRankingsHistoricalTrend: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getAiRankingsHistoricalTrend',
+    serviceMethod: 'getAiRankingsHistoricalTrend',
+    handlerResult: AI_RANKINGS.historicalTrend,
+  },
+  listSerenityAiRankingsPromptRankings: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listAiRankingsPromptRankings',
+    serviceMethod: 'getAiRankingsPromptRankings',
+    handlerResult: AI_RANKINGS.promptRankings,
+  },
+  listSerenityAiRankingsTagsOverview: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listAiRankingsTagsOverview',
+    serviceMethod: 'getAiRankingsTagsOverview',
+    query: { parentTag: AI_RANKINGS.tagsOverviewChild.parentTag },
+    handlerResult: AI_RANKINGS.tagsOverviewChild,
+  },
+  listSerenityAiRankingsProductRankings: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listAiRankingsProductRankings',
+    serviceMethod: 'getAiRankingsProductRankings',
+    handlerResult: AI_RANKINGS.productRankings,
+  },
+  listSerenityAiRankingsQueryFanOuts: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listAiRankingsQueryFanOuts',
+    serviceMethod: 'getAiRankingsQueryFanOuts',
+    query: { prompt: AI_RANKINGS.queryFanOutsPrompt.prompt.promptQuery },
+    handlerResult: AI_RANKINGS.queryFanOutsPrompt,
+  },
   listSerenityBrandPresenceSentimentOverview: {
     expectedStatus: 200,
     usesElementsController: true,
@@ -2129,7 +2209,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
   it('documents admin-key 429 on every standalone Elements operation', () => {
     const partialDashboards = new Set([
       'getSerenitySourceAnalysisDashboard', 'getSerenitySentimentAnalysisDashboard',
-      'getSerenityCompetitorPerformanceDashboard',
+      'getSerenityCompetitorPerformanceDashboard', 'getSerenityAiRankingsDashboard',
     ]);
     const applicable = Object.entries(spec.paths).filter(([path, item]) => (
       path.includes('/serenity/')
@@ -2137,11 +2217,12 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         || path.includes('/source-analysis/')
         || path.includes('/sentiment-analysis/')
         || path.includes('/product-analysis/')
-        || path.includes('/competitor-performance/'))
+        || path.includes('/competitor-performance/')
+        || path.includes('/ai-rankings/'))
       && item.get && !path.endsWith('/access')
       && !partialDashboards.has(item.get.operationId)
     ));
-    expect(applicable.length).to.equal(43);
+    expect(applicable.length).to.equal(50);
     applicable.forEach(([path, { get }]) => {
       const response = get.responses['429'];
       expect(response, path).to.exist;
@@ -2682,6 +2763,77 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       expect(validate({ ...row, brand_mentions: value })).to.equal(false);
     });
   }
+
+  [
+    ['listSerenityAiRankingsTagsOverview', 'tagsOverview'],
+    ['listSerenityAiRankingsQueryFanOuts', 'queryFanOuts'],
+    ['listSerenityAiRankingsQueryFanOuts', 'queryFanOutsTruncated'],
+  ].forEach(([operationId, sample]) => {
+    it(`${operationId} documents the root-level page (${sample})`, async () => {
+      const fx = { ...FIXTURES[operationId], query: {}, handlerResult: AI_RANKINGS[sample] };
+      activateFixture(fx);
+      const response = await elementsController[fx.controllerMethod](fakeContext({ query: {} }));
+      expect(response.status).to.equal(200);
+      const validate = responseValidator(
+        operationId,
+        200,
+        opsByOperationId.get(operationId).responseSchema(200),
+      );
+      expect(validate(await readJsonBody(response)), JSON.stringify(validate.errors))
+        .to.equal(true);
+    });
+  });
+
+  describe('AI Rankings through the real Elements service', () => {
+    // The fixtures above pin hand-normalized samples. These run raw Element bodies
+    // through the real service and definitions, so normalizer drift fails the schema.
+    const realService = (failingElementId) => createElementsService({
+      fetchElement: async (workspaceId, elementId) => {
+        if (elementId === failingElementId) {
+          throw new ElementsTransportError(500, 'boom');
+        }
+        if (!(elementId in AI_RANKINGS_ELEMENT_RESPONSES)) {
+          throw new Error(`unexpected element ${elementId}`);
+        }
+        return structuredClone(AI_RANKINGS_ELEMENT_RESPONSES[elementId]);
+      },
+    }, stableLog);
+
+    [
+      ['getSerenityAiRankingsFilters', {}],
+      ['getSerenityAiRankingsDashboard', {}],
+      ['getSerenityAiRankingsDashboard', {}, ELEMENT_IDS.AI_RANKINGS_QUERY_FAN_OUTS],
+      ['getSerenityAiRankingsKpis', {}],
+      ['getSerenityAiRankingsHistoricalTrend', {}],
+      ['listSerenityAiRankingsPromptRankings', {}],
+      ['listSerenityAiRankingsTagsOverview', {}],
+      ['listSerenityAiRankingsTagsOverview', { parentTag: 'origin' }],
+      ['listSerenityAiRankingsProductRankings', {}],
+      ['listSerenityAiRankingsQueryFanOuts', {}],
+      ['listSerenityAiRankingsQueryFanOuts', { prompt: 'best sofa' }],
+    ].forEach(([operationId, query, failingElementId]) => {
+      const label = `${JSON.stringify(query)}${failingElementId ? ' with a failed section' : ''}`;
+      it(`${operationId} ${label} conforms to the 200 schema`, async () => {
+        const fx = FIXTURES[operationId];
+        const service = realService(failingElementId);
+        const { elementsServiceStubs } = activateFixture(fx);
+        elementsServiceStubs[fx.serviceMethod]
+          .callsFake((...args) => service[fx.serviceMethod](...args));
+        const response = await elementsController[fx.controllerMethod](fakeContext({ query }));
+        const body = await readJsonBody(response);
+        expect(response.status, JSON.stringify(body)).to.equal(200);
+        if (failingElementId) {
+          expect(body.partial).to.equal(true);
+        }
+        const validate = responseValidator(
+          operationId,
+          200,
+          opsByOperationId.get(operationId).responseSchema(200),
+        );
+        expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);
+      });
+    });
+  });
 
   /**
    * Each operationId in the spec gets a generated test that:

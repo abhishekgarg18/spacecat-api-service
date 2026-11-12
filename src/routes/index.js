@@ -435,6 +435,24 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/top-brands-by-prompt': elementsController.listCompetitorPerformanceTopBrandsByPrompt,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/top-brands-by-tag': elementsController.listCompetitorPerformanceTopBrandsByTag,
+    // AI Rankings - curated Semrush Element routes, same pattern as Competitor Performance.
+    // See docs/specs/ai-rankings-dashboard.md.
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/filters': elementsController.getAiRankingsFilters,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/dashboard': elementsController.getAiRankingsDashboard,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/kpis': elementsController.getAiRankingsKpis,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/historical-trend': elementsController.getAiRankingsHistoricalTrend,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/prompt-rankings': elementsController.listAiRankingsPromptRankings,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/tags-overview': elementsController.listAiRankingsTagsOverview,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/product-rankings': elementsController.listAiRankingsProductRankings,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/query-fan-outs': elementsController.listAiRankingsQueryFanOuts,
     // Raw Brand Presence metrics for MCP/native consumers (no direct semrush.com calls).
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses': elementsController.getTotalResponses,

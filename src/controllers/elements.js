@@ -33,6 +33,7 @@ import AdminRateLimitError from '../support/elements/admin-rate-limit-error.js';
 import { elementsRequestLogContext } from '../support/elements/request-log-context.js';
 import { createElementsService } from '../support/elements/elements-service.js';
 import { TAG_TREE_UNAVAILABLE } from '../support/elements/competitor-performance-service.js';
+import { FAN_OUT_LIST_UNAVAILABLE, MalformedResponseError } from '../support/elements/ai-rankings-service.js';
 import { fetchOwnedUrlsTraffic, mergeOwnedUrlsTraffic } from '../support/elements/owned-urls-traffic.js';
 import { parseAgentTypes } from './llmo/llmo-agent-types.js';
 import { mapWithConcurrency } from '../support/elements/concurrency.js';
@@ -53,6 +54,10 @@ import {
   COMPETITOR_PERFORMANCE_TOP_METRICS, competitorPerformanceSortOptions,
   buildCompetitorPerformanceSortColumns, defaultCompetitorPerformanceGranularity,
 } from '../support/elements/definitions/competitor-performance.js';
+import {
+  AI_RANKINGS_DEFAULT_LIMIT, AI_RANKINGS_MAX_LIMIT, AI_RANKINGS_MAX_RESULTS,
+  aiRankingsSection, aiRankingsSortOptions, aiRankingsDefaultSort,
+} from '../support/elements/definitions/ai-rankings.js';
 import {
   resolveElementModels, containsAllModelsToken, DEFAULT_ELEMENT_MODEL,
 } from '../support/elements/constants.js';
@@ -279,10 +284,12 @@ function mapError(e, log, reqCtx, onMappedError) {
     const errorToken = hasText(e.code) ? e.code : errorTokenForStatus(status);
     // A 5xx raised here (e.g. missing machine OAuth credentials) is
     // otherwise invisible server-side: only the caller sees it. 4xx stay unlogged
-    // (caller mistakes, and too noisy). A tag tree over the full-fetch caps is a known
-    // size limit rather than a fault, so it is logged at warn.
+    // (caller mistakes, and too noisy). The tag tree over the full-fetch caps and the capped
+    // Query Fan-Outs drill-down are known size limits rather than faults, so they log at warn.
     if (status >= 500) {
-      const level = errorToken === TAG_TREE_UNAVAILABLE ? 'warn' : 'error';
+      const sizeLimit = errorToken === TAG_TREE_UNAVAILABLE
+        || errorToken === FAN_OUT_LIST_UNAVAILABLE;
+      const level = sizeLimit ? 'warn' : 'error';
       log[level](`Elements controller error response ${JSON.stringify({
         ...requestContext, status, error: errorToken, message: safeError(e.message),
       })}`);
@@ -1910,6 +1917,184 @@ function resolveCompetitorPerformanceParentTag(query) {
     throw error;
   }
   return parentTag;
+}
+
+// ─── AI Rankings ────────────────────────────────────────────────────────────
+// The Semrush "AI Rankings" page; see docs/specs/ai-rankings-dashboard.md. Dates, models,
+// brands, tags and products reuse the Sentiment Analysis grammar and validation.
+
+const AI_RANKINGS_FILTER_CATALOGS = Object.freeze(['brands', 'products']);
+const AI_RANKINGS_MAX_COMPETITORS = 5;
+const AI_RANKINGS_MAX_PROMPT_LENGTH = 2000;
+const AI_RANKINGS_TOO_LARGE_HINT = 'Narrow the request with a shorter date range or tagPaths.';
+
+/** The query parameters of each filter dimension a table route can reject. */
+const AI_RANKINGS_DIMENSION_PARAMS = Object.freeze({
+  brands: Object.freeze(['brand', 'brands']),
+  models: Object.freeze(['model', 'models']),
+  products: Object.freeze(['product', 'products']),
+});
+
+function aiRankingsBadRequest(message, code) {
+  const error = new ErrorWithStatusCode(message, 400);
+  error.code = code;
+  return error;
+}
+
+/**
+ * Resolves the AI Rankings filters. `sectionId` names a single-section route: a filter that
+ * section's Element does not apply (Semrush ignores it there) is rejected with a 400
+ * `unsupportedFilter` instead of being silently dropped. Without `sectionId` (the
+ * dashboard, KPIs and trend), every filter is accepted and each section reports what it
+ * applied. Brands default to the SpaceCat brand name, as the Semrush page defaults to the
+ * project brand; the Query Fan-Outs route (no brand or model filter) takes no defaults.
+ *
+ * @param {object} query
+ * @param {string} projectId
+ * @param {string|undefined} brandName - From {@link resolveBrandFilterName}.
+ * @param {string} [sectionId]
+ * @throws {ErrorWithStatusCode} 400 on an invalid or unsupported filter.
+ */
+function resolveAiRankingsFilters(query, projectId, brandName, sectionId) {
+  const dimensions = sectionId ? aiRankingsSection(sectionId).dimensions : undefined;
+  if (dimensions) {
+    for (const [dimension, params] of Object.entries(AI_RANKINGS_DIMENSION_PARAMS)) {
+      if (!dimensions.includes(dimension) && params.some((name) => hasText(query[name]))) {
+        throw aiRankingsBadRequest(
+          `${params.join('/')} is not supported by this route: Semrush does not apply that filter to this table`,
+          'unsupportedFilter',
+        );
+      }
+    }
+  }
+  const filters = resolveSentimentAnalysisFilters(query, projectId);
+  const appliesTo = (dimension) => !dimensions || dimensions.includes(dimension);
+  let { brands } = filters;
+  if (brands.length === 0 && brandName && appliesTo('brands')) {
+    brands = [brandName];
+  }
+  return {
+    ...filters,
+    brands,
+    models: appliesTo('models') ? filters.models : [],
+  };
+}
+
+/**
+ * Resolves `/historical-trend`'s `granularity` (default by span: `day` up to 122 days, then
+ * `week`, then `month`; an explicit `day` over 366 days is rejected) and `competitors`: at
+ * most {@link AI_RANKINGS_MAX_COMPETITORS} Semrush brand names added to the brand filter.
+ *
+ * @throws {ErrorWithStatusCode} 400 on an invalid value or too many competitors.
+ */
+function resolveAiRankingsTrend(query, filters) {
+  const spanDays = daysInclusiveSourceAnalysis(filters.startDate, filters.endDate);
+  const granularity = parseGranularity(
+    query.granularity,
+    defaultCompetitorPerformanceGranularity(spanDays),
+  );
+  if (granularity === null) {
+    throw new ErrorWithStatusCode(`granularity must be one of: ${GRANULARITIES.join(', ')}`, 400);
+  }
+  if (granularity === 'day' && spanDays > COMPETITOR_PERFORMANCE_MAX_DAY_SPAN) {
+    throw new ErrorWithStatusCode(
+      `granularity=day supports at most ${COMPETITOR_PERFORMANCE_MAX_DAY_SPAN} days`,
+      400,
+    );
+  }
+  const competitors = resolveSourceAnalysisCsvFilter(query.competitors, 'competitors');
+  if (competitors.length > AI_RANKINGS_MAX_COMPETITORS) {
+    throw aiRankingsBadRequest(
+      `competitors supports at most ${AI_RANKINGS_MAX_COMPETITORS} brands`,
+      'tooManyCompetitors',
+    );
+  }
+  return {
+    granularity,
+    filters: { ...filters, brands: [...new Set([...filters.brands, ...competitors])] },
+  };
+}
+
+/**
+ * Resolves one table page: `limit` (1-100, default 10), `offset` (below the 1,000 rows
+ * Semrush shows) and the sort. `sortBy` is checked against the table's allowlist;
+ * `sortDirection` alone re-orders the default column, and is rejected on Prompt Rankings,
+ * which has no default sort.
+ *
+ * @returns {{limit: number, offset: number, sort?: {sortBy: string, sortDirection: string}}}
+ * @throws {ErrorWithStatusCode} 400 on an invalid value.
+ */
+function resolveAiRankingsPage(sectionId, query) {
+  const limit = clampSourceAnalysisInt(
+    query.limit,
+    AI_RANKINGS_DEFAULT_LIMIT,
+    1,
+    AI_RANKINGS_MAX_LIMIT,
+  );
+  const offset = clampSourceAnalysisInt(query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  if (offset >= AI_RANKINGS_MAX_RESULTS) {
+    throw aiRankingsBadRequest(
+      `offset must be below ${AI_RANKINGS_MAX_RESULTS}: Semrush shows at most ${AI_RANKINGS_MAX_RESULTS} rows`,
+      'invalidOffset',
+    );
+  }
+  const sortBy = oneOf(query, 'sortBy', aiRankingsSortOptions(sectionId));
+  const direction = oneOf(query, 'sortDirection', SENTIMENT_ANALYSIS_SORT_DIRECTIONS);
+  const page = { limit, offset };
+  if (sortBy) {
+    page.sort = { sortBy, sortDirection: direction ?? 'desc' };
+  } else if (direction) {
+    const defaultSort = aiRankingsDefaultSort(sectionId);
+    if (!defaultSort) {
+      throw new ErrorWithStatusCode('sortDirection requires sortBy on this table', 400);
+    }
+    page.sort = { ...defaultSort, sortDirection: direction };
+  }
+  return page;
+}
+
+/**
+ * Resolves the Query Fan-Outs `prompt` (one prompt's queries): matched exactly, so it is
+ * not trimmed. Tabs and line breaks are allowed; other control characters are not.
+ *
+ * @throws {ErrorWithStatusCode} 400 `invalidPrompt`.
+ */
+function resolveAiRankingsPrompt(query) {
+  if (!Object.hasOwn(query, 'prompt') || query.prompt === undefined) {
+    return undefined;
+  }
+  const { prompt } = query;
+  const characters = typeof prompt === 'string' ? [...prompt] : [];
+  const valid = characters.length > 0
+    && characters.length <= AI_RANKINGS_MAX_PROMPT_LENGTH
+    && prompt.trim().length > 0
+    && characters.every((character) => {
+      const codePoint = character.codePointAt(0);
+      return ['\t', '\n', '\r'].includes(character)
+        || (codePoint >= 32 && (codePoint < 127 || codePoint > 159));
+    });
+  if (!valid) {
+    throw aiRankingsBadRequest(
+      `prompt must be one prompt of 1-${AI_RANKINGS_MAX_PROMPT_LENGTH} characters without control characters`,
+      'invalidPrompt',
+    );
+  }
+  return prompt;
+}
+
+/**
+ * {@link mapTypedUpstreamError} plus `502 malformedUpstreamResponse` for an Element body
+ * that cannot be normalized (the code `/dashboard` reports for that section).
+ */
+function mapAiRankingsError(e, log, reqCtx) {
+  if (e instanceof MalformedResponseError) {
+    logUpstreamError(log, 'Elements upstream error', e, reqCtx);
+    return createResponse(
+      { error: 'malformedUpstreamResponse', message: 'Upstream returned an unusable response' },
+      502,
+    );
+  }
+  return mapTypedUpstreamError(e, log, reqCtx, AI_RANKINGS_TOO_LARGE_HINT);
 }
 
 function promptUsageParentWorkspace(organization) {
@@ -5685,6 +5870,229 @@ export default function ElementsController(context, log, env) {
   );
   /* c8 ignore stop */
 
+  /**
+   * Shared AI Rankings request flow (the Competitor Performance one): authorize the brand
+   * and its Semrush sub-workspace, resolve the market, then run the route. `run` validates
+   * its query before it builds the service, so a 400 makes no Element call.
+   */
+  const handleAiRankings = async (ctx, run, { selectionOk = false } = {}) => {
+    const startedAt = Date.now();
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      // `parentTag` and `prompt` keep every repeated value so a repeat is rejected.
+      const query = extractQuery(ctx, ['parentTag', 'prompt']);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return selectionOk
+          ? ok({
+            needsProjectSelection: true,
+            markets: marketRes.markets,
+            note: 'Choose one market projectId, then call this endpoint again.',
+          })
+          : sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      return ok(await run({
+        workspaceId, brand, query, projectId, markets, startedAt,
+      }));
+    } catch (e) {
+      return mapAiRankingsError(e, log, reqCtxOf(ctx));
+    }
+  };
+
+  /**
+   * Runs one AI Rankings route over the resolved filters. `sectionId` names a
+   * single-section route (its unsupported filters are rejected); `handler.prepare`
+   * validates the query (it also gets the request start time and log context) and
+   * `handler.run` returns the body.
+   */
+  const aiRankingsRoute = (ctx, route, sectionId, handler) => handleAiRankings(
+    ctx,
+    async ({
+      workspaceId, brand, query, projectId, markets, startedAt,
+    }) => {
+      const brandName = resolveBrandFilterName(brand, log, route);
+      const filters = resolveAiRankingsFilters(query, projectId, brandName, sectionId);
+      const { filters: effective, ...options } = await handler.prepare(query, filters, {
+        startedAt,
+        logContext: reqCtxOf(ctx),
+      });
+      const service = await buildService(ctx);
+      const result = await handler.run(service, workspaceId, effective, options);
+      return {
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, effective),
+        ...result,
+      };
+    },
+  );
+
+  const aiRankingsTable = (ctx, route, sectionId, run, extra = () => ({})) => aiRankingsRoute(
+    ctx,
+    route,
+    sectionId,
+    {
+      prepare: (query, filters, { startedAt, logContext }) => ({
+        filters,
+        page: resolveAiRankingsPage(sectionId, query),
+        ...extra(query, { startedAt, logContext }),
+      }),
+      run,
+    },
+  );
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/filters
+   * Markets plus the models, tags, available dates and bounded, searchable Brand and
+   * Product pages (`filter=brands|products` returns only that page).
+   */
+  const getAiRankingsFilters = (ctx) => handleAiRankings(
+    ctx,
+    async ({
+      workspaceId, brand, query, projectId, markets,
+    }) => {
+      const filter = oneOf(query, 'filter', AI_RANKINGS_FILTER_CATALOGS);
+      const search = resolveSentimentAnalysisSearch(query);
+      const limit = clampSourceAnalysisInt(
+        query.limit,
+        SENTIMENT_ANALYSIS_DEFAULT_FILTER_PAGE_SIZE,
+        1,
+        SENTIMENT_ANALYSIS_MAX_PAGE_SIZE,
+      );
+      const offset = clampSourceAnalysisInt(query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+      const service = await buildService(ctx);
+      const result = await service.getAiRankingsFilters(workspaceId, projectId, {
+        filter, search, limit, offset,
+      });
+      return {
+        scope: {
+          organizationId: ctx.params.spaceCatId,
+          brand: { id: brand.id, name: brand.name },
+          projectId,
+          markets,
+        },
+        ...result,
+      };
+    },
+    { selectionOk: true },
+  );
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/dashboard
+   * The whole page in layout order: the KPIs, the trend and the first page of each table.
+   * A failed section is `null` with an `errors` entry (`partial: true`).
+   */
+  const getAiRankingsDashboard = (ctx) => aiRankingsRoute(ctx, 'getAiRankingsDashboard', undefined, {
+    prepare: (query, filters, { startedAt, logContext }) => ({
+      filters,
+      granularity: defaultCompetitorPerformanceGranularity(
+        daysInclusiveSourceAnalysis(filters.startDate, filters.endDate),
+      ),
+      limit: AI_RANKINGS_DEFAULT_LIMIT,
+      startedAt,
+      logContext,
+    }),
+    run: (service, workspaceId, filters, options) => service.getAiRankingsDashboard(
+      workspaceId,
+      filters,
+      options,
+    ),
+  });
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/kpis
+   * The four KPI sections.
+   */
+  const getAiRankingsKpis = (ctx) => aiRankingsRoute(ctx, 'getAiRankingsKpis', undefined, {
+    prepare: (query, filters) => ({ filters }),
+    run: (service, workspaceId, filters) => service.getAiRankingsKpis(workspaceId, filters),
+  });
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/historical-trend
+   * The Historical Trend at one granularity, with up to five competitors.
+   */
+  const getAiRankingsHistoricalTrend = (ctx) => aiRankingsRoute(
+    ctx,
+    'getAiRankingsHistoricalTrend',
+    undefined,
+    {
+      prepare: (query, filters) => resolveAiRankingsTrend(query, filters),
+      run: (service, workspaceId, filters, options) => service.getAiRankingsHistoricalTrend(
+        workspaceId,
+        filters,
+        options,
+      ),
+    },
+  );
+
+  /** GET .../serenity/ai-rankings/prompt-rankings: one Prompt Rankings page. */
+  const listAiRankingsPromptRankings = (ctx) => aiRankingsTable(
+    ctx,
+    'listAiRankingsPromptRankings',
+    'promptRankings',
+    (service, workspaceId, filters, { page }) => service.getAiRankingsPromptRankings(
+      workspaceId,
+      filters,
+      page,
+    ),
+  );
+
+  /**
+   * GET .../serenity/ai-rankings/tags-overview: one page of the root tags, or of the
+   * children of `parentTag`.
+   */
+  const listAiRankingsTagsOverview = (ctx) => aiRankingsTable(
+    ctx,
+    'listAiRankingsTagsOverview',
+    'tagsOverview',
+    (service, workspaceId, filters, { page, parentTag }) => service.getAiRankingsTagsOverview(
+      workspaceId,
+      filters,
+      page,
+      parentTag,
+    ),
+    (query) => ({ parentTag: resolveCompetitorPerformanceParentTag(query) }),
+  );
+
+  /** GET .../serenity/ai-rankings/product-rankings: one Product Rankings page. */
+  const listAiRankingsProductRankings = (ctx) => aiRankingsTable(
+    ctx,
+    'listAiRankingsProductRankings',
+    'productRankings',
+    (service, workspaceId, filters, { page }) => service.getAiRankingsProductRankings(
+      workspaceId,
+      filters,
+      page,
+    ),
+  );
+
+  /**
+   * GET .../serenity/ai-rankings/query-fan-outs: one page of the prompts, or of one
+   * `prompt`'s queries. Project-wide: only dates and tags apply. Both calls fit the route
+   * budget, which starts when the handler starts; the request log context goes with them
+   * for the truncation log.
+   */
+  const listAiRankingsQueryFanOuts = (ctx) => aiRankingsTable(
+    ctx,
+    'listAiRankingsQueryFanOuts',
+    'queryFanOuts',
+    (service, workspaceId, filters, {
+      page, prompt, startedAt, logContext,
+    }) => service.getAiRankingsQueryFanOuts(workspaceId, filters, page, prompt, {
+      startedAt, logContext,
+    }),
+    (query, { startedAt, logContext }) => ({
+      prompt: resolveAiRankingsPrompt(query), startedAt, logContext,
+    }),
+  );
+
   return {
     listPromptExecutions,
     listPromptOwnedCitations,
@@ -5738,5 +6146,13 @@ export default function ElementsController(context, log, env) {
     listCompetitorPerformanceTagPerformance,
     listCompetitorPerformanceTopBrandsByPrompt,
     listCompetitorPerformanceTopBrandsByTag,
+    getAiRankingsFilters,
+    getAiRankingsDashboard,
+    getAiRankingsKpis,
+    getAiRankingsHistoricalTrend,
+    listAiRankingsPromptRankings,
+    listAiRankingsTagsOverview,
+    listAiRankingsProductRankings,
+    listAiRankingsQueryFanOuts,
   };
 }

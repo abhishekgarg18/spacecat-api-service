@@ -512,6 +512,23 @@ const routeRequiredCapabilities = {
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/top-brands-by-prompt': 'brand:read',
   // eslint-disable-next-line max-len
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/competitor-performance/top-brands-by-tag': 'brand:read',
+  // AI Rankings - read-only brand dashboard, requires brand:read.
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/filters': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/dashboard': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/kpis': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/historical-trend': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/prompt-rankings': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/tags-overview': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/product-rankings': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/ai-rankings/query-fan-outs': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': 'organization:write',

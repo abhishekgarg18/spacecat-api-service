@@ -397,6 +397,22 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-top-brands-by-prompt'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/competitor-performance/top-brands-by-tag:
     $ref: './serenity-api.yaml#/v2-serenity-competitor-performance-top-brands-by-tag'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/ai-rankings/filters:
+    $ref: './serenity-api.yaml#/v2-serenity-ai-rankings-filters'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/ai-rankings/dashboard:
+    $ref: './serenity-api.yaml#/v2-serenity-ai-rankings-dashboard'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/ai-rankings/kpis:
+    $ref: './serenity-api.yaml#/v2-serenity-ai-rankings-kpis'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/ai-rankings/historical-trend:
+    $ref: './serenity-api.yaml#/v2-serenity-ai-rankings-historical-trend'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/ai-rankings/prompt-rankings:
+    $ref: './serenity-api.yaml#/v2-serenity-ai-rankings-prompt-rankings'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/ai-rankings/tags-overview:
+    $ref: './serenity-api.yaml#/v2-serenity-ai-rankings-tags-overview'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/ai-rankings/product-rankings:
+    $ref: './serenity-api.yaml#/v2-serenity-ai-rankings-product-rankings'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/ai-rankings/query-fan-outs:
+    $ref: './serenity-api.yaml#/v2-serenity-ai-rankings-query-fan-outs'
   /organizations/{organizationId}/sites:
     $ref: './sites-api.yaml#/sites-for-organization'
   /organizations/{organizationId}/entitlements:

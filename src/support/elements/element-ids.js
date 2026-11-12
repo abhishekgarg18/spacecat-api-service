@@ -278,4 +278,15 @@ export const ELEMENT_IDS = Object.freeze({
   // bucket, scoped by CBF_model + CBF_project only (no brand filter). Verified live
   // against the Brand Presence MFE, 2026-10-02 (see total-responses.js).
   TOTAL_RESPONSES: '15788215-fe6e-4017-b863-df4ae2b960b2',
+  // AI Rankings dashboard (page bcb1ba1a-e4a3-4dbe-bd51-619997625d1b); the filter elements
+  // are the SENTIMENT_ANALYSIS_*_FILTER ones. See docs/specs/ai-rankings-dashboard.md.
+  AI_RANKINGS_SHARE_OF_VOICE: 'f4c68432-22f1-4ecf-af36-ae37b2f813fc',
+  AI_RANKINGS_BRAND_VISIBILITY: '18645671-8872-4c87-a76d-4ba9835024d9',
+  AI_RANKINGS_MENTIONS: 'a7b4412f-1880-4471-b619-757cebcb6bf7',
+  AI_RANKINGS_AVG_POSITION: '4dd313f8-c927-42cd-9191-7547684b080e',
+  AI_RANKINGS_HISTORICAL_TREND: '82793840-f082-416e-98c6-0c502640d66e',
+  AI_RANKINGS_PROMPT_RANKINGS: 'e8e64ee7-31a5-4256-8bab-2848af74d706',
+  AI_RANKINGS_TAGS_OVERVIEW: '52a3e217-9ea4-4415-b411-2bb3fc66ffec',
+  AI_RANKINGS_PRODUCT_RANKINGS: 'a65f50f4-c30f-44ae-9a52-6c67f87f1c65',
+  AI_RANKINGS_QUERY_FAN_OUTS: '5c46b2c6-cedd-48de-94ee-e779f1324e4d',
 });
