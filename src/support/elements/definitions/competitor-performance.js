@@ -15,6 +15,7 @@ import { SEP } from '../constants.js';
 import { toAutoBucketing } from '../granularity.js';
 import { HIDDEN_TAG_MARKER } from '../../serenity/prompt-tags.js';
 import { dataRows, pageEnvelope } from './source-analysis.js';
+import { buildFacetedTagFilters, buildIntentFilters, buildPromptTagFilters } from './prompts.js';
 import {
   calendarDate,
   normalizeHttpUrl,
@@ -184,6 +185,12 @@ export function buildCompetitorPerformanceSortColumns(route, sortBy, direction =
  * @property {string} endDate
  * @property {string} comparisonStartDate
  * @property {string} comparisonEndDate
+ * @property {string} [intent] - Top Brands by Prompt raw intent.
+ * @property {string|string[]} [category] - Top Brands by Prompt exact category paths.
+ * @property {string} [type]
+ * @property {string} [origin]
+ * @property {string} [source]
+ * @property {string} [tag]
  */
 
 /**
@@ -221,6 +228,9 @@ export function buildCompetitorPerformancePayload(filters, opts = {}) {
     orFilter(filters.models, 'CBF_model'),
     orFilter(brand ? [brand] : [], 'CBF_brand'),
     orFilter(filters.tags, 'CBF_tags'),
+    ...buildIntentFilters(filters.intent),
+    ...buildPromptTagFilters(filters.type, filters.origin, filters.source, filters.tag),
+    ...buildFacetedTagFilters({ category: filters.category }),
     { op: 'gte', val: filters.startDate, col: 'CBF_date__start' },
     { op: 'lte', val: filters.endDate, col: 'CBF_date__end' },
     { op: 'gte', val: filters.comparisonStartDate, col: 'CBF_date__start_comparison' },

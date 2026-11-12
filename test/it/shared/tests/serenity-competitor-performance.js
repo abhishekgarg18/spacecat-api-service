@@ -200,6 +200,19 @@ function defaultElementResponses() {
         }],
       },
     }],
+    [ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_SOV, {
+      blocks: {
+        data: [{
+          prompt: 'Is Test Brand good?',
+          top_1_brand: 'Test Brand',
+          top_1_brand_domain: 'test-brand.com',
+          top_1_brand_sov: 0.6,
+          top_2_brand: 'Rival',
+          top_2_brand_domain: 'rival.com',
+          top_2_brand_sov: 0.4,
+        }],
+      },
+    }],
     [ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_MENTIONS, {
       blocks: {
         data: [{
@@ -352,6 +365,75 @@ export default function competitorPerformanceIntegrationTests(
       // The performance chart merges both scatters.
       expect(requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_SOV_CHANGES)).to.have.lengthOf(1);
       expect(requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_SHARE_OF_VOICE)).to.have.lengthOf(1);
+    });
+
+    it('forwards topics-compatible prompt filters and aliases to the selected Semrush element', async () => {
+      const query = new URLSearchParams({
+        metric: 'sov',
+        platform: 'search-gpt,deepseek,chatgpt-paid',
+        start_date: '2026-11-01',
+        end_date: '2026-11-09',
+        intent: 'informational',
+        category: 'category__Living Room Furniture Retail__Small Space Living Room Furniture',
+        type: 'type__branded',
+        origin: 'origin__human',
+        source: 'source__semrush',
+        tag: 'tag__Furniture',
+      });
+      const response = await getHttpClient().s2sSentimentRead
+        .get(`${base}/top-brands-by-prompt?${query}`);
+      expect(response.status).to.equal(200);
+      expect(response.body.metric).to.equal('sov');
+      const requests = requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_SOV);
+      expect(requests).to.have.lengthOf(1);
+      const { body } = requests[0];
+      expect(body.filters.simple.project_id).to.equal(body.project_id);
+      const eq = (val, col = 'CBF_tags') => ({ op: 'eq', val, col });
+      expect(body.filters.advanced).to.deep.equal({
+        op: 'and',
+        filters: [
+          {
+            op: 'or',
+            filters: [
+              eq('search-gpt', 'CBF_model'), eq('deepseek', 'CBF_model'), eq('chatgpt-paid', 'CBF_model'),
+            ],
+          },
+          { op: 'or', filters: [eq('informational', 'CBF_intent')] },
+          { op: 'or', filters: [eq('type__branded')] },
+          { op: 'or', filters: [eq('origin__human')] },
+          { op: 'or', filters: [eq('source__semrush')] },
+          { op: 'or', filters: [eq('tag__Furniture')] },
+          {
+            op: 'or',
+            filters: [
+              eq('category__Living Room Furniture Retail__Small Space Living Room Furniture'),
+            ],
+          },
+          { op: 'gte', val: '2026-11-01', col: 'CBF_date__start' },
+          { op: 'lte', val: '2026-11-09', col: 'CBF_date__end' },
+          { op: 'gte', val: '2026-10-23', col: 'CBF_date__start_comparison' },
+          { op: 'lte', val: '2026-10-31', col: 'CBF_date__end_comparison' },
+        ],
+      });
+    });
+
+    it('treats a single category=all as no category restriction', async () => {
+      const response = await getHttpClient().s2sSentimentRead
+        .get(`${base}/top-brands-by-prompt?category=all`);
+      expect(response.status).to.equal(200);
+      const requests = requestsFor(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_VISIBILITY);
+      expect(requests).to.have.lengthOf(1);
+      expect(JSON.stringify(requests[0].body.filters.advanced)).not.to.include('CBF_tags');
+    });
+
+    it('rejects multiple prompt projects with a single-project hint and no Elements request', async () => {
+      const projectIds = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const response = await getHttpClient().s2sSentimentRead
+        .get(`${base}/top-brands-by-prompt?projectId=${projectIds}&intent=informational`);
+      expect(response.status).to.equal(400);
+      expect(response.body.error).to.equal('singleProjectRequired');
+      expect(response.body.message).to.include('single owned Semrush project UUID');
+      expect(elementRequests).to.have.lengthOf(0);
     });
 
     it('returns a partial dashboard when one block is malformed', async () => {

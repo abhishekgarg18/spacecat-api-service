@@ -1435,12 +1435,16 @@ function resolveSourceAnalysisBucketing(query) {
  * instead (see `getSourceAnalysisFilters` and `resolveSourceAnalysisMarket`'s doc).
  *
  * @param {object[]} markets - Safe choices (project id + geo/language only).
+ * @param {string} [message] - Route-specific project selection hint.
  * @returns {Response}
  */
-function sourceAnalysisProjectIdRequiredResponse(markets) {
+function sourceAnalysisProjectIdRequiredResponse(
+  markets,
+  message = 'projectId is required because this brand has multiple Semrush markets',
+) {
   return createResponse({
     error: 'projectIdRequired',
-    message: 'projectId is required because this brand has multiple Semrush markets',
+    message,
     markets,
   }, 400);
 }
@@ -1788,6 +1792,23 @@ function resolveCompetitorPerformanceFilters(query, projectId) {
     ...resolveSentimentAnalysisFilters(shared, projectId),
     brands: [],
     products: [],
+  };
+}
+
+function resolveCompetitorPerformancePromptFilters(query, projectId) {
+  return {
+    ...resolveCompetitorPerformanceFilters({
+      ...query,
+      model: query.model || query.models || query.platform,
+      startDate: query.startDate || query.start_date,
+      endDate: query.endDate || query.end_date,
+    }, projectId),
+    intent: query.intent,
+    category: Array.isArray(query.category) ? query.category : [query.category],
+    type: query.type,
+    origin: query.origin,
+    source: query.source,
+    tag: query.tag,
   };
 }
 
@@ -5387,10 +5408,15 @@ export default function ElementsController(context, log, env) {
    * @param {object} ctx
    * @param {(args: {workspaceId: string, brand: object, query: object, projectId: string,
    *   markets: object[]}) => Promise<object>} run - Returns the response body.
-   * @param {{selectionOk?: boolean}} [options] - `selectionOk` answers an ambiguous market
+   * @param {{selectionOk?: boolean, singleProjectHint?: boolean}} [options]
+   *   `selectionOk` answers an ambiguous market
    *   with a 200 `needsProjectSelection` envelope (the filters route) instead of a 400.
    */
-  const handleCompetitorPerformance = async (ctx, run, { selectionOk = false } = {}) => {
+  const handleCompetitorPerformance = async (
+    ctx,
+    run,
+    { selectionOk = false, singleProjectHint = false } = {},
+  ) => {
     try {
       const auth = await authorizeBrandSubWorkspace(ctx, log);
       if (auth.error) {
@@ -5398,7 +5424,31 @@ export default function ElementsController(context, log, env) {
       }
       const { workspaceId, brand } = auth;
       // `parentTag` keeps every repeated value so the tag routes can reject a repeat.
-      const query = extractQuery(ctx, ['parentTag']);
+      const query = extractQuery(
+        ctx,
+        singleProjectHint ? ['parentTag', 'category', 'projectId', 'project_id'] : ['parentTag'],
+      );
+      if (singleProjectHint) {
+        const hasProjectId = Array.isArray(query.projectId)
+          ? query.projectId.some(hasText)
+          : hasText(query.projectId);
+        const requested = hasProjectId ? query.projectId : query.project_id;
+        const projects = (Array.isArray(requested) ? requested : [requested]).flatMap(splitCsv);
+        const hasRepeatedProject = [query.projectId, query.project_id]
+          .some((value) => Array.isArray(value) && value.length > 1);
+        if (hasRepeatedProject || projects.length > 1) {
+          return createResponse({
+            error: 'singleProjectRequired',
+            message: 'Only one projectId is supported. Send a single owned Semrush project UUID, not a list.',
+          }, 400);
+        }
+        if (Array.isArray(query.projectId)) {
+          [query.projectId] = query.projectId;
+        }
+        if (Array.isArray(query.project_id)) {
+          [query.project_id] = query.project_id;
+        }
+      }
       const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
       if (marketRes.error) {
         return marketRes.error;
@@ -5410,7 +5460,12 @@ export default function ElementsController(context, log, env) {
             markets: marketRes.markets,
             note: 'Choose one market projectId, then call this endpoint again.',
           })
-          : sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+          : sourceAnalysisProjectIdRequiredResponse(
+            marketRes.markets,
+            singleProjectHint
+              ? 'This brand has multiple Semrush markets. Send a single projectId from the market choices.'
+              : undefined,
+          );
       }
       const { projectId, markets } = marketRes;
       return ok(await run({
@@ -5430,9 +5485,11 @@ export default function ElementsController(context, log, env) {
     handleCompetitorPerformance(ctx, async ({
       workspaceId, brand, query, projectId, markets,
     }) => {
-      const filters = resolveCompetitorPerformanceFilters(query, projectId);
       const options = extra(query);
       const route = typeof sortRoute === 'function' ? sortRoute(options) : sortRoute;
+      const filters = route === 'topBrandsByPrompt'
+        ? resolveCompetitorPerformancePromptFilters(query, projectId)
+        : resolveCompetitorPerformanceFilters(query, projectId);
       const { sortColumns, defaultSort } = resolveCompetitorPerformanceSort(route, query);
       const page = {
         ...resolveSourceAnalysisPage(query, sortColumns, COMPETITOR_PERFORMANCE_DEFAULT_PAGE_SIZE),
@@ -5446,7 +5503,7 @@ export default function ElementsController(context, log, env) {
         scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
         ...result,
       };
-    })
+    }, { singleProjectHint: sortRoute === 'topBrandsByPrompt' })
   );
 
   /**

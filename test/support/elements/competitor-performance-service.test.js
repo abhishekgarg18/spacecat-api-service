@@ -411,6 +411,47 @@ describe('createElementsService — Competitor Performance (LLMO-9023)', () => {
     });
 
     describe('top 5 brands by prompt', () => {
+      it('passes dedicated prompt filters to both the full fetch and server-paged fallback', async () => {
+        transport.fetchElement.onFirstCall()
+          .rejects(new ElementsResponseTooLargeError(4 * 1024 * 1024, 'too large'));
+        transport.fetchElement.onSecondCall().resolves({
+          blocks: {
+            data: [{ prompt: 'best pdf editor', top_1_brand: 'Adobe', top_1_brand_sov: 0.4 }],
+          },
+        });
+        await service.getCompetitorPerformanceTopBrandsByPrompt(
+          WORKSPACE_ID,
+          {
+            ...FILTERS,
+            intent: 'informational',
+            category: ['category__Furniture'],
+            type: 'type__branded',
+            origin: 'origin__human',
+            source: 'source__semrush',
+            tag: 'tag__Furniture',
+          },
+          'sov',
+          PAGE,
+        );
+        expect(transport.fetchElement).to.have.been.calledTwice;
+        const eq = (val, col = 'CBF_tags') => ({
+          op: 'or', filters: [{ op: 'eq', val, col }],
+        });
+        for (const call of transport.fetchElement.getCalls()) {
+          const [workspaceId, elementId, payload] = call.args;
+          expect(workspaceId).to.equal(WORKSPACE_ID);
+          expect(elementId).to.equal(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_SOV);
+          expect(payload.filters.advanced.filters).to.deep.include.members([
+            eq('informational', 'CBF_intent'),
+            eq('category__Furniture'),
+            eq('type__branded'),
+            eq('origin__human'),
+            eq('source__semrush'),
+            eq('tag__Furniture'),
+          ]);
+        }
+      });
+
       it('fetches the whole table once and pages it in memory with a total', async () => {
         transport.fetchElement.resolves({
           blocks: {

@@ -211,6 +211,39 @@ or one with C0 or C1 control characters returns 400 `invalidParentTag`. The leng
 code points, as OpenAPI `maxLength` does. An unknown or leaf `parentTag` is not an error: it
 returns an empty page with `total: 0`.
 
+#### Top Brands by Prompt filters and project selection
+
+`/top-brands-by-prompt` additionally accepts the Topics filters `intent`,
+`category`, `type`, `origin`, `source`, and `tag`. Intent is a raw value such as
+`informational`; the other filters use fully-qualified tag paths such as
+`type__branded` or `category__Furniture__Sofas`. Repeat `category` to select
+multiple categories (OR); do not split category names on commas. Dedicated
+filter groups are ANDed with model, project, legacy tag, and date filters.
+`category=all` adds no category restriction; in a repeated selection, `all`
+is ignored and the explicit categories still apply.
+
+`platform` aliases `model`/`models` and accepts comma-separated model names.
+`start_date` and `end_date` alias `startDate` and `endDate`; the effective dates
+must form a valid, ordered pair. `model`/`models` and camelCase
+dates take precedence. These additions apply only to `/top-brands-by-prompt`;
+topic and prompt-text filtering remain unsupported.
+
+Select exactly one owned Semrush project with `projectId` or `project_id`.
+Comma-separated or repeated project values return HTTP 400 before any Elements
+request. Repeated parameters are rejected even when a value is blank
+(for example, `projectId=&projectId=<uuid>`):
+
+```json
+{
+  "error": "singleProjectRequired",
+  "message": "Only one projectId is supported. Send a single owned Semrush project UUID, not a list."
+}
+```
+
+When the brand has multiple markets and neither project parameter is supplied,
+HTTP 400 `projectIdRequired` includes the available `markets` and a hint to send
+one `projectId`. A single-market brand continues to select its project automatically.
+
 #### Sort allowlists
 
 SpaceCat maps public sort enums to fixed vendor columns and appends deterministic

@@ -9342,6 +9342,21 @@ v2-serenity-competitor-performance-top-brands-by-prompt:
       ranked by the selected `metric`. Empty Semrush slots are dropped, so a
       row can have fewer than five brands.
 
+      Supports the dedicated `intent`, repeated `category`, `type`, `origin`,
+      `source`, and `tag` filters used by Brand Presence Topics. Category
+      selections are ORed with exact equality; each dedicated filter group is
+      ANDed with the existing model, project, tagPath/tagPaths, and date filters.
+      A category value of `all` is ignored, including when it is the only value.
+      `platform` aliases the existing model selector; `start_date` and
+      `end_date` alias the primary date window. Canonical model/models and
+      camelCase dates take precedence over these aliases.
+      Project selection remains one owned market UUID (no CSV project selection).
+      Multiple project values return 400 `singleProjectRequired` with a hint to
+      send one project UUID. Repeated project parameters are rejected even if
+      a value is blank. If a multi-market brand has no project selector,
+      400 `projectIdRequired` includes market choices and a single-project hint.
+      Topic and prompt-text filters are not supported.
+
       Like the Semrush UI, SpaceCat fetches the whole table in one request
       and sorts and pages it in memory, so the page carries an exact `total`
       and an exact `hasMore`. When the table is over the full-fetch caps
@@ -9354,12 +9369,33 @@ v2-serenity-competitor-performance-top-brands-by-prompt:
     parameters:
       - *tagPathParameter
       - *sentimentAnalysisTagPathsParameter
+      - *brandPresenceIntentParameter
+      - *brandPresenceCategoryParameter
+      - *brandPresenceTypeParameter
+      - *brandPresenceOriginParameter
+      - *brandPresenceSourceParameter
+      - *brandPresenceTagParameter
       - *sentimentAnalysisProjectIdParameter
       - *sentimentAnalysisProjectIdSnakeParameter
       - *competitorPerformanceModelParameter
       - *competitorPerformanceModelsParameter
+      - name: platform
+        in: query
+        required: false
+        description: Alias for model. model and models take precedence; accepts the same comma-separated Semrush model names and defaults.
+        schema: { type: string }
       - *sentimentAnalysisStartDateParameter
       - *sentimentAnalysisEndDateParameter
+      - name: start_date
+        in: query
+        required: false
+        description: Alias for startDate. startDate takes precedence; the effective start and end dates must be supplied together.
+        schema: { type: string, format: date }
+      - name: end_date
+        in: query
+        required: false
+        description: Alias for endDate. endDate takes precedence; the effective start and end dates must be supplied together.
+        schema: { type: string, format: date }
       - *sentimentAnalysisComparisonStartDateParameter
       - *sentimentAnalysisComparisonEndDateParameter
       - name: metric

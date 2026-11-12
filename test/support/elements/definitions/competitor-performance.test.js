@@ -178,6 +178,56 @@ describe('Competitor Performance definitions', () => {
       expect(() => buildCompetitorPerformancePayload({ ...FILTERS, models: undefined }))
         .to.throw('at least one model');
     });
+
+    it('ANDs dedicated prompt filters with existing model, project, tag and date filters', () => {
+      const payload = buildCompetitorPerformancePayload({
+        ...FILTERS,
+        tags: ['category__Existing'],
+        intent: ' informational ',
+        category: ['category__Furniture__Sofas', 'category__Tables, Chairs'],
+        type: 'type__branded',
+        origin: 'origin__human',
+        source: 'source__semrush',
+        tag: 'tag__Furniture',
+      }, { page: PAGE });
+      const eq = (val, col = 'CBF_tags') => ({ op: 'eq', val, col });
+      expect(payload.filters.advanced).to.deep.equal({
+        op: 'and',
+        filters: [
+          { op: 'or', filters: [eq('search-gpt', 'CBF_model')] },
+          { op: 'or', filters: [eq('category__Existing')] },
+          { op: 'or', filters: [eq('informational', 'CBF_intent')] },
+          { op: 'or', filters: [eq('type__branded')] },
+          { op: 'or', filters: [eq('origin__human')] },
+          { op: 'or', filters: [eq('source__semrush')] },
+          { op: 'or', filters: [eq('tag__Furniture')] },
+          { op: 'or', filters: [eq('category__Furniture__Sofas'), eq('category__Tables, Chairs')] },
+          ...DATE_NODES,
+        ],
+      });
+      expect(payload.project_id).to.equal(FILTERS.projectId);
+      expect(payload.filters.simple).to.deep.equal({ project_id: FILTERS.projectId });
+      expect(payload.pagination).to.deep.equal({
+        limit: PAGE.limit, offset: PAGE.offset, sort_columns: PAGE.sortColumns,
+      });
+    });
+
+    it('omits blank and all dedicated filters and deduplicates category selections', () => {
+      const payload = buildCompetitorPerformancePayload({
+        ...FILTERS,
+        intent: ' ALL ',
+        category: ['all', '', 'category__Furniture', 'category__Furniture'],
+        type: 'all',
+        origin: ' ',
+        source: '',
+        tag: 'all',
+      });
+      expect(payload.filters.advanced.filters).to.deep.equal([
+        { op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }] },
+        { op: 'or', filters: [{ op: 'eq', val: 'category__Furniture', col: 'CBF_tags' }] },
+        ...DATE_NODES,
+      ]);
+    });
   });
 
   describe('competitorPerformanceTagLabel', () => {

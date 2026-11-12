@@ -17,6 +17,7 @@ import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
+import { buildCompetitorPerformancePayload } from '../../src/support/elements/definitions/competitor-performance.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -570,6 +571,193 @@ describe('ElementsController — Competitor Performance (LLMO-9023)', () => {
   });
 
   describe('Top 5 Brands', () => {
+    ['projectId', 'project_id'].forEach((parameter) => {
+      [
+        `${parameter}=&${parameter}=${PROJECT_ID_B}`,
+        `${parameter}=${PROJECT_ID_B}&${parameter}=`,
+      ].forEach((projects) => {
+        it(`rejects a repeated project with a blank value (${projects}) without auto-selection`, async () => {
+          const { res, body } = await call(
+            'listCompetitorPerformanceTopBrandsByPrompt',
+            `${DATES}&${projects}`,
+            { brandSemrushProjects: [makeBrandSemrushProject()] },
+          );
+          expect(res.status).to.equal(400);
+          expect(body.error).to.equal('singleProjectRequired');
+          expect(createElementsServiceStub).not.to.have.been.called;
+          expect(createElementsTransportStub).not.to.have.been.called;
+        });
+      });
+    });
+
+    [
+      ['category=all', []],
+      ['category=category__Furniture', ['category__Furniture']],
+      ['category=all&category=category__Furniture', ['category__Furniture']],
+    ].forEach(([category, expected]) => {
+      it(`builds only selected category filters for ${category}`, async () => {
+        const { res } = await call(
+          'listCompetitorPerformanceTopBrandsByPrompt',
+          `${DATES}&${category}`,
+        );
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getCompetitorPerformanceTopBrandsByPrompt).to.have.been.calledOnce;
+        const filters = serviceStub.getCompetitorPerformanceTopBrandsByPrompt.firstCall.args[1];
+        const payload = buildCompetitorPerformancePayload(filters);
+        const categoryFilters = payload.filters.advanced.filters
+          .filter((filter) => filter.col === 'CBF_tags'
+            || (filter.op === 'or'
+              && filter.filters.some((child) => child.col === 'CBF_tags')));
+        expect(categoryFilters).to.deep.equal(expected.length ? [{
+          op: 'or',
+          filters: expected.map((val) => ({ op: 'eq', val, col: 'CBF_tags' })),
+        }] : []);
+      });
+    });
+
+    [
+      `projectId=${PROJECT_ID_A},${PROJECT_ID_B}`,
+      `project_id=${PROJECT_ID_A},${PROJECT_ID_B}`,
+      `projectId=${PROJECT_ID_A}&projectId=${PROJECT_ID_B}`,
+      `project_id=${PROJECT_ID_A}&project_id=${PROJECT_ID_B}`,
+    ].forEach((projects) => {
+      it(`rejects multiple prompt projects (${projects}) with a single-project hint`, async () => {
+        const { res, body } = await call(
+          'listCompetitorPerformanceTopBrandsByPrompt',
+          `${DATES}&${projects}`,
+          {
+            brandSemrushProjects: [
+              makeBrandSemrushProject(),
+              makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_B }),
+            ],
+          },
+        );
+        expect(res.status).to.equal(400);
+        expect(body.error).to.equal('singleProjectRequired');
+        expect(body.message).to.include('single owned Semrush project UUID');
+        expect(createElementsServiceStub).not.to.have.been.called;
+        expect(createElementsTransportStub).not.to.have.been.called;
+      });
+    });
+
+    it('hints to choose one project when a multi-market brand has no project selector', async () => {
+      const { res, body } = await call('listCompetitorPerformanceTopBrandsByPrompt', DATES, {
+        brandSemrushProjects: [
+          makeBrandSemrushProject(),
+          makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_B }),
+        ],
+      });
+      expect(res.status).to.equal(400);
+      expect(body.error).to.equal('projectIdRequired');
+      expect(body.message).to.include('Send a single projectId');
+      expect(body.markets.map((market) => market.projectId)).to.deep.equal([
+        PROJECT_ID_A, PROJECT_ID_B,
+      ]);
+      expect(createElementsServiceStub).not.to.have.been.called;
+    });
+
+    ['projectId', 'project_id'].forEach((parameter) => {
+      it(`accepts one ${parameter} from a multi-market brand with dedicated filters`, async () => {
+        const { res } = await call(
+          'listCompetitorPerformanceTopBrandsByPrompt',
+          `${DATES}&${parameter}=${PROJECT_ID_B}&intent=informational`,
+          {
+            brandSemrushProjects: [
+              makeBrandSemrushProject(),
+              makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_B }),
+            ],
+          },
+        );
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getCompetitorPerformanceTopBrandsByPrompt)
+          .to.have.been.calledOnce;
+        expect(serviceStub.getCompetitorPerformanceTopBrandsByPrompt.firstCall.args[1])
+          .to.include({ projectId: PROJECT_ID_B, intent: 'informational' });
+      });
+    });
+
+    it('rejects a foreign project with dedicated filters before constructing the Elements client', async () => {
+      const { res } = await call(
+        'listCompetitorPerformanceTopBrandsByPrompt',
+        `${DATES}&projectId=${PROJECT_ID_B}&intent=informational&category=category__Furniture`,
+      );
+      expect(res.status).to.equal(403);
+      expect(createElementsServiceStub).not.to.have.been.called;
+      expect(createElementsTransportStub).not.to.have.been.called;
+    });
+
+    it('passes topics-compatible filters and aliases only to Top Brands by Prompt', async () => {
+      const query = new URLSearchParams({
+        metric: 'sov',
+        platform: 'search-gpt,deepseek,chatgpt-paid',
+        start_date: '2026-11-01',
+        end_date: '2026-11-09',
+        intent: 'informational',
+        type: 'type__branded',
+        origin: 'origin__human',
+        source: 'source__semrush',
+        tag: 'tag__Furniture',
+        tagPaths: 'category__Existing',
+        projectId: PROJECT_ID_A,
+      });
+      query.append('category', 'category__Living Room Furniture Retail__Small Space Living Room Furniture');
+      query.append('category', 'category__Tables, Chairs');
+      const { res } = await call('listCompetitorPerformanceTopBrandsByPrompt', query.toString());
+      expect(res.status).to.equal(200);
+      const [workspaceId, filters, metric] = serviceStub
+        .getCompetitorPerformanceTopBrandsByPrompt.firstCall.args;
+      expect(workspaceId).to.equal(SUB_WORKSPACE_ID);
+      expect(metric).to.equal('sov');
+      expect(filters).to.deep.include({
+        projectId: PROJECT_ID_A,
+        models: ['search-gpt', 'deepseek', 'chatgpt-paid'],
+        startDate: '2026-11-01',
+        endDate: '2026-11-09',
+        comparisonStartDate: '2026-10-23',
+        comparisonEndDate: '2026-10-31',
+        tags: ['category__Existing'],
+        intent: 'informational',
+        category: [
+          'category__Living Room Furniture Retail__Small Space Living Room Furniture',
+          'category__Tables, Chairs',
+        ],
+        type: 'type__branded',
+        origin: 'origin__human',
+        source: 'source__semrush',
+        tag: 'tag__Furniture',
+      });
+
+      await call('listCompetitorPerformanceTopBrandsByTag', query.toString());
+      const siblingFilters = serviceStub.getCompetitorPerformanceTopBrandsByTag.firstCall.args[1];
+      expect(siblingFilters.models).to.deep.equal(['search-gpt']);
+      expect(siblingFilters).not.to.have.any.keys('intent', 'category', 'type', 'origin', 'source', 'tag');
+    });
+
+    it('prefers canonical models and dates over the new aliases', async () => {
+      await call(
+        'listCompetitorPerformanceTopBrandsByPrompt',
+        `${DATES}&model=deepseek&models=search-gpt&platform=chatgpt-paid`
+          + '&start_date=invalid&end_date=invalid',
+      );
+      const filters = serviceStub.getCompetitorPerformanceTopBrandsByPrompt.firstCall.args[1];
+      expect(filters.models).to.deep.equal(['deepseek']);
+      expect(filters.startDate).to.equal('2026-07-01');
+      expect(filters.endDate).to.equal('2026-07-30');
+    });
+
+    [
+      'start_date=2026-11-01',
+      'end_date=2026-11-09',
+      'start_date=invalid&end_date=2026-11-09',
+      'start_date=2026-11-10&end_date=2026-11-09',
+    ].forEach((query) => {
+      it(`rejects invalid alias dates (${query}) before creating the service`, async () => {
+        const { res } = await call('listCompetitorPerformanceTopBrandsByPrompt', query);
+        expect(res.status).to.equal(400);
+        expect(createElementsServiceStub).not.to.have.been.called;
+      });
+    });
+
     [
       ['listCompetitorPerformanceTopBrandsByPrompt', 'getCompetitorPerformanceTopBrandsByPrompt', 'prompt', 'desc'],
       ['listCompetitorPerformanceTopBrandsByTag', 'getCompetitorPerformanceTopBrandsByTag', 'tag', 'asc'],
