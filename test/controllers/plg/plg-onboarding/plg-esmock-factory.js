@@ -23,6 +23,7 @@ import { ASO_PRODUCT_CODE, PLG_MODEL_DOMAIN_HELPERS } from './shared-fixtures.js
 export async function createPlgEsmock(stubs, {
   hasAdminAccess = false,
   hasAdminReadAccess = false,
+  hasS2SAdminAccess = false,
   postSlackMessageStub,
 } = {}) {
   const {
@@ -152,6 +153,7 @@ export async function createPlgEsmock(stubs, {
           fromContext: () => ({
             hasAdminAccess: () => hasAdminAccess,
             hasAdminReadAccess: () => hasAdminReadAccess,
+            hasS2SAdminAccess: () => hasS2SAdminAccess,
           }),
         },
       },

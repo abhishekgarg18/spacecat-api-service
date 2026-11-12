@@ -35,6 +35,7 @@ describe('PlgOnboardingController - getStatus', function () {
   let PlgOnboardingController; // non-admin
   let AdminPlgController; // full admin
   let ReadOnlyAdminPlgController; // read-only admin
+  let S2SAdminPlgController; // S2S admin-tier consumer, no human admin session
   let mockSiteConfig;
   let mockOrganization;
   let mockProject;
@@ -60,10 +61,14 @@ describe('PlgOnboardingController - getStatus', function () {
       mockSiteConfig, mockOrganization, mockProject, mockLog,
     } = stubs);
 
-    [PlgOnboardingController, AdminPlgController, ReadOnlyAdminPlgController] = await Promise.all([
+    [
+      PlgOnboardingController, AdminPlgController,
+      ReadOnlyAdminPlgController, S2SAdminPlgController,
+    ] = await Promise.all([
       createPlgEsmock(stubs, { hasAdminAccess: false }),
       createPlgEsmock(stubs, { hasAdminAccess: true }),
       createPlgEsmock(stubs, { hasAdminAccess: false, hasAdminReadAccess: true }),
+      createPlgEsmock(stubs, { hasAdminAccess: false, hasS2SAdminAccess: true }),
     ]);
   });
 
@@ -305,6 +310,19 @@ describe('PlgOnboardingController - getStatus', function () {
         expect(res.status).to.equal(403);
         expect(res.value).to.equal('Only admins can list all PLG onboarding records');
         expect(mockDataAccess.PlgOnboarding.all).to.not.have.been.called;
+      });
+
+      it('returns 200 with all records for an S2S admin-tier consumer (no human admin session)', async () => {
+        const record = createMockOnboarding({ id: 'all-rec-s2s', domain: 'plg-s2s.example.com', status: 'ONBOARDED' });
+        mockDataAccess.PlgOnboarding.all.resolves([record]);
+
+        const res = await S2SAdminPlgController({ log: mockLog }).getAllOnboardings({
+          dataAccess: mockDataAccess,
+          log: mockLog,
+        });
+        expect(res.status).to.equal(200);
+        expect(res.value).to.be.an('array').with.length(1);
+        expect(res.value[0].id).to.equal('all-rec-s2s');
       });
 
       it('returns 200 with all records when admin', async () => {

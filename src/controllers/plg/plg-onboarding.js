@@ -388,7 +388,13 @@ function PlgOnboardingController(ctx) {
 
   /**
    * Handler for `GET /plg/sites`. Lists rows in the PLG onboardings store.
-   * Cross-tenant; restricted to SpaceCat admins.
+   * Cross-tenant; restricted to SpaceCat admins or an S2S admin-tier consumer
+   * (`hasS2SAdminAccess()`, the same gate `ConsumersController` uses) -- this
+   * is the durable `(imsOrgId, baseURL)`-keyed onboarding record the
+   * `status=ONBOARDED` + `siteId` fields on each row already carry, and it is
+   * the candidate-list source Mystique's onboarding_plg bulk-cutover script
+   * reads to discover which sites still need migrating off DRS, so a trusted
+   * automated consumer must be able to call it without a human admin session.
    *
    * Query `limit` (optional): caps how many rows are returned. When omitted, all pages are
    * loaded until exhaustion (unbounded; payload can be very large).
@@ -396,7 +402,7 @@ function PlgOnboardingController(ctx) {
   const getAllOnboardings = async (context) => {
     try {
       const accessControlUtil = AccessControlUtil.fromContext(context);
-      if (!accessControlUtil.hasAdminAccess()) {
+      if (!accessControlUtil.hasAdminAccess() && !accessControlUtil.hasS2SAdminAccess()) {
         return forbidden('Only admins can list all PLG onboarding records');
       }
 
