@@ -1,3 +1,15 @@
+# [1.949.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.948.0...v1.949.0) (2026-11-12)
+
+
+### Bug Fixes
+
+* **brand-claims:** reduce latest discovery page size ([#477](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/477)) ([9d6839b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9d6839b8cd44f725193fa25b04249a0dad93e025)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* serenity add new parameters to top-brands-by-prompt ([#471](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/471)) ([7ea54ef](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7ea54ef2ecb05523b20f5d6c2975bf2e8a8fe102))
+
 # [1.948.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.947.1...v1.948.0) (2026-11-12)
 
 
