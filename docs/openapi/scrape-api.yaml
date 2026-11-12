@@ -389,8 +389,9 @@ get-files:
           - for scrape operators only (admins, read-only admins, S2S admins, and S2S
             consumers holding `scrapeJob:read`; this route's own `site:read` is
             not enough),
-            `scrapes/{jobId}/…` or `prerender/scrapes/{jobId}/…` for any scrape job
-            whose base URL is this site's host.
+            `scrapes/{jobId}/…` or `prerender/scrapes/{jobId}/…` for any existing
+            scrape job, whatever its host (operator jobs may scrape third-party
+            pages).
 
           Any other key is denied with `403` before the requested object is touched.
           If the site's prerender status or the scrape job cannot be read for a

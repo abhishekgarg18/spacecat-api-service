@@ -23,6 +23,7 @@ import { SITE_1_ID, SITE_3_ID } from '../seed-ids.js';
 import {
   SITE_1_COHOST_JOB_ID,
   SITE_1_RECORDED_JOB_ID,
+  THIRD_PARTY_JOB_ID,
 } from '../../postgres/seed-data/scrape-artifact-jobs.js';
 
 // Must match S3_SCRAPER_BUCKET in test/it/env.js.
@@ -39,7 +40,10 @@ const FOREIGN_KEY = `scrapes/${SITE_3_ID}/it-fixture/existing-file.txt`;
 const STATUS_KEY = `prerender/scrapes/${SITE_1_ID}/status.json`;
 const RECORDED_ARTIFACT_KEY = `prerender/scrapes/${SITE_1_RECORDED_JOB_ID}/page/server-side.html`;
 const COHOST_ARTIFACT_KEY = `prerender/scrapes/${SITE_1_COHOST_JOB_ID}/page/server-side.html`;
-const SEEDED_KEYS = [EXISTING_KEY, FOREIGN_KEY, RECORDED_ARTIFACT_KEY, COHOST_ARTIFACT_KEY];
+const THIRD_PARTY_ARTIFACT_KEY = `scrapes/${THIRD_PARTY_JOB_ID}/page/scrape.json`;
+const SEEDED_KEYS = [
+  EXISTING_KEY, FOREIGN_KEY, RECORDED_ARTIFACT_KEY, COHOST_ARTIFACT_KEY, THIRD_PARTY_ARTIFACT_KEY,
+];
 const NOT_OWNED = 'File does not belong to this site';
 
 function s3() {
@@ -197,6 +201,27 @@ export default function scrapeFilesTests(getHttpClient, seed, reset) {
         `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(COHOST_ARTIFACT_KEY)}`,
       );
       expect(res.status).to.equal(302);
+    });
+
+    // Operator jobs may scrape third-party hosts (Brand Claims fact checking); the
+    // site's host does not bind an operator, but a site member is still denied.
+    it('job-keyed artifact of a third-party job for an admin (scrape operator) → 302', async () => {
+      const http = getHttpClient();
+      const res = await http.admin.getNoRedirect(
+        `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(THIRD_PARTY_ARTIFACT_KEY)}&verifyKeyExists=true`,
+      );
+      expect(res.status).to.equal(302);
+      const location = new URL(res.headers.get('location'));
+      expect(location.pathname).to.include(`/${SCRAPER_BUCKET}/${THIRD_PARTY_ARTIFACT_KEY}`);
+    });
+
+    it('job-keyed artifact of a third-party job for a site member → 403', async () => {
+      const http = getHttpClient();
+      const res = await http.user.getNoRedirect(
+        `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(THIRD_PARTY_ARTIFACT_KEY)}`,
+      );
+      expect(res.status).to.equal(403);
+      expect(res.headers.get('x-error')).to.equal(NOT_OWNED);
     });
 
     it('no key param → 500 (pre-existing behavior, unrelated to this change)', async () => {

@@ -141,10 +141,11 @@ function ScrapeController(ctx) {
    * site, and its base URL identifies only a host, which several sites (other
    * paths, other orgs) may share. So:
    * - a site member gets only prerender artifacts of a job that the site's own
-   *   audit-written prerender status records;
+   *   audit-written prerender status records, and that is on the site's host;
    * - a scrape operator (`AccessControlUtil#scrapeOperatorAccess`; this route itself
-   *   only requires `site:read`) gets artifacts of any job on the site's host;
-   * - in both cases the job must exist and be on the site's host.
+   *   only requires `site:read`) gets artifacts of any existing job. Operators may
+   *   already read every scrape job, and their jobs may scrape third-party hosts
+   *   (e.g. Brand Claims fact checking), so the site's host binds nothing for them.
    *
    * @returns {Promise<{allowed: true} | {reason: string, access?: object}
    *   | {unavailable: true}>} `access` is the operator check, for the denial log.
@@ -174,9 +175,11 @@ function ScrapeController(ctx) {
     if (!job) {
       return { reason: 'job-not-found', access };
     }
-    const siteBaseURL = scrapeBaseURLOf(site);
-    if (!siteBaseURL || job.getBaseURL() !== siteBaseURL) {
-      return { reason: 'job-host-mismatch', access };
+    if (!access.allowed) {
+      const siteBaseURL = scrapeBaseURLOf(site);
+      if (!siteBaseURL || job.getBaseURL() !== siteBaseURL) {
+        return { reason: 'job-host-mismatch', access };
+      }
     }
     return { allowed: true };
   }

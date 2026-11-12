@@ -384,6 +384,15 @@ describe('ScrapeController', () => {
             expect(response.status).to.equal(302);
           });
 
+          it('matches the job base URL the way the scrape client derives it (www, case)', async () => {
+            mockDataAccess.Site.findById.resolves({
+              ...TEST_SITE,
+              getBaseURL: () => 'https://WWW.Example.com/en/',
+            });
+            const response = await scrapeController.getFileByKey(requestContext);
+            expect(response.status).to.equal(302);
+          });
+
           // Review finding: two sites on one host (other paths, other orgs) must not
           // reach each other's job artifacts. The job is on this site's host, but
           // this site's status does not record it.
@@ -434,6 +443,12 @@ describe('ScrapeController', () => {
             mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID)
               .resolves(jobWithBaseURL('https://foreign-tenant.example.org'));
             expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+            expect(mockContext.log.warn).to.have.been.calledWithMatch(/reason=job-host-mismatch/);
+          });
+
+          it('denies a recorded job when the site has an invalid base URL', async () => {
+            mockDataAccess.Site.findById.resolves({ ...TEST_SITE, getBaseURL: () => 'not a url' });
+            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
           });
 
           it('denies when the site has no prerender status, without a warning', async () => {
@@ -471,28 +486,19 @@ describe('ScrapeController', () => {
               .to.have.been.calledWith({ read: true });
           });
 
-          it('matches the job base URL the way the scrape client derives it (www, case)', async () => {
-            mockDataAccess.Site.findById.resolves({
-              ...TEST_SITE,
-              getBaseURL: () => 'https://WWW.Example.com/en/',
-            });
+          // Operators may read every scrape job, and their jobs may scrape third-party
+          // hosts (Brand Claims fact checking), so the site's host does not bind them.
+          it('signs an artifact of a job on another host', async () => {
+            requestContext.data.key = `scrapes/${JOB_ID}/products/chair/scrape.json`;
+            mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID)
+              .resolves(jobWithBaseURL('https://third-party.example.org'));
             const response = await scrapeController.getFileByKey(requestContext);
             expect(response.status).to.equal(302);
-          });
-
-          it('denies a job on another host', async () => {
-            mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID)
-              .resolves(jobWithBaseURL('https://foreign-tenant.example.org'));
-            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
+            expect(mockDataAccess.ScrapeJob.findById).to.have.been.calledOnceWith(JOB_ID);
           });
 
           it('denies a job key that names no scrape job', async () => {
             mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID).resolves(null);
-            expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
-          });
-
-          it('denies a job key when the site has an invalid base URL', async () => {
-            mockDataAccess.Site.findById.resolves({ ...TEST_SITE, getBaseURL: () => 'not a url' });
             expectDeniedWithoutStorageAccess(await scrapeController.getFileByKey(requestContext));
           });
 
@@ -563,6 +569,26 @@ describe('ScrapeController', () => {
             const response = await ScrapeController(context).getFileByKey(context);
             expect(response.status).to.equal(302);
             expect(mockS3.s3Client.send).to.not.have.been.called;
+          });
+
+          // Regression: Brand Claims fact checking (DRS) scrapes third-party pages and
+          // downloads them through a customer site; job-host-mismatch blocked it.
+          it('signs a third-party job artifact for a consumer holding scrapeJob:read', async () => {
+            requestContext.data.key = `scrapes/${JOB_ID}/page/scrape.json`;
+            mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID)
+              .resolves(jobWithBaseURL('https://third-party.example.org'));
+            const context = s2sContextWith(['site:read', 'scrapeJob:read']);
+            const response = await ScrapeController(context).getFileByKey(context);
+            expect(response.status).to.equal(302);
+          });
+
+          it('denies a third-party job artifact to a consumer holding only site:read', async () => {
+            requestContext.data.key = `scrapes/${JOB_ID}/page/scrape.json`;
+            mockDataAccess.ScrapeJob.findById.withArgs(JOB_ID)
+              .resolves(jobWithBaseURL('https://third-party.example.org'));
+            const context = s2sContextWith(['site:read']);
+            expectDeniedWithoutStorageAccess(await ScrapeController(context).getFileByKey(context));
+            expect(mockDataAccess.ScrapeJob.findById).to.not.have.been.called;
           });
         });
 

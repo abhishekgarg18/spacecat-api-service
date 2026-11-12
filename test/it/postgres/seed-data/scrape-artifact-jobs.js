@@ -10,18 +10,19 @@
  * governing permissions and limitations under the License.
  */
 
-// Two scrape jobs on SITE_1's host (LLMO-8475). SITE_1's prerender status (seeded in
-// MinIO by the scrape-files suite) records only the first, so the second stands for a
-// job of another site on the same host.
+// Two scrape jobs on SITE_1's host (LLMO-8475), and one on a third-party host. SITE_1's
+// prerender status (seeded in MinIO by the scrape-files suite) records only the first,
+// so the second stands for a job of another site on the same host.
 export const SITE_1_RECORDED_JOB_ID = '08947500-0000-4000-8000-000000000001';
 export const SITE_1_COHOST_JOB_ID = '08947500-0000-4000-8000-000000000002';
+// An operator job on a third-party host (e.g. Brand Claims fact checking).
+export const THIRD_PARTY_JOB_ID = '08947500-0000-4000-8000-000000000003';
 
 export function scrapeArtifactJobsFixture() {
-  return [SITE_1_RECORDED_JOB_ID, SITE_1_COHOST_JOB_ID].map((id) => ({
-    id,
+  return [
     // composeBaseURL of SITE_1's host, as the scrape client records it.
-    base_url: 'https://site1.example.com',
-    processing_type: 'default',
-    status: 'COMPLETE',
-  }));
+    { id: SITE_1_RECORDED_JOB_ID, base_url: 'https://site1.example.com' },
+    { id: SITE_1_COHOST_JOB_ID, base_url: 'https://site1.example.com' },
+    { id: THIRD_PARTY_JOB_ID, base_url: 'https://third-party.example.org' },
+  ].map((job) => ({ ...job, processing_type: 'default', status: 'COMPLETE' }));
 }
