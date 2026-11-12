@@ -4210,6 +4210,38 @@ describe('ElementsController', () => {
         expect(serviceStub.getSentimentLeaderboard).not.to.have.been.called;
       });
 
+      it('sentiment comparison forwards category and topic selections to the owned-project query', async () => {
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand'
+          + '&category=category__Sofas&category=category__Chairs&topic=Sofas&topic=Tables%2C%20Chairs');
+        const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getSentimentLeaderboard).to.have.been.calledOnceWithExactly(
+          SUB_WORKSPACE_ID,
+          sinon.match({
+            projectIds: [PROJECT_ID_A],
+            category: ['category__Sofas', 'category__Chairs'],
+            topic: ['Sofas', 'Tables, Chairs'],
+          }),
+        );
+        expect(serviceStub.getSentimentOverview).not.to.have.been.called;
+      });
+
+      it('sentiment comparison accepts the categoryId alias but still rejects unsupported facets', async () => {
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand'
+          + '&categoryId=category__Sofas&topic=Sofas');
+        const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getSentimentLeaderboard).to.have.been.calledOnceWithExactly(
+          SUB_WORKSPACE_ID,
+          sinon.match({ category: 'category__Sofas', topic: 'Sofas' }),
+        );
+        const unsupported = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand&origin=human');
+        const rejected = await ElementsController(unsupported, fakeLog(), ENV)
+          .listSentimentOverview(unsupported);
+        expect(rejected.status).to.equal(400);
+        expect(serviceStub.getSentimentLeaderboard).to.have.been.calledOnce;
+      });
+
       it('sentiment comparison denies a foreign organization before resolving or querying its workspace', async () => {
         accessControlHasAccessStub.resolves(false);
         const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand');

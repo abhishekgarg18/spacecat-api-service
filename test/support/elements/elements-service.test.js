@@ -94,6 +94,35 @@ describe('brand sentiment leaderboard', () => {
     expect(transport.fetchElement).to.have.been.calledOnce;
   });
 
+  it('ANDs the selected category and topic facets in discovery and every brand sentiment request', async () => {
+    const result = await service.getSentimentLeaderboard('ws-1', {
+      ...params,
+      category: ['category__Sofas', 'category__Chairs'],
+      topic: ['Sofas', 'Tables, Chairs'],
+    });
+    expect(result.rows).to.have.lengthOf(2);
+    expect(transport.fetchElement).to.have.been.calledThrice;
+    for (const call of transport.fetchElement.getCalls()) {
+      expect(call.args[2].filters.advanced).to.include({ op: 'and' });
+      expect(call.args[2].filters.advanced.filters).to.deep.include.members([
+        {
+          op: 'or',
+          filters: [
+            { op: 'eq', val: 'category__Sofas', col: 'CBF_tags' },
+            { op: 'eq', val: 'category__Chairs', col: 'CBF_tags' },
+          ],
+        },
+        {
+          op: 'or',
+          filters: [
+            { op: 'eq', val: 'Sofas', col: 'CBF_topic' },
+            { op: 'eq', val: 'Tables, Chairs', col: 'CBF_topic' },
+          ],
+        },
+      ]);
+    }
+  });
+
   [null, { legend: 42 }, { legend: ' ' }].forEach((line) => {
     it(`rejects a malformed discovery entry: ${JSON.stringify(line)}`, async () => {
       transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.TRENDS_MV).resolves({

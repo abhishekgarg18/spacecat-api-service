@@ -60,7 +60,9 @@ The brand-scoped Serenity `brand-presence/sentiment-overview` GET accepts
 `groupBy=brand` to return percentages and raw counts per tracked brand, using
 `metric=prompts` (default) or `metric=mentions`. This opt-in requires an active
 brand-exclusive sub-workspace and scopes discovery and sentiment reads to the
-brand's owned projects. It supports dates, model/platform and project IDs;
+brand's owned projects. It supports dates, model/platform, project IDs,
+category/categoryId and topic filters. Category and topic selections apply to
+discovery and each brand's sentiment counts (OR within a facet, AND between facets);
 granularity and other facets are rejected. Zero totals yield null percentages.
 The existing time-series responses are unchanged. See the request and response
 examples in [the API specification](docs/openapi/serenity-api.yaml).

@@ -2929,9 +2929,9 @@ export default function ElementsController(context, log, env) {
       if (requestedQuery.groupBy && requestedQuery.granularity !== undefined) {
         return badRequest('groupBy cannot be combined with granularity');
       }
-      if (requestedQuery.groupBy && ['region', 'category', 'categoryId', 'tag', 'topic', 'intent', 'origin', 'source', 'type']
+      if (requestedQuery.groupBy && ['region', 'tag', 'intent', 'origin', 'source', 'type']
         .some((key) => requestedQuery[key] !== undefined)) {
-        return badRequest('Brand sentiment comparison supports date, model/platform and projectId filters only');
+        return badRequest('Brand sentiment comparison supports date, model/platform, projectId, category/categoryId and topic filters only');
       }
       const auth = requestedQuery.groupBy
         ? await authorizeBrandSubWorkspace(ctx, log) : await authorizeOrg(ctx);

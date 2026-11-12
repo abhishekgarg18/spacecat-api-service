@@ -211,7 +211,7 @@ export default function sentimentAnalysisIntegrationTests(
       expect(concepts.body.rows[0].concept).to.equal('quality');
     });
 
-    it('serves the prompt-based brand comparison without the vendor-volume leaderboard', async () => {
+    it('serves the category/topic-filtered prompt comparison without the vendor-volume leaderboard', async () => {
       elementResponses.set(ELEMENT_IDS.TRENDS_MV, {
         blocks: { lines: [{ legend: 'Test Brand' }, { legend: 'Rival' }] },
       });
@@ -232,7 +232,8 @@ export default function sentimentAnalysisIntegrationTests(
       });
       const url = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`
         + '/serenity/brand-presence/sentiment-overview'
-        + '?startDate=2026-09-01&endDate=2026-09-30&metric=prompts&groupBy=brand';
+        + '?startDate=2026-09-01&endDate=2026-09-30&metric=prompts&groupBy=brand'
+        + '&category=category__Sofas&topic=Tables%2C%20Chairs';
       const response = await getHttpClient().s2sSentimentRead.get(url);
       expect(response.status).to.equal(200);
       expect(response.body).to.include({ groupBy: 'brand', metric: 'prompts' });
@@ -251,6 +252,14 @@ export default function sentimentAnalysisIntegrationTests(
       expect(sentimentCalls.map((request) => request.body.filters.advanced.filters
         .find((filter) => filter.col === 'CBF_brand')?.val))
         .to.have.members(['Test Brand', 'Rival']);
+      expect(elementRequests).to.have.lengthOf(3);
+      for (const request of elementRequests) {
+        expect(request.body.filters.advanced).to.include({ op: 'and' });
+        expect(request.body.filters.advanced.filters).to.deep.include.members([
+          { op: 'eq', val: 'category__Sofas', col: 'CBF_tags' },
+          { op: 'or', filters: [{ op: 'eq', val: 'Tables, Chairs', col: 'CBF_topic' }] },
+        ]);
+      }
     });
 
     it('pages every dashboard table to ten rows, like the Semrush page (LLMO-8528)', async () => {

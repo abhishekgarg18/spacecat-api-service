@@ -3862,12 +3862,17 @@ v2-serenity-brand-presence-sentiment-overview:
       count total descending, then exact brand name ascending. Percentages use the
       sum of the three sentiment buckets, not distinct prompt totals. A zero total
       yields null percentages. This mode cannot be combined with `granularity`.
-      It currently supports dates, `model`/`platform` and owned `projectId` filters
-      only; tag/topic/category/intent and direct `region` filters return HTTP 400.
+      It supports dates, `model`/`platform`, owned `projectId`, `category`/`categoryId`
+      and `topic` filters. Category and topic selections apply to both competitor
+      discovery and every brand's sentiment counts, with OR within each facet and
+      AND between facets. Tag/intent/origin/source/type and direct `region` filters
+      return HTTP 400.
       Resolve a selected market to its owned project ID before requesting this mode.
       Upstream shape/count errors fail explicitly rather than becoming zeroes.
       Example request:
       `GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/sentiment-overview?groupBy=brand&metric=prompts&startDate=2026-09-01&endDate=2026-09-30`.
+      With category and topic filters:
+      `GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/sentiment-overview?groupBy=brand&metric=prompts&startDate=2026-09-01&endDate=2026-09-30&category=category__Sofas&topic=Modular%20sofas`.
 
       Brand-scoped via the brand's Semrush sub-workspace (resolved from `:brandId`);
       `projectId` (CSV of Semrush project UUIDs) scopes directly to those
