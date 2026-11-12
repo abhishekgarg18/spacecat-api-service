@@ -1,3 +1,10 @@
+## [1.951.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.0...v1.951.1) (2026-11-12)
+
+
+### Bug Fixes
+
+* **serenity:** require validated non-root project workspaces ([#428](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/428)) ([d91df13](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d91df137f78c60404a78d45ecd895dccc1fa6988)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.951.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.950.0...v1.951.0) (2026-11-12)
 
 
