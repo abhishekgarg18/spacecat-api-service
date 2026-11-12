@@ -211,7 +211,7 @@ export default function sentimentAnalysisIntegrationTests(
       expect(concepts.body.rows[0].concept).to.equal('quality');
     });
 
-    it('serves the category/topic-filtered prompt comparison without the vendor-volume leaderboard', async () => {
+    it('serves a branding-filtered comparison without a region or vendor-volume leaderboard', async () => {
       elementResponses.set(ELEMENT_IDS.TRENDS_MV, {
         blocks: { lines: [{ legend: 'Test Brand' }, { legend: 'Rival' }] },
       });
@@ -233,7 +233,7 @@ export default function sentimentAnalysisIntegrationTests(
       const url = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`
         + '/serenity/brand-presence/sentiment-overview'
         + '?startDate=2026-09-01&endDate=2026-09-30&metric=prompts&groupBy=brand'
-        + '&category=category__Sofas&topic=Tables%2C%20Chairs';
+        + '&type=type__branded&topic=Tables%2C%20Chairs&intent=commercial';
       const response = await getHttpClient().s2sSentimentRead.get(url);
       expect(response.status).to.equal(200);
       expect(response.body).to.include({ groupBy: 'brand', metric: 'prompts' });
@@ -256,8 +256,9 @@ export default function sentimentAnalysisIntegrationTests(
       for (const request of elementRequests) {
         expect(request.body.filters.advanced).to.include({ op: 'and' });
         expect(request.body.filters.advanced.filters).to.deep.include.members([
-          { op: 'eq', val: 'category__Sofas', col: 'CBF_tags' },
           { op: 'or', filters: [{ op: 'eq', val: 'Tables, Chairs', col: 'CBF_topic' }] },
+          { op: 'or', filters: [{ op: 'eq', val: 'type__branded', col: 'CBF_tags' }] },
+          { op: 'or', filters: [{ op: 'eq', val: 'commercial', col: 'CBF_intent' }] },
         ]);
       }
     });

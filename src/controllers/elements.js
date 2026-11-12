@@ -2929,9 +2929,21 @@ export default function ElementsController(context, log, env) {
       if (requestedQuery.groupBy && requestedQuery.granularity !== undefined) {
         return badRequest('groupBy cannot be combined with granularity');
       }
-      if (requestedQuery.groupBy && ['region', 'tag', 'intent', 'origin', 'source', 'type']
-        .some((key) => requestedQuery[key] !== undefined)) {
-        return badRequest('Brand sentiment comparison supports date, model/platform, projectId, category/categoryId and topic filters only');
+      if (requestedQuery.groupBy && requestedQuery.region !== undefined) {
+        return badRequest('Brand sentiment comparison requires markets to be resolved to owned projectId values instead of region');
+      }
+      let comparisonFacets;
+      if (requestedQuery.groupBy) {
+        const facets = {
+          ...requestedQuery,
+          category: requestedQuery.categoryId || requestedQuery.category,
+        };
+        for (const key of ['origin', 'source', 'type', 'tag']) {
+          const value = typeof facets[key] === 'string' ? facets[key].trim() : '';
+          facets[key] = value && value !== 'all' ? value : undefined;
+        }
+        // Semrush returns false zeroes when independent CBF_tags facets are ANDed.
+        comparisonFacets = facetFilterParams(facets, { allowTag: true });
       }
       const auth = requestedQuery.groupBy
         ? await authorizeBrandSubWorkspace(ctx, log) : await authorizeOrg(ctx);
@@ -3016,7 +3028,16 @@ export default function ElementsController(context, log, env) {
         if (!hasText(params.brandName) || !params.brandName.trim()) {
           return badRequest('A tracked brand name is required for sentiment comparison');
         }
-        return ok(await service.getSentimentLeaderboard(workspaceId, params));
+        const { categories, ...filters } = comparisonFacets;
+        return ok(await service.getSentimentLeaderboard(workspaceId, {
+          ...params,
+          category: categories,
+          origin: undefined,
+          source: undefined,
+          type: undefined,
+          tag: undefined,
+          ...filters,
+        }));
       }
 
       const result = await service.getSentimentOverview(workspaceId, params);

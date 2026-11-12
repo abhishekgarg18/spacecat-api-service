@@ -94,11 +94,12 @@ describe('brand sentiment leaderboard', () => {
     expect(transport.fetchElement).to.have.been.calledOnce;
   });
 
-  it('ANDs the selected category and topic facets in discovery and every brand sentiment request', async () => {
+  it('ANDs category, topic and intent identically in discovery and every brand sentiment request', async () => {
     const result = await service.getSentimentLeaderboard('ws-1', {
       ...params,
       category: ['category__Sofas', 'category__Chairs'],
       topic: ['Sofas', 'Tables, Chairs'],
+      intent: 'commercial',
     });
     expect(result.rows).to.have.lengthOf(2);
     expect(transport.fetchElement).to.have.been.calledThrice;
@@ -119,8 +120,38 @@ describe('brand sentiment leaderboard', () => {
             { op: 'eq', val: 'Tables, Chairs', col: 'CBF_topic' },
           ],
         },
+        { op: 'or', filters: [{ op: 'eq', val: 'commercial', col: 'CBF_intent' }] },
       ]);
     }
+    const discoveryFilters = transport.fetchElement.firstCall.args[2].filters.advanced.filters;
+    expect(discoveryFilters).not.to.deep.include({ op: 'eq', val: 'Lovesac', col: 'CBF_brand' });
+    for (const call of transport.fetchElement.getCalls().slice(1)) {
+      expect(call.args[2].filters.advanced.filters.filter((filter) => filter.col !== 'CBF_brand'))
+        .to.deep.equal(discoveryFilters);
+    }
+  });
+
+  [
+    ['origin', 'origin__human'],
+    ['source', 'source__semrush'],
+    ['type', 'type__branded'],
+    ['tag', 'tag__Campaign'],
+  ].forEach(([facet, value]) => {
+    it(`applies the complete ${facet} tag identically in discovery and sentiment`, async () => {
+      await service.getSentimentLeaderboard('ws-1', {
+        ...params, [facet]: value, intent: 'commercial', topic: 'Sofas',
+      });
+      expect(transport.fetchElement).to.have.been.calledThrice;
+      const discoveryFilters = transport.fetchElement.firstCall.args[2].filters.advanced.filters;
+      expect(discoveryFilters).to.deep.include({
+        op: 'or', filters: [{ op: 'eq', val: value, col: 'CBF_tags' }],
+      });
+      expect(discoveryFilters).not.to.deep.include({ op: 'eq', val: 'Lovesac', col: 'CBF_brand' });
+      for (const call of transport.fetchElement.getCalls().slice(1)) {
+        expect(call.args[2].filters.advanced.filters.filter((filter) => filter.col !== 'CBF_brand'))
+          .to.deep.equal(discoveryFilters);
+      }
+    });
   });
 
   [null, { legend: 42 }, { legend: ' ' }].forEach((line) => {

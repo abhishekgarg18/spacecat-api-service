@@ -1308,7 +1308,9 @@ export function createElementsService(transport, log) {
       const discovery = await transport.fetchElement(
         workspaceId,
         ELEMENT_IDS.TRENDS_MV,
-        buildMarketMentionsTrendPayload(params),
+        // Share the sentiment facets without restricting discovery to the selected brand.
+        // The market builder merges tag facets and expects bare origin/source/type values.
+        buildSentimentOverviewPayload({ ...params, brandName: undefined }),
         options(),
       );
       if (!Array.isArray(discovery?.blocks?.lines)) {

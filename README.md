@@ -61,9 +61,14 @@ The brand-scoped Serenity `brand-presence/sentiment-overview` GET accepts
 `metric=prompts` (default) or `metric=mentions`. This opt-in requires an active
 brand-exclusive sub-workspace and scopes discovery and sentiment reads to the
 brand's owned projects. It supports dates, model/platform, project IDs,
-category/categoryId and topic filters. Category and topic selections apply to
-discovery and each brand's sentiment counts (OR within a facet, AND between facets);
-granularity and other facets are rejected. Zero totals yield null percentages.
+category/categoryId, topic, intent, origin, source, branding (`type`) and custom
+tag filters. All selections apply identically to discovery and each brand's
+sentiment counts. Only one of category, origin, source, branding and custom tag
+may be selected at once; Semrush cannot intersect these `CBF_tags` facets.
+That facet can be combined with topic and intent (OR within category/topic
+selections, AND with topic and intent).
+Origin, source, branding and tag use complete tag IDs; intent uses a raw intent
+value. Granularity and direct region filters are rejected. Zero totals yield null percentages.
 The existing time-series responses are unchanged. See the request and response
 examples in [the API specification](docs/openapi/serenity-api.yaml).
 

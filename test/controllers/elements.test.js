@@ -4210,9 +4210,10 @@ describe('ElementsController', () => {
         expect(serviceStub.getSentimentLeaderboard).not.to.have.been.called;
       });
 
-      it('sentiment comparison forwards category and topic selections to the owned-project query', async () => {
+      it('sentiment comparison forwards category, topic and intent to the owned-project query', async () => {
         const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand'
-          + '&category=category__Sofas&category=category__Chairs&topic=Sofas&topic=Tables%2C%20Chairs');
+          + '&category=category__Sofas&category=category__Chairs&topic=Sofas&topic=Tables%2C%20Chairs'
+          + '&intent=commercial');
         const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
         expect(response.status).to.equal(200);
         expect(serviceStub.getSentimentLeaderboard).to.have.been.calledOnceWithExactly(
@@ -4221,9 +4222,63 @@ describe('ElementsController', () => {
             projectIds: [PROJECT_ID_A],
             category: ['category__Sofas', 'category__Chairs'],
             topic: ['Sofas', 'Tables, Chairs'],
+            intent: 'commercial',
           }),
         );
         expect(serviceStub.getSentimentOverview).not.to.have.been.called;
+      });
+
+      [
+        ['origin', 'origin__human'],
+        ['source', 'source__semrush'],
+        ['type', 'type__branded'],
+        ['tag', 'tag__Campaign'],
+      ].forEach(([facet, value]) => {
+        it(`sentiment comparison accepts ${facet} without a region or project selection`, async () => {
+          const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand'
+            + `&${facet}=${value}&intent=commercial&topic=Sofas`);
+          const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+          expect(response.status).to.equal(200);
+          expect(serviceStub.getSentimentLeaderboard).to.have.been.calledOnceWithExactly(
+            SUB_WORKSPACE_ID,
+            sinon.match({
+              projectIds: [PROJECT_ID_A],
+              category: [value],
+              [facet]: undefined,
+              intent: 'commercial',
+              topic: 'Sofas',
+            }),
+          );
+        });
+      });
+
+      it('sentiment comparison ignores cleared tag facets and normalizes branding before querying', async () => {
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand'
+          + '&type=%20type__branded%20&origin=all&source=%20&tag=all&category=all');
+        const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getSentimentLeaderboard).to.have.been.calledOnceWithExactly(
+          SUB_WORKSPACE_ID,
+          sinon.match({
+            projectIds: [PROJECT_ID_A],
+            category: ['type__branded'],
+            origin: undefined,
+            source: undefined,
+            type: undefined,
+            tag: undefined,
+          }),
+        );
+      });
+
+      it('sentiment comparison rejects unsupported tag-facet intersections instead of false zeroes', async () => {
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand'
+          + '&origin=origin__human&type=type__branded');
+        const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(response.status).to.equal(400);
+        const body = await response.json();
+        expect(body.error).to.equal('multipleFacetFilters');
+        expect(body.message).to.include('received: origin, type');
+        expect(serviceStub.getSentimentLeaderboard).not.to.have.been.called;
       });
 
       it('sentiment comparison accepts the categoryId alias but still rejects unsupported facets', async () => {
@@ -4233,9 +4288,9 @@ describe('ElementsController', () => {
         expect(response.status).to.equal(200);
         expect(serviceStub.getSentimentLeaderboard).to.have.been.calledOnceWithExactly(
           SUB_WORKSPACE_ID,
-          sinon.match({ category: 'category__Sofas', topic: 'Sofas' }),
+          sinon.match({ category: ['category__Sofas'], topic: 'Sofas' }),
         );
-        const unsupported = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand&origin=human');
+        const unsupported = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand&region=US');
         const rejected = await ElementsController(unsupported, fakeLog(), ENV)
           .listSentimentOverview(unsupported);
         expect(rejected.status).to.equal(400);

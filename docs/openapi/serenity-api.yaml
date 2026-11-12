@@ -3863,16 +3863,24 @@ v2-serenity-brand-presence-sentiment-overview:
       sum of the three sentiment buckets, not distinct prompt totals. A zero total
       yields null percentages. This mode cannot be combined with `granularity`.
       It supports dates, `model`/`platform`, owned `projectId`, `category`/`categoryId`
-      and `topic` filters. Category and topic selections apply to both competitor
-      discovery and every brand's sentiment counts, with OR within each facet and
-      AND between facets. Tag/intent/origin/source/type and direct `region` filters
-      return HTTP 400.
+      and `topic`, `intent`, `origin`, `source`, `type` (branding) and `tag` filters.
+      All filters apply identically to both competitor discovery and every brand's
+      sentiment counts. Only one of `category`/`categoryId`, `origin`, `source`,
+      `type` and `tag` may be selected at a time: Semrush cannot intersect these
+      `CBF_tags` facets, so unsupported combinations return HTTP 400 rather than
+      false zeroes. That facet can be combined with `topic` and `intent`, with OR
+      within category/topic selections and AND with topic and intent.
+      Origin, source, type and tag take complete tag IDs (for example
+      `origin__human`, `source__semrush`, `type__branded` and `tag__Campaign`);
+      intent takes a raw value such as `commercial`. Direct `region` filters return HTTP 400.
       Resolve a selected market to its owned project ID before requesting this mode.
       Upstream shape/count errors fail explicitly rather than becoming zeroes.
       Example request:
       `GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/sentiment-overview?groupBy=brand&metric=prompts&startDate=2026-09-01&endDate=2026-09-30`.
       With category and topic filters:
       `GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/sentiment-overview?groupBy=brand&metric=prompts&startDate=2026-09-01&endDate=2026-09-30&category=category__Sofas&topic=Modular%20sofas`.
+      With native prompt facets:
+      `GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/sentiment-overview?groupBy=brand&metric=prompts&startDate=2026-09-01&endDate=2026-09-30&type=type__branded&intent=commercial`.
 
       Brand-scoped via the brand's Semrush sub-workspace (resolved from `:brandId`);
       `projectId` (CSV of Semrush project UUIDs) scopes directly to those
