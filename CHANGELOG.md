@@ -1,3 +1,10 @@
+## [1.951.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.2...v1.951.3) (2026-11-12)
+
+
+### Bug Fixes
+
+* **serenity:** use whole-range citations for URL Inspector cited domains ([#414](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/414)) ([9377d71](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9377d71a776f7b1cdc5fb2ef7bac33f13ff23263)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 ## [1.951.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.1...v1.951.2) (2026-11-12)
 
 
