@@ -1519,6 +1519,19 @@ describe('workspace-lifecycle', () => {
   });
 
   describe('deleteAllProjects (LLMO-6189)', () => {
+    it('deletes projects on every listing page, not just the first', async () => {
+      const listProjects = sinon.stub();
+      listProjects.onCall(0).resolves({ items: [{ id: 'p-1' }], page: 1, total: 2 });
+      listProjects.onCall(1).resolves({ items: [{ id: 'p-2' }], page: 2, total: 2 });
+      const transport = makeTransport({ listProjects });
+
+      const count = await deleteAllProjects(transport, SUB_WS);
+
+      expect(count).to.equal(2);
+      expect(transport.deleteProject).to.have.been.calledWith(SUB_WS, 'p-1');
+      expect(transport.deleteProject).to.have.been.calledWith(SUB_WS, 'p-2');
+    });
+
     it('treats a typed upstream 404 from the initial listing as zero projects', async () => {
       const transport = makeTransport({
         listProjects: sinon.stub().rejects(

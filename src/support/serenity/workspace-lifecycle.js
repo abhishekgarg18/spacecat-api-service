@@ -17,6 +17,7 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ErrorWithStatusCode } from '../utils.js';
 import { ERROR_CODES, isUpstreamGone } from './errors.js';
 import { clearBrandWorkspaceCache } from './workspace-resolver.js';
+import { listAllProjects } from './resolve-projects.js';
 import { recordProvisioningCleanupFailed } from './provisioning-metrics.js';
 import { assertProvisioningNotPaused } from './provisioning-sentinel.js';
 
@@ -510,16 +511,16 @@ export async function deleteAllProjects(transport, workspaceId, parentWorkspaceI
       // Best effort: a failing reporter must not abort the delete loop either.
     }
   };
-  let listing;
+  /** @type {Array<any>} */
+  let projects;
   try {
-    listing = await transport.listProjects(workspaceId);
+    projects = await listAllProjects(transport, workspaceId);
   } catch (e) {
     if (isUpstreamGone(e)) {
       return 0;
     }
     throw e;
   }
-  const projects = Array.isArray(listing?.items) ? listing.items : [];
   for (const project of projects) {
     const projectId = project?.id;
     if (!hasText(projectId)) {

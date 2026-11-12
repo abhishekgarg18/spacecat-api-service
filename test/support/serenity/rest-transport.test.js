@@ -1812,9 +1812,21 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('GET');
       expect(call.url).to.equal(
-        `https://www.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/projects?type=ai`,
+        `https://www.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/projects?type=ai&limit=100`,
       );
       expect(result.items[0].id).to.equal(PROJECT_ID);
+    });
+
+    it('forwards an explicit page and limit instead of the default limit', async () => {
+      fetchStub.resolves(fetchOk({ items: [], page: 2, total: 0 }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      await transport.listProjects(WORKSPACE_ID, { page: 2, limit: 25 });
+
+      const call = await callOf(fetchStub);
+      expect(call.url).to.equal(
+        `https://www.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/projects?type=ai&page=2&limit=25`,
+      );
     });
   });
 

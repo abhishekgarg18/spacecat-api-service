@@ -51,6 +51,9 @@ export { SerenityTransportError } from './serenity-transport-error.js';
 // onboarding workspace-provisioning call — use the same ceiling.
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
+/** Page size for the v1 project listing when the caller passes none (Semrush defaults to 25). */
+export const DEFAULT_PROJECT_PAGE_LIMIT = 100;
+
 /**
  * The generated Semrush contracts this transport speaks. Request shapes are derived from them
  * except the two async AIO publish operations, whose standalone OpenAPI contract is newer than the
@@ -1349,6 +1352,10 @@ export function createSerenityTransport({
      * markets from this; never the v2 list for draft settings (v2 returns a
      * live-view shape with `brand_names: null` for drafts).
      *
+     * Semrush pages this listing (upstream default 25/page, response `{items, page, total}`),
+     * so `limit` defaults to DEFAULT_PROJECT_PAGE_LIMIT. Callers that need EVERY project
+     * must still page — use `listAllProjects` (resolve-projects.js).
+     *
      * @param {string} workspaceId
      * @param {{page?: number, limit?: number}} [options]
      */
@@ -1360,7 +1367,7 @@ export function createSerenityTransport({
             query: {
               type: 'ai',
               ...(options.page !== undefined ? { page: options.page } : {}),
-              ...(options.limit !== undefined ? { limit: options.limit } : {}),
+              limit: options.limit ?? DEFAULT_PROJECT_PAGE_LIMIT,
             },
           },
         },

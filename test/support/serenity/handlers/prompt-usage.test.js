@@ -73,7 +73,7 @@ describe('serenity prompt-usage handler', () => {
       { id: 'flat', semrushSubWorkspaceId: null },
       { id: 'sub', semrushSubWorkspaceId: 'ws-sub' },
     ]);
-    expect(listProjects).to.have.been.calledOnceWithExactly('ws-sub');
+    expect(listProjects).to.have.been.calledOnceWithExactly('ws-sub', { page: 1, limit: 100 });
     expect(result).to.deep.equal({
       totalPrompts: 3,
       brands: [{ brandId: 'flat', prompts: null }, { brandId: 'sub', prompts: 3 }],

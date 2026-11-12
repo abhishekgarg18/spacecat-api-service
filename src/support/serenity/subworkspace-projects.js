@@ -15,6 +15,7 @@
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { resolveLocation } from './locations.js';
+import { listAllProjects } from './resolve-projects.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -215,14 +216,13 @@ export function librarySizeOf(slice) {
 }
 
 /**
- * Lists a subworkspace's projects (one v1 GET) and maps each to a slice.
+ * Lists ALL of a subworkspace's projects (paged v1 GET) and maps each to a slice.
  * Projects whose slice cannot be resolved (no geo/lang) are dropped — they are
  * not addressable markets.
  * @param {SerenityTransport} transport
  */
 export async function listMarkets(transport, workspaceId, brandId) {
-  const listing = await transport.listProjects(workspaceId);
-  const items = Array.isArray(listing?.items) ? listing.items : [];
+  const items = await listAllProjects(transport, workspaceId);
   return items
     .map((p) => projectToSlice(p, brandId))
     .filter((m) => m.geoTargetId !== null && m.languageCode !== null);
@@ -244,8 +244,7 @@ export function sliceKey(geoTargetId, languageCode) {
  * @param {SerenityTransport} transport
  */
 export async function buildSliceProjectMap(transport, workspaceId, log) {
-  const listing = await transport.listProjects(workspaceId);
-  const items = Array.isArray(listing?.items) ? listing.items : [];
+  const items = await listAllProjects(transport, workspaceId);
   const map = new Map();
   for (const p of items) {
     const geo = geoOf(p);
@@ -283,8 +282,7 @@ export async function buildSliceProjectMap(transport, workspaceId, log) {
  * @param {SerenityTransport} transport
  */
 export async function resolveProject(transport, workspaceId, geoTargetId, languageCode, log) {
-  const listing = await transport.listProjects(workspaceId);
-  const items = Array.isArray(listing?.items) ? listing.items : [];
+  const items = await listAllProjects(transport, workspaceId);
   const wantLang = hasText(languageCode) ? String(languageCode).toLowerCase() : null;
   const matches = items.filter(
     (p) => geoOf(p) === Number(geoTargetId) && langOf(p) === wantLang,

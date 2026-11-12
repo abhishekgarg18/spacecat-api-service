@@ -102,12 +102,13 @@ export async function resolveDefaultModelIds(transport, workspaceId, brandId, lo
   try {
     const existingMarkets = await listMarkets(transport, workspaceId, brandId);
     for (const market of existingMarkets) {
-      if (!hasText(market?.semrushProjectId)) {
+      const projectId = market?.semrushProjectId;
+      if (typeof projectId !== 'string' || !hasText(projectId)) {
         // eslint-disable-next-line no-continue
         continue;
       }
       // eslint-disable-next-line no-await-in-loop
-      const { items } = await listSliceModels(transport, workspaceId, market.semrushProjectId);
+      const { items } = await listSliceModels(transport, workspaceId, projectId);
       /** @type {string[]} */
       const ids = [];
       for (const m of items) {

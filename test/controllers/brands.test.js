@@ -16216,8 +16216,9 @@ describe('Brands Controller', () => {
         expect(transport.listProjects).to.have.been.calledOnceWith('owned-workspace');
         expect(sync.firstCall.args[1]).to.deep.equal(current.competitors);
         expect(sync.firstCall.args[5]).to.include({
-          previousCompetitors, brandOwnUrls: current.urls, prefetchedProjects: projects,
+          previousCompetitors, brandOwnUrls: current.urls,
         });
+        expect(sync.firstCall.args[5].prefetchedProjects).to.deep.equal(projects);
         expect(body).not.to.have.property('competitorRecovery');
         expect(body).not.to.have.property('competitors');
       });

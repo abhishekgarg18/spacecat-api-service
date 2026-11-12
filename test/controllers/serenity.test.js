@@ -3549,7 +3549,8 @@ describe('SerenityController', () => {
           expect(rpc).to.have.been.calledOnceWithExactly('wrpc_set_brand_default_market', {
             p_organization_id: ORG, p_brand_id: BRAND, p_location_id: 2840, p_language: 'en',
           });
-          expect(listProjects).to.have.been.calledOnceWithExactly(SUBWS);
+          expect(listProjects)
+            .to.have.been.calledOnceWithExactly(SUBWS, { page: 1, limit: 100 });
           expect(findBySlice).not.to.have.been.called;
         });
 

@@ -38,6 +38,7 @@ import { DIMENSION } from '../prompt-tags.js';
 import { indexLevelByName, resolveIntentValueInjection } from '../tag-tree.js';
 import { invalidateTagCacheForProject } from './markets.js';
 import { listAllProjectPrompts } from './prompts.js';
+import { listAllProjects } from '../resolve-projects.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('./prompts.js').SerenityPrompt} SerenityPrompt */
@@ -346,10 +347,9 @@ async function readInventory(transport, metadata, log) {
 async function verifyProject(context, transport, metadata, staged) {
   const brand = await context.dataAccess?.Brand?.findById(metadata.brandId);
   const subworkspaceId = brand?.getSemrushSubWorkspaceId?.() ?? null;
-  const listing = subworkspaceId === metadata.workspaceId
-    ? await transport.listProjects(metadata.workspaceId)
-    : null;
-  const items = Array.isArray(listing?.items) ? listing.items : [];
+  const items = subworkspaceId === metadata.workspaceId
+    ? await listAllProjects(transport, metadata.workspaceId)
+    : [];
   const project = items.find((item) => String(item?.id) === metadata.projectId);
   if (!project) {
     throw codedError('PROJECT_OWNERSHIP_UNVERIFIED', 'The project is not in the brand sub-workspace');

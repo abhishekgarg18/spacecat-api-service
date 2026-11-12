@@ -233,7 +233,23 @@ describe('subworkspace-projects', () => {
 
       expect(result).to.have.length(2);
       expect(result.map((m) => m.semrushProjectId)).to.deep.equal(['a', 'b']);
-      expect(transport.listProjects).to.have.been.calledOnceWithExactly(WS);
+      expect(transport.listProjects)
+        .to.have.been.calledOnceWithExactly(WS, { page: 1, limit: 100 });
+    });
+
+    it('includes markets beyond the first Semrush page', async () => {
+      const page1 = Array.from({ length: 25 }, (_, i) => project({ id: `p${i}`, location: 3000 + i, language: 'en' }));
+      const listProjects = sinon.stub();
+      listProjects.onCall(0).resolves({ items: page1, page: 1, total: 26 });
+      listProjects.onCall(1).resolves({
+        items: [project({ id: 'us', location: 2840, language: 'en' })], page: 2, total: 26,
+      });
+
+      const result = await listMarkets({ listProjects }, WS, BRAND);
+
+      expect(result).to.have.length(26);
+      expect(result.at(-1).semrushProjectId).to.equal('us');
+      expect(listProjects.secondCall).to.have.been.calledWithExactly(WS, { page: 2, limit: 100 });
     });
 
     it('keeps country-only projects (location.id null, country set) as markets', async () => {

@@ -14,7 +14,11 @@ import { use, expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 
-import { resolveProjects } from '../../../src/support/serenity/resolve-projects.js';
+import {
+  listAllProjects,
+  MAX_PROJECT_PAGES,
+  resolveProjects,
+} from '../../../src/support/serenity/resolve-projects.js';
 
 use(sinonChai);
 
@@ -30,8 +34,8 @@ describe('resolveProjects', () => {
 
     const result = await resolveProjects(transport, WS);
 
-    expect(result).to.equal(items);
-    expect(transport.listProjects).to.have.been.calledOnceWith(WS);
+    expect(result).to.deep.equal(items);
+    expect(transport.listProjects).to.have.been.calledOnceWith(WS, { page: 1, limit: 100 });
   });
 
   it('lists when prefetchedProjects is explicitly null', async () => {
@@ -41,7 +45,7 @@ describe('resolveProjects', () => {
     const result = await resolveProjects(transport, WS, null);
 
     expect(result).to.deep.equal(items);
-    expect(transport.listProjects).to.have.been.calledOnceWith(WS);
+    expect(transport.listProjects).to.have.been.calledOnceWith(WS, { page: 1, limit: 100 });
   });
 
   it('reuses an explicit empty-array prefetch WITHOUT listing (empty-array-reuse invariant)', async () => {
@@ -69,7 +73,7 @@ describe('resolveProjects', () => {
     const result = await resolveProjects(transport, WS);
 
     expect(result).to.deep.equal([]);
-    expect(transport.listProjects).to.have.been.calledOnceWith(WS);
+    expect(transport.listProjects).to.have.been.calledOnceWith(WS, { page: 1, limit: 100 });
   });
 
   it('returns [] when listProjects returns a non-array items value', async () => {
@@ -78,6 +82,94 @@ describe('resolveProjects', () => {
     const result = await resolveProjects(transport, WS);
 
     expect(result).to.deep.equal([]);
-    expect(transport.listProjects).to.have.been.calledOnceWith(WS);
+    expect(transport.listProjects).to.have.been.calledOnceWith(WS, { page: 1, limit: 100 });
+  });
+});
+
+describe('listAllProjects', () => {
+  const sandbox = sinon.createSandbox();
+  afterEach(() => sandbox.restore());
+
+  const projectsOf = (from, count) => Array.from({ length: count }, (_, i) => ({ id: `p-${from + i}` }));
+
+  it('follows pages until every project reported by total is collected', async () => {
+    const listProjects = sandbox.stub();
+    listProjects.withArgs(WS, { page: 1, limit: 25 })
+      .resolves({ items: projectsOf(0, 25), page: 1, total: 41 });
+    listProjects.withArgs(WS, { page: 2, limit: 25 })
+      .resolves({ items: projectsOf(25, 16), page: 2, total: 41 });
+
+    const result = await listAllProjects({ listProjects }, WS, { limit: 25 });
+
+    expect(result).to.have.length(41);
+    expect(result.map((p) => p.id)).to.deep.equal(projectsOf(0, 41).map((p) => p.id));
+    expect(listProjects).to.have.been.calledTwice;
+  });
+
+  it('defaults to a page size of 100 and stops after one call when the first page is complete', async () => {
+    const listProjects = sandbox.stub().resolves({ items: projectsOf(0, 41), page: 1, total: 41 });
+
+    const result = await listAllProjects({ listProjects }, WS);
+
+    expect(result).to.have.length(41);
+    expect(listProjects).to.have.been.calledOnceWithExactly(WS, { page: 1, limit: 100 });
+  });
+
+  it('de-duplicates projects that shift between pages and keeps id-less items', async () => {
+    const listProjects = sandbox.stub();
+    listProjects.onCall(0).resolves({ items: [{ id: 'a' }, { id: 'b' }, { name: 'no-id' }], page: 1, total: 4 });
+    listProjects.onCall(1).resolves({ items: [{ id: 'b' }, { id: 'c' }], page: 2, total: 4 });
+
+    const result = await listAllProjects({ listProjects }, WS, { limit: 3 });
+
+    expect(result).to.deep.equal([{ id: 'a' }, { id: 'b' }, { name: 'no-id' }, { id: 'c' }]);
+  });
+
+  it('stops on an empty page even if total claims more projects', async () => {
+    const listProjects = sandbox.stub();
+    listProjects.onCall(0).resolves({ items: [{ id: 'a' }], page: 1, total: 5 });
+    listProjects.onCall(1).resolves({ items: [], page: 2, total: 5 });
+
+    const result = await listAllProjects({ listProjects }, WS);
+
+    expect(result).to.deep.equal([{ id: 'a' }]);
+    expect(listProjects).to.have.been.calledTwice;
+  });
+
+  it('stops when a page only repeats projects already collected', async () => {
+    const listProjects = sandbox.stub().resolves({ items: [{ id: 'a' }, { id: 'b' }], total: 5 });
+
+    const result = await listAllProjects({ listProjects }, WS, { limit: 2 });
+
+    expect(result).to.deep.equal([{ id: 'a' }, { id: 'b' }]);
+    expect(listProjects).to.have.been.calledTwice;
+  });
+
+  it('treats a response without a numeric total as a single page', async () => {
+    const listProjects = sandbox.stub().resolves({ items: [{ id: 'a' }] });
+
+    const result = await listAllProjects({ listProjects }, WS);
+
+    expect(result).to.deep.equal([{ id: 'a' }]);
+    expect(listProjects).to.have.been.calledOnce;
+  });
+
+  it('returns [] when the listing has no items array', async () => {
+    const listProjects = sandbox.stub().resolves(null);
+
+    expect(await listAllProjects({ listProjects }, WS)).to.deep.equal([]);
+  });
+
+  it('stops after MAX_PROJECT_PAGES when total never converges', async () => {
+    let n = 0;
+    const listProjects = sandbox.stub().callsFake(async () => {
+      n += 1;
+      return { items: [{ id: `p-${n}` }], total: Number.MAX_SAFE_INTEGER };
+    });
+
+    const result = await listAllProjects({ listProjects }, WS);
+
+    expect(result).to.have.length(MAX_PROJECT_PAGES);
+    expect(listProjects.callCount).to.equal(MAX_PROJECT_PAGES);
   });
 });
