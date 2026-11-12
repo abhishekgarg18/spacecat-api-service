@@ -1,3 +1,10 @@
+# [1.948.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.947.1...v1.948.0) (2026-11-12)
+
+
+### Features
+
+* **abv:** customer-recipe embedder side Lambda with warm-up and a timed client ([#458](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/458)) ([e9ff24b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e9ff24b93f0ef126d48967703e09dfe7cd323d05)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.947.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.947.0...v1.947.1) (2026-11-12)
 
 
