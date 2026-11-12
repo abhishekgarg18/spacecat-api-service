@@ -35,6 +35,7 @@ describe('User Activity Controller', () => {
 
   const mockTrialUser = {
     getId: () => 'trial-user-123',
+    getOrganizationId: () => organizationId,
     getEmailId: () => 'test@example.com',
     getStatus: () => 'INVITED',
     setStatus: sandbox.stub(),
@@ -146,6 +147,9 @@ describe('User Activity Controller', () => {
     mockDataAccess.Site.findById = sandbox.stub().resolves(mockSite);
     mockDataAccess.TrialUser.findById = sandbox.stub().resolves(mockTrialUser);
     mockDataAccess.TrialUser.findByEmailId = sandbox.stub().resolves(mockTrialUser);
+    mockDataAccess.TrialUser.findByExternalUserId = sandbox.stub().resolves(null);
+    mockDataAccess.TrialUser.allByExternalUserId = sandbox.stub().resolves([]);
+    mockDataAccess.TrialUser.allByEmailId = sandbox.stub().resolves([mockTrialUser]);
     mockDataAccess.Entitlement.findById = sandbox.stub().resolves(mockEntitlement);
     mockDataAccess.Entitlement.allByOrganizationIdAndProductCode = sandbox
       .stub()
@@ -519,7 +523,7 @@ describe('User Activity Controller', () => {
     });
 
     it('should return not found when trial user not found', async () => {
-      mockDataAccess.TrialUser.findByEmailId.resolves(null);
+      mockDataAccess.TrialUser.allByEmailId.resolves([]);
 
       const context = {
         params: { siteId },
@@ -539,6 +543,85 @@ describe('User Activity Controller', () => {
       expect(result.status).to.equal(404);
       const body = await result.json();
       expect(body.message).to.equal('Trial user not found for the authenticated user');
+    });
+
+    it('records the activity against the caller\'s row in the site\'s organization', async () => {
+      const otherOrgRow = { ...mockTrialUser, getId: () => 'other-org-row', getOrganizationId: () => 'other-org' };
+      const siteOrgRow = { ...mockTrialUser, getId: () => 'site-org-row', getOrganizationId: () => organizationId };
+      mockDataAccess.TrialUser.allByExternalUserId.withArgs('GUID@ims-org.e')
+        .resolves([otherOrgRow, siteOrgRow]);
+
+      const context = {
+        params: { siteId },
+        data: { type: 'SIGN_IN', productCode: 'LLMO' },
+        dataAccess: mockDataAccess,
+        log: { error: sandbox.stub() },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ trial_email: 'test@example.com', email: 'GUID@ims-org.e' })
+            .withAuthenticated(true),
+        },
+      };
+
+      const result = await userActivityController.createTrialUserActivity(context);
+
+      expect(result.status).to.equal(201);
+      expect(mockDataAccess.TrialUserActivity.create).to.have.been.calledWith(
+        sinon.match({ trialUserId: 'site-org-row' }),
+      );
+      expect(mockDataAccess.TrialUser.findByExternalUserId).to.not.have.been.called;
+      expect(mockDataAccess.TrialUser.findByEmailId).to.not.have.been.called;
+    });
+
+    it('finds the trial user by IMS user id when the exact email does not match', async () => {
+      mockDataAccess.TrialUser.allByEmailId.resolves([]);
+      mockDataAccess.TrialUser.allByExternalUserId.withArgs('GUID@ims-org.e').resolves([mockTrialUser]);
+
+      const context = {
+        params: { siteId },
+        data: { type: 'SIGN_IN', productCode: 'LLMO' },
+        dataAccess: mockDataAccess,
+        log: { error: sandbox.stub() },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ trial_email: 'Test@Example.com', email: 'GUID@ims-org.e' })
+            .withAuthenticated(true),
+        },
+      };
+
+      const result = await userActivityController.createTrialUserActivity(context);
+
+      expect(result.status).to.equal(201);
+      expect(mockDataAccess.TrialUserActivity.create).to.have.been.calledWith(
+        sinon.match({ trialUserId: mockTrialUser.getId() }),
+      );
+      expect(mockDataAccess.TrialUser.allByEmailId).to.not.have.been.called;
+    });
+
+    it('returns not found rather than recording against another organization\'s row', async () => {
+      const otherOrgRow = { ...mockTrialUser, getOrganizationId: () => 'other-org' };
+      mockDataAccess.TrialUser.allByExternalUserId.resolves([otherOrgRow]);
+      mockDataAccess.TrialUser.allByEmailId.resolves([otherOrgRow]);
+
+      const context = {
+        params: { siteId },
+        data: { type: 'SIGN_IN', productCode: 'LLMO' },
+        dataAccess: mockDataAccess,
+        log: { error: sandbox.stub() },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ trial_email: 'test@example.com', email: 'GUID@ims-org.e' })
+            .withAuthenticated(true),
+        },
+      };
+
+      const result = await userActivityController.createTrialUserActivity(context);
+
+      expect(result.status).to.equal(404);
+      expect(mockDataAccess.TrialUserActivity.create).to.not.have.been.called;
     });
 
     it('should return not found when entitlement not found', async () => {
@@ -719,6 +802,7 @@ describe('User Activity Controller', () => {
       beforeEach(() => {
         mockTrialUserWithStatus = {
           getId: () => 'trial-user-123',
+          getOrganizationId: () => organizationId,
           getEmailId: () => 'test@example.com',
           getStatus: sandbox.stub(),
           setStatus: sandbox.stub(),
@@ -745,7 +829,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -773,7 +857,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -801,7 +885,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -829,7 +913,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         // First call
         const result1 = await userActivityController.createTrialUserActivity(context);
@@ -861,7 +945,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -886,7 +970,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -915,7 +999,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -944,7 +1028,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         // First sign-in
         const result1 = await userActivityController.createTrialUserActivity(context);
@@ -986,7 +1070,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -1018,7 +1102,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -1049,7 +1133,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -1080,7 +1164,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -1112,7 +1196,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 
@@ -1144,7 +1228,7 @@ describe('User Activity Controller', () => {
           },
         };
 
-        mockDataAccess.TrialUser.findByEmailId.resolves(mockTrialUserWithStatus);
+        mockDataAccess.TrialUser.allByEmailId.resolves([mockTrialUserWithStatus]);
 
         const result = await userActivityController.createTrialUserActivity(context);
 

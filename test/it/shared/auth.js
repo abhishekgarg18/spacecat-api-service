@@ -236,16 +236,19 @@ export async function createTrialUserToken() {
 /**
  * Delegated agency user — primary tenant is ORG_3, has a LLMO delegation entry pointing
  * back to ORG_1 (Path A: delegated_tenants_complete=true).
- * Includes trial_email so the FREE_TRIAL validateEntitlement branch finds TRIAL_USER_2
- * instead of attempting to create a new trial user.
+ * Includes trial_email because FREE_TRIAL entitlement validation denies a caller without one
+ * ("Missing trial identity"); it matches the seeded TRIAL_USER_2 in ORG_1.
  * `llmoAdministrator` sets the caller's own-org LLMO administrator claim, which must NOT
  * carry over to a delegated site (`isLLMOAdministrator()` is false after delegated access).
+ * `trialEmail` overrides the trial email, e.g. to one with no TrialUser row in ORG_1.
  */
-export async function createDelegatedUserToken({ llmoAdministrator = false } = {}) {
+export async function createDelegatedUserToken({
+  llmoAdministrator = false, trialEmail = 'test-delegate@example.com',
+} = {}) {
   return signToken({
     sub: 'test-delegate@example.com',
     email: 'test-delegate@example.com',
-    trial_email: 'test-delegate@example.com',
+    trial_email: trialEmail,
     first_name: 'Test',
     last_name: 'Delegate',
     is_admin: false,

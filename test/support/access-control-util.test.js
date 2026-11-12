@@ -852,27 +852,28 @@ describe('Access Control Util', () => {
       mockOrg.constructor = { ENTITY_NAME: 'Organization' };
 
       mockEntitlement = {
-        findByOrganizationIdAndProductCode: sinon.stub(),
+        findByOrganizationIdAndProductCode: sandbox.stub(),
       };
 
       mockTrialUser = {
-        findByEmailId: sinon.stub(),
-        findByExternalUserId: sinon.stub(),
-        create: sinon.stub(),
+        allByEmailId: sandbox.stub().resolves([]),
+        allByExternalUserId: sandbox.stub().resolves([]),
+        allByOrganizationId: sandbox.stub().resolves([]),
+        create: sandbox.stub(),
       };
 
       mockIdentityProvider = {
-        allByOrganizationId: sinon.stub(),
-        create: sinon.stub(),
+        allByOrganizationId: sandbox.stub(),
+        create: sandbox.stub(),
       };
 
       mockSiteEnrollment = {
-        allBySiteId: sinon.stub(),
+        allBySiteId: sandbox.stub(),
       };
 
       // Mock TierClient
       mockTierClient = {
-        checkValidEntitlement: sinon.stub(),
+        checkValidEntitlement: sandbox.stub(),
       };
       sandbox.stub(TierClient, 'createForOrg').returns(mockTierClient);
       sandbox.stub(TierClient, 'createForSite').resolves(mockTierClient);
@@ -881,9 +882,9 @@ describe('Access Control Util', () => {
         getType: () => 'jwt',
         isAdmin: () => false,
         getScopes: () => [],
-        hasOrganization: () => true,
+        hasOrganization: sandbox.stub().returns(true),
         hasScope: () => true,
-        getProfile: sinon.stub().returns({
+        getProfile: sandbox.stub().returns({
           trial_email: 'trial@example.com',
           email: 'user@example.com',
           first_name: 'John',
@@ -931,7 +932,7 @@ describe('Access Control Util', () => {
         mockAuthInfo.getProfile.returns(profile);
         await expect(util.validateEntitlement(mockOrg, null, 'llmo'))
           .to.be.rejectedWith(EntitlementDenialError, 'Missing trial identity');
-        expect(mockTrialUser.findByEmailId).not.to.have.been.called;
+        expect(mockTrialUser.allByEmailId).not.to.have.been.called;
         expect(mockTrialUser.create).not.to.have.been.called;
       });
     });
@@ -944,7 +945,7 @@ describe('Access Control Util', () => {
       mockAuthInfo.getProfile.returns(undefined);
       await expect(util.validateEntitlement(mockOrg, null, 'llmo')).not.to.be.rejected;
       expect(mockTierClient.checkValidEntitlement).to.have.been.calledOnce;
-      expect(mockTrialUser.findByEmailId).not.to.have.been.called;
+      expect(mockTrialUser.allByEmailId).not.to.have.been.called;
       expect(mockTrialUser.create).not.to.have.been.called;
     });
 
@@ -1080,8 +1081,6 @@ describe('Access Control Util', () => {
       };
       mockTierClient.checkValidEntitlement.resolves({ entitlement });
 
-      mockTrialUser.findByEmailId.resolves(null);
-
       const identityProviders = [];
 
       mockIdentityProvider.allByOrganizationId.resolves(identityProviders);
@@ -1112,8 +1111,6 @@ describe('Access Control Util', () => {
         getTier: () => 'FREE_TRIAL',
       };
       mockTierClient.checkValidEntitlement.resolves({ entitlement });
-
-      mockTrialUser.findByEmailId.resolves(null);
 
       const identityProviders = [];
       mockIdentityProvider.allByOrganizationId.resolves(identityProviders);
@@ -1150,8 +1147,6 @@ describe('Access Control Util', () => {
       };
       mockTierClient.checkValidEntitlement.resolves({ entitlement });
 
-      mockTrialUser.findByEmailId.resolves(null);
-
       const identityProviders = [];
       mockIdentityProvider.allByOrganizationId.resolves(identityProviders);
       mockTrialUser.create.resolves({ id: 'new-trial-user' });
@@ -1186,8 +1181,6 @@ describe('Access Control Util', () => {
         getTier: () => 'FREE_TRIAL',
       };
       mockTierClient.checkValidEntitlement.resolves({ entitlement });
-
-      mockTrialUser.findByEmailId.resolves(null);
 
       const identityProviders = [];
       mockIdentityProvider.allByOrganizationId.resolves(identityProviders);
@@ -1224,8 +1217,6 @@ describe('Access Control Util', () => {
       };
       mockTierClient.checkValidEntitlement.resolves({ entitlement });
 
-      mockTrialUser.findByEmailId.resolves(null);
-
       const identityProviders = [];
       mockIdentityProvider.allByOrganizationId.resolves(identityProviders);
       mockTrialUser.create.resolves({ id: 'new-trial-user' });
@@ -1253,7 +1244,7 @@ describe('Access Control Util', () => {
       });
     });
 
-    it('should not create trial user when trial user already exists', async () => {
+    it('should not create trial user when trial user already exists in this organization', async () => {
       const entitlement = {
         getId: () => 'entitlement-123',
         getProductCode: () => 'llmo',
@@ -1261,7 +1252,8 @@ describe('Access Control Util', () => {
       };
       mockTierClient.checkValidEntitlement.resolves({ entitlement });
 
-      mockTrialUser.findByEmailId.resolves({ id: 'existing-user' });
+      mockTrialUser.allByEmailId.withArgs('trial@example.com')
+        .resolves([{ getOrganizationId: () => 'org-123' }]);
 
       const identityProviders = [
         { provider: 'GOOGLE', getProvider: () => 'GOOGLE' },
@@ -1273,6 +1265,53 @@ describe('Access Control Util', () => {
       expect(mockTrialUser.create).to.not.have.been.called;
     });
 
+    it('does not deny FREE_TRIAL access when the row lookup fails', async () => {
+      mockTierClient.checkValidEntitlement.resolves({
+        entitlement: { getId: () => 'entitlement-123', getTier: () => 'FREE_TRIAL' },
+      });
+      mockTrialUser.allByEmailId.rejects(new Error('PostgREST unavailable'));
+
+      await expect(util.validateEntitlement(mockOrg, null, 'llmo')).to.not.be.rejected;
+      expect(mockTrialUser.create).to.not.have.been.called;
+    });
+
+    it('does not deny FREE_TRIAL access when creating the row fails (e.g. concurrent insert)', async () => {
+      mockTierClient.checkValidEntitlement.resolves({
+        entitlement: { getId: () => 'entitlement-123', getTier: () => 'FREE_TRIAL' },
+      });
+      mockTrialUser.create.rejects(new Error('duplicate key value violates unique constraint'));
+
+      await expect(util.validateEntitlement(mockOrg, null, 'llmo')).to.not.be.rejected;
+      expect(mockTrialUser.create).to.have.been.calledOnce;
+    });
+
+    it('creates a FREE_TRIAL trial user when the user only has a row in another organization', async () => {
+      mockTierClient.checkValidEntitlement.resolves({
+        entitlement: { getId: () => 'entitlement-123', getTier: () => 'FREE_TRIAL' },
+      });
+      mockTrialUser.allByEmailId.withArgs('trial@example.com')
+        .resolves([{ getOrganizationId: () => 'org-paid' }]);
+
+      await util.validateEntitlement(mockOrg, null, 'llmo');
+
+      expect(mockTrialUser.create).to.have.been.calledOnceWith(sinon.match({
+        organizationId: 'org-123',
+        emailId: 'trial@example.com',
+      }));
+    });
+
+    it('does not create a FREE_TRIAL trial user for a caller outside the organization (delegated access)', async () => {
+      mockTierClient.checkValidEntitlement.resolves({
+        entitlement: { getId: () => 'entitlement-123', getTier: () => 'FREE_TRIAL' },
+      });
+      mockAuthInfo.hasOrganization.withArgs('org-123').returns(false);
+
+      await expect(util.validateEntitlement(mockOrg, null, 'llmo')).to.not.be.rejected;
+
+      expect(mockAuthInfo.hasOrganization).to.have.been.calledWith('org-123');
+      expect(mockTrialUser.create).to.not.have.been.called;
+    });
+
     it('should not create trial user when tier is free_trial, trial user does not exist, but user is S2S consumer', async () => {
       const entitlement = {
         getId: () => 'entitlement-123',
@@ -1281,8 +1320,6 @@ describe('Access Control Util', () => {
       };
       mockTierClient.checkValidEntitlement.resolves({ entitlement });
 
-      mockTrialUser.findByEmailId.resolves(null);
-
       mockAuthInfo.getProfile.returns({
         trial_email: 'trial@example.com',
         email: 'user@example.com',
@@ -1290,7 +1327,7 @@ describe('Access Control Util', () => {
         last_name: 'Doe',
         is_s2s_consumer: true,
       });
-      mockAuthInfo.isS2SConsumer = sinon.stub().returns(true);
+      mockAuthInfo.isS2SConsumer = sandbox.stub().returns(true);
 
       await util.validateEntitlement(mockOrg, null, 'llmo');
 
@@ -1450,183 +1487,243 @@ describe('Access Control Util', () => {
     const TEST_IMS_GUID = '145D1F646365E9C70A495FC8@17481f256365e20f495cc2.e';
     const EXISTING_IMS_GUID = '1BB32091680634E20A495CA8@17481f256365e20f495cc2.e';
 
-    it('should find PAID-tier trial user by externalUserId and refresh lastSeenAt', async () => {
-      const entitlement = {
-        getId: () => 'entitlement-paid',
-        getProductCode: () => 'llmo',
-        getTier: () => 'PAID',
-      };
-      mockTierClient.checkValidEntitlement.resolves({ entitlement });
-      mockAuthInfo.getProfile.returns({
-        email: TEST_IMS_GUID,
-        // no trial_email — paying-customer trial users don't store email
+    describe('PAID-tier trial user record', () => {
+      const trialUserRow = ({
+        organizationId = 'org-123', externalUserId = null, emailId = 'trial@example.com',
+      } = {}) => ({
+        getOrganizationId: () => organizationId,
+        getEmailId: () => emailId,
+        getExternalUserId: sandbox.stub().returns(externalUserId),
+        setExternalUserId: sandbox.stub(),
+        setLastSeenAt: sandbox.stub(),
+        save: sandbox.stub().resolves(),
       });
 
-      const existingUser = {
-        getExternalUserId: sinon.stub().returns(TEST_IMS_GUID),
-        setExternalUserId: sinon.stub(),
-        setLastSeenAt: sinon.stub(),
-        save: sinon.stub().resolves(),
-      };
-      mockTrialUser.findByExternalUserId.resolves(existingUser);
+      const IMS_ORG_ID = 'ABC123@AdobeOrg';
 
-      await util.validateEntitlement(mockOrg, null, 'llmo');
-
-      expect(mockTrialUser.findByExternalUserId).to.have.been.calledWith(TEST_IMS_GUID);
-      expect(mockTrialUser.findByEmailId).to.not.have.been.called;
-      expect(existingUser.setExternalUserId).to.not.have.been.called;
-      expect(existingUser.setLastSeenAt).to.have.been.calledOnceWith(sinon.match.string);
-      expect(existingUser.save).to.have.been.calledOnce;
-    });
-
-    it('should fall back to legacy emailId lookup and backfill externalUserId when '
-      + 'PAID-tier trial user is not found by externalUserId', async () => {
-      const entitlement = {
-        getId: () => 'entitlement-paid',
-        getProductCode: () => 'llmo',
-        getTier: () => 'PAID',
-      };
-      mockTierClient.checkValidEntitlement.resolves({ entitlement });
-      mockAuthInfo.getProfile.returns({
-        trial_email: 'trial@example.com',
-        email: TEST_IMS_GUID,
-      });
-      mockTrialUser.findByExternalUserId.resolves(null);
-
-      const existingUser = {
-        getExternalUserId: sinon.stub().returns(null),
-        setExternalUserId: sinon.stub(),
-        setLastSeenAt: sinon.stub(),
-        save: sinon.stub().resolves(),
-      };
-      mockTrialUser.findByEmailId.resolves(existingUser);
-
-      await util.validateEntitlement(mockOrg, null, 'llmo');
-
-      expect(mockTrialUser.findByEmailId).to.have.been.calledWith('trial@example.com');
-      expect(existingUser.setExternalUserId).to.have.been.calledWith(TEST_IMS_GUID);
-      expect(existingUser.setLastSeenAt).to.have.been.calledOnceWith(sinon.match.string);
-      expect(existingUser.save).to.have.been.calledOnce;
-    });
-
-    it('should not overwrite externalUserId for a legacy PAID-tier user that already has it '
-      + 'set, but still refreshes lastSeenAt', async () => {
-      const entitlement = {
-        getId: () => 'entitlement-paid',
-        getProductCode: () => 'llmo',
-        getTier: () => 'PAID',
-      };
-      mockTierClient.checkValidEntitlement.resolves({ entitlement });
-      mockAuthInfo.getProfile.returns({
-        trial_email: 'trial@example.com',
-        email: TEST_IMS_GUID,
-      });
-      mockTrialUser.findByExternalUserId.resolves(null);
-
-      const existingUser = {
-        getExternalUserId: sinon.stub().returns(EXISTING_IMS_GUID),
-        setExternalUserId: sinon.stub(),
-        setLastSeenAt: sinon.stub(),
-        save: sinon.stub().resolves(),
-      };
-      mockTrialUser.findByEmailId.resolves(existingUser);
-
-      await util.validateEntitlement(mockOrg, null, 'llmo');
-
-      expect(existingUser.setExternalUserId).to.not.have.been.called;
-      expect(existingUser.setLastSeenAt).to.have.been.calledOnceWith(sinon.match.string);
-      expect(existingUser.save).to.have.been.calledOnce;
-    });
-
-    it('should skip trial user lookup for PAID-tier when profile has no email', async () => {
-      const entitlement = {
-        getId: () => 'entitlement-paid',
-        getProductCode: () => 'llmo',
-        getTier: () => 'PAID',
-      };
-      mockTierClient.checkValidEntitlement.resolves({ entitlement });
-
-      mockAuthInfo.getProfile.returns({
-        trial_email: 'trial@example.com',
-        // no email field — neither lookup should be called
+      beforeEach(() => {
+        // Distinct internal and IMS org ids, so passing the wrong one to hasOrganization fails.
+        mockOrg = {
+          getId: () => 'org-123',
+          getImsOrgId: () => IMS_ORG_ID,
+        };
+        mockOrg.constructor = { ENTITY_NAME: 'Organization' };
+        mockAuthInfo.hasOrganization = sandbox.stub().returns(false);
+        mockAuthInfo.hasOrganization.withArgs(IMS_ORG_ID).returns(true);
+        mockTierClient.checkValidEntitlement.resolves({
+          entitlement: { getId: () => 'entitlement-paid', getTier: () => 'PAID' },
+        });
+        mockAuthInfo.getProfile.returns({
+          trial_email: 'trial@example.com',
+          email: TEST_IMS_GUID,
+          first_name: 'John',
+          last_name: 'Doe',
+        });
       });
 
-      await util.validateEntitlement(mockOrg, null, 'llmo');
+      it('refreshes lastSeenAt by IMS user id for an existing user whose token has no trial email', async () => {
+        mockAuthInfo.getProfile.returns({ email: TEST_IMS_GUID });
+        const existingUser = trialUserRow({ externalUserId: TEST_IMS_GUID });
+        mockTrialUser.allByExternalUserId.withArgs(TEST_IMS_GUID).resolves([existingUser]);
 
-      expect(mockTrialUser.findByExternalUserId).to.not.have.been.called;
-      expect(mockTrialUser.findByEmailId).to.not.have.been.called;
-    });
+        await util.validateEntitlement(mockOrg, null, 'llmo');
 
-    it('should do nothing for PAID-tier when neither externalUserId nor legacy emailId '
-      + 'lookup finds a trial user', async () => {
-      const entitlement = {
-        getId: () => 'entitlement-paid',
-        getProductCode: () => 'llmo',
-        getTier: () => 'PAID',
-      };
-      mockTierClient.checkValidEntitlement.resolves({ entitlement });
-      mockAuthInfo.getProfile.returns({
-        trial_email: 'trial@example.com',
-        email: TEST_IMS_GUID,
-      });
-      mockTrialUser.findByExternalUserId.resolves(null);
-      mockTrialUser.findByEmailId.resolves(null);
-
-      await util.validateEntitlement(mockOrg, null, 'llmo');
-
-      expect(mockTrialUser.create).to.not.have.been.called;
-    });
-
-    it('should not look up a trial user for PAID-tier when caller is S2S consumer', async () => {
-      const entitlement = {
-        getId: () => 'entitlement-paid',
-        getProductCode: () => 'llmo',
-        getTier: () => 'PAID',
-      };
-      mockTierClient.checkValidEntitlement.resolves({ entitlement });
-      mockAuthInfo.getProfile.returns({
-        trial_email: 'trial@example.com',
-        email: TEST_IMS_GUID,
-      });
-      mockAuthInfo.isS2SConsumer = sinon.stub().returns(true);
-
-      const existingUser = {
-        getExternalUserId: sinon.stub().returns(null),
-        setExternalUserId: sinon.stub(),
-        setLastSeenAt: sinon.stub(),
-        save: sinon.stub().resolves(),
-      };
-      mockTrialUser.findByExternalUserId.resolves(existingUser);
-      mockTrialUser.findByEmailId.resolves(existingUser);
-
-      await util.validateEntitlement(mockOrg, null, 'llmo');
-
-      expect(mockTrialUser.findByExternalUserId).to.not.have.been.called;
-      expect(mockTrialUser.findByEmailId).to.not.have.been.called;
-      expect(existingUser.setExternalUserId).to.not.have.been.called;
-      expect(existingUser.save).to.not.have.been.called;
-    });
-
-    it('should not throw when PAID-tier lastSeenAt save fails', async () => {
-      const entitlement = {
-        getId: () => 'entitlement-paid',
-        getProductCode: () => 'llmo',
-        getTier: () => 'PAID',
-      };
-      mockTierClient.checkValidEntitlement.resolves({ entitlement });
-      mockAuthInfo.getProfile.returns({
-        email: TEST_IMS_GUID,
+        expect(mockTrialUser.allByExternalUserId).to.have.been.calledOnceWith(TEST_IMS_GUID);
+        expect(existingUser.setLastSeenAt).to.have.been.calledOnceWith(sinon.match.string);
+        expect(existingUser.save).to.have.been.calledOnce;
+        expect(mockTrialUser.allByEmailId).to.not.have.been.called;
+        expect(mockTrialUser.allByOrganizationId).to.not.have.been.called;
+        expect(mockTrialUser.create).to.not.have.been.called;
       });
 
-      const existingUser = {
-        getExternalUserId: sinon.stub().returns(TEST_IMS_GUID),
-        setExternalUserId: sinon.stub(),
-        setLastSeenAt: sinon.stub(),
-        save: sinon.stub().rejects(new Error('DDB throttle')),
-      };
-      mockTrialUser.findByExternalUserId.resolves(existingUser);
+      it('refreshes lastSeenAt on the row found by externalUserId in this organization', async () => {
+        const existingUser = trialUserRow({ externalUserId: TEST_IMS_GUID });
+        mockTrialUser.allByExternalUserId.withArgs(TEST_IMS_GUID).resolves([existingUser]);
 
-      await expect(util.validateEntitlement(mockOrg, null, 'llmo')).to.not.be.rejected;
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(mockTrialUser.allByEmailId).to.not.have.been.called;
+        expect(existingUser.setExternalUserId).to.not.have.been.called;
+        expect(existingUser.setLastSeenAt).to.have.been.calledOnceWith(sinon.match.string);
+        expect(existingUser.save).to.have.been.calledOnce;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('ignores rows that belong to other organizations and creates one for this organization', async () => {
+        const otherOrgUser = trialUserRow({ organizationId: 'org-other', externalUserId: TEST_IMS_GUID });
+        mockTrialUser.allByExternalUserId.resolves([otherOrgUser]);
+        mockTrialUser.allByEmailId.resolves([trialUserRow({ organizationId: 'org-other' })]);
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(otherOrgUser.save).to.not.have.been.called;
+        expect(mockTrialUser.create).to.have.been.calledOnceWith(sinon.match({
+          organizationId: 'org-123',
+          externalUserId: TEST_IMS_GUID,
+          emailId: 'trial@example.com',
+        }));
+      });
+
+      it('falls back to the legacy email row in this organization and backfills externalUserId', async () => {
+        const existingUser = trialUserRow();
+        mockTrialUser.allByEmailId.withArgs('trial@example.com').resolves([existingUser]);
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(existingUser.setExternalUserId).to.have.been.calledWith(TEST_IMS_GUID);
+        expect(existingUser.setLastSeenAt).to.have.been.calledOnceWith(sinon.match.string);
+        expect(existingUser.save).to.have.been.calledOnce;
+        expect(mockTrialUser.allByOrganizationId).to.not.have.been.called;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('matches a legacy row whose stored email differs only in case instead of duplicating it', async () => {
+        const existingUser = trialUserRow({ emailId: 'Trial@Example.COM' });
+        mockTrialUser.allByOrganizationId.withArgs('org-123').resolves([
+          trialUserRow({ emailId: 'someone-else@example.com' }),
+          existingUser,
+        ]);
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(mockTrialUser.allByEmailId).to.have.been.calledWith('trial@example.com');
+        expect(existingUser.setExternalUserId).to.have.been.calledWith(TEST_IMS_GUID);
+        expect(existingUser.save).to.have.been.calledOnce;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('keeps a different externalUserId on a case-insensitive match, refreshing lastSeenAt without creating', async () => {
+        const existingUser = trialUserRow({ emailId: 'Trial@Example.COM', externalUserId: EXISTING_IMS_GUID });
+        mockTrialUser.allByOrganizationId.withArgs('org-123').resolves([existingUser]);
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(existingUser.setExternalUserId).to.not.have.been.called;
+        expect(existingUser.setLastSeenAt).to.have.been.calledOnceWith(sinon.match.string);
+        expect(existingUser.save).to.have.been.calledOnce;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('does not overwrite an existing externalUserId on the legacy email row, but refreshes lastSeenAt', async () => {
+        const existingUser = trialUserRow({ externalUserId: EXISTING_IMS_GUID });
+        mockTrialUser.allByEmailId.resolves([existingUser]);
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(existingUser.setExternalUserId).to.not.have.been.called;
+        expect(existingUser.setLastSeenAt).to.have.been.calledOnceWith(sinon.match.string);
+        expect(existingUser.save).to.have.been.calledOnce;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('creates a REGISTERED row with the real email when the user has none in this organization', async () => {
+        await util.validateEntitlement(mockOrg, null, 'LLMO');
+
+        expect(mockTrialUser.create).to.have.been.calledOnce;
+        const [record] = mockTrialUser.create.firstCall.args;
+        expect(record).to.include({
+          organizationId: 'org-123',
+          externalUserId: TEST_IMS_GUID,
+          emailId: 'trial@example.com',
+          firstName: 'John',
+          lastName: 'Doe',
+          status: 'registered',
+        });
+        expect(record.lastSeenAt).to.be.a('string');
+        expect(mockAuthInfo.hasOrganization).to.have.been.calledWith(IMS_ORG_ID);
+      });
+
+      it('creates a row for a PLG LLMO member as for PAID (FR-PLG-11)', async () => {
+        mockTierClient.checkValidEntitlement.resolves({
+          entitlement: { getId: () => 'entitlement-plg', getTier: () => 'PLG' },
+        });
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(mockTrialUser.create).to.have.been.calledOnceWith(sinon.match({
+          organizationId: 'org-123',
+          externalUserId: TEST_IMS_GUID,
+          emailId: 'trial@example.com',
+        }));
+      });
+
+      it('does not deny access when the indexed membership lookup fails', async () => {
+        mockTrialUser.allByExternalUserId.rejects(new Error('PostgREST unavailable'));
+
+        await expect(util.validateEntitlement(mockOrg, null, 'llmo')).to.not.be.rejected;
+        expect(mockTrialUser.allByExternalUserId).to.have.been.calledOnce;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('does not deny access when the organization scan fails', async () => {
+        mockTrialUser.allByOrganizationId.rejects(new Error('PostgREST unavailable'));
+
+        await expect(util.validateEntitlement(mockOrg, null, 'llmo')).to.not.be.rejected;
+        expect(mockTrialUser.allByOrganizationId).to.have.been.calledOnce;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('does not create a row or scan the organization for a non-LLMO product', async () => {
+        await util.validateEntitlement(mockOrg, null, 'ASO');
+
+        expect(mockTrialUser.allByOrganizationId).to.not.have.been.called;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('does not create a row or scan the organization for a caller outside it (delegated access)', async () => {
+        mockAuthInfo.hasOrganization.withArgs(IMS_ORG_ID).returns(false);
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(mockAuthInfo.hasOrganization).to.have.been.calledWith(IMS_ORG_ID);
+        expect(mockTrialUser.allByOrganizationId).to.not.have.been.called;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('does not create a row when the token has no trial email', async () => {
+        mockAuthInfo.getProfile.returns({ email: TEST_IMS_GUID });
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(mockTrialUser.allByEmailId).to.not.have.been.called;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('skips the trial user lookup when the profile has no IMS user id', async () => {
+        mockAuthInfo.getProfile.returns({ trial_email: 'trial@example.com' });
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(mockTrialUser.allByExternalUserId).to.not.have.been.called;
+        expect(mockTrialUser.allByEmailId).to.not.have.been.called;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('does not look up or create a trial user for an S2S consumer', async () => {
+        mockAuthInfo.isS2SConsumer = sandbox.stub().returns(true);
+
+        await util.validateEntitlement(mockOrg, null, 'llmo');
+
+        expect(mockTrialUser.allByExternalUserId).to.not.have.been.called;
+        expect(mockTrialUser.allByEmailId).to.not.have.been.called;
+        expect(mockTrialUser.create).to.not.have.been.called;
+      });
+
+      it('does not deny access when saving lastSeenAt fails', async () => {
+        const existingUser = trialUserRow({ externalUserId: TEST_IMS_GUID });
+        existingUser.save.rejects(new Error('DDB throttle'));
+        mockTrialUser.allByExternalUserId.resolves([existingUser]);
+
+        await expect(util.validateEntitlement(mockOrg, null, 'llmo')).to.not.be.rejected;
+        expect(existingUser.save).to.have.been.calledOnce;
+      });
+
+      it('does not deny access when creating the row fails (e.g. concurrent insert)', async () => {
+        mockTrialUser.create.rejects(new Error('duplicate key value violates unique constraint'));
+
+        await expect(util.validateEntitlement(mockOrg, null, 'llmo')).to.not.be.rejected;
+        expect(mockTrialUser.create).to.have.been.calledOnce;
+      });
     });
   });
 

@@ -11,9 +11,13 @@
  */
 
 import { expect } from 'chai';
+import { createDelegatedUserToken } from '../auth.js';
+import { createHttpClient } from '../http-client.js';
 import {
   ORG_1_ID,
   ORG_2_ID,
+  ORG_3_ID,
+  SITE_1_ID,
   NON_EXISTENT_ORG_ID,
   TRIAL_USER_1_ID,
   TRIAL_USER_2_ID,
@@ -32,9 +36,58 @@ const NON_EXISTENT_TRIAL_USER_ID = 'c9999999-9999-4999-b999-999999999999';
  *
  * @param {() => object} getHttpClient - Getter returning the initialized HTTP client
  * @param {() => Promise<void>} resetData - Truncates all data and re-seeds baseline
+ * @param {{ getContext: () => { baseUrl: string, tokens: object } }} options - Harness
+ *   context, used to sign in with a custom persona.
  */
-export default function trialUsersTests(getHttpClient, resetData) {
+export default function trialUsersTests(getHttpClient, resetData, { getContext }) {
   describe('Trial Users', () => {
+    // LLMO-9784: a member's trial_users row is created on LLMO access. The delegatedUser
+    // persona's own tenant is ORG_3, the only PAID LLMO org; its seeded row (TRIAL_USER_2)
+    // is in ORG_1, so it has no ORG_3 row until it uses the product there.
+    describe('trial user row created on LLMO access', () => {
+      const LLMO = { 'x-product': 'LLMO' };
+      const rowsFor = async (http, orgId, email) => {
+        const res = await http.admin.get(`/organizations/${orgId}/trial-users`);
+        expect(res.status).to.equal(200);
+        return res.body.filter((user) => user.emailId === email);
+      };
+
+      beforeEach(() => resetData());
+
+      it('creates one REGISTERED row for a paid LLMO org member, with the real email', async () => {
+        const http = getHttpClient();
+        expect(await rowsFor(http, ORG_3_ID, 'test-delegate@example.com')).to.have.lengthOf(0);
+
+        // Any org-level LLMO request runs the entitlement check; its own result is irrelevant.
+        await http.delegatedUser.get(`/v2/orgs/${ORG_3_ID}/custom-views`, LLMO);
+        await http.delegatedUser.get(`/v2/orgs/${ORG_3_ID}/custom-views`, LLMO);
+
+        const rows = await rowsFor(http, ORG_3_ID, 'test-delegate@example.com');
+        expect(rows).to.have.lengthOf(1);
+        expect(rows[0]).to.include({
+          organizationId: ORG_3_ID,
+          externalUserId: 'test-delegate@example.com',
+          status: 'REGISTERED',
+          firstName: 'Test',
+          lastName: 'Delegate',
+        });
+      });
+
+      it('creates no row in the customer org for a delegated (agency) caller', async () => {
+        const email = 'agency-without-row@example.com';
+        const { baseUrl, tokens } = getContext();
+        const token = await createDelegatedUserToken({ trialEmail: email });
+        const { user: agency } = createHttpClient(baseUrl, { ...tokens, user: token });
+        const http = getHttpClient();
+
+        // Delegated access to ORG_1's SITE_1 (seeded active LLMO grant from ORG_3).
+        const res = await agency.get(`/sites/${SITE_1_ID}/llmo/config`, LLMO);
+
+        expect(res.status).to.equal(200);
+        expect(await rowsFor(http, ORG_1_ID, email)).to.have.lengthOf(0);
+      });
+    });
+
     describe('GET /organizations/:organizationId/trial-users', () => {
       before(() => resetData());
 

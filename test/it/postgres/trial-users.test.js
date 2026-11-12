@@ -14,4 +14,4 @@ import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
 import trialUsersTests from '../shared/tests/trial-users.js';
 
-trialUsersTests(() => ctx.httpClient, resetPostgres);
+trialUsersTests(() => ctx.httpClient, resetPostgres, { getContext: () => ctx });

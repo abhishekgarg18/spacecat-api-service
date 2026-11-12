@@ -28,6 +28,7 @@ import { TrialUser as TrialUserModel } from '@adobe-aem-sites/spacecat-shared-da
 
 import { TrialUserDto } from '../dto/trial-user.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { findCallerTrialUser } from '../support/trial-user-lookup.js';
 import { requireOrgCapability } from '../support/org-capability-gate.js';
 import { CAP_TRIAL_USER_READ } from '../routes/capability-constants.js';
 
@@ -196,7 +197,10 @@ function TrialUsersController(ctx) {
     }
 
     try {
-      const trialUser = await TrialUser.findByEmailId(email);
+      const trialUser = await findCallerTrialUser(TrialUser, {
+        imsUserId: context.attributes.authInfo.getProfile()?.email,
+        email,
+      });
       if (!trialUser) {
         return notFound('Trial user not found');
       }
@@ -236,7 +240,10 @@ function TrialUsersController(ctx) {
     }
 
     try {
-      const trialUser = await TrialUser.findByEmailId(email);
+      const trialUser = await findCallerTrialUser(TrialUser, {
+        imsUserId: context.attributes.authInfo.getProfile()?.email,
+        email,
+      });
       if (!trialUser) {
         return notFound('Trial user not found');
       }

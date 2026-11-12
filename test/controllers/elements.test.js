@@ -5391,7 +5391,7 @@ describe('ElementsController', () => {
             getProfile: () => scenario.profile ?? {},
           });
           ctx.dataAccess.TrialUser = {
-            findByEmailId: sandbox.stub().resolves({}),
+            allByEmailId: sandbox.stub().resolves([{ getOrganizationId: () => ORG_ID }]),
             create: sandbox.stub(),
           };
           sandbox.stub(TierClient, 'createForOrg').returns({
@@ -5414,7 +5414,7 @@ describe('ElementsController', () => {
           }
           expect(ctx.dataAccess.TrialUser.create).not.to.have.been.called;
           if (!scenario.profile?.trial_email) {
-            expect(ctx.dataAccess.TrialUser.findByEmailId).not.to.have.been.called;
+            expect(ctx.dataAccess.TrialUser.allByEmailId).not.to.have.been.called;
           }
         });
       });

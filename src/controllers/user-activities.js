@@ -25,6 +25,7 @@ import {
 import { TrialUserActivity as TrialUserActivityModel, Entitlement as EntitlementModel, TrialUser as TrialUserModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { UserActivityDto } from '../dto/user-activity.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { findCallerTrialUser } from '../support/trial-user-lookup.js';
 
 /**
  * UserActivities controller. Provides methods to read and create user activities.
@@ -163,8 +164,11 @@ function UserActivitiesController(ctx) {
         return badRequest('User\'s trial email not found');
       }
 
-      // Find the trial user by email
-      const trialUser = await TrialUser.findByEmailId(authInfo.getProfile().trial_email);
+      const trialUser = await findCallerTrialUser(TrialUser, {
+        imsUserId: authInfo.getProfile().email,
+        email: authInfo.getProfile().trial_email,
+        organizationId: site.getOrganizationId(),
+      });
       if (!trialUser) {
         return notFound('Trial user not found for the authenticated user');
       }

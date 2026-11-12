@@ -51,6 +51,20 @@ function isAnonymous(endpoint) {
 const isProfileAdmin = (authInfo) => authInfo.isAdmin?.() === true;
 
 /**
+ * The trial_users row created for a member on first access to an organization (FREE_TRIAL and
+ * paid LLMO tiers). emailId is the human-readable email; externalUserId is the IMS user id.
+ */
+const newTrialUserRecord = (profile, organizationId) => ({
+  emailId: profile.trial_email,
+  firstName: profile.first_name || '-',
+  lastName: profile.last_name || '-',
+  organizationId,
+  status: TrialUserModel.STATUSES.REGISTERED,
+  externalUserId: profile.email,
+  lastSeenAt: new Date().toISOString(),
+});
+
+/**
  * Identity types that may hold admin access, each with the verified claim it must present
  * (LLMO-8161 / VULN-40054). A type missing here is never admin. Adding a type is a security
  * change: it needs a positively verified admin claim, not just a credential type.
@@ -581,31 +595,37 @@ export default class AccessControlUtil {
     }
 
     const isS2SConsumer = this.authInfo?.isS2SConsumer?.() === true;
+    const inOrg = (users) => (users || [])
+      .filter((user) => user.getOrganizationId() === org.getId());
+    // Only the org's own members get a trial_users row: delegated (cross-org) callers must not
+    // join the customer's member list or digest recipients.
+    const isOwnOrgMember = () => this.authInfo.hasOrganization?.(org.getImsOrgId()) === true;
     if (entitlement.getTier() === EntitlementModel.TIERS.FREE_TRIAL && !isS2SConsumer) {
       const profile = this.authInfo.getProfile?.();
       if (typeof profile?.trial_email !== 'string' || !profile.trial_email.trim()) {
         throw new EntitlementDenialError('Missing trial identity for organization');
       }
-      const trialUser = await this.TrialUser.findByEmailId(profile.trial_email);
+      try {
+        // Rows are per organization: a row in another org (e.g. the user's paid org) must not
+        // stop this org from getting its own member row.
+        const [trialUser] = inOrg(await this.TrialUser.allByEmailId(profile.trial_email));
 
-      if (!trialUser) {
-        await this.TrialUser.create({
-          emailId: profile.trial_email,
-          firstName: profile.first_name || '-',
-          lastName: profile.last_name || '-',
+        if (!trialUser && isOwnOrgMember()) {
+          await this.TrialUser.create(newTrialUserRecord(profile, org.getId()));
+        }
+      } catch (err) {
+        // Bookkeeping only, as on the paid path: e.g. a concurrent first request won the
+        // UNIQUE (organization_id, email_id) insert. Never deny access over it.
+        this.log?.warn('[AccessControl] trial user lookup or create failed; continuing', {
           organizationId: org.getId(),
-          status: TrialUserModel.STATUSES.REGISTERED,
-          externalUserId: profile.email,
-          lastSeenAt: new Date().toISOString(),
+          error: err.message,
         });
       }
-    // lastSeenAt refresh (plus a lazy one-time externalUserId backfill) for PAID/PLG-tier
-    // (Brandalf) trial users. Paying-customer trial users are looked up by externalUserId —
-    // unlike FREE_TRIAL users, email is not stored for them
-    // (@adobe-aem-sites/spacecat-shared-data-access
-    // 4.19.0 added the findByExternalUserId index for this). We fall back to the legacy
-    // emailId lookup (and backfill externalUserId from it) for PAID/PLG trial users created
-    // via the older email-invite flow, before that support existed.
+    // PAID/PLG-tier (Brandalf) trial users: find this user's row in THIS organization, refresh
+    // lastSeenAt (lazily backfilling externalUserId on legacy email-invite rows), and create
+    // the row for LLMO when it is missing (LLMO-9784, FR-PLG-11). The row is the org membership
+    // record that the Collaboration page lists and the weekly digest mails, and invites no
+    // longer create it.
     // NOTE: profile.email is an IMS user GUID (e.g. GUID@hexOrgId.e), not an RFC-5322 address,
     // and doubles as externalUserId. profile.trial_email is the human-readable email used as
     // the legacy DB row selector. Both claims refer to the same identity and are attested by
@@ -614,15 +634,32 @@ export default class AccessControlUtil {
       const profile = this.authInfo.getProfile?.();
       if (profile?.email) {
         try {
-          let trialUser = await this.TrialUser.findByExternalUserId(profile.email);
+          const organizationId = org.getId();
+          const trialEmail = hasText(profile.trial_email) ? profile.trial_email : null;
+          const mayCreate = trialEmail !== null
+            && productCode?.toUpperCase?.() === EntitlementModel.PRODUCT_CODES.LLMO
+            && isOwnOrgMember();
 
-          if (!trialUser && profile.trial_email) {
-            trialUser = await this.TrialUser.findByEmailId(profile.trial_email);
+          let [trialUser] = inOrg(await this.TrialUser.allByExternalUserId(profile.email));
+
+          if (!trialUser && trialEmail) {
+            [trialUser] = inOrg(await this.TrialUser.allByEmailId(trialEmail));
+            // Legacy rows are keyed by the email the inviter typed, whose case can differ from
+            // the IMS email. Before creating, scan the org's rows case-insensitively so the same
+            // person does not get a second row. Only callers who would get a row pay for the
+            // scan. It normally runs once per user and org, because the row is then backfilled
+            // or created and matched by IMS user id; it repeats when the matched row already
+            // holds a different IMS user id (never overwritten) or while save/create fails.
+            if (!trialUser && mayCreate) {
+              const normalizedEmail = trialEmail.toLowerCase();
+              trialUser = (await this.TrialUser.allByOrganizationId(organizationId))
+                .find((user) => user.getEmailId()?.toLowerCase() === normalizedEmail);
+            }
             if (trialUser && !trialUser.getExternalUserId()) {
               trialUser.setExternalUserId(profile.email);
               this.log?.info('[AccessControl] Backfilled externalUserId for PAID-tier user', {
-                trialEmail: profile.trial_email,
-                organizationId: org.getId(),
+                trialEmail,
+                organizationId,
               });
             }
           }
@@ -630,6 +667,11 @@ export default class AccessControlUtil {
           if (trialUser) {
             trialUser.setLastSeenAt(new Date().toISOString());
             await trialUser.save();
+          } else if (mayCreate) {
+            await this.TrialUser.create(newTrialUserRecord(profile, organizationId));
+            this.log?.info('[AccessControl] Created trial user record for PAID-tier user', {
+              organizationId,
+            });
           }
         } catch (err) {
           this.log?.warn('[AccessControl] trial user update failed; continuing', {

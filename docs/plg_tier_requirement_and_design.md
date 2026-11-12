@@ -87,7 +87,7 @@ Two new entitlement tiers with distinct roles:
 | FR-PLG-08 | No existing FREE_TRIAL or PAID entitlement behavior shall be modified. |
 | FR-PLG-09 | `getIsSummitPlgEnabled` shall return `true` only for PLG-tier sites (not FREE_TRIAL). |
 | FR-PLG-10 | PLG-tier sites shall pass `validateEntitlement` checks for LLMO and product-gated endpoints. |
-| FR-PLG-11 | PLG-tier entitlement validation shall NOT trigger `TrialUser` creation (unlike FREE_TRIAL). PLG users are not trial users. |
+| FR-PLG-11 | For LLMO, PLG-tier entitlement validation shall create the caller's `TrialUser` membership row in the accessed organization when it is missing, exactly as for PAID: own-organization, non-S2S members with a trial email only, never delegated callers. The row is the organization membership record (Collaboration member list, weekly digest recipients, email preferences), not a trial. ASO PLG access does not create one. (Amended by LLMO-9784; previously PLG never created a row.) |
 
 #### PRE_ONBOARD Tier
 
@@ -138,7 +138,7 @@ Two new entitlement tiers with distinct roles:
   Customer-facing?   │   YES    │   YES    │   YES    │      NO        │
   Worker-visible?    │   YES    │   YES    │   YES    │      YES       │
   isSummitPlgEnabled │   NO     │   NO     │   YES    │      NO        │
-  TrialUser created? │   YES    │   NO     │   NO     │      NO        │
+  TrialUser created? │   YES    │LLMO only │LLMO only │      NO        │
   Revocable?         │   YES    │ via admin│   YES    │      YES       │
   Upgradable to PAID │   YES    │    —     │   YES    │      YES       │
   Upgradable to F_T  │    —     │    NO    │   YES    │      YES       │
@@ -198,7 +198,7 @@ createEntitlement('PRE_ONBOARD')
                   │
                   ├──▶ API: LLMO endpoints — validateEntitlement()
                   │         → tier=PLG → allowed ✓
-                  │         → TrialUser NOT created (PLG users are not trial users)
+                  │         → TrialUser membership row created if missing (LLMO, own-org member; FR-PLG-11)
                   │
                   ├──▶ (Optional) Upgrade to FREE_TRIAL
                   │         createEntitlement('FREE_TRIAL')
@@ -377,7 +377,7 @@ This means:
 
 **No code change required.** The existing guard checks `CUSTOMER_VISIBLE_TIERS.includes(entitlement.getTier())`. With PLG added to the allow-list (5.3.1), PLG-tier sites pass this check automatically. PRE_ONBOARD-tier sites fail the check and receive a 403 response.
 
-The `TrialUser` creation block that fires for `FREE_TRIAL` does not fire for `PLG` — this is correct and intentional per FR-PLG-11. PLG users are not trial users.
+Per FR-PLG-11 (amended by LLMO-9784), the PAID/PLG branch looks the caller's `TrialUser` row up within the accessed organization and, for LLMO, creates it when missing for own-organization, non-S2S members with a trial email, the same as for PAID. PLG users are still not trial users: the row is their organization membership record, which the Collaboration page lists and the weekly digest mails.
 
 #### 5.3.4 Other Guard Paths — No Code Changes
 
@@ -394,7 +394,7 @@ The `TrialUser` creation block that fires for `FREE_TRIAL` does not fire for `PL
 |---|---|
 | `getIsSummitPlgEnabled` tests (utils) | PLG → `true`; FREE_TRIAL → `false`; PRE_ONBOARD → `false` |
 | `filterSitesForProductCode` tests | PLG → returns enrolled sites; PRE_ONBOARD → returns empty array |
-| `validateEntitlement` tests (access-control-util) | PLG → passes (no UnauthorizedProductError); TrialUser NOT created for PLG; PRE_ONBOARD → throws UnauthorizedProductError |
+| `validateEntitlement` tests (access-control-util) | PLG → passes (no UnauthorizedProductError); LLMO TrialUser membership row created for a PLG own-org member without one, as for PAID; PRE_ONBOARD → throws UnauthorizedProductError |
 | `resolveSite` tests | PLG → 200 with `isSummitPlgEnabled: true`; PRE_ONBOARD → 404 |
 | `getSitesForOrganization` tests | PLG → sites included; PRE_ONBOARD → sites excluded |
 | Transition test | PRE_ONBOARD site invisible → `createEntitlement('PLG')` → same site becomes visible with `isSummitPlgEnabled = true` |
@@ -441,7 +441,7 @@ After all changes are deployed end-to-end:
 | `GET /sites-resolve` with imsOrg of PLG org | 200 — site returned with `isSummitPlgEnabled: true` |
 | `GET /organizations/:id/sites` for PLG org | PLG sites included in list |
 | `GET /organizations/:id/sites` with delegated PLG org | PLG org's sites included in merged list |
-| LLMO endpoint (`GET /sites/:id/llmo/config`) for PLG site | 200 — access granted; TrialUser NOT created |
+| LLMO endpoint (`GET /sites/:id/llmo/config`) for PLG site | 200 — access granted; TrialUser membership row created for an own-org member without one |
 | `GET /sites-resolve` with siteId of PRE_ONBOARD site | 404 (PRE_ONBOARD is not customer-visible) |
 | `GET /sites-resolve` with orgId of PRE_ONBOARD org | 404 |
 | `GET /organizations/:id/sites` for PRE_ONBOARD org | `[]` (empty sites list) |
@@ -497,7 +497,7 @@ After all changes are deployed end-to-end:
 | 3.3 | Bump `@adobe-aem-sites/spacecat-shared-data-access` and `@adobe-aem-sites/spacecat-shared-tier-client` | Points to Phase 2 versions |
 | 3.4 | Update unit tests for `getIsSummitPlgEnabled` | PLG → true; FREE_TRIAL → false; PRE_ONBOARD → false |
 | 3.5 | Update unit tests for `filterSitesForProductCode` | PLG → enrolled sites; PRE_ONBOARD → empty |
-| 3.6 | Update unit tests for `validateEntitlement` | PLG passes (no TrialUser); PRE_ONBOARD → 403 |
+| 3.6 | Update unit tests for `validateEntitlement` | PLG passes (LLMO membership row as for PAID); PRE_ONBOARD → 403 |
 | 3.7 | Add PRE_ONBOARD tests to confirm invisibility | PRE_ONBOARD sites return 404/403/[] |
 
 ### Phase 4 — plg-onboarding.js (deferred)
@@ -529,4 +529,4 @@ After all changes are deployed end-to-end:
 | OQ-1 | `createEntitlement()` currently hardcodes `llmo_trial_prompts: 200` for all new entitlements. Should PLG and PRE_ONBOARD entitlements receive different quotas, or should PRE_ONBOARD be created with null quotas (since the site is not yet customer-visible)? | Product |
 | OQ-2 | Should `GET /organizations/:id` (the org detail endpoint, not sites) expose the entitlement tier to callers? If so, should PRE_ONBOARD be filtered or visible? | API/product |
 | OQ-3 | Should activity records (`createActivityForSite`) be suppressed for PRE_ONBOARD-tier sites, or is recording activity for internal/pre-provisioning sites acceptable? PLG-tier activity records are now expected since sites are customer-visible. | Product |
-| OQ-4 | Product to ratify FR-PLG-11: confirm that PLG-tier sites should NOT trigger `TrialUser` creation in `validateEntitlement` (current implementation already skips it). | Product |
+| OQ-4 | ~~Product to ratify FR-PLG-11: confirm that PLG-tier sites should NOT trigger `TrialUser` creation in `validateEntitlement`.~~ Resolved by LLMO-9784: PLG and PAID LLMO members get their membership row on access so they can receive the weekly digest and manage email preferences; FR-PLG-11 amended. | Product |

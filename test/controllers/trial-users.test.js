@@ -154,6 +154,8 @@ describe('Trial User Controller', () => {
       .stub()
       .resolves(mockTrialUsers);
     mockDataAccess.TrialUser.allByEmailId = sandbox.stub().resolves([]);
+    mockDataAccess.TrialUser.findByEmailId = sandbox.stub().resolves(null);
+    mockDataAccess.TrialUser.findByExternalUserId = sandbox.stub().resolves(null);
     mockDataAccess.Organization.findById = sandbox.stub().resolves(mockOrganization);
 
     // Store references to the mock instance for test manipulation
@@ -784,6 +786,31 @@ describe('Trial User Controller', () => {
       const result = await trialUserController.getEmailPreferences(context);
       expect(result.status).to.equal(500);
     });
+    it('finds the row by IMS user id before the exact email match', async () => {
+      const rowByImsId = {
+        ...mockTrialUser,
+        getMetadata: () => ({ emailPreferences: { weeklyDigest: false } }),
+      };
+      mockDataAccess.TrialUser.findByExternalUserId
+        .withArgs('GUID@ims-org.e').resolves(rowByImsId);
+
+      const context = {
+        dataAccess: mockDataAccess,
+        log: mockLogger,
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ trial_email: 'John.Doe@Example.com', email: 'GUID@ims-org.e' })
+            .withAuthenticated(true),
+        },
+      };
+
+      const result = await trialUserController.getEmailPreferences(context);
+
+      expect(result.status).to.equal(200);
+      expect((await result.json()).emailPreferences).to.deep.equal({ weeklyDigest: false });
+      expect(mockDataAccess.TrialUser.findByEmailId).to.not.have.been.called;
+    });
   });
 
   describe('updateEmailPreferences', () => {
@@ -815,6 +842,37 @@ describe('Trial User Controller', () => {
       const body = await result.json();
       expect(body.emailPreferences.weeklyDigest).to.equal(false);
       expect(mockTrialUserForUpdate.save).to.have.been.called;
+    });
+
+    it('updates the row found by IMS user id when the exact email does not match', async () => {
+      const savedMetadata = {};
+      const rowByImsId = {
+        ...mockTrialUser,
+        getMetadata: () => savedMetadata,
+        setMetadata: (meta) => { Object.assign(savedMetadata, meta); },
+        save: sandbox.stub().resolves(),
+      };
+      mockDataAccess.TrialUser.findByExternalUserId
+        .withArgs('GUID@ims-org.e').resolves(rowByImsId);
+
+      const context = {
+        data: { weeklyDigest: false },
+        dataAccess: mockDataAccess,
+        log: mockLogger,
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ trial_email: 'John.Doe@Example.com', email: 'GUID@ims-org.e' })
+            .withAuthenticated(true),
+        },
+      };
+
+      const result = await trialUserController.updateEmailPreferences(context);
+
+      expect(result.status).to.equal(200);
+      expect(savedMetadata.emailPreferences).to.deep.equal({ weeklyDigest: false });
+      expect(rowByImsId.save).to.have.been.calledOnce;
+      expect(mockDataAccess.TrialUser.findByEmailId).to.not.have.been.called;
     });
 
     it('should handle validation and error cases', async () => {
