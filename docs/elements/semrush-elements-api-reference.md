@@ -624,7 +624,7 @@ rate limit, an internal error) keeps its `mapError` response.
 | `BRAND_CLAIMS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed `ba1264b1` response body read before the transport cancels and fails with 502 |
 | `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES` | Optional environment override; default 24 MiB | Bound on the sum of the per-model `PROMPTS_BY_TOPIC` bodies read for one all-models or multi-model Prompt Rankings request; the model whose body crosses it fails the request with 502 `responseTooLarge` |
 | `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed Prompt Rankings `PROMPTS_BY_TOPIC` response body read per call (one call per model for all-models requests) before the transport cancels and fails with 502 `responseTooLarge` |
-| `BRAND_CLAIMS_MAX_OUTBOUND_BYTES` | Optional environment override; default 5 MiB | Maximum serialized Brand Claims API envelope before the controller fails with 502 |
+| `BRAND_CLAIMS_MAX_OUTBOUND_BYTES` | Optional environment override; default 5 MiB | Maximum Brand Claims API envelope measured as serialized UTF-8 bytes before response compression; exceeding it fails with 502 |
 
 Except for Brand Claims responses, the Elements transport reuses the same `SEMRUSH_PROJECTS_BASE_URL` already configured for the Serenity (prompts/markets) transport for regular callers. S2S consumers (see [S2S Elements Access](#s2s-elements-access) below) use a different upstream gateway and credential entirely.
 
@@ -639,6 +639,13 @@ Enterprise credentials, `grant_type=client_credentials` and explicit
 `POST https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0/workspaces/{workspaceId}/products/ai/elements/{elementId}/data`,
 a Bearer token and the unchanged bare payload, not `{ "render_data": payload }`.
 No caller IMS exchange or legacy/PLG credential fallback occurs on that path.
+Latest discovery probes one row per owned project to select the execution date,
+then collects run IDs from full response pages of at most 250 rows. This internal
+page size is independent of the dated GET endpoint's default and maximum of 500.
+The 250-row size is a heuristic to reduce payload pressure, not a measured guarantee
+that a page fits the upstream byte cap. Smaller pages require more sequential calls;
+discovery must satisfy both its 20,000-row cap and its shared 25-second budget
+(including date probes), so latency can exhaust the time budget before the row cap.
 HEAD uses the existing prompt-usage snapshot instead of this element; its refresh
 uses the same Enterprise OAuth credentials with product `seo`. See [Serenity architecture](../serenity.md#architecture) for token
 lifetime, timeout and failure behavior.

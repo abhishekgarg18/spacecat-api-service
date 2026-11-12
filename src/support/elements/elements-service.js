@@ -254,6 +254,8 @@ const BRAND_CLAIMS_MAX_RETRIES = 0;
 const BRAND_CLAIMS_DISCOVERY_MAX_PROJECTS = 100;
 const BRAND_CLAIMS_DISCOVERY_BUDGET_MS = 25_000;
 export const BRAND_CLAIMS_DISCOVERY_CONCURRENCY = 4;
+// Smaller pages reduce payload pressure but spend more of the shared deadline on round trips.
+const BRAND_CLAIMS_DISCOVERY_PAGE_SIZE = 250;
 const BRAND_CLAIMS_DISCOVERY_MAX_ROWS = 20_000;
 const BRAND_CLAIMS_DISCOVERY_DATE_TOLERANCE_MS = 86_400_000;
 const URL_INSPECTOR_MAX_TREND_WEEKS = 8;
@@ -982,7 +984,11 @@ export function createElementsService(transport, log) {
       do {
         // eslint-disable-next-line no-await-in-loop -- Each offset depends on the preceding page.
         const result = await service.getResponseFeed(workspaceId, {
-          date, offset, maxUpstreamBytes, timeoutMs: remaining(),
+          date,
+          offset,
+          pageSize: BRAND_CLAIMS_DISCOVERY_PAGE_SIZE,
+          maxUpstreamBytes,
+          timeoutMs: remaining(),
         });
         if (result.page.rowCount > BRAND_CLAIMS_DISCOVERY_MAX_ROWS
           || (expectedCount !== undefined && result.page.rowCount !== expectedCount)) {
