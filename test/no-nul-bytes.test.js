@@ -26,13 +26,11 @@ const REGULAR_BLOB_MODES = new Set(['100644', '100755']);
 // Extensions whose contents are legitimately binary. A denylist rather than a
 // text allowlist on purpose: an unlisted binary type fails loudly and gets added
 // here, whereas an unlisted *text* type would be silently unguarded — which is
-// the failure mode this test exists to prevent. `.onnx` is the text embedder's
-// quantized model under static/ (a binary protobuf, so it contains NUL bytes).
+// the failure mode this test exists to prevent. Nothing tracked today matches.
 const BINARY_EXTENSIONS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.ico', '.webp', '.avif', '.pdf',
   '.woff', '.woff2', '.ttf', '.otf', '.eot',
   '.zip', '.gz', '.tgz', '.br', '.xlsx',
-  '.onnx',
 ]);
 
 /**

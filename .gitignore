@@ -28,7 +28,6 @@ scripts/*
 !scripts/serenity-intent-eval.mjs
 !scripts/serenity-intent-reclassify.mjs
 !scripts/serenity-job-runner-ops.mjs
-!scripts/fetch-abv-text-embedder-model.mjs
 !scripts/serenity-retype-backfill.mjs
 !scripts/serenity-tag-flag-migration.mjs
 !scripts/verify-dev-e2e.mjs
@@ -39,6 +38,3 @@ mcp-server.log
 
 # oh-my-claudecode workspace state (per-developer, never commit)
 .omc/
-
-# ABV text embedder model files (fetched by scripts/fetch-abv-text-embedder-model.mjs)
-static/abv-text-embedder/model/

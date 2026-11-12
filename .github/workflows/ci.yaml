@@ -28,12 +28,6 @@ on:
         type: choice
         options: [dev, stage, prod]
         default: dev
-      component:
-        description: 'Second Lambda to deploy (abv-text-embedder: dev only, until its infra lands)'
-        required: false
-        type: choice
-        options: [worker, abv-text-embedder]
-        default: worker
 
 jobs:
   # The reusable CI runs on both `push` and `pull_request`, so for an open PR its
@@ -227,7 +221,7 @@ jobs:
   # spacecat-role-github-actions (personal creds lack the needed iam:PassRole).
   deploy-worker:
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.component != 'abv-text-embedder' &&
+      (github.event_name == 'workflow_dispatch' &&
         (inputs.environment == 'dev' || github.ref == 'refs/heads/main')) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: gh-hosted-linux-ubuntu24-4core
@@ -384,61 +378,6 @@ jobs:
           AWS_REGION: us-east-1
           HLX_AWS_REGION: us-east-1
           AWS_ACCOUNT_ID: ${{ (matrix.environment == 'dev' && secrets.AWS_ACCOUNT_ID_DEV) || (matrix.environment == 'stage' && secrets.AWS_ACCOUNT_ID_STAGE) || (matrix.environment == 'prod' && secrets.AWS_ACCOUNT_ID_PROD) }}
-          VPC_SUBNET_1: ${{ secrets.VPC_SUBNET_1 }}
-          VPC_SUBNET_2: ${{ secrets.VPC_SUBNET_2 }}
-          VPC_SG_ID: ${{ secrets.VPC_SG_ID }}
-
-  # ABV text embedder, first used for customer recipes (mysticat-architecture products/abv/abv-customer-recipes.md,
-  # 3.3): a side Lambda deployed as spacecat-services--abv-text-embedder. Manual, dev only
-  # for now: it has no caller yet and its dedicated role and invoke grant are not provisioned.
-  # It runs the real-model parity test first, because `npm test` has no model files.
-  deploy-abv-text-embedder:
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      inputs.component == 'abv-text-embedder' && inputs.environment == 'dev'
-    runs-on: gh-hosted-linux-ubuntu24-4core
-    timeout-minutes: 15
-    needs: [ci]
-    concurrency:
-      group: deploy-abv-text-embedder-dev
-      cancel-in-progress: false
-    environment: dev-branches
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Check out
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Setup Node & NPM
-        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/setup-node-npm@v3.5.1
-        env:
-          MYSTICAT_RELEASE_BOT_APP_ID: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_ID }}
-          MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY }}
-          MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN: ${{ secrets.MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN }}
-
-      - name: Configure AWS
-        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/configure-aws@v1
-        with:
-          aws_role_to_assume: ${{ format('arn:aws:iam::{0}:role/spacecat-role-github-actions', secrets.AWS_ACCOUNT_ID_DEV) }}
-
-      # The runners cannot reach huggingface.co: the pinned model files come from an S3 mirror
-      # in the same account (scripts/fetch-abv-text-embedder-model.mjs checks every sha256).
-      - name: Real-model parity test
-        run: npm run test:embedder-model
-        env:
-          AWS_REGION: us-east-1
-          ABV_EMBEDDER_MODEL_MIRROR: s3://spacecat-dev-deploy/mirror/huggingface
-
-      - name: Deploy embedder
-        run: npm run deploy-dev:embedder
-        env:
-          AWS_REGION: us-east-1
-          ABV_EMBEDDER_MODEL_MIRROR: s3://spacecat-dev-deploy/mirror/huggingface
-          HLX_AWS_REGION: us-east-1
-          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID_DEV }}
           VPC_SUBNET_1: ${{ secrets.VPC_SUBNET_1 }}
           VPC_SUBNET_2: ${{ secrets.VPC_SUBNET_2 }}
           VPC_SG_ID: ${{ secrets.VPC_SG_ID }}
