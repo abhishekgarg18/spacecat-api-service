@@ -1,3 +1,10 @@
+## [1.951.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.3...v1.951.4) (2026-11-12)
+
+
+### Bug Fixes
+
+* **serenity:** allow category and topic filters in sentiment comparison ([#485](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/485)) ([4373c50](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4373c505961cdd35b7d187160745cd70440e89b4)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 ## [1.951.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.2...v1.951.3) (2026-11-12)
 
 
