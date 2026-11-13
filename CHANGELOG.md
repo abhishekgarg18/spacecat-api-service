@@ -1,3 +1,10 @@
+## [1.955.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.955.0...v1.955.1) (2026-11-13)
+
+
+### Bug Fixes
+
+* **brands:** look up the brand on the writer for brand-document routes | LLMO-9800 ([#507](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/507)) ([dfdcd56](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/dfdcd569a70269e307357099fc2c7a3c30076a3d)), closes [Adobe-AEM-Sites/project-elmo-ui#775](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/775)
+
 # [1.955.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.954.0...v1.955.0) (2026-11-13)
 
 
