@@ -1,0 +1,173 @@
+{
+  "contractVersion": "1",
+  "families": {
+    "rpc_fflags_snapshot": {
+      "request": "rpc_fflags_snapshotRequest",
+      "response": "rpc_fflags_snapshotResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_snapshot"
+    },
+    "wrpc_fflags_create_definition": {
+      "request": "wrpc_fflags_create_definitionRequest",
+      "response": "wrpc_fflags_create_definitionResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_create_definition"
+    },
+    "wrpc_fflags_edit_definition": {
+      "request": "wrpc_fflags_edit_definitionRequest",
+      "response": "wrpc_fflags_edit_definitionResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_edit_definition"
+    },
+    "wrpc_fflags_delete_definition": {
+      "request": "wrpc_fflags_delete_definitionRequest",
+      "response": "wrpc_fflags_delete_definitionResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_delete_definition"
+    },
+    "wrpc_fflags_write_managed": {
+      "request": "wrpc_fflags_write_managedRequest",
+      "response": "wrpc_fflags_write_managedResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_write_managed"
+    },
+    "wrpc_fflags_write_choice": {
+      "request": "wrpc_fflags_write_choiceRequest",
+      "response": "wrpc_fflags_write_choiceResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_write_choice"
+    },
+    "wrpc_fflags_create_group": {
+      "request": "wrpc_fflags_create_groupRequest",
+      "response": "wrpc_fflags_create_groupResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_create_group"
+    },
+    "wrpc_fflags_edit_group": {
+      "request": "wrpc_fflags_edit_groupRequest",
+      "response": "wrpc_fflags_edit_groupResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_edit_group"
+    },
+    "wrpc_fflags_delete_group": {
+      "request": "wrpc_fflags_delete_groupRequest",
+      "response": "wrpc_fflags_delete_groupResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_delete_group"
+    },
+    "wrpc_fflags_write_member": {
+      "request": "wrpc_fflags_write_memberRequest",
+      "response": "wrpc_fflags_write_memberResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_write_member"
+    },
+    "wrpc_fflags_set_active_prefixes": {
+      "request": "wrpc_fflags_set_active_prefixesRequest",
+      "response": "wrpc_fflags_set_active_prefixesResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_set_active_prefixes"
+    },
+    "wrpc_fflags_set_prefix_policy": {
+      "request": "wrpc_fflags_set_prefix_policyRequest",
+      "response": "wrpc_fflags_set_prefix_policyResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_set_prefix_policy"
+    },
+    "wrpc_fflags_record_usage": {
+      "request": "wrpc_fflags_record_usageRequest",
+      "response": "wrpc_fflags_record_usageResponse",
+      "mutates": true,
+      "host": "data-svc.internal",
+      "path": "/rpc/wrpc_fflags_record_usage"
+    },
+    "rpc_fflags_list_definitions": {
+      "request": "rpc_fflags_list_definitionsRequest",
+      "response": "rpc_fflags_list_definitionsResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_list_definitions"
+    },
+    "rpc_fflags_list_assignments": {
+      "request": "rpc_fflags_list_assignmentsRequest",
+      "response": "rpc_fflags_list_assignmentsResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_list_assignments"
+    },
+    "rpc_fflags_list_groups": {
+      "request": "rpc_fflags_list_groupsRequest",
+      "response": "rpc_fflags_list_groupsResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_list_groups"
+    },
+    "rpc_fflags_list_members": {
+      "request": "rpc_fflags_list_membersRequest",
+      "response": "rpc_fflags_list_membersResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_list_members"
+    },
+    "rpc_fflags_list_history": {
+      "request": "rpc_fflags_list_historyRequest",
+      "response": "rpc_fflags_list_historyResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_list_history"
+    },
+    "rpc_fflags_list_prefix_impact": {
+      "request": "rpc_fflags_list_prefix_impactRequest",
+      "response": "rpc_fflags_list_prefix_impactResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_list_prefix_impact"
+    },
+    "rpc_fflags_inspect_scopes": {
+      "request": "rpc_fflags_inspect_scopesRequest",
+      "response": "rpc_fflags_inspect_scopesResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_inspect_scopes"
+    },
+    "rpc_fflags_read_prefixes": {
+      "request": "rpc_fflags_read_prefixesRequest",
+      "response": "rpc_fflags_read_prefixesResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_read_prefixes"
+    },
+    "rpc_fflags_read_choice": {
+      "request": "rpc_fflags_read_choiceRequest",
+      "response": "rpc_fflags_read_choiceResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_read_choice"
+    },
+    "rpc_fflags_read_definition": {
+      "request": "rpc_fflags_read_definitionRequest",
+      "response": "rpc_fflags_read_definitionResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_read_definition"
+    },
+    "rpc_fflags_read_group": {
+      "request": "rpc_fflags_read_groupRequest",
+      "response": "rpc_fflags_read_groupResponse",
+      "mutates": false,
+      "host": "data-svc.internal",
+      "path": "/rpc/rpc_fflags_read_group"
+    }
+  }
+}

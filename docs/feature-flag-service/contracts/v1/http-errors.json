@@ -1,0 +1,59 @@
+{
+  "contractVersion": "1",
+  "statuses": {
+    "400": [
+      "INVALID_REQUEST",
+      "DUPLICATE_FLAG_NAME",
+      "INVALID_CONTEXT",
+      "INVALID_CAPABILITY",
+      "UNSUPPORTED_SCOPE"
+    ],
+    "401": [
+      "UNAUTHENTICATED"
+    ],
+    "403": [
+      "FORBIDDEN",
+      "POLICY_UNMAPPED"
+    ],
+    "404": [
+      "RESOURCE_NOT_FOUND",
+      "FLAG_NOT_FOUND",
+      "GROUP_NOT_FOUND",
+      "PREFIX_NOT_FOUND"
+    ],
+    "409": [
+      "NAME_RESERVED",
+      "GROUP_IN_USE",
+      "PARENT_CHANGED",
+      "POLICY_CHANGED",
+      "IMPORT_CONFLICT"
+    ],
+    "412": [
+      "CONDITION_FAILED",
+      "GENERATION_CHANGED"
+    ],
+    "413": [
+      "PAYLOAD_TOO_LARGE",
+      "WORK_BUDGET_EXCEEDED"
+    ],
+    "422": [
+      "VALUE_TYPE_MISMATCH",
+      "INVALID_CONFIGURATION"
+    ],
+    "428": [
+      "PRECONDITION_REQUIRED"
+    ],
+    "429": [
+      "CONCURRENCY_LIMIT"
+    ],
+    "503": [
+      "STORAGE_UNAVAILABLE",
+      "AUTHORIZATION_UNAVAILABLE",
+      "DEADLINE_EXCEEDED",
+      "APPROVAL_REQUIRED"
+    ],
+    "414": [
+      "URI_TOO_LONG"
+    ]
+  }
+}

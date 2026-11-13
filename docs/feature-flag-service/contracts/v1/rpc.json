@@ -1,0 +1,2191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.example.invalid/feature-flag-service/v1/rpc.json",
+  "title": "MDS-owned PostgREST RPC DTOs v1; contract, not SQL implementation",
+  "$defs": {
+    "SnapshotFlag": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
+        },
+        "definition": {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/EvaluationDefinition"
+        },
+        "slots": {
+          "type": "object",
+          "properties": {
+            "managedOrganization": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Slot"
+            },
+            "managedBrand": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Slot"
+            },
+            "selfService": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/CustomerSlot"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "groupId": {
+                "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+              },
+              "kind": {
+                "enum": [
+                  "organization",
+                  "brand"
+                ]
+              },
+              "present": {
+                "type": "boolean"
+              },
+              "membershipVersion": {
+                "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Version"
+              },
+              "changedAt": {
+                "anyOf": [
+                  {
+                    "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Time"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "groupId",
+              "kind",
+              "present",
+              "membershipVersion",
+              "changedAt"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "error": {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ResultError"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "definition",
+            "slots",
+            "groups"
+          ],
+          "not": {
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "required": [
+            "error"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "definition"
+                ]
+              },
+              {
+                "required": [
+                  "slots"
+                ]
+              },
+              {
+                "required": [
+                  "groups"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "definition": {
+                "properties": {
+                  "type": {
+                    "const": "boolean"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "required": [
+              "definition"
+            ]
+          },
+          "then": {
+            "properties": {
+              "slots": {
+                "properties": {
+                  "managedOrganization": {
+                    "properties": {
+                      "type": {
+                        "const": "boolean"
+                      }
+                    }
+                  },
+                  "managedBrand": {
+                    "properties": {
+                      "type": {
+                        "const": "boolean"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "definition": {
+                "properties": {
+                  "type": {
+                    "const": "int"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "required": [
+              "definition"
+            ]
+          },
+          "then": {
+            "properties": {
+              "slots": {
+                "properties": {
+                  "managedOrganization": {
+                    "properties": {
+                      "type": {
+                        "const": "int"
+                      }
+                    }
+                  },
+                  "managedBrand": {
+                    "properties": {
+                      "type": {
+                        "const": "int"
+                      }
+                    }
+                  },
+                  "selfService": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "definition": {
+                "properties": {
+                  "type": {
+                    "const": "uint"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "required": [
+              "definition"
+            ]
+          },
+          "then": {
+            "properties": {
+              "slots": {
+                "properties": {
+                  "managedOrganization": {
+                    "properties": {
+                      "type": {
+                        "const": "uint"
+                      }
+                    }
+                  },
+                  "managedBrand": {
+                    "properties": {
+                      "type": {
+                        "const": "uint"
+                      }
+                    }
+                  },
+                  "selfService": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "definition": {
+                "properties": {
+                  "type": {
+                    "const": "double"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "required": [
+              "definition"
+            ]
+          },
+          "then": {
+            "properties": {
+              "slots": {
+                "properties": {
+                  "managedOrganization": {
+                    "properties": {
+                      "type": {
+                        "const": "double"
+                      }
+                    }
+                  },
+                  "managedBrand": {
+                    "properties": {
+                      "type": {
+                        "const": "double"
+                      }
+                    }
+                  },
+                  "selfService": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "definition": {
+                "properties": {
+                  "type": {
+                    "const": "string"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "required": [
+              "definition"
+            ]
+          },
+          "then": {
+            "properties": {
+              "slots": {
+                "properties": {
+                  "managedOrganization": {
+                    "properties": {
+                      "type": {
+                        "const": "string"
+                      }
+                    }
+                  },
+                  "managedBrand": {
+                    "properties": {
+                      "type": {
+                        "const": "string"
+                      }
+                    }
+                  },
+                  "selfService": false
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "rpc_fflags_snapshotRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "context": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/FlagContext"
+            },
+            "flags": {
+              "type": "array",
+              "items": {
+                "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Selection"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "contractVersion",
+            "context",
+            "flags"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_snapshotResponse": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "1"
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SnapshotFlag"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "contractVersion",
+        "flags"
+      ],
+      "additionalProperties": false
+    },
+    "MutationError": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "error"
+        },
+        "code": {
+          "enum": [
+            "INVALID_REQUEST",
+            "DUPLICATE_FLAG_NAME",
+            "INVALID_CONTEXT",
+            "INVALID_CAPABILITY",
+            "UNSUPPORTED_SCOPE",
+            "UNAUTHENTICATED",
+            "FORBIDDEN",
+            "POLICY_UNMAPPED",
+            "RESOURCE_NOT_FOUND",
+            "FLAG_NOT_FOUND",
+            "GROUP_NOT_FOUND",
+            "PREFIX_NOT_FOUND",
+            "NAME_RESERVED",
+            "GROUP_IN_USE",
+            "PARENT_CHANGED",
+            "POLICY_CHANGED",
+            "IMPORT_CONFLICT",
+            "CONDITION_FAILED",
+            "GENERATION_CHANGED",
+            "PAYLOAD_TOO_LARGE",
+            "WORK_BUDGET_EXCEEDED",
+            "VALUE_TYPE_MISMATCH",
+            "INVALID_CONFIGURATION",
+            "PRECONDITION_REQUIRED",
+            "CONCURRENCY_LIMIT",
+            "STORAGE_UNAVAILABLE",
+            "AUTHORIZATION_UNAVAILABLE",
+            "DEADLINE_EXCEEDED",
+            "APPROVAL_REQUIRED"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_create_definitionRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "definition": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/CreateDefinition"
+            },
+            "condition": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "create_only"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "migration": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/DefinitionMigrationInput"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "definition",
+            "condition"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_create_definitionResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "resumed"
+              ]
+            },
+            "record": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Definition"
+            },
+            "receipt": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/MigrationReceipt"
+            }
+          },
+          "required": [
+            "status",
+            "record"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "resumed"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "receipt": {
+                    "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/MigrationReceipt"
+                  }
+                },
+                "required": [
+                  "receipt"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_edit_definitionRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
+            },
+            "flagId": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "condition": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "match"
+                },
+                "etag": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ETag"
+                }
+              },
+              "required": [
+                "kind",
+                "etag"
+              ],
+              "additionalProperties": false
+            },
+            "patch": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/DefinitionPatch"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "name",
+            "flagId",
+            "condition",
+            "patch"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_edit_definitionResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "noop"
+              ]
+            },
+            "record": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Definition"
+            }
+          },
+          "required": [
+            "status",
+            "record"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_delete_definitionRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
+            },
+            "flagId": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "condition": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "match"
+                },
+                "etag": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ETag"
+                }
+              },
+              "required": [
+                "kind",
+                "etag"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "name",
+            "flagId",
+            "condition"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_delete_definitionResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok"
+              ]
+            },
+            "record": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/DeleteResponse"
+            }
+          },
+          "required": [
+            "status",
+            "record"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_write_managedRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
+            },
+            "flagId": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "target": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Target"
+            },
+            "condition": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/MutationCondition"
+            },
+            "command": {
+              "oneOf": [
+                {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ManagedCommand"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "reset": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "reset"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "migration": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/MigrationInput"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "name",
+            "flagId",
+            "target",
+            "condition",
+            "command"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "command": {
+                    "required": [
+                      "reset"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "condition": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "match"
+                      },
+                      "etag": {
+                        "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ETag"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "etag"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "migration"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "condition": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "create_only"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "command": {
+                    "required": [
+                      "value"
+                    ]
+                  },
+                  "migration": {
+                    "required": [
+                      "parent"
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_write_managedResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "noop",
+                "resumed"
+              ]
+            },
+            "slot": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Slot"
+            },
+            "receipt": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/MigrationReceipt"
+            }
+          },
+          "required": [
+            "status",
+            "slot"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "resumed"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "receipt": {
+                    "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/MigrationReceipt"
+                  }
+                },
+                "required": [
+                  "receipt"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_write_choiceRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
+            },
+            "flagId": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "target": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Target"
+            },
+            "condition": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/MutationCondition"
+            },
+            "command": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ChoiceCommand"
+            },
+            "policyBasis": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PolicyBasis"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "name",
+            "flagId",
+            "target",
+            "condition",
+            "command",
+            "policyBasis"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "command": {
+                    "required": [
+                      "reset"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "condition": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "match"
+                      },
+                      "etag": {
+                        "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ETag"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "etag"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "policyBasis": {
+                    "properties": {
+                      "source": {
+                        "const": "management_reset"
+                      }
+                    },
+                    "required": [
+                      "source"
+                    ]
+                  }
+                },
+                "required": [
+                  "policyBasis"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "command": {
+                    "const": {
+                      "reset": true
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_write_choiceResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "noop"
+              ]
+            },
+            "slot": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/CustomerSlot"
+            },
+            "evaluationSnapshot": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/SnapshotFlag"
+                },
+                {
+                  "properties": {
+                    "definition": {
+                      "properties": {
+                        "type": {
+                          "const": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "definition",
+                    "slots",
+                    "groups"
+                  ]
+                }
+              ]
+            }
+          },
+          "required": [
+            "status",
+            "slot",
+            "evaluationSnapshot"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_create_groupRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "group": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/CreateGroup"
+            },
+            "condition": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "create_only"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "group",
+            "condition"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_create_groupResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok"
+              ]
+            },
+            "record": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Group"
+            }
+          },
+          "required": [
+            "status",
+            "record"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_edit_groupRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "groupId": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "condition": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "match"
+                },
+                "etag": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ETag"
+                }
+              },
+              "required": [
+                "kind",
+                "etag"
+              ],
+              "additionalProperties": false
+            },
+            "patch": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/GroupPatch"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "groupId",
+            "condition",
+            "patch"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_edit_groupResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "noop"
+              ]
+            },
+            "record": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Group"
+            }
+          },
+          "required": [
+            "status",
+            "record"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_delete_groupRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "groupId": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "condition": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "match"
+                },
+                "etag": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ETag"
+                }
+              },
+              "required": [
+                "kind",
+                "etag"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "groupId",
+            "condition"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_delete_groupResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok"
+              ]
+            },
+            "record": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/DeleteResponse"
+            }
+          },
+          "required": [
+            "status",
+            "record"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_write_memberRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "groupId": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "target": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Target"
+            },
+            "present": {
+              "type": "boolean"
+            },
+            "condition": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/MutationCondition"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "groupId",
+            "target",
+            "present",
+            "condition"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "present": {
+                    "const": false
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "condition": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "match"
+                      },
+                      "etag": {
+                        "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ETag"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "etag"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_write_memberResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "noop"
+              ]
+            },
+            "member": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Member"
+            }
+          },
+          "required": [
+            "status",
+            "member"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_set_active_prefixesRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "activePrefixes": {
+              "type": "array",
+              "items": {
+                "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Prefix"
+              },
+              "uniqueItems": true
+            },
+            "condition": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "match"
+                },
+                "etag": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ETag"
+                }
+              },
+              "required": [
+                "kind",
+                "etag"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "activePrefixes",
+            "condition"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_set_active_prefixesResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "noop"
+              ]
+            },
+            "record": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PrefixList"
+            }
+          },
+          "required": [
+            "status",
+            "record"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_set_prefix_policyRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "actor": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Actor"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "prefix": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Prefix"
+            },
+            "condition": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "match"
+                },
+                "etag": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ETag"
+                }
+              },
+              "required": [
+                "kind",
+                "etag"
+              ],
+              "additionalProperties": false
+            },
+            "patch": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PrefixPolicyCommand"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "actor",
+            "reason",
+            "requestId",
+            "prefix",
+            "condition",
+            "patch"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_set_prefix_policyResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "noop"
+              ]
+            },
+            "record": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PrefixRegistration"
+            }
+          },
+          "required": [
+            "status",
+            "record"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "wrpc_fflags_record_usageRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "flagIds": {
+              "type": "array",
+              "items": {
+                "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "contractVersion",
+            "flagIds"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "wrpc_fflags_record_usageResponse": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "ok"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_list_definitionsRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "page": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PageRequest"
+            },
+            "filters": {
+              "type": "object",
+              "properties": {
+                "prefix": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Prefix"
+                },
+                "groupId": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+                },
+                "neverRequested": {
+                  "type": "boolean"
+                },
+                "notRequestedSince": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Time"
+                },
+                "owner": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "contractVersion",
+            "page",
+            "filters"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_list_definitionsResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/DefinitionPage"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_list_assignmentsRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "page": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PageRequest"
+            },
+            "filters": {
+              "type": "object",
+              "properties": {
+                "flagId": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+                },
+                "namePrefix": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Prefix"
+                },
+                "organizationId": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+                },
+                "brandId": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+                },
+                "kind": {
+                  "enum": [
+                    "managed",
+                    "customer"
+                  ]
+                },
+                "value": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Scalar"
+                },
+                "actor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                "changedSince": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Time"
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "contractVersion",
+            "page",
+            "filters"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_list_assignmentsResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/AssignmentPage"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_list_groupsRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "page": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PageRequest"
+            },
+            "filters": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "organization",
+                    "brand"
+                  ]
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "contractVersion",
+            "page",
+            "filters"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_list_groupsResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/GroupPage"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_list_membersRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "page": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PageRequest"
+            },
+            "filters": {
+              "type": "object",
+              "properties": {
+                "groupId": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+                }
+              },
+              "required": [
+                "groupId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "contractVersion",
+            "page",
+            "filters"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_list_membersResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/MemberPage"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_list_historyRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "page": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PageRequest"
+            },
+            "filters": {
+              "type": "object",
+              "properties": {
+                "flagId": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+                },
+                "groupId": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+                },
+                "actor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                "changedSince": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Time"
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "required": [
+                    "flagId"
+                  ]
+                },
+                {
+                  "required": [
+                    "groupId"
+                  ]
+                }
+              ]
+            }
+          },
+          "required": [
+            "contractVersion",
+            "page",
+            "filters"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_list_historyResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/HistoryPage"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_list_prefix_impactRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "page": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PageRequest"
+            },
+            "filters": {
+              "type": "object",
+              "properties": {
+                "prefixId": {
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+                }
+              },
+              "required": [
+                "prefixId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "contractVersion",
+            "page",
+            "filters"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_list_prefix_impactResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PrefixImpactPage"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_inspect_scopesRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "name": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
+            },
+            "expectedType": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Type"
+            },
+            "target": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Target"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "name",
+            "expectedType",
+            "target"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_inspect_scopesResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/ScopeInspection"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_read_prefixesRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "page": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PageRequest"
+            }
+          },
+          "required": [
+            "contractVersion"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_read_prefixesResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PrefixList"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_read_choiceRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "name": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
+            },
+            "target": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Target"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "name",
+            "target"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_read_choiceResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/CustomerSlot"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_read_definitionRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "name": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_read_definitionResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Definition"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    },
+    "rpc_fflags_read_groupRequest": {
+      "type": "object",
+      "properties": {
+        "p_request": {
+          "type": "object",
+          "properties": {
+            "contractVersion": {
+              "const": "1"
+            },
+            "groupId": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            }
+          },
+          "required": [
+            "contractVersion",
+            "groupId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "p_request"
+      ],
+      "additionalProperties": false
+    },
+    "rpc_fflags_read_groupResponse": {
+      "oneOf": [
+        {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Group"
+        },
+        {
+          "$ref": "#/$defs/MutationError"
+        }
+      ]
+    }
+  }
+}

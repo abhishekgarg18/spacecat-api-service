@@ -1,0 +1,172 @@
+{
+  "contractVersion": "1",
+  "context": {
+    "organizationId": "00000001-0001-4001-8001-000000000001",
+    "brandId": "00000002-0002-4002-8002-000000000002"
+  },
+  "request": {
+    "context": {
+      "organizationId": "00000001-0001-4001-8001-000000000001",
+      "brandId": "00000002-0002-4002-8002-000000000002"
+    },
+    "flags": [
+      {
+        "name": "llmo.example-feature",
+        "expectedType": "boolean"
+      }
+    ],
+    "known": {
+      "context": {
+        "organizationId": "00000001-0001-4001-8001-000000000001",
+        "brandId": "00000002-0002-4002-8002-000000000002"
+      },
+      "results": {
+        "llmo.example-feature": {
+          "flagId": "00000003-0003-4003-8003-000000000003",
+          "type": "boolean",
+          "evaluationRevision": {
+            "definition": "12",
+            "managedOrganization": "3",
+            "managedBrand": "5",
+            "selfService": "0",
+            "groups": [
+              {
+                "groupId": "00000004-0004-4004-8004-000000000004",
+                "membershipVersion": "0"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "ok": {
+    "status": "ok",
+    "flagId": "00000003-0003-4003-8003-000000000003",
+    "type": "boolean",
+    "value": false,
+    "disabled": false,
+    "evaluationRevision": {
+      "definition": "12",
+      "managedOrganization": "3",
+      "managedBrand": "5",
+      "selfService": "0",
+      "groups": [
+        {
+          "groupId": "00000004-0004-4004-8004-000000000004",
+          "membershipVersion": "0"
+        }
+      ]
+    },
+    "reason": "DEFAULT",
+    "governingChangedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "unchanged": {
+    "status": "unchanged",
+    "flagId": "00000003-0003-4003-8003-000000000003",
+    "type": "boolean",
+    "evaluationRevision": {
+      "definition": "12",
+      "managedOrganization": "3",
+      "managedBrand": "5",
+      "selfService": "0",
+      "groups": [
+        {
+          "groupId": "00000004-0004-4004-8004-000000000004",
+          "membershipVersion": "0"
+        }
+      ]
+    }
+  },
+  "mixedResponse": {
+    "results": {
+      "llmo.example-feature": {
+        "status": "unchanged",
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "type": "boolean",
+        "evaluationRevision": {
+          "definition": "12",
+          "managedOrganization": "3",
+          "managedBrand": "5",
+          "selfService": "0",
+          "groups": [
+            {
+              "groupId": "00000004-0004-4004-8004-000000000004",
+              "membershipVersion": "0"
+            }
+          ]
+        }
+      },
+      "aso.example-false": {
+        "status": "ok",
+        "flagId": "00000010-0010-4010-8010-000000000010",
+        "type": "boolean",
+        "value": false,
+        "disabled": false,
+        "evaluationRevision": {
+          "definition": "12",
+          "managedOrganization": "3",
+          "managedBrand": "5",
+          "selfService": "0",
+          "groups": [
+            {
+              "groupId": "00000004-0004-4004-8004-000000000004",
+              "membershipVersion": "0"
+            }
+          ]
+        },
+        "reason": "DEFAULT",
+        "governingChangedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "llmo.missing": {
+        "status": "error",
+        "code": "FLAG_NOT_FOUND"
+      }
+    }
+  },
+  "replacement": {
+    "status": "ok",
+    "flagId": "00000006-0006-4006-8006-000000000006",
+    "type": "boolean",
+    "value": false,
+    "disabled": false,
+    "evaluationRevision": {
+      "definition": "12",
+      "managedOrganization": "3",
+      "managedBrand": "5",
+      "selfService": "0",
+      "groups": [
+        {
+          "groupId": "00000004-0004-4004-8004-000000000004",
+          "membershipVersion": "0"
+        }
+      ]
+    },
+    "reason": "DEFAULT",
+    "governingChangedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "groupChanged": {
+    "status": "ok",
+    "flagId": "00000003-0003-4003-8003-000000000003",
+    "type": "boolean",
+    "value": false,
+    "disabled": false,
+    "evaluationRevision": {
+      "definition": "12",
+      "managedOrganization": "3",
+      "managedBrand": "5",
+      "selfService": "0",
+      "groups": [
+        {
+          "groupId": "00000004-0004-4004-8004-000000000004",
+          "membershipVersion": "2"
+        }
+      ]
+    },
+    "reason": "DEFAULT",
+    "governingChangedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "otherContext": {
+    "organizationId": "00000001-0001-4001-8001-000000000001"
+  }
+}

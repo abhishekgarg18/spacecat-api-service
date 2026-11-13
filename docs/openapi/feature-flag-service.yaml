@@ -1,0 +1,2626 @@
+openapi: 3.1.0
+info:
+  title: Feature flag service v1 (contract only; not deployed)
+  version: 1.0.0
+  description: LLMO-9621. New-store only. Authorization precedes conditional validators. No live
+    routes are registered by this artifact. Definition instances and all per-flag subroutes use
+    /feature-flags/flag/{name}; catalogue and operation paths are unchanged. No old-path aliases.
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0.html
+servers:
+  - url: https://spacecat.experiencecloud.live/api/v1
+    description: Existing API host; new service activation is release-gated.
+security:
+  - AdobeSession: []
+tags:
+  - name: feature-flags
+    description: Proposed typed flag service; legacy org routes remain unchanged.
+paths:
+  /feature-flags:
+    parameters: []
+    post:
+      operationId: createFlagDefinitionV1
+      tags:
+        - feature-flags
+      summary: Create immutable definition
+      description: "Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-None-Match: * only."
+      x-authority: management
+      responses:
+        "200":
+          description: Exact receipt-matching retry; no overwrite, returns the previously created definition.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+            X-FF-Receipt:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+              description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+                ordinary non-import responses.
+              required: true
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationDefinitionResponse
+        "201":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+            X-FF-Receipt:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+              description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+                ordinary non-import responses.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Definition
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationDefinitionResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: true
+          schema:
+            const: "*"
+          description: Create-only, never set again after a versioned tombstone.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/CreateDefinition
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationCreateDefinition
+      x-condition: create-only
+    get:
+      operationId: listFlagDefinitionsV1
+      tags:
+        - feature-flags
+      summary: List definitions and usage
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/DefinitionPage
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        - name: prefix
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Prefix
+        - name: groupId
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        - name: owner
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: notRequestedSince
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Time
+        - name: neverRequested
+          in: query
+          required: false
+          schema:
+            type: boolean
+  /feature-flags/evaluate:
+    parameters: []
+    post:
+      operationId: evaluateFeatureFlagsV1
+      tags:
+        - feature-flags
+      summary: Evaluate or revalidate typed flags
+      description: Authorize the explicit current context before known validators. Every selection gets a
+        result or the request fails; HTTP 200, never 304. New private state only.
+      x-authority: evaluation
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/EvaluateResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/EvaluateRequest
+  /feature-flags/preview:
+    parameters: []
+    post:
+      operationId: previewFeatureFlagsV1
+      tags:
+        - feature-flags
+      summary: Management evaluation without usage
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/EvaluateResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PreviewRequest
+  /feature-flags/prefixes:
+    parameters: []
+    get:
+      operationId: readFlagPrefixesV1
+      tags:
+        - feature-flags
+      summary: Read retained prefix registrations
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PrefixList
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+    put:
+      operationId: setActiveFlagPrefixesV1
+      tags:
+        - feature-flags
+      summary: Register or retire active prefix strings, retaining defaults
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PrefixList
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PrefixListCommand
+      x-condition: match-only
+  /feature-flags/prefixes/{prefix}:
+    parameters:
+      - name: prefix
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Prefix
+    patch:
+      operationId: setFlagPrefixPolicyV1
+      tags:
+        - feature-flags
+      summary: Set or clear live capability defaults
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PrefixRegistration
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PrefixPolicyCommand
+      x-condition: match-only
+  /feature-flags/prefixes/{prefix}/impact:
+    parameters:
+      - name: prefix
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Prefix
+    get:
+      operationId: inspectFlagPrefixImpactV1
+      tags:
+        - feature-flags
+      summary: List inheriting flags before policy edit
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PrefixImpactPage
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+  /feature-flags/groups:
+    parameters: []
+    post:
+      operationId: createFlagGroupV1
+      tags:
+        - feature-flags
+      summary: Create static typed group
+      description: "Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-None-Match: * only."
+      x-authority: management
+      responses:
+        "201":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Group
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: true
+          schema:
+            const: "*"
+          description: Create-only, never set again after a versioned tombstone.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/CreateGroup
+      x-condition: create-only
+    get:
+      operationId: listFlagGroupsV1
+      tags:
+        - feature-flags
+      summary: List groups
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/GroupPage
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        - name: kind
+          in: query
+          required: false
+          schema:
+            enum:
+              - organization
+              - brand
+  /feature-flags/groups/{groupId}:
+    parameters:
+      - name: groupId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+    get:
+      operationId: getFlagGroupV1
+      tags:
+        - feature-flags
+      summary: Read group
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Group
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+    patch:
+      operationId: patchFlagGroupV1
+      tags:
+        - feature-flags
+      summary: Edit group display metadata
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Group
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/GroupPatch
+      x-condition: match-only
+    delete:
+      operationId: deleteFlagGroupV1
+      tags:
+        - feature-flags
+      summary: Delete unreferenced group
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/DeleteResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      x-condition: match-only
+  /feature-flags/groups/{groupId}/members:
+    parameters:
+      - name: groupId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+    get:
+      operationId: listFlagGroupMembersV1
+      tags:
+        - feature-flags
+      summary: List exact members
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MemberPage
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+  /feature-flags/groups/{groupId}/history:
+    parameters:
+      - name: groupId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+    get:
+      operationId: listFlagGroupHistoryV1
+      tags:
+        - feature-flags
+      summary: Read group audit
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HistoryPage
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: changedSince
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Time
+  /feature-flags/groups/{groupId}/members/organizations/{organizationId}:
+    parameters:
+      - name: groupId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+      - name: organizationId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+    put:
+      operationId: putOrganizationFlagGroupMemberV1
+      tags:
+        - feature-flags
+      summary: Set one keyed member; no array replacement
+      description: "Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require exactly one of If-Match or If-None-Match: *. Reset requires
+        If-Match (including unset tombstone)."
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Member
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            const: "*"
+          description: Create-only, never set again after a versioned tombstone.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      x-condition: exactly-one
+    delete:
+      operationId: deleteOrganizationFlagGroupMemberV1
+      tags:
+        - feature-flags
+      summary: Set one keyed member; no array replacement
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Member
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      x-condition: match-only
+  /feature-flags/groups/{groupId}/members/organizations/{organizationId}/brands/{brandId}:
+    parameters:
+      - name: groupId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+      - name: organizationId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+      - name: brandId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+    put:
+      operationId: putBrandFlagGroupMemberV1
+      tags:
+        - feature-flags
+      summary: Set one keyed member; no array replacement
+      description: "Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require exactly one of If-Match or If-None-Match: *. Reset requires
+        If-Match (including unset tombstone)."
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Member
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            const: "*"
+          description: Create-only, never set again after a versioned tombstone.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      x-condition: exactly-one
+    delete:
+      operationId: deleteBrandFlagGroupMemberV1
+      tags:
+        - feature-flags
+      summary: Set one keyed member; no array replacement
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Member
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      x-condition: match-only
+  /feature-flags/assignments:
+    parameters: []
+    get:
+      operationId: listFlagFleetAssignmentsV1
+      tags:
+        - feature-flags
+      summary: Fleet assignment inventory
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/AssignmentPage
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        - name: namePrefix
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Prefix
+        - name: organizationId
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        - name: brandId
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        - name: changedSince
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Time
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: kind
+          in: query
+          required: false
+          schema:
+            enum:
+              - managed
+              - customer
+        - name: value
+          in: query
+          required: false
+          description: JSON-encoded scalar, decoded exactly once and validated without coercion. true is
+            distinct from the string "true". The aggregate percent-encoded request target must fit
+            the pending-measurement 8192-byte deployment baseline; oversized targets return 414
+            URI_TOO_LONG, never truncation. No guarantee that every maximum-sized scalar fits a URL.
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Scalar
+  /feature-flags/flag/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Name
+    get:
+      operationId: getFlagDefinitionV1
+      tags:
+        - feature-flags
+      summary: Read definition
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Definition
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+    patch:
+      operationId: patchFlagDefinitionV1
+      tags:
+        - feature-flags
+      summary: Edit mutable definition fields
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Definition
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/DefinitionPatch
+      x-condition: match-only
+    delete:
+      operationId: deleteFlagDefinitionV1
+      tags:
+        - feature-flags
+      summary: Delete with 24-hour correction boundary
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/DeleteResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+      x-condition: match-only
+  /feature-flags/flag/{name}/scopes:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Name
+    get:
+      operationId: inspectFlagScopesV1
+      tags:
+        - feature-flags
+      summary: Inspect exact managed and customer slots
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ScopeInspection
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: organizationId
+          in: query
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        - name: brandId
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        - name: expectedType
+          in: query
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Type
+  /feature-flags/flag/{name}/assignments:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Name
+    get:
+      operationId: listFlagAssignmentsV1
+      tags:
+        - feature-flags
+      summary: Inventory exact slots by kind
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/AssignmentPage
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        - name: organizationId
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        - name: brandId
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        - name: changedSince
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Time
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: kind
+          in: query
+          required: false
+          schema:
+            enum:
+              - managed
+              - customer
+        - name: value
+          in: query
+          required: false
+          description: JSON-encoded scalar, decoded exactly once and validated without coercion. true is
+            distinct from the string "true". The aggregate percent-encoded request target must fit
+            the pending-measurement 8192-byte deployment baseline; oversized targets return 414
+            URI_TOO_LONG, never truncation. No guarantee that every maximum-sized scalar fits a URL.
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Scalar
+  /feature-flags/flag/{name}/history:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Name
+    get:
+      operationId: listFlagHistoryV1
+      tags:
+        - feature-flags
+      summary: Read flag and target audit
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HistoryPage
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: changedSince
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Time
+  /feature-flags/flag/{name}/assignments/organizations/{organizationId}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Name
+      - name: organizationId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+    get:
+      operationId: readOrganizationFlagChoiceV1
+      tags:
+        - feature-flags
+      summary: Read saved preference only
+      description: Authorized IAM resource read and applicable Boolean self-service scope. Returns saved
+        customer choice/ETag only, never managed state or effective value.
+      x-authority: customer-read
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/CustomerSlot
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+    put:
+      operationId: setOrganizationManagedFlagV1
+      tags:
+        - feature-flags
+      summary: Set managed assignment
+      description: "Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require exactly one of If-Match or If-None-Match: *. Reset requires
+        If-Match (including unset tombstone). Migration requires create-only plus all five X-FF
+        headers; matching unchanged receipt resumes with 200, otherwise explicit conflict without
+        overwrite."
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+            X-FF-Receipt:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+              description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+                ordinary non-import responses.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationManagedResponse
+        "201":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+            X-FF-Receipt:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+              description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+                ordinary non-import responses.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationManagedResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            const: "*"
+          description: Create-only, never set again after a versioned tombstone.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+        - name: X-FF-Parent-Id
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+          description: Expected immutable flag generation, checked at commit, including first creation.
+        - name: X-FF-Parent-Revision
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Version
+          description: Approved definition edit revision, rechecked at commit.
+        - name: X-FF-Import-Id
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+          description: Required with both SHA-256 digests on migration.
+        - name: X-FF-Manifest-Digest
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 64
+            maxLength: 64
+            pattern: ^[0-9a-f]{64}$
+        - name: X-FF-Source-Record-Digest
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 64
+            maxLength: 64
+            pattern: ^[0-9a-f]{64}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedCommand
+      x-condition: exactly-one
+    delete:
+      operationId: resetOrganizationManagedFlagV1
+      tags:
+        - feature-flags
+      summary: Reset managed assignment to inheritance
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+        - name: X-FF-Parent-Id
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+          description: Expected immutable flag generation, checked at commit, including first creation.
+      x-condition: match-only
+    patch:
+      operationId: writeOrganizationFlagChoiceV1
+      tags:
+        - feature-flags
+      summary: Set or reset customer choice
+      description: "IAM target access plus supported effective dynamic capability; otherwise deny.
+        Management may reset inactive choices. Exactly value true/false or reset true. PUT/DELETE on
+        this URL address managed state. Require exactly one of If-Match or If-None-Match: *. Reset
+        requires If-Match (including unset tombstone)."
+      x-authority: customer-write
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ChoiceWriteResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            const: "*"
+          description: Create-only, never set again after a versioned tombstone.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+        - name: X-FF-Parent-Id
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+          description: Expected immutable flag generation, checked at commit, including first creation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ChoiceCommand
+      x-condition: exactly-one
+  /feature-flags/flag/{name}/assignments/organizations/{organizationId}/brands/{brandId}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Name
+      - name: organizationId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+      - name: brandId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+    get:
+      operationId: readBrandFlagChoiceV1
+      tags:
+        - feature-flags
+      summary: Read saved preference only
+      description: Authorized IAM resource read and applicable Boolean self-service scope. Returns saved
+        customer choice/ETag only, never managed state or effective value.
+      x-authority: customer-read
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/CustomerSlot
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+    put:
+      operationId: setBrandManagedFlagV1
+      tags:
+        - feature-flags
+      summary: Set managed assignment
+      description: "Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require exactly one of If-Match or If-None-Match: *. Reset requires
+        If-Match (including unset tombstone). Migration requires create-only plus all five X-FF
+        headers; matching unchanged receipt resumes with 200, otherwise explicit conflict without
+        overwrite."
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+            X-FF-Receipt:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+              description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+                ordinary non-import responses.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationManagedResponse
+        "201":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+            X-FF-Receipt:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+              description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+                ordinary non-import responses.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+                  - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationManagedResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            const: "*"
+          description: Create-only, never set again after a versioned tombstone.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+        - name: X-FF-Parent-Id
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+          description: Expected immutable flag generation, checked at commit, including first creation.
+        - name: X-FF-Parent-Revision
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Version
+          description: Approved definition edit revision, rechecked at commit.
+        - name: X-FF-Import-Id
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+          description: Required with both SHA-256 digests on migration.
+        - name: X-FF-Manifest-Digest
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 64
+            maxLength: 64
+            pattern: ^[0-9a-f]{64}$
+        - name: X-FF-Source-Record-Digest
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 64
+            maxLength: 64
+            pattern: ^[0-9a-f]{64}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedCommand
+      x-condition: exactly-one
+    delete:
+      operationId: resetBrandManagedFlagV1
+      tags:
+        - feature-flags
+      summary: Reset managed assignment to inheritance
+      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+        are insufficient. Require If-Match only; reject If-None-Match.
+      x-authority: management
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+        - name: X-FF-Parent-Id
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+          description: Expected immutable flag generation, checked at commit, including first creation.
+      x-condition: match-only
+    patch:
+      operationId: writeBrandFlagChoiceV1
+      tags:
+        - feature-flags
+      summary: Set or reset customer choice
+      description: "IAM target access plus supported effective dynamic capability; otherwise deny.
+        Management may reset inactive choices. Exactly value true/false or reset true. PUT/DELETE on
+        this URL address managed state. Require exactly one of If-Match or If-None-Match: *. Reset
+        requires If-Match (including unset tombstone)."
+      x-authority: customer-write
+      responses:
+        "200":
+          description: Committed state (or exact no-op); all contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ChoiceWriteResponse
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+          description: Strong exact-resource ETag, including immutable generation/kind/target.
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            const: "*"
+          description: Create-only, never set again after a versioned tombstone.
+        - name: X-Change-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+          description: Human reason; actor/time are server-derived.
+        - name: X-FF-Parent-Id
+          in: header
+          required: true
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+          description: Expected immutable flag generation, checked at commit, including first creation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ChoiceCommand
+      x-condition: exactly-one
+components:
+  securitySchemes:
+    AdobeSession:
+      type: http
+      scheme: bearer
+      description: Supported verified Adobe/IMS-backed platform session, not arbitrary IMS tokens. Exact
+        token class/audience/origin binding requires approval.
+  responses:
+    Error400:
+      description: INVALID_REQUEST, DUPLICATE_FLAG_NAME, INVALID_CONTEXT, INVALID_CAPABILITY,
+        UNSUPPORTED_SCOPE. Sanitized request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error401:
+      description: UNAUTHENTICATED. Sanitized request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error403:
+      description: FORBIDDEN, POLICY_UNMAPPED. Sanitized request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error404:
+      description: RESOURCE_NOT_FOUND, FLAG_NOT_FOUND, GROUP_NOT_FOUND, PREFIX_NOT_FOUND. Sanitized
+        request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error409:
+      description: NAME_RESERVED, GROUP_IN_USE, PARENT_CHANGED, POLICY_CHANGED, IMPORT_CONFLICT. Sanitized
+        request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error412:
+      description: CONDITION_FAILED, GENERATION_CHANGED. Sanitized request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error413:
+      description: PAYLOAD_TOO_LARGE, WORK_BUDGET_EXCEEDED. Sanitized request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error422:
+      description: VALUE_TYPE_MISMATCH, INVALID_CONFIGURATION. Sanitized request-level failure; no
+        evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error428:
+      description: PRECONDITION_REQUIRED. Sanitized request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error429:
+      description: CONCURRENCY_LIMIT. Sanitized request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error503:
+      description: STORAGE_UNAVAILABLE, AUTHORIZATION_UNAVAILABLE, DEADLINE_EXCEEDED, APPROVAL_REQUIRED.
+        Sanitized request-level failure; no evaluated value.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+    Error414:
+      description: URI_TOO_LONG. Aggregate encoded request-target byte budget exceeded; never truncate or
+        silently drop filters.
+      headers:
+        Cache-Control:
+          schema:
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HttpError
+x-contract-version: "1"
+x-activation: blocked until deployment-input-register gates are evidenced

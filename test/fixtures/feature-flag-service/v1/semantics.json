@@ -1,0 +1,3221 @@
+{
+  "contractVersion": "1",
+  "precedence": [
+    {
+      "id": "default-false-not-error",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {},
+        "choices": {},
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": false,
+        "reason": "DEFAULT"
+      }
+    },
+    {
+      "id": "kill-over-everything",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": true,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {
+          "organization": true,
+          "brand": true
+        },
+        "choices": {
+          "brand": true
+        },
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": true
+          }
+        }
+      },
+      "expected": {
+        "value": false,
+        "reason": "DISABLED"
+      }
+    },
+    {
+      "id": "managed-brand-true-under-org-false",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {
+          "brand": true,
+          "organization": false
+        },
+        "choices": {},
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": true,
+        "reason": "MANAGED_BRAND"
+      }
+    },
+    {
+      "id": "managed-brand-false-under-org-true",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {
+          "brand": false,
+          "organization": true
+        },
+        "choices": {},
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": false,
+        "reason": "MANAGED_BRAND"
+      }
+    },
+    {
+      "id": "managed-org-beats-brand-choice",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {
+          "organization": false
+        },
+        "choices": {
+          "brand": true
+        },
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": false,
+        "reason": "MANAGED_ORGANIZATION"
+      }
+    },
+    {
+      "id": "active-brand-choice",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {},
+        "choices": {
+          "brand": true
+        },
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": true,
+        "reason": "SELF_SERVICE"
+      }
+    },
+    {
+      "id": "choice-false-beats-rule",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {},
+        "choices": {
+          "brand": false
+        },
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": true
+          }
+        }
+      },
+      "expected": {
+        "value": false,
+        "reason": "SELF_SERVICE"
+      }
+    },
+    {
+      "id": "inactive-org-choice-ignored",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {},
+        "choices": {
+          "organization": true
+        },
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": false,
+        "reason": "DEFAULT"
+      }
+    },
+    {
+      "id": "org-choice-inherits-to-brand",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "organization"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {},
+        "choices": {
+          "organization": true
+        },
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": true,
+        "reason": "SELF_SERVICE"
+      }
+    },
+    {
+      "id": "org-context-does-not-infer-brand",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001"
+        },
+        "managed": {
+          "brand": true
+        },
+        "choices": {
+          "brand": true
+        },
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": false,
+        "reason": "DEFAULT"
+      }
+    },
+    {
+      "id": "group-positive-rule",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {},
+        "choices": {},
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": true
+          }
+        }
+      },
+      "expected": {
+        "value": true,
+        "reason": "RULE"
+      }
+    },
+    {
+      "id": "missing-brand-group-dimension",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001"
+        },
+        "managed": {},
+        "choices": {},
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": true
+          }
+        }
+      },
+      "expected": {
+        "value": false,
+        "reason": "DEFAULT"
+      }
+    },
+    {
+      "id": "missing-group-is-not-negative",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {},
+        "choices": {},
+        "groups": {}
+      },
+      "expected": {
+        "error": "GROUP_UNAVAILABLE"
+      }
+    },
+    {
+      "id": "managed-skips-unavailable-lower-group",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "pilot",
+              "conditions": [
+                {
+                  "op": "inGroup",
+                  "groupId": "00000004-0004-4004-8004-000000000004"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "managed": {
+          "organization": false
+        },
+        "choices": {},
+        "groups": {}
+      },
+      "expected": {
+        "value": false,
+        "reason": "MANAGED_ORGANIZATION"
+      }
+    },
+    {
+      "id": "literal-membership-and-equality",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "first",
+              "conditions": [
+                {
+                  "attribute": "tier",
+                  "op": "in",
+                  "values": [
+                    "pilot",
+                    "demo"
+                  ]
+                },
+                {
+                  "attribute": "applicationEnvironment",
+                  "op": "eq",
+                  "value": "demo"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002",
+          "tier": "pilot",
+          "applicationEnvironment": "demo"
+        },
+        "managed": {},
+        "choices": {},
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": true,
+        "reason": "RULE"
+      }
+    },
+    {
+      "id": "AND-not-OR",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "first",
+              "conditions": [
+                {
+                  "attribute": "tier",
+                  "op": "in",
+                  "values": [
+                    "pilot",
+                    "demo"
+                  ]
+                },
+                {
+                  "attribute": "applicationEnvironment",
+                  "op": "eq",
+                  "value": "demo"
+                }
+              ],
+              "value": true
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002",
+          "tier": "pilot"
+        },
+        "managed": {},
+        "choices": {},
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": false,
+        "reason": "DEFAULT"
+      }
+    },
+    {
+      "id": "first-ordered-rule",
+      "input": {
+        "definition": {
+          "name": "llmo.example-feature",
+          "type": "boolean",
+          "disabled": false,
+          "disabledValue": false,
+          "defaultValue": false,
+          "rules": [
+            {
+              "id": "first",
+              "conditions": [
+                {
+                  "attribute": "tier",
+                  "op": "in",
+                  "values": [
+                    "pilot",
+                    "demo"
+                  ]
+                },
+                {
+                  "attribute": "applicationEnvironment",
+                  "op": "eq",
+                  "value": "demo"
+                }
+              ],
+              "value": true
+            },
+            {
+              "id": "second",
+              "conditions": [
+                {
+                  "attribute": "tier",
+                  "op": "in",
+                  "values": [
+                    "pilot",
+                    "demo"
+                  ]
+                },
+                {
+                  "attribute": "applicationEnvironment",
+                  "op": "eq",
+                  "value": "demo"
+                }
+              ],
+              "value": false
+            }
+          ],
+          "selfService": {
+            "scope": "brand"
+          }
+        },
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002",
+          "tier": "pilot",
+          "applicationEnvironment": "demo"
+        },
+        "managed": {},
+        "choices": {},
+        "groups": {
+          "00000004-0004-4004-8004-000000000004": {
+            "kind": "brand",
+            "present": false
+          }
+        }
+      },
+      "expected": {
+        "value": true,
+        "reason": "RULE"
+      }
+    }
+  ],
+  "conditional": [
+    {
+      "id": "matching-complete-baseline",
+      "input": {
+        "authorized": true,
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "known": {
+          "context": {
+            "organizationId": "00000001-0001-4001-8001-000000000001",
+            "brandId": "00000002-0002-4002-8002-000000000002"
+          },
+          "result": {
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            }
+          }
+        },
+        "current": {
+          "flagId": "00000003-0003-4003-8003-000000000003",
+          "type": "boolean",
+          "evaluationRevision": {
+            "definition": "12",
+            "managedOrganization": "3",
+            "managedBrand": "5",
+            "selfService": "0",
+            "groups": [
+              {
+                "groupId": "00000004-0004-4004-8004-000000000004",
+                "membershipVersion": "0"
+              }
+            ]
+          }
+        },
+        "hasBaseline": true
+      },
+      "expected": "unchanged"
+    },
+    {
+      "id": "revoked-before-validator",
+      "input": {
+        "authorized": false,
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "known": {
+          "context": {
+            "organizationId": "00000001-0001-4001-8001-000000000001",
+            "brandId": "00000002-0002-4002-8002-000000000002"
+          },
+          "result": {
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            }
+          }
+        },
+        "current": {
+          "flagId": "00000003-0003-4003-8003-000000000003",
+          "type": "boolean",
+          "evaluationRevision": {
+            "definition": "12",
+            "managedOrganization": "3",
+            "managedBrand": "5",
+            "selfService": "0",
+            "groups": [
+              {
+                "groupId": "00000004-0004-4004-8004-000000000004",
+                "membershipVersion": "0"
+              }
+            ]
+          }
+        },
+        "hasBaseline": true
+      },
+      "expected": "request_error"
+    },
+    {
+      "id": "different-exact-field-set",
+      "input": {
+        "authorized": true,
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001"
+        },
+        "known": {
+          "context": {
+            "organizationId": "00000001-0001-4001-8001-000000000001",
+            "brandId": "00000002-0002-4002-8002-000000000002"
+          },
+          "result": {
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            }
+          }
+        },
+        "current": {
+          "flagId": "00000003-0003-4003-8003-000000000003",
+          "type": "boolean",
+          "evaluationRevision": {
+            "definition": "12",
+            "managedOrganization": "3",
+            "managedBrand": "5",
+            "selfService": "0",
+            "groups": [
+              {
+                "groupId": "00000004-0004-4004-8004-000000000004",
+                "membershipVersion": "0"
+              }
+            ]
+          }
+        },
+        "hasBaseline": true
+      },
+      "expected": "ok"
+    },
+    {
+      "id": "replacement-generation",
+      "input": {
+        "authorized": true,
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "known": {
+          "context": {
+            "organizationId": "00000001-0001-4001-8001-000000000001",
+            "brandId": "00000002-0002-4002-8002-000000000002"
+          },
+          "result": {
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            }
+          }
+        },
+        "current": {
+          "flagId": "00000006-0006-4006-8006-000000000006",
+          "type": "boolean",
+          "evaluationRevision": {
+            "definition": "12",
+            "managedOrganization": "3",
+            "managedBrand": "5",
+            "selfService": "0",
+            "groups": [
+              {
+                "groupId": "00000004-0004-4004-8004-000000000004",
+                "membershipVersion": "0"
+              }
+            ]
+          }
+        },
+        "hasBaseline": true
+      },
+      "expected": "ok"
+    },
+    {
+      "id": "negative-group-away-and-back",
+      "input": {
+        "authorized": true,
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "known": {
+          "context": {
+            "organizationId": "00000001-0001-4001-8001-000000000001",
+            "brandId": "00000002-0002-4002-8002-000000000002"
+          },
+          "result": {
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            }
+          }
+        },
+        "current": {
+          "flagId": "00000003-0003-4003-8003-000000000003",
+          "type": "boolean",
+          "evaluationRevision": {
+            "definition": "12",
+            "managedOrganization": "3",
+            "managedBrand": "5",
+            "selfService": "0",
+            "groups": [
+              {
+                "groupId": "00000004-0004-4004-8004-000000000004",
+                "membershipVersion": "2"
+              }
+            ]
+          }
+        },
+        "hasBaseline": true
+      },
+      "expected": "ok"
+    },
+    {
+      "id": "missing-group-baseline",
+      "input": {
+        "authorized": true,
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "known": {
+          "context": {
+            "organizationId": "00000001-0001-4001-8001-000000000001",
+            "brandId": "00000002-0002-4002-8002-000000000002"
+          },
+          "result": {
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "evaluationRevision": {
+              "definition": "12"
+            }
+          }
+        },
+        "current": {
+          "flagId": "00000003-0003-4003-8003-000000000003",
+          "type": "boolean",
+          "evaluationRevision": {
+            "definition": "12",
+            "managedOrganization": "3",
+            "managedBrand": "5",
+            "selfService": "0",
+            "groups": [
+              {
+                "groupId": "00000004-0004-4004-8004-000000000004",
+                "membershipVersion": "0"
+              }
+            ]
+          }
+        },
+        "hasBaseline": true
+      },
+      "expected": "ok"
+    },
+    {
+      "id": "missing-local-baseline-recover-without-known",
+      "input": {
+        "authorized": true,
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "known": {
+          "context": {
+            "organizationId": "00000001-0001-4001-8001-000000000001",
+            "brandId": "00000002-0002-4002-8002-000000000002"
+          },
+          "result": {
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            }
+          }
+        },
+        "current": {
+          "flagId": "00000003-0003-4003-8003-000000000003",
+          "type": "boolean",
+          "evaluationRevision": {
+            "definition": "12",
+            "managedOrganization": "3",
+            "managedBrand": "5",
+            "selfService": "0",
+            "groups": [
+              {
+                "groupId": "00000004-0004-4004-8004-000000000004",
+                "membershipVersion": "0"
+              }
+            ]
+          }
+        },
+        "hasBaseline": false
+      },
+      "expected": "recover_unconditional"
+    },
+    {
+      "id": "deleted-not-false",
+      "input": {
+        "authorized": true,
+        "context": {
+          "organizationId": "00000001-0001-4001-8001-000000000001",
+          "brandId": "00000002-0002-4002-8002-000000000002"
+        },
+        "known": {
+          "context": {
+            "organizationId": "00000001-0001-4001-8001-000000000001",
+            "brandId": "00000002-0002-4002-8002-000000000002"
+          },
+          "result": {
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            }
+          }
+        },
+        "current": null,
+        "hasBaseline": true
+      },
+      "expected": "error"
+    }
+  ],
+  "writes": [
+    {
+      "id": "set-false-is-change",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false
+      },
+      "expected": "ok"
+    },
+    {
+      "id": "identical-is-noop",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": true
+      },
+      "expected": "noop"
+    },
+    {
+      "id": "stale-noop-still-conflicts",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.old\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": true
+      },
+      "expected": "CONDITION_FAILED"
+    },
+    {
+      "id": "generation-conflict",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000006-0006-4006-8006-000000000006",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false
+      },
+      "expected": "GENERATION_CHANGED"
+    },
+    {
+      "id": "approved-parent-conflict",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "15",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false
+      },
+      "expected": "PARENT_CHANGED"
+    },
+    {
+      "id": "definition-policy-revoked",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "3",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false
+      },
+      "expected": "POLICY_CHANGED"
+    },
+    {
+      "id": "live-prefix-tightened",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "2",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false
+      },
+      "expected": "POLICY_CHANGED"
+    },
+    {
+      "id": "explicit-override-ignores-prefix",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "override",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "2",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false
+      },
+      "expected": "ok"
+    },
+    {
+      "id": "first-create",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": true,
+        "everPresent": false,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false
+      },
+      "expected": "ok"
+    },
+    {
+      "id": "reset-tombstone-is-not-first-create",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": true,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false
+      },
+      "expected": "CONDITION_FAILED"
+    },
+    {
+      "id": "existing-new-wins-over-import",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": true,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": true,
+        "sameValue": false
+      },
+      "expected": "IMPORT_CONFLICT"
+    },
+    {
+      "id": "conflicting-import-receipt",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": true,
+        "sameValue": false
+      },
+      "expected": "IMPORT_CONFLICT"
+    },
+    {
+      "id": "exact-import-resume",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": true,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false,
+        "matchingReceipt": true,
+        "receiptStateUnchanged": true
+      },
+      "expected": "resumed"
+    },
+    {
+      "id": "import-result-later-edited",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": true,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false,
+        "matchingReceipt": true,
+        "receiptStateUnchanged": false
+      },
+      "expected": "IMPORT_CONFLICT"
+    },
+    {
+      "id": "unrelated-target-does-not-move-etag",
+      "input": {
+        "flagId": "00000003-0003-4003-8003-000000000003",
+        "currentFlagId": "00000003-0003-4003-8003-000000000003",
+        "parentRevision": "14",
+        "currentParentRevision": "14",
+        "policyVersion": "2",
+        "currentPolicyVersion": "2",
+        "policySource": "prefix",
+        "prefixVersion": "1",
+        "currentPrefixVersion": "1",
+        "createOnly": false,
+        "everPresent": true,
+        "etag": "\"ff1.fixture_slot_3\"",
+        "currentEtag": "\"ff1.fixture_slot_3\"",
+        "receiptConflict": false,
+        "sameValue": false
+      },
+      "expected": "ok"
+    }
+  ],
+  "authorization": [
+    {
+      "id": "human-target-read",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "evaluate",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "unauthenticated",
+      "input": {
+        "authenticated": false,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "evaluate",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "arbitrary-IMS-token-not-supported-session",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": false,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "evaluate",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "foreign-target",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": false,
+        "operation": "evaluate",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "registered-all-target-evaluation",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": false,
+        "operation": "evaluate",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": true,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "all-target-cannot-ignore-owner-pair",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": false,
+        "targetAccess": true,
+        "operation": "evaluate",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": true,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "okta-is-not-SitesInternal",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "management",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "generic-admin-is-not-SitesInternal",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "management",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false,
+        "genericAdmin": true
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "verified-SitesInternal-management",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "management",
+        "verifiedSitesInternal": true,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "S2S-eval-does-not-grant-mutation",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "technical_mutation",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": true,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "explicit-narrow-technical-grant",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "technical_mutation",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": true,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "membership-is-not-write-authority",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "customer_write",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "unsupported-org-capability-mapping",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "customer_write",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": true,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "approved-dynamic-customer-write",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "customer_write",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": true,
+        "mappingApproved": true,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "nonboolean-choice-denied",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "customer_write",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": true,
+        "mappingApproved": true,
+        "boolean": false,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "inactive-scope-denied",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "customer_write",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": true,
+        "mappingApproved": true,
+        "boolean": true,
+        "activeScope": false,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "brand-grant-not-org-authority",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "customer_write",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": true,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "unavailable-is-not-denied-or-false",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "evaluate",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": true
+      },
+      "expected": "unavailable"
+    },
+    {
+      "id": "SDK-cannot-call-storage",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "storage",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": true,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "shared-anon-writer-cannot-call-storage",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "storage",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "forged-shared-role-cannot-call-storage",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "storage",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": false,
+        "authorizationUnavailable": false,
+        "forgedRoleClaim": true
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "trusted-isolated-api-runtime",
+      "input": {
+        "authenticated": true,
+        "supportedIdentity": true,
+        "validRelationships": true,
+        "targetAccess": true,
+        "operation": "storage",
+        "verifiedSitesInternal": false,
+        "allTargetEvaluationGrant": false,
+        "effectiveCapability": false,
+        "mappingApproved": false,
+        "boolean": true,
+        "activeScope": true,
+        "approvedNarrowMutationGrant": false,
+        "isolatedApiStorageIdentity": true,
+        "authorizationUnavailable": false
+      },
+      "expected": "allow"
+    }
+  ],
+  "prefixes": [
+    {
+      "id": "longest",
+      "name": "llmo.demo.chart",
+      "registrations": [
+        {
+          "prefixId": "root",
+          "prefix": "llmo.",
+          "active": true,
+          "capability": "llmo/can_configure"
+        },
+        {
+          "prefixId": "nested",
+          "prefix": "llmo.demo.",
+          "active": true,
+          "capability": "llmo/can_manage_users"
+        }
+      ],
+      "expectedPrefixId": "nested",
+      "expectedCapability": "llmo/can_manage_users"
+    },
+    {
+      "id": "binding-not-rewritten",
+      "name": "llmo.demo.chart",
+      "registrations": [
+        {
+          "prefixId": "root",
+          "prefix": "llmo.",
+          "active": true,
+          "capability": "llmo/can_configure"
+        },
+        {
+          "prefixId": "nested",
+          "prefix": "llmo.demo.",
+          "active": true,
+          "capability": "llmo/can_manage_users"
+        }
+      ],
+      "expectedPrefixId": "root",
+      "expectedCapability": "llmo/can_configure",
+      "existingPrefixId": "root"
+    },
+    {
+      "id": "nonempty-suffix",
+      "name": "llmo.demo.",
+      "registrations": [
+        {
+          "prefixId": "root",
+          "prefix": "llmo.",
+          "active": true,
+          "capability": "llmo/can_configure"
+        },
+        {
+          "prefixId": "nested",
+          "prefix": "llmo.demo.",
+          "active": true,
+          "capability": "llmo/can_manage_users"
+        }
+      ],
+      "expectedPrefixId": "root",
+      "expectedCapability": "llmo/can_configure"
+    },
+    {
+      "id": "retired-does-not-rebind",
+      "name": "llmo.demo.chart",
+      "registrations": [
+        {
+          "prefixId": "root",
+          "prefix": "llmo.",
+          "active": true,
+          "capability": "llmo/can_configure"
+        },
+        {
+          "prefixId": "nested",
+          "prefix": "llmo.demo.",
+          "active": false,
+          "capability": "llmo/can_manage_users"
+        }
+      ],
+      "expectedPrefixId": "nested",
+      "expectedCapability": "llmo/can_manage_users",
+      "existingPrefixId": "nested"
+    },
+    {
+      "id": "live-inheritance",
+      "name": "llmo.demo.chart",
+      "registrations": [
+        {
+          "prefixId": "root",
+          "prefix": "llmo.",
+          "active": true,
+          "capability": "llmo/can_configure"
+        },
+        {
+          "prefixId": "nested",
+          "prefix": "llmo.demo.",
+          "active": true,
+          "capability": "llmo/can_view"
+        }
+      ],
+      "expectedPrefixId": "nested",
+      "expectedCapability": "llmo/can_view"
+    },
+    {
+      "id": "explicit-override",
+      "name": "llmo.demo.chart",
+      "registrations": [
+        {
+          "prefixId": "root",
+          "prefix": "llmo.",
+          "active": true,
+          "capability": "llmo/can_configure"
+        },
+        {
+          "prefixId": "nested",
+          "prefix": "llmo.demo.",
+          "active": true,
+          "capability": "llmo/can_manage_users"
+        }
+      ],
+      "expectedPrefixId": "nested",
+      "expectedCapability": "llmo/can_onboard",
+      "override": "llmo/can_onboard"
+    },
+    {
+      "id": "cleared-default-denies",
+      "name": "llmo.demo.chart",
+      "registrations": [
+        {
+          "prefixId": "root",
+          "prefix": "llmo.",
+          "active": true,
+          "capability": "llmo/can_configure"
+        },
+        {
+          "prefixId": "nested",
+          "prefix": "llmo.demo.",
+          "active": true,
+          "capability": null
+        }
+      ],
+      "expectedPrefixId": "nested",
+      "expectedCapability": null
+    }
+  ],
+  "duplicateSelections": [
+    {
+      "flags": [
+        {
+          "name": "llmo.example",
+          "expectedType": "boolean"
+        },
+        {
+          "name": "llmo.example",
+          "expectedType": "boolean"
+        }
+      ],
+      "expected": "DUPLICATE_FLAG_NAME"
+    },
+    {
+      "flags": [
+        {
+          "name": "llmo.example",
+          "expectedType": "boolean"
+        },
+        {
+          "name": "llmo.example",
+          "expectedType": "string"
+        }
+      ],
+      "expected": "DUPLICATE_FLAG_NAME"
+    }
+  ],
+  "lifecycle": [
+    {
+      "event": "hard_organization_delete",
+      "liveLinks": "remove_all_owned_pairs",
+      "advanceExactTombstones": true,
+      "appendAudit": true,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": true
+    },
+    {
+      "event": "hard_brand_delete",
+      "liveLinks": "remove_exact_owner_pair",
+      "advanceExactTombstones": true,
+      "appendAudit": true,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": true
+    },
+    {
+      "event": "brand_owner_move",
+      "liveLinks": "remove_old_pair_before_owner_update_no_transfer",
+      "advanceExactTombstones": true,
+      "appendAudit": true,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": true
+    },
+    {
+      "event": "brand_move_away_and_back",
+      "liveLinks": "no_resurrection_deliberate_enrollment_required",
+      "advanceExactTombstones": true,
+      "appendAudit": true,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": true
+    },
+    {
+      "event": "organization_rename",
+      "liveLinks": "preserve",
+      "advanceExactTombstones": false,
+      "appendAudit": false,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": false
+    },
+    {
+      "event": "brand_rename",
+      "liveLinks": "preserve",
+      "advanceExactTombstones": false,
+      "appendAudit": false,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": false
+    },
+    {
+      "event": "brand_primary_site_change",
+      "liveLinks": "preserve",
+      "advanceExactTombstones": false,
+      "appendAudit": false,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": false
+    },
+    {
+      "event": "brand_pending_status",
+      "liveLinks": "preserve",
+      "advanceExactTombstones": false,
+      "appendAudit": false,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": false
+    },
+    {
+      "event": "site_hard_delete",
+      "liveLinks": "preserve_brand_tuple_links",
+      "advanceExactTombstones": false,
+      "appendAudit": false,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": false
+    },
+    {
+      "event": "site_owner_move",
+      "liveLinks": "preserve_brand_links_reject_old_org_site_context",
+      "advanceExactTombstones": false,
+      "appendAudit": false,
+      "preserveDefinitionsGroupsBusinessData": true,
+      "historyKeepsSourceOwnerPair": true,
+      "cleanupFailureRollsBackRootOperation": false
+    }
+  ],
+  "legacyCompatibility": [
+    {
+      "method": "GET",
+      "path": "/organizations/{organizationId}/feature-flags?product=LLMO",
+      "responseShape": "enabled_org_list_camelCase",
+      "store": "legacy_only",
+      "newEvaluatorReadsLegacy": false
+    },
+    {
+      "method": "PUT",
+      "path": "/organizations/{organizationId}/feature-flags/LLMO/example_legacy",
+      "effect": "store_true",
+      "store": "legacy_only"
+    },
+    {
+      "method": "DELETE",
+      "path": "/organizations/{organizationId}/feature-flags/LLMO/example_legacy",
+      "effect": "store_false_not_reset",
+      "store": "legacy_only"
+    }
+  ],
+  "correctionWindow": [
+    {
+      "ageMilliseconds": 86399999,
+      "releaseName": true
+    },
+    {
+      "ageMilliseconds": 86400000,
+      "releaseName": false
+    },
+    {
+      "ageMilliseconds": 86400001,
+      "releaseName": false
+    }
+  ],
+  "conditionOperations": [
+    {
+      "operationId": "createFlagDefinitionV1",
+      "condition": "create-only"
+    },
+    {
+      "operationId": "setActiveFlagPrefixesV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "setFlagPrefixPolicyV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "createFlagGroupV1",
+      "condition": "create-only"
+    },
+    {
+      "operationId": "patchFlagGroupV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "deleteFlagGroupV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "putOrganizationFlagGroupMemberV1",
+      "condition": "exactly-one"
+    },
+    {
+      "operationId": "deleteOrganizationFlagGroupMemberV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "putBrandFlagGroupMemberV1",
+      "condition": "exactly-one"
+    },
+    {
+      "operationId": "deleteBrandFlagGroupMemberV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "patchFlagDefinitionV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "deleteFlagDefinitionV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "condition": "exactly-one"
+    },
+    {
+      "operationId": "resetOrganizationManagedFlagV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "writeOrganizationFlagChoiceV1",
+      "condition": "exactly-one"
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "condition": "exactly-one"
+    },
+    {
+      "operationId": "resetBrandManagedFlagV1",
+      "condition": "match-only"
+    },
+    {
+      "operationId": "writeBrandFlagChoiceV1",
+      "condition": "exactly-one"
+    }
+  ],
+  "conditionHeaders": [
+    {
+      "headers": {
+        "If-Match": "\"ff1.fixture_generation_slot_1\""
+      },
+      "validModes": [
+        "match-only",
+        "exactly-one"
+      ]
+    },
+    {
+      "headers": {
+        "If-None-Match": "*"
+      },
+      "validModes": [
+        "create-only",
+        "exactly-one"
+      ]
+    },
+    {
+      "headers": {},
+      "validModes": []
+    },
+    {
+      "headers": {
+        "If-Match": "\"ff1.fixture_generation_slot_1\"",
+        "If-None-Match": "*"
+      },
+      "validModes": []
+    },
+    {
+      "headers": {
+        "If-Match": "W/\"weak\""
+      },
+      "validModes": []
+    },
+    {
+      "headers": {
+        "If-None-Match": "\"not-create-only\""
+      },
+      "validModes": []
+    }
+  ],
+  "importHttpResponses": [
+    {
+      "operationId": "createFlagDefinitionV1",
+      "status": "200",
+      "bodyFixture": "definition-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": true
+    },
+    {
+      "operationId": "createFlagDefinitionV1",
+      "status": "200",
+      "bodyFixture": "definition-import-response-with-receipt",
+      "headers": {},
+      "valid": false
+    },
+    {
+      "operationId": "createFlagDefinitionV1",
+      "status": "200",
+      "bodyFixture": "definition-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000004-0004-4004-8004-000000000004"
+      },
+      "valid": false
+    },
+    {
+      "operationId": "createFlagDefinitionV1",
+      "status": "200",
+      "bodyFixture": "definition-read-example",
+      "headers": {},
+      "valid": false
+    },
+    {
+      "operationId": "createFlagDefinitionV1",
+      "status": "201",
+      "bodyFixture": "definition-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": true
+    },
+    {
+      "operationId": "createFlagDefinitionV1",
+      "status": "201",
+      "bodyFixture": "definition-import-response-with-receipt",
+      "headers": {},
+      "valid": false
+    },
+    {
+      "operationId": "createFlagDefinitionV1",
+      "status": "201",
+      "bodyFixture": "definition-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000004-0004-4004-8004-000000000004"
+      },
+      "valid": false
+    },
+    {
+      "operationId": "createFlagDefinitionV1",
+      "status": "201",
+      "bodyFixture": "definition-read-example",
+      "headers": {},
+      "valid": true
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": true
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {},
+      "valid": false
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000004-0004-4004-8004-000000000004"
+      },
+      "valid": false
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-write-response-example",
+      "headers": {},
+      "valid": true
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": true
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {},
+      "valid": false
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000004-0004-4004-8004-000000000004"
+      },
+      "valid": false
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-write-response-example",
+      "headers": {},
+      "valid": true
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": true
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {},
+      "valid": false
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000004-0004-4004-8004-000000000004"
+      },
+      "valid": false
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-write-response-example",
+      "headers": {},
+      "valid": true
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": true
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {},
+      "valid": false
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-import-response-with-receipt",
+      "headers": {
+        "X-FF-Receipt": "00000004-0004-4004-8004-000000000004"
+      },
+      "valid": false
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-write-response-example",
+      "headers": {},
+      "valid": true
+    },
+    {
+      "operationId": "createFlagDefinitionV1",
+      "status": "201",
+      "bodyFixture": "definition-read-example",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": false,
+      "reason": "Ordinary non-import response must omit the receipt header."
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-write-response-example",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": false,
+      "reason": "Ordinary non-import response must omit the receipt header."
+    },
+    {
+      "operationId": "setOrganizationManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-write-response-example",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": false,
+      "reason": "Ordinary non-import response must omit the receipt header."
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "200",
+      "bodyFixture": "managed-write-response-example",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": false,
+      "reason": "Ordinary non-import response must omit the receipt header."
+    },
+    {
+      "operationId": "setBrandManagedFlagV1",
+      "status": "201",
+      "bodyFixture": "managed-write-response-example",
+      "headers": {
+        "X-FF-Receipt": "00000007-0007-4007-8007-000000000007"
+      },
+      "valid": false,
+      "reason": "Ordinary non-import response must omit the receipt header."
+    }
+  ],
+  "filterTransport": [
+    {
+      "id": "boolean-false",
+      "serialized": "false",
+      "valid": true,
+      "decoded": false
+    },
+    {
+      "id": "string-false",
+      "serialized": "\"false\"",
+      "valid": true,
+      "decoded": "false"
+    },
+    {
+      "id": "empty-string",
+      "serialized": "\"\"",
+      "valid": true,
+      "decoded": ""
+    },
+    {
+      "id": "quote-and-control",
+      "serialized": "\"\\\"\\u0000\\n\"",
+      "valid": true,
+      "decoded": "\"\u0000\n"
+    },
+    {
+      "id": "unicode",
+      "serialized": "\"\\u00e9\\ud83d\\ude00\"",
+      "valid": true,
+      "decoded": "é😀"
+    },
+    {
+      "id": "json-looking-string",
+      "serialized": "\"{\\\"not\\\":\\\"parsed twice\\\"}\"",
+      "valid": true,
+      "decoded": "{\"not\":\"parsed twice\"}"
+    },
+    {
+      "id": "object-not-scalar",
+      "serialized": "{\"object\":true}",
+      "valid": false
+    },
+    {
+      "id": "array-not-scalar",
+      "serialized": "[\"array\"]",
+      "valid": false
+    },
+    {
+      "id": "null-not-scalar",
+      "serialized": "null",
+      "valid": false
+    },
+    {
+      "id": "double-overflow",
+      "serialized": "1e309",
+      "valid": false
+    }
+  ],
+  "httpRoutes": [
+    {
+      "path": "/feature-flags",
+      "method": "post",
+      "operationId": "createFlagDefinitionV1"
+    },
+    {
+      "path": "/feature-flags",
+      "method": "get",
+      "operationId": "listFlagDefinitionsV1"
+    },
+    {
+      "path": "/feature-flags/evaluate",
+      "method": "post",
+      "operationId": "evaluateFeatureFlagsV1"
+    },
+    {
+      "path": "/feature-flags/preview",
+      "method": "post",
+      "operationId": "previewFeatureFlagsV1"
+    },
+    {
+      "path": "/feature-flags/prefixes",
+      "method": "get",
+      "operationId": "readFlagPrefixesV1"
+    },
+    {
+      "path": "/feature-flags/prefixes",
+      "method": "put",
+      "operationId": "setActiveFlagPrefixesV1"
+    },
+    {
+      "path": "/feature-flags/prefixes/{prefix}",
+      "method": "patch",
+      "operationId": "setFlagPrefixPolicyV1"
+    },
+    {
+      "path": "/feature-flags/prefixes/{prefix}/impact",
+      "method": "get",
+      "operationId": "inspectFlagPrefixImpactV1"
+    },
+    {
+      "path": "/feature-flags/groups",
+      "method": "post",
+      "operationId": "createFlagGroupV1"
+    },
+    {
+      "path": "/feature-flags/groups",
+      "method": "get",
+      "operationId": "listFlagGroupsV1"
+    },
+    {
+      "path": "/feature-flags/groups/{groupId}",
+      "method": "get",
+      "operationId": "getFlagGroupV1"
+    },
+    {
+      "path": "/feature-flags/groups/{groupId}",
+      "method": "patch",
+      "operationId": "patchFlagGroupV1"
+    },
+    {
+      "path": "/feature-flags/groups/{groupId}",
+      "method": "delete",
+      "operationId": "deleteFlagGroupV1"
+    },
+    {
+      "path": "/feature-flags/groups/{groupId}/members",
+      "method": "get",
+      "operationId": "listFlagGroupMembersV1"
+    },
+    {
+      "path": "/feature-flags/groups/{groupId}/history",
+      "method": "get",
+      "operationId": "listFlagGroupHistoryV1"
+    },
+    {
+      "path": "/feature-flags/groups/{groupId}/members/organizations/{organizationId}",
+      "method": "put",
+      "operationId": "putOrganizationFlagGroupMemberV1"
+    },
+    {
+      "path": "/feature-flags/groups/{groupId}/members/organizations/{organizationId}",
+      "method": "delete",
+      "operationId": "deleteOrganizationFlagGroupMemberV1"
+    },
+    {
+      "path": "/feature-flags/groups/{groupId}/members/organizations/{organizationId}/brands/{brandId}",
+      "method": "put",
+      "operationId": "putBrandFlagGroupMemberV1"
+    },
+    {
+      "path": "/feature-flags/groups/{groupId}/members/organizations/{organizationId}/brands/{brandId}",
+      "method": "delete",
+      "operationId": "deleteBrandFlagGroupMemberV1"
+    },
+    {
+      "path": "/feature-flags/assignments",
+      "method": "get",
+      "operationId": "listFlagFleetAssignmentsV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}",
+      "method": "get",
+      "operationId": "getFlagDefinitionV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}",
+      "method": "patch",
+      "operationId": "patchFlagDefinitionV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}",
+      "method": "delete",
+      "operationId": "deleteFlagDefinitionV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/scopes",
+      "method": "get",
+      "operationId": "inspectFlagScopesV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/assignments",
+      "method": "get",
+      "operationId": "listFlagAssignmentsV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/history",
+      "method": "get",
+      "operationId": "listFlagHistoryV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/assignments/organizations/{organizationId}",
+      "method": "get",
+      "operationId": "readOrganizationFlagChoiceV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/assignments/organizations/{organizationId}",
+      "method": "put",
+      "operationId": "setOrganizationManagedFlagV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/assignments/organizations/{organizationId}",
+      "method": "delete",
+      "operationId": "resetOrganizationManagedFlagV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/assignments/organizations/{organizationId}",
+      "method": "patch",
+      "operationId": "writeOrganizationFlagChoiceV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/assignments/organizations/{organizationId}/brands/{brandId}",
+      "method": "get",
+      "operationId": "readBrandFlagChoiceV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/assignments/organizations/{organizationId}/brands/{brandId}",
+      "method": "put",
+      "operationId": "setBrandManagedFlagV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/assignments/organizations/{organizationId}/brands/{brandId}",
+      "method": "delete",
+      "operationId": "resetBrandManagedFlagV1"
+    },
+    {
+      "path": "/feature-flags/flag/{name}/assignments/organizations/{organizationId}/brands/{brandId}",
+      "method": "patch",
+      "operationId": "writeBrandFlagChoiceV1"
+    }
+  ],
+  "absentHttpPaths": [
+    "/feature-flags/{name}",
+    "/feature-flags/{name}/scopes",
+    "/feature-flags/{name}/assignments",
+    "/feature-flags/{name}/history",
+    "/feature-flags/{name}/assignments/organizations/{organizationId}",
+    "/feature-flags/{name}/assignments/organizations/{organizationId}/brands/{brandId}"
+  ],
+  "httpNamePaths": [
+    {
+      "name": "evaluate",
+      "path": "/feature-flags/flag/evaluate"
+    },
+    {
+      "name": "preview",
+      "path": "/feature-flags/flag/preview"
+    },
+    {
+      "name": "prefixes",
+      "path": "/feature-flags/flag/prefixes"
+    },
+    {
+      "name": "groups",
+      "path": "/feature-flags/flag/groups"
+    },
+    {
+      "name": "assignments",
+      "path": "/feature-flags/flag/assignments"
+    },
+    {
+      "name": "flag",
+      "path": "/feature-flags/flag/flag"
+    },
+    {
+      "name": "Groups",
+      "path": "/feature-flags/flag/Groups"
+    },
+    {
+      "name": "aso.groups",
+      "path": "/feature-flags/flag/aso.groups"
+    }
+  ],
+  "choiceWriteSnapshots": [
+    {
+      "id": "brand-true",
+      "requestFixture": "choice-flow-brand-true-request",
+      "responseFixture": "choice-flow-brand-true-response",
+      "beforeChoice": {
+        "state": "set",
+        "type": "boolean",
+        "value": false,
+        "version": "3",
+        "etag": "\"ff1.fixture_choice_3\"",
+        "changedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "evaluationContext": {
+        "organizationId": "00000001-0001-4001-8001-000000000001",
+        "brandId": "00000002-0002-4002-8002-000000000002"
+      },
+      "savedChoiceApplicable": true,
+      "expectedEffective": {
+        "value": true,
+        "reason": "SELF_SERVICE"
+      },
+      "auditEntries": 1,
+      "coherenceEvidence": "requires_downstream_postgresql_test",
+      "normalPathStorageCalls": [
+        "wrpc_fflags_write_choice"
+      ],
+      "usageObservation": false,
+      "expectedRevision": {
+        "definition": "12",
+        "managedOrganization": "3",
+        "managedBrand": "5",
+        "selfService": "4"
+      }
+    },
+    {
+      "id": "org-false",
+      "requestFixture": "choice-flow-org-false-request",
+      "responseFixture": "choice-flow-org-false-response",
+      "beforeChoice": {
+        "state": "set",
+        "type": "boolean",
+        "value": true,
+        "version": "3",
+        "etag": "\"ff1.fixture_choice_3\"",
+        "changedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "evaluationContext": {
+        "organizationId": "00000001-0001-4001-8001-000000000001"
+      },
+      "savedChoiceApplicable": true,
+      "expectedEffective": {
+        "value": false,
+        "reason": "SELF_SERVICE"
+      },
+      "auditEntries": 1,
+      "coherenceEvidence": "requires_downstream_postgresql_test",
+      "normalPathStorageCalls": [
+        "wrpc_fflags_write_choice"
+      ],
+      "usageObservation": false,
+      "expectedRevision": {
+        "definition": "12",
+        "managedOrganization": "3",
+        "selfService": "4"
+      }
+    },
+    {
+      "id": "managed-false-beats-saved-true",
+      "requestFixture": "choice-flow-managed-false-beats-saved-true-request",
+      "responseFixture": "choice-flow-managed-false-beats-saved-true-response",
+      "beforeChoice": {
+        "state": "set",
+        "type": "boolean",
+        "value": false,
+        "version": "3",
+        "etag": "\"ff1.fixture_choice_3\"",
+        "changedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "evaluationContext": {
+        "organizationId": "00000001-0001-4001-8001-000000000001",
+        "brandId": "00000002-0002-4002-8002-000000000002"
+      },
+      "savedChoiceApplicable": true,
+      "expectedEffective": {
+        "value": false,
+        "reason": "MANAGED_ORGANIZATION"
+      },
+      "auditEntries": 1,
+      "coherenceEvidence": "requires_downstream_postgresql_test",
+      "normalPathStorageCalls": [
+        "wrpc_fflags_write_choice"
+      ],
+      "usageObservation": false,
+      "expectedRevision": {
+        "definition": "12",
+        "managedOrganization": "9",
+        "managedBrand": "5"
+      }
+    },
+    {
+      "id": "brand-reset",
+      "requestFixture": "choice-flow-brand-reset-request",
+      "responseFixture": "choice-flow-brand-reset-response",
+      "beforeChoice": {
+        "state": "set",
+        "type": "boolean",
+        "value": true,
+        "version": "3",
+        "etag": "\"ff1.fixture_choice_3\"",
+        "changedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "evaluationContext": {
+        "organizationId": "00000001-0001-4001-8001-000000000001",
+        "brandId": "00000002-0002-4002-8002-000000000002"
+      },
+      "savedChoiceApplicable": true,
+      "expectedEffective": {
+        "value": false,
+        "reason": "DEFAULT"
+      },
+      "auditEntries": 1,
+      "coherenceEvidence": "requires_downstream_postgresql_test",
+      "normalPathStorageCalls": [
+        "wrpc_fflags_write_choice"
+      ],
+      "usageObservation": false,
+      "expectedRevision": {
+        "definition": "12",
+        "managedOrganization": "3",
+        "managedBrand": "5",
+        "selfService": "4",
+        "groups": [
+          {
+            "groupId": "00000004-0004-4004-8004-000000000004",
+            "membershipVersion": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "brand-noop",
+      "requestFixture": "choice-flow-brand-noop-request",
+      "responseFixture": "choice-flow-brand-noop-response",
+      "beforeChoice": {
+        "state": "set",
+        "type": "boolean",
+        "value": true,
+        "version": "4",
+        "etag": "\"ff1.fixture_choice_4\"",
+        "changedAt": "2026-01-02T00:00:00.000Z"
+      },
+      "evaluationContext": {
+        "organizationId": "00000001-0001-4001-8001-000000000001",
+        "brandId": "00000002-0002-4002-8002-000000000002"
+      },
+      "savedChoiceApplicable": true,
+      "expectedEffective": {
+        "value": true,
+        "reason": "SELF_SERVICE"
+      },
+      "auditEntries": 0,
+      "coherenceEvidence": "requires_downstream_postgresql_test",
+      "normalPathStorageCalls": [
+        "wrpc_fflags_write_choice"
+      ],
+      "usageObservation": false,
+      "expectedRevision": {
+        "definition": "12",
+        "managedOrganization": "3",
+        "managedBrand": "5",
+        "selfService": "4"
+      }
+    },
+    {
+      "id": "reset-noop",
+      "requestFixture": "choice-flow-reset-noop-request",
+      "responseFixture": "choice-flow-reset-noop-response",
+      "beforeChoice": {
+        "state": "unset",
+        "version": "4",
+        "etag": "\"ff1.fixture_choice_4\"",
+        "changedAt": "2026-01-03T00:00:00.000Z"
+      },
+      "evaluationContext": {
+        "organizationId": "00000001-0001-4001-8001-000000000001",
+        "brandId": "00000002-0002-4002-8002-000000000002"
+      },
+      "savedChoiceApplicable": true,
+      "expectedEffective": {
+        "value": false,
+        "reason": "DEFAULT"
+      },
+      "auditEntries": 0,
+      "coherenceEvidence": "requires_downstream_postgresql_test",
+      "normalPathStorageCalls": [
+        "wrpc_fflags_write_choice"
+      ],
+      "usageObservation": false,
+      "expectedRevision": {
+        "definition": "12",
+        "managedOrganization": "3",
+        "managedBrand": "5",
+        "selfService": "4",
+        "groups": [
+          {
+            "groupId": "00000004-0004-4004-8004-000000000004",
+            "membershipVersion": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "inactive-management-reset",
+      "requestFixture": "choice-flow-inactive-management-reset-request",
+      "responseFixture": "choice-flow-inactive-management-reset-response",
+      "beforeChoice": {
+        "state": "set",
+        "type": "boolean",
+        "value": true,
+        "version": "3",
+        "etag": "\"ff1.fixture_choice_3\"",
+        "changedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "evaluationContext": {
+        "organizationId": "00000001-0001-4001-8001-000000000001",
+        "brandId": "00000002-0002-4002-8002-000000000002"
+      },
+      "savedChoiceApplicable": false,
+      "expectedEffective": {
+        "value": true,
+        "reason": "SELF_SERVICE"
+      },
+      "auditEntries": 1,
+      "coherenceEvidence": "requires_downstream_postgresql_test",
+      "normalPathStorageCalls": [
+        "wrpc_fflags_write_choice"
+      ],
+      "usageObservation": false,
+      "expectedRevision": {
+        "definition": "12",
+        "managedOrganization": "3",
+        "managedBrand": "5",
+        "selfService": "8"
+      }
+    },
+    {
+      "id": "inactive-management-reset-no-active-choice",
+      "requestFixture": "choice-flow-inactive-management-reset-no-active-choice-request",
+      "responseFixture": "choice-flow-inactive-management-reset-no-active-choice-response",
+      "beforeChoice": {
+        "state": "set",
+        "type": "boolean",
+        "value": true,
+        "version": "3",
+        "etag": "\"ff1.fixture_choice_3\"",
+        "changedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "evaluationContext": {
+        "organizationId": "00000001-0001-4001-8001-000000000001"
+      },
+      "savedChoiceApplicable": false,
+      "expectedEffective": {
+        "value": false,
+        "reason": "DEFAULT"
+      },
+      "auditEntries": 1,
+      "coherenceEvidence": "requires_downstream_postgresql_test",
+      "normalPathStorageCalls": [
+        "wrpc_fflags_write_choice"
+      ],
+      "usageObservation": false,
+      "expectedRevision": {
+        "definition": "12",
+        "managedOrganization": "3"
+      }
+    }
+  ],
+  "choiceWriteFailureBoundaries": [
+    {
+      "id": "snapshot-timeout",
+      "phase": "before_commit",
+      "fault": "DEADLINE_EXCEEDED",
+      "committed": false,
+      "advanceSlotVersion": false,
+      "appendAudit": false,
+      "rpcOutcome": "MutationError",
+      "automaticHttpMutationRetry": false
+    },
+    {
+      "id": "snapshot-response-too-large",
+      "phase": "before_commit",
+      "fault": "PAYLOAD_TOO_LARGE",
+      "committed": false,
+      "advanceSlotVersion": false,
+      "appendAudit": false,
+      "rpcOutcome": "MutationError",
+      "automaticHttpMutationRetry": false
+    },
+    {
+      "id": "snapshot-read-failure",
+      "phase": "before_commit",
+      "fault": "STORAGE_UNAVAILABLE",
+      "committed": false,
+      "advanceSlotVersion": false,
+      "appendAudit": false,
+      "rpcOutcome": "MutationError",
+      "automaticHttpMutationRetry": false
+    },
+    {
+      "id": "acknowledged-commit-js-failure",
+      "phase": "after_commit",
+      "committed": true,
+      "advanceSlotVersion": true,
+      "appendAudit": true,
+      "httpStatus": 200,
+      "httpFixture": "http-choice-committed-evaluation-failure",
+      "automaticHttpMutationRetry": false
+    },
+    {
+      "id": "committed-response-lost",
+      "phase": "after_commit",
+      "committed": true,
+      "advanceSlotVersion": true,
+      "appendAudit": true,
+      "clientOutcome": "unknown",
+      "automaticHttpMutationRetry": false
+    }
+  ],
+  "choiceWriteSqlObligations": {
+    "state": "requires_downstream_postgresql_tests",
+    "runtimeEvidence": null,
+    "cases": [
+      "post-DML command visibility sees own write, not a pre-write STABLE snapshot",
+      "one coherent definition/slot/positive-negative-membership projection",
+      "concurrent kill/rule/managed/group/owner changes never produce torn versions",
+      "current parent and inherited/override policy checked under existing ordered locks",
+      "snapshot faults/timeouts/encoded byte excess roll back slot/version/audit together",
+      "no-op and inactive-scope management reset preserve exact applicability",
+      "one writer RPC, no broad locks/network/JS in transaction or second API storage read",
+      "observation is not latest at commit/response; lost acknowledgement is not proof of rollback"
+    ]
+  }
+}
