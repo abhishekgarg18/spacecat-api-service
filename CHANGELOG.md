@@ -1,3 +1,10 @@
+# [1.954.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.953.0...v1.954.0) (2026-11-13)
+
+
+### Features
+
+* **brands:** consistency=strong reads for brand, brand-context details and text | LLMO-9800 ([#488](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/488)) ([41f560e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/41f560e74026f5caf492eedf50bf19367af5e20d)), closes [Adobe-AEM-Sites/project-elmo-ui#732](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/732) [Adobe-AEM-Sites/mysticat-data-service#249](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/249) [Adobe-AEM-Sites/spacecat-infrastructure#69](https://github.com/Adobe-AEM-Sites/spacecat-infrastructure/issues/69) [Adobe-AEM-Sites/project-elmo-ui#775](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/775)
+
 # [1.953.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.952.0...v1.953.0) (2026-11-13)
 
 
