@@ -145,11 +145,52 @@ async function objectExists(s3, bucketName, key) {
 }
 
 // Audit type + 7-day cooldown for on-demand Brand Claims runs (LLMO-7263). Trial
-// customers may request a fresh run at most once per week; the UI shows the same
-// window, and this is the authoritative server-side backstop (the UI gate is
-// bypassable). Kept in step with project-elmo-ui's BRAND_CLAIMS_REQUEST_COOLDOWN_MS.
+// customers may request a fresh run at most once per week per (site, brand); the UI
+// shows the same window, and this is the authoritative server-side backstop (the UI
+// gate is bypassable). Kept in step with project-elmo-ui's BRAND_CLAIMS_REQUEST_COOLDOWN_MS.
 const BRAND_CLAIMS_AUDIT_TYPE = 'brand-claims';
 const BRAND_CLAIMS_REQUEST_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+
+function auditedAtMs(audit) {
+  return typeof audit?.getAuditedAt === 'function' ? Date.parse(audit.getAuditedAt()) : NaN;
+}
+
+// An audit counts against a brand when it records that brand, or when it records no
+// brand at all (audits written before the worker stored brandId, or brandless runs):
+// those stay site-wide so the cooldown never gets looser than before.
+function auditCountsForBrand(audit, brandId) {
+  const auditBrandId = typeof audit?.getAuditResult === 'function'
+    ? audit.getAuditResult()?.brandId
+    : undefined;
+  return !hasText(auditBrandId) || auditBrandId === brandId;
+}
+
+/**
+ * Returns the audit that puts the request in cooldown, or null. Without a brandId the
+ * site's latest audit applies. With a brandId only audits of that brand (or brandless
+ * audits) apply; the window query runs only when the site's latest audit is recent
+ * but belongs to another brand.
+ */
+async function findCooldownAudit(context, site, latestAudit, brandId, nowMs) {
+  const latestMs = auditedAtMs(latestAudit);
+  if (!Number.isFinite(latestMs) || nowMs - latestMs >= BRAND_CLAIMS_REQUEST_COOLDOWN_MS) {
+    return null;
+  }
+  if (!brandId || auditCountsForBrand(latestAudit, brandId)) {
+    return latestAudit;
+  }
+  const { Audit } = context.dataAccess;
+  const recentAudits = await Audit.allBySiteIdAndAuditType(site.getId(), BRAND_CLAIMS_AUDIT_TYPE, {
+    order: 'desc',
+    between: {
+      attribute: 'auditedAt',
+      start: new Date(nowMs - BRAND_CLAIMS_REQUEST_COOLDOWN_MS).toISOString(),
+      end: new Date(nowMs).toISOString(),
+    },
+  });
+  return (recentAudits ?? []).find((audit) => auditCountsForBrand(audit, brandId)
+    && nowMs - auditedAtMs(audit) < BRAND_CLAIMS_REQUEST_COOLDOWN_MS) ?? null;
+}
 // `locale` is interpolated into the S3 key too, so it is validated with the shared
 // `isValidLocale` (strict `xx_yy` shape) before it can reach a key — one definition of
 // "valid locale" across the service, and it blocks `..`, slashes, and arbitrary path
@@ -845,6 +886,33 @@ function getRequesterAudience(context) {
 export async function handleRequestBrandClaims(context, site) {
   const { log, sqs, env } = context;
 
+  // Optional brand to run. Without it the audit worker resolves the site's single
+  // active brand, which fails when the site has more than one active brand. With
+  // FACS, the wrapper checks the caller's grant on this brand (or on the site's
+  // unique primary brand, which it then sets as brandId).
+  let brandId;
+  try {
+    brandId = selectedBrandId(context.data ?? {});
+  } catch (err) {
+    if (!(err instanceof SiteBrandDataError)) {
+      throw err;
+    }
+    return badRequest(err.message);
+  }
+
+  // Authorize the brand before any side effect (queue message, Slack alert). The
+  // audit worker runs only the active primary brand of the site, so require that here.
+  if (brandId) {
+    const { denied, brand } = await authorizeExplicitBrand(context, site, brandId, 'Brand Claims on-demand');
+    if (denied) {
+      return denied;
+    }
+    if (!brandOwnsPrimarySite(brand, site.getId())) {
+      log.info(`Brand Claims on-demand denied for site ${site.getId()}: brand ${brandId} is not the active primary brand of the site`);
+      return notFound('Brand not found');
+    }
+  }
+
   const queueUrl = env?.AUDIT_JOBS_QUEUE_URL;
   if (!queueUrl) {
     // Keep the config diagnostic in the log; return a generic message so the
@@ -853,39 +921,39 @@ export async function handleRequestBrandClaims(context, site) {
     return internalServerError('Brand Claims on-demand is temporarily unavailable');
   }
 
-  // 7-day cooldown backstop: refuse a new run if the last brand-claims audit ran
-  // within the window. Mirrors the UI's disabled "Request new run" button so the two
-  // agree; because the UI button is bypassable this is the authoritative gate. Fails
-  // OPEN — a lookup error must not block a legitimate first/eligible request.
+  // 7-day cooldown backstop: refuse a new run if a brand-claims audit for the same
+  // (site, brand) ran within the window (see findCooldownAudit). Mirrors the UI's
+  // disabled "Request new run" button so the two agree; because the UI button is
+  // bypassable this is the authoritative gate. Fails OPEN — a lookup error must not
+  // block a legitimate first/eligible request.
   // Accepted TOCTOU gap: two requests arriving before the audit-worker persists its
   // audit row both pass this check and both enqueue. The per-brand redelivery dedup
   // (blackboard fact freshness in mystique) makes the duplicate a cheap no-op, so a
   // best-effort check here is deliberate rather than a hard once-only lock.
-  // A prior audit that clears the cooldown means this request is a re-run rather than
-  // a first-ever run; the Slack alert below tags it so operators can tell them apart.
+  // A prior audit on the site means this request is a re-run rather than a first-ever
+  // run; the Slack alert below tags it so operators can tell them apart.
   let isRerun = false;
   try {
     const latestAudit = await site.getLatestAuditByAuditType(BRAND_CLAIMS_AUDIT_TYPE);
     isRerun = Boolean(latestAudit);
-    const ranAtMs = typeof latestAudit?.getAuditedAt === 'function'
-      ? Date.parse(latestAudit.getAuditedAt())
-      : NaN;
-    if (Number.isFinite(ranAtMs)) {
-      const elapsed = Date.now() - ranAtMs;
-      if (elapsed < BRAND_CLAIMS_REQUEST_COOLDOWN_MS) {
-        const availableAt = new Date(ranAtMs + BRAND_CLAIMS_REQUEST_COOLDOWN_MS).toISOString();
-        const retryAfterSeconds = Math.ceil((BRAND_CLAIMS_REQUEST_COOLDOWN_MS - elapsed) / 1000);
-        log.info(`Brand Claims on-demand: cooldown active for site ${site.getId()}, available at ${availableAt}`);
-        return createResponse(
-          {
-            siteId: site.getId(),
-            availableAt,
-            message: 'A Brand Claims run was requested recently; a new run can be requested once per 7 days.',
-          },
-          429,
-          { 'Retry-After': String(retryAfterSeconds) },
-        );
-      }
+    const nowMs = Date.now();
+    const cooldownAudit = await findCooldownAudit(context, site, latestAudit, brandId, nowMs);
+    if (cooldownAudit) {
+      const ranAtMs = auditedAtMs(cooldownAudit);
+      const elapsed = nowMs - ranAtMs;
+      const availableAt = new Date(ranAtMs + BRAND_CLAIMS_REQUEST_COOLDOWN_MS).toISOString();
+      const retryAfterSeconds = Math.ceil((BRAND_CLAIMS_REQUEST_COOLDOWN_MS - elapsed) / 1000);
+      log.info(`Brand Claims on-demand: cooldown active for site ${site.getId()}${brandId ? ` brand ${brandId}` : ''}, available at ${availableAt}`);
+      return createResponse(
+        {
+          siteId: site.getId(),
+          ...(brandId ? { brandId } : {}),
+          availableAt,
+          message: 'A Brand Claims run was requested recently; a new run can be requested once per 7 days.',
+        },
+        429,
+        { 'Retry-After': String(retryAfterSeconds) },
+      );
     }
   } catch (auditError) {
     log.warn(`Brand Claims on-demand: cooldown lookup failed for site ${site.getId()}, allowing request: ${auditError.message}`);
@@ -895,6 +963,7 @@ export async function handleRequestBrandClaims(context, site) {
     await sqs.sendMessage(queueUrl, {
       type: 'brand-claims',
       siteId: site.getId(),
+      ...(brandId ? { brandId } : {}),
       onDemand: true,
       auditContext: { trigger: 'on-demand-brand-claims' },
     });
@@ -904,7 +973,7 @@ export async function handleRequestBrandClaims(context, site) {
     log.error(`Brand Claims on-demand: failed to enqueue audit for site ${site.getId()}: ${sqsError.message}`);
     return internalServerError('Brand Claims on-demand is temporarily unavailable');
   }
-  log.info(`Brand Claims on-demand: triggered brand-claims audit for site ${site.getId()}`);
+  log.info(`Brand Claims on-demand: triggered brand-claims audit for site ${site.getId()}${brandId ? ` brand ${brandId}` : ''}`);
 
   // Dedicated channel for on-demand Brand Claims request alerts (LLMO-7263),
   // set in Vault, so these can be routed/muted independently of other LLMO alerts.
@@ -915,9 +984,10 @@ export async function handleRequestBrandClaims(context, site) {
       const audience = getRequesterAudience(context);
       const requestedBy = audience ? ` by an ${audience} user` : '';
       const rerunTag = isRerun ? ' (re-run)' : '';
+      const brandTag = brandId ? `, brand ${brandId}` : '';
       await postSlackMessage(
         slackChannel,
-        `:rocket: On-demand Brand Claims requested${rerunTag} for *${site.getBaseURL()}* (${site.getId()})${requestedBy}.`,
+        `:rocket: On-demand Brand Claims requested${rerunTag} for *${site.getBaseURL()}* (${site.getId()}${brandTag})${requestedBy}.`,
         slackToken,
       );
     } catch (slackError) {

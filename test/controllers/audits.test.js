@@ -359,6 +359,49 @@ describe('Audits Controller', () => {
       expect(audits).to.deep.equal(mockRawAudits);
     });
 
+    it('passes a valid limit to the audits of a type query', async () => {
+      const auditType = 'brand-claims';
+      mockDataAccess.Audit.allBySiteIdAndAuditType.resolves([mockAudits[0]]);
+
+      const result = await auditsController.getAllForSite(
+        { params: { siteId, auditType }, data: { limit: '50' } },
+      );
+
+      expect(result.status).to.equal(200);
+      expect(mockDataAccess.Audit.allBySiteIdAndAuditType)
+        .to.have.been.calledOnceWith(siteId, auditType, { order: 'desc', limit: 50 });
+    });
+
+    it('passes a valid limit to the all audits query', async () => {
+      mockDataAccess.Audit.allBySiteId.resolves(mockAudits);
+
+      await auditsController.getAllForSite({ params: { siteId }, data: { limit: 1000 } });
+
+      expect(mockDataAccess.Audit.allBySiteId)
+        .to.have.been.calledOnceWith(siteId, { order: 'desc', limit: 1000 });
+    });
+
+    it('ignores an empty limit', async () => {
+      mockDataAccess.Audit.allBySiteId.resolves(mockAudits);
+
+      await auditsController.getAllForSite({ params: { siteId }, data: { limit: '' } });
+
+      expect(mockDataAccess.Audit.allBySiteId).to.have.been.calledOnceWith(siteId, { order: 'desc' });
+    });
+
+    it('returns 400 for an invalid limit', async () => {
+      const invalidLimits = ['0', '-1', '1001', '1.5', 'abc'];
+      const results = await Promise.all(invalidLimits.map((limit) => auditsController
+        .getAllForSite({ params: { siteId, auditType: 'brand-claims' }, data: { limit } })));
+
+      for (const result of results) {
+        expect(result.status).to.equal(400);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await result.json()).to.deep.equal({ message: 'limit must be an integer between 1 and 1000' });
+      }
+      expect(mockDataAccess.Audit.allBySiteIdAndAuditType).to.not.have.been.called;
+    });
+
     it('handles missing site ID', async () => {
       const result = await auditsController.getAllForSite({ params: {} });
 

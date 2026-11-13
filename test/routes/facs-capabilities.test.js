@@ -105,6 +105,7 @@ describe('routeFacsCapabilities', () => {
       'GET /sites/:siteId/llmo/impact-highlights': { modelPrecedence: false },
       'GET /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
       'POST /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
+      'POST /sites/:siteId/llmo/brand-claims/request': { modelPrecedence: false, primaryTarget: true },
     });
     for (const route of claimsReads.filter((r) => r.startsWith('GET '))) {
       expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');

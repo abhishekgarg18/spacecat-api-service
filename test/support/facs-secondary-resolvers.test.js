@@ -172,6 +172,36 @@ describe('facs-secondary-resolvers', () => {
       });
     });
 
+    it('checks a can_configure Brand Claims request on the primary brand, not on a linked brand', async () => {
+      const primary = '77777777-7777-4777-8777-777777777777';
+      const linked = '88888888-8888-4888-8888-888888888888';
+      resolveTarget.resolves({ brandId: primary });
+      getBrandById.resolves({ status: 'active', baseSiteId: 's1' });
+      listBrandIdsForSiteStub.resolves(new Set([primary, linked]));
+      context.pathInfo = { method: 'POST', suffix: '/sites/s1/llmo/brand-claims/request' };
+      context.data = { brandId: primary };
+      const requestArgs = {
+        resourceId: 's1',
+        capability: 'llmo/can_configure',
+        product: 'LLMO',
+        subjectId: 'u@AdobeID',
+        orgId: 'IMS@AdobeOrg',
+      };
+
+      listResourceIdsWithCapabilityStub.resolves(new Set([linked]));
+      expect(await mod.secondaryResolvers.llmoSiteToBrands(context, requestArgs)).to.equal(false);
+      expect(resolveTarget.firstCall.args[2]).to.deep.equal({
+        brandId: primary,
+        allowUnboundSite: true,
+      });
+      expect(listResourceIdsWithCapabilityStub.firstCall.args[1])
+        .to.include({ resourceId: primary, capability: 'llmo/can_configure' });
+      expect(listBrandIdsForSiteStub).not.to.have.been.called;
+
+      listResourceIdsWithCapabilityStub.resolves(new Set([primary]));
+      expect(await mod.secondaryResolvers.llmoSiteToBrands(context, requestArgs)).to.equal(true);
+    });
+
     it('checks a can_configure dismissal on the selected brand, not on any linked brand', async () => {
       const brandA = '55555555-5555-4555-8555-555555555555';
       const brandB = '66666666-6666-4666-8666-666666666666';

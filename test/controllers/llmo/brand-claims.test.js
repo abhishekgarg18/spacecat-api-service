@@ -1848,6 +1848,7 @@ describe('handleRequestBrandClaims (on-demand, LLMO-7263)', () => {
   let context;
 
   let getLatestAudit;
+  const BRAND = '0b4dd2c4-5c8e-4f3a-9a77-1c2d3e4f5a6b';
 
   const httpUtils = {
     accepted: (body) => ({ status: 202, json: async () => body }),
@@ -1863,8 +1864,11 @@ describe('handleRequestBrandClaims (on-demand, LLMO-7263)', () => {
     postSlackMessage = sandbox.stub().resolves();
     // Default: no prior brand-claims audit → not in cooldown.
     getLatestAudit = sandbox.stub().resolves(null);
+    resetAuthStubs();
+    authStubs.getBrandById.resolves({ id: BRAND, baseSiteId: 'site-1', status: 'active' });
 
     const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
+      ...authModuleMocks(),
       '@adobe-aem-sites/spacecat-shared-http-utils': httpUtils,
       '../../../src/utils/slack/base.js': { postSlackMessage },
     });
@@ -1872,12 +1876,14 @@ describe('handleRequestBrandClaims (on-demand, LLMO-7263)', () => {
 
     site = {
       getId: () => 'site-1',
+      getOrganizationId: () => 'org-1',
       getBaseURL: () => 'https://acme.example',
       getLatestAuditByAuditType: (...args) => getLatestAudit(...args),
     };
     context = {
       log: { info: sinon.stub(), warn: sinon.stub(), error: sinon.stub() },
       sqs: { sendMessage: sqsSend },
+      dataAccess: mockDataAccess(),
       env: {
         AUDIT_JOBS_QUEUE_URL: 'audit-q',
         SLACK_BRAND_CLAIMS_REQUEST_CHANNEL_ID: 'C123',
@@ -1910,6 +1916,104 @@ describe('handleRequestBrandClaims (on-demand, LLMO-7263)', () => {
     expect(text).to.include('by an external user');
     expect(text).to.not.include('Ada');
     expect(text).to.not.include('ada@example.com');
+  });
+
+  it('passes an authorized brandId to the audit worker, lowercased', async () => {
+    context.data = { brandId: BRAND.toUpperCase() };
+    const result = await handleRequestBrandClaims(context, site);
+    expect(result.status).to.equal(202);
+    expect(authStubs.getBrandById).to.have.been.calledWith('org-1', BRAND);
+    const [, msg] = sqsSend.getCall(0).args;
+    expect(msg).to.deep.equal({
+      type: 'brand-claims',
+      siteId: 'site-1',
+      brandId: BRAND,
+      onDemand: true,
+      auditContext: { trigger: 'on-demand-brand-claims' },
+    });
+    expect(postSlackMessage.getCall(0).args[1]).to.include(`(site-1, brand ${BRAND})`);
+  });
+
+  [null, ''].forEach((none) => {
+    it(`omits brandId and skips brand lookup when brandId is ${JSON.stringify(none)}`, async () => {
+      context.data = { brandId: none };
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(202);
+      expect(authStubs.getBrandById).to.not.have.been.called;
+      const [, msg] = sqsSend.getCall(0).args;
+      expect(msg).to.not.have.property('brandId');
+    });
+  });
+
+  ['not-a-uuid', '   ', 42, {}].forEach((bad) => {
+    it(`rejects an invalid brandId (${JSON.stringify(bad)}) with 400 and does not enqueue`, async () => {
+      context.data = { brandId: bad };
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('Invalid brandId parameter: expected a UUID');
+      expect(authStubs.getBrandById).to.not.have.been.called;
+      expect(getLatestAudit).to.not.have.been.called;
+      expect(sqsSend).to.not.have.been.called;
+      expect(postSlackMessage).to.not.have.been.called;
+    });
+  });
+
+  it('treats a null JSON body as no brand', async () => {
+    context.data = null;
+    const result = await handleRequestBrandClaims(context, site);
+    expect(result.status).to.equal(202);
+    expect(sqsSend.getCall(0).args[1]).to.not.have.property('brandId');
+  });
+
+  it('rethrows an unexpected brandId read error', async () => {
+    context.data = {
+      get brandId() {
+        throw new TypeError('boom');
+      },
+    };
+    await expect(handleRequestBrandClaims(context, site)).to.be.rejectedWith(TypeError, 'boom');
+    expect(sqsSend).to.not.have.been.called;
+  });
+
+  [
+    ['not found in the site org (foreign org)', null],
+    ['deleted', { id: BRAND, baseSiteId: 'site-1', status: 'deleted' }],
+    ['linked but not primary', {
+      id: BRAND, baseSiteId: 'other-site', siteIds: ['site-1'], status: 'active',
+    }],
+    ['primary but pending', { id: BRAND, baseSiteId: 'site-1', status: 'pending' }],
+  ].forEach(([label, brand]) => {
+    it(`returns 404 without queue or Slack side effects when the brand is ${label}`, async () => {
+      authStubs.getBrandById.resolves(brand);
+      context.data = { brandId: BRAND };
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(404);
+      expect((await result.json()).message).to.equal('Brand not found');
+      expect(sqsSend).to.not.have.been.called;
+      expect(postSlackMessage).to.not.have.been.called;
+      expect(getLatestAudit).to.not.have.been.called;
+    });
+  });
+
+  it('returns 503 without side effects when the brand lookup fails', async () => {
+    authStubs.getBrandById.rejects(new Error('db down'));
+    context.data = { brandId: BRAND };
+    const result = await handleRequestBrandClaims(context, site);
+    expect(result.status).to.equal(503);
+    expect(getLatestAudit).to.not.have.been.called;
+    expect(sqsSend).to.not.have.been.called;
+    expect(postSlackMessage).to.not.have.been.called;
+  });
+
+  it('returns 503 without side effects when PostgREST is unavailable', async () => {
+    authStubs.requirePostgrest.returns({ status: 503, json: async () => ({}) });
+    context.data = { brandId: BRAND };
+    const result = await handleRequestBrandClaims(context, site);
+    expect(result.status).to.equal(503);
+    expect(authStubs.getBrandById).to.not.have.been.called;
+    expect(getLatestAudit).to.not.have.been.called;
+    expect(sqsSend).to.not.have.been.called;
+    expect(postSlackMessage).to.not.have.been.called;
   });
 
   it('labels an adobe.com requester as internal', async () => {
@@ -2009,6 +2113,7 @@ describe('handleRequestBrandClaims (on-demand, LLMO-7263)', () => {
     const body = await result.json();
     expect(body.siteId).to.equal('site-1');
     expect(body).to.have.property('availableAt');
+    expect(body).to.not.have.property('brandId');
     expect(sqsSend).to.not.have.been.called;
     expect(postSlackMessage).to.not.have.been.called;
   });
@@ -2050,6 +2155,106 @@ describe('handleRequestBrandClaims (on-demand, LLMO-7263)', () => {
     expect(result.status).to.equal(202);
     expect(sqsSend).to.have.been.calledOnce;
     expect(context.log.warn).to.have.been.called;
+  });
+
+  describe('per-(site, brand) cooldown', () => {
+    const OTHER_BRAND = '1c5ee3d5-6d9f-4a4b-8b88-2d3e4f5a6b7c';
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const daysAgo = (n) => new Date(Date.now() - n * DAY_MS).toISOString();
+    const audit = (days, auditResult) => ({
+      getAuditedAt: () => daysAgo(days),
+      getAuditResult: () => auditResult,
+    });
+    let allBySiteIdAndAuditType;
+
+    beforeEach(() => {
+      context.data = { brandId: BRAND };
+      allBySiteIdAndAuditType = sandbox.stub().resolves([]);
+      context.dataAccess.Audit = { allBySiteIdAndAuditType };
+    });
+
+    it('returns 429 when the latest site audit is for the same brand (no window query)', async () => {
+      getLatestAudit.resolves(audit(2, { brandId: BRAND }));
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(429);
+      const body = await result.json();
+      expect(body.brandId).to.equal(BRAND);
+      expect(allBySiteIdAndAuditType).to.not.have.been.called;
+      expect(sqsSend).to.not.have.been.called;
+    });
+
+    [
+      ['has no getAuditResult', { getAuditedAt: () => daysAgo(2) }],
+      ['has a null auditResult', audit(2, null)],
+      ['has no brandId in auditResult', audit(2, { onDemand: true })],
+    ].forEach(([label, legacy]) => {
+      it(`returns 429 when the latest site audit ${label} (legacy audits count for every brand)`, async () => {
+        getLatestAudit.resolves(legacy);
+        const result = await handleRequestBrandClaims(context, site);
+        expect(result.status).to.equal(429);
+        expect(allBySiteIdAndAuditType).to.not.have.been.called;
+        expect(sqsSend).to.not.have.been.called;
+      });
+    });
+
+    it('proceeds (202) when only another brand ran within 7 days', async () => {
+      getLatestAudit.resolves(audit(1, { brandId: OTHER_BRAND }));
+      allBySiteIdAndAuditType.resolves([audit(1, { brandId: OTHER_BRAND })]);
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(202);
+      expect(allBySiteIdAndAuditType).to.have.been.calledOnce;
+      const [siteId, auditType, options] = allBySiteIdAndAuditType.getCall(0).args;
+      expect(siteId).to.equal('site-1');
+      expect(auditType).to.equal('brand-claims');
+      expect(options.order).to.equal('desc');
+      expect(options.between.attribute).to.equal('auditedAt');
+      expect(Date.parse(options.between.end) - Date.parse(options.between.start))
+        .to.equal(7 * DAY_MS);
+      expect(sqsSend).to.have.been.calledOnce;
+      expect(sqsSend.getCall(0).args[1].brandId).to.equal(BRAND);
+    });
+
+    it('returns 429 with the matching brand audit time when another brand ran more recently', async () => {
+      const matching = audit(3, { brandId: BRAND });
+      getLatestAudit.resolves(audit(1, { brandId: OTHER_BRAND }));
+      allBySiteIdAndAuditType.resolves([audit(1, { brandId: OTHER_BRAND }), matching]);
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(429);
+      const body = await result.json();
+      expect(Date.parse(body.availableAt))
+        .to.equal(Date.parse(matching.getAuditedAt()) + 7 * DAY_MS);
+      expect(sqsSend).to.not.have.been.called;
+    });
+
+    it('ignores a matching window result that is already outside 7 days', async () => {
+      getLatestAudit.resolves(audit(1, { brandId: OTHER_BRAND }));
+      allBySiteIdAndAuditType.resolves([audit(8, { brandId: BRAND })]);
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(202);
+    });
+
+    it('proceeds (202) when the window query returns nothing', async () => {
+      getLatestAudit.resolves(audit(1, { brandId: OTHER_BRAND }));
+      allBySiteIdAndAuditType.resolves(null);
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(202);
+    });
+
+    it('skips the window query when the latest site audit is older than 7 days', async () => {
+      getLatestAudit.resolves(audit(8, { brandId: OTHER_BRAND }));
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(202);
+      expect(allBySiteIdAndAuditType).to.not.have.been.called;
+      expect(postSlackMessage.getCall(0).args[1]).to.include('(re-run)');
+    });
+
+    it('fails open (202) when the window query throws', async () => {
+      getLatestAudit.resolves(audit(1, { brandId: OTHER_BRAND }));
+      allBySiteIdAndAuditType.rejects(new Error('db down'));
+      const result = await handleRequestBrandClaims(context, site);
+      expect(result.status).to.equal(202);
+      expect(context.log.warn).to.have.been.called;
+    });
   });
 });
 

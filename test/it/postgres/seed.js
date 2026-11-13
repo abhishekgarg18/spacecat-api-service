@@ -1071,16 +1071,24 @@ export async function seedBrandContextDetailsFixture(brandId) {
  * Seed it only after resetPostgres(); cleared by the next suite's clearData.
  *
  * @param {string} siteId - Site to attach the audit to.
- * @param {{ agoMs?: number }} [opts] - How long ago the audit ran (default 1h).
+ * @param {{ agoMs?: number, brandId?: string, id?: string }} [opts] - How long ago the
+ *   audit ran (default 1h), the brand recorded in `auditResult.brandId` (default none:
+ *   a legacy site-wide audit), and the row id (override to seed more than one audit).
  * @returns {Promise<string>} The ISO `auditedAt` used.
  */
-export async function seedRecentBrandClaimsAudit(siteId, { agoMs = 60 * 60 * 1000 } = {}) {
+export async function seedRecentBrandClaimsAudit(siteId, {
+  agoMs = 60 * 60 * 1000,
+  brandId,
+  id = 'bc111111-bc11-4c11-bc11-bc1111111111',
+} = {}) {
   const auditedAt = new Date(Date.now() - agoMs).toISOString();
   await insertRows('audits', [{
-    id: 'bc111111-bc11-4c11-bc11-bc1111111111',
+    id,
     site_id: siteId,
     audit_type: 'brand-claims',
-    audit_result: { onDemand: true, week: 36, year: 2026 },
+    audit_result: {
+      onDemand: true, week: 36, year: 2026, ...(brandId ? { brandId } : {}),
+    },
     full_audit_ref: 'brand-claims/it-seed',
     is_live: true,
     is_error: false,

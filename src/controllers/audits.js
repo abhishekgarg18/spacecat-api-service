@@ -27,6 +27,8 @@ import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/
 import { AuditDto } from '../dto/audit.js';
 import AccessControlUtil from '../support/access-control-util.js';
 
+const MAX_AUDITS_LIMIT = 1000;
+
 /**
  * Audits controller.
  * @param {object} ctx - Context object.
@@ -60,9 +62,19 @@ function AuditsController(ctx) {
     const siteId = context.params?.siteId;
     const auditType = context.params?.auditType || undefined;
     const order = context.data?.ascending === 'true' ? 'asc' : 'desc';
+    const limitParam = context.data?.limit;
 
     if (!isValidUUID(siteId)) {
       return badRequest('Site ID required');
+    }
+
+    // Optional cap on the number of audits; without it, all audits are returned.
+    let limit;
+    if (limitParam !== undefined && limitParam !== null && limitParam !== '') {
+      limit = Number(limitParam);
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_AUDITS_LIMIT) {
+        return badRequest(`limit must be an integer between 1 and ${MAX_AUDITS_LIMIT}`);
+      }
     }
 
     const site = await Site.findById(siteId);
@@ -74,9 +86,10 @@ function AuditsController(ctx) {
       return forbidden('User does not have access to this site');
     }
 
+    const options = limit ? { order, limit } : { order };
     const method = auditType
-      ? Audit.allBySiteIdAndAuditType(siteId, auditType, { order })
-      : Audit.allBySiteId(siteId, { order });
+      ? Audit.allBySiteIdAndAuditType(siteId, auditType, options)
+      : Audit.allBySiteId(siteId, options);
     const audits = ((await method).map((audit) => AuditDto.toAbbreviatedJSON(audit)));
 
     return ok(audits);

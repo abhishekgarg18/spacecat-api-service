@@ -16530,6 +16530,19 @@ SerenityOrgPromptUsage:
             minimum: 0
             description: Brand's prompt-library size; null when the brand could not be counted.
 
+BrandClaimsOnDemandRequest:
+  type: object
+  description: Body of an on-demand Brand Claims request. Other fields are ignored.
+  properties:
+    brandId:
+      type: [string, 'null']
+      format: uuid
+      description: |
+        Brand to run. Optional. An absent value, `null` or an empty string means
+        no brand. A whitespace-only or non-UUID value returns `400`. Under FACS,
+        `null` and an empty string return `422`, and an absent value selects the
+        site's unique primary brand (`409` when the primary site is shared).
+      example: '0b4dd2c4-5c8e-4f3a-9a77-1c2d3e4f5a6b'
 BrandClaimsFeedbackRequest:
   oneOf:
     - $ref: '#/BrandClaimsReportFeedbackRequest'

@@ -57,13 +57,25 @@ audits-for-site-and-type:
     - $ref: './parameters.yaml#/siteId'
     - $ref: './parameters.yaml#/auditType'
     - $ref: './parameters.yaml#/ascending'
+    - name: limit
+      in: query
+      required: false
+      description: |
+        Optional maximum number of audits to return (newest first unless `ascending=true`).
+        Without it, all audits of the type are returned.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        example: 50
   get:
     tags:
       - audit
     summary: Retrieve all audits of a given type for a site
     description: |
       This endpoint is useful for retrieving all audits of a given type for a site.
-      Optionally, the results can be sorted in ascending order by audited at date.
+      Optionally, the results can be sorted in ascending order by audited at date
+      and capped with `limit`.
     operationId: getAllAuditsOfTypeForSite
     responses:
       '200':

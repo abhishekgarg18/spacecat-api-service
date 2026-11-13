@@ -2763,18 +2763,24 @@ llmo-brand-claims-request:
       brand-presence ready-signal with `onDemand: true`); results appear once the
       downstream claims pipeline completes.
 
-      Rate limited to **once per 7 days per site**: the last `brand-claims` audit's
-      timestamp is the cooldown anchor. A request inside the window returns `429`
-      with the `availableAt` timestamp and a `Retry-After` header. The request body
-      is empty.
+      Rate limited to **once per 7 days per (site, brand)**. With `brandId`, the
+      cooldown anchor is the last `brand-claims` audit of that brand on the site.
+      Audits that record no brand (written before the per-brand limit) count for
+      every brand. Without `brandId`, the anchor is the last `brand-claims` audit
+      of the site. A request inside the window returns `429` with the
+      `availableAt` timestamp and a `Retry-After` header.
+
+      Send `brandId` to run one brand. The brand must be the active primary brand
+      of the site, in the site's organization; otherwise the request returns
+      `404`. Without `brandId`, the audit worker uses the site's single active
+      brand, and the run fails when the site has more than one active brand.
     operationId: requestBrandClaims
     requestBody:
       required: false
       content:
         application/json:
           schema:
-            type: object
-            description: No body is required; any payload is ignored.
+            $ref: './schemas.yaml#/BrandClaimsOnDemandRequest'
     responses:
       '202':
         description: Brand Claims run accepted and enqueued
@@ -2794,16 +2800,26 @@ llmo-brand-claims-request:
               required:
                 - siteId
                 - message
+      '400':
+        $ref: './responses.yaml#/400'
       '401':
         $ref: './responses.yaml#/401'
       '403':
         $ref: './responses.yaml#/403'
       '404':
         $ref: './responses.yaml#/404'
+      '409':
+        description: >
+          FACS only. No `brandId` was sent and the site is the primary site of
+          more than one brand.
+      '422':
+        description: >
+          FACS only. The `brandId` is not a UUID string, is not active, or is not
+          the primary brand of the site.
       '429':
         description: >
-          Cooldown active — a Brand Claims run was requested for this site within
-          the last 7 days.
+          Cooldown active — a Brand Claims run was requested for this site (and
+          brand, when `brandId` is sent) within the last 7 days.
         headers:
           Retry-After:
             description: Seconds until a new run can be requested.
@@ -2820,6 +2836,11 @@ llmo-brand-claims-request:
                   type: string
                   format: uuid
                   example: '9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3'
+                brandId:
+                  type: string
+                  format: uuid
+                  description: The brand the cooldown applies to. Present only when the request sent `brandId`.
+                  example: '0b4dd2c4-5c8e-4f3a-9a77-1c2d3e4f5a6b'
                 availableAt:
                   type: string
                   format: date-time
@@ -2834,6 +2855,8 @@ llmo-brand-claims-request:
                 - message
       '500':
         $ref: './responses.yaml#/500'
+      '503':
+        $ref: './responses.yaml#/503'
     security:
       - api_key: [ ]
 

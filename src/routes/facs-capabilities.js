@@ -1663,6 +1663,7 @@ export const SITE_BRAND_DATA_ROUTES = {
   'GET /sites/:siteId/llmo/impact-highlights': { modelPrecedence: false },
   'GET /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
   'POST /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
+  'POST /sites/:siteId/llmo/brand-claims/request': { modelPrecedence: false, primaryTarget: true },
 };
 
 export default routeFacsCapabilities;
