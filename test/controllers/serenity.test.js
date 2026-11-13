@@ -2910,7 +2910,7 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts attaches retained text as detail when the removed target carried it', async () => {
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedTargets: [{
@@ -2936,7 +2936,7 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts attaches the normalized request reason/note as detail even with no text', async () => {
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedTargets: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
@@ -2960,7 +2960,7 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts scrubs the raw note before its storage cap', async () => {
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedTargets: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
@@ -2987,7 +2987,7 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts combines text with the request reason/note in one detail object', async () => {
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedTargets: [{
@@ -3013,7 +3013,7 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts omits detail entirely when no text, reason or note is available', async () => {
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedTargets: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
@@ -3031,7 +3031,7 @@ describe('SerenityController', () => {
 
     it('bulkDeletePrompts still writes ledger detail even when the removal-feedback recorder fails', async () => {
       recordRemovalFeedbackStub.rejects(new Error('S3 unavailable'));
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
         removedTargets: [{
@@ -3058,7 +3058,7 @@ describe('SerenityController', () => {
     });
 
     it('bulkDeletePrompts applies the same request-level reason to every ledger row in a multi-target batch, each keyed to its own text', async () => {
-      handlers.handleBulkDeletePrompts.resolves({
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 2,
         failed: [],
         removedTargets: [

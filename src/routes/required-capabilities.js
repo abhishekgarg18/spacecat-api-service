@@ -18,6 +18,7 @@ import {
   CAP_FIX_ENTITY_CREATE,
   CAP_ORG_READ_ALL,
   CAP_ORGANIZATION_CREATE,
+  CAP_PROMPT_DELETION_READ,
   CAP_PROMPT_SUGGESTION_SCHEDULE_WRITE,
   CAP_SCRAPE_JOB_READ,
   CAP_SCRAPE_JOB_WRITE,
@@ -50,9 +51,6 @@ export const INTERNAL_ROUTES = [
   'GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId',
   'POST /v2/orgs/:spaceCatId/serenity/workspaces',
   'PATCH /v2/orgs/:spaceCatId/serenity/workspaces/:workspaceId',
-  // Detail reads require a signed admin JWT; aggregate routes retain their existing grants.
-  'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events',
-  'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/prompts',
   // Definition writes also undergo the RO-admin ownership check; the controller denies RO.
   'POST /v2/orgs/:spaceCatId/custom-views',
   'POST /v2/orgs/:spaceCatId/custom-views/batch',
@@ -399,6 +397,8 @@ const routeRequiredCapabilities = {
   'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions': 'organization:read',
   // Additive alias (LLMO-9212 Task 3), same gate as the route above.
   'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/stats': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events': CAP_PROMPT_DELETION_READ,
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/prompts': CAP_PROMPT_DELETION_READ,
   'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': 'organization:read',
   // Mixed-mode route: legacy user arrays retain organization:write. Generation
   // envelopes add a controller-level promptGeneration:write S2S gate.

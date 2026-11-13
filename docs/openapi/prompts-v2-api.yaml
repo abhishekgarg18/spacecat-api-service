@@ -796,9 +796,9 @@ v2-prompt-deletion-events-by-brand:
       - customer-config
     summary: Paginated read of the brand's prompt-deletion event ledger
     description: |
-      Internal-only, admin-JWT-gated read (the restricted-access team grant - never an ordinary
-      customer session, S2S consumer, or API key, and never a read-only-admin session) over every
-      canonical deletion type (`prompt`, `market`, `deactivate`) recorded for the brand, oldest
+      Requires a signed admin session JWT or an active S2S consumer with `promptDeletion:read`
+      and access to the organization. Ordinary customer sessions, API keys, and read-only-admin
+      sessions are denied. Reads every canonical deletion type (`prompt`, `market`, `deactivate`), oldest
       history included. Never returns prompt text - see `GET .../prompt-deletions/prompts` for
       retained individual-prompt text.
 
@@ -886,9 +886,9 @@ v2-prompt-deletion-prompts-by-brand:
       - customer-config
     summary: Paginated read of the brand's retained individual-prompt deletion text
     description: |
-      Internal-only, admin-JWT-gated read (the restricted-access team grant - never an ordinary
-      customer session, S2S consumer, or API key, and never a read-only-admin session) over
-      individually-deleted prompts that retained text. Only deletions on or after
+      Requires a signed admin session JWT or an active S2S consumer with `promptDeletion:read`
+      and access to the organization. Ordinary customer sessions, API keys, and read-only-admin
+      sessions are denied. Reads individually-deleted prompts that retained text. Only deletions on or after
       2026-10-15T00:00:00Z appear here; older events remain excluded even if text is later imported.
       Older and textless events remain visible without text in `GET .../prompt-deletions/events`. Market and
       deactivate deletions never appear here.

@@ -1784,14 +1784,12 @@ describe('getRouteHandlers', () => {
         params: { spaceCatId: ORG_ID, brandId: BRAND_ID },
       });
 
-    // Paginated detail reads (LLMO-9212): a separate controller and a separate
-    // internal-only gate (never organization:read / llmo/can_view like the summary/stats
-    // routes above).
+    // History access is separate from ordinary org reads and customer FACS grants.
     const deletionsEventsRoute = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events';
     expect(dynamicRoutes[deletionsEventsRoute].handler)
       .to.equal(mockPromptDeletionsController.getPromptDeletionEvents);
     expect(dynamicRoutes[deletionsEventsRoute].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
-    expect(routeRequiredCapabilities).to.not.have.property(deletionsEventsRoute);
+    expect(routeRequiredCapabilities[deletionsEventsRoute]).to.equal('promptDeletion:read');
     expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO).to.not.have.property(deletionsEventsRoute);
     expect(matchPath('GET', `/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/prompt-deletions/events`, { staticRoutes, dynamicRoutes }))
       .to.deep.equal({
@@ -1803,7 +1801,7 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes[deletionsPromptsRoute].handler)
       .to.equal(mockPromptDeletionsController.getDeletedPrompts);
     expect(dynamicRoutes[deletionsPromptsRoute].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
-    expect(routeRequiredCapabilities).to.not.have.property(deletionsPromptsRoute);
+    expect(routeRequiredCapabilities[deletionsPromptsRoute]).to.equal('promptDeletion:read');
     expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO).to.not.have.property(deletionsPromptsRoute);
     expect(matchPath('GET', `/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/prompt-deletions/prompts`, { staticRoutes, dynamicRoutes }))
       .to.deep.equal({

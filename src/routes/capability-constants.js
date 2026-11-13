@@ -49,6 +49,8 @@ export const CAP_PROMPT_SUGGESTION_SCHEDULE_WRITE = 'promptSuggestionSchedule:wr
 
 export const CAP_PROMPT_GENERATION_WRITE = 'promptGeneration:write';
 
+export const CAP_PROMPT_DELETION_READ = 'promptDeletion:read';
+
 export const CAP_BRAND_WRITE = 'brand:write';
 
 // Scrape jobs (LLMO-8475). Also checked in the scrape controllers for S2S consumers,

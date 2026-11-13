@@ -93,11 +93,12 @@ describe('PromptDeletionsController', () => {
 
   afterEach(() => sandbox.restore());
 
-  function buildController(authInfo, headers = { 'x-product': 'llmo' }) {
+  function buildController(authInfo, headers = { 'x-product': 'llmo' }, extraContext = {}) {
     const baseContext = {
       dataAccess: mockDataAccess,
       pathInfo: { method: 'GET', suffix: '/v2/orgs/x/brands/y/prompt-deletions/events', headers },
       attributes: { authInfo },
+      ...extraContext,
     };
     const controller = PromptDeletionsController(baseContext, loggerStub, { SOME_ENV: 'x' });
     return {
@@ -180,6 +181,63 @@ describe('PromptDeletionsController', () => {
           directoryMethods.forEach(([model, lookup]) => {
             expect(mockDataAccess[model][lookup]).to.not.have.been.called;
           });
+        });
+      });
+    });
+  });
+
+  describe('S2S history access', () => {
+    const imsOrgId = 'AAAAAAAABBBBBBBBCCCCCCCC@AdobeOrg';
+    const capability = 'promptDeletion:read';
+    const cases = [
+      ['granted', {}, 200],
+      ['missing capability', { capabilities: ['organization:read', 'brand:read'] }, 403],
+      ['revoked', { revoked: true }, 403],
+      ['inactive', { status: 'SUSPENDED' }, 403],
+      ['removed consumer', { missing: true }, 403],
+      ['foreign organization', { foreignOrg: true }, 403],
+      ['foreign brand', { foreignBrand: true }, 404],
+      ['API key with consumer context', { type: 'scopedApiKey' }, 403],
+    ];
+    ['getPromptDeletionEvents', 'getDeletedPrompts'].forEach((method) => {
+      cases.forEach(([name, options, status]) => {
+        it(`${method}: ${name} returns ${status}`, async () => {
+          const consumer = {
+            getClientId: () => 'history-reader',
+            getImsOrgId: () => imsOrgId,
+            getId: () => 'history-reader-id',
+            isRevoked: () => options.revoked ?? false,
+            getStatus: () => options.status ?? 'ACTIVE',
+            getCapabilities: () => options.capabilities ?? [capability],
+          };
+          mockDataAccess.Consumer = {
+            findByClientIdAndImsOrgId: sandbox.stub().resolves(options.missing ? null : consumer),
+          };
+          mockDataAccess.Organization.findById.resolves({
+            constructor: { ENTITY_NAME: 'Organization' },
+            getImsOrgId: () => (options.foreignOrg ? 'FOREIGN@AdobeOrg' : imsOrgId),
+          });
+          if (options.foreignBrand) {
+            brandRows = [];
+          }
+          const auth = new AuthInfo().withType(options.type ?? 'jwt').withAuthenticated(true)
+            .withProfile({ is_s2s_consumer: true, tenants: [{ id: imsOrgId.split('@')[0] }] });
+          const { controller, request } = buildController(auth, undefined, {
+            s2sConsumer: { ...consumer, getCapabilities: () => [capability] },
+          });
+          const response = await controller[method](
+            request({ spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID }),
+          );
+          expect(response.status).to.equal(status);
+          if (status === 200) {
+            expect(rpcCalls).to.have.lengthOf(1);
+            expect(rpcCalls[0].args.p_brand_id).to.equal(BRAND_UUID);
+          } else {
+            expectNoRpcCall();
+            if (status === 403) {
+              expectNoBrandLookup();
+            }
+          }
         });
       });
     });

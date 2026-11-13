@@ -64,13 +64,12 @@ describe('routeRequiredCapabilities', () => {
     expect(INTERNAL_ROUTES).not.to.include(statsRoute);
   });
 
-  it('keeps the paginated prompt-deletions detail reads internal, not S2S-capability-gated', () => {
-    const eventsRoute = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events';
-    const promptsRoute = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/prompts';
-    expect(routeRequiredCapabilities).to.not.have.property(eventsRoute);
-    expect(routeRequiredCapabilities).to.not.have.property(promptsRoute);
-    expect(INTERNAL_ROUTES).to.include(eventsRoute);
-    expect(INTERNAL_ROUTES).to.include(promptsRoute);
+  it('requires explicit history access for both prompt-deletion detail reads', () => {
+    ['events', 'prompts'].forEach((endpoint) => {
+      const route = `GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/${endpoint}`;
+      expect(routeRequiredCapabilities[route]).to.equal('promptDeletion:read');
+      expect(INTERNAL_ROUTES).not.to.include(route);
+    });
   });
 
   it('should not be empty', () => {

@@ -16,7 +16,9 @@ import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
 import { resetSemrushMocks } from './setup.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
-import { ORG_1_ID, ORG_2_ID, BRAND_1_ID } from '../shared/seed-ids.js';
+import {
+  ORG_1_ID, ORG_2_ID, BRAND_1_ID, CONSUMER_2_ID,
+} from '../shared/seed-ids.js';
 import { createSerenityTransport } from '../../../src/support/serenity/rest-transport.js';
 
 const US_GEO = 2840;
@@ -24,7 +26,7 @@ const SERENITY_BASE = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity`;
 const summaryPath = (orgId) => `/v2/orgs/${orgId}/brands/${BRAND_1_ID}/prompt-deletions`;
 // Additive alias (LLMO-9212 Task 3): same handler, same checks, new path.
 const summaryStatsPath = (orgId) => `${summaryPath(orgId)}/stats`;
-// Paginated detail reads (LLMO-9212): a separate internal-only controller/gate.
+// Private history reads have a stricter gate than aggregate statistics.
 const eventsPath = (orgId) => `${summaryPath(orgId)}/events`;
 const promptsPath = (orgId) => `${summaryPath(orgId)}/prompts`;
 const ZERO = {
@@ -295,6 +297,41 @@ describe('Brand prompt-deletion detail reads (PostgreSQL)', function promptDelet
     expect(res.status, JSON.stringify(res.body)).to.equal(200);
     return res.body;
   }
+
+  [
+    ['events', eventsPath, 'promptCount', 1],
+    ['prompts', promptsPath, 'promptText', 'Synthetic retained prompt'],
+  ].forEach(([name, path, field, value]) => {
+    it(`${name}: S2S requires an explicit grant, preserves tenant scope, and honors revocation`, async () => {
+      await record([{
+        organization_id: ORG_1_ID,
+        brand_id: BRAND_1_ID,
+        reason: 'prompt',
+        semrush_workspace_id: 'ws-1',
+        semrush_prompt_id: 's2s-retained',
+        geo_target_id: US_GEO,
+        language_code: 'en',
+        prompt_count: 1,
+        detail: { prompt_text: 'Synthetic retained prompt' },
+      }]);
+      const service = http().s2sSentimentRead;
+      expect((await service.get(path(ORG_1_ID))).status).to.equal(403);
+
+      const grant = await http().admin.patch(`/consumers/${CONSUMER_2_ID}`, {
+        capabilities: ['promptDeletion:read'],
+      });
+      expect(grant.status, JSON.stringify(grant.body)).to.equal(200);
+      const allowed = await service.get(path(ORG_1_ID));
+      expect(allowed.status, JSON.stringify(allowed.body)).to.equal(200);
+      expect(allowed.body.data).to.have.lengthOf(1);
+      expect(allowed.body.data[0][field]).to.equal(value);
+      expect((await service.get(path(ORG_2_ID))).status).to.equal(403);
+
+      const revoke = await http().admin.post(`/consumers/${CONSUMER_2_ID}/revoke`, {});
+      expect(revoke.status, JSON.stringify(revoke.body)).to.equal(200);
+      expect((await service.get(path(ORG_1_ID))).status).to.equal(403);
+    });
+  });
 
   it('404s a brand outside the route org and 403s a caller without admin access, for both endpoints', async () => {
     await record([{

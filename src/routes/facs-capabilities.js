@@ -137,9 +137,9 @@ const routeFacsCapabilities = {
   INTERNAL_ROUTES: [
     // ASO redirect overlay — authenticated by X-ASO-API-Key, not a FACS user.
     'GET /config/:service/redirects.txt',
-    // Detail reads require a signed admin JWT, not customer FACS grants.
-    'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events', // hasAdminAccess
-    'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/prompts', // hasAdminAccess
+    // Detail reads require an admin JWT or explicit S2S history capability, not FACS grants.
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events', // admin or hasS2SCapability
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/prompts', // admin or hasS2SCapability
     // Semrush onboarding notification — org-membership gated only (hasAccess(org),
     // no product capability check), fires a Slack webhook; not a product-scoped
     // FACS surface today.

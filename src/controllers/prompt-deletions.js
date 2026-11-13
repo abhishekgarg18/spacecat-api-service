@@ -17,6 +17,7 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText, isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import AccessControlUtil from '../support/access-control-util.js';
+import { CAP_PROMPT_DELETION_READ } from '../routes/capability-constants.js';
 import { parsePromptDeletionQuery } from '../support/serenity/prompt-deletion-query.js';
 import { readPromptDeletionEvents, readDeletedPrompts } from '../support/serenity/prompt-deletion-records.js';
 import { toPromptDeletionEventsPage, toDeletedPromptsPage } from '../support/serenity/prompt-deletion-detail-dto.js';
@@ -62,8 +63,9 @@ function PromptDeletionsController(ctx, log, env) {
     }
 
     const access = AccessControlUtil.fromContext(context);
-    // Admin authority alone also admits credential types outside this human-session audience.
-    if (!access.isAccessTypeJWT() || !access.hasAdminAccess()) {
+    if (!access.isAccessTypeJWT()
+      || (!access.hasAdminAccess()
+        && !(await access.hasS2SCapability(CAP_PROMPT_DELETION_READ)).allowed)) {
       return { error: forbidden('Forbidden') };
     }
     const organization = await Organization.findById(spaceCatId);

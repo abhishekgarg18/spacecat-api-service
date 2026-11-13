@@ -93,6 +93,7 @@ describe('capability-constants drift coverage', () => {
       join(projectRoot, 'src/controllers/suggestions.js'),
       join(projectRoot, 'src/controllers/configuration.js'),
       join(projectRoot, 'src/controllers/trial-users.js'),
+      join(projectRoot, 'src/controllers/prompt-deletions.js'),
       join(projectRoot, 'src/controllers/llmo/prompt-suggestion-schedules.js'),
       join(projectRoot, 'src/controllers/entitlements.js'),
       join(projectRoot, 'src/controllers/site-enrollments.js'),

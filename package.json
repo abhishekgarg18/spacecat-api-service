@@ -93,7 +93,7 @@
     "@adobe-aem-sites/spacecat-shared-brand-client": "1.4.1",
     "@adobe-aem-sites/spacecat-shared-cloudflare-client": "1.4.0",
     "@adobe-aem-sites/spacecat-shared-content-client": "1.10.1",
-    "@adobe-aem-sites/spacecat-shared-data-access": "5.1.3",
+    "@adobe-aem-sites/spacecat-shared-data-access": "6.5.0",
     "@adobe-aem-sites/spacecat-shared-drs-client": "1.18.0",
     "@adobe-aem-sites/spacecat-shared-gpt-client": "1.8.2",
     "@adobe-aem-sites/spacecat-shared-http-utils": "1.39.0",
