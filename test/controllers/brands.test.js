@@ -5456,7 +5456,9 @@ describe('Brands Controller', () => {
         '../../src/support/data-access.js': {
           createWriterPostgrestClient: (...args) => {
             if (!writerClient) {
-              throw new Error('Writer-consistent PostgREST routing is unsupported');
+              throw Object.assign(new Error('Writer-consistent PostgREST routing is unsupported'), {
+                status: 503, code: 'shared_site_admission_unavailable', retryable: false,
+              });
             }
             return writerClient(...args);
           },
@@ -6956,6 +6958,125 @@ describe('Brands Controller', () => {
         const own = controllerFor('ACO', memberAuth({ isS2SConsumer: () => true }));
         expect((await patchCall(own.controller, own.ctx)).status).to.equal(200);
         expect(rpc).to.have.been.calledOnce;
+      });
+    });
+  });
+
+  describe('consistency=strong brand reads', () => {
+    const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    const ROW = {
+      id: BRAND_UUID,
+      name: 'Test Brand',
+      status: 'active',
+      brand_aliases: [],
+      competitors: [],
+      brand_sites: [],
+      aliases: [],
+      template: null,
+    };
+    const params = { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID };
+    const handlers = {
+      getBrandForOrg: {},
+      getBrandContextDetailsForOrg: { sections: 'aliases' },
+      getBrandContextTextForOrg: {},
+    };
+    let writerClient;
+    let MockedController;
+
+    const recordingClient = () => {
+      const queries = [];
+      return {
+        queries,
+        from: (table) => {
+          const calls = [`from(${table})`];
+          queries.push(calls);
+          const query = {};
+          const record = (method) => (...args) => {
+            calls.push(`${method}(${args.join(',')})`);
+            return query;
+          };
+          Object.assign(query, {
+            select: record('select'),
+            eq: record('eq'),
+            neq: record('neq'),
+            not: record('not'),
+            ilike: record('ilike'),
+            order: record('order'),
+            maybeSingle: async () => ({ data: ROW, error: null }),
+            then: (resolve) => resolve({ data: [], error: null }),
+          });
+          return query;
+        },
+      };
+    };
+
+    const run = (handler, consistency) => MockedController(context, loggerStub, mockEnv)[handler]({
+      ...context,
+      params,
+      data: { ...handlers[handler], ...(consistency === undefined ? {} : { consistency }) },
+      dataAccess: mockDataAccess,
+    });
+
+    before(async () => {
+      ({ default: MockedController } = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/data-access.js': {
+          createWriterPostgrestClient: () => {
+            if (!writerClient) {
+              throw Object.assign(new Error('Writer-consistent PostgREST routing is unsupported'), {
+                status: 503, code: 'shared_site_admission_unavailable', retryable: false,
+              });
+            }
+            return writerClient;
+          },
+        },
+      }));
+    });
+
+    let reader;
+    beforeEach(() => {
+      reader = recordingClient();
+      mockDataAccess.services.postgrestClient = reader;
+      writerClient = recordingClient();
+    });
+
+    Object.keys(handlers).forEach((handler) => {
+      describe(handler, () => {
+        it('reads through the reader without the flag', async () => {
+          expect((await run(handler)).status).to.equal(200);
+
+          expect(reader.queries).to.not.be.empty;
+          expect(writerClient.queries).to.be.empty;
+        });
+
+        it('reads through the writer, not the reader, with consistency=strong, running the same queries', async () => {
+          expect((await run(handler)).status).to.equal(200);
+          const readerQueries = reader.queries.splice(0);
+
+          expect((await run(handler, 'strong')).status).to.equal(200);
+
+          expect(reader.queries).to.be.empty;
+          expect(writerClient.queries).to.not.be.empty;
+          expect(writerClient.queries).to.deep.equal(readerQueries);
+        });
+
+        ['weak', '', 'STRONG'].forEach((value) => {
+          it(`keeps the reader for consistency=${JSON.stringify(value)}`, async () => {
+            expect((await run(handler, value)).status).to.equal(200);
+
+            expect(reader.queries).to.not.be.empty;
+            expect(writerClient.queries).to.be.empty;
+          });
+        });
+
+        it('answers 503 without reading the replica when no writer client is available', async () => {
+          writerClient = null;
+
+          const response = await run(handler, 'strong');
+
+          expect(response.status).to.equal(503);
+          expect(await response.json()).to.include({ code: 'shared_site_admission_unavailable', retryable: false });
+          expect(reader.queries).to.be.empty;
+        });
       });
     });
   });

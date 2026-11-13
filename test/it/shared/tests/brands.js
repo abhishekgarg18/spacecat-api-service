@@ -1656,6 +1656,38 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
     });
   });
 
+  describe('Brands v2 consistency=strong reads (LLMO-9800)', () => {
+    const brandUrl = (id) => `/v2/orgs/${ORG_1_ID}/brands/${id}`;
+
+    before(() => resetData());
+
+    it('serves a save on the next strong read of the brand, its details and its text, same as the default read', async () => {
+      const http = getHttpClient();
+      const created = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Strong Read Brand', status: 'pending', region: ['us'],
+      });
+      expect(created.status, JSON.stringify(created.body)).to.equal(201);
+      const brandPath = brandUrl(created.body.id);
+      const saved = await http.admin.put(`${brandPath}/brand-context/text`, {
+        text: 'Strongly read context', expectedApprovedAt: null,
+      });
+      expect(saved.status, JSON.stringify(saved.body)).to.equal(200);
+
+      const paths = [brandPath, `${brandPath}/brand-context/details`, `${brandPath}/brand-context/text`];
+      const [brand, details, text] = await Promise.all(paths.map(async (path) => {
+        const strong = await http.admin.get(`${path}?consistency=strong`);
+        expect(strong.status, `${path} ${JSON.stringify(strong.body)}`).to.equal(200);
+        const reader = await http.admin.get(path);
+        expect(reader.status).to.equal(200);
+        expect(strong.body, path).to.deep.equal(reader.body);
+        return strong.body;
+      }));
+      expect(brand.brandContext).to.equal('Strongly read context');
+      expect(details.brandId).to.equal(created.body.id);
+      expect(text.approved.text).to.equal('Strongly read context');
+    });
+  });
+
   describe('Brands v2 Serenity market-mirror linkage', () => {
     before(() => resetData());
 

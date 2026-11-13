@@ -568,6 +568,14 @@ function BrandsController(ctx, log, env) {
     return hasText(include) && include.split(',').map((v) => v.trim()).includes('candidates');
   }
 
+  function resolveBrandReadClient(context) {
+    const { postgrestClient } = context.dataAccess.services;
+    if (context.data?.consistency !== 'strong') {
+      return postgrestClient;
+    }
+    return createWriterPostgrestClient(context, log);
+  }
+
   function emitPrimaryBindingDivergence(context, operation, recovery, error) {
     log.error('[llmo-8301] primary-site binding persistence unverified', {
       operation,
@@ -1806,7 +1814,7 @@ function BrandsController(ctx, log, env) {
         return unavailable;
       }
 
-      const { postgrestClient } = context.dataAccess.services;
+      const postgrestClient = resolveBrandReadClient(context);
 
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
       if (!brandUuid) {
@@ -2173,7 +2181,7 @@ function BrandsController(ctx, log, env) {
         return unavailable;
       }
 
-      const { postgrestClient } = context.dataAccess.services;
+      const postgrestClient = resolveBrandReadClient(context);
       const details = await getBrandContextDetails(spaceCatId, brandId, postgrestClient, sections);
       if (!details) {
         return notFound(`Brand not found: ${brandId}`);
@@ -2322,7 +2330,7 @@ function BrandsController(ctx, log, env) {
         return unavailable;
       }
 
-      const { postgrestClient } = context.dataAccess.services;
+      const postgrestClient = resolveBrandReadClient(context);
       const text = await getBrandContextText(spaceCatId, brandId, postgrestClient);
       if (!text) {
         return notFound(`Brand not found: ${brandId}`);

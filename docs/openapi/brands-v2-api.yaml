@@ -402,6 +402,16 @@ v2-brand-for-org:
         schema:
           type: string
           example: 'candidates'
+      - name: consistency
+        in: query
+        required: false
+        description: >-
+          `strong` reads through the writer instead of the reader replica, so a read right after
+          a save sees it. Same data and response shape. When no writer client is available it
+          answers 503 instead of reading the replica. Any other value is ignored.
+        schema:
+          type: string
+          enum: [strong]
     operationId: getBrandForOrgV2
     security:
       - session_token: []
@@ -921,6 +931,16 @@ v2-brand-context-details-for-org:
         schema:
           type: string
           example: profile,productLines
+      - name: consistency
+        in: query
+        required: false
+        description: >-
+          `strong` reads through the writer instead of the reader replica, so a read right after
+          a save sees it. Same data and response shape. When no writer client is available it
+          answers 503 instead of reading the replica. Any other value is ignored.
+        schema:
+          type: string
+          enum: [strong]
     responses:
       '200':
         description: Brand Context details
@@ -1034,6 +1054,17 @@ v2-brand-context-text-for-org:
     security:
       - session_token: []
       - api_key: []
+    parameters:
+      - name: consistency
+        in: query
+        required: false
+        description: >-
+          `strong` reads through the writer instead of the reader replica, so a read right after
+          a save sees it. Same data and response shape. When no writer client is available it
+          answers 503 instead of reading the replica. Any other value is ignored.
+        schema:
+          type: string
+          enum: [strong]
     responses:
       '200':
         description: The approved text and the suggestion
