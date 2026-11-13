@@ -47,7 +47,7 @@ export const OPTIMIZE_AT_EDGE_ENABLED_MARKING_TYPE = 'optimize-at-edge-enabled-m
 export const EDGE_OPTIMIZE_MARKING_DELAY_SECONDS = 300;
 
 const PROBE_TIMEOUT_MS = 5000;
-const CDN_CALL_TIMEOUT_MS = 5000;
+const CDN_CALL_TIMEOUT_MS = 10000;
 const MAX_REDIRECT_HOPS = 3;
 
 // Combined product identity for the canonical-host probe. Some WAF-protected sites (e.g.
