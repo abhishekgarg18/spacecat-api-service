@@ -30,7 +30,7 @@ import {
   createPromptUsageCache, PromptUsagePendingError,
 } from '../support/elements/prompt-usage-cache.js';
 import AdminRateLimitError from '../support/elements/admin-rate-limit-error.js';
-import { elementsRequestLogContext } from '../support/elements/request-log-context.js';
+import { elementsRequestLogContext, safeRequestLogContext } from '../support/elements/request-log-context.js';
 import { createElementsService } from '../support/elements/elements-service.js';
 import { TAG_TREE_UNAVAILABLE } from '../support/elements/competitor-performance-service.js';
 import { FAN_OUT_LIST_UNAVAILABLE, MalformedResponseError } from '../support/elements/ai-rankings-service.js';
@@ -69,7 +69,10 @@ import {
 } from '../support/serenity/serenity-active.js';
 import { buildBrandMarketsResponse } from '../support/serenity/brand-markets.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
-import { resolveBrandProjectIds, validateProjectWorkspace } from '../support/serenity/project-workspace.js';
+import {
+  parseReportWorkspaceId, ReportScopeError, reportWorkspaceModelError,
+  resolveBrandProjectIds, resolveBrandReportScope, validateProjectWorkspace,
+} from '../support/serenity/project-workspace.js';
 import { SerenityTransportError } from '../support/serenity/serenity-transport-error.js';
 import { logUpstreamError } from '../support/serenity/upstream-log.js';
 import { cachedOk } from '../support/cached-response.js';
@@ -218,7 +221,7 @@ function checkProjectIdsOwnership(requestedProjectIds, brandSemrushProjects) {
   if (requestedProjectIds.length === 0) {
     return null;
   }
-  const owned = new Set(brandSemrushProjects.map((p) => p.semrushProjectId));
+  const owned = new Set(brandSemrushProjects.map((p) => normalizeProjectId(p.semrushProjectId)));
   const unauthorized = requestedProjectIds.filter((id) => !owned.has(id));
   if (unauthorized.length > 0) {
     return forbidden(`projectId not owned by this brand: ${unauthorized.join(', ')}`);
@@ -861,7 +864,8 @@ function extractProjectIds(query) {
   if (query[AUTHORIZED_PROJECT_IDS]) {
     return query[AUTHORIZED_PROJECT_IDS];
   }
-  const ids = [...new Set(splitCsv(query.projectId || query.project_id))];
+  const ids = [...new Set(splitCsv(query.projectId || query.project_id)
+    .map((id) => id.toLowerCase()))];
   if (ids.length > MAX_PROJECT_IDS) {
     throw new ErrorWithStatusCode(
       `projectId supports at most ${MAX_PROJECT_IDS} comma-separated ids (received ${ids.length})`,
@@ -1033,7 +1037,34 @@ function requireImsBearer(ctx) {
  *
  * Returns `{ workspaceId, brand }` on success or `{ error: Response }` on failure.
  */
-async function authorizeOrg(ctx) {
+async function resolveInspectorReportWorkspace(ctx, organization, brandId, env) {
+  const workspaceId = parseReportWorkspaceId(ctx.request.url);
+  if (AccessControlUtil.isS2SConsumer(ctx)) {
+    throw new ReportScopeError('workspaceScopeUnavailable');
+  }
+  const imsToken = await resolveSemrushImsToken(ctx, ctx.log, 'elements');
+  const query = extractQuery(ctx);
+  const requestedProjectIds = extractProjectIds(query);
+  const scope = await resolveBrandReportScope(ctx, {
+    organization,
+    brandId,
+    workspaceId,
+    requestedProjectIds,
+    geoTargetId: query.geoTargetId,
+    languageCode: query.languageCode,
+    transport: createSerenityTransport({ env, imsToken }),
+  });
+  const target = {
+    ...scope,
+    imsToken,
+    workspaceValidated: true,
+    implicitProjectSelection: requestedProjectIds.length === 0,
+  };
+  projectWorkspaceTargets.set(ctx, target);
+  return target;
+}
+
+async function authorizeOrg(ctx, { reportScope = false, env, source } = {}) {
   projectWorkspaceTargets.delete(ctx);
   const spaceCatId = ctx?.params?.spaceCatId;
   const brandIdParam = ctx?.params?.brandId;
@@ -1056,6 +1087,21 @@ async function authorizeOrg(ctx) {
   // business on this surface at all.
   if (!await isSerenityActiveForBrand(ctx, spaceCatId, brandIdParam, ctx?.log)) {
     return { error: notFound('Serenity is not active for this brand') };
+  }
+  if (reportScope && await isSerenityV2ActiveForOrg(ctx, spaceCatId, ctx.log).catch((e) => {
+    throw reportWorkspaceModelError(
+      e,
+      ctx.log,
+      safeRequestLogContext(elementsRequestLogContext(ctx, source)),
+    );
+  })) {
+    const target = await resolveInspectorReportWorkspace(
+      ctx,
+      access.organization,
+      brandIdParam,
+      env,
+    );
+    return { workspaceId: target.workspaceId, brand };
   }
   let resolved;
   try {
@@ -1117,7 +1163,7 @@ async function authorizeBrandAccess(ctx, { productCode } = {}) {
   if (!brandUuid) {
     return { error: notFound(`Brand not found for organization: ${brandId}`) };
   }
-  return { brandUuid, brand };
+  return { brandUuid, brand, organization: access.organization };
 }
 
 /**
@@ -1129,7 +1175,9 @@ async function authorizeBrandAccess(ctx, { productCode } = {}) {
  * @param {object} [options]
  * @param {boolean} [options.latestDiscovery=false] - Validated brand-wide latest GET.
  */
-async function authorizeBrandSubWorkspace(ctx, log, brandAccess, { latestDiscovery = false } = {}) {
+async function authorizeBrandSubWorkspace(ctx, log, brandAccess, {
+  latestDiscovery = false, reportScope = false, env, source,
+} = {}) {
   projectWorkspaceTargets.delete(ctx);
   const access = brandAccess ?? await authorizeBrandAccess(ctx);
   if (access.error) {
@@ -1158,6 +1206,16 @@ async function authorizeBrandSubWorkspace(ctx, log, brandAccess, { latestDiscove
         404,
       ),
     };
+  }
+  if (reportScope && await isSerenityV2ActiveForOrg(ctx, spaceCatId, log).catch((e) => {
+    throw reportWorkspaceModelError(
+      e,
+      log,
+      safeRequestLogContext(elementsRequestLogContext(ctx, source)),
+    );
+  })) {
+    const target = await resolveInspectorReportWorkspace(ctx, access.organization, brandUuid, env);
+    return { workspaceId: target.workspaceId, brandUuid, brand };
   }
   let resolved;
   try {
@@ -2205,7 +2263,7 @@ export default function ElementsController(context, log, env) {
 
   async function validateWorkspaceTarget(ctx, imsToken) {
     const target = projectWorkspaceTargets.get(ctx);
-    if (!target?.serenityV2) {
+    if (!target?.serenityV2 || target.workspaceValidated) {
       return;
     }
     if (AccessControlUtil.isS2SConsumer(ctx)) {
@@ -2225,7 +2283,8 @@ export default function ElementsController(context, log, env) {
     // Caller IMS workspace proof remains separate from that machine data transport.
     const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
     const imsToken = isS2SConsumer || enterpriseBrandClaims
-      ? undefined : await resolveElementsImsToken(ctx);
+      ? undefined
+      : projectWorkspaceTargets.get(ctx)?.imsToken ?? await resolveElementsImsToken(ctx);
     await validateWorkspaceTarget(ctx, imsToken);
     return createElementsService(
       createElementsTransport({
@@ -2332,14 +2391,15 @@ export default function ElementsController(context, log, env) {
    * `/stats` copy had).
    *
    * @param {object} ctx - Request context.
+   * @param {string} source - Diagnostic caller label.
    * @returns {Promise<{error: Response}|{workspaceId: string, brand: object,
    *   brandId: string, query: object, service: object, projects: object[],
    *   projectIds: string[]}>} `projects` carries `{ region, projectId }`
    *   entries (only populated for the aggregate view); `projectIds`
    *   is always the flat, `hasText`-filtered list of Semrush project ids.
    */
-  async function resolveUrlInspectorScope(ctx) {
-    const auth = await authorizeOrg(ctx);
+  async function resolveUrlInspectorScope(ctx, source) {
+    const auth = await authorizeOrg(ctx, { reportScope: true, env, source });
     if (auth.error) {
       return { error: auth.error };
     }
@@ -2407,7 +2467,9 @@ export default function ElementsController(context, log, env) {
    */
   const listUrlInspectorFilterDimensions = async (ctx) => {
     try {
-      const auth = await authorizeOrg(ctx);
+      const auth = await authorizeOrg(ctx, {
+        reportScope: true, env, source: 'url-inspector-filter-dimensions',
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -2615,7 +2677,9 @@ export default function ElementsController(context, log, env) {
   /* c8 ignore start -- LLMO-6020 POC endpoint; unit tests intentionally deferred */
   const listCitedDomains = async (ctx) => {
     try {
-      const auth = await authorizeOrg(ctx);
+      const auth = await authorizeOrg(ctx, {
+        reportScope: true, env, source: 'url-inspector-cited-domains',
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -3346,7 +3410,12 @@ export default function ElementsController(context, log, env) {
   /* c8 ignore start -- LLMO-6620 POC endpoint; unit tests deferred (see url-prompts.js tests) */
   const listUrlPrompts = async (ctx) => {
     try {
-      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      const auth = await authorizeBrandSubWorkspace(
+        ctx,
+        log,
+        undefined,
+        { reportScope: true, env, source: 'url-inspector-url-prompts' },
+      );
       if (auth.error) {
         return auth.error;
       }
@@ -3430,7 +3499,9 @@ export default function ElementsController(context, log, env) {
   /* c8 ignore start -- LLMO-6086 POC endpoint; unit tests intentionally deferred */
   const listOwnedUrls = async (ctx) => {
     try {
-      const auth = await authorizeOrg(ctx);
+      const auth = await authorizeOrg(ctx, {
+        reportScope: true, env, source: 'url-inspector-owned-urls',
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -3573,7 +3644,9 @@ export default function ElementsController(context, log, env) {
       return status >= 400 ? 'rejected' : 'served';
     };
     const handleRequest = async () => {
-      const auth = await authorizeOrg(ctx);
+      const auth = await authorizeOrg(ctx, {
+        reportScope: true, env, source: 'url-inspector-domain-urls',
+      });
       if (auth.error) {
         outcomeDetails.reason = 'authorization';
         if (auth.error.status >= 500) {
@@ -3927,7 +4000,7 @@ export default function ElementsController(context, log, env) {
    */
   const getUrlInspectorStats = async (ctx) => {
     try {
-      const scope = await resolveUrlInspectorScope(ctx);
+      const scope = await resolveUrlInspectorScope(ctx, 'url-inspector-stats');
       if (scope.error) {
         return scope.error;
       }
@@ -4021,7 +4094,7 @@ export default function ElementsController(context, log, env) {
    */
   const getUrlInspectorPromptsCount = async (ctx) => {
     try {
-      const scope = await resolveUrlInspectorScope(ctx);
+      const scope = await resolveUrlInspectorScope(ctx, 'url-inspector-prompts-count');
       if (scope.error) {
         return scope.error;
       }

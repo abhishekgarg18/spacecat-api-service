@@ -14,9 +14,197 @@
 
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ErrorWithStatusCode } from '../utils.js';
+import { mapWithConcurrency } from '../elements/concurrency.js';
+import { safeRequestLogContext } from '../elements/request-log-context.js';
 import { readWorkspaceTree, validateStoredWorkspaceId } from './workspace-tree.js';
 import { WorkspaceTreeError } from './workspace-tree-error.js';
+import { SerenityTransportError } from './serenity-transport-error.js';
 import { normalizeLanguageCode } from './validation.js';
+import { logUpstreamError } from './upstream-log.js';
+
+/** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
+
+const REPORT_SCOPE_ERRORS = Object.freeze({
+  invalidWorkspaceSelection: { status: 400, message: 'workspaceId must be given once as a UUID' },
+  workspaceSelectionRequired: { status: 409, message: 'Select a workspace for this operation' },
+  workspaceNotAvailable: { status: 404, message: 'The selected workspace is not available' },
+  projectWorkspaceMismatch: { status: 400, message: 'The project selection does not belong to this brand and workspace' },
+  projectIdentityUnavailable: { status: 409, message: 'Live project workspace identity is unavailable' },
+  workspaceScopeUnavailable: { status: 503, message: 'Project workspace scope could not be validated' },
+});
+
+export class ReportScopeError extends ErrorWithStatusCode {
+  /** @param {string} code */
+  constructor(code) {
+    const spec = REPORT_SCOPE_ERRORS[code];
+    super(spec.message, spec.status);
+    this.code = code;
+  }
+}
+
+/**
+ * Map flag-read failures to scope-unavailable; log causes except already-logged typed 503s.
+ * @param {Error} error
+ * @param {object} log
+ * @param {object} context
+ * @returns {ReportScopeError}
+ */
+export function reportWorkspaceModelError(error, log, context) {
+  if (!(error instanceof ErrorWithStatusCode && error.status === 503)) {
+    logUpstreamError(log, 'Report workspace model read failed', error, context);
+  }
+  return new ReportScopeError('workspaceScopeUnavailable');
+}
+
+/**
+ * Read the raw URL before a plain-object query parser discards duplicate selectors.
+ * @param {string} url
+ * @returns {string|undefined}
+ */
+export function parseReportWorkspaceId(url) {
+  const values = new URL(url).searchParams.getAll('workspaceId');
+  if (!values.length) {
+    return undefined;
+  }
+  if (values.length !== 1 || !isValidUUID(values[0])) {
+    throw new ReportScopeError('invalidWorkspaceSelection');
+  }
+  return values[0].toLowerCase();
+}
+
+/**
+ * Opt-in read scope for SEO and URL Inspector. Authorize the org and brand first.
+ * Project/locale filters are applied only after workspace selection.
+ * @param {object} ctx
+ * @param {object} options
+ * @param {object} options.organization
+ * @param {string} options.brandId
+ * @param {string} [options.workspaceId]
+ * @param {string[]} [options.requestedProjectIds]
+ * @param {number|string} [options.geoTargetId]
+ * @param {string} [options.languageCode]
+ * @param {SerenityTransport} options.transport - Caller-authenticated workspace transport.
+ * @returns {Promise<{workspaceId: string, parentWorkspaceId: string,
+ * projectIds: string[], mappedProjectIds: string[], serenityV2: true}>}
+ */
+export async function resolveBrandReportScope(ctx, {
+  organization, brandId, workspaceId, requestedProjectIds = [],
+  geoTargetId, languageCode, transport,
+}) {
+  if (workspaceId !== undefined && !isValidUUID(workspaceId)) {
+    throw new ReportScopeError('invalidWorkspaceSelection');
+  }
+  if (geoTargetId != null
+    && (!Number.isInteger(Number(geoTargetId)) || Number(geoTargetId) <= 0)) {
+    throw new ErrorWithStatusCode('geoTargetId must be a positive integer', 400);
+  }
+  if (languageCode != null && typeof languageCode !== 'string') {
+    throw new ErrorWithStatusCode('languageCode must be a string', 400);
+  }
+  if (languageCode != null && !normalizeLanguageCode(languageCode)) {
+    throw new ErrorWithStatusCode('Invalid languageCode', 400);
+  }
+  const client = ctx?.dataAccess?.services?.postgrestClient;
+  if (!client?.from) {
+    throw new ReportScopeError('workspaceScopeUnavailable');
+  }
+  const logContext = safeRequestLogContext({
+    brandId,
+    spaceCatId: ctx?.params?.spaceCatId,
+    requestId: ctx?.invocation?.id,
+  });
+  /** @param {string} reason */
+  const unavailableScope = (reason) => {
+    ctx?.log?.info?.(`Report workspace not available ${JSON.stringify({
+      ...logContext, reason,
+    })}`);
+    return new ReportScopeError('workspaceNotAvailable');
+  };
+  let query = client.from('brand_to_semrush_projects')
+    .select('brand_id,semrush_workspace_id,semrush_project_id,semrush_location_id,language,deleted_at')
+    .eq('brand_id', brandId)
+    .is('deleted_at', null);
+  if (workspaceId) {
+    query = query.eq('semrush_workspace_id', workspaceId.toLowerCase());
+  }
+  const { data, error } = await query;
+  if (error || !Array.isArray(data)) {
+    throw new ReportScopeError('workspaceScopeUnavailable');
+  }
+  const ownerBrandId = brandId.toLowerCase();
+  const rows = data.filter((row) => row.brand_id?.toLowerCase() === ownerBrandId
+    && row.deleted_at == null
+    && (!workspaceId || row.semrush_workspace_id?.toLowerCase() === workspaceId.toLowerCase()));
+  if (!rows.length) {
+    throw unavailableScope(workspaceId ? 'selection_not_available' : 'empty_live_inventory');
+  }
+  if (rows.some((row) => !isValidUUID(row.semrush_workspace_id)
+    || !isValidUUID(row.semrush_project_id))) {
+    throw new ReportScopeError('projectIdentityUnavailable');
+  }
+  let tree;
+  try {
+    tree = await readWorkspaceTree(organization, { transport });
+  } catch (treeError) {
+    if (ctx?.log?.error) {
+      logUpstreamError(ctx.log, 'Report workspace tree read failed', treeError, logContext);
+    }
+    throw new ReportScopeError('workspaceScopeUnavailable');
+  }
+  const family = new Set(tree.workspaces.map((item) => item.id));
+  const mappedWorkspaces = new Set(rows.map((row) => row.semrush_workspace_id.toLowerCase()));
+  const selected = workspaceId?.toLowerCase();
+  if (selected && !family.has(selected)) {
+    throw unavailableScope('selection_not_available');
+  }
+  const candidates = selected ? [selected] : [...mappedWorkspaces].filter((id) => family.has(id));
+  const reachable = (await mapWithConcurrency(candidates, 4, async (id) => {
+    try {
+      const role = await transport.getWorkspaceRole(id);
+      return role?.role ? id : null;
+    } catch (e) {
+      if (e instanceof SerenityTransportError && [403, 404].includes(e.status)) {
+        return null;
+      }
+      if (ctx?.log?.error) {
+        logUpstreamError(
+          ctx.log,
+          'Report workspace role probe failed',
+          e,
+          { ...logContext, workspaceId: id },
+        );
+      }
+      throw new ReportScopeError('workspaceScopeUnavailable');
+    }
+  })).filter(Boolean);
+  if (!reachable.length) {
+    throw unavailableScope('no_reachable_workspace');
+  }
+  if (reachable.length !== 1) {
+    throw new ReportScopeError('workspaceSelectionRequired');
+  }
+  const targetWorkspaceId = reachable[0];
+  const mappedProjectIds = [...new Set(rows
+    .filter((row) => row.semrush_workspace_id.toLowerCase() === targetWorkspaceId)
+    .filter((row) => geoTargetId == null || Number(row.semrush_location_id) === Number(geoTargetId))
+    .filter((row) => !languageCode || row.language?.toLowerCase() === languageCode.toLowerCase())
+    .map((row) => row.semrush_project_id.toLowerCase()))];
+  if (!mappedProjectIds.length) {
+    throw unavailableScope('no_locale_match');
+  }
+  const allowed = new Set(mappedProjectIds);
+  if (requestedProjectIds.some((id) => !isValidUUID(id) || !allowed.has(id.toLowerCase()))) {
+    throw new ReportScopeError('projectWorkspaceMismatch');
+  }
+  return {
+    workspaceId: targetWorkspaceId,
+    parentWorkspaceId: tree.rootWorkspaceId,
+    projectIds: requestedProjectIds.length
+      ? [...new Set(requestedProjectIds.map((id) => id.toLowerCase()))] : mappedProjectIds,
+    mappedProjectIds,
+    serenityV2: true,
+  };
+}
 
 /**
  * The caller must authorize the brand before querying its live project mappings.

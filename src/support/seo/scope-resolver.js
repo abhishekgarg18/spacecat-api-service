@@ -67,6 +67,7 @@ function canonicalDomain(requested, project, benchmarks, field) {
  * @param {Set<string>} args.hosts - the brand's hosts (for `matchesBrand`).
  * @param {boolean} [args.limitToBrand] - the workspace is shared with other brands: only the
  *   projects of the brand's own domains are selectable (see `project-scope.js`).
+ * @param {string[]} [args.authorizedProjectIds] - Live v2 mapping IDs; supersede domain authority.
  * @param {object} args.query - from `parseSeoQuery`.
  * @param {{ project: 'default'|'optional', target?: boolean, allowNoTarget?: boolean }}
  *   args.spec - `project: 'default'`: the project defaults to the first selectable one when
@@ -85,19 +86,21 @@ function canonicalDomain(requested, project, benchmarks, field) {
  *   `unknownDomain` / `unknownTag` / `unknownSegment`, or the mapped upstream failure.
  */
 export async function resolveScope({
-  session, hosts, query, spec, limitToBrand = false,
+  session, hosts, query, spec, limitToBrand = false, authorizedProjectIds,
 }) {
   const { metadata, elements } = session;
 
   // Round 1.
   const selectable = listSelectableProjects(
-    await metadata.listProjects(),
+    (await metadata.listProjects()).filter((project) => !authorizedProjectIds
+      || authorizedProjectIds.includes(String(project.id).toLowerCase())),
     hosts,
-    { limitToBrand },
+    { limitToBrand: limitToBrand && !authorizedProjectIds },
   );
   const base = {
     selectable,
-    projectsLimitedToBrand: limitToBrand,
+    projectsLimitedToBrand: limitToBrand || Boolean(authorizedProjectIds),
+    mappedProjectScope: Boolean(authorizedProjectIds),
     projectsTruncated: await metadata.projectsTruncated(),
   };
 

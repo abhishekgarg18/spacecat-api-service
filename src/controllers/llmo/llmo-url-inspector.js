@@ -11,7 +11,7 @@
  */
 
 import {
-  badRequest, forbidden, internalServerError,
+  badRequest, createResponse, forbidden, internalServerError,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
@@ -29,10 +29,19 @@ import { cachedOk } from '../../support/cached-response.js';
 import { resolveBrandUuid } from '../../support/prompts-storage.js';
 import { resolveBrandWorkspace } from '../../support/serenity/workspace-resolver.js';
 import { createSerenityTransport } from '../../support/serenity/rest-transport.js';
-import { resolveBrandProjectIds, validateProjectWorkspace } from '../../support/serenity/project-workspace.js';
+import {
+  parseReportWorkspaceId, ReportScopeError, reportWorkspaceModelError, resolveBrandProjectIds,
+  resolveBrandReportScope, validateProjectWorkspace,
+} from '../../support/serenity/project-workspace.js';
+import {
+  isSerenityV2ActiveForOrg, SERENITY_FEATURE_FLAG_NAME, SERENITY_FEATURE_FLAG_PRODUCT,
+} from '../../support/serenity/serenity-active.js';
+import { readFeatureFlagScopes, resolveFlagRowForBrand } from '../../support/feature-flags-storage.js';
 import { createElementsTransport } from '../../support/elements/elements-transport.js';
-import { elementsRequestLogContext } from '../../support/elements/request-log-context.js';
+import { elementsRequestLogContext, safeRequestLogContext } from '../../support/elements/request-log-context.js';
 import { createElementsService } from '../../support/elements/elements-service.js';
+import { ElementsTransportError } from '../../support/elements/errors.js';
+import { logUpstreamError } from '../../support/serenity/upstream-log.js';
 import { ALL_PLATFORMS } from '../../support/elements/constants.js';
 import { ErrorWithStatusCode, resolveSemrushImsToken } from '../../support/utils.js';
 import AccessControlUtil from '../../support/access-control-util.js';
@@ -770,13 +779,65 @@ export function createUrlInspectorUrlPromptsHandler(
  * @returns {Promise<{eligible: boolean, workspaceId?: string,
  *   parentWorkspaceId?: string|null, serenityV2?: boolean}>}
  */
-async function resolveSemrushEligibility(ctx, spaceCatId, brandId, client) {
+async function resolveSemrushEligibility(ctx, spaceCatId, brandId, client, reportScope = false) {
   if (!brandId || brandId === 'all') {
     return { eligible: false };
   }
   const brandUuid = await resolveBrandUuid(spaceCatId, brandId, client);
   if (!brandUuid) {
+    if (reportScope && (parseReportWorkspaceId(ctx.request.url)
+      || ctx.data?.projectId || ctx.data?.project_id)) {
+      throw new ReportScopeError('workspaceNotAvailable');
+    }
     return { eligible: false };
+  }
+  if (reportScope) {
+    const workspaceId = parseReportWorkspaceId(ctx.request.url);
+    const requestedProjectIds = [...new Set(String(ctx.data?.projectId || ctx.data?.project_id || '')
+      .split(',').map((id) => id.trim().toLowerCase()).filter(Boolean))];
+    if (requestedProjectIds.length > 8) {
+      throw new ReportScopeError('projectWorkspaceMismatch');
+    }
+    const { data: mappings, error } = await client.from('brand_to_semrush_projects')
+      .select('semrush_project_id')
+      .eq('brand_id', brandUuid)
+      .is('deleted_at', null)
+      .limit(1);
+    if (error || !Array.isArray(mappings)) {
+      throw new ReportScopeError('workspaceScopeUnavailable');
+    }
+    if (!mappings.length) {
+      if (workspaceId || requestedProjectIds.length) {
+        throw new ReportScopeError('workspaceNotAvailable');
+      }
+      const scopes = await readFeatureFlagScopes({
+        organizationId: spaceCatId,
+        product: SERENITY_FEATURE_FLAG_PRODUCT,
+        flagName: SERENITY_FEATURE_FLAG_NAME,
+        postgrestClient: client,
+      });
+      if (resolveFlagRowForBrand(scopes, brandUuid)?.flag_value === true) {
+        throw new ReportScopeError('workspaceNotAvailable');
+      }
+      return { eligible: false };
+    }
+    if (AccessControlUtil.isS2SConsumer(ctx)) {
+      throw new ReportScopeError('workspaceScopeUnavailable');
+    }
+    const organization = await ctx.dataAccess.Organization.findById(spaceCatId);
+    const imsToken = await resolveSemrushImsToken(ctx, ctx.log, 'url-inspector-prompts-by-url');
+    const scope = await resolveBrandReportScope({
+      ...ctx, dataAccess: { ...ctx.dataAccess, services: { postgrestClient: client } },
+    }, {
+      organization,
+      brandId: brandUuid,
+      workspaceId,
+      requestedProjectIds,
+      transport: createSerenityTransport({ env: ctx.env, imsToken }),
+    });
+    return {
+      ...scope, eligible: true, brandUuid, imsToken, reportScope: true,
+    };
   }
   const { workspaceId, parentWorkspaceId, serenityV2 } = await resolveBrandWorkspace(
     ctx,
@@ -840,16 +901,60 @@ export function createUrlInspectorPromptsByUrlHandler(
       const startDate = params.startDate || defaults.startDate;
       const endDate = params.endDate || defaults.endDate;
 
-      // Falls back to the Mysticat branch (rather than propagating) if
-      // eligibility resolution itself throws (e.g. Brand/Organization
-      // data-access unavailable, or a DB read error).
+      const scopeErrorResponse = (e, report = false) => {
+        if (e instanceof ReportScopeError) {
+          return createResponse({ error: e.code, message: e.message }, e.status);
+        }
+        if (e instanceof ErrorWithStatusCode) {
+          if (e.status >= 500) {
+            ctx.log.error('URL Inspector prompts-by-url request failed', e);
+          }
+          return createResponse({ error: e.code || 'requestFailed', message: e.message }, e.status);
+        }
+        if (report) {
+          logUpstreamError(
+            ctx.log,
+            'URL Inspector prompts-by-url upstream error',
+            e,
+            elementsRequestLogContext(ctx, 'url-inspector-prompts-by-url'),
+          );
+          if (e instanceof ElementsTransportError && [401, 403, 404].includes(e.status)) {
+            return createResponse({
+              error: e.status === 404 ? 'elementsNotFound' : 'upstreamAuthorizationFailed',
+              message: e.status === 404 ? 'Upstream returned not found for this element' : 'Upstream authorization failed',
+            }, e.status);
+          }
+          return createResponse({ error: 'elementsUpstreamError', message: 'Upstream request failed' }, 502);
+        }
+        ctx.log.error('URL Inspector prompts-by-url scope failed', e);
+        return createResponse({
+          error: 'workspaceScopeUnavailable', message: 'Project workspace scope could not be validated',
+        }, 503);
+      };
+      let reportScope;
+      try {
+        reportScope = Boolean(url && brandId && brandId !== 'all')
+          && await isSerenityV2ActiveForOrg(ctx, spaceCatId, ctx.log);
+      } catch (e) {
+        return scopeErrorResponse(reportWorkspaceModelError(
+          e,
+          ctx.log,
+          safeRequestLogContext(elementsRequestLogContext(ctx, 'url-inspector-prompts-by-url')),
+        ));
+      }
       const eligibility = url
-        ? await resolveSemrushEligibility(ctx, spaceCatId, brandId, client)
+        ? await resolveSemrushEligibility(ctx, spaceCatId, brandId, client, reportScope)
           .catch((e) => {
+            if (reportScope) {
+              return { error: scopeErrorResponse(e), eligible: false };
+            }
             ctx.log.error(`URL Inspector prompts-by-url Semrush eligibility check failed: ${e?.message || e}`);
             return { eligible: false };
           })
         : { eligible: false };
+      if (eligibility.error) {
+        return eligibility.error;
+      }
       const { eligible, workspaceId } = eligibility;
 
       if (eligible) {
@@ -858,8 +963,8 @@ export function createUrlInspectorPromptsByUrlHandler(
           const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
           const imsToken = isS2SConsumer
             ? undefined
-            : await resolveSemrushImsToken(ctx, ctx.log, 'url-inspector-prompts-by-url');
-          if (eligibility.serenityV2) {
+            : eligibility.imsToken ?? await resolveSemrushImsToken(ctx, ctx.log, 'url-inspector-prompts-by-url');
+          if (eligibility.serenityV2 && !eligibility.reportScope) {
             if (isS2SConsumer) {
               throw new ErrorWithStatusCode('Project workspace reachability requires an IMS principal', 503);
             }
@@ -884,18 +989,21 @@ export function createUrlInspectorPromptsByUrlHandler(
           // rather than `model` (already normalized to the Mysticat enum),
           // so resolveElementModel/isAllPlatforms can do their own translation.
           const semrushModel = shouldApplyFilter(params.model) ? params.model : ALL_PLATFORMS;
-          const projectIds = eligibility.serenityV2
+          const projectIds = eligibility.projectIds ?? (eligibility.serenityV2
             ? await resolveBrandProjectIds(
               { dataAccess: { services: { postgrestClient: client } } },
               eligibility.brandUuid,
               workspaceId,
             )
-            : [];
+            : []);
           const prompts = await service.getUrlPrompts(workspaceId, {
             url, model: semrushModel, startDate, endDate, projectIds,
           });
           return cachedOk({ prompts });
         } catch (e) {
+          if (reportScope) {
+            return scopeErrorResponse(e, true);
+          }
           // Preserve the DRS data-source fallback when Semrush is unavailable.
           const statusPart = e?.status ? ` [status=${e.status}]` : '';
           ctx.log.warn(`URL Inspector prompts-by-url Semrush error, falling back to DRS: ${e?.message || e}${statusPart}`);

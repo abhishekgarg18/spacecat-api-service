@@ -12,8 +12,10 @@
 
 import { expect } from 'chai';
 import { SEO_ELEMENT_IDS as IDS } from '../../../../src/support/seo/element-ids.js';
+import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
 import {
-  BRAND_1_ID, ORG_1_ID, ORG_2_ID, SERENITY_MOCK_WORKSPACE_ID, SERENITY_ORG_PARENT_WS_ID,
+  BRAND_1_ID, ORG_1_ID, ORG_2_ID,
+  SERENITY_MOCK_WORKSPACE_ID, SERENITY_ORG_PARENT_WS_ID, SITE_1_ID,
 } from '../seed-ids.js';
 import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
 import {
@@ -110,8 +112,11 @@ export default function seoIntegrationTests(getHttpClient, resetData) {
     let elements;
     let elementCalls;
     let usersApiFailure;
+    let workspaceFamily;
+    let workspaceRoles;
 
     const origin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
+    const workspaceOrigin = `https://localhost:${process.env.IT_UM_MOCK_PORT || '8444'}`;
     const usersApi = '/enterprise/users/api/';
     const elementPath = /^\/enterprise\/pages\/api\/v3\/workspaces\/([^/]+)\/products\/seo\/elements\/([^/]+)\/data$/;
     const seo = (orgId, brandId, operation, query = '') => `/v2/orgs/${orgId}/brands/${brandId}`
@@ -146,11 +151,14 @@ export default function seoIntegrationTests(getHttpClient, resetData) {
 
     beforeEach(async () => {
       await resetData();
+      clearSerenityFlagCache();
       calls = [];
       projects = [OTHER_PROJECT_ITEM, OWN_PROJECT_ITEM];
       elements = {};
       elementCalls = [];
       usersApiFailure = null;
+      workspaceFamily = [];
+      workspaceRoles = new Map();
       originalFetch = globalThis.fetch;
       const json = (body, status = 200) => new Response(JSON.stringify(body), {
         status, headers: { 'Content-Type': 'application/json' },
@@ -168,7 +176,8 @@ export default function seoIntegrationTests(getHttpClient, resetData) {
           expect(elements[elementId], `unexpected Semrush Elements call: ${elementId}`).to.be.a('function');
           return json(elements[elementId](body));
         }
-        if (url.origin !== origin || !url.pathname.startsWith(usersApi)) {
+        if (![origin, workspaceOrigin].includes(url.origin)
+          || !url.pathname.startsWith(usersApi)) {
           expect(url.pathname, 'no Semrush Elements call expected').to.not.include('/elements/');
           return originalFetch(input, init);
         }
@@ -179,6 +188,14 @@ export default function seoIntegrationTests(getHttpClient, resetData) {
         }
         if (usersApiFailure?.status) {
           return json({ message: 'Unauthorized' }, usersApiFailure.status);
+        }
+        if (/^v1\/workspaces\/[^/]+\/family$/.test(path)) {
+          return json(workspaceFamily);
+        }
+        const role = path.match(/^v1\/workspaces\/([^/]+)\/role$/);
+        if (role) {
+          const status = workspaceRoles.get(role[1]) ?? 403;
+          return json(status === 200 ? { role: 'viewer' } : { message: 'Unavailable' }, status);
         }
         if (/^v2\/workspaces\/[^/]+\/projects$/.test(path)) {
           return json({ page: 1, total: projects.length, items: projects });
@@ -196,6 +213,189 @@ export default function seoIntegrationTests(getHttpClient, resetData) {
 
     afterEach(() => {
       globalThis.fetch = originalFetch;
+      clearSerenityFlagCache();
+    });
+
+    describe('organization-level v2 workspace boundary', () => {
+      const WORKSPACE_B = 'a2000000-0000-4000-8000-000000000002';
+      const PROJECT_B = '10000000-0000-4000-8000-0000000000b3';
+      const SIBLING_PROJECT = '10000000-0000-4000-8000-0000000000c3';
+      const DELETED_PROJECT = '10000000-0000-4000-8000-0000000000d4';
+      const selected = (workspaceId, extra = '') => `workspaceId=${workspaceId}${extra}`;
+
+      beforeEach(async () => {
+        await fixture('POST', 'brands', {
+          id: OTHER_ORG_BRAND_ID,
+          organization_id: ORG_1_ID,
+          name: 'Other brand in the shared workspace',
+          status: 'pending',
+          origin: 'human',
+          updated_by: 'seed',
+        });
+        await fixture('POST', 'feature_flags', {
+          organization_id: ORG_1_ID,
+          product: 'LLMO',
+          flag_name: 'serenity_v2',
+          flag_value: true,
+          updated_by: 'seed',
+        });
+        const mapping = (projectId, workspaceId, overrides = {}) => ({
+          brand_id: BRAND_1_ID,
+          semrush_project_id: projectId,
+          semrush_workspace_id: workspaceId,
+          semrush_location_id: 2826,
+          language: 'en',
+          updated_by: 'seed',
+          deleted_at: null,
+          ...overrides,
+        });
+        await fixture('POST', 'brand_to_semrush_projects', [
+          mapping(OWN_PROJECT_ID, SERENITY_MOCK_WORKSPACE_ID),
+          mapping(SIBLING_PROJECT, SERENITY_MOCK_WORKSPACE_ID),
+          mapping(PROJECT_B, WORKSPACE_B),
+          mapping(DELETED_PROJECT, SERENITY_MOCK_WORKSPACE_ID, {
+            deleted_at: '2026-01-01T00:00:00.000Z',
+          }),
+          mapping(OTHER_PROJECT_ID, SERENITY_MOCK_WORKSPACE_ID, {
+            brand_id: OTHER_ORG_BRAND_ID,
+          }),
+        ]);
+        workspaceFamily = [
+          { id: SERENITY_ORG_PARENT_WS_ID, title: 'Root', parent_id: null },
+          {
+            id: SERENITY_MOCK_WORKSPACE_ID,
+            title: 'Workspace A',
+            parent_id: SERENITY_ORG_PARENT_WS_ID,
+          },
+          { id: WORKSPACE_B, title: 'Workspace B', parent_id: SERENITY_ORG_PARENT_WS_ID },
+        ];
+        workspaceRoles.set(SERENITY_MOCK_WORKSPACE_ID, 200);
+        workspaceRoles.set(WORKSPACE_B, 200);
+        projects = [
+          OTHER_PROJECT_ITEM,
+          projectItem(DELETED_PROJECT, 'Deleted', 'site1.example.com', OTHER_TARGET_ID),
+          OWN_PROJECT_ITEM,
+          projectItem(SIBLING_PROJECT, 'Same locale', 'unrelated.example', OWN_TARGET_ID),
+          projectItem(PROJECT_B, 'Workspace B project', 'site1.example.com', OWN_TARGET_ID),
+        ];
+      });
+
+      [
+        [SERENITY_MOCK_WORKSPACE_ID, [OWN_PROJECT_ID, SIBLING_PROJECT]],
+        [WORKSPACE_B, [PROJECT_B]],
+      ].forEach(([workspaceId, projectIds]) => {
+        it(`confines defaults and filters to live brand projects in ${workspaceId}`, async () => {
+          const response = await getHttpClient().user.get(
+            seo(ORG_1_ID, BRAND_1_ID, 'filters', selected(workspaceId)),
+          );
+          expect(response.status).to.equal(200);
+          expect(response.body.blocks.projects.map((project) => project.projectId))
+            .to.deep.equal(projectIds);
+          expect(response.body.scope.projectId).to.equal(projectIds[0]);
+          const metadata = calls.filter((call) => /\/projects(?:\/|$)/.test(call));
+          expect(metadata).not.to.be.empty;
+          expect(metadata.every((call) => call.includes(`/workspaces/${workspaceId}/`)))
+            .to.equal(true);
+          expect(elementCalls).to.deep.equal([]);
+        });
+      });
+
+      ['', `projectId=${PROJECT_B}`].forEach((query) => {
+        it(`requires workspace selection before project defaults: ${query || 'omitted'}`, async () => {
+          const response = await getHttpClient().user.get(
+            seo(ORG_1_ID, BRAND_1_ID, 'filters', query),
+          );
+          expect(response.status).to.equal(409);
+          expect(response.body.code).to.equal('workspaceSelectionRequired');
+          expect(calls.some((call) => call.includes('/projects'))).to.equal(false);
+          expect(elementCalls).to.deep.equal([]);
+        });
+      });
+
+      it('defaults only among reachable workspaces and rejects an inaccessible explicit one', async () => {
+        workspaceRoles.set(WORKSPACE_B, 403);
+        const response = await getHttpClient().user.get(seo(ORG_1_ID, BRAND_1_ID, 'filters'));
+        expect(response.status).to.equal(200);
+        expect(response.body.blocks.projects.map((project) => project.projectId))
+          .to.deep.equal([OWN_PROJECT_ID, SIBLING_PROJECT]);
+        const rejected = await getHttpClient().user.get(
+          seo(ORG_1_ID, BRAND_1_ID, 'filters', selected(WORKSPACE_B)),
+        );
+        expect(rejected.status).to.equal(404);
+        expect(rejected.body.code).to.equal('workspaceNotAvailable');
+        expect(JSON.stringify(rejected.body)).not.to.include('Workspace B');
+      });
+
+      [
+        ['workspaceId=', 400],
+        ['workspaceId=invalid', 400],
+        [selected(SERENITY_MOCK_WORKSPACE_ID, `&workspaceId=${WORKSPACE_B}`), 400],
+        [selected(SERENITY_ORG_PARENT_WS_ID), 404],
+        [selected(SERENITY_MOCK_WORKSPACE_ID, `&projectId=${PROJECT_B}`), 400],
+        [selected(SERENITY_MOCK_WORKSPACE_ID, `&projectId=${DELETED_PROJECT}`), 400],
+        [selected(SERENITY_MOCK_WORKSPACE_ID, `&projectId=${OTHER_PROJECT_ID}`), 400],
+      ].forEach(([query, status]) => {
+        it(`rejects unavailable workspace/project selections before reports: ${query}`, async () => {
+          const response = await getHttpClient().user.get(
+            seo(ORG_1_ID, BRAND_1_ID, 'filters', query),
+          );
+          expect(response.status).to.equal(status);
+          expect(calls.some((call) => call.includes('/projects'))).to.equal(false);
+          expect(elementCalls).to.deep.equal([]);
+        });
+      });
+
+      [
+        'filter-dimensions', 'stats', 'prompts/count', 'url-prompts',
+        'owned-urls', 'cited-domains', 'domain-urls',
+      ].forEach((operation) => {
+        it(`applies the same explicit-workspace gate to Inspector ${operation}`, async () => {
+          const path = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`
+            + `/serenity/brand-presence/url-inspector/${operation}?${WINDOW}`
+            + '&domain=site1.example.com&url=https%3A%2F%2Fsite1.example.com%2F';
+          const response = await getHttpClient().user.get(path);
+          expect(response.status).to.equal(409);
+          expect(elementCalls).to.deep.equal([]);
+        });
+      });
+
+      it('applies the workspace gate to the legacy Semrush URL-to-prompts bridge', async () => {
+        const path = `/org/${ORG_1_ID}/brands/${BRAND_1_ID}`
+          + '/brand-presence/url-inspector/prompts-by-url'
+          + `?siteId=${SITE_1_ID}&url=https%3A%2F%2Fsite1.example.com%2F&${WINDOW}`;
+        const response = await getHttpClient().admin.get(path);
+        expect(response.status, JSON.stringify(response.body)).to.equal(409);
+        expect(response.body.error).to.equal('workspaceSelectionRequired');
+        expect(elementCalls).to.deep.equal([]);
+      });
+
+      [false, true].forEach((enrolled) => {
+        it(`preserves the bridge boundary for an unmapped brand with serenity=${enrolled}`, async () => {
+          await fixture('PATCH', `brand_to_semrush_projects?brand_id=eq.${BRAND_1_ID}`, {
+            deleted_at: '2026-01-01T00:00:00.000Z',
+          });
+          await fixture('POST', 'feature_flags', {
+            organization_id: ORG_1_ID,
+            brand_id: BRAND_1_ID,
+            product: 'LLMO',
+            flag_name: 'serenity',
+            flag_value: enrolled,
+            updated_by: 'seed',
+          });
+          const path = `/org/${ORG_1_ID}/brands/${BRAND_1_ID}`
+            + '/brand-presence/url-inspector/prompts-by-url'
+            + `?siteId=${SITE_1_ID}&url=https%3A%2F%2Fsite1.example.com%2F&${WINDOW}`;
+          const response = await getHttpClient().admin.get(path);
+          expect(response.status, JSON.stringify(response.body)).to.equal(enrolled ? 404 : 200);
+          if (enrolled) {
+            expect(response.body.error).to.equal('workspaceNotAvailable');
+          } else {
+            expect(response.body.prompts).to.be.an('array');
+          }
+          expect(calls).to.deep.equal([]);
+          expect(elementCalls).to.deep.equal([]);
+        });
+      });
     });
 
     describe('authorization and brand scoping', () => {

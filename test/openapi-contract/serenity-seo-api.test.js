@@ -20,6 +20,7 @@ import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
+import { ReportScopeError } from '../../src/support/serenity/project-workspace.js';
 import { SEO_OPERATIONS } from '../../src/support/seo/operations/index.js';
 import { PROMISE_TOKEN_REQUIRED_ERROR_CODE } from '../../src/utils/constants.js';
 
@@ -70,6 +71,7 @@ describe('OpenAPI contract - /serenity/seo/{operation}', function specSuite() {
   let brandLookup;
   let tokenLookup;
   let postgrestClient;
+  let v2Active;
 
   before(async () => {
     sandbox = sinon.createSandbox();
@@ -79,11 +81,20 @@ describe('OpenAPI contract - /serenity/seo/{operation}', function specSuite() {
       },
       '../../src/support/brands-storage.js': { getBrandById: async (...args) => brandLookup(...args) },
       '../../src/support/utils.js': { resolveSemrushImsToken: async (...args) => tokenLookup(...args) },
+      '../../src/support/serenity/serenity-active.js': {
+        isSerenityV2ActiveForOrg: async () => v2Active,
+      },
+      '../../src/support/serenity/project-workspace.js': {
+        resolveBrandReportScope: async () => {
+          throw new ReportScopeError('workspaceSelectionRequired');
+        },
+      },
     })).default;
     controller = SeoController({}, { error: sinon.stub(), info: sinon.stub() }, ENV);
   });
 
   beforeEach(() => {
+    v2Active = false;
     access = { organization: { getSemrushWorkspaceId: () => ORG_WORKSPACE_ID } };
     brandLookup = async () => makeBrand({ semrushSubWorkspaceId: WORKSPACE_ID });
     tokenLookup = async () => IMS_TOKEN;
@@ -399,6 +410,11 @@ describe('OpenAPI contract - /serenity/seo/{operation}', function specSuite() {
         upstreamWith({ [SEO_ELEMENT_IDS.KEYWORD_RANKINGS_TABLE]: { status: 404, body: { message: 'closest date not found' } } });
         return call('keyword-rankings', DATES);
       }],
+      // 409
+      [409, 'workspaceSelectionRequired', () => {
+        v2Active = true;
+        return call('filters');
+      }],
       // 413
       [413, 'tooManyRows', () => {
         upstreamWith({ [SEO_ELEMENT_IDS.LANDING_PAGES_TABLE]: huge('url') });
@@ -451,6 +467,7 @@ describe('OpenAPI contract - /serenity/seo/{operation}', function specSuite() {
     const validate = makeAjv().compile(op.responseSchema(400));
     const statuses = new Set();
     for (const [status, code, run] of cases) {
+      v2Active = false;
       access = { organization: { getSemrushWorkspaceId: () => ORG_WORKSPACE_ID } };
       brandLookup = async () => makeBrand({ semrushSubWorkspaceId: WORKSPACE_ID });
       tokenLookup = async () => IMS_TOKEN;

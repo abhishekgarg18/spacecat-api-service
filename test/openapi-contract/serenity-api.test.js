@@ -2256,6 +2256,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         },
         '../../src/support/serenity/serenity-active.js': {
           isSerenityActiveForBrand: () => Promise.resolve(true),
+          isSerenityV2ActiveForOrg: () => Promise.resolve(false),
           isTagMultiDimensionActiveForBrand: () => Promise.resolve(true),
         },
         '../../src/support/access-control-util.js': {

@@ -18,6 +18,17 @@
 
 v2-serenity-seo-operation:
   parameters:
+    - name: workspaceId
+      in: query
+      description: |
+        For organization-level serenity_v2, selects one reachable, non-root workspace
+        from the brand's live organization-owned project mappings. Give one UUID;
+        repeated, empty or malformed values are rejected. Omission defaults only when
+        exactly one mapped workspace is reachable. Multiple reachable candidates return
+        workspaceSelectionRequired; none returns workspaceNotAvailable. Project and locale selections cannot choose
+        the workspace. All defaults, filters and portfolio reads remain within the
+        selected workspace and the brand's live mapped projects. Ignored in legacy mode.
+      schema: { type: string, format: uuid }
     - name: spaceCatId
       in: path
       required: true
@@ -83,7 +94,19 @@ v2-serenity-seo-operation:
       caller from another brand's projects is the project selection below, done by this service
       (see **Project selection**), so a response is only ever as narrow as that selection.
 
-      **Workspace.** The SEO workspace is resolved server side and never returned, in this
+      **V2 workspace and project authority.** With organization-level `serenity_v2`, one
+      `workspaceId` selects a reachable non-root workspace from live organization/brand
+      project mappings. Omission defaults only when one mapped workspace is reachable;
+      multiple reachable candidates return 409 `workspaceSelectionRequired`. Only mapped
+      projects in that workspace can be selectable, defaulted or aggregated. The upstream
+      SEO catalog must contain their exact project IDs; a matching domain is descriptive,
+      not authorization. Portfolio metrics and target labels are read per mapped project.
+      Project and locale filters never choose a workspace implicitly. Brand-level flags
+      do not enable this model. CT-ROW storage/backfill and live role-matrix validation are
+      deployment prerequisites.
+
+      **Legacy workspace.** With organization-level `serenity_v2` off or absent, the SEO
+      workspace is resolved server side and never returned, in this
       order: the brand's own sub-workspace, then a per-organization override, then the
       organization's workspace. A brand sub-workspace that is the organization's own workspace is
       a misconfiguration and is read as the organization's (shared) workspace, never as the
@@ -93,7 +116,7 @@ v2-serenity-seo-operation:
 
       **Project selection (the project boundary).** A project is selectable when it has data
       (published, with at least one target and one keyword). When the workspace is the brand's
-      own sub-workspace every such project is selectable. When the workspace is shared with
+      own sub-workspace every such project is selectable in legacy mode. When a legacy workspace is shared with
       other brands (the override or the organization's workspace) only the selectable projects
       of the brand's own domains are: the project's domain, `www.` stripped and lowercased,
       equals one of the brand's hosts (`baseUrl` plus its active `urls[]`, `matchesBrand: true`).
@@ -374,6 +397,8 @@ v2-serenity-seo-operation:
           `unknownDomain`, `unknownTag` or `unknownSegment`. Also returned for an
           `x-promise-audience` header carrying an unknown audience (`field: x-promise-audience`)
           or a `brandId` that is not a UUID (`field: brandId`).
+          V2 also returns `invalidWorkspaceSelection` for a repeated, blank or malformed
+          selector, or `projectWorkspaceMismatch` for an unmapped project selection.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
@@ -396,7 +421,15 @@ v2-serenity-seo-operation:
           project of a shared workspace is not), `seoNotAvailable` (no SEO workspace for the
           organization, no selectable project on any operation, or a project with no live
           target when none was requested), `seoProductNotEnabled` (the workspace has no SEO
-          product) or `noDataInWindow`.
+          product) or `noDataInWindow`. V2 returns `workspaceNotAvailable` for an unmapped,
+          root, foreign or inaccessible workspace, without exposing hidden workspace metadata.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+      '409':
+        description: |
+          V2 `workspaceSelectionRequired` when several mapped workspaces are reachable,
+          or `projectIdentityUnavailable` when live project identity cannot be established.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
@@ -420,7 +453,15 @@ v2-serenity-seo-operation:
           application/json:
             schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
       '503':
-        description: '`configurationError`: the PostgREST client, the Semrush origin or the token exchange is not configured for this deployment (always 503, never 500). A configuration fault, not an outage: do not retry.'
+        description: |
+          `configurationError`: required runtime configuration is missing.
+          V2 `workspaceScopeUnavailable`: the organization workspace-model flag,
+          mapping storage or workspace reachability could not be validated.
+          Workspace-tree failures and role-probe failures other than 403/404,
+          including a discovery-time 401, use this response rather than the
+          report-authentication status. Caller identity or workspace bindings may
+          require remediation; blind retries need not succeed.
+          No report read or legacy fallback is performed.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SeoErrorResponse' }

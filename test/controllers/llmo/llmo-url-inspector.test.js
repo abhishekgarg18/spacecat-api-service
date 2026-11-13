@@ -16,6 +16,9 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import AdminRateLimitError from '../../../src/support/elements/admin-rate-limit-error.js';
+import { ReportScopeError } from '../../../src/support/serenity/project-workspace.js';
+import { ErrorWithStatusCode } from '../../../src/support/utils.js';
+import { ElementsTransportError } from '../../../src/support/elements/errors.js';
 import {
   createUrlInspectorStatsHandler,
   createUrlInspectorOwnedUrlsHandler,
@@ -1775,45 +1778,323 @@ describe('URL Inspector Handlers', () => {
     let resolveSemrushImsTokenStub;
     let validateProjectWorkspaceStub;
     let createUrlInspectorPromptsByUrlHandler;
+    let isSerenityV2ActiveForOrgStub;
+    let resolveBrandReportScopeStub;
+    let createSerenityTransportStub;
+    let readFeatureFlagScopesStub;
+    let sandbox;
 
-    beforeEach(async () => {
-      resolveBrandUuidStub = sinon.stub().resolves(BRAND_UUID);
-      resolveBrandWorkspaceStub = sinon.stub().resolves({
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      resolveBrandUuidStub = sandbox.stub().resolves(BRAND_UUID);
+      resolveBrandWorkspaceStub = sandbox.stub().resolves({
         mode: 'subworkspace',
         workspaceId: WORKSPACE_ID,
         parentWorkspaceId: PARENT_WORKSPACE_ID,
       });
-      getUrlPromptsStub = sinon.stub().resolves([]);
-      createElementsTransportStub = sinon.stub().returns({ fetchElement: sinon.stub() });
-      resolveSemrushImsTokenStub = sinon.stub().resolves('test-ims-token');
-      validateProjectWorkspaceStub = sinon.stub().resolves();
+      getUrlPromptsStub = sandbox.stub().resolves([]);
+      createElementsTransportStub = sandbox.stub().returns({ fetchElement: sandbox.stub() });
+      resolveSemrushImsTokenStub = sandbox.stub().resolves('test-ims-token');
+      validateProjectWorkspaceStub = sandbox.stub().resolves();
+      isSerenityV2ActiveForOrgStub = sandbox.stub().resolves(false);
+      resolveBrandReportScopeStub = sandbox.stub().resolves({
+        workspaceId: '22222222-2222-4222-8222-222222222222',
+        parentWorkspaceId: '11111111-1111-4111-8111-111111111111',
+        projectIds: ['77777777-7777-4777-8777-777777777777'],
+        serenityV2: true,
+      });
+      createSerenityTransportStub = sandbox.stub().returns({});
+      readFeatureFlagScopesStub = sandbox.stub().resolves({
+        orgRow: null, brandRows: new Map(),
+      });
+    });
 
+    afterEach(() => sandbox.restore());
+
+    before(async () => {
       ({ createUrlInspectorPromptsByUrlHandler } = await esmock(
         '../../../src/controllers/llmo/llmo-url-inspector.js',
         {
           '../../../src/support/prompts-storage.js': {
-            resolveBrandUuid: resolveBrandUuidStub,
+            resolveBrandUuid: (...args) => resolveBrandUuidStub(...args),
           },
           '../../../src/support/serenity/workspace-resolver.js': {
-            resolveBrandWorkspace: resolveBrandWorkspaceStub,
+            resolveBrandWorkspace: (...args) => resolveBrandWorkspaceStub(...args),
           },
           '../../../src/support/serenity/project-workspace.js': {
-            validateProjectWorkspace: validateProjectWorkspaceStub,
+            validateProjectWorkspace: (...args) => validateProjectWorkspaceStub(...args),
+            resolveBrandReportScope: (...args) => resolveBrandReportScopeStub(...args),
+          },
+          '../../../src/support/serenity/serenity-active.js': {
+            isSerenityV2ActiveForOrg: (...args) => isSerenityV2ActiveForOrgStub(...args),
+          },
+          '../../../src/support/feature-flags-storage.js': {
+            readFeatureFlagScopes: (...args) => readFeatureFlagScopesStub(...args),
           },
           '../../../src/support/serenity/rest-transport.js': {
-            createSerenityTransport: sinon.stub().returns({}),
+            createSerenityTransport: (...args) => createSerenityTransportStub(...args),
           },
           '../../../src/support/elements/elements-transport.js': {
-            createElementsTransport: createElementsTransportStub,
+            createElementsTransport: (...args) => createElementsTransportStub(...args),
           },
           '../../../src/support/elements/elements-service.js': {
-            createElementsService: sinon.stub().returns({ getUrlPrompts: getUrlPromptsStub }),
+            createElementsService: () => ({
+              getUrlPrompts: (...args) => getUrlPromptsStub(...args),
+            }),
           },
           '../../../src/support/utils.js': {
-            resolveSemrushImsToken: resolveSemrushImsTokenStub,
+            resolveSemrushImsToken: (...args) => resolveSemrushImsTokenStub(...args),
           },
         },
       ));
+    });
+
+    describe('v2 workspace boundary', () => {
+      const WORKSPACE = '22222222-2222-4222-8222-222222222222';
+      const PROJECT = '77777777-7777-4777-8777-777777777777';
+      const invoke = (ctx) => createUrlInspectorPromptsByUrlHandler(getOrgAndValidateAccess())(ctx);
+
+      function selectedContext(query = `workspaceId=${WORKSPACE}`) {
+        const result = createContext({ brandId: BRAND_UUID }, {
+          url: 'https://example.com/a', projectId: PROJECT,
+        });
+        result.context.request = { url: `https://api.example.com/prompts-by-url?${query}` };
+        result.mappingRead = sandbox.stub().resolves({
+          data: [{ semrush_project_id: PROJECT }], error: null,
+        });
+        const mappings = {
+          select() { return this; },
+          eq() { return this; },
+          is() { return this; },
+          limit: result.mappingRead,
+        };
+        result.client.from.withArgs('brand_to_semrush_projects').returns(mappings);
+        return result;
+      }
+
+      beforeEach(() => isSerenityV2ActiveForOrgStub.resolves(true));
+
+      it('uses the same selected workspace and mapped projects without the generic resolver', async () => {
+        const { context, rpcStub } = selectedContext();
+        const response = await invoke(context);
+        expect(response.status).to.equal(200);
+        const scope = sinon.match({
+          workspaceId: WORKSPACE,
+          brandId: BRAND_UUID,
+          requestedProjectIds: [PROJECT],
+        });
+        expect(resolveBrandReportScopeStub).to.have.been.calledOnceWith(sinon.match.object, scope);
+        expect(getUrlPromptsStub).to.have.been.calledOnceWith(
+          WORKSPACE,
+          sinon.match({ projectIds: [PROJECT] }),
+        );
+        expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+        expect(validateProjectWorkspaceStub).not.to.have.been.called;
+        expect(rpcStub).not.to.have.been.called;
+      });
+
+      [
+        'workspaceSelectionRequired', 'workspaceNotAvailable', 'projectWorkspaceMismatch',
+      ].forEach((code) => {
+        it(`does not turn a rejected v2 scope into a Mysticat fallback: ${code}`, async () => {
+          const error = new ReportScopeError(code);
+          resolveBrandReportScopeStub.rejects(error);
+          const { context, rpcStub } = selectedContext();
+          const response = await invoke(context);
+          expect(response.status).to.equal(error.status);
+          expect((await response.json()).error).to.equal(code);
+          expect(getUrlPromptsStub).not.to.have.been.called;
+          expect(rpcStub).not.to.have.been.called;
+        });
+      });
+
+      it('rejects repeated selectors before scope or report reads', async () => {
+        const { context, rpcStub } = selectedContext(`workspaceId=${WORKSPACE}&workspaceId=${WORKSPACE}`);
+        const response = await invoke(context);
+        expect(response.status).to.equal(400);
+        expect(resolveBrandReportScopeStub).not.to.have.been.called;
+        expect(getUrlPromptsStub).not.to.have.been.called;
+        expect(rpcStub).not.to.have.been.called;
+      });
+
+      it('logs unexpected workspace-model failures with scrubbed request context', async () => {
+        const error = new TypeError('private model bug');
+        isSerenityV2ActiveForOrgStub.rejects(error);
+        const { context, rpcStub } = selectedContext();
+        context.invocation = { id: 'model-request' };
+        context.pathInfo = { headers: { 'x-spacecat-source': 'Bearer private-token' } };
+        const response = await invoke(context);
+        expect(response.status).to.equal(503);
+        expect(await response.json()).to.deep.equal({
+          error: 'workspaceScopeUnavailable',
+          message: 'Project workspace scope could not be validated',
+        });
+        expect(context.log.error).to.have.been.calledOnceWith(
+          sinon.match('Report workspace model read failed ')
+            .and(sinon.match('"source":"url-inspector-prompts-by-url"'))
+            .and(sinon.match('"requestId":"model-request"'))
+            .and(sinon.match(`"brandId":"${BRAND_UUID}"`)),
+          error.stack,
+        );
+        expect(JSON.stringify(context.log.error.args)).not.to.include('private-token');
+        expect(resolveSemrushImsTokenStub).not.to.have.been.called;
+        expect(resolveBrandReportScopeStub).not.to.have.been.called;
+        expect(getUrlPromptsStub).not.to.have.been.called;
+        expect(rpcStub).not.to.have.been.called;
+      });
+
+      [8, 9, 'duplicates'].forEach((size) => {
+        it(`bounds distinct project IDs after UUID normalization: ${size}`, async () => {
+          const projectIds = Array.from({ length: size === 9 ? 9 : 8 }, (_, index) => (
+            `aaaaaaaa-aaaa-4aaa-8aaa-${String(index).padStart(12, '0')}`
+          ));
+          const requested = size === 'duplicates'
+            ? [...projectIds, projectIds[0].toUpperCase()] : projectIds;
+          const { context, mappingRead, rpcStub } = selectedContext();
+          context.data.projectId = requested.join(',');
+          const response = await invoke(context);
+          expect(response.status).to.equal(size === 9 ? 400 : 200);
+          if (size === 9) {
+            expect((await response.json()).error).to.equal('projectWorkspaceMismatch');
+            expect(mappingRead).not.to.have.been.called;
+            expect(resolveBrandReportScopeStub).not.to.have.been.called;
+            expect(getUrlPromptsStub).not.to.have.been.called;
+          } else {
+            expect(resolveBrandReportScopeStub).to.have.been.calledOnceWith(
+              sinon.match.object,
+              sinon.match({ requestedProjectIds: projectIds }),
+            );
+          }
+          expect(rpcStub).not.to.have.been.called;
+        });
+      });
+
+      it('does not widen a selected v2 read when Semrush fails', async () => {
+        getUrlPromptsStub.rejects(new Error('upstream unavailable'));
+        const { context, rpcStub } = selectedContext();
+        const response = await invoke(context);
+        expect(response.status).to.equal(502);
+        expect(await response.json()).to.deep.equal({
+          error: 'elementsUpstreamError', message: 'Upstream request failed',
+        });
+        expect(rpcStub).not.to.have.been.called;
+        expect(context.log.error).to.have.been.called;
+      });
+
+      it('preserves the Mysticat path for a non-Semrush brand without project mappings', async () => {
+        const { context, mappingRead, rpcStub } = selectedContext('');
+        delete context.data.projectId;
+        mappingRead.resolves({ data: [], error: null });
+        const response = await invoke(context);
+        expect(response.status).to.equal(200);
+        expect(rpcStub).to.have.been.calledWith('rpc_url_inspector_prompts_by_url');
+        expect(resolveSemrushImsTokenStub).not.to.have.been.called;
+        expect(resolveBrandReportScopeStub).not.to.have.been.called;
+        expect(getUrlPromptsStub).not.to.have.been.called;
+      });
+
+      it('does not reinterpret an explicit selection on an unmapped brand as a Mysticat read', async () => {
+        const { context, mappingRead, rpcStub } = selectedContext();
+        mappingRead.resolves({ data: [], error: null });
+        const response = await invoke(context);
+        expect(response.status).to.equal(404);
+        expect((await response.json()).error).to.equal('workspaceNotAvailable');
+        expect(rpcStub).not.to.have.been.called;
+        expect(getUrlPromptsStub).not.to.have.been.called;
+      });
+
+      it('does not treat an enrolled Serenity brand with missing mappings as non-Semrush', async () => {
+        const { context, mappingRead, rpcStub } = selectedContext('');
+        delete context.data.projectId;
+        mappingRead.resolves({ data: [], error: null });
+        readFeatureFlagScopesStub.resolves({
+          orgRow: { flag_value: true }, brandRows: new Map(),
+        });
+        const response = await invoke(context);
+        expect(response.status).to.equal(404);
+        expect((await response.json()).error).to.equal('workspaceNotAvailable');
+        expect(rpcStub).not.to.have.been.called;
+      });
+
+      it('does not fall back when non-Semrush eligibility cannot be established', async () => {
+        const { context, mappingRead, rpcStub } = selectedContext('');
+        delete context.data.projectId;
+        mappingRead.resolves({ data: [], error: null });
+        readFeatureFlagScopesStub.rejects(new Error('flag storage unavailable'));
+        const response = await invoke(context);
+        expect(response.status).to.equal(503);
+        expect(rpcStub).not.to.have.been.called;
+      });
+
+      it('does not treat an unreadable project inventory as a non-Semrush brand', async () => {
+        const { context, mappingRead, rpcStub } = selectedContext('');
+        delete context.data.projectId;
+        mappingRead.resolves({ data: null, error: { message: 'storage unavailable' } });
+        const response = await invoke(context);
+        expect(response.status).to.equal(503);
+        expect(rpcStub).not.to.have.been.called;
+      });
+
+      [400, 401].forEach((status) => {
+        it(`preserves typed promise authentication errors with status ${status}`, async () => {
+          const error = new ErrorWithStatusCode('Promise token is required or expired', status);
+          error.code = 'promiseTokenRequired';
+          resolveSemrushImsTokenStub.rejects(error);
+          const { context, rpcStub } = selectedContext();
+          const response = await invoke(context);
+          expect(response.status).to.equal(status);
+          expect(await response.json()).to.deep.equal({
+            error: error.code, message: error.message,
+          });
+          expect(rpcStub).not.to.have.been.called;
+          expect(getUrlPromptsStub).not.to.have.been.called;
+        });
+      });
+
+      [401, 403, 404, 502].forEach((status) => {
+        it(`preserves upstream report error semantics with status ${status}`, async () => {
+          getUrlPromptsStub.rejects(new ElementsTransportError(status, 'private provider detail', {
+            secret: 'private upstream body',
+          }));
+          const { context, rpcStub } = selectedContext();
+          const response = await invoke(context);
+          expect(response.status).to.equal(status);
+          expect(JSON.stringify(await response.json())).not.to.include('private');
+          expect(rpcStub).not.to.have.been.called;
+          expect(context.log.error).to.have.been.called;
+        });
+      });
+
+      it('fails closed when the organization workspace model cannot be read', async () => {
+        isSerenityV2ActiveForOrgStub.rejects(new ErrorWithStatusCode('private storage failure', 503));
+        const { context, rpcStub } = selectedContext();
+        const response = await invoke(context);
+        expect(response.status).to.equal(503);
+        expect(await response.json()).to.deep.equal({
+          error: 'workspaceScopeUnavailable',
+          message: 'Project workspace scope could not be validated',
+        });
+        expect(resolveBrandReportScopeStub).not.to.have.been.called;
+        expect(getUrlPromptsStub).not.to.have.been.called;
+        expect(rpcStub).not.to.have.been.called;
+        expect(context.log.error).not.to.have.been.called;
+      });
+
+      it('refuses a mapped org-v2 S2S caller without an IMS exchange or Mysticat fallback', async () => {
+        const { context, rpcStub } = selectedContext();
+        context.attributes.authInfo.isS2SConsumer = () => true;
+        const response = await invoke(context);
+        expect(response.status).to.equal(503);
+        expect(await response.json()).to.deep.equal({
+          error: 'workspaceScopeUnavailable',
+          message: 'Project workspace scope could not be validated',
+        });
+        expect(resolveSemrushImsTokenStub).not.to.have.been.called;
+        expect(resolveBrandReportScopeStub).not.to.have.been.called;
+        expect(createElementsTransportStub).not.to.have.been.called;
+        expect(getUrlPromptsStub).not.to.have.been.called;
+        expect(rpcStub).not.to.have.been.called;
+      });
     });
 
     it('returns badRequest when siteId is missing', async () => {

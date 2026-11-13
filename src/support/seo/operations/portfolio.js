@@ -148,11 +148,14 @@ export async function run({
 
   let legs;
   if (isTrend) {
-    // One workspace-wide Target filter call serves every metric's legend map. Its failure is
-    // isolated: the series are still returned (their `targetId` null) and the failure is
-    // reported on its own `trend.targetIds` leg, instead of failing every metric leg.
-    const targetLabels = elements.fetch(SEO_ELEMENT_IDS.TARGET_FILTER, buildTargetFilterPayload())
-      .then((raw) => ({ resolve: labelResolver(normalizeTargetFilter(raw)) }))
+    // V2 reads Target filters per mapped project; legacy reads once workspace-wide.
+    // A failure leaves series targetIds null and is reported on trend.targetIds.
+    const targetScopes = resolved.mappedProjectScope ? projectIds : [null];
+    const targetLabels = Promise.all(targetScopes.map((projectId) => elements.fetch(
+      SEO_ELEMENT_IDS.TARGET_FILTER,
+      buildTargetFilterPayload({ projectId }),
+    )))
+      .then((raws) => ({ resolve: labelResolver(raws.flatMap(normalizeTargetFilter)) }))
       .catch((error) => ({ error, resolve: () => null }));
 
     let keepSeries = () => true;

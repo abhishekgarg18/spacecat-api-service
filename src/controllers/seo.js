@@ -28,6 +28,11 @@ import { createSeoSession } from '../support/seo/session.js';
 import { elementsRequestLogContext } from '../support/elements/request-log-context.js';
 import { createTimeBudget, requestArrivalMs } from '../support/seo/time-budget.js';
 import { resolveSeoWorkspace } from '../support/seo/workspace-resolver.js';
+import { isSerenityV2ActiveForOrg } from '../support/serenity/serenity-active.js';
+import { createSerenityTransport } from '../support/serenity/rest-transport.js';
+import {
+  parseReportWorkspaceId, ReportScopeError, reportWorkspaceModelError, resolveBrandReportScope,
+} from '../support/serenity/project-workspace.js';
 import { SEO_OPERATIONS } from '../support/seo/operations/index.js';
 import {
   MAX_ENVELOPE_BYTES, PROJECTS_MAX_PAGES, TRUNCATION_WARNED_MAX_WORKSPACES,
@@ -66,12 +71,9 @@ function firstTruncationOf(workspaceId) {
  * the parallel fan-out and light normalisation; the caller owns everything presentational.
  * No arbitrary element id or raw Semrush filter is ever accepted from a caller.
  *
- * Deliberately NOT reused from the AI (Serenity) surfaces: `isSerenityActiveForBrand`,
- * `resolveBrandWorkspace` and the brand's Semrush project ownership - the SEO workspace comes
- * from `resolveSeoWorkspace` (the brand's own sub-workspace, an org override, the org's
- * workspace), and projects are selected within that workspace: every project with data when the
- * workspace is the brand's own, only the projects of the brand's domains when it is shared (see
- * `support/seo/project-scope.js`).
+ * Organization-level v2 uses live project mappings and caller workspace reachability.
+ * Legacy organizations use `resolveSeoWorkspace` and the existing domain-based selection.
+ * SEO project eligibility remains distinct from AI project catalog semantics.
  *
  * Time budget: the whole request answers within 22 s of its ARRIVAL (`support/seo/time-budget.js`):
  * the clock starts at the gateway's request time, so the wrappers and a cold start are inside it,
@@ -93,12 +95,13 @@ export default function SeoController(context, log, env) {
    * what the client must not see.
    */
   function errorResponse(e, reqCtx) {
-    const error = toSeoError(e);
+    const error = e instanceof ReportScopeError
+      ? new SeoError(e.status, e.code, e.message) : toSeoError(e);
     // An error already logged by the leg runner (with its upstream detail) is not logged again.
     if (!error.logged) {
       if (e instanceof ElementsTransportError) {
         logUpstreamError(log, 'SEO upstream error', e, reqCtx);
-      } else if (!(e instanceof SeoError) && error.status >= 500) {
+      } else if (!(e instanceof SeoError || e instanceof ReportScopeError) && error.status >= 500) {
         log.error(`SEO controller error ${JSON.stringify({ ...reqCtx, status: error.status, code: error.code })}`, e);
       } else if (error.status >= 500) {
         const detail = error.detail ? { detail: error.detail } : {};
@@ -157,17 +160,37 @@ export default function SeoController(context, log, env) {
       }
 
       // No SEO workspace for the org: a typed, cheap state, before any upstream call.
-      const workspace = resolveSeoWorkspace(spaceCatId, brand, access.organization, { log });
-      if (!workspace) {
+      const serenityV2 = await budget.bound(
+        'workspace model',
+        () => isSerenityV2ActiveForOrg(ctx, spaceCatId, log).catch((e) => {
+          throw reportWorkspaceModelError(e, log, { ...reqCtx, source: 'seo' });
+        }),
+      );
+      let workspace = serenityV2
+        ? null : resolveSeoWorkspace(spaceCatId, brand, access.organization, { log });
+      if (!serenityV2 && !workspace) {
         throw new SeoError(404, 'seoNotAvailable');
       }
 
-      const query = parseSeoQuery(ctx?.request?.url ?? 'https://seo.invalid/', spec);
+      const requestUrl = ctx?.request?.url ?? 'https://seo.invalid/';
+      const query = parseSeoQuery(requestUrl, spec);
 
       const imsToken = await budget.bound(
         'promise-token exchange',
         () => resolveSemrushImsToken(ctx, log, 'seo'),
       );
+      let authorizedProjectIds;
+      if (serenityV2) {
+        const scope = await budget.bound('project workspace scope', () => resolveBrandReportScope(ctx, {
+          organization: access.organization,
+          brandId,
+          workspaceId: parseReportWorkspaceId(requestUrl),
+          requestedProjectIds: query.projectId ? [query.projectId] : [],
+          transport: createSerenityTransport({ env, imsToken }),
+        }));
+        workspace = { workspaceId: scope.workspaceId, source: 'project' };
+        authorizedProjectIds = scope.mappedProjectIds;
+      }
       const session = createSeoSession({
         env,
         imsToken,
@@ -176,10 +199,15 @@ export default function SeoController(context, log, env) {
         log,
         requestContext: elementsRequestLogContext(ctx, 'serenity-seo'),
       });
-      // A workspace the brand does not own (the org's, or an override) is shared with other
-      // brands: only the projects of the brand's own domains are selectable.
+      // V2 mapping IDs supersede domain authority. Legacy shared workspaces still
+      // restrict selection to projects of the brand's own domains.
       const resolved = await resolveScope({
-        session, hosts: brandHosts(brand), query, spec, limitToBrand: workspace.source !== 'brand',
+        session,
+        hosts: brandHosts(brand),
+        query,
+        spec,
+        limitToBrand: workspace.source !== 'brand',
+        authorizedProjectIds,
       });
       if (resolved.projectsTruncated && firstTruncationOf(workspace.workspaceId)) {
         log.warn(`SEO project list truncated ${JSON.stringify({

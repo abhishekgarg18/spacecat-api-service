@@ -1685,6 +1685,20 @@ describe('ElementsController', () => {
       expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
     });
 
+    it('accepts a legacy owned project with an uppercase stored UUID', async () => {
+      const projectId = 'abcdefab-1111-2222-3333-444444444444';
+      const ctx = fakeContext({
+        url: `https://api.example.com/inspector?projectId=${projectId}`,
+        withBrandSemrushProject: true,
+        brandSemrushProjects: brandSemrushProjectsFor([projectId.toUpperCase()]),
+      });
+      const response = await ElementsController(ctx, fakeLog(), ENV)
+        .listUrlInspectorFilterDimensions(ctx);
+      expect(response.status).to.equal(200);
+      expect(serviceStub.getUrlInspectorFilterDimensions.firstCall.args[1].projectIds)
+        .to.deep.equal([projectId]);
+    });
+
     it('returns 403 when a caller-supplied projectId is not owned by this brand', async () => {
       const ctx = fakeContext({
         url: `https://api.example.com/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/serenity/brand-presence/url-inspector/filter-dimensions?projectId=${PROJECT_ID_A}`,
@@ -1875,6 +1889,206 @@ describe('ElementsController', () => {
       expect(res.status).to.equal(503);
       expect(createElementsTransportStub).not.to.have.been.called;
       expect(validateProjectWorkspaceStub).not.to.have.been.called;
+    });
+  });
+
+  describe('URL Inspector workspace selection', () => {
+    const ROOT = '11111111-1111-4111-8111-111111111111';
+    const A = '22222222-2222-4222-8222-222222222222';
+    const B = '33333333-3333-4333-8333-333333333333';
+    let rows;
+    let getWorkspaceRole;
+
+    beforeEach(() => {
+      isSerenityV2ActiveForOrgStub.resolves(true);
+      rows = [
+        {
+          brand_id: BRAND_ID,
+          semrush_workspace_id: A,
+          semrush_project_id: PROJECT_ID_A,
+          deleted_at: null,
+        },
+        {
+          brand_id: BRAND_ID,
+          semrush_workspace_id: B,
+          semrush_project_id: PROJECT_ID_B,
+          deleted_at: null,
+        },
+      ];
+      getWorkspaceRole = sandbox.stub().resolves({ role: 'role/workspace/viewer' });
+      createSerenityTransportStub.returns({
+        listWorkspaceFamily: sandbox.stub().resolves([
+          { id: ROOT, parent_id: null },
+          { id: A, parent_id: ROOT, title: 'A' },
+          { id: B, parent_id: ROOT, title: 'B' },
+        ]),
+        getWorkspaceRole,
+      });
+      serviceStub.getUrlPrompts = sandbox.stub().resolves([]);
+      serviceStub.getCitedDomains = sandbox.stub().resolves({ domains: [], totalCount: 0 });
+    });
+
+    function selectedContext(query, projectIds = [PROJECT_ID_A, PROJECT_ID_B]) {
+      const builder = {
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        is: sandbox.stub().returnsThis(),
+        then(resolve) { return Promise.resolve({ data: rows, error: null }).then(resolve); },
+      };
+      return fakeContext({
+        promiseToken: 'promise',
+        org: { getId: () => ORG_ID, getSemrushWorkspaceId: () => ROOT },
+        postgrestClient: { from: sandbox.stub().returns(builder) },
+        withBrandSemrushProject: true,
+        brandSemrushProjects: brandSemrushProjectsFor(projectIds),
+        url: `https://api.example.com/inspector?startDate=2026-09-01&endDate=2026-09-07&url=https%3A%2F%2Fexample.com&domain=example.com${query}`,
+      });
+    }
+
+    [
+      ['listOwnedUrls', 'getOwnedUrls'],
+      ['listDomainUrls', 'getDomainUrls'],
+    ].forEach(([handler, serviceMethod]) => {
+      it(`${handler} preserves selected-workspace region metadata for implicit projects`, async () => {
+        const projectId = 'abcdefab-1111-2222-3333-444444444444';
+        rows[0].semrush_project_id = projectId;
+        const ctx = selectedContext(`&workspaceId=${A}`, [projectId, PROJECT_ID_B]);
+        serviceStub.getOwnedUrlProjects.resolves([
+          { projectId: PROJECT_ID_B, region: 'JP' },
+          { projectId: projectId.toUpperCase(), region: 'US' },
+        ]);
+
+        const response = await ElementsController(ctx, ctx.log, ENV)[handler](ctx);
+
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getOwnedUrlProjects).to.have.been.calledOnce;
+        expect(serviceStub[serviceMethod].firstCall.args[1].projects)
+          .to.deep.equal([{ projectId, region: 'US' }]);
+      });
+
+      it(`${handler} skips region metadata for an explicit workspace project`, async () => {
+        const ctx = selectedContext(`&workspaceId=${A}&projectId=${PROJECT_ID_A}`);
+
+        const response = await ElementsController(ctx, ctx.log, ENV)[handler](ctx);
+
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getOwnedUrlProjects).not.to.have.been.called;
+        expect(serviceStub[serviceMethod].firstCall.args[1].projects)
+          .to.deep.equal([{ projectId: PROJECT_ID_A }]);
+      });
+    });
+
+    ['english', ''].forEach((languageCode) => {
+      it(`rejects malformed report language ${JSON.stringify(languageCode)} before report reads`, async () => {
+        const ctx = selectedContext(`&workspaceId=${A}&languageCode=${languageCode}`);
+
+        const response = await ElementsController(ctx, ctx.log, ENV).listOwnedUrls(ctx);
+
+        expect(response.status).to.equal(400);
+        expect(getWorkspaceRole).not.to.have.been.called;
+        expect(createElementsTransportStub).not.to.have.been.called;
+        expect(serviceStub.getOwnedUrls).not.to.have.been.called;
+      });
+    });
+
+    it('accepts eight distinct project UUIDs with a mixed-case duplicate', async () => {
+      const projectIds = Array.from({ length: 8 }, (_, index) => (
+        `aaaaaaaa-aaaa-4aaa-8aaa-${String(index).padStart(12, '0')}`
+      ));
+      rows = projectIds.map((projectId) => ({
+        brand_id: BRAND_ID,
+        semrush_workspace_id: A,
+        semrush_project_id: projectId,
+        deleted_at: null,
+      }));
+      const selection = [...projectIds, projectIds[0].toUpperCase()].join(',');
+      const ctx = selectedContext(`&workspaceId=${A}&projectId=${selection}`, projectIds);
+      const response = await ElementsController(ctx, ctx.log, ENV).listUrlPrompts(ctx);
+      expect(response.status, await response.text()).to.equal(200);
+      expect(serviceStub.getUrlPrompts).to.have.been.calledOnceWith(
+        A,
+        sinon.match({ projectIds }),
+      );
+    });
+
+    [
+      ['listUrlInspectorFilterDimensions', 'getUrlInspectorFilterDimensions', 'url-inspector-filter-dimensions'],
+      ['listOwnedUrls', 'getOwnedUrls', 'url-inspector-owned-urls'],
+      ['listDomainUrls', 'getDomainUrls', 'url-inspector-domain-urls'],
+      ['listCitedDomains', 'getCitedDomains', 'url-inspector-cited-domains'],
+      ['listUrlPrompts', 'getUrlPrompts', 'url-inspector-url-prompts'],
+      ['getUrlInspectorStats', 'getUrlInspectorStats', 'url-inspector-stats'],
+      ['getUrlInspectorPromptsCount', 'getPrompts', 'url-inspector-prompts-count'],
+    ].forEach(([handler, serviceMethod, source]) => {
+      ['workspace-model failure', 'unexpected workspace-model failure', 'S2S principal'].forEach((reason) => {
+        it(`${handler} returns workspaceScopeUnavailable for ${reason}`, async () => {
+          const ctx = selectedContext(`&workspaceId=${A}`);
+          const error = new TypeError('private model bug');
+          if (reason === 'workspace-model failure') {
+            isSerenityV2ActiveForOrgStub.rejects(new ErrorWithStatusCode('model unavailable', 503));
+          } else if (reason === 'unexpected workspace-model failure') {
+            isSerenityV2ActiveForOrgStub.rejects(error);
+            ctx.invocation = { id: 'model-request' };
+            ctx.pathInfo.headers['x-spacecat-source'] = 'Bearer private-token';
+          } else {
+            ctx.attributes.authInfo.isS2SConsumer = () => true;
+          }
+          const response = await ElementsController(ctx, ctx.log, ENV)[handler](ctx);
+          expect(response.status).to.equal(503);
+          expect((await response.json()).error).to.equal('workspaceScopeUnavailable');
+          expect(exchangePromiseTokenStub).not.to.have.been.called;
+          expect(createElementsTransportStub).not.to.have.been.called;
+          expect(serviceStub[serviceMethod]).not.to.have.been.called;
+          if (reason === 'unexpected workspace-model failure') {
+            expect(ctx.log.error).to.have.been.calledWith(
+              sinon.match('Report workspace model read failed ')
+                .and(sinon.match(`"source":"${source}"`))
+                .and(sinon.match('"requestId":"model-request"'))
+                .and(sinon.match(`"brandId":"${BRAND_ID}"`)),
+              error.stack,
+            );
+            expect(JSON.stringify(ctx.log.error.args)).not.to.include('private-token');
+          } else if (reason === 'workspace-model failure') {
+            expect(ctx.log.error).not.to.have.been.calledWith(
+              sinon.match('Report workspace model read failed '),
+            );
+          }
+        });
+      });
+
+      [A, B].forEach((workspaceId) => {
+        it(`${handler} reads only the selected workspace ${workspaceId}`, async () => {
+          const ctx = selectedContext(`&workspaceId=${workspaceId}`);
+          const response = await ElementsController(ctx, ctx.log, ENV)[handler](ctx);
+          expect(response.status).to.equal(200);
+          const call = serviceStub[serviceMethod].firstCall;
+          expect(call).not.to.equal(null);
+          expect(call.args[0]).to.equal(workspaceId);
+          const requested = call.args[1].projectIds
+            ?? call.args[1].projects.map((project) => project.projectId);
+          expect(requested).to.deep.equal([workspaceId === A ? PROJECT_ID_A : PROJECT_ID_B]);
+          expect(getWorkspaceRole).to.have.been.calledOnceWithExactly(workspaceId);
+          expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+          expect(validateProjectWorkspaceStub).not.to.have.been.called;
+        });
+      });
+
+      [
+        ['', 409, 'workspaceSelectionRequired'],
+        [`&workspaceId=${A}&projectId=${PROJECT_ID_B}`, 400, 'projectWorkspaceMismatch'],
+        [`&workspaceId=${A}&workspaceId=${B}`, 400, 'invalidWorkspaceSelection'],
+        ['&workspaceId=invalid', 400, 'invalidWorkspaceSelection'],
+        [`&workspaceId=${ROOT}`, 404, 'workspaceNotAvailable'],
+      ].forEach(([query, status, code]) => {
+        it(`${handler} rejects invalid or ambiguous scope before report calls: ${query}`, async () => {
+          const ctx = selectedContext(query);
+          const response = await ElementsController(ctx, ctx.log, ENV)[handler](ctx);
+          expect(response.status).to.equal(status);
+          expect((await response.json()).error).to.equal(code);
+          expect(createElementsTransportStub).not.to.have.been.called;
+          expect(serviceStub[serviceMethod]).not.to.have.been.called;
+        });
+      });
     });
   });
 

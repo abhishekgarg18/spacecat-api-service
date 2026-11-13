@@ -15,6 +15,7 @@ import sinon from 'sinon';
 import {
   resolveBrandProjectIds, resolveProjectWorkspaceId, scopeBrandProjectTransport,
   validateProjectWorkspace,
+  parseReportWorkspaceId, reportWorkspaceModelError, resolveBrandReportScope,
 } from '../../../src/support/serenity/project-workspace.js';
 import { resolveBrandWorkspace, clearBrandWorkspaceCache, clearWorkspaceCache } from '../../../src/support/serenity/workspace-resolver.js';
 import { clearSerenityFlagCache, isSerenityV2ActiveForOrg } from '../../../src/support/serenity/serenity-active.js';
@@ -50,6 +51,7 @@ describe('project workspace resolution', () => {
     filters = [];
     organization = { getSemrushWorkspaceId: () => ROOT };
     context = {
+      log: { error: sandbox.stub(), warn: sandbox.stub(), info: sandbox.stub() },
       dataAccess: {
         Organization: { findById: sandbox.stub().resolves(organization) },
         Brand: { findById: sandbox.stub().rejects(new Error('Brand binding must not be read')) },
@@ -96,6 +98,272 @@ describe('project workspace resolution', () => {
     clearBrandWorkspaceCache();
     clearWorkspaceCache();
     clearSerenityFlagCache();
+  });
+
+  [
+    ['typed 503', () => new ErrorWithStatusCode('private storage failure', 503), false],
+    ['typed non-503', () => new ErrorWithStatusCode('private unexpected failure', 500), true],
+    ['untyped error', () => new TypeError('private model failure'), true],
+  ].forEach(([name, createError, logsCause]) => {
+    it(`normalizes a ${name} model failure with the expected cause diagnostic`, () => {
+      const error = createError();
+      const normalized = reportWorkspaceModelError(error, context.log, {
+        source: 'seo', requestId: 'model-request', brandId: BRAND,
+      });
+      expect(normalized).to.include({ status: 503, code: 'workspaceScopeUnavailable' });
+      expect(normalized.message).not.to.include('private');
+      if (logsCause) {
+        expect(context.log.error).to.have.been.calledOnceWithExactly(
+          sinon.match('Report workspace model read failed ')
+            .and(sinon.match('"source":"seo"'))
+            .and(sinon.match('"requestId":"model-request"'))
+            .and(sinon.match(`"brandId":"${BRAND}"`)),
+          error.stack,
+        );
+      } else {
+        expect(context.log.error).not.to.have.been.called;
+      }
+    });
+  });
+
+  describe('report workspace selections', () => {
+    const PROJECT_A = '77777777-7777-4777-8777-777777777777';
+    const PROJECT_B = '88888888-8888-4888-8888-888888888888';
+
+    beforeEach(() => {
+      context.params = { spaceCatId: ORG, brandId: BRAND };
+      context.invocation = { id: 'scope-request' };
+      rows = [
+        {
+          brand_id: BRAND,
+          semrush_workspace_id: CHILD,
+          semrush_project_id: PROJECT_A,
+          semrush_location_id: 2840,
+          language: 'en',
+          deleted_at: null,
+        },
+        {
+          brand_id: BRAND,
+          semrush_workspace_id: NESTED,
+          semrush_project_id: PROJECT_B,
+          semrush_location_id: 2840,
+          language: 'en',
+          deleted_at: null,
+        },
+      ];
+    });
+
+    const resolve = (selection = {}) => resolveBrandReportScope(context, {
+      organization, brandId: BRAND, transport, ...selection,
+    });
+
+    function expectUnavailableReason(reason) {
+      expect(context.log.info).to.have.been.calledOnceWithExactly(
+        sinon.match('Report workspace not available '),
+      );
+      const line = context.log.info.firstCall.args[0];
+      expect(JSON.parse(line.slice(line.indexOf('{')))).to.deep.equal({
+        brandId: BRAND, spaceCatId: ORG, requestId: 'scope-request', reason,
+      });
+    }
+
+    [CHILD, NESTED].forEach((workspaceId) => {
+      it(`confines the scope to the explicitly selected workspace ${workspaceId}`, async () => {
+        const scope = await resolve({ workspaceId });
+        expect(scope.workspaceId).to.equal(workspaceId);
+        expect(scope.projectIds).to.deep.equal([workspaceId === CHILD ? PROJECT_A : PROJECT_B]);
+        expect(filters).to.include.deep.members([
+          ['brand_to_semrush_projects', 'brand_id', BRAND],
+          ['brand_to_semrush_projects', 'semrush_workspace_id', workspaceId],
+          ['brand_to_semrush_projects', 'deleted_at', null],
+        ]);
+        expect(transport.listWorkspaceFamily).to.have.been.calledOnce;
+        expect(transport.getWorkspaceRole).to.have.been.calledOnceWithExactly(workspaceId);
+      });
+    });
+
+    it('does not use a project or locale selection to disambiguate workspaces', async () => {
+      rows[1].language = 'de';
+      await expect(resolve({ requestedProjectIds: [PROJECT_A], languageCode: 'en' }))
+        .to.be.rejectedWith('Select a workspace')
+        .and.eventually.have.property('code', 'workspaceSelectionRequired');
+    });
+
+    it('defaults only to the reachable mapped workspace without exposing hidden candidates', async () => {
+      transport.getWorkspaceRole.withArgs(NESTED).resolves({ role: null });
+      const scope = await resolve();
+      expect(scope.workspaceId).to.equal(CHILD);
+      expect(scope.projectIds).to.deep.equal([PROJECT_A]);
+      expect(JSON.stringify(scope)).not.to.include(NESTED);
+      expect(transport.listWorkspaceFamily).to.have.been.calledOnce;
+    });
+
+    it('returns unavailable when none of the mapped workspaces is reachable', async () => {
+      transport.getWorkspaceRole.resolves({ role: null });
+      await expect(resolve()).to.be.rejectedWith('not available')
+        .and.eventually.have.property('code', 'workspaceNotAvailable');
+      expectUnavailableReason('no_reachable_workspace');
+    });
+
+    [ROOT, FOREIGN].forEach((workspaceId) => {
+      it(`rejects a root or foreign selection without a role or report read: ${workspaceId}`, async () => {
+        rows[0].semrush_workspace_id = workspaceId;
+        await expect(resolve({ workspaceId })).to.be.rejectedWith('not available')
+          .and.eventually.have.property('status', 404);
+        expect(transport.getWorkspaceRole).not.to.have.been.called;
+        expectUnavailableReason('selection_not_available');
+      });
+    });
+
+    it('tags an unmapped selection when the brand has inventory in another workspace', async () => {
+      rows = [rows[0]];
+      await expect(resolve({ workspaceId: NESTED })).to.be.rejectedWith('not available')
+        .and.eventually.include({ status: 404, code: 'workspaceNotAvailable' });
+      expectUnavailableReason('selection_not_available');
+      expect(filters).to.include.deep.members([
+        ['brand_to_semrush_projects', 'semrush_workspace_id', NESTED],
+      ]);
+      expect(transport.listWorkspaceFamily).not.to.have.been.called;
+      expect(transport.getWorkspaceRole).not.to.have.been.called;
+    });
+
+    it('rejects inaccessible selection without disclosing other candidates', async () => {
+      transport.getWorkspaceRole.withArgs(CHILD).resolves({ role: null });
+      await expect(resolve({ workspaceId: CHILD })).to.be.rejectedWith('not available')
+        .and.eventually.have.property('status', 404);
+      expect(transport.getWorkspaceRole).to.have.been.calledOnceWithExactly(CHILD);
+    });
+
+    it('does not turn a failed reachability probe into an unambiguous default', async () => {
+      transport.getWorkspaceRole.withArgs(NESTED).rejects(new Error('timeout'));
+      await expect(resolve()).to.be.rejectedWith('could not be validated')
+        .and.eventually.include({ status: 503, code: 'workspaceScopeUnavailable' });
+      expect(context.log.error).to.have.been.calledOnceWith(
+        sinon.match('Report workspace role probe failed')
+          .and(sinon.match('"requestId":"scope-request"'))
+          .and(sinon.match(`"spaceCatId":"${ORG}"`))
+          .and(sinon.match(`"brandId":"${BRAND}"`))
+          .and(sinon.match(`"workspaceId":"${NESTED}"`)),
+        sinon.match.string,
+      );
+    });
+
+    it('fails closed and logs a workspace tree read failure', async () => {
+      transport.listWorkspaceFamily.rejects(new Error('private tree failure'));
+      await expect(resolve()).to.be.rejectedWith('could not be validated')
+        .and.eventually.include({ status: 503, code: 'workspaceScopeUnavailable' });
+      expect(transport.getWorkspaceRole).not.to.have.been.called;
+      expect(context.log.error).to.have.been.calledOnceWith(
+        sinon.match('Report workspace tree read failed')
+          .and(sinon.match('"requestId":"scope-request"'))
+          .and(sinon.match(`"spaceCatId":"${ORG}"`))
+          .and(sinon.match(`"brandId":"${BRAND}"`)),
+        sinon.match.string,
+      );
+    });
+
+    [403, 404].forEach((status) => {
+      it(`defaults to the remaining workspace after a typed ${status} role refusal`, async () => {
+        transport.getWorkspaceRole.withArgs(NESTED)
+          .rejects(new SerenityTransportError(status, 'not reachable'));
+        const scope = await resolve();
+        expect(scope.workspaceId).to.equal(CHILD);
+        expect(scope.projectIds).to.deep.equal([PROJECT_A]);
+        expect(JSON.stringify(scope)).not.to.include(NESTED);
+      });
+    });
+
+    it('does not turn a typed role-service failure into an unambiguous default', async () => {
+      transport.getWorkspaceRole.withArgs(NESTED)
+        .rejects(new SerenityTransportError(503, 'private role failure', {
+          reason: 'service unavailable', authorization: 'Bearer private-token',
+        }));
+      await expect(resolve()).to.be.rejectedWith('could not be validated')
+        .and.eventually.include({ status: 503, code: 'workspaceScopeUnavailable' });
+      expect(context.log.error).to.have.been.calledOnceWith(
+        sinon.match('Report workspace role probe failed')
+          .and(sinon.match('"requestId":"scope-request"'))
+          .and(sinon.match(`"spaceCatId":"${ORG}"`))
+          .and(sinon.match(`"brandId":"${BRAND}"`))
+          .and(sinon.match(`"workspaceId":"${NESTED}"`)),
+        sinon.match.string,
+      );
+      expect(context.log.error.firstCall.args[0]).to.include('"status":503')
+        .and.not.to.include('private-token');
+    });
+
+    it('rejects a project belonging to another workspace', async () => {
+      await expect(resolve({ workspaceId: CHILD, requestedProjectIds: [PROJECT_B] }))
+        .to.be.rejectedWith('does not belong')
+        .and.eventually.have.property('status', 400);
+    });
+
+    it('does not include other brands or tombstones in a shared workspace', async () => {
+      rows.push(
+        { ...rows[0], brand_id: FOREIGN, semrush_project_id: FOREIGN },
+        { ...rows[0], deleted_at: '2026-11-01', semrush_project_id: FOREIGN },
+      );
+      expect((await resolve({ workspaceId: CHILD })).projectIds).to.deep.equal([PROJECT_A]);
+    });
+
+    [undefined, CHILD].forEach((workspaceId) => {
+      it(`returns unavailable for an empty live inventory: ${workspaceId ?? 'omitted'}`, async () => {
+        rows = [];
+        await expect(resolve({ workspaceId })).to.be.rejectedWith('not available')
+          .and.eventually.have.property('status', 404);
+        expect(transport.listWorkspaceFamily).not.to.have.been.called;
+        expectUnavailableReason(workspaceId ? 'selection_not_available' : 'empty_live_inventory');
+      });
+    });
+
+    it('keeps same-locale projects and deduplicates only identical project identities', async () => {
+      rows[1].semrush_workspace_id = CHILD;
+      rows.push({ ...rows[0] });
+      expect((await resolve({ workspaceId: CHILD, geoTargetId: 2840, languageCode: 'EN' })).projectIds)
+        .to.deep.equal([PROJECT_A, PROJECT_B]);
+    });
+
+    [{ geoTargetId: 2276 }, { languageCode: 'de' }].forEach((locale) => {
+      it(`returns unavailable rather than an identity conflict for a locale miss: ${JSON.stringify(locale)}`, async () => {
+        await expect(resolve({ workspaceId: CHILD, ...locale }))
+          .to.be.rejectedWith('not available')
+          .and.eventually.include({ status: 404, code: 'workspaceNotAvailable' });
+        expect(transport.getWorkspaceRole).to.have.been.calledOnceWithExactly(CHILD);
+        expectUnavailableReason('no_locale_match');
+      });
+    });
+
+    ['english', '', '123'].forEach((languageCode) => {
+      it(`rejects malformed report language ${JSON.stringify(languageCode)} before mapping reads`, async () => {
+        await expect(resolve({ workspaceId: CHILD, languageCode }))
+          .to.be.rejectedWith('languageCode')
+          .and.eventually.have.property('status', 400);
+        expect(context.dataAccess.services.postgrestClient.from).not.to.have.been.called;
+        expect(transport.listWorkspaceFamily).not.to.have.been.called;
+      });
+    });
+
+    it('narrows explicit selection before validating unrelated incomplete mappings', async () => {
+      rows[1].semrush_workspace_id = null;
+      expect((await resolve({ workspaceId: CHILD })).projectIds).to.deep.equal([PROJECT_A]);
+      await expect(resolve()).to.be.rejectedWith('identity is unavailable')
+        .and.eventually.include({ status: 409, code: 'projectIdentityUnavailable' });
+    });
+
+    it('fails closed when the producer contract cannot be read', async () => {
+      storageError = { message: 'column does not exist' };
+      await expect(resolve({ workspaceId: CHILD })).to.be.rejectedWith('could not be validated')
+        .and.eventually.have.property('status', 503);
+      expect(transport.listWorkspaceFamily).not.to.have.been.called;
+    });
+
+    ['workspaceId=', 'workspaceId=invalid', `workspaceId=${CHILD}&workspaceId=${CHILD}`].forEach((query) => {
+      it(`rejects an invalid or repeated raw selector: ${query}`, () => {
+        expect(() => parseReportWorkspaceId(`https://api.example.com/?${query}`))
+          .to.throw('workspaceId must be given once as a UUID');
+        expect(context.dataAccess.services.postgrestClient.from).not.to.have.been.called;
+      });
+    });
   });
 
   it('uses the v2 project row without reading the brand binding', async () => {

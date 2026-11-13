@@ -6497,6 +6497,129 @@ url-inspector-url-prompts:
       - api_key: []
       - session_token: []
 
+url-inspector-prompts-by-url:
+  parameters: *url-inspector-common-params
+  get:
+    tags:
+      - llmo
+    summary: Read the prompts that cited a URL
+    description: |
+      Reads Semrush for an eligible concrete brand and URL; otherwise uses the
+      existing site-scoped Mysticat URL or URL-ID path. At least one of url or
+      urlId is required. Existing organization, brand and site checks apply.
+      With organization-level serenity_v2, the Semrush path uses one reachable
+      non-root workspace and only its live organization-owned brand project mappings.
+      It never falls back to Mysticat after a rejected or unavailable v2 scope.
+      The non-Semrush and legacy paths retain their existing behavior.
+      Organization-v2 mapped Semrush reads require an IMS user principal.
+      S2S callers receive 503 workspaceScopeUnavailable without an admin-key
+      transport or Mysticat fallback.
+    operationId: getUrlInspectorPromptsByUrl
+    parameters:
+      - name: siteId
+        in: query
+        required: true
+        schema: { type: string, format: uuid }
+      - name: url
+        in: query
+        schema: { type: string, format: uri }
+      - name: urlId
+        in: query
+        schema: { type: string }
+      - name: workspaceId
+        in: query
+        description: |
+          V2 Semrush reads accept one UUID. Repeated, blank or malformed selectors
+          return 400 invalidWorkspaceSelection. Omission defaults only when exactly
+          one mapped workspace is reachable; multiple reachable candidates return
+          409 workspaceSelectionRequired. Root, foreign, inaccessible or unmapped
+          selections return 404 workspaceNotAvailable. An explicit selector on an
+          unmapped v2 brand also returns 404; it cannot switch to Mysticat.
+          Ignored when the organization-level v2 flag is off.
+        schema: { type: string, format: uuid }
+      - name: projectId
+        in: query
+        description: |
+          V2 Semrush project UUIDs, comma-separated, at most eight distinct values.
+          Must belong to the selected workspace's live brand mappings; otherwise
+          returns 400 projectWorkspaceMismatch. Omission includes that mapped scope.
+        schema: { type: string }
+      - name: startDate
+        in: query
+        schema: { type: string, format: date }
+      - name: endDate
+        in: query
+        schema: { type: string, format: date }
+      - name: platform
+        in: query
+        schema: { type: string }
+    responses:
+      '200':
+        description: Prompts that cited the URL
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/UrlInspectorUrlPrompts'
+      '400':
+        description: |
+          Invalid request, including V2 invalidWorkspaceSelection or
+          projectWorkspaceMismatch. Other validation errors retain a message-only
+          body and the X-Error header.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: './schemas.yaml#/AiVisibilityQueryError'
+                - type: object
+                  additionalProperties: false
+                  required: [message]
+                  properties:
+                    message: { type: string }
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403' }
+      '404':
+        description: |
+          Resource not found or V2 workspaceNotAvailable. Other not-found errors
+          retain a message-only body and the X-Error header.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: './schemas.yaml#/AiVisibilityQueryError'
+                - type: object
+                  additionalProperties: false
+                  required: [message]
+                  properties:
+                    message: { type: string }
+      '409':
+        description: V2 workspaceSelectionRequired or projectIdentityUnavailable
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/AiVisibilityQueryError'
+      '500': { $ref: './responses.yaml#/500' }
+      '502':
+        description: V2 elementsUpstreamError; the Semrush report failed without Mysticat fallback
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/AiVisibilityQueryError'
+      '503':
+        description: Workspace model or V2 scope unavailable, including mapped S2S callers without an IMS principal; no scope-widening fallback
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/AiVisibilityQueryError'
+    security:
+      - api_key: []
+      - session_token: []
+
 url-inspector-filter-dimensions:
   parameters: *url-inspector-common-params
   get:

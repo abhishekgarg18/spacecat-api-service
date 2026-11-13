@@ -3607,6 +3607,20 @@ v2-serenity-brand-presence-prompts:
 
 v2-serenity-url-inspector-filter-dimensions:
   parameters:
+    - &reportWorkspaceParameter
+      name: workspaceId
+      in: query
+      description: |
+        For organization-level serenity_v2, selects one reachable, non-root workspace
+        from this brand's live organization-owned project mappings. Give one UUID;
+        repeated, empty or malformed values are rejected. Omission defaults only when
+        exactly one mapped workspace is reachable; multiple reachable candidates return
+        409 workspaceSelectionRequired. Project and locale filters do not choose the
+        workspace. Requests and results contain only this brand's live projects in the
+        selected workspace. Root, foreign, inaccessible and unmapped selections are
+        rejected without report reads or disclosure of unreachable workspace metadata.
+        Ignored in legacy mode.
+      schema: { type: string, format: uuid }
     - name: spaceCatId
       in: path
       required: true
@@ -5614,6 +5628,7 @@ v2-serenity-brand-presence-stats:
 
 v2-serenity-url-inspector-stats:
   parameters:
+    - *reportWorkspaceParameter
     - name: spaceCatId
       in: path
       required: true
@@ -5796,6 +5811,7 @@ v2-serenity-url-inspector-stats:
 
 v2-serenity-url-inspector-prompts-count:
   parameters:
+    - *reportWorkspaceParameter
     - name: spaceCatId
       in: path
       required: true
@@ -5940,6 +5956,7 @@ v2-serenity-url-inspector-prompts-count:
 
 v2-serenity-url-inspector-url-prompts:
   parameters:
+    - *reportWorkspaceParameter
     - name: spaceCatId
       in: path
       required: true
@@ -6110,6 +6127,7 @@ v2-serenity-url-inspector-url-prompts:
 
 v2-serenity-url-inspector-owned-urls:
   parameters:
+    - *reportWorkspaceParameter
     - name: spaceCatId
       in: path
       required: true
@@ -6331,6 +6349,7 @@ v2-serenity-url-inspector-owned-urls:
 
 v2-serenity-url-inspector-cited-domains:
   parameters:
+    - *reportWorkspaceParameter
     - name: spaceCatId
       in: path
       required: true
@@ -6503,6 +6522,7 @@ v2-serenity-url-inspector-cited-domains:
 
 v2-serenity-url-inspector-domain-urls:
   parameters:
+    - *reportWorkspaceParameter
     - name: spaceCatId
       in: path
       required: true

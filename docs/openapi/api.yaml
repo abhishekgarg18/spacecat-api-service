@@ -951,6 +951,8 @@ paths:
     $ref: './llmo-api.yaml#/url-inspector-domain-urls'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/url-inspector/url-prompts:
     $ref: './llmo-api.yaml#/url-inspector-url-prompts'
+  /org/{spaceCatId}/brands/{brandId}/brand-presence/url-inspector/prompts-by-url:
+    $ref: './llmo-api.yaml#/url-inspector-prompts-by-url'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/url-inspector/filter-dimensions:
     $ref: './llmo-api.yaml#/url-inspector-filter-dimensions'
   /sites/{siteId}/agentic-traffic/url-brand-presence:

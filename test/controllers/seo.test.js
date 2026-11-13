@@ -19,6 +19,7 @@ import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { forbidden, internalServerError, notFound } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
+import { ReportScopeError } from '../../src/support/serenity/project-workspace.js';
 import { SEO_ELEMENT_IDS as IDS } from '../../src/support/seo/element-ids.js';
 import { PROMISE_TOKEN_REQUIRED_ERROR_CODE } from '../../src/utils/constants.js';
 import { TRUNCATION_WARNED_MAX_WORKSPACES } from '../../src/support/seo/constants.js';
@@ -75,25 +76,43 @@ describe('SeoController', () => {
   let upstream;
   let controller;
   let clock;
+  let SeoController;
+  let isSerenityV2ActiveForOrg;
+  let resolveBrandReportScope;
 
   const organization = (workspaceId = ORG_WORKSPACE) => ({ getSemrushWorkspaceId: () => workspaceId });
 
-  beforeEach(async () => {
+  before(async () => {
+    SeoController = (await esmock('../../src/controllers/seo.js', {
+      '../../src/support/org-access.js': { authorizeOrgAccess: (...args) => authorizeOrgAccess(...args) },
+      '../../src/support/brands-storage.js': { getBrandById: (...args) => getBrandById(...args) },
+      '../../src/support/utils.js': { resolveSemrushImsToken: (...args) => resolveSemrushImsToken(...args) },
+      '../../src/support/serenity/serenity-active.js': {
+        isSerenityV2ActiveForOrg: (...args) => isSerenityV2ActiveForOrg(...args),
+      },
+      '../../src/support/serenity/project-workspace.js': {
+        resolveBrandReportScope: (...args) => resolveBrandReportScope(...args),
+      },
+    })).default;
+  });
+
+  beforeEach(() => {
     sandbox = sinon.createSandbox();
     originalFetch = globalThis.fetch;
     log = fakeLog();
     authorizeOrgAccess = sandbox.stub().resolves({ organization: organization() });
     getBrandById = sandbox.stub().resolves(makeBrand({ semrushSubWorkspaceId: WORKSPACE_ID }));
     resolveSemrushImsToken = sandbox.stub().resolves(IMS_TOKEN);
+    isSerenityV2ActiveForOrg = sandbox.stub().resolves(false);
+    resolveBrandReportScope = sandbox.stub().resolves({
+      workspaceId: WORKSPACE_ID,
+      projectIds: [PROJECT_BRAND],
+      mappedProjectIds: [PROJECT_BRAND],
+    });
     upstream = createFakeUpstream();
     globalThis.fetch = upstream.fetch;
     clock = sandbox.useFakeTimers({ now: NOW, toFake: ['Date'] });
 
-    const SeoController = (await esmock('../../src/controllers/seo.js', {
-      '../../src/support/org-access.js': { authorizeOrgAccess },
-      '../../src/support/brands-storage.js': { getBrandById },
-      '../../src/support/utils.js': { resolveSemrushImsToken },
-    })).default;
     controller = SeoController({}, log, ENV);
   });
 
@@ -103,6 +122,164 @@ describe('SeoController', () => {
   });
 
   const call = (options) => controller.getSeoOperation(fakeContext(options));
+
+  describe('v2 workspace boundary', () => {
+    beforeEach(() => {
+      isSerenityV2ActiveForOrg.resolves(true);
+      getBrandById.resolves(makeBrand());
+    });
+
+    it('uses mapped project identity rather than domain equality or the org root', async () => {
+      const projects = makeProjectItems();
+      projects[0].domain = projects[2].domain;
+      upstream = createFakeUpstream({ projectItems: projects });
+      globalThis.fetch = upstream.fetch;
+      const response = await call({ query: `workspaceId=${WORKSPACE_ID}` });
+      expect(response.status).to.equal(200);
+      const json = await body(response);
+      expect(json.scope.projectId).to.equal(PROJECT_BRAND);
+      expect(json.scope.projectsLimitedToBrand).to.equal(true);
+      expect(json.blocks.projects.map((p) => p.projectId)).to.deep.equal([PROJECT_BRAND]);
+      expect(resolveBrandReportScope).to.have.been.calledOnceWith(sinon.match.object, sinon.match({ workspaceId: WORKSPACE_ID, brandId: BRAND_ID }));
+      expect(upstream.fetch.firstCall.args[0]).to.include(`/workspaces/${WORKSPACE_ID}/`);
+    });
+
+    ['', 'invalid', `${WORKSPACE_ID}&workspaceId=${WORKSPACE_ID}`].forEach((value) => {
+      it(`rejects invalid/repeated workspace selection before metadata reads: ${value}`, async () => {
+        const response = await call({ query: `workspaceId=${value}` });
+        expect(response.status).to.equal(400);
+        expect((await body(response)).code).to.equal('invalidWorkspaceSelection');
+        expect(resolveBrandReportScope).not.to.have.been.called;
+        expect(upstream.fetch).not.to.have.been.called;
+      });
+    });
+
+    it('preserves typed selection-required errors without attempting upstream reports', async () => {
+      resolveBrandReportScope.rejects(new ReportScopeError('workspaceSelectionRequired'));
+      const response = await call({ query: `projectId=${PROJECT_BRAND}` });
+      expect(response.status).to.equal(409);
+      expect((await body(response)).code).to.equal('workspaceSelectionRequired');
+      expect(upstream.fetch).not.to.have.been.called;
+    });
+
+    it('does not fall back to a legacy workspace when a v2 brand has no live mappings', async () => {
+      getBrandById.resolves(makeBrand({ semrushSubWorkspaceId: WORKSPACE_ID }));
+      resolveBrandReportScope.rejects(new ReportScopeError('workspaceNotAvailable'));
+      const response = await call();
+      expect(response.status).to.equal(404);
+      expect((await body(response)).code).to.equal('workspaceNotAvailable');
+      expect(upstream.fetch).not.to.have.been.called;
+    });
+
+    it('scopes portfolio metric and target-label reads to mapped projects', async () => {
+      const response = await call({ operation: 'portfolio', query: `${DATES}&view=trend&workspaceId=${WORKSPACE_ID}` });
+      expect(response.status).to.equal(200);
+      expect(upstream.elementCalls()).not.to.be.empty;
+      upstream.elementCalls().forEach(({ body: payload }) => {
+        expect(payload.project_id).to.equal(PROJECT_BRAND);
+      });
+      expect(upstream.elementCalls().filter((entry) => entry.elementId === IDS.TARGET_FILTER)
+        .map((entry) => entry.body.project_id)).to.deep.equal([PROJECT_BRAND]);
+    });
+
+    it('keeps the authorized project selector inventory when one project is selected', async () => {
+      resolveBrandReportScope.resolves({
+        workspaceId: WORKSPACE_ID,
+        projectIds: [PROJECT_BRAND],
+        mappedProjectIds: [PROJECT_BRAND, PROJECT_FAVOURITE],
+      });
+      const response = await call({
+        query: `workspaceId=${WORKSPACE_ID}&projectId=${PROJECT_BRAND}`,
+      });
+      expect(response.status).to.equal(200);
+      const json = await body(response);
+      expect(json.scope.projectId).to.equal(PROJECT_BRAND);
+      expect(json.blocks.projects.map((project) => project.projectId))
+        .to.have.members([PROJECT_BRAND, PROJECT_FAVOURITE]);
+    });
+
+    it('merges only the two mapped portfolio projects without workspace-wide reads', async () => {
+      resolveBrandReportScope.resolves({
+        workspaceId: WORKSPACE_ID,
+        projectIds: [PROJECT_BRAND, PROJECT_FAVOURITE],
+        mappedProjectIds: [PROJECT_BRAND, PROJECT_FAVOURITE],
+      });
+      upstream = createFakeUpstream({
+        elements: {
+          [IDS.DASHBOARD_SOV_TABLE]: table([
+            dashboardTableRow(),
+            dashboardTableRow({ project_id: PROJECT_FAVOURITE }),
+            dashboardTableRow({ project_id: PROJECT_UPDATES }),
+          ]),
+        },
+      });
+      globalThis.fetch = upstream.fetch;
+      const response = await call({
+        operation: 'portfolio',
+        query: `${DATES}&metrics=shareOfVoice&workspaceId=${WORKSPACE_ID}`,
+      });
+      expect(response.status).to.equal(200);
+      const json = await body(response);
+      expect(json.blocks.snapshot.shareOfVoice.map((row) => row.projectId))
+        .to.have.members([PROJECT_BRAND, PROJECT_FAVOURITE]);
+      expect(upstream.elementCalls().map(({ body: payload }) => payload.project_id))
+        .to.have.members([PROJECT_BRAND, PROJECT_FAVOURITE]);
+    });
+  });
+
+  it('maps a typed workspace-model storage failure to workspaceScopeUnavailable without legacy fallback', async () => {
+    isSerenityV2ActiveForOrg.rejects(new ErrorWithStatusCode('private storage failure', 503));
+    const response = await call();
+    expect(response.status).to.equal(503);
+    expect(await body(response)).to.deep.equal({
+      code: 'workspaceScopeUnavailable',
+      message: 'Project workspace scope could not be validated',
+    });
+    expect(resolveSemrushImsToken).not.to.have.been.called;
+    expect(resolveBrandReportScope).not.to.have.been.called;
+    expect(upstream.fetch).not.to.have.been.called;
+    expect(log.error).to.have.been.calledOnceWithExactly(sinon.match('SEO request failed '));
+  });
+
+  it('retains the cause and request context of an unexpected workspace-model failure', async () => {
+    const error = new TypeError('private model bug');
+    isSerenityV2ActiveForOrg.rejects(error);
+    const response = await call();
+    expect(response.status).to.equal(503);
+    expect(await body(response)).to.deep.equal({
+      code: 'workspaceScopeUnavailable',
+      message: 'Project workspace scope could not be validated',
+    });
+    expect(log.error).to.have.been.calledTwice;
+    expect(log.error.firstCall).to.have.been.calledWithExactly(
+      sinon.match('Report workspace model read failed ')
+        .and(sinon.match('"source":"seo"'))
+        .and(sinon.match('"requestId":"req-1"'))
+        .and(sinon.match(`"brandId":"${BRAND_ID}"`)),
+      error.stack,
+    );
+    expect(log.error.secondCall).to.have.been.calledWithExactly(
+      sinon.match('SEO request failed ')
+        .and(sinon.match('"code":"workspaceScopeUnavailable"'))
+        .and(sinon.match('"requestId":"req-1"')),
+    );
+    expect(resolveSemrushImsToken).not.to.have.been.called;
+    expect(resolveBrandReportScope).not.to.have.been.called;
+    expect(upstream.fetch).not.to.have.been.called;
+  });
+
+  it('preserves the request timeout when the workspace-model read never settles', async () => {
+    clock.restore();
+    clock = sandbox.useFakeTimers({ now: NOW, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    isSerenityV2ActiveForOrg.returns(new Promise(() => {}));
+    const pending = call();
+    await clock.tickAsync(20_000);
+    const response = await pending;
+    expect(response.status).to.equal(504);
+    expect((await body(response)).code).to.equal('upstreamTimeout');
+    expect(resolveSemrushImsToken).not.to.have.been.called;
+    expect(upstream.fetch).not.to.have.been.called;
+  });
 
   describe('routing', () => {
     it('answers 404 unknownOperation for an operation outside the allowlist, once the caller is authorised and before any other work', async () => {
@@ -271,6 +448,7 @@ describe('SeoController', () => {
         '../../src/support/brands-storage.js': { getBrandById },
         '../../src/support/utils.js': { resolveSemrushImsToken },
         '../../src/support/seo/workspace-resolver.js': { resolveSeoWorkspace },
+        '../../src/support/serenity/serenity-active.js': { isSerenityV2ActiveForOrg },
       })).default({}, log, ENV);
       upstream = createFakeUpstream({ workspaceId: 'org-workspace' });
       globalThis.fetch = upstream.fetch;
@@ -410,11 +588,7 @@ describe('SeoController', () => {
     });
 
     it('answers 503 configurationError, with no env variable name, when the Semrush base URL is missing', async () => {
-      controller = (await esmock('../../src/controllers/seo.js', {
-        '../../src/support/org-access.js': { authorizeOrgAccess },
-        '../../src/support/brands-storage.js': { getBrandById },
-        '../../src/support/utils.js': { resolveSemrushImsToken },
-      })).default({}, log, {});
+      controller = SeoController({}, log, {});
       const response = await call();
       expect(response.status).to.equal(503);
       const json = await body(response);
@@ -678,6 +852,9 @@ describe('SeoController', () => {
           '../../src/support/org-access.js': { authorizeOrgAccess: (...args) => authorizeOrgAccess(...args) },
           '../../src/support/brands-storage.js': { getBrandById: (...args) => getBrandById(...args) },
           '../../src/support/utils.js': { resolveSemrushImsToken: (...args) => resolveSemrushImsToken(...args) },
+          '../../src/support/serenity/serenity-active.js': {
+            isSerenityV2ActiveForOrg: (...args) => isSerenityV2ActiveForOrg(...args),
+          },
         }, {
           '../../src/support/seo/normalizers.js': delegating,
         })).default;
@@ -744,6 +921,13 @@ describe('SeoController', () => {
     });
 
     describe('a project list cut at the page cap', () => {
+      let workspaceSequence = 0;
+      beforeEach(() => {
+        const workspaceId = `truncation-test-${workspaceSequence}`;
+        workspaceSequence += 1;
+        getBrandById.resolves(makeBrand({ semrushSubWorkspaceId: workspaceId }));
+        upstream = createFakeUpstream({ workspaceId });
+      });
       /** Answers the projects list as cut (one project per page, a total far beyond the cap) and everything else as the fake upstream does. */
       const truncatedProjects = (fake = upstream) => sandbox.stub().callsFake(async (url, init) => {
         const { pathname } = new URL(url);
