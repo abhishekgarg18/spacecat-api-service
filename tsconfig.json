@@ -30,6 +30,7 @@
     "src/controllers/serenity.js",
     "src/controllers/serenity-workspaces.js",
     "src/controllers/brands.js",
+    "src/controllers/prompt-deletions.js",
     "src/serenity-prompt-classification/**/*.js",
     // Type-level assertions, checked by tsc and never executed by mocha. Only the
     // base-tier ones: `test/types/strict/` asserts errors this tier suppresses, so

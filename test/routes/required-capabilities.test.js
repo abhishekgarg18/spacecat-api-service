@@ -57,6 +57,22 @@ describe('routeRequiredCapabilities', () => {
     expect(INTERNAL_ROUTES).not.to.include(route);
   });
 
+  it('gates the additive /prompt-deletions/stats alias exactly like the original summary route', () => {
+    const route = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions';
+    const statsRoute = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/stats';
+    expect(routeRequiredCapabilities[statsRoute]).to.equal(routeRequiredCapabilities[route]);
+    expect(INTERNAL_ROUTES).not.to.include(statsRoute);
+  });
+
+  it('keeps the paginated prompt-deletions detail reads internal, not S2S-capability-gated', () => {
+    const eventsRoute = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events';
+    const promptsRoute = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/prompts';
+    expect(routeRequiredCapabilities).to.not.have.property(eventsRoute);
+    expect(routeRequiredCapabilities).to.not.have.property(promptsRoute);
+    expect(INTERNAL_ROUTES).to.include(eventsRoute);
+    expect(INTERNAL_ROUTES).to.include(promptsRoute);
+  });
+
   it('should not be empty', () => {
     expect(entries.length).to.be.greaterThan(0);
   });

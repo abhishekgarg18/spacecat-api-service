@@ -4366,6 +4366,57 @@ V2PromptDeletionSummary:
     market: 50
     deactivate: 50
 
+V2PromptDeletionEventsPage:
+  summary: A page mixing all three deletion types, one with an unknown caller
+  value:
+    data:
+      - deletedAt: '2026-10-20T14:03:11.482931Z'
+        deletionType: prompt
+        reason: OFF_FOCUS
+        note: null
+        promptCount: 1
+        market: { geoTargetId: 2840, languageCode: en }
+        deletedBy: { callerId: 'caller-123' }
+      - deletedAt: '2026-09-02T09:12:00Z'
+        deletionType: market
+        reason: null
+        note: null
+        promptCount: 40
+        market: { geoTargetId: 2826, languageCode: en }
+        deletedBy: { callerId: null }
+      - deletedAt: '2026-01-15T00:00:00Z'
+        deletionType: deactivate
+        reason: null
+        note: null
+        promptCount: 12
+        market: null
+        deletedBy: { callerId: null }
+    pagination:
+      nextCursor: null
+
+V2DeletedPromptsPage:
+  summary: A page of retained prompt text, one with a user-supplied note
+  value:
+    data:
+      - deletedAt: '2026-11-01T08:30:00Z'
+        deletionType: prompt
+        reason: OFF_FOCUS
+        note: 'No longer relevant to brand strategy'
+        promptId: 'prompt-123'
+        promptText: 'What is the best photo editing software for portraits?'
+        market: { geoTargetId: 2840, languageCode: en }
+        deletedBy: { callerId: 'caller-123' }
+      - deletedAt: '2026-10-20T14:03:11.482931Z'
+        deletionType: prompt
+        reason: null
+        note: null
+        promptId: 'prompt-456'
+        promptText: 'How do I edit a RAW photo for print?'
+        market: { geoTargetId: 2840, languageCode: en }
+        deletedBy: { callerId: null }
+    pagination:
+      nextCursor: null
+
 SerenityProjectListSameLocation:
   summary: Two projects on US/English with the same name (org on serenity_v2, after P6)
   value:

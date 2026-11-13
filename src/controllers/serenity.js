@@ -65,6 +65,10 @@ import {
   countLivePrompts,
   recordPromptDeletions,
 } from '../support/serenity/prompt-deletion-records.js';
+import {
+  buildPromptDeletionDetails,
+  promptDeletionDetailKey,
+} from '../support/serenity/prompt-deletion-details.js';
 import { claimJobForReauth } from '../support/serenity/job-lease.js';
 import { collectAliasNames } from '../support/serenity/brand-aliases.js';
 import { ORIGIN_VALUE } from '../support/serenity/prompt-tags.js';
@@ -1638,38 +1642,65 @@ function SerenityController(context, log, env) {
         },
       );
       const { removedTargets = [], removedDeletionTargets = [], ...body } = result;
+      const removalReason = normalizeRemovalReason(ctx.data?.reason);
+      const removalNote = normalizeRemovalDetail(ctx.data?.note);
       // Best-effort removal feedback (optional reason / note) for the prompts this
-      // request actually removed; never fails the delete.
-      await recordPromptRemovalFeedback(ctx, {
-        organizationId: ctx?.params?.spaceCatId,
-        brandId: auth.brandUuid,
-        store: PROMPT_REMOVAL_STORES.SERENITY,
-        prompts: removedTargets.map((t) => ({
-          promptId: t.semrushPromptId,
-          geoTargetId: t.geoTargetId,
-          languageCode: t.languageCode,
-          ...(t.text ? { text: t.text } : {}),
-        })),
-        reason: normalizeRemovalReason(ctx.data?.reason),
-        note: normalizeRemovalDetail(ctx.data?.note),
-      });
+      // request actually removed; never fails the delete. recordPromptRemovalFeedback
+      // already swallows every failure internally, but the guard here is local, not
+      // borrowed: an unexpected throw must not skip the ledger detail write below.
+      try {
+        await recordPromptRemovalFeedback(ctx, {
+          organizationId: ctx?.params?.spaceCatId,
+          brandId: auth.brandUuid,
+          store: PROMPT_REMOVAL_STORES.SERENITY,
+          prompts: removedTargets.map((t) => ({
+            promptId: t.semrushPromptId,
+            geoTargetId: t.geoTargetId,
+            languageCode: t.languageCode,
+            ...(t.text ? { text: t.text } : {}),
+          })),
+          reason: removalReason,
+          note: removalNote,
+        });
+      } catch {
+        // No error content logged here, on the same boundary discipline as the
+        // ledger recorder: an unexpected throw's message/name/cause is untrusted.
+        log.warn('Serenity prompt removal feedback failed unexpectedly', {
+          organizationId: ctx?.params?.spaceCatId,
+          brandId: auth.brandUuid,
+        });
+      }
+      // Optional per-prompt detail (retained text + the request's removal reason/note),
+      // joined onto the ledger-shaped targets by their canonical prompt/geo/language key —
+      // `removedTargets` carries text, `removedDeletionTargets` carries the ledger
+      // identifiers (semrushProjectId), and neither alone has both.
+      const detailByKey = new Map(
+        buildPromptDeletionDetails(removedTargets, {
+          reason: removalReason,
+          note: ctx.data?.note,
+        }).map((d) => [promptDeletionDetailKey(d), d.detail]),
+      );
       // Best-effort deletion-ledger write (SITES-50099 follow-on, data-service
       // Task 1's live writer) for the prompts this request actually removed;
       // never fails the delete — recordPromptDeletions never throws.
       await recordPromptDeletions(
         ctx.dataAccess.services.postgrestClient,
-        removedDeletionTargets.map((t) => ({
-          organization_id: ctx?.params?.spaceCatId,
-          brand_id: auth.brandUuid,
-          reason: 'prompt',
-          semrush_workspace_id: auth.workspaceId,
-          semrush_project_id: t.semrushProjectId,
-          semrush_prompt_id: t.semrushPromptId,
-          geo_target_id: t.geoTargetId,
-          language_code: t.languageCode,
-          prompt_count: 1,
-          deleted_by: callerId === 'unknown' ? null : callerId,
-        })),
+        removedDeletionTargets.map((t) => {
+          const detail = detailByKey.get(promptDeletionDetailKey(t));
+          return {
+            organization_id: ctx?.params?.spaceCatId,
+            brand_id: auth.brandUuid,
+            reason: 'prompt',
+            semrush_workspace_id: auth.workspaceId,
+            semrush_project_id: t.semrushProjectId,
+            semrush_prompt_id: t.semrushPromptId,
+            geo_target_id: t.geoTargetId,
+            language_code: t.languageCode,
+            prompt_count: 1,
+            deleted_by: callerId === 'unknown' ? null : callerId,
+            ...(detail ? { detail } : {}),
+          };
+        }),
         log,
         { organizationId: ctx?.params?.spaceCatId, brandId: auth.brandUuid, reason: 'prompt' },
       );

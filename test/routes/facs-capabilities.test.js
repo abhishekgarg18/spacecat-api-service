@@ -383,6 +383,49 @@ describe('routeFacsCapabilities', () => {
     });
   });
 
+  describe('brand prompt-deletions/stats alias route (LLMO-9212 Task 3)', () => {
+    const DELETIONS = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions';
+    const STATS = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/stats';
+    const { LLMO, ASO, ACO } = routeFacsCapabilities.PRODUCTS_ROUTES;
+    const ORG = '019ee4aa-0000-7000-8000-000000000a01';
+    const BRAND = '019ee4aa-0000-7000-8000-000000000b01';
+    const request = { pathInfo: { method: 'GET', suffix: `/v2/orgs/${ORG}/brands/${BRAND}/prompt-deletions/stats` } };
+
+    it('is gated exactly like the original summary route it delegates to', () => {
+      expect(LLMO[STATS]).to.equal(LLMO[DELETIONS]);
+      expect(ASO[STATS]).to.equal(undefined);
+      expect(ACO?.[STATS]).to.equal(undefined);
+      expect(routeFacsCapabilities.INTERNAL_ROUTES).to.not.include(STATS);
+    });
+
+    it('checks llmo/can_view on the brand', () => {
+      expect(findMatchedRouteKey(request, LLMO)).to.equal(STATS);
+      expect(resolveFacsResource({
+        productCode: 'LLMO',
+        routePattern: STATS,
+        params: extractRouteParams(request, LLMO),
+        aliasLookupsPerProduct: buildAliasLookupsPerProduct(
+          routeFacsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES,
+        ),
+      })).to.deep.equal({ resourceType: 'brand', resourceId: BRAND, source: 'param' });
+    });
+  });
+
+  describe('prompt-deletion history detail reads (LLMO-9212)', () => {
+    const EVENTS = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events';
+    const PROMPTS = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/prompts';
+    const { LLMO, ASO, ACO } = routeFacsCapabilities.PRODUCTS_ROUTES;
+
+    it('is internal (admin-JWT-only), never a FACS-governed customer surface under any product', () => {
+      [EVENTS, PROMPTS].forEach((route) => {
+        expect(routeFacsCapabilities.INTERNAL_ROUTES).to.include(route);
+        expect(LLMO[route]).to.equal(undefined);
+        expect(ASO[route]).to.equal(undefined);
+        expect(ACO?.[route]).to.equal(undefined);
+      });
+    });
+  });
+
   describe('FACS_ONBOARDED_PRODUCTS', () => {
     it('requires llmo/can_configure to report prompt CSV import outcomes', () => {
       const route = 'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports';

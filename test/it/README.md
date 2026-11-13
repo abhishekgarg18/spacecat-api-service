@@ -89,6 +89,39 @@ conditional-create and stale-ETag guarantees against the running stack:
 npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres/s3-compat.test.js
 ```
 
+### Running against a local data-service image
+
+`docker-compose.yml`'s `data-service` image defaults to the pinned ECR tag
+(`682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.203.0`) via
+`${IT_DATA_SERVICE_IMAGE:-<that tag>}` — unset, nothing changes. Set `IT_DATA_SERVICE_IMAGE`
+to run the suite against a different data-service image instead, e.g. one built locally from a
+reviewed-but-not-yet-released migration in a `mysticat-data-service` checkout:
+
+```sh
+# From the mysticat-data-service checkout. --platform linux/amd64 is required: docker/Dockerfile
+# downloads x86-64 static dbmate/PostgREST binaries regardless of host architecture, so an
+# arm64 build without this flag produces an image that fails at container start.
+docker build --platform linux/amd64 -f docker/Dockerfile -t mysticat-data-service:local-reader-source .
+```
+
+Then, from this repo, point the suite at it with a new, unique isolation prefix (never the
+default/shared stack — see "Isolated local runs" above) and run:
+
+```sh
+export IT_DATA_SERVICE_IMAGE=mysticat-data-service:local-reader-source
+export IT_CONTAINER_PREFIX=spacecat-it-local-reader
+export COMPOSE_PROJECT_NAME=spacecat-it-local-reader
+export IT_POSTGRES_PORT=15432 IT_POSTGREST_PORT=13300 IT_POSTGREST_ADMIN_PORT=13301 \
+  IT_MINIO_PORT=19000 IT_PE_MOCK_PORT=18443 IT_UM_MOCK_PORT=18444 IT_SERVER_PORT=13000
+npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres/prompt-deletions.test.js
+```
+
+Tag the local build something that cannot be mistaken for a released version (e.g.
+`local-reader-source`, not a version-looking string) — never retag a local build to the pinned
+`v5.195.0` reference itself; Compose's default pull-if-missing-locally behavior would then use
+the local image silently, shadowing the real released version for anyone else reusing that tag
+on the same Docker host.
+
 ## Directory Structure
 
 ```

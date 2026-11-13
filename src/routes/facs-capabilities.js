@@ -137,6 +137,9 @@ const routeFacsCapabilities = {
   INTERNAL_ROUTES: [
     // ASO redirect overlay — authenticated by X-ASO-API-Key, not a FACS user.
     'GET /config/:service/redirects.txt',
+    // Detail reads require a signed admin JWT, not customer FACS grants.
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events', // hasAdminAccess
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/prompts', // hasAdminAccess
     // Semrush onboarding notification — org-membership gated only (hasAccess(org),
     // no product capability check), fires a Slack webhook; not a product-scoped
     // FACS surface today.
@@ -1093,6 +1096,7 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/stats': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/stats': 'llmo/can_view',
       // Site-level scraper config read
       'GET /sites/:siteId/config/scraper': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/categories': 'llmo/can_view',

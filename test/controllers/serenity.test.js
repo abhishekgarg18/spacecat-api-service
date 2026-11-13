@@ -2909,6 +2909,193 @@ describe('SerenityController', () => {
       }]);
     });
 
+    it('bulkDeletePrompts attaches retained text as detail when the removed target carried it', async () => {
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedTargets: [{
+          semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: 'why is grass green',
+        }],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: {
+          prompts: [{
+            semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: 'why is grass green',
+          }],
+        },
+      }));
+      expect(recordPromptDeletionsStub.firstCall.args[1][0].detail).to.deep.equal({
+        prompt_text: 'why is grass green',
+        prompt_text_source: 'request',
+      });
+    });
+
+    it('bulkDeletePrompts attaches the normalized request reason/note as detail even with no text', async () => {
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedTargets: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: {
+          prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+          reason: 'off_focus',
+          note: '  not our focus  ',
+        },
+      }));
+      expect(recordPromptDeletionsStub.firstCall.args[1][0].detail).to.deep.equal({
+        removal_reason: 'OFF_FOCUS',
+        removal_note: 'not our focus',
+      });
+    });
+
+    it('bulkDeletePrompts scrubs the raw note before its storage cap', async () => {
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedTargets: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      const prefix = `${'x'.repeat(490)} `;
+      const context = fakeContext({
+        params: { spaceCatId: ORG },
+        data: {
+          prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+          note: `${prefix}AKIA${'A'.repeat(16)}`,
+        },
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.bulkDeletePrompts(context);
+      expect(response.status).to.equal(200);
+      expect(recordPromptDeletionsStub).to.have.been.calledOnce;
+      expect(recordPromptDeletionsStub.firstCall.args[1][0].detail).to.deep.equal({
+        removal_note: `${prefix}[[REDACTED:aws_access_key]]`.slice(0, 500),
+      });
+      expect(context.data.note).to.equal(`${prefix}AKIA${'A'.repeat(16)}`);
+    });
+
+    it('bulkDeletePrompts combines text with the request reason/note in one detail object', async () => {
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedTargets: [{
+          semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: 'retained text',
+        }],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: {
+          prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+          reason: 'other',
+        },
+      }));
+      expect(recordPromptDeletionsStub.firstCall.args[1][0].detail).to.deep.equal({
+        prompt_text: 'retained text',
+        prompt_text_source: 'request',
+        removal_reason: 'OTHER',
+      });
+    });
+
+    it('bulkDeletePrompts omits detail entirely when no text, reason or note is available', async () => {
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedTargets: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: { prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }] },
+      }));
+      expect(recordPromptDeletionsStub.firstCall.args[1][0]).to.not.have.property('detail');
+    });
+
+    it('bulkDeletePrompts still writes ledger detail even when the removal-feedback recorder fails', async () => {
+      recordRemovalFeedbackStub.rejects(new Error('S3 unavailable'));
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedTargets: [{
+          semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: 'retained text',
+        }],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: {
+          prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+          reason: 'other',
+        },
+      }));
+      expect(response.status).to.equal(200);
+      expect(recordPromptDeletionsStub.firstCall.args[1][0].detail).to.deep.equal({
+        prompt_text: 'retained text',
+        prompt_text_source: 'request',
+        removal_reason: 'OTHER',
+      });
+    });
+
+    it('bulkDeletePrompts applies the same request-level reason to every ledger row in a multi-target batch, each keyed to its own text', async () => {
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 2,
+        failed: [],
+        removedTargets: [
+          {
+            semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: 'first text',
+          },
+          { semrushPromptId: 'q2', geoTargetId: 2840, languageCode: 'en' },
+        ],
+        removedDeletionTargets: [
+          {
+            semrushProjectId: 'proj-us-en', semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en',
+          },
+          {
+            semrushProjectId: 'proj-us-en', semrushPromptId: 'q2', geoTargetId: 2840, languageCode: 'en',
+          },
+        ],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: {
+          prompts: [
+            { semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' },
+            { semrushPromptId: 'q2', geoTargetId: 2840, languageCode: 'en' },
+          ],
+          reason: 'expired',
+        },
+      }));
+      const rows = recordPromptDeletionsStub.firstCall.args[1];
+      expect(rows[0].detail).to.deep.equal({
+        prompt_text: 'first text',
+        prompt_text_source: 'request',
+        removal_reason: 'EXPIRED',
+      });
+      expect(rows[1].detail).to.deep.equal({ removal_reason: 'EXPIRED' });
+    });
+
     it('bulkDeletePrompts maps a resolved callerId onto deleted_by instead of null', async () => {
       handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
@@ -4551,6 +4738,32 @@ describe('SerenityController', () => {
         prompt_count: 1,
         deleted_by: null,
       }]);
+    });
+
+    it('bulkDeletePrompts attaches text and request reason as detail in subworkspace mode', async () => {
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
+        deleted: 1,
+        failed: [],
+        removedTargets: [{
+          semrushPromptId: 'q9', geoTargetId: 2276, languageCode: 'de', text: 'best espresso grinder',
+        }],
+        removedDeletionTargets: [{
+          semrushProjectId: 'proj-de-de', semrushPromptId: 'q9', geoTargetId: 2276, languageCode: 'de',
+        }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: {
+          prompts: [{ semrushPromptId: 'q9', geoTargetId: 2276, languageCode: 'de' }],
+          reason: 'redundant',
+        },
+      }));
+      expect(recordPromptDeletionsStub.firstCall.args[1][0].detail).to.deep.equal({
+        prompt_text: 'best espresso grinder',
+        prompt_text_source: 'request',
+        removal_reason: 'REDUNDANT',
+      });
     });
 
     it('bulkTagPrompts forwards the rotated token in subworkspace mode', async () => {

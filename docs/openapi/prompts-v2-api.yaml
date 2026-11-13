@@ -679,3 +679,249 @@ v2-prompt-deletion-summary-by-brand:
         description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
       '500':
         $ref: './responses.yaml#/500'
+
+v2-prompt-deletion-stats-by-brand:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID). The brand must belong to the organization.
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags:
+      - customer-config
+    summary: Get cumulative Semrush prompt deletion counts for a brand
+    description: |
+      Returns how many Semrush prompts have been deleted for the brand, by how they were deleted:
+      `prompt` for selected prompt deletes, `market` for prompts removed with a whole market, and
+      `deactivate` for prompts removed when the brand was deactivated. `total` is the sum of all three.
+
+      Counts are cumulative. A prompt deleted again in the same market is counted once, and a
+      market project is counted once. Deletes recorded while the brand belonged to another
+      organization are included. The read works for pending and deactivated brands and needs no
+      Semrush workspace. A count that cannot be read or validated fails the request with 500; it is
+      never estimated or reported as zero.
+
+      This path is the one new callers should use. `GET .../prompt-deletions` (no `/stats` suffix)
+      returns the identical response and is kept working only for a temporary cutover interval
+      before it is removed.
+    operationId: getPromptDeletionStatsByBrand
+    security:
+      - session_token: [ ]
+      - api_key: [ ]
+    responses:
+      '200':
+        description: Deletion counts retrieved
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2PromptDeletionSummary'
+            examples:
+              summary:
+                $ref: './examples.yaml#/V2PromptDeletionSummary'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: Organization not found, or the brand is not in this organization
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+      '500':
+        $ref: './responses.yaml#/500'
+
+v2-prompt-deletion-events-by-brand:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID). The brand must belong to the organization.
+      schema:
+        type: string
+        format: uuid
+    - name: from
+      in: query
+      required: false
+      description: Inclusive lower bound on the deletion timestamp. Half-open range with `to`.
+      schema:
+        type: string
+        format: date-time
+    - name: to
+      in: query
+      required: false
+      description: Exclusive upper bound on the deletion timestamp. Half-open range with `from`.
+      schema:
+        type: string
+        format: date-time
+    - name: deletionType
+      in: query
+      required: false
+      description: Filter to one event type. Omit for every type.
+      schema:
+        type: string
+        enum: [prompt, market, deactivate]
+    - name: limit
+      in: query
+      required: false
+      description: Maximum rows per page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    - name: cursor
+      in: query
+      required: false
+      description: Opaque continuation token from a previous page's `pagination.nextCursor`.
+      schema:
+        type: string
+  get:
+    tags:
+      - customer-config
+    summary: Paginated read of the brand's prompt-deletion event ledger
+    description: |
+      Internal-only, admin-JWT-gated read (the restricted-access team grant - never an ordinary
+      customer session, S2S consumer, or API key, and never a read-only-admin session) over every
+      canonical deletion type (`prompt`, `market`, `deactivate`) recorded for the brand, oldest
+      history included. Never returns prompt text - see `GET .../prompt-deletions/prompts` for
+      retained individual-prompt text.
+
+      Rows are ordered most-recent first. A page holds at most `limit` rows; `pagination.nextCursor`
+      is the opaque token for the next page, or null on the final or an empty page. `reason` and
+      `note` are the user-supplied removal reason/note when recorded, else null; `market` is null
+      only when neither the geo target nor the language is known for the row. `deletedBy.callerId`
+      is the ledger-recorded caller with no person-directory resolution - never a display name or
+      email, and never present outside this field.
+
+      The brand is resolved by its CURRENT organization (reparenting is honored); the ledger rows
+      themselves are not organization-scoped, so a brand's full history is visible regardless of
+      which organization recorded each event. No active-workspace, paid-tier, or Semrush dependency.
+    operationId: getPromptDeletionEvents
+    security:
+      - session_token: [ ]
+    responses:
+      '200':
+        description: A page of prompt-deletion events
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2PromptDeletionEventsPage'
+            examples:
+              page:
+                $ref: './examples.yaml#/V2PromptDeletionEventsPage'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: Organization not found, or the brand is not in this organization
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+      '500':
+        $ref: './responses.yaml#/500'
+
+v2-prompt-deletion-prompts-by-brand:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID). The brand must belong to the organization.
+      schema:
+        type: string
+        format: uuid
+    - name: from
+      in: query
+      required: false
+      description: Inclusive lower bound on the deletion timestamp. Half-open range with `to`.
+      schema:
+        type: string
+        format: date-time
+    - name: to
+      in: query
+      required: false
+      description: Exclusive upper bound on the deletion timestamp. Half-open range with `from`.
+      schema:
+        type: string
+        format: date-time
+    - name: limit
+      in: query
+      required: false
+      description: Maximum rows per page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    - name: cursor
+      in: query
+      required: false
+      description: Opaque continuation token from a previous page's `pagination.nextCursor`.
+      schema:
+        type: string
+  get:
+    tags:
+      - customer-config
+    summary: Paginated read of the brand's retained individual-prompt deletion text
+    description: |
+      Internal-only, admin-JWT-gated read (the restricted-access team grant - never an ordinary
+      customer session, S2S consumer, or API key, and never a read-only-admin session) over
+      individually-deleted prompts that retained text. Only deletions on or after
+      2026-10-15T00:00:00Z appear here; older events remain excluded even if text is later imported.
+      Older and textless events remain visible without text in `GET .../prompt-deletions/events`. Market and
+      deactivate deletions never appear here.
+
+      Rows are ordered most-recent first. A page holds at most `limit` rows; `pagination.nextCursor`
+      is the opaque token for the next page, or null on the final or an empty page. `reason` and
+      `note` are the user-supplied removal reason/note when recorded, else null - their absence
+      never excludes an otherwise-eligible retained prompt. `market` is null only when neither the
+      geo target nor the language is known for the row. `deletedBy.callerId` is the ledger-recorded
+      caller with no person-directory resolution - never a display name or email.
+
+      The brand is resolved by its CURRENT organization (reparenting is honored); the ledger rows
+      themselves are not organization-scoped. No active-workspace, paid-tier, or Semrush dependency.
+    operationId: getDeletedPrompts
+    security:
+      - session_token: [ ]
+    responses:
+      '200':
+        description: A page of retained prompt-deletion text
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2DeletedPromptsPage'
+            examples:
+              page:
+                $ref: './examples.yaml#/V2DeletedPromptsPage'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: Organization not found, or the brand is not in this organization
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+      '500':
+        $ref: './responses.yaml#/500'

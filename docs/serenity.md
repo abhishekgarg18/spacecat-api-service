@@ -374,8 +374,55 @@ Successful Semrush deletes on three paths are also recorded in the data-service 
 | `POST /serenity/deactivate` | `deactivate` | One per deleted project, with its live prompt count read just before that delete |
 
 Recording is best effort. A failed count or write never changes the delete response.
-Provisioning cleanup never records rows. Rows hold ids, market, count and a nullable caller id,
-never prompt text.
+Provisioning cleanup never records rows. Ledger rows hold ids, market, count and a nullable
+caller id, never prompt text.
+
+### Prompt deletion detail (reason = prompt only)
+
+`POST /serenity/prompts/bulk-delete` may additionally write one row to the private
+`serenity_prompt_deletion_detail` table, one-to-one with the ledger event, through the same
+`wrpc_record_serenity_prompt_deletions` call (an optional `detail` object on the row, validated
+and normalized server-side). It holds the request-supplied prompt text (`prompt_text_source:
+"request"`, the same provenance as the audit log above — not independently verified against
+Semrush) and the request's normalized `removal_reason`/`removal_note`, whichever of the three
+the request actually supplied; a row with none of them writes no detail. `reason`/`note` are one
+value per bulk-delete call, applied to every target it removed; text is per-target, from that
+target's own request entry. Never written for `market`/`deactivate` ledger rows (those have no
+individual prompt), and never the caller id or any person-identifying field — detail and actor
+are recorded through entirely separate columns.
+
+Attachment is first-occurrence-only: within one batch, only the first occurrence of a prompt's
+canonical key (brand, prompt id, geo, language) is the one actually inserted into the ledger
+(`ON CONFLICT DO NOTHING`), and only that inserted event gets detail. A duplicate target in the
+same or a later batch is skipped entirely — it neither replaces the stored detail nor adds its
+own, by the same existing idempotency the ledger already had.
+
+**Repair / top-up.** A reason=prompt event recorded before this detail capture existed (or whose
+detail capture itself failed) has no detail row and is not retroactively filled by any live path.
+The only repair is the owner-only `wrpc_backfill_serenity_prompt_deletion_details` import (not
+exposed through PostgREST): it matches a candidate strictly by canonical key AND an exact
+`deleted_at`/`deleted_by` match (any disagreement quarantines the candidate rather than
+overwriting), writes only fields the stored row is still missing, and never creates an event or
+writes an actor. It is the same mechanism a historical backfill import uses, so an event detail
+can arrive well after the delete; querying it by `asOf` is not evidence the detail did not exist
+at an earlier point.
+
+**Historical scope.** `/prompts` includes retained text only for deletions on or after
+`2026-10-15T00:00:00Z`, enforced by the data-service reader even if an import later attaches text
+to an older event. `/events` includes older metadata but never prompt text. October 15 is the
+read cutoff, not a deployment date or retention policy. Saving new deletion details begins when
+this feature is deployed; historical text exists only where a verified import supplies it.
+Archive-transported request text keeps `prompt_text_source = "request"`.
+
+The ledger is authoritative for deletion identity, time, actor and counts; its private detail row
+supplies the retained text/reason/note returned by the history API. S3 product feedback is a
+separate best-effort analytics copy and is never read to construct deletion history.
+
+New detail text and notes pass through the shared secret-pattern scrubber before storage; notes
+are scrubbed before their 500-character cap. This is not a guarantee that all personal data is
+removed. Returned content is caller-supplied, untrusted text; consumers must not render it as HTML.
+Date query values must URL-encode a positive offset's `+` as `%2B`. Continuation cursors are opaque,
+unsigned encodings; authentication, current ownership and cursor scope are checked on every read.
 
 Market and deactivation counts use the published view, which can lag while a publish is pending.
 Selected-prompt recording follows the existing batch-success result, without reconciling prior
@@ -399,8 +446,29 @@ prompt text or the caller id.
 
 | Token | Emitted when | Payload |
 |---|---|---|
-| `Serenity prompt deletion record failed` | The ledger write is rejected, throws, or answers an unexpected shape; or a market/deactivate `afterDelete` hook throws | `organizationId`, `brandId`, `reason`, `rowCount`, `message` (flat-market hook: `projectId` instead of `rowCount`; deactivate hook also adds `phase`) |
+| `Serenity prompt deletion record failed` | The ledger write is rejected, throws, or answers an unexpected shape; or a market/deactivate `afterDelete` hook throws | `organizationId`, `brandId`, `reason`, `rowCount`, `message` (flat-market hook: `projectId` instead of `rowCount`; deactivate hook also adds `phase`; a reason=prompt batch that also failed its detail-stripped retry adds `detailDropped: true`) |
 | `Serenity prompt deletion count failed` | The live prompt count before a market or deactivate delete is missing, invalid or fails; or a deactivate `beforeDelete` hook throws | `organizationId`, `brandId`, `workspaceId`, `projectId`, `message` (hook failures: `reason`, `phase`, `projectId`, no `workspaceId`) |
+
+A third, `warn`-level token covers the one case that is not a failure of the ledger write itself:
+
+| Token | Emitted when | Payload |
+|---|---|---|
+| `Serenity prompt deletion detail dropped` | A reason=prompt batch's enriched write was rejected (see below) and the detail-stripped retry succeeded | `organizationId`, `brandId`, `reason`, `rowCount` — no `message`, since there is nothing safe to attribute the rejection to |
+
+**Why a batch can need the retry at all.** The live writer validates and inserts a whole batch as
+one RPC call; a single row's invalid optional `detail` (reason=prompt only — see "Prompt deletion
+detail" above) fails validation for every row in that call, before any row is inserted. Recording
+therefore makes one bounded, once-only retry with `detail` stripped from every row whenever the
+first attempt failed and at least one row carried a `detail` key, so the canonical ledger rows —
+ids, market, count, actor — are not lost over one rejected detail payload. The rejected enriched
+payload is never resent as-is or repaired; the retry is plain rows only. A batch with no `detail` on
+any row is unaffected: one attempt, no retry, identical to the pre-detail behavior. If the retry also
+fails, the final failure is reported under the usual `Serenity prompt deletion record failed` token
+(with `detailDropped: true`), exactly as a plain-ledger failure would be, just for the stripped rows.
+
+A rollout mismatch where the deployed data-service writer does not yet accept `detail` can also
+produce the detail-dropped warning. Release the containing data schema before deploying these
+callers; repeated warnings indicate missing optional detail and require investigation.
 
 These alerts indicate possible history gaps, not customer-facing delete failures. A count failure
 can be followed by a successful delete without a ledger row, or by a failed delete with no history

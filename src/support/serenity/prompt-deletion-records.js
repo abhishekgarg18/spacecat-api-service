@@ -26,19 +26,23 @@
  */
 
 import { redactUpstreamMessage } from './rest-transport.js';
+import { ErrorWithStatusCode } from '../utils.js';
 
 export const RECORD_FAILED_MESSAGE = 'Serenity prompt deletion record failed';
 export const COUNT_FAILED_MESSAGE = 'Serenity prompt deletion count failed';
+export const READ_FAILED_MESSAGE = 'Serenity prompt deletion read failed';
+export const DETAIL_DROPPED_MESSAGE = 'Serenity prompt deletion detail dropped';
 
 const SUMMARY_RPC = 'rpc_serenity_prompt_deletion_summary';
+const EVENTS_RPC = 'rpc_serenity_prompt_deletion_events';
+const PROMPTS_RPC = 'rpc_serenity_prompt_deletion_prompts';
 
-/** @param {unknown} error */
-function redactRecordError(error) {
+/** @param {unknown} error @param {string} [fallback] */
+function redactRpcError(error, fallback = 'PostgREST request failed') {
   const message = redactUpstreamMessage(error);
   // The shared redactor passes plain PostgREST messages through; allow only fixed diagnostics.
   return message === 'Upstream authorization failed' || message === 'Upstream request failed'
-    ? message
-    : 'PostgREST request failed';
+    ? message : fallback;
 }
 
 /**
@@ -55,11 +59,37 @@ function redactRecordError(error) {
  */
 
 /**
- * Writes prompt-deletion ledger rows through the live writer RPC. The RPC
- * itself validates every row (snake_case ids, JSON integer geo/count,
- * `prompt_count` required, unknown-key and `source`/`deleted_at` rejection);
- * this function does not re-validate the rows, it only shields the caller from
- * a rejected or thrown call.
+ * @param {PostgrestRpcClient} postgrestClient
+ * @param {object[]} rows
+ * @returns {Promise<{ ok: true, result: { inserted: number, duplicates: number } }
+ *   | { ok: false, message: string }>}
+ */
+async function callRecordRpc(postgrestClient, rows) {
+  try {
+    const { data, error } = await postgrestClient.rpc(
+      'wrpc_record_serenity_prompt_deletions',
+      { p_rows: rows },
+    );
+    if (error) {
+      return { ok: false, message: redactRpcError(error) };
+    }
+    const normalized = Array.isArray(data) ? data[0] : data;
+    if (!normalized || typeof normalized.inserted !== 'number'
+      || typeof normalized.duplicates !== 'number') {
+      return { ok: false, message: 'unexpected RPC response shape' };
+    }
+    return {
+      ok: true,
+      result: { inserted: normalized.inserted, duplicates: normalized.duplicates },
+    };
+  } catch (e) {
+    return { ok: false, message: redactRpcError(e) };
+  }
+}
+
+/**
+ * Detail validation is atomic with the ledger insert; retry plain rows once so bad
+ * optional detail cannot discard canonical deletion history.
  * @param {PostgrestRpcClient} postgrestClient
  * @param {object[]} rows - snake_case rows for `wrpc_record_serenity_prompt_deletions`.
  * @param {any} log
@@ -74,35 +104,39 @@ export async function recordPromptDeletions(postgrestClient, rows, log, context 
     return null;
   }
   const { organizationId = null, brandId = null, reason } = context;
-  const logFailure = (message) => {
+  const logFailure = (message, extra = {}) => {
     log?.error?.(`${RECORD_FAILED_MESSAGE} ${JSON.stringify({
       organizationId,
       brandId,
       reason,
       rowCount: rows.length,
       message,
+      ...extra,
     })}`);
   };
-  try {
-    const { data, error } = await postgrestClient.rpc(
-      'wrpc_record_serenity_prompt_deletions',
-      { p_rows: rows },
-    );
-    if (error) {
-      logFailure(redactRecordError(error));
-      return null;
-    }
-    const normalized = Array.isArray(data) ? data[0] : data;
-    if (!normalized || typeof normalized.inserted !== 'number'
-      || typeof normalized.duplicates !== 'number') {
-      logFailure('unexpected RPC response shape');
-      return null;
-    }
-    return { inserted: normalized.inserted, duplicates: normalized.duplicates };
-  } catch (e) {
-    logFailure(redactRecordError(e));
+
+  const first = await callRecordRpc(postgrestClient, rows);
+  if (first.ok) {
+    return first.result;
+  }
+
+  const hadDetail = rows.some((row) => row && Object.prototype.hasOwnProperty.call(row, 'detail'));
+  if (!hadDetail) {
+    logFailure(first.message);
     return null;
   }
+
+  const plainRows = rows.map(({ detail: _, ...plain }) => plain);
+  const fallback = await callRecordRpc(postgrestClient, plainRows);
+  if (fallback.ok) {
+    log?.warn?.(`${DETAIL_DROPPED_MESSAGE} ${JSON.stringify({
+      organizationId, brandId, reason, rowCount: rows.length,
+    })}`);
+    return fallback.result;
+  }
+
+  logFailure(fallback.message, { detailDropped: true });
+  return null;
 }
 
 /**
@@ -193,4 +227,52 @@ export async function readPromptDeletionSummary(postgrestClient, brandId) {
     throw new Error(`${SUMMARY_RPC} returned a malformed summary`);
   }
   return summary;
+}
+
+/**
+ * @typedef {object} PromptDeletionReadParams
+ * @property {string} brandId - resolved brand UUID (post ownership check).
+ * @property {string} [from] - raw ISO timestamp, inclusive lower bound.
+ * @property {string} [to] - raw ISO timestamp, exclusive upper bound.
+ * @property {string} [deletionType] - events only; omitted for the prompts reader.
+ * @property {number} limit - page size passed as p_limit; the RPC adds the look-ahead row.
+ * @property {string} [beforeDeletedAt] - raw ISO timestamp cursor bound.
+ * @property {string} [beforeId] - ledger event id cursor bound.
+ * @property {string} asOf - raw ISO timestamp traversal-membership bound.
+ */
+
+/**
+ * @param {PostgrestRpcClient} client
+ * @param {string} fn
+ * @param {PromptDeletionReadParams} params
+ * @returns {Promise<object[]>}
+ */
+async function callPromptDeletionReadRpc(client, fn, params) {
+  const { data, error } = await client.rpc(fn, {
+    p_brand_id: params.brandId,
+    p_from: params.from ?? null,
+    p_to: params.to ?? null,
+    p_limit: params.limit,
+    p_before_deleted_at: params.beforeDeletedAt ?? null,
+    p_before_id: params.beforeId ?? null,
+    p_as_of: params.asOf,
+    ...(fn === EVENTS_RPC ? { p_deletion_type: params.deletionType ?? null } : {}),
+  });
+  if (error) {
+    throw new ErrorWithStatusCode(redactRpcError(error, READ_FAILED_MESSAGE), 500);
+  }
+  return Array.isArray(data) ? data : [];
+}
+
+/** @param {PostgrestRpcClient} client @param {PromptDeletionReadParams} params */
+export function readPromptDeletionEvents(client, params) {
+  return callPromptDeletionReadRpc(client, EVENTS_RPC, params);
+}
+
+/**
+ * @param {PostgrestRpcClient} client
+ * @param {Omit<PromptDeletionReadParams, 'deletionType'>} params
+ */
+export function readDeletedPrompts(client, params) {
+  return callPromptDeletionReadRpc(client, PROMPTS_RPC, params);
 }

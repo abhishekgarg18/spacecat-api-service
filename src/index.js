@@ -76,6 +76,7 @@ import TopPaidOpportunitiesController from './controllers/paid/top-paid-opportun
 import TrafficController from './controllers/paid/traffic.js';
 import SuggestionsController from './controllers/suggestions.js';
 import BrandsController from './controllers/brands.js';
+import PromptDeletionsController from './controllers/prompt-deletions.js';
 import OaeValidationController from './controllers/oae-validation.js';
 import SiteDetectionController from './controllers/site-detection.js';
 import DemoController from './controllers/demo.js';
@@ -276,6 +277,7 @@ async function run(request, context) {
     const opportunityViewController = OpportunityViewController(context);
     const suggestionsController = SuggestionsController(context, context.sqs, context.env);
     const brandsController = BrandsController(context, log, context.env);
+    const promptDeletionsController = PromptDeletionsController(context, log, context.env);
     const paidController = PaidController(context);
     const topPaidOpportunitiesController = TopPaidOpportunitiesController(context, context.env);
     const trafficController = TrafficController(context, log, context.env);
@@ -412,6 +414,7 @@ async function run(request, context) {
       customViewsController,
       brandSemanticIndexController,
       serenityWorkspacesController,
+      promptDeletionsController,
     );
 
     const routeMatch = matchPath(method, suffix, routeHandlers);

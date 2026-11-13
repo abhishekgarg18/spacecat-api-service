@@ -8027,6 +8027,154 @@ V2PromptDeletionSummary:
       minimum: 0
       description: Prompts removed when the brand was deactivated.
 
+V2PromptDeletionMarket:
+  type: object
+  description: |
+    The market a deletion event targeted, when known. `geoTargetId` and `languageCode` are each
+    independently nullable - an older or partially-known row may carry one without the other.
+    The parent `market` field (not this schema) is null only when both are absent.
+  additionalProperties: false
+  properties:
+    geoTargetId:
+      type: [integer, 'null']
+      description: Semrush geo-target ID.
+    languageCode:
+      type: [string, 'null']
+      description: Market language code (e.g. "en").
+
+V2PromptDeletionCaller:
+  type: object
+  description: The ledger-recorded caller, with no person-directory resolution.
+  additionalProperties: false
+  required:
+    - callerId
+  properties:
+    callerId:
+      type: [string, 'null']
+      description: Opaque caller identifier recorded on the ledger at deletion time, or null
+        when none was recorded. Never a display name or email.
+
+V2PromptDeletionPagination:
+  type: object
+  additionalProperties: false
+  required:
+    - nextCursor
+  properties:
+    nextCursor:
+      type: [string, 'null']
+      description: Opaque continuation token for the next page, or null on the final/empty page.
+
+V2PromptDeletionEvent:
+  type: object
+  description: |
+    One row of prompt-deletion ledger history. Covers all canonical deletion types and the
+    brand's full history; never carries prompt text (see `V2DeletedPrompt` for that).
+  additionalProperties: false
+  required:
+    - deletedAt
+    - deletionType
+    - reason
+    - note
+    - promptCount
+    - market
+    - deletedBy
+  properties:
+    deletedAt:
+      type: string
+      format: date-time
+      description: Raw ledger deletion timestamp.
+    deletionType:
+      type: string
+      enum: [prompt, market, deactivate]
+    reason:
+      type: [string, 'null']
+      description: User-supplied removal reason, or null when none was given.
+    note:
+      type: [string, 'null']
+      description: User-supplied removal note, or null when none was given.
+    promptCount:
+      type: integer
+      minimum: 0
+    market:
+      oneOf:
+        - type: 'null'
+        - $ref: './schemas.yaml#/V2PromptDeletionMarket'
+    deletedBy:
+      $ref: './schemas.yaml#/V2PromptDeletionCaller'
+
+V2PromptDeletionEventsPage:
+  type: object
+  description: A page of `GET .../prompt-deletions/events`.
+  additionalProperties: false
+  required:
+    - data
+    - pagination
+  properties:
+    data:
+      type: array
+      items:
+        $ref: './schemas.yaml#/V2PromptDeletionEvent'
+    pagination:
+      $ref: './schemas.yaml#/V2PromptDeletionPagination'
+
+V2DeletedPrompt:
+  type: object
+  description: |
+    One retained individual-prompt deletion on or after 2026-10-15T00:00:00Z.
+    Older events are excluded even if text is later imported. Older and textless events
+    remain visible without text in `GET .../prompt-deletions/events`.
+  additionalProperties: false
+  required:
+    - deletedAt
+    - deletionType
+    - reason
+    - note
+    - promptId
+    - promptText
+    - market
+    - deletedBy
+  properties:
+    deletedAt:
+      type: string
+      format: date-time
+      description: Raw ledger deletion timestamp.
+    deletionType:
+      type: string
+      enum: [prompt]
+    reason:
+      type: [string, 'null']
+      description: User-supplied removal reason, or null when none was given.
+    note:
+      type: [string, 'null']
+      description: User-supplied removal note, or null when none was given.
+    promptId:
+      type: string
+      description: Semrush prompt ID.
+    promptText:
+      type: string
+      description: Retained prompt text.
+    market:
+      oneOf:
+        - type: 'null'
+        - $ref: './schemas.yaml#/V2PromptDeletionMarket'
+    deletedBy:
+      $ref: './schemas.yaml#/V2PromptDeletionCaller'
+
+V2DeletedPromptsPage:
+  type: object
+  description: A page of `GET .../prompt-deletions/prompts`.
+  additionalProperties: false
+  required:
+    - data
+    - pagination
+  properties:
+    data:
+      type: array
+      items:
+        $ref: './schemas.yaml#/V2DeletedPrompt'
+    pagination:
+      $ref: './schemas.yaml#/V2PromptDeletionPagination'
+
 CustomerConfigPrompt:
   type: object
   description: A search prompt with category and topic ID references

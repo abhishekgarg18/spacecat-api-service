@@ -192,6 +192,7 @@ export default function getRouteHandlers(
   customViewsController,
   brandSemanticIndexController,
   serenityWorkspacesController,
+  promptDeletionsController,
 ) {
   const staticRoutes = {};
   const dynamicRoutes = {};
@@ -474,6 +475,15 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts': brandsController.listPromptsByBrand,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/stats': brandsController.getPromptStatsByBrand,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions': brandsController.getPromptDeletionSummaryByBrand,
+    // Additive alias (LLMO-9212 Task 3): same handler, same checks, new path. The
+    // route above stays in place for the Task 6 cutover interval; new callers should
+    // use this one.
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/stats': brandsController.getPromptDeletionSummaryByBrand,
+    // Paginated detail reads (LLMO-9212): internal/admin-JWT-only (see
+    // required-capabilities.js / facs-capabilities.js INTERNAL_ROUTES), never the
+    // org-membership "organization read" gate the summary/stats paths above use.
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/events': promptDeletionsController.getPromptDeletionEvents,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/prompt-deletions/prompts': promptDeletionsController.getDeletedPrompts,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts': brandsController.createPromptsByBrand,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': brandsController.getPromptByBrandAndId,
     'PATCH /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': brandsController.updatePromptByBrandAndId,
