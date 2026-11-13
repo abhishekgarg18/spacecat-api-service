@@ -1,3 +1,15 @@
+# [1.952.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.5...v1.952.0) (2026-11-13)
+
+
+### Bug Fixes
+
+* **llmo:** increase CDN routing API timeout to 10s ([#494](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/494)) ([57976de](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/57976deeab2ad47cd28d920e9c79e3ff32c56cbd))
+
+
+### Features
+
+* **site-traffic:** convertingEntries on paid by-url rows and totals (LLMO-8068) ([#473](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/473)) ([2194816](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2194816bd130bd77fca539619a13f3b58cd71952)), closes [Adobe-AEM-Sites/mysticat-architecture#248](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/248) [Adobe-AEM-Sites/mysticat-data-service#234](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/234) [adobe-rnd/llmo-data-retrieval-service#3624](https://github.com/adobe-rnd/llmo-data-retrieval-service/issues/3624) [Adobe-AEM-Sites/experience-success-studio-ui#2570](https://github.com/Adobe-AEM-Sites/experience-success-studio-ui/issues/2570)
+
 ## [1.951.5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.4...v1.951.5) (2026-11-12)
 
 
