@@ -115,7 +115,10 @@ export default function siteTrafficTests(
         'host', 'urlPath', 'pageviews', 'visits', 'sumOfDailyVisitors', 'entries', 'exits',
         'bounces', 'singlePageVisits', 'timeSpent', 'bounceRate', 'carts', 'cartAdditions',
         'cartRemovals', 'cartViews', 'checkouts', 'orders', 'revenue', 'units',
+        'convertingEntries',
       ]);
+      // all-traffic always null: convertingEntries is defined for the paid cut only.
+      rows.forEach((r) => expect(r.convertingEntries).to.equal(null));
     });
 
     it('applies pageSize as the RPC limit', async () => {
@@ -177,6 +180,10 @@ export default function siteTrafficTests(
           daysWithData: 1, firstDate: '2099-01-10', lastDate: '2099-01-10',
         });
         expect(res.body.totals).to.include({ pageviews: 3, entries: 2, bounces: 1 });
+        // Stays null until the pinned data-service image (v5.199.0) has the
+        // converting_entries column AND seedSiteTraffic writes converting_entries.
+        expect(res.body.totals.convertingEntries).to.equal(null);
+        res.body.rows.forEach((r) => expect(r.convertingEntries).to.equal(null));
       });
 
       it('sums non-zero orders and revenue per page and in the paid totals', async () => {

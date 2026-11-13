@@ -127,6 +127,7 @@ function rpcRow(overrides = {}) {
     orders: '2',
     revenue: '199.99',
     units: '6',
+    converting_entries: '4',
     ...overrides,
   };
 }
@@ -454,7 +455,7 @@ describe('llmo-site-traffic by-url', () => {
 
   it('maps every RPC column and coerces PostgREST numeric strings', async () => {
     const client = makeRpcClient({ data: [rpcRow()], error: null });
-    const context = makeContext({ client });
+    const context = makeContext({ client, data: { trafficType: 'paid' } });
 
     const response = await handler(context);
     const body = await response.json();
@@ -481,6 +482,7 @@ describe('llmo-site-traffic by-url', () => {
       orders: 2,
       revenue: 199.99,
       units: 6,
+      convertingEntries: 4,
     }]);
   });
 
@@ -546,16 +548,22 @@ describe('llmo-site-traffic by-url', () => {
           total_bounces: 1090,
           total_orders: '42',
           total_revenue: '1234.56',
+          total_converting_entries: '30',
         }],
         error: null,
       },
     );
-    const context = makeContext({ client });
+    const context = makeContext({ client, data: { trafficType: 'paid' } });
 
     const body = await (await handler(context)).json();
 
     expect(body.totals).to.deep.equal({
-      pageviews: 4335, entries: 2810, bounces: 1090, orders: 42, revenue: 1234.56,
+      pageviews: 4335,
+      entries: 2810,
+      bounces: 1090,
+      orders: 42,
+      revenue: 1234.56,
+      convertingEntries: 30,
     });
   });
 
@@ -570,6 +578,8 @@ describe('llmo-site-traffic by-url', () => {
         total_bounces: 0,
         total_orders: 0,
         total_revenue: 0,
+        // Current data service: NULL for an empty window, never 0.
+        total_converting_entries: null,
       }],
       error: null,
     });
@@ -579,7 +589,12 @@ describe('llmo-site-traffic by-url', () => {
 
     expect(body.coverage).to.deep.equal({ daysWithData: 0, firstDate: null, lastDate: null });
     expect(body.totals).to.deep.equal({
-      pageviews: 0, entries: 0, bounces: 0, orders: 0, revenue: 0,
+      pageviews: 0,
+      entries: 0,
+      bounces: 0,
+      orders: 0,
+      revenue: 0,
+      convertingEntries: null,
     });
     expect(context.log.warn).to.not.have.been.called;
     expect(context.log.debug).to.not.have.been.calledWithMatch(/total_orders/);
@@ -593,7 +608,12 @@ describe('llmo-site-traffic by-url', () => {
     const body = await (await handler(context)).json();
 
     expect(body.totals).to.deep.equal({
-      pageviews: null, entries: null, bounces: null, orders: null, revenue: null,
+      pageviews: null,
+      entries: null,
+      bounces: null,
+      orders: null,
+      revenue: null,
+      convertingEntries: null,
     });
     expect(context.log.warn).to.have.been.calledWithMatch(/total_\* columns/);
   });
@@ -608,7 +628,12 @@ describe('llmo-site-traffic by-url', () => {
     const body = await (await handler(context)).json();
 
     expect(body.totals).to.deep.equal({
-      pageviews: 5, entries: 0, bounces: null, orders: null, revenue: null,
+      pageviews: 5,
+      entries: 0,
+      bounces: null,
+      orders: null,
+      revenue: null,
+      convertingEntries: null,
     });
     expect(context.log.warn).to.have.been.called;
   });
@@ -621,7 +646,12 @@ describe('llmo-site-traffic by-url', () => {
 
     expect(body.coverage).to.deep.equal({ daysWithData: 0, firstDate: null, lastDate: null });
     expect(body.totals).to.deep.equal({
-      pageviews: 0, entries: 0, bounces: 0, orders: 0, revenue: 0,
+      pageviews: 0,
+      entries: 0,
+      bounces: 0,
+      orders: 0,
+      revenue: 0,
+      convertingEntries: null,
     });
   });
 
@@ -637,7 +667,12 @@ describe('llmo-site-traffic by-url', () => {
     const body = await (await handler(context)).json();
 
     expect(body.totals).to.deep.equal({
-      pageviews: 10, entries: 6, bounces: 2, orders: null, revenue: null,
+      pageviews: 10,
+      entries: 6,
+      bounces: 2,
+      orders: null,
+      revenue: null,
+      convertingEntries: null,
     });
     expect(context.log.warn).to.not.have.been.called;
     expect(context.log.debug).to.have.been.calledWithMatch(/total_orders\/total_revenue/);
@@ -662,6 +697,95 @@ describe('llmo-site-traffic by-url', () => {
     expect(body.totals.orders).to.equal(3);
     expect(body.totals.revenue).to.equal(99.95);
     expect(context.log.warn).to.not.have.been.called;
+  });
+
+  it('passes through a null row convertingEntries rather than zero', async () => {
+    const client = makeRpcClient({ data: [rpcRow({ converting_entries: null })], error: null });
+    const body = await (await handler(makeContext({ client }))).json();
+    expect(body.rows[0].convertingEntries).to.equal(null);
+  });
+
+  it('returns null convertingEntries on rows when the RPC predates the column', async () => {
+    const row = rpcRow();
+    delete row.converting_entries;
+    const client = makeRpcClient({ data: [row], error: null });
+    const body = await (await handler(makeContext({ client }))).json();
+    expect(body.rows[0].convertingEntries).to.equal(null);
+    expect(body.rows[0].entries).to.equal(380);
+  });
+
+  const convertingBase = {
+    days_with_data: 1,
+    total_pageviews: 1,
+    total_entries: 1,
+    total_bounces: 0,
+    total_orders: 0,
+    total_revenue: 0,
+  };
+
+  it('returns null totals.convertingEntries when coverage returns an explicit NULL', async () => {
+    const coverage = { ...convertingBase, total_converting_entries: null };
+    const client = makeRpcClient({ data: [], error: null }, { data: [coverage], error: null });
+    const context = makeContext({ client });
+    const body = await (await handler(context)).json();
+    expect(body.totals.convertingEntries).to.equal(null);
+    expect(body.totals.entries).to.equal(1);
+    expect(context.log.warn).to.not.have.been.called;
+    expect(context.log.debug).to.not.have.been.calledWithMatch(/total_converting_entries/);
+  });
+
+  it('returns null totals.convertingEntries and logs debug when coverage omits the column', async () => {
+    const client = makeRpcClient(
+      { data: [], error: null },
+      { data: [convertingBase], error: null },
+    );
+    const context = makeContext({ client });
+    const body = await (await handler(context)).json();
+    expect(body.totals.convertingEntries).to.equal(null);
+    expect(body.totals.entries).to.equal(1);
+    expect(context.log.warn).to.not.have.been.called;
+    expect(context.log.debug).to.have.been.calledWithMatch(/total_converting_entries/);
+  });
+
+  it('keeps a string zero row convertingEntries as 0', async () => {
+    const client = makeRpcClient({ data: [rpcRow({ converting_entries: '0' })], error: null });
+    const body = await (await handler(makeContext({ client, data: { trafficType: 'paid' } }))).json();
+    expect(body.rows[0].convertingEntries).to.equal(0);
+  });
+
+  it('keeps a real zero totals.convertingEntries', async () => {
+    const client = makeRpcClient({ data: [], error: null }, {
+      data: [{
+        days_with_data: 1,
+        total_pageviews: 1,
+        total_entries: 1,
+        total_bounces: 0,
+        total_converting_entries: 0,
+      }],
+      error: null,
+    });
+    const body = await (await handler(makeContext({ client, data: { trafficType: 'paid' } }))).json();
+    expect(body.totals.convertingEntries).to.equal(0);
+  });
+
+  it('nulls convertingEntries on rows and totals for trafficType=all', async () => {
+    const client = makeRpcClient(
+      { data: [rpcRow({ converting_entries: '7' })], error: null },
+      { data: [{ ...convertingBase, total_converting_entries: '9' }], error: null },
+    );
+    const body = await (await handler(makeContext({ client, data: { trafficType: 'all' } }))).json();
+    expect(body.rows[0].convertingEntries).to.equal(null);
+    expect(body.totals.convertingEntries).to.equal(null);
+  });
+
+  it('passes convertingEntries through on rows and totals for trafficType=paid', async () => {
+    const client = makeRpcClient(
+      { data: [rpcRow({ converting_entries: '7' })], error: null },
+      { data: [{ ...convertingBase, total_converting_entries: '9' }], error: null },
+    );
+    const body = await (await handler(makeContext({ client, data: { trafficType: 'paid' } }))).json();
+    expect(body.rows[0].convertingEntries).to.equal(7);
+    expect(body.totals.convertingEntries).to.equal(9);
   });
 
   // -------------------------------------------------------------------------

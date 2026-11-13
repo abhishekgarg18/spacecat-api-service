@@ -208,6 +208,8 @@ export function createSiteTrafficByUrlHandler() {
       log.info(`Site traffic by-url rejected (${sanitizeForLog(q.trafficType ?? q.traffic_type)}): ${trafficType.error}`);
       return badRequest(trafficType.error);
     }
+    // convertingEntries is defined only for the paid cut.
+    const isPaid = trafficType.value === 'paid';
 
     const product = context.pathInfo?.headers?.[X_PRODUCT_HEADER];
     if (!ALLOWED_PRODUCTS.includes(product)) {
@@ -299,13 +301,25 @@ export function createSiteTrafficByUrlHandler() {
       orders: readTotal(coverageRow, 'total_orders'),
       // Revenue may be a decimal: toNumber keeps the fraction.
       revenue: readTotal(coverageRow, 'total_revenue'),
+      // Defined for the paid cut only: any other cut gets null so a diluted
+      // all-traffic value can never reach a client. Deliberately not readTotal:
+      // null (not 0) on an empty window, when not every day was measured, or
+      // when the data service predates the column. A zero would read as a real
+      // 0% conversion rate.
+      convertingEntries: isPaid ? toNumber(coverageRow.total_converting_entries) : null,
     };
     const hasCoverageRow = Boolean(coverageResult.data?.[0]);
-    const { orders, revenue, ...trafficTotals } = totals;
+    const {
+      pageviews, entries, bounces, orders, revenue,
+    } = totals;
+    const trafficTotals = { pageviews, entries, bounces };
     if (hasCoverageRow && Object.values(trafficTotals).includes(null)) {
       log.warn(`Site traffic coverage RPC returned no total_* columns for site ${siteId}; totals are null (data service predates them)`);
-    } else if (hasCoverageRow && (orders === null || revenue === null)) {
-      log.debug(`Site traffic coverage RPC returned no total_orders/total_revenue for site ${siteId}; commerce totals are null`);
+    } else if (hasCoverageRow && (
+      orders === null || revenue === null
+      || !('total_converting_entries' in coverageRow)
+    )) {
+      log.debug(`Site traffic coverage RPC returned no total_orders/total_revenue/total_converting_entries for site ${siteId}; those totals are null`);
     }
 
     return ok({
@@ -331,6 +345,10 @@ export function createSiteTrafficByUrlHandler() {
         host: row.host ?? '',
         urlPath: row.url_path,
         ...mapMetrics(row),
+        // Paid entries whose visit placed an order (paid conversion rate =
+        // convertingEntries / entries). Paid cut only: null for any other
+        // trafficType, and null when not measured; never coerced to 0.
+        convertingEntries: isPaid ? toNumber(row.converting_entries) : null,
       })),
     });
   };

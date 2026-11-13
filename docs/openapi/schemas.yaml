@@ -18917,10 +18917,22 @@ SiteTrafficByUrlRow:
     units:
       type: number
       example: 140
+    convertingEntries:
+      type: [integer, 'null']
+      minimum: 0
+      description: |
+        Paid entries on this landing page whose visit placed an order.
+        Measured for `trafficType=paid` only; always `null` for any other
+        `trafficType` (enforced by the API). Always present. `null` unless every day in the window was measured
+        (or when the data service predates the field), which is distinct from
+        a real zero. Per-page paid conversion rate is
+        `convertingEntries / entries` (on the paid cut).
+      example: 12
   required:
     - host
     - urlPath
     - pageviews
+    - convertingEntries
 
 
 SiteTrafficByDimensionRow:
@@ -19074,7 +19086,8 @@ SiteTrafficTotals:
     gets true site-level figures. `entries` is the site's visit count (each
     visit has one entry page) and `bounces / entries` is the site bounce rate.
     Page-level visits are not summed: a visit counts once on every page it
-    touches. All zero when the window has no data. A total is `null` when
+    touches. All zero when the window has no data, except `convertingEntries`,
+    which is `null` when not measured. A total is `null` when
     the data service does not report it yet (a deployment that predates site
     totals), so it is never confused with a real zero.
   properties:
@@ -19107,12 +19120,24 @@ SiteTrafficTotals:
         `null` when the data service does not report it yet (a deployment
         that predates commerce totals).
       example: 1234.56
+    convertingEntries:
+      type: [integer, 'null']
+      minimum: 0
+      description: |
+        Site total paid entries whose visit placed an order, over the window.
+        Measured for `trafficType=paid` only; always `null` for any other
+        `trafficType` (enforced by the API). Always present. `null` unless every day in the window was measured,
+        for an empty window, or when the data service predates the field;
+        never reported as 0 in those cases. Site paid conversion rate is
+        `convertingEntries / entries` (on the paid cut).
+      example: 30
   required:
     - pageviews
     - entries
     - bounces
     - orders
     - revenue
+    - convertingEntries
 
 SiteTrafficCoverage:
   type: object
