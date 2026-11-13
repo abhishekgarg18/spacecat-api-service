@@ -2160,14 +2160,21 @@ describe('handleRequestBrandClaims (on-demand, LLMO-7263)', () => {
   describe('per-(site, brand) cooldown', () => {
     const OTHER_BRAND = '1c5ee3d5-6d9f-4a4b-8b88-2d3e4f5a6b7c';
     const DAY_MS = 24 * 60 * 60 * 1000;
-    const daysAgo = (n) => new Date(Date.now() - n * DAY_MS).toISOString();
+    const NOW_MS = Date.parse('2026-11-13T12:00:00.000Z');
+    const daysAgo = (n) => new Date(NOW_MS - n * DAY_MS).toISOString();
     const audit = (days, auditResult) => ({
       getAuditedAt: () => daysAgo(days),
       getAuditResult: () => auditResult,
     });
     let allBySiteIdAndAuditType;
+    let clock;
+
+    afterEach(() => {
+      clock.restore();
+    });
 
     beforeEach(() => {
+      clock = sinon.useFakeTimers({ now: NOW_MS, toFake: ['Date'] });
       context.data = { brandId: BRAND };
       allBySiteIdAndAuditType = sandbox.stub().resolves([]);
       context.dataAccess.Audit = { allBySiteIdAndAuditType };
