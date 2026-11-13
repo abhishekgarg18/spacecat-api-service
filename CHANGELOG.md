@@ -1,3 +1,10 @@
+# [1.955.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.954.0...v1.955.0) (2026-11-13)
+
+
+### Features
+
+* add opt-in cached Claims metadata discovery ([#501](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/501)) ([8893f23](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8893f23cd5da3f6123af7f574d965a04c167f151)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.954.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.953.0...v1.954.0) (2026-11-13)
 
 
