@@ -1,3 +1,20 @@
+# [1.953.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.952.0...v1.953.0) (2026-11-13)
+
+
+### Bug Fixes
+
+* bump Tokowaka client to 1.26.3 ([#495](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/495)) ([410e5e4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/410e5e4529e935b256fe69ab6f60e48d1492f488))
+* **deps:** bump spacecat-shared-utils to 1.130.1 for bot-blocker false-positive fix ([#496](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/496)) ([52f7b64](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/52f7b64eaebaac222afb761ccfb9e7535ed8fa88)), closes [Hi#level](https://github.com/Hi/issues/level)
+* flaky brand-claims per-brand cooldown test ([#502](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/502)) ([d98c5a7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d98c5a717bf73138736f36736a9fa84005d466c5)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* **api:** add prompt deletion history and retained details ([#435](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/435)) ([653702a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/653702aa84cea6e3ba2d92da20180696127062dc)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **brand-claims:** accept optional brandId on on-demand request ([#497](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/497)) ([9bb53ee](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9bb53ee21d9019504662c5e07ea9c6402b17f047)), closes [Hi#level](https://github.com/Hi/issues/level)
+* let services read deletion history and fix failing tests ([#500](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/500)) ([6a24c4f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6a24c4fe4d22570cb219eb87c4f49b18d3e9ffa1)), closes [#435](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/435)
+* **serenity:** scope SEO and URL Inspector reads by workspace ([#445](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/445)) ([d6e980c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d6e980c12ae599b87b17d38f0504e1decd2af5ff)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.952.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.951.5...v1.952.0) (2026-11-13)
 
 
