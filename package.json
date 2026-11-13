@@ -106,7 +106,7 @@
     "@adobe-aem-sites/spacecat-shared-slack-client": "1.7.3",
     "@adobe-aem-sites/spacecat-shared-ticket-client": "1.0.5",
     "@adobe-aem-sites/spacecat-shared-tier-client": "1.7.1",
-    "@adobe-aem-sites/spacecat-shared-tokowaka-client": "1.26.2",
+    "@adobe-aem-sites/spacecat-shared-tokowaka-client": "1.26.3",
     "@adobe-aem-sites/spacecat-shared-user-manager-client": "1.5.1",
     "@adobe-aem-sites/spacecat-shared-utils": "1.130.1",
     "@adobe-aem-sites/spacecat-shared-vault-secrets": "1.4.2",
