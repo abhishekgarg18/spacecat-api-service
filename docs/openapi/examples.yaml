@@ -160,6 +160,17 @@ SerenityBrandPresenceLatestInput:
         region: US
         runIds: ['51027322-4e1c-45f5-be9e-82def52f1a27']
 
+SerenityBrandPresenceMetadataInput:
+  summary: Opt-in daily project metadata without native run identity
+  value:
+    available: true
+    date: '2026-11-13'
+    model: search-gpt
+    markets:
+      - geoTargetId: 2840
+        languageCode: en
+        region: US
+
 SerenityBrandPresenceInputAbsent:
   summary: No owned Semrush response history
   value: {available: false}

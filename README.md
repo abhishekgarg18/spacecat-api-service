@@ -180,6 +180,14 @@ uses one Elements call per page, includes live market metadata, and preserves
 unknown/deleted-project rows with `market: null`. Existing page and byte limits
 remain unchanged. See the [feed and rollout contract](docs/serenity.md#brand-claims-response-feed).
 
+Opt-in `latest=true&metadataOnly=true` discovers the latest owned project date
+without downloading answers. It preserves the descriptor's market fields and omits
+all `runIds`. A two-hour S3 snapshot and five-minute warm-index revalidation use
+the existing Enterprise credentials, `SEMRUSH_PROMPT_USAGE_WORKSPACE_ID` execution
+workspace and `S3_BUCKET_NAME`; no new configuration or DynamoDB is needed.
+This daily all-model aggregate may lag responses and is not run-completion proof.
+Default `latest=true` and exact-date acquisition are unchanged.
+
 Admin-key Elements calls forward 429/Retry-After without in-process retries and
 keep a cooldown per warm Lambda environment. No database, infrastructure or flag
 is required; bearer-token retry behavior is unchanged. Requests and local

@@ -34,6 +34,7 @@ function invalidResponse(path) {
 /**
  * Builds the verified brand-wide or one-project, exact-date request for Brand Claims element
  * ba1264b1. The Enterprise OAuth transport sends this payload without a wrapper.
+ * Start/end select the same literal execution date, not a next-day partition boundary.
  */
 export function buildBrandClaimsResponsesPayload({
   projectId,

@@ -117,6 +117,7 @@ import { brandPresenceExecutions } from './seed-data/brand-presence-executions.j
 import {
   brandSemrushProjects,
   brandClaimsEmptyProject,
+  brandClaimsMetadataProject,
   sentimentAnalysisBrandSemrushProject,
   defaultMarketFlatProjects,
 } from './seed-data/brand-semrush-projects.js';
@@ -581,7 +582,7 @@ export async function seedMarketDiscoveryFixture() {
   }
 }
 
-export async function seedBrandClaimsHeadFixture() {
+export async function seedBrandClaimsHeadFixture({ metadataOnly = false } = {}) {
   await seedBrandMarketsFixture();
   await insertRows('brands', [{
     id: BRAND_CLAIMS_EMPTY_BRAND_ID,
@@ -594,7 +595,9 @@ export async function seedBrandClaimsHeadFixture() {
     regions: ['us'],
     updated_by: 'seed',
   }]);
-  await insertRows('brand_to_semrush_projects', [brandClaimsEmptyProject], { asWriter: true });
+  await insertRows('brand_to_semrush_projects', [
+    metadataOnly ? brandClaimsMetadataProject : brandClaimsEmptyProject,
+  ], { asWriter: true });
 }
 
 export async function seedBrandClaimsSnapshotAccessFixture() {

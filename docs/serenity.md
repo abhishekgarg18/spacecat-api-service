@@ -157,6 +157,72 @@ must not interpret a dated read's 404 as authoritative absence of historical inp
 
 ### Latest Claims input
 
+**Opt-in metadata discovery:** append `metadataOnly=true` to `latest=true` to
+avoid downloading responses solely to discover dates/run identity. The descriptor
+is `{available: true, date, model: "search-gpt", markets}` with existing market
+mapping fields but **no top-level or per-market runIds**. Default discovery below
+is unchanged, so the deployed worker continues receiving native IDs until it opts in.
+
+The SEO project aggregate `3e4a4ff3-2c1e-430c-b693-4e4669d0770b` executes in the
+configured `SEMRUSH_PROMPT_USAGE_WORKSPACE_ID` (currently
+`00817fcf-9fd0-4723-837b-34c0ff43620b`), using Enterprise OAuth and the unwrapped
+`filters.typed_simple` request. That execution workspace is not an ownership
+filter. Before selecting anything from its global inventory, match the row's
+`customer_ws_id`, `workspace_id` and `project_id` against the authorized
+organization's parent workspace, resolved brand workspace and live owned mappings.
+Labels are never ownership evidence. Mismatched owners and duplicate project IDs
+fail explicitly; global customer inventory is never returned. Any missing owned
+project returns retryable 503 with `Retry-After` equal to the snapshot's remaining
+lifetime (rounded up to seconds), never partial results or confirmed absence.
+Malformed or duplicate rows with a valid project ID mark only that project
+unusable; selecting it fails with 502, while unrelated owned projects still work.
+Unattributable invalid IDs cannot establish ownership and are counted in a safe
+warning. A malformed aggregate envelope remains a global failure.
+
+The literal `latest_execution_day` selects the exact date (no +1 conversion).
+Take the maximum among owned mapped projects and include only contributing
+markets, in catalog order. Null days on all owned projects confirm absence;
+older non-null dates remain available. The aggregate refreshes daily at 10:00
+Europe/Berlin across all models, so the descriptor's fixed `search-gpt` selects
+the subsequent dated acquisition, not an aggregate model filter or completion
+guarantee. It may lag newer responses and cannot identify rare same-day reruns.
+Provider context:
+https://adobesemrush.slack.com/archives/C0B02FWQYBF/p1794575147913449
+
+A global S3 snapshot under `semrush/claims-project-metadata/v2/` is partitioned
+by Enterprise client/execution workspace/bucket. Provider freshness is **two
+hours**; each warm Lambda retains a project-ID Map and revalidates S3 every
+five minutes. Reading S3 never renews provider freshness. `X-Snapshot-Fetched-At`
+and `X-Snapshot-Fresh-Until` propagate original timestamps on cache-backed
+descriptors, always with `Cache-Control: no-store`. A cold Lambda uses the fresh
+S3 snapshot; a missing/expired snapshot is fetched and persisted. Warm concurrent
+refreshes coalesce; separate Lambdas may independently refresh, without DynamoDB
+or a distributed lease. Failed cache reads/writes, invalid schema/dates and
+provider failures are errors, not false availability or stale-cache fallback.
+Failed refreshes have a separate five-minute warm-Lambda cooldown, overridden by
+a valid upstream retry hint. Errors during that cooldown carry its remaining
+`Retry-After` and perform no S3/provider I/O. Missing-project 503s retain the
+snapshot and do not enter this cooldown or force refresh; S3 reads do not renew
+age, and provider refresh occurs at expiry. The daily upstream build can still
+omit a newly mapped project after a refresh, so retry does not promise completion.
+Cooldown responses retain 503 for cache I/O/non-transport refresh faults, 502 for
+transport/schema/decoded-size faults (including invalid fresh snapshots), and
+429 for provider rate limits. These metadata-only retry headers do not
+change legacy discovery or other Elements routes. Owned-project validation errors
+are separate from refresh failures and do not enter the cooldown.
+The Enterprise transport's existing OAuth-principal cooldown is shared with other
+Enterprise S2S routes; metadata does not bypass it. Valid HTTP-date rate-limit
+hints are converted to remaining whole seconds, like delta-seconds hints.
+Fractional numeric hints round up to whole seconds. Metadata 502s use no-store,
+including owned-project validation failures that have no Retry-After.
+The versioned snapshot persists only project IDs, parent/brand workspace IDs and
+normalized dates (or explicit unusable-project markers), not provider labels or
+usage counts. An expired snapshot is refreshed before indexing its obsolete rows.
+The aggregate alone has a bounded **16 MiB decoded** upstream/snapshot ceiling.
+Existing answer-page ceilings remain unchanged. No new configuration is needed.
+Deploy this additive API first, then opt the worker into metadata discovery;
+dated Mystique acquisition and source-event schema remain unchanged.
+
 `GET .../brand-presence/responses?latest=true` is a no-store, customer-authorized
 discovery request; it cannot be combined with date, market or pagination parameters.
 It returns `{available: true, date, model: "search-gpt", runIds, markets}` for the
@@ -166,7 +232,8 @@ projects, before any consumer sampling. Deleted/unknown/unmapped projects never
 contribute run identity. Confirmed empty histories, no live projects, or a confirmed
 Serenity-disabled owned brand return HTTP 200 `{available: false}` with
 `Cache-Control: no-store`. The inactive-brand case applies only to brand-wide GET
-with exactly `latest=true`, after authentication, organization access, brand ownership,
+with `latest=true` (optionally `metadataOnly=true`), after authentication,
+organization access, brand ownership,
 product/capability checks, and query validation. It does not require a Semrush workspace
 or read project history. A brand flag overrides the organization flag; a successful
 read with no applicable flag or an explicit false confirms inactivity. Unavailable,

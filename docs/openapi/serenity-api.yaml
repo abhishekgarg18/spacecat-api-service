@@ -4246,7 +4246,12 @@ v2-serenity-brand-presence-responses:
     - name: latest
       in: query
       required: false
-      description: GET only. Discover the latest usable owned search-gpt input across history. Must be true and cannot be combined with any other query parameter.
+      description: GET only. Discover the latest owned input across history. Must be true; only metadataOnly=true may accompany it.
+      schema: { type: boolean, enum: [true] }
+    - name: metadataOnly
+      in: query
+      required: false
+      description: GET only, requires latest=true. Use cached owned project metadata instead of downloading answers. Omits all runIds; the daily all-model aggregate is not completion proof.
       schema: { type: boolean, enum: [true] }
   get:
     tags: [serenity]
@@ -4278,7 +4283,7 @@ v2-serenity-brand-presence-responses:
       `{available: false}` when every live owned project history is empty or no
       live projects exist, or when an authenticated, authorized, existing owned
       brand is confirmed Serenity-disabled. The inactive-brand result applies only
-      to brand-wide GET with exactly `latest=true`, after product/capability and
+      to brand-wide GET with `latest=true` (optionally `metadataOnly=true`), after product/capability and
       query validation, and carries `Cache-Control: no-store`. The brand flag
       overrides the org flag; a successful read with no applicable flag or an explicit
       false confirms inactivity. Unavailable, failed, or inconclusive flag reads remain
@@ -4307,6 +4312,40 @@ v2-serenity-brand-presence-responses:
       upstream byte ceiling applies to every call. Errors, missing native identity,
       inconsistent pagination, ownership/configuration gaps and budget exhaustion
       are errors, never `available: false`. HTTP 404 is not a no-history response.
+      Opt-in `latest=true&metadataOnly=true` instead reads project aggregate element
+      `3e4a4ff3` (SEO product), cached globally in S3 with a per-warm-Lambda project
+      index. Only projects matching all three authoritative bindings (organization
+      parent workspace, brand workspace and owned project) can contribute. Missing,
+      duplicate or inconsistent ownership and malformed data are errors, not absence.
+      Malformed/duplicate rows are isolated to the attributable project; selecting
+      an unusable project fails with 502 without blocking unrelated owned projects.
+      This descriptor keeps available/date/model/markets but omits runIds at every
+      level. Its date is the literal latest_execution_day, with no day offset,
+      maximized across owned mapped projects; only markets contributing that date
+      are included. model remains search-gpt for the subsequent dated acquisition,
+      but the aggregate covers all models and refreshes daily at 10:00 Europe/Berlin.
+      It can lag responses and does not guarantee completion or detect rare same-day
+      reruns. Null execution days for all owned projects confirm absence; an old
+      non-null date remains available. Default latest=true and dated acquisition
+      remain unchanged.
+      Provider fetches are fresh for two hours; warm indexes revalidate against S3
+      every five minutes without renewing the original provider fetch timestamp.
+      Cache-backed descriptors include X-Snapshot-Fetched-At and X-Snapshot-Fresh-Until
+      ISO timestamps and remain no-store. Inactive/no-live-project absence does not
+      read the cache or include snapshot headers. Cache and provider failures are
+      explicit errors, never available:false or stale-cache fallback. Metadata
+      mode returns 503 claimsMetadataPending for any missing owned project, with
+      Retry-After equal to the snapshot's remaining lifetime (rounded up to seconds),
+      without partial results, invalidation or a forced provider refresh. Failed
+      refreshes separately enter a 300-second warm cooldown, honoring a valid
+      upstream retry hint; cooldown errors carry remaining Retry-After without I/O:
+      503 claimsMetadataPending for cache I/O/non-transport refresh failures,
+      502 elementsUpstreamError for transport/schema/decoded-size failures
+      (including invalid fresh snapshots), or 429 for upstream rate limits.
+      The daily upstream build can still lack the project after cache expiry.
+      Only this aggregate has a 16 MiB decoded upstream/snapshot limit; answer-page limits
+      remain unchanged. No caller-supplied workspace, project or force-refresh selector
+      is accepted by metadata discovery.
       `rowCount` is the v1 workspace corpus count or the sum of the v2 mapped
       project counts. `nextOffset` is null exactly when the returned page reaches
       that count. Changed counts during v2 page assembly are errors. Source order
@@ -4346,6 +4385,13 @@ v2-serenity-brand-presence-responses:
     responses:
       '200':
         description: Response page or latest-input descriptor retrieved.
+        headers:
+          X-Snapshot-Fetched-At:
+            description: Original provider fetch time, only on cache-backed metadata descriptors.
+            schema: { type: string, format: date-time }
+          X-Snapshot-Fresh-Until:
+            description: Two hours after original provider fetch, never renewed by S3 revalidation.
+            schema: { type: string, format: date-time }
         content:
           application/json:
             schema:
@@ -4353,6 +4399,7 @@ v2-serenity-brand-presence-responses:
                 - $ref: './schemas.yaml#/SerenityBrandPresenceResponseFeed'
                 - $ref: './schemas.yaml#/SerenityBrandPresenceInputAbsent'
                 - $ref: './schemas.yaml#/SerenityBrandPresenceLatestInput'
+                - $ref: './schemas.yaml#/SerenityBrandPresenceMetadataInput'
             examples:
               brand:
                 $ref: './examples.yaml#/SerenityBrandPresenceBrandResponseFeed'
@@ -4360,6 +4407,8 @@ v2-serenity-brand-presence-responses:
                 $ref: './examples.yaml#/SerenityBrandPresenceMarketResponseFeed'
               latest:
                 $ref: './examples.yaml#/SerenityBrandPresenceLatestInput'
+              metadata:
+                $ref: './examples.yaml#/SerenityBrandPresenceMetadataInput'
               noHistory:
                 $ref: './examples.yaml#/SerenityBrandPresenceInputAbsent'
               serenityInactive:
@@ -4368,7 +4417,7 @@ v2-serenity-brand-presence-responses:
       '403': &responseFeedForbidden
         description: Caller lacks access to the organization or brand.
       '404':
-        description: Organization, brand, sub-workspace, or owned market was not found, or brand mode has no live markets. Discovery also returns 404 when live projects exist but none maps to a supported country/language market; this is a configuration gap, not confirmed absence of history. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        description: Organization, brand, sub-workspace, or owned market was not found, or brand mode has no live markets. Discovery also returns 404 when live projects exist but none maps to a supported country/language market; this is a configuration gap, not confirmed absence of history. Outside metadata aggregate refreshes, also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element). A metadata aggregate refresh 404 is a retryable 502, not proof of missing history.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4380,12 +4429,31 @@ v2-serenity-brand-presence-responses:
       '429':
         $ref: './responses.yaml#/semrush-admin-rate-limited'
       '502':
-        description: Upstream request or response validation failed. An upstream 404 is returned as 404 (`elementsNotFound`) instead.
+        description: Upstream request or response validation failed. In metadata mode, transport/schema/decoded-size refresh failures, including an aggregate 404, retain 502 elementsUpstreamError during their cooldown and carry remaining Retry-After. Owned-project validation failures do not enter that cooldown. Outside metadata aggregate refreshes, an upstream 404 is returned as 404 (`elementsNotFound`) instead.
+        headers:
+          Retry-After:
+            description: Metadata mode only. Remaining transport/schema/decoded-size failed-refresh cooldown in whole seconds; absent on owned-project validation failures.
+            schema:
+              type: string
+          Cache-Control:
+            description: Metadata errors use no-store, including owned-project validation failures.
+            schema:
+              type: string
+              enum: [no-store]
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '503':
-        description: Required data access or upstream credential configuration is unavailable.
+        description: Required data access or upstream credential configuration is unavailable, or metadata discovery returns claimsMetadataPending because an owned project is missing or cache I/O/non-transport refresh work failed. Transport/schema/decoded-size refresh failures instead retain 502 (or 429 for rate limits).
+        headers:
+          Retry-After:
+            description: Metadata mode only. Remaining snapshot lifetime for a missing owned project, or remaining cache I/O/non-transport failed-refresh cooldown, in whole seconds. No partial results or forced refresh.
+            schema:
+              type: string
+          Cache-Control:
+            schema:
+              type: string
+              enum: [no-store]
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

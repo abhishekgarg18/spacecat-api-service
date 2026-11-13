@@ -37,6 +37,7 @@ import { ElementsTransportError as MockElementsTransportError } from '../../src/
 import { ElementsTimeoutError } from '../../src/support/elements/timeout-error.js';
 import { PromptRankingsModelsError } from '../../src/support/elements/prompt-rankings-models-error.js';
 import { PromptUsagePendingError } from '../../src/support/elements/prompt-usage-cache.js';
+import { ClaimsMetadataPendingError } from '../../src/support/elements/claims-metadata-cache.js';
 import { EntitlementDenialError } from '../../src/support/entitlement-denial-error.js';
 import { UnauthorizedProductError } from '../../src/support/errors.js';
 
@@ -252,6 +253,8 @@ describe('ElementsController', () => {
   let ElementsController;
   let promptUsageStub;
   let createPromptUsageCacheStub;
+  let claimsMetadataStub;
+  let createClaimsMetadataCacheStub;
   let workspaceQuery;
   let workspaceRows;
   let listViewableResourceIdsStub;
@@ -281,6 +284,9 @@ describe('ElementsController', () => {
       },
       '../../src/support/elements/prompt-usage-cache.js': {
         createPromptUsageCache: (...args) => createPromptUsageCacheStub(...args),
+      },
+      '../../src/support/elements/claims-metadata-cache.js': {
+        createClaimsMetadataCache: (...args) => createClaimsMetadataCacheStub(...args),
       },
       '../../src/support/brands-storage.js': {
         getBrandIdentity: (...args) => getBrandIdentityStub(...args),
@@ -332,6 +338,12 @@ describe('ElementsController', () => {
       freshUntil: '2026-09-09T12:00:00Z',
     });
     createPromptUsageCacheStub = sandbox.stub().returns({ get: promptUsageStub });
+    claimsMetadataStub = sandbox.stub().resolves({
+      projects: [{ projectId: PROJECT_ID_A, date: '2026-11-13' }],
+      fetchedAt: '2026-11-13T13:00:00.000Z',
+      freshUntil: '2026-11-13T15:00:00.000Z',
+    });
+    createClaimsMetadataCacheStub = sandbox.stub().returns({ get: claimsMetadataStub });
     workspaceRows = [
       { id: BRAND_ID, semrush_sub_workspace_id: SUB_WORKSPACE_ID },
       { id: 'other-brand', semrush_sub_workspace_id: 'other-workspace' },
@@ -5510,6 +5522,218 @@ describe('ElementsController', () => {
           projectId: PROJECT_ID_A,
           runIds: ['00000000-0000-4000-8000-000000000001'],
         }],
+      });
+    });
+
+    it('opts into metadata discovery with literal dates, owned scope, no run IDs and original freshness', async () => {
+      const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
+      ctx.s3 = { s3Client: { send: sandbox.stub() } };
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body).to.deep.equal({
+        available: true,
+        date: '2026-11-13',
+        model: 'search-gpt',
+        markets: [{ geoTargetId: 2840, languageCode: 'en', region: 'US' }],
+      });
+      expect(claimsMetadataStub).to.have.been.calledOnceWithExactly({
+        parentWorkspaceId: WORKSPACE_ID,
+        workspaceId: SUB_WORKSPACE_ID,
+        projectIds: [PROJECT_ID_A],
+      });
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+      expect(response.headers.get('x-snapshot-fetched-at')).to.equal('2026-11-13T13:00:00.000Z');
+      expect(response.headers.get('x-snapshot-fresh-until')).to.equal('2026-11-13T15:00:00.000Z');
+      expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+      expect(createElementsServiceStub).not.to.have.been.called;
+      expect(createClaimsMetadataCacheStub.firstCall.args[0].s3).to.equal(ctx.s3.s3Client);
+    });
+
+    it('advertises only mapped markets contributing the latest metadata day', async () => {
+      claimsMetadataStub.resolves({
+        projects: [
+          { projectId: PROJECT_ID_B, date: '2026-11-13' },
+          { projectId: PROJECT_ID_A, date: '2026-11-11' },
+        ],
+        fetchedAt: '2026-11-13T13:00:00.000Z',
+        freshUntil: '2026-11-13T15:00:00.000Z',
+      });
+      const ctx = validContext({
+        url: feedUrl('?latest=true&metadataOnly=true'),
+        brandSemrushProjects: [marketProject(), marketProject({
+          getSemrushProjectId: () => PROJECT_ID_B, getGeoTargetId: () => 2826,
+        })],
+      });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      const body = await response.json();
+      expect(body.date).to.equal('2026-11-13');
+      expect(body.markets).to.have.length(1);
+      expect(body.markets[0].geoTargetId).to.equal(2826);
+      expect(body.markets[0]).not.to.have.property('runIds');
+    });
+
+    it('reports absent metadata only for confirmed owned null history', async () => {
+      claimsMetadataStub.resolves({
+        projects: [{ projectId: PROJECT_ID_A, date: null }],
+        fetchedAt: '2026-11-13T13:00:00.000Z',
+        freshUntil: '2026-11-13T15:00:00.000Z',
+      });
+      const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(await response.json()).to.deep.equal({ available: false });
+    });
+
+    it('keeps metadata errors explicit instead of returning absence', async () => {
+      claimsMetadataStub.rejects(new MockElementsTransportError(502, 'metadata failed'));
+      const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(502);
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+      expect(response.headers.get('retry-after')).to.equal(null);
+      expect(await response.json()).not.to.have.property('available');
+    });
+
+    it('keeps metadata inactive-brand absence independent of workspace and cache configuration', async () => {
+      isSerenityActiveForBrandStub.resolves(false);
+      const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({ available: false });
+      expect(resolveBrandWorkspaceStub).not.to.have.been.called;
+      expect(createClaimsMetadataCacheStub).not.to.have.been.called;
+    });
+
+    it('requires v2 caller workspace proof before reading globally cached metadata', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+      });
+      validateProjectWorkspaceStub.rejects(new ErrorWithStatusCode('Workspace unavailable', 403));
+      const ctx = validContext({
+        url: feedUrl('?latest=true&metadataOnly=true'), promiseToken: 'workspace-proof-token',
+      });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(403);
+      expect(validateProjectWorkspaceStub).to.have.been.calledOnce;
+      expect(createClaimsMetadataCacheStub).not.to.have.been.called;
+    });
+
+    it('admits v2 metadata only after proof and authoritative mapped-project resolution', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+      });
+      const ctx = validContext({
+        url: feedUrl('?latest=true&metadataOnly=true'), promiseToken: 'workspace-proof-token',
+      });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      expect(validateProjectWorkspaceStub).to.have.been.calledOnce;
+      expect(validateProjectWorkspaceStub).to.have.been.calledBefore(claimsMetadataStub);
+      expect(claimsMetadataStub).to.have.been.calledOnceWithExactly({
+        parentWorkspaceId: WORKSPACE_ID, workspaceId: SUB_WORKSPACE_ID, projectIds: [PROJECT_ID_A],
+      });
+      expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+    });
+
+    it('excludes v2 live projects outside the authoritative workspace mapping without cache I/O', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
+      });
+      const ctx = validContext({
+        url: feedUrl('?latest=true&metadataOnly=true'),
+        promiseToken: 'workspace-proof-token',
+        postgrestClient: projectMappingClient([PROJECT_ID_B]),
+      });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({ available: false });
+      expect(validateProjectWorkspaceStub).not.to.have.been.called;
+      expect(createClaimsMetadataCacheStub).not.to.have.been.called;
+      expect(claimsMetadataStub).not.to.have.been.called;
+      expect(createElementsServiceStub).not.to.have.been.called;
+    });
+
+    it('rejects metadata descriptors exceeding the configured outbound limit', async () => {
+      const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
+      const response = await ElementsController(ctx, fakeLog(), {
+        ...ENV, BRAND_CLAIMS_MAX_OUTBOUND_BYTES: '1',
+      }).listResponseFeed(ctx);
+      expect(response.status).to.equal(502);
+      expect(claimsMetadataStub).to.have.been.calledOnce;
+      expect(await response.json()).not.to.have.property('available');
+    });
+
+    it('returns retryable no-store 503 for missing-project or failed-refresh cooldowns', async () => {
+      claimsMetadataStub.rejects(new ClaimsMetadataPendingError('Brand Claims metadata project is not yet available', '7199'));
+      const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(503);
+      expect(response.headers.get('retry-after')).to.equal('7199');
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+      expect(await response.json()).to.deep.equal({
+        error: 'claimsMetadataPending', message: 'Brand Claims metadata project is not yet available',
+      });
+    });
+
+    it('propagates remaining failed-provider cooldown on metadata errors', async () => {
+      claimsMetadataStub.rejects(new MockElementsTransportError(502, 'sanitized failure', undefined, { retryAfter: '299' }));
+      const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(502);
+      expect(response.headers.get('retry-after')).to.equal('299');
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+    });
+
+    it('does not extend cooldown headers to legacy discovery errors', async () => {
+      serviceStub.getLatestResponseFeed.rejects(new MockElementsTransportError(502, 'provider failure', undefined, { retryAfter: '299' }));
+      const ctx = validContext({ url: feedUrl('?latest=true') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(502);
+      expect(response.headers.get('retry-after')).to.equal(null);
+      expect(response.headers.get('cache-control')).to.equal(null);
+      expect(createClaimsMetadataCacheStub).not.to.have.been.called;
+    });
+
+    [
+      ['cache cooldown', () => new MockElementsTransportError(429, 'private provider detail', undefined, { retryAfter: '540' })],
+      ['defensive raw transport rate limit', () => new AdminRateLimitError('540')],
+    ].forEach(([source, error]) => {
+      it(`returns sanitized no-store metadata 429 for a ${source}`, async () => {
+        claimsMetadataStub.rejects(error());
+        const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(429);
+        expect(response.headers.get('retry-after')).to.equal('540');
+        expect(response.headers.get('cache-control')).to.equal('no-store');
+        expect(await response.json()).to.deep.equal({
+          error: 'semrushAdminRateLimited',
+          message: 'Semrush admin-key capacity is temporarily unavailable',
+        });
+        expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+      });
+    });
+
+    it('denies foreign-tenant metadata before cache or provider I/O even with operation permission', async () => {
+      accessControlHasAccessStub.resolves(false);
+      const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(403);
+      expect(createClaimsMetadataCacheStub).not.to.have.been.called;
+      expect(createElementsServiceStub).not.to.have.been.called;
+      expect(createElementsTransportStub).not.to.have.been.called;
+    });
+
+    [
+      '?metadataOnly=true&date=2026-09-07', '?latest=true&metadataOnly=false',
+      '?latest=true&metadataOnly=TRUE', '?latest=true&metadataOnly=true&metadataOnly=true',
+      '?latest=true&metadataOnly=true&date=2026-11-13',
+      '?latest=true&metadataOnly=true&geoTargetId=2840&languageCode=en',
+    ].forEach((query) => {
+      it(`rejects invalid metadata selection before I/O: ${query}`, async () => {
+        const ctx = validContext({ url: feedUrl(query) });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(400);
+        expect(createClaimsMetadataCacheStub).not.to.have.been.called;
       });
     });
 

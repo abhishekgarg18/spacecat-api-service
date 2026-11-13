@@ -29,6 +29,7 @@ import { createFacsSubjectToken } from '../shared/auth.js';
 import { createHttpClient } from '../shared/http-client.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import { enterpriseTokenUrl, enterpriseTokenResponse } from '../shared/enterprise-elements.js';
+import claimsMetadataTests from '../shared/tests/claims-metadata.js';
 import {
   BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, BRAND_CLAIMS_EMPTY_WORKSPACE_ID, NON_EXISTENT_BRAND_ID,
   ORG_1_ID, ORG_2_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID, SERENITY_ORG_PARENT_WS_ID,
@@ -45,6 +46,11 @@ const feedUrl = (brandId, query = 'geoTargetId=2356&languageCode=en&date=2026-09
 );
 const enterpriseDataUrl = 'https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0'
   + `/workspaces/${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}/data`;
+
+claimsMetadataTests(ctx, async () => {
+  await resetPostgres();
+  await seedBrandClaimsHeadFixture({ metadataOnly: true });
+});
 
 function expectBodyless(response, status, count = null) {
   expect(response.status).to.equal(status);

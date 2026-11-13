@@ -29,6 +29,7 @@ import { PromptRankingsModelsError } from '../support/elements/prompt-rankings-m
 import {
   createPromptUsageCache, PromptUsagePendingError,
 } from '../support/elements/prompt-usage-cache.js';
+import { ClaimsMetadataPendingError, createClaimsMetadataCache } from '../support/elements/claims-metadata-cache.js';
 import AdminRateLimitError from '../support/elements/admin-rate-limit-error.js';
 import { elementsRequestLogContext, safeRequestLogContext } from '../support/elements/request-log-context.js';
 import { createElementsService } from '../support/elements/elements-service.js';
@@ -103,7 +104,7 @@ const BRAND_CLAIMS_PAGE_SIZE = 500;
 const BRAND_CLAIMS_MAX_UPSTREAM_BYTES = 8 * 1024 * 1024;
 const BRAND_CLAIMS_MAX_OUTBOUND_BYTES = 5 * 1024 * 1024;
 const BRAND_CLAIMS_QUERY_KEYS = new Set([
-  'geoTargetId', 'languageCode', 'date', 'offset', 'pageSize', 'latest',
+  'geoTargetId', 'languageCode', 'date', 'offset', 'pageSize', 'latest', 'metadataOnly',
 ]);
 // Prompt Rankings' PROMPTS_BY_TOPIC response is every prompt x project row of one model (one
 // call per model for an all-models request, LLMO-9185) for the current AND comparison windows;
@@ -278,6 +279,12 @@ function rateLimitedHeaders(retryAfter) {
 
 function mapError(e, log, reqCtx, onMappedError) {
   const requestContext = reqCtx ?? {};
+  if (e instanceof ClaimsMetadataPendingError) {
+    log.warn('Brand Claims metadata pending');
+    return createResponse({ error: 'claimsMetadataPending', message: e.message }, 503, {
+      'Retry-After': e.retryAfter, 'Cache-Control': 'no-store',
+    });
+  }
   if (e instanceof PromptUsagePendingError) {
     log.warn('Prompt usage snapshot refresh pending');
     return createResponse({ error: 'promptUsagePending', message: e.message }, 503, {
@@ -4739,6 +4746,7 @@ export default function ElementsController(context, log, env) {
    */
   const responseFeed = async (ctx, { method = 'GET' } = {}) => {
     const isHead = method === 'HEAD';
+    let metadataOnly = false;
     try {
       let auth = await authorizeBrandAccess(ctx, { productCode: isHead ? undefined : 'LLMO' });
       if (auth.error) {
@@ -4775,9 +4783,14 @@ export default function ElementsController(context, log, env) {
       const { geoTargetId, languageCode, date } = query;
       const brandScope = geoTargetId === undefined && languageCode === undefined;
       const latest = query.latest === 'true';
+      metadataOnly = query.metadataOnly === 'true';
+      if (query.metadataOnly !== undefined && (!metadataOnly || !latest || isHead)) {
+        return badRequest('metadataOnly=true requires latest=true on brand-wide GET');
+      }
       if (query.latest !== undefined
-        && (!latest || isHead || !brandScope || Object.keys(query).length !== 1)) {
-        return badRequest('latest=true requires brand-wide GET with no other query parameters');
+        && (!latest || isHead || !brandScope
+          || Object.keys(query).some((key) => !['latest', 'metadataOnly'].includes(key)))) {
+        return badRequest('latest=true requires brand-wide GET with only optional metadataOnly=true');
       }
       if ((geoTargetId === undefined) !== (languageCode === undefined)) {
         return badRequest('geoTargetId and languageCode must be provided together');
@@ -4915,12 +4928,53 @@ export default function ElementsController(context, log, env) {
           'X-Snapshot-Fetched-At': snapshot.fetchedAt,
         });
       }
-      const service = await buildService(ctx, { enterpriseBrandClaims: true });
       if (latest) {
         const selectedProjects = discoveryProjects;
         if (selectedProjects.some((owned) => !hasText(owned.semrushProjectId))) {
           throw new ElementsTransportError(502, 'Brand Claims discovery requires owned project identifiers');
         }
+        if (metadataOnly) {
+          await validateWorkspaceTarget(ctx);
+          const target = projectWorkspaceTargets.get(ctx);
+          // Project mappings and both workspace bindings are server-resolved, never selectors.
+          if (target?.serenityV2 && selectedProjects.some((owned) => (
+            !target.mappedProjectIds.includes(owned.semrushProjectId.toLowerCase())
+          ))) {
+            throw new ElementsTransportError(502, 'Brand Claims metadata project workspace is inconsistent');
+          }
+          const snapshot = await createClaimsMetadataCache({
+            env, log, s3: ctx.s3?.s3Client,
+          }).get({
+            parentWorkspaceId: target?.parentWorkspaceId,
+            workspaceId,
+            projectIds: selectedProjects.map((owned) => owned.semrushProjectId),
+          });
+          const dateOfLatest = snapshot.projects.map((project) => project.date)
+            .filter(Boolean).sort().at(-1);
+          const contributing = new Set(snapshot.projects
+            .filter((project) => project.date === dateOfLatest)
+            .map((project) => project.projectId));
+          // Daily 10:00 Europe/Berlin, all models: visibility hint, not run completion.
+          // https://adobesemrush.slack.com/archives/C0B02FWQYBF/p1794575147913449
+          const descriptor = dateOfLatest ? {
+            available: true,
+            date: dateOfLatest,
+            model: 'search-gpt',
+            markets: markets.filter((market) => selectedProjects.some((project) => (
+              findMarket(project) === market
+              && contributing.has(project.semrushProjectId.toLowerCase())
+            ))),
+          } : { available: false };
+          if (new TextEncoder().encode(JSON.stringify(descriptor)).byteLength > maxOutboundBytes) {
+            throw new ElementsTransportError(502, 'Brand Claims input descriptor exceeds outbound byte limit');
+          }
+          return ok(descriptor, {
+            'Cache-Control': 'no-store',
+            'X-Snapshot-Fetched-At': snapshot.fetchedAt,
+            'X-Snapshot-Fresh-Until': snapshot.freshUntil,
+          });
+        }
+        const service = await buildService(ctx, { enterpriseBrandClaims: true });
         const selected = await service.getLatestResponseFeed(workspaceId, {
           projectIds: selectedProjects.map((owned) => owned.semrushProjectId),
           maxUpstreamBytes,
@@ -4947,6 +5001,7 @@ export default function ElementsController(context, log, env) {
           'Cache-Control': 'no-store',
         });
       }
+      const service = await buildService(ctx, { enterpriseBrandClaims: true });
       const project = matches[0];
       // V1 may read its exclusive workspace; v2 must restrict the feed to mapped projects.
       const result = await service.getResponseFeed(workspaceId, {
@@ -5014,7 +5069,14 @@ export default function ElementsController(context, log, env) {
           );
         }
       }
-      return mapError(e, log, brandClaimsReqCtx(ctx));
+      const response = mapError(e, log, brandClaimsReqCtx(ctx));
+      if (metadataOnly) {
+        response.headers.set('Cache-Control', 'no-store');
+      }
+      if (metadataOnly && e instanceof ElementsTransportError && e.retryAfter) {
+        response.headers.set('Retry-After', e.retryAfter);
+      }
+      return response;
     }
   };
 

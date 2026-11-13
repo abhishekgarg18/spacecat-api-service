@@ -13,6 +13,7 @@
 import {
   BRAND_1_ID,
   BRAND_CLAIMS_EMPTY_BRAND_ID,
+  BRAND_CLAIMS_METADATA_PROJECT_ID,
   FLAT_MODE_BRAND_ID,
   SERENITY_MOCK_PROJECT_ID,
 } from '../../shared/seed-ids.js';
@@ -94,4 +95,9 @@ export const brandClaimsEmptyProject = {
   language: 'en',
   deleted_at: null,
   updated_by: 'seed',
+};
+
+export const brandClaimsMetadataProject = {
+  ...brandClaimsEmptyProject,
+  semrush_project_id: BRAND_CLAIMS_METADATA_PROJECT_ID,
 };

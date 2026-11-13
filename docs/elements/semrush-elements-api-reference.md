@@ -662,6 +662,16 @@ HEAD uses the existing prompt-usage snapshot instead of this element; its refres
 uses the same Enterprise OAuth credentials with product `seo`. See [Serenity architecture](../serenity.md#architecture) for token
 lifetime, timeout and failure behavior.
 
+Opt-in `latest=true&metadataOnly=true` uses global SEO project aggregate
+`3e4a4ff3-2c1e-430c-b693-4e4669d0770b` instead. It uses the same Enterprise
+credentials and bare `{filters: {typed_simple: {}}}` body in the existing configured
+`SEMRUSH_PROMPT_USAGE_WORKSPACE_ID`. A two-hour S3 snapshot and five-minute warm
+project-index revalidation need no new environment variables or DynamoDB table.
+Only that aggregate permits 16 MiB decoded responses. Organization parent,
+brand workspace and owned project bindings must all match before projection;
+the daily all-model date is literal, can lag responses and carries no run IDs.
+See [metadata discovery](../serenity.md#latest-claims-input) for freshness and failure semantics.
+
 ### S2S Elements Access
 
 An S2S consumer holding the `brand:read` capability can call the corresponding Elements/brand-presence routes, like a regular user — there is no dedicated cross-tenant capability (no `organization:readAll`/`brand:readAll`) for this feature. Authorization works in two layers:

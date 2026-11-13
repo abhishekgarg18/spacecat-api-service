@@ -2148,7 +2148,8 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(pathItem).to.exist;
     const common = pathItem.parameters;
     expect(common.map(({ name, in: location }) => `${location}:${name}`)).to.deep.equal([
-      'path:spaceCatId', 'path:brandId', 'query:geoTargetId', 'query:languageCode', 'query:date', 'query:latest',
+      'path:spaceCatId', 'path:brandId', 'query:geoTargetId', 'query:languageCode', 'query:date',
+      'query:latest', 'query:metadataOnly',
     ]);
     common.forEach((parameter) => expect(parameter.required, parameter.name)
       .to.equal(['spaceCatId', 'brandId'].includes(parameter.name)));
@@ -2158,9 +2159,19 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(common[3].schema).to.deep.equal({ type: 'string', minLength: 1 });
     expect(common[4].schema).to.deep.equal({ type: 'string', format: 'date' });
     expect(common[5].schema).to.deep.equal({ type: 'boolean', enum: [true] });
+    expect(common[6].schema).to.deep.equal({ type: 'boolean', enum: [true] });
 
     const { get, head } = pathItem;
     expect(get.operationId).to.equal('listSerenityBrandPresenceResponses');
+    [429, 502, 503].forEach((status) => {
+      expect(get.responses[status].headers['Retry-After'].schema.type).to.equal('string');
+      expect(get.responses[status].headers['Cache-Control'].schema.enum).to.deep.equal(['no-store']);
+    });
+    ['X-Snapshot-Fetched-At', 'X-Snapshot-Fresh-Until'].forEach((name) => {
+      expect(get.responses['200'].headers[name].schema).to.deep.equal({
+        type: 'string', format: 'date-time',
+      });
+    });
     expect(head.operationId).to.equal('headSerenityBrandPresenceResponses');
     expect(get.security).to.deep.equal([{ session_token: [] }]);
     expect(head.security).to.deep.equal(get.security);
