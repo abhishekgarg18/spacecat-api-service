@@ -6359,6 +6359,51 @@ describe('Brands Controller', () => {
       expect(send).to.not.have.been.called;
     });
 
+    describe('brand lookup on the writer', () => {
+      let createWriter;
+      let WriterController;
+      before(async () => {
+        ({ default: WriterController } = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/data-access.js': {
+            createWriterPostgrestClient: (...args) => createWriter(...args),
+          },
+        }));
+      });
+
+      it('finds a brand the reader does not have yet on the writer', async () => {
+        const writer = postgrestWithBrand({
+          id: BRAND_UUID, name: 'Lovesac', site_id: null, status: 'active',
+        });
+        createWriter = () => writer;
+        mockDataAccess.services.postgrestClient = postgrestWithBrand(null);
+        brandsController = WriterController(context, loggerStub, mockEnv);
+        send.resolves({});
+
+        const response = await call('putBrandDocumentForOrg', { name: 'brand' }, {
+          data: { content: '# Lovesac' },
+        });
+
+        expect(response.status).to.equal(200);
+        expect(send.firstCall.args[0].input.Key).to.equal(`${PREFIX}brand.md`);
+      });
+
+      it('returns 503 without reading the reader or S3 when no writer client can be built', async () => {
+        ({ createWriterPostgrestClient: createWriter } = await import('../../src/support/data-access.js'));
+        const reader = mockDataAccess.services.postgrestClient;
+        brandsController = WriterController(context, loggerStub, mockEnv);
+
+        // `call` passes `env: {}`, so the real factory has no POSTGREST_URL to route to.
+        const response = await call('putBrandDocumentForOrg', { name: 'brand' }, {
+          data: { content: '# Lovesac' },
+        });
+
+        expect(response.status).to.equal(503);
+        expect((await response.json()).code).to.equal('shared_site_admission_unavailable');
+        expect(reader.from).to.not.have.been.called;
+        expect(send).to.not.have.been.called;
+      });
+    });
+
     it('returns 500 when S3 fails', async () => {
       send.rejects(new Error('AccessDenied'));
 

@@ -2545,10 +2545,12 @@ function BrandsController(ctx, log, env) {
       return { refused: unavailable };
     }
 
+    // On the writer: the browser writes a brand's file right after creating it, and a lagging
+    // reader would 404 the new brand.
     const brand = await getBrandIdentity(
       spaceCatId,
       brandId,
-      context.dataAccess.services.postgrestClient,
+      createWriterPostgrestClient(context, log),
     );
     if (!brand || brand.status === 'deleted') {
       return { refused: notFound(`Brand not found: ${brandId}`) };
