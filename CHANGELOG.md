@@ -1,3 +1,10 @@
+# [1.956.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.955.1...v1.956.0) (2026-11-14)
+
+
+### Features
+
+* **feature-flags:** add flag-independent authorization (LLMO-9627) ([#509](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/509)) ([dfd06d0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/dfd06d0f58c715428fc1017e6aa2a2e63a97332c)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.955.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.955.0...v1.955.1) (2026-11-13)
 
 
