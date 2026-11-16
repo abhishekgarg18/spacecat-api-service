@@ -1,3 +1,10 @@
+## [1.959.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.959.0...v1.959.1) (2026-11-16)
+
+
+### Bug Fixes
+
+* **brands:** hand first-market promise rotation to generation worker (LLMO-8700) ([#431](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/431)) ([9f6d6bd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9f6d6bdd86377a68a6cbab9647cab45de78d7f5c)), closes [Hi#level](https://github.com/Hi/issues/level) [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 # [1.959.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.958.1...v1.959.0) (2026-11-16)
 
 
