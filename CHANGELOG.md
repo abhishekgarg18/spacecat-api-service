@@ -1,3 +1,10 @@
+## [1.958.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.958.0...v1.958.1) (2026-11-16)
+
+
+### Bug Fixes
+
+* **serenity:** bound starter checkpoint CAS requests (LLMO-8700) ([#424](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/424)) ([cbbc5c6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/cbbc5c6bff98f5dbbca0486f8b57d8eb6b77b1f6)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity) [Hi#level](https://github.com/Hi/issues/level) [#216](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/216) [#216](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/216)
+
 # [1.958.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.957.0...v1.958.0) (2026-11-16)
 
 
