@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
@@ -76,5 +77,69 @@ describe('Bare brand create is asynchronous (LLMO-8443)', function asyncCreateSu
     expect(response.body.message).to.match(/x-promise-audience: semrush/);
     expect(await rows(`brands?organization_id=eq.${ORG_1_ID}&name=eq.${encodeURIComponent(name)}`))
       .to.have.length(0);
+  });
+});
+
+// LLMO-8700: a create with an initial market and async generation exchanges the caller's
+// promise once, before anything is provisioned or saved. Both rejections must leave no brand.
+describe('First-market create promise handoff (LLMO-8700)', function firstMarketSuite() {
+  this.timeout(60000);
+  let sandbox;
+  let previousFlag;
+
+  beforeEach(async () => {
+    await resetPostgres();
+    sandbox = sinon.createSandbox();
+    previousFlag = process.env.SERENITY_ASYNC_PROMPT_GEN;
+    process.env.SERENITY_ASYNC_PROMPT_GEN = 'true';
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+    if (previousFlag === undefined) {
+      delete process.env.SERENITY_ASYNC_PROMPT_GEN;
+    } else {
+      process.env.SERENITY_ASYNC_PROMPT_GEN = previousFlag;
+    }
+  });
+
+  const PROMISE = { 'x-promise-token': encodeURIComponent('it-first-market promise/token') };
+  const firstMarketBody = (name) => ({
+    name,
+    status: 'active',
+    urls: [{ value: `https://first-market-${randomUUID()}.example` }],
+    semrushMarket: { market: 'us', languageCode: 'en' },
+    semrushModelIds: ['chatgpt'],
+    generatePrompts: true,
+  });
+  const brandRows = (name) => rows(
+    `brands?organization_id=eq.${ORG_1_ID}&name=eq.${encodeURIComponent(name)}`,
+  );
+
+  it('answers 400 for a promise without the semrush audience and writes NO brand row', async () => {
+    const createFrom = sandbox.spy(ImsPromiseClient, 'createFrom');
+    const name = `First Market No Audience ${randomUUID()}`;
+    const response = await ctx.httpClient.admin.post(BASE, firstMarketBody(name), PROMISE);
+    expect(response.status, JSON.stringify(response.body)).to.equal(400);
+    expect(response.body.message).to.equal(
+      'Async prompt generation requires the x-promise-audience: semrush header',
+    );
+    expect(createFrom).to.not.have.been.called;
+    expect(await brandRows(name)).to.have.length(0);
+  });
+
+  it('answers 401 when the promise exchange fails and writes NO brand row', async () => {
+    const exchangeToken = sandbox.stub().rejects(new Error('invalid_grant'));
+    sandbox.stub(ImsPromiseClient, 'createFrom').returns({ exchangeToken });
+    const name = `First Market Bad Promise ${randomUUID()}`;
+    const response = await ctx.httpClient.admin.post(
+      BASE,
+      firstMarketBody(name),
+      { ...PROMISE, ...SEMRUSH_AUDIENCE },
+    );
+    expect(response.status, JSON.stringify(response.body)).to.equal(401);
+    expect(response.body.message).to.equal('Invalid or expired promise token');
+    expect(exchangeToken).to.have.been.calledOnceWith('it-first-market promise/token');
+    expect(await brandRows(name)).to.have.length(0);
   });
 });

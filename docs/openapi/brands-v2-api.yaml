@@ -280,6 +280,17 @@ v2-brands-for-org:
                     jobStatus: { type: string, enum: [IN_PROGRESS] }
       '400':
         $ref: './responses.yaml#/400'
+        description: |
+          Invalid request. With async prompt generation enabled, a create that
+          provisions its first market with `generatePrompts: true` and forwards an
+          `x-promise-token` also requires `x-promise-audience: semrush`: the promise
+          is exchanged once and its rotated token backs that market's generation
+          worker. This is rejected before anything is provisioned or saved.
+      '401':
+        description: |
+          Upstream authorization failed for a Semrush-mode create: the request
+          carried no usable IMS user token, or its `x-promise-token` could not be
+          exchanged (invalid or expired). Nothing is provisioned or saved.
       '403':
         description: |
           Forbidden. Either the user does not have access to this organization, OR

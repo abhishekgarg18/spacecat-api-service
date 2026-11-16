@@ -16,6 +16,7 @@ import OrganizationSchema from '@adobe-aem-sites/spacecat-shared-data-access/src
 import SiteSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/site.schema.js';
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
+import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 
 import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
@@ -12531,6 +12532,218 @@ describe('Brands Controller', () => {
           expect(response.status).to.equal(201);
           expect(provisionStub.firstCall.args[1].generateTopics).to.equal(true);
           expect(enqueueStub).to.not.have.been.called;
+        });
+      });
+
+      describe('first-market generation promise handoff (LLMO-8700)', () => {
+        const PROMISE_HEADERS = { 'x-promise-token': 'incoming-promise' };
+        let exchangeToken;
+        let mintFromBearer;
+        let createImsClient;
+        let provision;
+        let upsert;
+        let enqueue;
+
+        beforeEach(() => {
+          exchangeToken = provisioningSandbox.stub().resolves({
+            access_token: 'semrush-access-1',
+            promise_token: 'rotated-promise-1',
+            promise_token_expires_in: 3600,
+            token_type: 'promise_token',
+          });
+          mintFromBearer = provisioningSandbox.stub().rejects(new Error('must not mint from the request bearer'));
+          createImsClient = provisioningSandbox.stub(ImsPromiseClient, 'createFrom').returns({
+            exchangeToken, getPromiseToken: mintFromBearer,
+          });
+          provision = provisioningSandbox.stub().resolves({
+            semrushSubWorkspaceId: 'ws-1', projectId: 'proj-1', geoTargetId: 2840, languageCode: 'en',
+          });
+          upsert = provisioningSandbox.stub().resolves({ id: 'forced-id', name: 'New Brand' });
+          enqueue = provisioningSandbox.stub().resolves({ jobId: 'gen-1', status: 'provisioning', reused: false });
+        });
+
+        // The default context authenticates with a SpaceCat session JWT, which IMS cannot exchange.
+        const createRequest = ({ headers = {}, data = {}, ...overrides } = {}) => ({
+          ...context,
+          env: { SEMRUSH_PROJECTS_BASE_URL: 'https://gw.example' },
+          pathInfo: { headers: { ...context.pathInfo.headers, ...headers } },
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { ...semrushData, generatePrompts: true, ...data },
+          dataAccess: mockDataAccess,
+          ...overrides,
+        });
+
+        [
+          {
+            label: 'with a token type',
+            tokenType: 'promise_token',
+            expected: { promise_token: 'rotated-promise-1', expires_in: 3600, token_type: 'promise_token' },
+          },
+          {
+            label: 'without a token type',
+            tokenType: undefined,
+            expected: { promise_token: 'rotated-promise-1', expires_in: 3600 },
+          },
+        ].forEach(({ label, tokenType, expected }) => {
+          it(`exchanges the session caller's promise once and hands the rotation to the worker (${label})`, async () => {
+            exchangeToken.resolves({
+              access_token: 'semrush-access-1',
+              promise_token: 'rotated-promise-1',
+              promise_token_expires_in: 3600,
+              ...(tokenType ? { token_type: tokenType } : {}),
+            });
+            const controller = await buildController({
+              provisionBrandSubworkspace: provision,
+              upsertBrand: upsert,
+              maybeEnqueueMarketGeneration: enqueue,
+            });
+
+            const response = await controller.createBrandForOrg(createRequest({
+              headers: PROMISE_HEADERS,
+            }));
+
+            expect(response.status).to.equal(201);
+            expect(createImsClient).to.have.been.calledOnce;
+            expect(createImsClient.firstCall.args[1])
+              .to.equal(ImsPromiseClient.CLIENT_TYPE.CONSUMER);
+            expect(createImsClient.firstCall.args[2]).to.deep.equal({
+              pair: ImsPromiseClient.PROMISE_PAIR.SEMRUSH,
+            });
+            expect(exchangeToken).to.have.been.calledOnce;
+            expect(exchangeToken.firstCall.args[0]).to.equal('incoming-promise');
+            expect(exchangeToken).to.have.been.calledBefore(provision);
+            expect(provision.firstCall.args[1].imsToken).to.equal('semrush-access-1');
+            expect(enqueue).to.have.been.calledOnce;
+            expect(enqueue.firstCall.args[1].producerParams.promiseToken).to.deep.equal(expected);
+            expect(mintFromBearer).to.not.have.been.called;
+            expect((await response.json()).promptGeneration).to.deep.equal({
+              jobId: 'gen-1', status: 'provisioning', reused: false,
+            });
+          });
+        });
+
+        it('passes the admitted base site to generation and enqueues only after the brand row is persisted', async () => {
+          const baseSiteId = 'b2222222-2222-4222-b222-222222222222';
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            upsertBrand: upsert,
+            maybeEnqueueMarketGeneration: enqueue,
+          });
+
+          const response = await controller.createBrandForOrg(createRequest({
+            headers: PROMISE_HEADERS,
+            data: { baseSiteId },
+          }));
+
+          expect(response.status).to.equal(201);
+          expect(enqueue).to.have.been.calledOnce;
+          expect(enqueue.firstCall.args[1].producerParams.siteId).to.equal(baseSiteId);
+          expect(enqueue).to.have.been.calledAfter(upsert);
+        });
+
+        it('enqueues no generation when the brand upsert fails after provisioning', async () => {
+          upsert.rejects(new Error('brand write failed'));
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            upsertBrand: upsert,
+            maybeEnqueueMarketGeneration: enqueue,
+          });
+
+          const response = await controller.createBrandForOrg(createRequest({
+            headers: PROMISE_HEADERS,
+          }));
+
+          expect(response.status).to.equal(500);
+          expect(provision).to.have.been.calledOnce;
+          expect(upsert).to.have.been.calledOnce;
+          expect(enqueue).to.not.have.been.called;
+        });
+
+        it('rejects a default-audience promise with 400 before provisioning or persistence', async () => {
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            upsertBrand: upsert,
+            maybeEnqueueMarketGeneration: enqueue,
+          });
+
+          const response = await controller.createBrandForOrg(createRequest({
+            headers: { ...PROMISE_HEADERS, 'x-promise-audience': undefined },
+          }));
+
+          expect(response.status).to.equal(400);
+          expect((await response.json()).message).to.equal(
+            'Async prompt generation requires the x-promise-audience: semrush header',
+          );
+          for (const effect of [createImsClient, provision, upsert, enqueue]) {
+            expect(effect).to.not.have.been.called;
+          }
+        });
+
+        it('returns 401 without provisioning when the promise exchange fails', async () => {
+          exchangeToken.rejects(new Error('invalid_grant'));
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            upsertBrand: upsert,
+            maybeEnqueueMarketGeneration: enqueue,
+          });
+
+          const response = await controller.createBrandForOrg(createRequest({
+            headers: PROMISE_HEADERS,
+          }));
+
+          expect(response.status).to.equal(401);
+          expect((await response.json()).message).to.equal('Invalid or expired promise token');
+          expect(exchangeToken).to.have.been.calledOnce;
+          for (const effect of [provision, upsert, enqueue]) {
+            expect(effect).to.not.have.been.called;
+          }
+          expect(loggerStub.error).to.have.been.calledWith(
+            'brands: promise token exchange failed',
+            { error: 'invalid_grant' },
+          );
+        });
+
+        [
+          { label: 'generatePrompts is false', asyncFlagOn: true, generatePrompts: false },
+          { label: 'async generation is disabled', asyncFlagOn: false, generatePrompts: true },
+        ].forEach(({ label, asyncFlagOn, generatePrompts }) => {
+          it(`leaves the promise to provisioning when ${label}`, async () => {
+            const controller = await buildController({
+              provisionBrandSubworkspace: provision,
+              upsertBrand: upsert,
+              ...(asyncFlagOn ? { maybeEnqueueMarketGeneration: enqueue } : {}),
+            });
+
+            const response = await controller.createBrandForOrg(createRequest({
+              headers: PROMISE_HEADERS,
+              data: { generatePrompts },
+            }));
+
+            expect(response.status).to.equal(201);
+            expect(createImsClient).to.not.have.been.called;
+            expect(provision.firstCall.args[1].imsToken).to.not.be.a('string');
+            expect(provision.firstCall.args[1].generateTopics).to.equal(generatePrompts);
+            expect(enqueue).to.not.have.been.called;
+          });
+        });
+
+        it('keeps the IMS-bearer path minting in the producer when no promise is sent', async () => {
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            upsertBrand: upsert,
+            maybeEnqueueMarketGeneration: enqueue,
+          });
+
+          const response = await controller.createBrandForOrg(createRequest({
+            headers: { authorization: 'Bearer ims-user-token' },
+            attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+          }));
+
+          expect(response.status).to.equal(201);
+          expect(createImsClient).to.not.have.been.called;
+          expect(provision.firstCall.args[1].imsToken).to.not.be.a('string');
+          expect(enqueue).to.have.been.calledOnce;
+          expect(enqueue.firstCall.args[1].producerParams.promiseToken).to.equal(undefined);
         });
       });
 

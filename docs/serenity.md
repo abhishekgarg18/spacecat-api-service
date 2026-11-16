@@ -863,6 +863,24 @@ Successful market creation stays successful when generation is blocked.
 Generation requests and delivered starter batches are capped at forty prompts.
 No recurring schedule is created.
 
+### Initial market on brand create
+
+`POST /v2/orgs/{spaceCatId}/brands` with `semrushMarket` and `generatePrompts: true`
+provisions the brand's first market and, with async generation enabled, enqueues its
+starter generation. A caller authenticated with a SpaceCat session sends a fresh,
+isolated promise token in `x-promise-token` together with `x-promise-audience: semrush`.
+The API exchanges that promise exactly once: the access token serves provisioning and
+the generation admission reads, and the rotated promise token is handed to the new
+generation worker. It never mints a worker credential from the session bearer. A
+promise without the Semrush audience is rejected with 400, and a failed exchange with
+401, before anything is provisioned or saved. Without a promise token the caller must
+be IMS-authenticated, and the producer mints the worker's token from that bearer as
+before. When async generation is disabled or `generatePrompts` is false, provisioning
+resolves the token itself and no worker is created. The generation is enqueued only
+after the brand row and its project mapping are saved, so a failed brand write leaves
+no queued worker or reserved starter operation behind. Additional markets are created
+separately and are not covered by this handoff.
+
 ### Recover an existing market
 
 Use an authorized SpaceCat session with positive LLMO configure access and a fresh,

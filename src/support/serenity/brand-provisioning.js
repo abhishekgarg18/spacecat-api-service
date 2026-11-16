@@ -93,6 +93,11 @@ export const MAX_TOPICS_ON_CREATE = 5;
  *   ms), computed once at controller entry and threaded down so intent
  *   classification budgets against the true request start (serenity-docs#32);
  *   defaults to a fresh {@link computeWriteDeadline} for direct/test callers.
+ * @param {string|null} [params.imsToken] - IMS access token the caller already obtained by
+ *   exchanging the request's promise token. The exchange consumes that promise, so a caller
+ *   that keeps its rotation for a generation worker passes the access token here instead of
+ *   letting provisioning exchange the spent promise again. Omitted/null resolves the token
+ *   from the request as before.
  * @param {object} [log]
  * @returns {Promise<{
  *   semrushSubWorkspaceId: string,
@@ -120,6 +125,7 @@ export async function provisionBrandSubworkspace(context, {
   spaceCatId, brandId, brandName, market, languageCode, brandDomain, primaryUrl = null,
   modelIds = [], brandAliases = [], brandUrlSources = null, competitors = [],
   generateTopics = true, writeDeadline = computeWriteDeadline(),
+  imsToken: preResolvedImsToken = null,
 }, log = console) {
   if (!hasText(brandName)) {
     throw new ErrorWithStatusCode('brandName is required for Semrush provisioning', 400);
@@ -148,7 +154,8 @@ export async function provisionBrandSubworkspace(context, {
   // S2S-reachable, so prefer an x-promise-token exchange (same as serenity.js/
   // elements.js) and otherwise fall back to strict IMS-bearer forwarding,
   // 401ing a non-IMS bearer before it can be proxied upstream.
-  const imsToken = await resolveSemrushImsToken(context, log, 'brand-provisioning');
+  const imsToken = preResolvedImsToken
+    || await resolveSemrushImsToken(context, log, 'brand-provisioning');
   const transport = createSerenityTransport({ env: context.env, imsToken });
 
   // LLMO-6554: this is always the brand's FIRST-EVER market (the sub-workspace is

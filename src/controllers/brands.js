@@ -33,6 +33,7 @@ import {
 
 import {
   ErrorWithStatusCode, getImsUserToken, resolveCallerImsUserId, resolveSemrushImsToken,
+  exchangePromiseTokenResponse,
   getRawPromiseToken,
   resolvePromisePair,
 } from '../support/utils.js';
@@ -3607,6 +3608,9 @@ function BrandsController(ctx, log, env) {
       const asyncGenBrand = isAsyncPromptGenEnabled(context.env) && generatePrompts;
       // Collected below when async generation is enqueued, merged into the 201 body.
       let brandPromptGeneration = null;
+      // Producer params for the initial market, prepared during provisioning but enqueued only
+      // after the brand row and its project mapping are persisted (see below).
+      let initialMarketGeneration = null;
       let brandPublishPending = false;
       // Semrush-mode detection (LLMO-6405). Mode is the ORG's serenity rollout flag,
       // NOT the create body: market-scoped inputs (market, AI models, generate-prompts)
@@ -3723,6 +3727,36 @@ function BrandsController(ctx, log, env) {
             earnedContent: brandData.earnedContent,
           };
           provisionedBrandId = preparedBinding.candidateId;
+          // Async generation gives the initial market's worker its own promise token. The
+          // incoming promise is consumed by its first exchange, so exchange it ONCE here: the
+          // access token serves provisioning and the seed read, the rotation backs the worker.
+          // Without a promise token the caller must be IMS-authenticated and the producer
+          // mints from that bearer, as before.
+          let semrushImsToken = null;
+          let generationPromiseToken;
+          const rawPromiseToken = asyncGenBrand ? getRawPromiseToken(context) : undefined;
+          if (rawPromiseToken) {
+            const pair = resolvePromisePair(context);
+            if (pair !== PROMISE_PAIR_SEMRUSH) {
+              throw new ErrorWithStatusCode(
+                'Async prompt generation requires the x-promise-audience: semrush header',
+                400,
+              );
+            }
+            let exchanged;
+            try {
+              exchanged = await exchangePromiseTokenResponse(context, rawPromiseToken, pair);
+            } catch (e) {
+              log.error('brands: promise token exchange failed', { error: e?.message });
+              throw new ErrorWithStatusCode('Invalid or expired promise token', 401);
+            }
+            semrushImsToken = exchanged.access_token;
+            generationPromiseToken = {
+              promise_token: exchanged.promise_token,
+              expires_in: exchanged.promise_token_expires_in,
+              ...(exchanged.token_type ? { token_type: exchanged.token_type } : {}),
+            };
+          }
           const provisioned = await provisionBrandSubworkspace(context, {
             spaceCatId,
             brandId: provisionedBrandId,
@@ -3742,6 +3776,7 @@ function BrandsController(ctx, log, env) {
             // payload (the brand row isn't written yet).
             competitors: brandData.competitors,
             writeDeadline,
+            imsToken: semrushImsToken,
           }, log);
           provisionedWorkspaceId = provisioned.semrushSubWorkspaceId;
           provisionedWorkspaceWasCreated = provisioned.createdByThisRequest === true;
@@ -3751,37 +3786,31 @@ function BrandsController(ctx, log, env) {
             languageCode: provisioned.languageCode,
           };
           brandPublishPending = provisioned.publishPending === true;
-          // Async prompt generation: enqueue the DRS-backed producer for the
-          // just-provisioned initial market (best-effort; a producer hiccup must
-          // never fail the brand create). Annotates the 201 body so the UI polls.
+          // Async prompt generation: prepare the DRS-backed producer for the
+          // just-provisioned initial market. It is enqueued after the brand row is
+          // persisted, so a failed upsert never leaves a queued job and a reserved
+          // starter receipt for a brand that does not exist.
           if (asyncGenBrand && provisioned.projectId) {
-            try {
-              const imsToken = await resolveSemrushImsToken(context, log, 'brands');
-              const transport = createSerenityTransport({ env: context.env, imsToken });
-              brandPromptGeneration = await maybeEnqueueMarketGeneration(context, {
-                enabled: true,
-                generateRequested: true,
-                producerParams: {
-                  transport,
-                  brandId: provisionedBrandId,
-                  siteId: undefined,
-                  imsOrgId: organization.getImsOrgId?.() ?? spaceCatId,
-                  workspaceId: provisioned.semrushSubWorkspaceId,
-                  geoTargetId: provisioned.geoTargetId,
-                  languageCode: provisioned.languageCode,
-                  market,
-                  brandDomain,
-                  baseUrl: provisionedBrandPrimaryUrl ?? brandDomain,
-                  brand: brandData.name,
-                  aliases: collectAliasNames(brandAliases),
-                  callerId: resolveCallerId(context),
-                },
-              });
-            } catch (e) {
-              log?.warn?.('createBrandForOrg: async prompt-generation enqueue failed (non-fatal)', {
-                brandId: provisionedBrandId, error: e?.message,
-              });
-            }
+            initialMarketGeneration = {
+              // The exchanged access token, when a promise was exchanged above.
+              imsToken: semrushImsToken,
+              producerParams: {
+                brandId: provisionedBrandId,
+                // The prepared binding's site; the brand-to-site link is written after the enqueue.
+                siteId: preparedBinding.siteId,
+                imsOrgId: organization.getImsOrgId?.() ?? spaceCatId,
+                workspaceId: provisioned.semrushSubWorkspaceId,
+                geoTargetId: provisioned.geoTargetId,
+                languageCode: provisioned.languageCode,
+                market,
+                brandDomain,
+                baseUrl: provisionedBrandPrimaryUrl ?? brandDomain,
+                brand: brandData.name,
+                aliases: collectAliasNames(brandAliases),
+                callerId: resolveCallerId(context),
+                promiseToken: generationPromiseToken,
+              },
+            };
           }
         } else {
           // B (LLMO-6405): sub-workspace-only active create — no market supplied, so
@@ -3929,6 +3958,27 @@ function BrandsController(ctx, log, env) {
           geoTargetId: provisionedInitialMarket.geoTargetId,
           languageCode: provisionedInitialMarket.languageCode,
         }, log);
+      }
+
+      // Async prompt generation for the initial market, now that the brand row and its
+      // project mapping exist (the worker validates both). Enqueued before the best-effort
+      // site mirror so a later failure there does not lose the generation. Best-effort: a
+      // producer hiccup must never fail the brand create. Annotates the 201 body so the UI polls.
+      if (initialMarketGeneration) {
+        try {
+          const imsToken = initialMarketGeneration.imsToken
+            ?? await resolveSemrushImsToken(context, log, 'brands');
+          const transport = createSerenityTransport({ env: context.env, imsToken });
+          brandPromptGeneration = await maybeEnqueueMarketGeneration(context, {
+            enabled: true,
+            generateRequested: true,
+            producerParams: { transport, ...initialMarketGeneration.producerParams },
+          });
+        } catch (e) {
+          log?.warn?.('createBrandForOrg: async prompt-generation enqueue failed (non-fatal)', {
+            brandId: initialMarketGeneration.producerParams.brandId, error: e?.message,
+          });
+        }
       }
 
       // When a Semrush sub-workspace + initial market were provisioned, mirror that

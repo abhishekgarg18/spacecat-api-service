@@ -302,6 +302,31 @@ describe('provisionBrandSubworkspace', () => {
     });
   });
 
+  it('uses a caller-supplied imsToken instead of exchanging the request promise again (LLMO-8700)', async () => {
+    const context = {
+      ...buildContext(),
+      pathInfo: { headers: { 'x-promise-token': 'already-consumed-promise' } },
+      attributes: { authInfo: { getType: () => 'jwt' } },
+    };
+    const resolveSemrushImsTokenStub = sinon.stub().rejects(new Error('must not re-exchange'));
+    const createSerenityTransportStub = sinon.stub().returns({});
+    const { provisionBrandSubworkspace } = await loadModule({
+      resolveWorkspaceId,
+      handleCreateMarketSubworkspace,
+      resolveSemrushImsToken: resolveSemrushImsTokenStub,
+      createSerenityTransport: createSerenityTransportStub,
+    });
+
+    await provisionBrandSubworkspace(context, { ...baseParams, imsToken: 'pre-exchanged-ims-token' });
+
+    expect(resolveSemrushImsTokenStub.called).to.equal(false);
+    expect(createSerenityTransportStub.calledOnce).to.equal(true);
+    expect(createSerenityTransportStub.firstCall.args[0]).to.deep.equal({
+      env: context.env,
+      imsToken: 'pre-exchanged-ims-token',
+    });
+  });
+
   it('falls back to US/EN and still requires publish when generateTopics is false with no market or models', async () => {
     const { provisionBrandSubworkspace } = await loadModule({
       resolveWorkspaceId, handleCreateMarketSubworkspace,
