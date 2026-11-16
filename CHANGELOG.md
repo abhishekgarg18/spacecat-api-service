@@ -1,3 +1,10 @@
+## [1.961.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.3...v1.961.4) (2026-11-16)
+
+
+### Bug Fixes
+
+* **llmo:** reject misconfigured CloudFront log deliveries (LLMO-9939) ([#524](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/524)) ([1ef0c20](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1ef0c20fe1aa6d7cda52518343c129aa80e86488))
+
 ## [1.961.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.2...v1.961.3) (2026-11-16)
 
 
