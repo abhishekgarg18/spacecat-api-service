@@ -47,7 +47,7 @@ process-typed-fulfillment-events:
           - aem-sites-optimizer
           - llm-optimizer
           - ims-group-changed
-          - facs-direct-relation-changed
+          - facs-relation-changed
   post:
     tags:
       - hooks
@@ -64,21 +64,22 @@ process-typed-fulfillment-events:
       queued message carries only the fields the worker needs, so optional PII
       such as `pers_email` is never forwarded.
 
-      For `facs-direct-relation-changed` (FACS `direct_relation_changed`
-      notifications), only Admin Console assignments and removals of an ABV org
-      role are queued:
-      `eventType` `ROLE_CHANGED`, `eventSubtype` `ROLE_ADDED` or `ROLE_REMOVED`,
-      and `relation` `llmo/manager` or `llmo/user`. The org (`object.id`, the bare
-      ident or the `@AdobeOrg` form) and the subject (`subject.type` `user` with
-      an IMS user ID, or `group` with an IMS group ident) must be present. For a
-      user, the worker treats the event as a trigger: it reads the user's
-      current ABV role and reconciles their Semrush workspace membership. Roles
-      assigned to a group are not synced; a removal from a group is flagged for
-      a manual review. Every other notification is reported as `ignored`, and
-      only identifiers are queued.
+      For `facs-relation-changed` (FACS `relation_changed` notifications), only
+      changes of ABV permissions are queued: `eventType` `PERMISSION_CHANGED` with
+      at least one `relations` entry in the `llmo/` namespace (for example
+      `llmo/can_view`). FACS publishes one such event per role assigned to or
+      removed from a subject, listing that role's permissions, without a
+      direction. The org (`object.id`, the bare ident or the `@AdobeOrg` form) and
+      the subject (`subject.type` `user` with an IMS user ID, or `group` with an
+      IMS group ident) must be present. For a user, the worker treats the event as
+      a trigger: it reads the user's current ABV permissions and reconciles their
+      Semrush workspace membership. Permissions granted to a group are not synced;
+      a group change is flagged for a manual review. Every other notification is
+      reported as `ignored`, and only identifiers and the ABV permission names are
+      queued.
 
       Because these events change access, `ims-group-changed` and
-      `facs-direct-relation-changed` accept only legacy API key callers (the
+      `facs-relation-changed` accept only legacy API key callers (the
       route-scoped key the Hoolihan integration uses); any other caller receives
       403 before the envelope is validated.
     operationId: processTypedFulfillmentEvents

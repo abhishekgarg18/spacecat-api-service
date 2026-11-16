@@ -16,8 +16,8 @@ import { createResponse, forbidden } from '@adobe-aem-sites/spacecat-shared-http
 /**
  * Fulfillment controller. Provides a method to handle fulfillment_completed
  * events from the Fulfillment Gateway, IMS `group_changed` notifications
- * (event type `ims-group-changed`) and FACS `direct_relation_changed` notifications
- * (event type `facs-direct-relation-changed`), all delivered by Hoolihan. Events are queued
+ * (event type `ims-group-changed`) and FACS `relation_changed` notifications
+ * (event type `facs-relation-changed`), all delivered by Hoolihan. Events are queued
  * for processing onto the provided SQS queue URL.
  *
  * @param {UniversalContext} context - The context object.
@@ -50,20 +50,21 @@ function FulfillmentController(context) {
     LLM_OPTIMIZER: 'llm-optimizer',
     // Must match IMS_GROUP_CHANGED_EVENT_TYPE in spacecat-fulfillment-worker.
     IMS_GROUP_CHANGED: 'ims-group-changed',
-    // Must match FACS_DIRECT_RELATION_CHANGED_EVENT_TYPE in spacecat-fulfillment-worker.
-    FACS_DIRECT_RELATION_CHANGED: 'facs-direct-relation-changed',
+    // Must match FACS_RELATION_CHANGED_EVENT_TYPE in spacecat-fulfillment-worker.
+    FACS_RELATION_CHANGED: 'facs-relation-changed',
   };
 
   // These events change access downstream, so only the Hoolihan integration's
   // route-scoped legacy API key may submit them.
   const LEGACY_KEY_ONLY_EVENT_TYPES = new Set([
     FULFILLMENT_EVENT_TYPES.IMS_GROUP_CHANGED,
-    FULFILLMENT_EVENT_TYPES.FACS_DIRECT_RELATION_CHANGED,
+    FULFILLMENT_EVENT_TYPES.FACS_RELATION_CHANGED,
   ]);
 
-  // Admin Console ABV roles (mac-verse/access-control-schema, llmo.facs).
-  const ABV_ROLE_RELATIONS = new Set(['llmo/manager', 'llmo/user']);
-  const ROLE_CHANGE_SUBTYPES = new Set(['ROLE_ADDED', 'ROLE_REMOVED']);
+  // FACS namespace of ABV permissions (mac-verse/access-control-schema, llmo.facs).
+  const ABV_PERMISSION_PREFIX = 'llmo/';
+  const MAX_FORWARDED_PERMISSIONS = 20;
+  const ABV_PERMISSION_RE = /^llmo\/[a-z_]{1,64}$/;
   const ROLE_SUBJECT_ID_RE = new Map([
     // Must match IMS_USER_ID_RE in spacecat-fulfillment-worker.
     ['user', /^[A-Za-z0-9]+@[A-Za-z0-9.]+$/],
@@ -137,13 +138,18 @@ function FulfillmentController(context) {
   }
 
   /**
-   * FACS `facs_direct_relation_changed` carries every direct relation change in every
-   * namespace, so only Admin Console assignments and removals of an ABV org role are queued.
+   * FACS `facs_relation_changed` carries every relation change in every namespace. Each
+   * role change is published as a `ROLE_CHANGED` event and, for users and groups, a
+   * `PERMISSION_CHANGED` event listing the permissions of that role. Only the latter is
+   * queued when it names an ABV permission, so any role granting ABV access (including
+   * custom roles) triggers one sync. The event carries no direction: the worker reads the
+   * subject's current permissions from FACS.
    */
-  function isAbvRoleChangeCandidate(event) {
-    return event.eventType === 'ROLE_CHANGED'
-      && ROLE_CHANGE_SUBTYPES.has(event.eventSubtype)
-      && ABV_ROLE_RELATIONS.has(event.relation);
+  function isAbvPermissionChangeCandidate(event) {
+    return event.eventType === 'PERMISSION_CHANGED'
+      && Array.isArray(event.relations)
+      && event.relations.some((relation) => typeof relation === 'string'
+        && relation.startsWith(ABV_PERMISSION_PREFIX));
   }
 
   /**
@@ -162,9 +168,9 @@ function FulfillmentController(context) {
   }
 
   /**
-   * Returns why an ABV role-change candidate cannot be queued, or null when it can.
+   * Returns why an ABV permission-change candidate cannot be queued, or null when it can.
    */
-  function roleChangeDefect(event) {
+  function permissionChangeDefect(event) {
     if (!facsOrgId(event.object)) {
       return 'invalid org object';
     }
@@ -181,11 +187,11 @@ function FulfillmentController(context) {
   }
 
   /**
-   * Builds the queued message for an ABV role change. The worker treats it as a
-   * trigger and reads the subject's current role from FACS, so only identifiers
-   * are forwarded.
+   * Builds the queued message for an ABV permission change. The worker treats it as a
+   * trigger and reads the subject's current permissions from FACS, so only identifiers
+   * (and the ABV permission names, for logging) are forwarded.
    */
-  function toRoleChangeMessage(event, eventType) {
+  function toPermissionChangeMessage(event, eventType) {
     const imsOrgId = facsOrgId(event.object);
     return {
       fulfillment_event_type: eventType,
@@ -194,35 +200,35 @@ function FulfillmentController(context) {
       ims_org_id: imsOrgId,
       subject_type: event.subject.type.toLowerCase(),
       subject_id: event.subject.id.trim(),
-      relation: event.relation,
-      event_subtype: event.eventSubtype,
+      permissions: [...new Set(event.relations.filter((relation) => typeof relation === 'string'
+        && ABV_PERMISSION_RE.test(relation)))].slice(0, MAX_FORWARDED_PERMISSIONS),
       event_id: logSafeId(event.eventId),
       event_time: eventId(event.eventTime),
     };
   }
 
-  /** Validates and converts one decoded FACS direct relation-change event; null when ignored. */
-  function processRoleChangeEvent(event, validationStatus) {
+  /** Validates and converts one decoded FACS relation-change event; null when ignored. */
+  function processPermissionChangeEvent(event, validationStatus) {
     if (!isObject(event)) {
       throw new Error('Invalid event, content must be a JSON object');
     }
     const requestId = logSafeId(event.eventId) || NO_REQUEST_ID;
-    if (!isAbvRoleChangeCandidate(event)) {
+    if (!isAbvPermissionChangeCandidate(event)) {
       validationStatus.push({ status: IGNORED, requestId });
       return null;
     }
-    const defect = roleChangeDefect(event);
+    const defect = permissionChangeDefect(event);
     if (defect) {
-      // An ABV role change that cannot be acted on may mean a payload change upstream.
-      log.warn(`Ignoring ABV role-change event (requestId: ${requestId}): ${defect}`);
+      // An ABV permission change that cannot be acted on may mean a payload change upstream.
+      log.warn(`Ignoring ABV permission-change event (requestId: ${requestId}): ${defect}`);
       validationStatus.push({ status: IGNORED, requestId });
       return null;
     }
-    const message = toRoleChangeMessage(
+    const message = toPermissionChangeMessage(
       event,
-      FULFILLMENT_EVENT_TYPES.FACS_DIRECT_RELATION_CHANGED,
+      FULFILLMENT_EVENT_TYPES.FACS_RELATION_CHANGED,
     );
-    log.info(`Queueing ABV role-change event for org ${message.ims_org_id} (requestId: ${requestId}, ${message.relation} ${message.event_subtype}, subject: ${message.subject_type})`);
+    log.info(`Queueing ABV permission-change event for org ${message.ims_org_id} (requestId: ${requestId}, permissions: ${message.permissions.join(',')}, subject: ${message.subject_type})`);
     validationStatus.push({ status: ACCEPTED, requestId });
     return message;
   }
@@ -246,8 +252,8 @@ function FulfillmentController(context) {
         const eventContent = Buffer.from(hoolihanEvent.value.content, 'base64').toString('utf-8');
         const fulfillmentEvent = JSON.parse(eventContent);
 
-        if (eventType === FULFILLMENT_EVENT_TYPES.FACS_DIRECT_RELATION_CHANGED) {
-          return processRoleChangeEvent(fulfillmentEvent, validationStatus);
+        if (eventType === FULFILLMENT_EVENT_TYPES.FACS_RELATION_CHANGED) {
+          return processPermissionChangeEvent(fulfillmentEvent, validationStatus);
         }
 
         if (eventType === FULFILLMENT_EVENT_TYPES.IMS_GROUP_CHANGED) {
@@ -332,7 +338,7 @@ function FulfillmentController(context) {
         });
       }
 
-      // Org-leave and ABV role-change events change access downstream, so only legacy API
+      // Org-leave and ABV permission-change events change access downstream, so only legacy API
       // key callers (the Hoolihan integration's route-scoped key) may submit them, not any
       // signed-in user. This runs before the envelope is validated.
       if (LEGACY_KEY_ONLY_EVENT_TYPES.has(eventType)
