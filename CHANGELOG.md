@@ -1,3 +1,10 @@
+## [1.961.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.2...v1.961.3) (2026-11-16)
+
+
+### Bug Fixes
+
+* **deps:** update spacecat-shared-data-access to 7.0.1 (SITES-56767) ([#531](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/531)) ([578bd99](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/578bd99a34e5d8e4f0b1f61dce7e689bcc90c630)), closes [Adobe-AEM-Sites/spacecat-shared#94](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/94) [Adobe-AEM-Sites/spacecat-shared#88](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/88) [Hi#level](https://github.com/Hi/issues/level) [Adobe-AEM-Sites/spacecat-shared#94](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/94) [#94](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/94)
+
 ## [1.961.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.1...v1.961.2) (2026-11-16)
 
 
