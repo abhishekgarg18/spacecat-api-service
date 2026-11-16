@@ -11,6 +11,12 @@ All URL Inspector endpoints are **site-scoped**. `siteId` is **required** on eve
 
 Deep-dive docs: [stats](url-inspector-stats-api.md), [owned-urls](url-inspector-owned-urls-api.md), [trending-urls](url-inspector-trending-urls-api.md), [cited-domains](url-inspector-cited-domains-api.md), [domain-urls](url-inspector-domain-urls-api.md), [url-prompts](url-inspector-url-prompts-api.md), [filter-dimensions](url-inspector-filter-dimensions-api.md).
 
+**HLX has a separate source-specific endpoint:**
+`GET /orgs/:spaceCatId/brands/:brandId/eclipse/brand-presence/url-inspector/owned-urls`.
+It is gated by the default-off organization flag `LLMO/hlx_url_citations_enabled`,
+never falls back to PostgreSQL or Semrush, and does not change the PostgreSQL
+endpoints below. See the [Eclipse contract and limitations](url-inspector-owned-urls-api.md#separate-eclipse-hlx-citation-endpoint).
+
 ---
 
 ## Master table

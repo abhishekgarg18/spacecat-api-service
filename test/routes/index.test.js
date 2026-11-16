@@ -1611,6 +1611,7 @@ describe('getRouteHandlers', () => {
       'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/stats',
       'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/owned-urls',
       'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/owned-urls',
+      'GET /orgs/:spaceCatId/brands/:brandId/eclipse/brand-presence/url-inspector/owned-urls',
       'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/trending-urls',
       'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/trending-urls',
       'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/cited-domains',

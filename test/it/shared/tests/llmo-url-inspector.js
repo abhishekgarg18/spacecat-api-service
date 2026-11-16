@@ -13,9 +13,13 @@
 import { expect } from 'chai';
 
 import {
+  BRAND_1_ID,
   ORG_1_ID,
   SITE_1_ID,
+  SITE_2_ID,
+  SITE_3_ID,
 } from '../seed-ids.js';
+import { upsertFeatureFlag } from '../../../../src/support/feature-flags-storage.js';
 
 /**
  * Shared LLMO URL Inspector endpoint tests.
@@ -57,15 +61,19 @@ import {
  *
  * @param {() => object} getHttpClient - Getter returning the initialized HTTP client
  * @param {() => Promise<void>} resetData - Truncates all data and re-seeds baseline
+ * @param {() => object} getPostgrestClient - Local fixture writer
  */
-export default function llmoUrlInspectorTests(getHttpClient, resetData) {
+export default function llmoUrlInspectorTests(getHttpClient, resetData, getPostgrestClient) {
   describe('LLMO URL Inspector — owned URLs handler (LLMO-4526)', () => {
     before(() => resetData());
 
-    const ownedUrlsPath = (query) => {
+    const ownedUrlsPath = (query, brandId = 'all') => {
       const qs = new URLSearchParams(query).toString();
-      return `/org/${ORG_1_ID}/brands/all/brand-presence/url-inspector/owned-urls?${qs}`;
+      return `/org/${ORG_1_ID}/brands/${brandId}/brand-presence/url-inspector/owned-urls?${qs}`;
     };
+    const eclipseOwnedUrlsPath = (query) => (
+      `/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/eclipse/brand-presence/url-inspector/owned-urls?${new URLSearchParams(query)}`
+    );
 
     describe('request validation', () => {
       it('returns 400 when siteId is missing', async () => {
@@ -93,6 +101,71 @@ export default function llmoUrlInspectorTests(getHttpClient, resetData) {
         // way the handler does NOT 500-or-200 silently, which is what we
         // care about here.
         expect(res.status).to.be.oneOf([400, 401, 403, 500]);
+      });
+    });
+
+    describe('source-isolated Eclipse HLX endpoint', () => {
+      const setLocalFlag = (value, flagName = 'hlx_url_citations_enabled') => upsertFeatureFlag({
+        organizationId: ORG_1_ID,
+        product: 'LLMO',
+        flagName,
+        value,
+        updatedBy: 'integration-test',
+        postgrestClient: getPostgrestClient(),
+      });
+
+      before(async () => {
+        await setLocalFlag(true);
+        await setLocalFlag(false, 'serenity');
+      });
+      after(async () => {
+        await setLocalFlag(false);
+        await setLocalFlag(true, 'serenity');
+      });
+
+      it('keeps both existing PostgreSQL routes unchanged even when HLX is enrolled', async () => {
+        const responses = await Promise.all(['all', BRAND_1_ID].map((brandId) => (
+          getHttpClient().admin.get(ownedUrlsPath({
+            siteId: SITE_2_ID,
+            startDate: '2026-10-12',
+            endDate: '2026-11-08',
+          }, brandId))
+        )));
+        responses.forEach((res) => {
+          expect(res.status).to.equal(200);
+          expect(res.body).to.deep.equal({ urls: [], totalCount: 0 });
+        });
+      });
+
+      it('refuses an org-owned site without the requested primary brand before HLX reads', async () => {
+        const res = await getHttpClient().admin.get(eclipseOwnedUrlsPath({
+          siteId: SITE_2_ID,
+          startDate: '2026-10-12',
+          endDate: '2026-11-08',
+        }));
+        expect(res.status).to.equal(403);
+        expect(res.body.message).to.include('sole active primary brand');
+      });
+
+      it('refuses a site belonging to another organization', async () => {
+        const res = await getHttpClient().admin.get(eclipseOwnedUrlsPath({
+          siteId: SITE_3_ID,
+        }));
+        expect(res.status).to.equal(403);
+        expect(res.body.message).to.include('does not belong to the organization');
+      });
+
+      it('returns disabled enrollment instead of falling back to PostgreSQL', async () => {
+        await setLocalFlag(false);
+        try {
+          const res = await getHttpClient().admin.get(eclipseOwnedUrlsPath({
+            siteId: SITE_1_ID,
+          }));
+          expect(res.status).to.equal(404);
+          expect(res.body.message).to.include('not enabled');
+        } finally {
+          await setLocalFlag(true);
+        }
       });
     });
 

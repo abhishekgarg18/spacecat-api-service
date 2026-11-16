@@ -464,6 +464,7 @@ const routeFacsCapabilities = {
       'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/stats': 'llmo/can_view',
       'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/owned-urls': 'llmo/can_view',
       'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/owned-urls': 'llmo/can_view',
+      'GET /orgs/:spaceCatId/brands/:brandId/eclipse/brand-presence/url-inspector/owned-urls': 'llmo/can_view',
       'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/trending-urls': 'llmo/can_view',
       'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/trending-urls': 'llmo/can_view',
       'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/cited-domains': 'llmo/can_view',

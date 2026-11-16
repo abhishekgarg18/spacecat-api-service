@@ -10,8 +10,22 @@
  * governing permissions and limitations under the License.
  */
 
+// transitive dependency via spacecat-shared-data-access
+// eslint-disable-next-line import/no-extraneous-dependencies
+import { PostgrestClient } from '@supabase/postgrest-js';
 import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
 import llmoUrlInspectorTests from '../shared/tests/llmo-url-inspector.js';
+import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 
-llmoUrlInspectorTests(() => ctx.httpClient, resetPostgres);
+llmoUrlInspectorTests(
+  () => ctx.httpClient,
+  resetPostgres,
+  () => new PostgrestClient(`http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`, {
+    schema: 'public',
+    headers: {
+      apikey: POSTGREST_WRITER_JWT,
+      Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+    },
+  }),
+);

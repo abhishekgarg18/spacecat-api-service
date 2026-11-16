@@ -57,7 +57,6 @@ function createRpcMock(rpcResults = {}, defaultResult = { data: [], error: null 
       }),
     }),
   };
-
   return { client, rpcStub, limitStub };
 }
 
@@ -442,6 +441,17 @@ describe('URL Inspector Handlers', () => {
   });
 
   describe('createUrlInspectorOwnedUrlsHandler', () => {
+    it('uses PostgreSQL without consulting HLX enrollment', async () => {
+      const { context, client, rpcStub } = createContext({ brandId: BRAND_ID });
+      const response = await createUrlInspectorOwnedUrlsHandler(
+        getOrgAndValidateAccess(),
+      )(context);
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({ urls: [], totalCount: 0 });
+      expect(client.from).to.have.been.calledOnceWithExactly('sites');
+      expect(rpcStub.firstCall.args[0]).to.equal('rpc_url_inspector_owned_urls');
+    });
+
     it('returns paginated owned URLs with agentic + referral fields mapped', async () => {
       const rpcData = [
         {

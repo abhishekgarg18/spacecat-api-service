@@ -12024,6 +12024,82 @@ UrlInspectorOwnedUrls:
       example: 100
   required: [urls, totalCount]
 
+EclipseOwnedUrlRow:
+  type: object
+  properties:
+    urlId:
+      type: string
+      enum: ['']
+      description: HLX executions have no database URL ID.
+    url:
+      $ref: '#/UrlInspectorOwnedUrlRow/properties/url'
+    citations:
+      $ref: '#/UrlInspectorOwnedUrlRow/properties/citations'
+    promptsCited:
+      $ref: '#/UrlInspectorOwnedUrlRow/properties/promptsCited'
+    products:
+      type: array
+      maxItems: 0
+      items: { type: string }
+      description: Product attribution is unavailable.
+    regions:
+      $ref: '#/UrlInspectorOwnedUrlRow/properties/regions'
+    weeklyCitations:
+      type: array
+      items:
+        $ref: '#/EclipseCitationTrendPoint'
+    weeklyPromptsCited:
+      type: array
+      items:
+        $ref: '#/EclipseCitationTrendPoint'
+    agenticHits:
+      type: 'null'
+      description: Traffic is unavailable, not zero.
+    agenticHitsTrend:
+      type: array
+      maxItems: 0
+      items: { type: object }
+    referralHits:
+      type: 'null'
+      description: Traffic is unavailable, not zero.
+    referralHitsTrend:
+      type: array
+      maxItems: 0
+      items: { type: object }
+  required: [urlId, url, citations, promptsCited, products, regions, weeklyCitations, weeklyPromptsCited, agenticHits, agenticHitsTrend, referralHits, referralHitsTrend]
+
+EclipseCitationTrendPoint:
+  type: object
+  properties:
+    week:
+      type: string
+      pattern: '^\d{4}-W\d{2}$'
+      example: '2026-W42'
+    value:
+      type: integer
+      minimum: 0
+  required: [week, value]
+
+EclipseOwnedUrls:
+  type: object
+  properties:
+    urls:
+      type: array
+      items:
+        $ref: '#/EclipseOwnedUrlRow'
+    totalCount:
+      $ref: '#/UrlInspectorOwnedUrls/properties/totalCount'
+    dataSource:
+      type: string
+      enum: [hlx]
+    limitations:
+      type: array
+      description: Capabilities unavailable on the HLX citation reader.
+      items:
+        type: string
+        enum: [traffic-unavailable, url-prompt-drilldown-unavailable]
+  required: [urls, totalCount, dataSource, limitations]
+
 UrlInspectorTrendingUrlPrompt:
   type: object
   properties:

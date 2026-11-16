@@ -6166,6 +6166,7 @@ url-inspector-owned-urls:
     description: |
       Returns paginated per-URL citation aggregates with JSONB weekly arrays
       for week-over-week trends. Owned URLs are those belonging to the site.
+
     operationId: getUrlInspectorOwnedUrls
     parameters:
       - name: siteId
@@ -6221,6 +6222,105 @@ url-inspector-owned-urls:
       '401': { $ref: './responses.yaml#/401' }
       '403': { $ref: './responses.yaml#/403' }
       '500': { $ref: './responses.yaml#/500' }
+    security:
+      - api_key: []
+      - session_token: []
+
+eclipse-url-inspector-owned-urls:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: The site's sole active primary brand UUID; all-brand scopes are not supported.
+      schema: { type: string, format: uuid }
+  get:
+    tags:
+      - llmo
+    summary: Paginated HLX owned URL citations
+    description: |
+      Reads published HLX Brand Presence workbooks only. This source-specific Eclipse
+      endpoint never falls back to PostgreSQL or Semrush and does not change either
+      existing source's endpoint.
+
+      The organization-only `LLMO/hlx_url_citations_enabled` flag is off when absent;
+      brand overrides cannot enable it. Disabled enrollment returns 404; an unavailable
+      flag lookup returns 503. Serenity brands and PG-migrated sites return 400.
+
+      Requires a root-domain site with exactly one active primary brand matching the
+      requested UUID. Shared-primary sites, linked sites and foreign sites return 403.
+      Organization access, native site access and LLMO entitlement are checked before
+      reading the site's configured data folder.
+
+      Reads at most 40 weekly workbooks for an inclusive date range of at most 56 days.
+      Execution dates, category names, regions and platforms are filtered before
+      aggregation. An omitted platform reads all available supported platforms.
+      The `all` workbook denotes paid ChatGPT, not an all-platform aggregate.
+      Category UUIDs, traffic filters, subpaths and unsupported platforms return 400.
+
+      Citations count each normalized owned URL at most once per prompt execution;
+      prompts are distinct prompt/region pairs. Weekly points use ISO week labels
+      and URL path casing is preserved. No database URL IDs or traffic are invented:
+      `urlId` is empty, traffic totals are null and traffic trend arrays are empty.
+      Products are unavailable and return an empty array. Missing publications return
+      503; selected daily/legacy layouts, malformed or incomplete sheets return 502,
+      never partial totals.
+
+      Example request for an enrolled organization:
+      `GET /orgs/{spaceCatId}/brands/{brandId}/eclipse/brand-presence/url-inspector/owned-urls?siteId={siteId}&startDate=2026-10-12&endDate=2026-10-25&platform=chatgpt`
+    operationId: getEclipseUrlInspectorOwnedUrls
+    parameters:
+      - name: siteId
+        in: query
+        required: true
+        schema: { type: string, format: uuid }
+      - name: startDate
+        in: query
+        schema: { type: string, format: date }
+      - name: endDate
+        in: query
+        schema: { type: string, format: date }
+      - name: platform
+        in: query
+        schema: { type: string }
+      - name: categoryId
+        in: query
+        description: Category name, not a UUID.
+        schema: { type: string }
+      - name: regionCode
+        in: query
+        schema: { type: string }
+      - name: page
+        in: query
+        description: Zero-based page number
+        schema: { type: integer, default: 0, minimum: 0 }
+      - name: pageSize
+        in: query
+        description: Items per page (max 1000)
+        schema: { type: integer, default: 50, minimum: 1, maximum: 1000 }
+    responses:
+      '200':
+        description: Paginated HLX owned URL citations
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/EclipseOwnedUrls'
+            examples:
+              hlxCitations:
+                $ref: './examples.yaml#/EclipseOwnedUrls'
+      '400': { $ref: './responses.yaml#/400' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403': { $ref: './responses.yaml#/403' }
+      '404':
+        description: The organization has not enabled the HLX citation endpoint.
+      '500': { $ref: './responses.yaml#/500' }
+      '502': { $ref: './responses.yaml#/502' }
+      '503':
+        description: Enrollment cannot be read, or the configured HLX source is unpublished or unconfigured.
+      '504': { $ref: './responses.yaml#/504' }
     security:
       - api_key: []
       - session_token: []

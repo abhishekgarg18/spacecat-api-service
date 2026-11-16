@@ -1,3 +1,27 @@
+EclipseOwnedUrls:
+  summary: Citation-only result from the source-specific HLX endpoint
+  value:
+    dataSource: hlx
+    limitations: [traffic-unavailable, url-prompt-drilldown-unavailable]
+    totalCount: 1
+    urls:
+      - urlId: ''
+        url: https://www.example.com/coffee-guide
+        citations: 3
+        promptsCited: 1
+        products: []
+        regions: [US]
+        weeklyCitations:
+          - { week: 2026-W42, value: 2 }
+          - { week: 2026-W43, value: 1 }
+        weeklyPromptsCited:
+          - { week: 2026-W42, value: 1 }
+          - { week: 2026-W43, value: 1 }
+        agenticHits: null
+        agenticHitsTrend: []
+        referralHits: null
+        referralHitsTrend: []
+
 AiVisibilityInvalidScope:
   value:
     error: invalid_request

@@ -2,7 +2,7 @@
 
 Paginated list of **owned** URLs (content the brand publishes) with per-URL citation counts, prompt counts, category/region breakdowns, and weekly mini-trend arrays. Backs the "Owned URLs" tab in the URL Inspector dashboard.
 
-Data comes from `rpc_url_inspector_owned_urls` in mysticat-data-service. Unlike the stats endpoint, this RPC queries the **raw** tables (`brand_presence_sources` + `brand_presence_executions`) because it needs exact per-URL counts and weekly breakdowns that the summary table does not carry.
+The existing `/org/...` endpoints read `rpc_url_inspector_owned_urls` in mysticat-data-service. Unlike the stats endpoint, this RPC queries the **raw** tables (`brand_presence_sources` + `brand_presence_executions`) because it needs exact per-URL counts and weekly breakdowns that the summary table does not carry. The separate Eclipse endpoint described below reads HLX only; neither endpoint changes source based on the rollout flag.
 
 ---
 
@@ -36,7 +36,49 @@ Pagination is parsed via `parsePaginationParams(ctx, { defaultPageSize: 50 })`. 
 
 ---
 
-## RPC Usage
+## Separate Eclipse HLX citation endpoint
+
+`GET /orgs/:spaceCatId/brands/:brandId/eclipse/brand-presence/url-inspector/owned-urls`
+
+This source-specific route never falls back to PostgreSQL or Semrush. The existing
+PostgreSQL and Serenity routes and their response contracts remain unchanged.
+Consumers, including MCP, must explicitly select the Eclipse endpoint for HLX.
+
+The organization-only `LLMO/hlx_url_citations_enabled` flag is **off by default**.
+Brand overrides cannot enable it. Disabled enrollment returns 404; an unavailable
+flag lookup logs a warning and returns 503. Serenity-active requested brands and
+PostgreSQL-migrated sites return 400, not another source's data.
+
+An enrolled HLX request requires a root-domain site with one active primary brand
+matching the requested UUID, plus native site access and LLMO entitlement.
+All-brand selections return 400 rather than guessing a brand; shared-primary or
+linked sites return 403. Native site access is checked before enrollment and binding
+lookups. `siteId` is required; the date, platform, region and pagination parameters
+use the aliases and defaults listed above. For categories, use `categoryId` or
+`category_id` (or `categoryIds` / `category_ids` for a list). Bare `category` is
+not a supported alias.
+
+The reader aggregates published weekly Brand Presence workbooks for at most 56
+inclusive days and 40 files, with exact execution-date, category-name, region and
+platform filtering. Historical daily/legacy files outside the selected window,
+unselected platforms and unrelated data planes are ignored. A selected daily/legacy
+publication returns 502 rather than partial totals. The `all` workbook is paid
+ChatGPT, not an all-platform aggregate. Category UUIDs, traffic filters, subpaths
+and unsupported model enums return 400.
+
+HLX responses have `dataSource: "hlx"` and limitations
+`["traffic-unavailable", "url-prompt-drilldown-unavailable"]`. Citations count each
+normalized owned URL once per prompt execution; prompts are distinct prompt/region
+pairs. `products` is empty, `urlId` is empty, traffic totals are `null`, and traffic
+trend arrays are empty. Missing publications return 503; malformed JSON or
+incomplete sheets return 502.
+
+The [OpenAPI operation](../openapi/llmo-api.yaml) and
+[response schemas](../openapi/schemas.yaml) define the contract and include an HLX
+request/response example. This endpoint does not change MCP routing or enable any
+organization's flag.
+
+## RPC Usage (PostgreSQL endpoints only)
 
 **Function:** `rpc_url_inspector_owned_urls(UUID, DATE, DATE, TEXT, TEXT, TEXT, UUID, INTEGER, INTEGER)`
 
@@ -114,7 +156,7 @@ Weekly arrays (`weekly_citations`, `weekly_prompts_cited`) are JSONB arrays of `
 }
 ```
 
-- `urls[].products` — unique `category_name` values observed for this URL in the window
+- `urls[].products` — unique `category_name` values observed for this URL in the PostgreSQL window
 - `urls[].regions` — unique `region_code` values
 - `weeklyCitations` / `weeklyPromptsCited` — sorted ascending by ISO week
 - `totalCount` is the full count across all pages, returned in every row of the RPC result; the controller reads it from the first row (or `0` if the page is empty)

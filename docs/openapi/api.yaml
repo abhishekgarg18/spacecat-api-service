@@ -943,6 +943,8 @@ paths:
     $ref: './llmo-api.yaml#/url-inspector-stats'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/url-inspector/owned-urls:
     $ref: './llmo-api.yaml#/url-inspector-owned-urls'
+  /orgs/{spaceCatId}/brands/{brandId}/eclipse/brand-presence/url-inspector/owned-urls:
+    $ref: './llmo-api.yaml#/eclipse-url-inspector-owned-urls'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/url-inspector/trending-urls:
     $ref: './llmo-api.yaml#/url-inspector-trending-urls'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/url-inspector/cited-domains:

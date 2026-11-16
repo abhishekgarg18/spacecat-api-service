@@ -37,6 +37,7 @@ import {
   createUrlInspectorPromptsByUrlHandler,
   createUrlInspectorFilterDimensionsHandler,
 } from './llmo-url-inspector.js';
+import { createEclipseUrlInspectorOwnedUrlsHandler } from './llmo-eclipse.js';
 import {
   createAgenticTrafficGlobalGetHandler,
   createAgenticTrafficGlobalPostHandler,
@@ -165,6 +166,9 @@ function LlmoMysticatController(ctx) {
   const getBrandPresenceStats = createBrandPresenceStatsHandler(getOrgAndValidateAccess);
   const getUrlInspectorStats = createUrlInspectorStatsHandler(getOrgAndValidateAccess);
   const getUrlInspectorOwnedUrls = createUrlInspectorOwnedUrlsHandler(getOrgAndValidateAccess);
+  const getEclipseUrlInspectorOwnedUrls = createEclipseUrlInspectorOwnedUrlsHandler(
+    getOrgAndValidateAccess,
+  );
   const getUrlInspectorTrendingUrls = createUrlInspectorTrendingUrlsHandler(
     getOrgAndValidateAccess,
   );
@@ -290,6 +294,7 @@ function LlmoMysticatController(ctx) {
     getBrandPresenceStats,
     getUrlInspectorStats,
     getUrlInspectorOwnedUrls,
+    getEclipseUrlInspectorOwnedUrls,
     getUrlInspectorTrendingUrls,
     getUrlInspectorCitedDomains,
     getUrlInspectorDomainUrls,

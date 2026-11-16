@@ -943,6 +943,7 @@ export default function getRouteHandlers(
     'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/stats': llmoMysticatController.getUrlInspectorStats,
     'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/owned-urls': llmoMysticatController.getUrlInspectorOwnedUrls,
     'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/owned-urls': llmoMysticatController.getUrlInspectorOwnedUrls,
+    'GET /orgs/:spaceCatId/brands/:brandId/eclipse/brand-presence/url-inspector/owned-urls': llmoMysticatController.getEclipseUrlInspectorOwnedUrls,
     'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/trending-urls': llmoMysticatController.getUrlInspectorTrendingUrls,
     'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/trending-urls': llmoMysticatController.getUrlInspectorTrendingUrls,
     'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/cited-domains': llmoMysticatController.getUrlInspectorCitedDomains,
