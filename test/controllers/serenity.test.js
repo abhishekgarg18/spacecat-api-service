@@ -17,7 +17,10 @@ import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
-import { ErrorWithStatusCode, getSemrushPair } from '../../src/support/utils.js';
+import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
+import {
+  ErrorWithStatusCode, exchangePromiseTokenResponse, getIMSPromiseToken, getSemrushPair,
+} from '../../src/support/utils.js';
 import {
   ERROR_CODES,
   MainBrandBenchmarkInvariantError,
@@ -4043,6 +4046,272 @@ describe('SerenityController', () => {
       const subwsBody = {
         brandId: BRAND, geoTargetId: 2840, languageCode: 'en', projectId: 'P-NEW', workspaceId: SUBWS,
       };
+
+      describe('session-authenticated worker delegation', () => {
+        let sandbox;
+        let enqueueGeneration;
+        let readiness;
+        let reserve;
+        let claimDispatch;
+        let exchange;
+        let mint;
+        let createClient;
+        let ctx;
+        let log;
+
+        before(async () => {
+          ({ maybeEnqueueMarketGeneration: enqueueGeneration } = await esmock(
+            '../../src/support/serenity/async-prompt-gen.js',
+            {},
+            {
+              '../../src/support/utils.js': {
+                getIMSPromiseToken: (...args) => getIMSPromiseToken(...args),
+              },
+              '../../src/support/serenity/market-worker-readiness.js': {
+                getMarketConsumerReadiness: (...args) => readiness(...args),
+              },
+              '../../src/support/serenity/starter-generation-operation.js': {
+                reserveStarterOperation: (...args) => reserve(...args),
+                claimStarterDispatch: (...args) => claimDispatch(...args),
+              },
+            },
+          ));
+        });
+
+        beforeEach(() => {
+          sandbox = sinon.createSandbox();
+          log = {
+            info: sandbox.stub(),
+            warn: sandbox.stub(),
+            error: sandbox.stub(),
+            debug: sandbox.stub(),
+          };
+          readiness = sandbox.stub().resolves({ ready: true });
+          reserve = sandbox.stub().resolves({
+            owner: true,
+            receipt: { getMetadata: () => ({ workerJobId: 'generation-worker' }) },
+          });
+          claimDispatch = sandbox.stub().resolves(true);
+          exchange = sandbox.stub().resolves({
+            access_token: 'market-ims-access',
+            promise_token: 'worker-rotated-promise',
+            promise_token_expires_in: 3600,
+            token_type: 'bearer',
+          });
+          mint = sandbox.stub().rejects(new Error('Cannot mint from a SpaceCat session bearer'));
+          createClient = sandbox.stub(ImsPromiseClient, 'createFrom').returns({
+            exchangeToken: exchange, getPromiseToken: mint,
+          });
+          exchangePromiseTokenResponseStub.callsFake(exchangePromiseTokenResponse);
+          maybeEnqueueMarketGenerationStub.callsFake(enqueueGeneration);
+          createTransportStub.returns({
+            getBrandTopics: sandbox.stub().resolves([{ topic: 'sample', volume: 1 }]),
+          });
+          handlers.handleCreateMarketSubworkspace.resolves({
+            status: 201, body: { ...subwsBody },
+          });
+          ctx = fakeContext({
+            authType: 'jwt',
+            bearer: 'spacecat-session-jwt',
+            promiseToken: encodeURIComponent('incoming-promise/token'),
+            promiseAudience: 'semrush',
+            env: {
+              SERENITY_ASYNC_PROMPT_GEN: 'true',
+              SERENITY_MARKET_JOBS_QUEUE_URL: 'market-generation-queue',
+            },
+            data: { ...asyncData },
+          });
+          ctx.log = log;
+          ctx.attributes.authInfo.getProfile = () => ({ user_id: 'session-user' });
+          ctx.dataAccess.AsyncJob = {
+            findById: sandbox.stub().resolves(null),
+            create: sandbox.stub().resolves({
+              getId: () => 'generation-worker', getStatus: () => 'IN_PROGRESS',
+            }),
+          };
+          ctx.sqs = { sendMessage: sandbox.stub().resolves() };
+          // The runner reads the org's Serenity v2 flag before enqueueing a brand-scoped job.
+          const { from } = ctx.dataAccess.services.postgrestClient;
+          ctx.dataAccess.services.postgrestClient.from = (table) => (table === 'feature_flags' ? {
+            select() { return this; },
+            eq() { return this; },
+            then(resolve) { return Promise.resolve({ data: [], error: null }).then(resolve); },
+          } : from(table));
+        });
+
+        afterEach(() => sandbox.restore());
+
+        it('exchanges once and stores the typed rotated worker token without minting from the session JWT', async () => {
+          const response = await SerenityController(ctx, log, {}).createMarket(ctx);
+          const body = await readBody(response);
+
+          expect(response.status).to.equal(201);
+          expect(body.promptGeneration).to.deep.equal({
+            jobId: 'generation-worker', status: 'provisioning', reused: false,
+          });
+          expect(exchange).to.have.been.calledOnceWithExactly('incoming-promise/token', false);
+          expect(createClient).to.have.been.calledOnceWithExactly(
+            ctx,
+            ImsPromiseClient.CLIENT_TYPE.CONSUMER,
+            { pair: getSemrushPair() },
+          );
+          expect(createTransportStub).to.have.been.calledOnce;
+          expect(createTransportStub).to.have.been.calledWithMatch({
+            imsToken: 'market-ims-access',
+          });
+          expect(mint).not.to.have.been.called;
+          expect(exchangePromiseTokenStub).not.to.have.been.called;
+          expect(ctx.pathInfo.headers.authorization).to.equal('Bearer spacecat-session-jwt');
+          const stored = ctx.dataAccess.AsyncJob.create.firstCall.args[0];
+          expect(stored.metadata.promiseToken).to.deep.equal({
+            promise_token: 'worker-rotated-promise', expires_in: 3600, token_type: 'bearer',
+          });
+          expect(stored.metadata.promisePair).to.equal(getSemrushPair());
+          expect(stored.metadata.imsUserId).to.equal('session-user');
+          expect(ctx.sqs.sendMessage).to.have.been.calledOnceWithExactly(
+            'market-generation-queue',
+            { jobId: 'generation-worker', type: 'serenity-generate-semrush-market' },
+          );
+          expect(JSON.stringify(body)).not.to.match(/worker-rotated-promise|market-ims-access/);
+        });
+
+        it('preserves rotation expiry when IMS omits token_type', async () => {
+          exchange.resolves({
+            access_token: 'market-ims-access',
+            promise_token: 'worker-rotated-promise',
+            promise_token_expires_in: 7200,
+          });
+
+          const response = await SerenityController(ctx, log, {}).createMarket(ctx);
+
+          expect(response.status).to.equal(201);
+          expect(ctx.dataAccess.AsyncJob.create.firstCall.args[0].metadata.promiseToken)
+            .to.deep.equal({ promise_token: 'worker-rotated-promise', expires_in: 7200 });
+          expect(mint).not.to.have.been.called;
+        });
+
+        it('rejects a failed exchange before market creation or worker admission', async () => {
+          exchange.rejects(new Error('synthetic IMS rejection'));
+
+          const response = await SerenityController(ctx, log, {}).createMarket(ctx);
+
+          expect(response.status).to.equal(401);
+          expect(handlers.handleCreateMarketSubworkspace).not.to.have.been.called;
+          expect(reserve).not.to.have.been.called;
+          expect(ctx.dataAccess.AsyncJob.create).not.to.have.been.called;
+          expect(ctx.sqs.sendMessage).not.to.have.been.called;
+          expect(mint).not.to.have.been.called;
+        });
+
+        it('rejects a default-audience incoming promise rather than delegating it on the Semrush pair', async () => {
+          delete ctx.pathInfo.headers['x-promise-audience'];
+
+          const response = await SerenityController(ctx, log, {}).createMarket(ctx);
+
+          expect(response.status).to.equal(400);
+          expect((await readBody(response)).message).to.include('x-promise-audience: semrush');
+          expect(exchange).not.to.have.been.called;
+          expect(handlers.handleCreateMarketSubworkspace).not.to.have.been.called;
+          expect(ctx.dataAccess.AsyncJob.create).not.to.have.been.called;
+        });
+
+        it('preserves the IMS-bearer mint path when no incoming promise was supplied', async () => {
+          delete ctx.pathInfo.headers['x-promise-token'];
+          ctx.pathInfo.headers.authorization = 'Bearer native-ims-access';
+          ctx.attributes.authInfo.getType = () => 'ims';
+          mint.resolves({ promise_token: 'minted-worker-promise', expires_in: 3600 });
+
+          const response = await SerenityController(ctx, log, {}).createMarket(ctx);
+
+          expect(response.status).to.equal(201);
+          expect(exchange).not.to.have.been.called;
+          expect(mint).to.have.been.calledOnceWithExactly('native-ims-access', undefined);
+          expect(createClient).to.have.been.calledOnceWithExactly(
+            ctx,
+            ImsPromiseClient.CLIENT_TYPE.EMITTER,
+            { pair: getSemrushPair() },
+          );
+          expect(ctx.dataAccess.AsyncJob.create.firstCall.args[0].metadata.promiseToken)
+            .to.deep.equal({ promise_token: 'minted-worker-promise', expires_in: 3600 });
+          expect((await readBody(response)).promptGeneration.status).to.equal('provisioning');
+        });
+
+        ['membership', 'configure'].forEach((denied) => {
+          it(`keeps the ${denied} authorization gate before the new token exchange`, async () => {
+            if (denied === 'membership') {
+              accessControlHasAccessStub.resolves(false);
+            } else {
+              accessControlHasOrgCapabilityStub.resolves({ allowed: false });
+            }
+
+            const response = await SerenityController(ctx, log, {}).createMarket(ctx);
+
+            expect(response.status).to.equal(403);
+            expect(exchange).not.to.have.been.called;
+            expect(createTransportStub).not.to.have.been.called;
+            expect(handlers.handleCreateMarketSubworkspace).not.to.have.been.called;
+            expect(ctx.dataAccess.AsyncJob.create).not.to.have.been.called;
+            expect(ctx.sqs.sendMessage).not.to.have.been.called;
+          });
+        });
+
+        it('reuses an existing worker without replacing its token or dispatching a second job', async () => {
+          const receipt = {
+            getStatus: () => 'IN_PROGRESS',
+            getMetadata: () => ({ workerJobId: 'original-worker' }),
+          };
+          reserve.resolves({ owner: false, receipt });
+          ctx.dataAccess.AsyncJob.findById.onFirstCall().resolves(receipt);
+          ctx.dataAccess.AsyncJob.findById.onSecondCall().resolves({
+            getStatus: () => 'IN_PROGRESS',
+          });
+
+          const response = await SerenityController(ctx, log, {}).createMarket(ctx);
+
+          expect(response.status).to.equal(201);
+          expect((await readBody(response)).promptGeneration).to.deep.equal({
+            jobId: 'original-worker', status: 'provisioning', reused: true,
+          });
+          expect(claimDispatch).not.to.have.been.called;
+          expect(ctx.dataAccess.AsyncJob.create).not.to.have.been.called;
+          expect(ctx.sqs.sendMessage).not.to.have.been.called;
+          expect(mint).not.to.have.been.called;
+        });
+
+        [false, true].forEach((asyncEnabled) => {
+          it(`keeps the existing token path when ${asyncEnabled ? 'generation is not requested' : 'async generation is disabled'}`, async () => {
+            delete ctx.pathInfo.headers['x-promise-audience'];
+            if (asyncEnabled) {
+              ctx.data.generatePrompts = false;
+            } else {
+              ctx.env.SERENITY_ASYNC_PROMPT_GEN = 'false';
+            }
+
+            const response = await SerenityController(ctx, log, {}).createMarket(ctx);
+
+            expect(response.status).to.equal(201);
+            expect(exchangePromiseTokenStub).to.have.been.calledOnce;
+            expect(exchange).not.to.have.been.called;
+            expect(maybeEnqueueMarketGenerationStub).not.to.have.been.called;
+            expect(ctx.dataAccess.AsyncJob.create).not.to.have.been.called;
+            expect(mint).not.to.have.been.called;
+          });
+        });
+
+        it('keeps a successful market and reports blocked admission when consumer readiness is disabled', async () => {
+          readiness.resolves({ ready: false, reason: 'readiness-disabled' });
+
+          const response = await SerenityController(ctx, log, {}).createMarket(ctx);
+
+          expect(response.status).to.equal(201);
+          expect((await readBody(response)).promptGeneration).to.deep.equal({
+            status: 'blocked', reason: 'readiness-disabled', retryable: true,
+          });
+          expect(reserve).not.to.have.been.called;
+          expect(ctx.dataAccess.AsyncJob.create).not.to.have.been.called;
+          expect(mint).not.to.have.been.called;
+        });
+      });
 
       it('flag ON: skips synchronous generateTopics and annotates the 201 with the promptGeneration handle', async () => {
         getBrandAliasesStub.resolves([{ name: 'US Alias', regions: ['US'] }]);

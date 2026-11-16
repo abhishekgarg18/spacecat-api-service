@@ -183,10 +183,9 @@ export function boundCatalogueSeeds(rawTopics, {
  * @param {number} [params.count] - desired prompt count.
  * @param {number} [params.topicCap] - seed cap.
  * @param {string} [params.callerId] - resolved caller id for authorship stamping.
- * @param {object} [params.promiseToken] - pre-minted promise token, for an enqueue with no HTTP
- *   request behind it (the async provisioning chain reaches here from inside the SQS worker,
- *   where `getIMSPromiseToken` has no Authorization header to read). Omitted from a request,
- *   which mints as before.
+ * @param {object} [params.promiseToken] - typed rotated Semrush promise from an HTTP exchange
+ *   or worker handoff. A SpaceCat session bearer cannot mint a replacement. Omitted only when
+ *   the request has an IMS bearer from which `getIMSPromiseToken` can mint.
  * @param {string|null} [params.imsUserId] - the ORIGINAL caller's stable IMS user id
  *   (`user_id` claim only), stored so the reauth endpoint can strict-match the
  *   re-authenticating caller against it (Gap 6). May be null; reauth then fails closed.
@@ -361,7 +360,7 @@ export async function enqueueSemrushMarketGeneration(context, params) {
     requirePair: PROMISE_PAIR_SEMRUSH,
     promisePair: PROMISE_PAIR_SEMRUSH,
     queueUrl,
-    // Undefined from a request, which mints as before.
+    // An IMS-bearer request can mint; session requests and chained workers must delegate.
     ...(params.promiseToken ? { promiseToken: params.promiseToken } : {}),
     metadata: {
       operationId,

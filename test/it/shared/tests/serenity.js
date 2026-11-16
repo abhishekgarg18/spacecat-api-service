@@ -11,6 +11,10 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
+import { SSMClient } from '@aws-sdk/client-ssm';
+import { SQSClient } from '@aws-sdk/client-sqs';
 import {
   ORG_1_ID, ORG_3_ID, BRAND_1_ID, SITE_1_ID, SITE_2_ID, FLAT_MODE_BRAND_ID,
 } from '../seed-ids.js';
@@ -21,6 +25,9 @@ import { createSerenityTransport } from '../../../../src/support/serenity/rest-t
 import { pollProjectPublished, PUBLISH_OUTCOME } from '../../../../src/support/serenity/handlers/publish-status.js';
 import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
 import { createUserToken } from '../auth.js';
+import {
+  CONSUMER_READY_PARAM, resetReadinessCache,
+} from '../../../../src/support/serenity/market-worker-readiness.js';
 import { enterpriseTokenUrl, enterpriseTokenResponse } from '../enterprise-elements.js';
 
 async function readDefaultMarketState(brandId) {
@@ -1415,6 +1422,101 @@ export default function serenityTests(
     beforeEach(async () => {
       await resetData();
       await resetMocks();
+    });
+
+    describe('new-market session promise handoff', () => {
+      let sandbox;
+      let previousFlag;
+      let exchange;
+      let createClient;
+      let readiness;
+      let send;
+      const request = {
+        market: 'GB',
+        languageCode: 'en',
+        siteId: SITE_1_ID,
+        brandNames: ['Test Brand'],
+        generatePrompts: true,
+      };
+
+      beforeEach(() => {
+        sandbox = sinon.createSandbox();
+        previousFlag = process.env.SERENITY_ASYNC_PROMPT_GEN;
+        process.env.SERENITY_ASYNC_PROMPT_GEN = 'true';
+        resetReadinessCache();
+        exchange = sandbox.stub().resolves({
+          access_token: 'it-market-ims-access',
+          promise_token: 'it-worker-rotated-promise',
+          promise_token_expires_in: 3600,
+          token_type: 'bearer',
+        });
+        createClient = sandbox.stub(ImsPromiseClient, 'createFrom').returns({
+          exchangeToken: exchange,
+        });
+        readiness = sandbox.stub(SSMClient.prototype, 'send')
+          .resolves({ Parameter: { Value: 'true' } });
+        send = sandbox.stub(SQSClient.prototype, 'send').resolves({ MessageId: 'it-message' });
+      });
+
+      afterEach(async () => {
+        sandbox.restore();
+        resetReadinessCache();
+        if (previousFlag === undefined) {
+          delete process.env.SERENITY_ASYNC_PROMPT_GEN;
+        } else {
+          process.env.SERENITY_ASYNC_PROMPT_GEN = previousFlag;
+        }
+        await resetMocks();
+      });
+
+      it('persists the typed rotation through HTTP, market creation and real job admission', async () => {
+        const response = await getHttpClient().llmoAdmin.post(`${base}/markets`, request, {
+          'x-promise-token': encodeURIComponent('it-incoming/promise'),
+          'x-promise-audience': 'semrush',
+        });
+
+        expect(response.status, JSON.stringify(response.body)).to.equal(201);
+        expect(response.body.promptGeneration.status).to.equal('provisioning');
+        expect(exchange.calledOnceWithExactly('it-incoming/promise', false)).to.equal(true);
+        expect(createClient.calledOnce).to.equal(true);
+        expect(createClient.firstCall.args.slice(1)).to.deep.equal([
+          ImsPromiseClient.CLIENT_TYPE.CONSUMER,
+          { pair: ImsPromiseClient.PROMISE_PAIR.SEMRUSH },
+        ]);
+        expect(readiness.calledOnce).to.equal(true);
+        expect(readiness.firstCall.args[0].input).to.deep.equal({ Name: CONSUMER_READY_PARAM });
+        const { jobId } = response.body.promptGeneration;
+        const stored = await fetch(
+          `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}/async_jobs?id=eq.${jobId}&select=metadata`,
+          { headers: { Authorization: `Bearer ${POSTGREST_WRITER_JWT}` } },
+        );
+        expect(stored.status).to.equal(200);
+        const rows = await stored.json();
+        expect(rows).to.have.lengthOf(1);
+        expect(rows[0].metadata.promiseToken).to.deep.equal({
+          promise_token: 'it-worker-rotated-promise', expires_in: 3600, token_type: 'bearer',
+        });
+        expect(rows[0].metadata.promisePair).to.equal(ImsPromiseClient.PROMISE_PAIR.SEMRUSH);
+        expect(send.calledOnce).to.equal(true);
+        expect(JSON.parse(send.firstCall.args[0].input.MessageBody)).to.include({
+          jobId, type: 'serenity-generate-semrush-market',
+        });
+        expect(JSON.stringify(response.body)).not.to.include('it-worker-rotated-promise');
+      });
+
+      it('rejects a default-audience async promise before vendor or job writes', async () => {
+        const before = await mockControls.dumpPeMock();
+        const response = await getHttpClient().llmoAdmin.post(`${base}/markets`, request, {
+          'x-promise-token': 'it-default-audience-promise',
+        });
+
+        expect(response.status, JSON.stringify(response.body)).to.equal(400);
+        expect(response.body.message).to.include('x-promise-audience: semrush');
+        expect(await mockControls.dumpPeMock()).to.deep.equal(before);
+        expect(createClient.called).to.equal(false);
+        expect(readiness.called).to.equal(false);
+        expect(send.called).to.equal(false);
+      });
     });
 
     it('GET /serenity/markets lists a created+published market as live', async () => {

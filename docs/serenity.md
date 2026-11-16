@@ -859,9 +859,21 @@ Producer responses contain `promptGeneration` with one of these shapes:
 | `blocked` | Admission did not start a job; `reason` and `retryable` explain why. |
 | `completed` | Return the permanent receipt's saved result, including the actual published `promptCount`; no job ID is invented. |
 
-Successful market creation stays successful when generation is blocked.
+Successful market creation stays successful when generation is blocked. A
+malformed generation request is different: a session request that asks for async
+generation with a promise token but without `x-promise-audience: semrush` is
+rejected with 400 before the market is created, so the client can fix the request.
 Generation requests and delivered starter batches are capped at forty prompts.
 No recurring schedule is created.
+
+For new-market creation with async `generatePrompts: true`, a SpaceCat session
+must carry a fresh, isolated `x-promise-token` with `x-promise-audience: semrush`.
+After the write authorization gate, the API exchanges it once for market
+transport access and retains its typed rotation (including expiry and optional
+token type) for the generation worker. It never forwards the spent incoming
+promise or tries to mint from the SpaceCat session bearer. A default-audience
+promise is rejected with 400 before market creation. Disabled async generation
+and requests without generation retain their existing token-resolution behavior.
 
 ### Initial market on brand create
 

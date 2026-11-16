@@ -2028,12 +2028,42 @@ function SerenityController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const imsToken = await resolveSemrushImsToken(ctx);
+      const asyncGenerationRequested = isAsyncPromptGenEnabled(ctx.env)
+        && ctx.data?.generatePrompts === true;
+      const rawPromiseToken = asyncGenerationRequested ? getRawPromiseToken(ctx) : undefined;
+      let imsToken;
+      let promiseToken;
+      if (rawPromiseToken) {
+        const pair = resolvePromisePair(ctx);
+        if (pair !== PROMISE_PAIR_SEMRUSH) {
+          return createResponse({
+            error: 'invalidRequest',
+            message: 'Async market generation requires x-promise-audience: semrush',
+          }, 400);
+        }
+        let exchanged;
+        try {
+          exchanged = await exchangePromiseTokenResponse(ctx, rawPromiseToken, pair);
+        } catch (error) {
+          log.error('serenity create-market: promise token exchange failed', { error: error?.message });
+          throw new ErrorWithStatusCode('Invalid or expired promise token', 401);
+        }
+        imsToken = exchanged.access_token;
+        // The exchange consumed the incoming promise; only its rotation can back the worker.
+        promiseToken = {
+          promise_token: exchanged.promise_token,
+          expires_in: exchanged.promise_token_expires_in,
+          ...(exchanged.token_type ? { token_type: exchanged.token_type } : {}),
+        };
+      } else {
+        imsToken = await resolveSemrushImsToken(ctx);
+      }
       const transport = await buildTransport(ctx, imsToken);
       const result = await runCreateMarket({
         ctx,
         auth,
         transport,
+        promiseToken,
         writeDeadline,
         log,
         deps: createMarketDeps,

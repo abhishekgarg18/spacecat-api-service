@@ -39,6 +39,8 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
  * @param {any} params.auth Result of the controller's authorize() (non-error shape:
  *   mode, brandUuid, workspaceId, parentWorkspaceId).
  * @param {any} params.transport Serenity transport.
+ * @param {{ promise_token: string, expires_in: number, token_type?: string }}
+ *   [params.promiseToken] Rotated Semrush promise reserved for the generation worker.
  * @param {any} params.writeDeadline Shared write-budget deadline from request entry.
  * @param {any} params.log Logger.
  * @param {Record<string, any>} params.deps Injected helper functions / constants.
@@ -47,7 +49,7 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
  * @returns {Promise<{ status: number, body: any }>}
  */
 export async function runCreateMarket({
-  ctx, auth, transport, writeDeadline, log, deps, onProjectCreated,
+  ctx, auth, transport, promiseToken, writeDeadline, log, deps, onProjectCreated,
 }) {
   const {
     resolveSiteIdentity,
@@ -330,6 +332,7 @@ export async function runCreateMarket({
             brand: resolveBrandName(effectiveBody),
             aliases: collectAliasNames(brandAliases),
             callerId: resolveCallerId(ctx),
+            promiseToken,
           },
         });
         if (promptGeneration) {

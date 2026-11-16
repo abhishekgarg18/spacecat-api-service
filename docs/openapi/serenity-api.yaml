@@ -1535,6 +1535,12 @@ v2-serenity-markets:
       forwarded to the upstream project; it is not echoed back. Strict
       ordering: upstream create → async publish start → DB row. A conflicting
       publish retains the staged project and row for a later finalize attempt.
+      When async starter generation is enabled and `generatePrompts` is true,
+      a session-authenticated request must send a fresh `x-promise-token` and
+      `x-promise-audience: semrush`. The API exchanges the promise once for market
+      access and delegates its typed rotation to the worker. An incoming promise
+      with no Semrush audience is rejected before market creation. Requests without
+      generation and the disabled async path retain their existing token behavior.
     operationId: createSerenityMarket
     security:
       - session_token: []
@@ -1554,7 +1560,7 @@ v2-serenity-markets:
                 - $ref: './schemas.yaml#/SerenityMarket'
                 - $ref: './schemas.yaml#/SerenitySubworkspaceMarketCreateResponse'
       '400':
-        description: Bad request (unknown market, malformed languageCode, missing field).
+        description: Bad request (unknown market, malformed languageCode, missing field, or incoming async-generation promise without the Semrush audience).
       '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
       '404':
         description: Organization has no workspace, or serenity is not active for the organization.
