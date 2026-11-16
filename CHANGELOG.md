@@ -1,3 +1,10 @@
+# [1.958.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.957.0...v1.958.0) (2026-11-16)
+
+
+### Features
+
+* **llmo:** per-brand Brand Claims Slack enable, disable and run ([#475](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/475)) ([45e0208](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/45e02081d0ac65895675a6e34d92ab7efff639c2)), closes [Adobe-AEM-Sites/spacecat-shared#84](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/84) [Hi#level](https://github.com/Hi/issues/level) [Adobe-AEM-Sites/spacecat-shared#84](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/84) [Adobe-AEM-Sites/spacecat-shared#84](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/84)
+
 # [1.957.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.956.0...v1.957.0) (2026-11-16)
 
 
