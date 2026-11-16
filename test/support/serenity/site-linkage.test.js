@@ -20,6 +20,7 @@ import {
   logMarketCreated,
   unlinkMarketSiteIfOrphaned,
   SERENITY_BRAND_SITE_TYPE,
+  isMarketSiteRefused,
 } from '../../../src/support/serenity/site-linkage.js';
 
 const ORG = 'org-1';
@@ -63,6 +64,19 @@ describe('serenity site-linkage: ensureMarketSite', () => {
     });
     expect(result).to.equal(null);
     expect(log.warn).to.have.been.calledOnce;
+  });
+
+  it('resolveOnly returns the found or created Site without writing the brand_sites link', async () => {
+    Site.findByBaseURL.resolves(null);
+    Site.create.resolves(siteModel('site-new'));
+    expect(await ensureMarketSite(ctx, {
+      organizationId: ORG, brandId: BRAND, domain: 'acme.com', resolveOnly: true, log,
+    })).to.equal('site-new');
+    Site.findById.resolves(siteModel('site-known'));
+    expect(await ensureMarketSite(ctx, {
+      organizationId: ORG, brandId: BRAND, siteId: 'site-known', resolveOnly: true, log,
+    })).to.equal('site-known');
+    expect(fromStub).not.to.have.been.called;
   });
 
   it('links an existing same-org site without creating a new one', async () => {
@@ -419,6 +433,52 @@ describe('serenity site-linkage: ensureMarketSite', () => {
       expect(result).to.equal(null);
       expect(log.warn).to.have.been.calledOnce;
     });
+  });
+});
+
+describe('serenity site-linkage: isMarketSiteRefused', () => {
+  const siteOf = (org) => ({ getOrganizationId: () => org });
+  const ctxWith = (findByBaseURL) => ({ dataAccess: { Site: { findByBaseURL } } });
+
+  afterEach(() => sinon.restore());
+
+  it('refuses a url with no public hostname or no site identity', async () => {
+    const findByBaseURL = sinon.stub();
+    for (const domain of [undefined, null, '', 'localhost', '10.0.0.1']) {
+      // eslint-disable-next-line no-await-in-loop
+      expect(await isMarketSiteRefused(ctxWith(findByBaseURL), { organizationId: ORG, domain }))
+        .to.equal(true);
+    }
+    expect(findByBaseURL).not.to.have.been.called;
+  });
+
+  it('refuses a url whose Site belongs to another org, also under the stored trailing-slash spelling', async () => {
+    const findByBaseURL = sinon.stub();
+    findByBaseURL.withArgs('https://acme.com/kings').resolves(null);
+    findByBaseURL.withArgs('https://acme.com/kings/').resolves(siteOf('other-org'));
+    expect(await isMarketSiteRefused(ctxWith(findByBaseURL), {
+      organizationId: ORG, domain: 'acme.com/kings',
+    })).to.equal(true);
+  });
+
+  it('allows a Site of the org, a Site not created yet, and unavailable or failing lookups', async () => {
+    expect(await isMarketSiteRefused(ctxWith(sinon.stub().resolves(siteOf(ORG))), {
+      organizationId: ORG, domain: 'acme.com',
+    })).to.equal(false);
+    const missing = sinon.stub().resolves(null);
+    expect(await isMarketSiteRefused(ctxWith(missing), {
+      organizationId: ORG, domain: 'acme.com',
+    })).to.equal(false);
+    expect(missing).to.have.been.calledOnceWith('https://acme.com');
+    expect(await isMarketSiteRefused({}, { organizationId: ORG, domain: 'acme.com' })).to.equal(false);
+    const log = { warn: sinon.spy() };
+    expect(await isMarketSiteRefused(ctxWith(sinon.stub().rejects(new Error('db down'))), {
+      organizationId: ORG, domain: 'acme.com', log,
+    })).to.equal(false);
+    expect(log.warn).to.have.been.calledOnce;
+    expect(await isMarketSiteRefused(ctxWith(sinon.stub().rejects(new Error('db down'))), {
+      organizationId: ORG, domain: 'acme.com',
+    })).to.equal(false);
   });
 });
 

@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { hasText, siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
+import { hasText, isValidUUID, siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
 import { createWriterPostgrestClient } from '../../data-access.js';
@@ -310,6 +310,23 @@ function validateCreateBody(body) {
 }
 
 /**
+ * The 400 a create-market body gets before anything is written, or null when it is valid.
+ *
+ * @param {any} body
+ * @returns {{ status: 400, body: { error: string, message: string } } | null}
+ */
+function createMarketBodyError(body) {
+  const errors = validateCreateBody(body);
+  if (errors.length > 0) {
+    return { status: 400, body: { error: 'invalidRequest', message: errors.join('; ') } };
+  }
+  if (!resolveLocation(body.market)) {
+    return { status: 400, body: { error: 'unknownMarket', message: `Unknown market '${body.market}'` } };
+  }
+  return null;
+}
+
+/**
  * Generates topics + prompts for (domain, country) via the AI-SEO service
  * (transport.getBrandTopics) and attaches them to the project. Keeps the top
  * `topicCap` topics by search volume (0 = keep all) and tags every prompt with
@@ -499,7 +516,7 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  * once, and confirm. No rollback: a leftover draft is a resumable state, not
  * an orphan (design §7). The duplicate-create race is accepted (oldest-wins
  * reads + alert). When `options.dataAccess` is supplied, upserts the
- * `brand_to_semrush_projects` mapping row best-effort after the project is
+ * `brand_to_semrush_projects` mapping row (with its workspace and Site) after the project is
  * created/adopted (serenity-docs brand-semrush-mapping-maintenance.md §4.1) —
  * omit it for callers whose `brand` is not yet a persisted row (see
  * `mapping-rows.js` `upsertMappingRow` doc).
@@ -555,9 +572,9 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  * @param {boolean} [options.confirmPublish=false] - activation only: bounded confirmation
  *   requires a fresh `done`, rather than treating an accepted 202 as live.
  * @param {any} [options.dataAccess] - when supplied, upserts the
- *   `brand_to_semrush_projects` mapping row for this project (best-effort,
- *   never fails the create). Omit for a `brand` that is not yet a persisted
- *   row — see `mapping-rows.js` `upsertMappingRow` doc.
+ *   `brand_to_semrush_projects` mapping row for this project with its workspace and
+ *   `options.siteId`; a refused write fails the create (O7). Omit for a `brand` that
+ *   is not yet a persisted row — see `mapping-rows.js` `upsertMappingRow` doc.
  * @param {object} [options.brandCollection] - the data-access Brand collection, threaded to
  *   `ensureSubworkspace` on the single-market POST path so its claim filter can tell this
  *   brand's own interrupted create from a same-named sibling brand's sub-workspace (titles are
@@ -581,7 +598,10 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   `resolveCallerId`) stamped as `created_by`/`updated_by` on any AI-generated
  *   prompt this create attaches (LLMO-6289). Defaults to the `unknown` sentinel
  *   so a caller that omits it never writes an empty author.
- * @param {boolean} [options.serenityV2=false] - retain the validated workspace on its mapping.
+ * @param {string|null} [options.siteId] - the project's Site, when already known.
+ * @param {(() => Promise<string|null>)|null} [options.resolveSiteId] - resolves (and may create)
+ *   the project's Site once the Semrush project exists. One of `siteId` or `resolveSiteId` is
+ *   required with `options.dataAccess`.
  * @param {(projectId: string) => Promise<void>} [options.onProjectCreated] - awaited once the
  *   Semrush project exists (created or adopted), before anything else can fail, so a caller can
  *   record that a retry must not create another (WP 1 project create, LLMO-9084).
@@ -612,18 +632,30 @@ export async function handleCreateMarketSubworkspace(
     orgId = null,
     organizationId = null,
     callerId = 'unknown',
-    serenityV2 = false,
+    siteId = null,
+    resolveSiteId = null,
     onProjectCreated = undefined,
   } = {},
 ) {
-  const errors = validateCreateBody(body);
-  if (errors.length > 0) {
-    return { status: 400, body: { error: 'invalidRequest', message: errors.join('; ') } };
+  const invalid = createMarketBodyError(body);
+  if (invalid) {
+    return invalid;
   }
-  const location = resolveLocation(body.market);
-  if (!location) {
-    return { status: 400, body: { error: 'unknownMarket', message: `Unknown market '${body.market}'` } };
+  // Callers that persist this brand's project rows hand over the project model.
+  const writesMapping = !!dataAccess?.BrandSemrushProject;
+  if (writesMapping && !dataAccess.services?.postgrestClient?.from) {
+    throw new ErrorWithStatusCode('Project mapping storage is unavailable', 503);
   }
+  // O7: a project row is never written without its Site, so a create with no way to resolve
+  // one is refused before any Semrush write.
+  if (writesMapping && typeof resolveSiteId !== 'function'
+    && !(typeof siteId === 'string' && isValidUUID(siteId))) {
+    throw new ErrorWithStatusCode('Project Site could not be resolved', 409);
+  }
+  // createMarketBodyError has already refused an unknown market.
+  const location = /** @type {NonNullable<ReturnType<typeof resolveLocation>>} */ (
+    resolveLocation(body.market)
+  );
   const languageCode = normalizeLanguageCode(body.languageCode);
 
   // The same market-agnostic name set feeds brand_names, prompt-classification
@@ -709,9 +741,8 @@ export async function handleCreateMarketSubworkspace(
       },
     );
 
-  if (serenityV2 && (!dataAccess?.BrandSemrushProject
-    || !dataAccess?.services?.postgrestClient?.from)) {
-    throw new ErrorWithStatusCode('Project mapping storage is unavailable', 503);
+  if (writesMapping && !isValidUUID(workspaceId)) {
+    throw new ErrorWithStatusCode('Project workspace could not be resolved', 409);
   }
 
   const existing = await resolveProject(
@@ -771,14 +802,32 @@ export async function handleCreateMarketSubworkspace(
     await onProjectCreated(projectId);
   }
 
-  if (serenityV2) {
+  if (writesMapping) {
     try {
+      // A Site that must be created is created only now that the project exists, so a request
+      // that fails earlier never claims a domain. One that cannot be resolved is a rejected
+      // write: the just-created draft is deleted below (O7).
+      let projectSiteId = typeof siteId === 'string' && isValidUUID(siteId) ? siteId : null;
+      if (!projectSiteId) {
+        try {
+          projectSiteId = await /** @type {() => Promise<string|null>} */ (resolveSiteId)();
+        } catch (siteError) {
+          // Nothing was written yet, so this is a rejected write like a null Site.
+          log?.error?.('handleCreateMarketSubworkspace: project Site resolution failed', {
+            brandId: brand.getId(), projectId, error: siteError?.message,
+          });
+        }
+      }
+      if (!projectSiteId || !isValidUUID(projectSiteId)) {
+        throw new ProjectMappingWriteError('Project Site could not be resolved', 409, true);
+      }
       await upsertMappingRow(dataAccess, {
         brandId: brand.getId(),
         semrushProjectId: projectId,
         geoTargetId: location.geoTargetId,
         languageCode,
         workspaceId,
+        siteId: projectSiteId,
       }, log);
     } catch (error) {
       if (existing) {
@@ -1087,15 +1136,6 @@ export async function handleCreateMarketSubworkspace(
       }
       throw e;
     }
-  }
-
-  if (dataAccess && !serenityV2) {
-    await upsertMappingRow(dataAccess, {
-      brandId: brand.getId(),
-      semrushProjectId: projectId,
-      geoTargetId: location.geoTargetId,
-      languageCode,
-    }, log);
   }
 
   return {

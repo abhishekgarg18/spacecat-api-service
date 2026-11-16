@@ -53,147 +53,166 @@ describe('serenity mapping-rows', () => {
   afterEach(() => sinon.restore());
 
   describe('upsertMappingRow', () => {
-    describe('v2 workspace identity', () => {
-      const workspaceId = '11111111-2222-4333-8444-555555555555';
-      let dataAccess;
-      let query;
+    const workspaceId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const siteId = '22222222-3333-4444-8555-666666666666';
+    const otherSiteId = '33333333-4444-4555-8666-777777777777';
+    const TARGET = { ...SLICE, workspaceId, siteId };
+    let dataAccess;
+    let query;
 
-      beforeEach(() => {
-        query = {
-          upsert: sinon.stub().returnsThis(),
-          select: sinon.stub().returnsThis(),
-          single: sinon.stub().resolves({ data: { id: 'mapping-1' }, error: null }),
-        };
-        dataAccess = {
-          BrandSemrushProject: { create: sinon.stub().resolves({}) },
-          services: { postgrestClient: { from: sinon.stub().returns(query) } },
-        };
+    beforeEach(() => {
+      query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: null }),
+        upsert: sinon.stub().returnsThis(),
+        single: sinon.stub().resolves({ data: { id: 'mapping-1' }, error: null }),
+      };
+      dataAccess = {
+        services: { postgrestClient: { from: sinon.stub().returns(query) } },
+      };
+    });
+
+    it('inserts the project with its workspace and Site in one write', async () => {
+      const upper = workspaceId.toUpperCase();
+      await upsertMappingRow(dataAccess, { ...TARGET, workspaceId: upper }, log);
+      expect(query.eq).to.have.been.calledWith('semrush_project_id', SLICE.semrushProjectId);
+      expect(query.upsert).to.have.been.calledOnceWithExactly({
+        brand_id: BRAND,
+        semrush_project_id: SLICE.semrushProjectId,
+        semrush_location_id: SLICE.geoTargetId,
+        language: SLICE.languageCode,
+        semrush_workspace_id: workspaceId,
+        site_id: siteId,
+        deleted_at: null,
+      }, { onConflict: 'semrush_project_id' });
+      expect(log.error).not.to.have.been.called;
+    });
+
+    it('restores a tombstone of the same brand, keeping an existing Site link', async () => {
+      query.maybeSingle.resolves({
+        data: { brand_id: BRAND, site_id: otherSiteId, semrush_workspace_id: workspaceId },
+        error: null,
       });
-
-      it('atomically stores the validated workspace with the project mapping', async () => {
-        await upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log);
-        expect(query.upsert).to.have.been.calledOnceWithExactly({
-          brand_id: BRAND,
-          semrush_project_id: SLICE.semrushProjectId,
-          semrush_location_id: SLICE.geoTargetId,
-          language: SLICE.languageCode,
-          semrush_workspace_id: workspaceId,
-          deleted_at: null,
-        }, { onConflict: 'semrush_project_id' });
-        expect(dataAccess.BrandSemrushProject.create).not.to.have.been.called;
-      });
-
-      it('does not acknowledge an unreadable or missing mapping as successfully bound', async () => {
-        query.single.resolves({ error: { message: 'column unavailable' }, data: null });
-        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /could not be persisted/);
-        query.single.resolves({ error: null, data: null });
-        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /could not be persisted/);
-      });
-
-      it('refuses the write when storage fails or the live slice conflicts', async () => {
-        query.single.resolves({ data: null, error: { message: 'unavailable' } });
-        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /could not be persisted/);
-        query.single.resolves({ data: null, error: slicePartialUniqueError().cause });
-        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /conflicts with an existing slice/);
-        expect(dataAccess.BrandSemrushProject.create).not.to.have.been.called;
-      });
-
-      it('refuses incomplete targets and missing storage before creating a mapping', async () => {
-        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId: '' }, log), /identity is invalid/);
-        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId, brandId: '' }, log), /identity is incomplete/);
-        delete dataAccess.services;
-        await rejects(upsertMappingRow(dataAccess, { ...SLICE, workspaceId }, log), /storage is unavailable/);
-        expect(dataAccess.BrandSemrushProject.create).not.to.have.been.called;
-        expect(query.upsert).not.to.have.been.called;
+      await upsertMappingRow(dataAccess, TARGET, log);
+      expect(query.upsert.firstCall.args[0]).to.include({
+        site_id: otherSiteId, semrush_workspace_id: workspaceId, deleted_at: null,
       });
     });
 
-    it('no-ops when dataAccess has no BrandSemrushProject', async () => {
-      await upsertMappingRow({}, SLICE, log);
-      await upsertMappingRow(null, SLICE, log);
-      await upsertMappingRow(undefined, SLICE, log);
-      expect(log.error).to.not.have.been.called;
-      expect(log.warn).to.not.have.been.called;
-    });
-
-    it('no-ops and warns when the slice is incomplete', async () => {
-      const create = sinon.stub();
-      const dataAccess = { BrandSemrushProject: { create } };
-      await upsertMappingRow(dataAccess, { ...SLICE, brandId: '' }, log);
-      await upsertMappingRow(dataAccess, { ...SLICE, semrushProjectId: null }, log);
-      await upsertMappingRow(dataAccess, { ...SLICE, languageCode: undefined }, log);
-      expect(create).to.not.have.been.called;
-      expect(log.warn).to.have.been.calledThrice;
-    });
-
-    it('no-ops and warns when geoTargetId is 0 or missing (resolved-but-invalid slice)', async () => {
-      const create = sinon.stub();
-      const dataAccess = { BrandSemrushProject: { create } };
-      // 0 is the normalized value a caller falls back to when it couldn't
-      // read the real geoTargetId — never a real Google Ads Geo Target ID.
-      await upsertMappingRow(dataAccess, { ...SLICE, geoTargetId: 0 }, log);
-      await upsertMappingRow(dataAccess, { ...SLICE, geoTargetId: undefined }, log);
-      await upsertMappingRow(dataAccess, { ...SLICE, geoTargetId: -1 }, log);
-      expect(create).to.not.have.been.called;
-      expect(log.warn).to.have.been.calledThrice;
-    });
-
-    it('upserts keyed on semrushProjectId, clearing deletedAt (revive), never touching siteId', async () => {
-      const create = sinon.stub().resolves({});
-      await upsertMappingRow({ BrandSemrushProject: { create } }, SLICE, log);
-
-      expect(create).to.have.been.calledOnce;
-      const [payload, options] = create.firstCall.args;
-      expect(payload).to.deep.equal({
-        brandId: SLICE.brandId,
-        semrushProjectId: SLICE.semrushProjectId,
-        geoTargetId: SLICE.geoTargetId,
-        languageCode: SLICE.languageCode,
-        deletedAt: null,
+    it('fills the workspace and Site of an existing row that has neither', async () => {
+      query.maybeSingle.resolves({
+        data: { brand_id: BRAND, site_id: null, semrush_workspace_id: null },
+        error: null,
       });
-      expect(payload).to.not.have.property('siteId');
-      expect(options).to.deep.equal({ upsert: true, onConflict: 'semrushProjectId' });
-      expect(log.error).to.not.have.been.called;
+      await upsertMappingRow(dataAccess, TARGET, log);
+      expect(query.upsert.firstCall.args[0]).to.include({
+        site_id: siteId, semrush_workspace_id: workspaceId,
+      });
     });
 
-    it('classifies a live-slice-index 23505 as an accepted duplicate-slice race (warn, non-alarmed, swallowed)', async () => {
-      const create = sinon.stub().rejects(slicePartialUniqueError());
-      await upsertMappingRow({ BrandSemrushProject: { create } }, SLICE, log);
-
-      expect(log.error).to.not.have.been.called;
-      expect(log.warn).to.have.been.calledOnce;
-      const [message] = log.warn.firstCall.args;
-      expect(message).to.include('SERENITY_MAPPING_DUPLICATE_SLICE_SKIPPED');
+    it('never moves a project to another brand or another workspace', async () => {
+      query.maybeSingle.resolves({
+        data: { brand_id: 'brand-2', site_id: siteId, semrush_workspace_id: workspaceId },
+        error: null,
+      });
+      await rejects(upsertMappingRow(dataAccess, TARGET, log), (e) => {
+        expect(e.message).to.match(/project reassignment/);
+        expect(e).to.include({ status: 409, writeRejected: true });
+        return true;
+      });
+      query.maybeSingle.resolves({
+        data: { brand_id: BRAND, site_id: siteId, semrush_workspace_id: '99999999-2222-4333-8444-555555555555' },
+        error: null,
+      });
+      await rejects(upsertMappingRow(dataAccess, TARGET, log), /another workspace/);
+      expect(query.upsert).not.to.have.been.called;
+      expect(log.error).to.have.been.calledTwice;
     });
 
-    it('logs the alarmed write-failure token for any other error (fails noisy, not silent)', async () => {
-      const create = sinon.stub().rejects(new Error('connection refused'));
-      await upsertMappingRow({ BrandSemrushProject: { create } }, SLICE, log);
-
-      expect(log.warn).to.not.have.been.called;
-      expect(log.error).to.have.been.calledOnce;
-      const [message] = log.error.firstCall.args;
-      expect(message).to.include('SERENITY_MAPPING_ROW_WRITE_FAILED');
+    it('compares the recorded workspace case-insensitively', async () => {
+      query.maybeSingle.resolves({
+        data: { brand_id: BRAND, site_id: siteId, semrush_workspace_id: workspaceId.toUpperCase() },
+        error: null,
+      });
+      await upsertMappingRow(dataAccess, TARGET, log);
+      expect(query.upsert).to.have.been.calledOnce;
     });
 
-    it('classifies a 23505 on a different constraint as a real failure (alarmed), not the accepted race', async () => {
-      const err = new Error('Failed to create');
-      err.cause = { code: '23505', message: 'duplicate key value violates unique constraint "uq_brand_to_semrush_project"' };
-      const create = sinon.stub().rejects(err);
-      await upsertMappingRow({ BrandSemrushProject: { create } }, SLICE, log);
-
-      expect(log.warn).to.not.have.been.called;
-      expect(log.error).to.have.been.calledOnce;
+    it('refuses a write without a resolvable workspace or Site (O7)', async () => {
+      for (const bad of [undefined, null, '', 'not-a-uuid']) {
+        // eslint-disable-next-line no-await-in-loop
+        await rejects(upsertMappingRow(dataAccess, { ...TARGET, workspaceId: bad }, log), (e) => {
+          expect(e.status).to.equal(409);
+          expect(e.message).to.match(/workspace could not be resolved/);
+          return true;
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await rejects(upsertMappingRow(dataAccess, { ...TARGET, siteId: bad }, log), (e) => {
+          expect(e.status).to.equal(409);
+          expect(e.message).to.match(/Site could not be resolved/);
+          return true;
+        });
+      }
+      expect(dataAccess.services.postgrestClient.from).not.to.have.been.called;
     });
 
-    it('treats a 23505 with no message as a real failure (message fallback branch)', async () => {
-      const err = new Error('Failed to create');
-      err.cause = { code: '23505' };
-      const create = sinon.stub().rejects(err);
-      await upsertMappingRow({ BrandSemrushProject: { create } }, SLICE, log);
+    it('refuses incomplete slices and missing storage before writing', async () => {
+      for (const partial of [
+        { brandId: '' }, { semrushProjectId: null }, { languageCode: undefined },
+        { geoTargetId: 0 }, { geoTargetId: undefined }, { geoTargetId: -1 },
+      ]) {
+        // eslint-disable-next-line no-await-in-loop
+        await rejects(upsertMappingRow(dataAccess, { ...TARGET, ...partial }, log), /identity is incomplete/);
+      }
+      await rejects(upsertMappingRow({}, TARGET, log), /storage is unavailable/);
+      await rejects(upsertMappingRow(null, TARGET, log), /storage is unavailable/);
+      expect(query.upsert).not.to.have.been.called;
+    });
 
-      expect(log.warn).to.not.have.been.called;
-      expect(log.error).to.have.been.calledOnce;
+    it('reports an unreadable existing row as a rejected write', async () => {
+      query.maybeSingle.resolves({ data: null, error: { message: 'down' } });
+      await rejects(upsertMappingRow(dataAccess, TARGET, log), (e) => {
+        expect(e.status).to.equal(503);
+        expect(e.writeRejected).to.equal(true);
+        return true;
+      });
+      expect(query.upsert).not.to.have.been.called;
+    });
+
+    it('does not acknowledge an unreadable or missing mapping as persisted', async () => {
+      query.single.resolves({ error: { message: 'column unavailable' }, data: null });
+      await rejects(upsertMappingRow(dataAccess, TARGET, log), (e) => {
+        expect(e.writeRejected).to.equal(false);
+        return true;
+      });
+      query.single.resolves({ error: null, data: null });
+      await rejects(upsertMappingRow(dataAccess, TARGET, log), /could not be persisted/);
+      expect(log.error.firstCall.args[0]).to.include('SERENITY_MAPPING_ROW_WRITE_FAILED');
+    });
+
+    it('classifies SQL errors as rejected and the live-slice race as a non-alarmed conflict', async () => {
+      query.single.resolves({ data: null, error: slicePartialUniqueError().cause });
+      await rejects(upsertMappingRow(dataAccess, TARGET, log), (e) => {
+        expect(e.status).to.equal(409);
+        expect(e.writeRejected).to.equal(true);
+        return true;
+      });
+      expect(log.warn.lastCall.args[0]).to.include('SERENITY_MAPPING_DUPLICATE_SLICE_SKIPPED');
+      expect(log.error).not.to.have.been.called;
+      query.single.resolves({ data: null, error: { code: '23505', message: 'uq_brand_to_semrush_project' } });
+      await rejects(upsertMappingRow(dataAccess, TARGET, log), (e) => {
+        expect(e.status).to.equal(503);
+        expect(e.writeRejected).to.equal(true);
+        return true;
+      });
+      query.single.resolves({ data: null, error: { code: '23505' } });
+      await rejects(upsertMappingRow(dataAccess, TARGET, log), /could not be persisted/);
+      query.single.rejects(new Error('socket'));
+      await rejects(upsertMappingRow(dataAccess, TARGET, log), (e) => {
+        expect(e.writeRejected).to.equal(false);
+        return true;
+      });
     });
   });
 

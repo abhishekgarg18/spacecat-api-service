@@ -30,6 +30,7 @@ import { BRAND_SITE_AMBIGUOUS_MESSAGE, updateBrand as persistBrand } from '../..
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
 import { toPublishPendingError } from '../../src/support/serenity/errors.js';
 import * as promptRemovalFeedback from '../../src/support/prompt-removal-feedback.js';
+import { ErrorWithStatusCode } from '../../src/support/utils.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -10393,7 +10394,7 @@ describe('Brands Controller', () => {
         assertRepairStub = provisioningSandbox.stub().resolves();
         provisioningFakes = {
           provisionBrandSubworkspaceBare: provisioningSandbox.stub().resolves(bareSentinel),
-          ensureMarketSite: provisioningSandbox.stub().resolves('site-x'),
+          ensureMarketSite: provisioningSandbox.stub().resolves('5175e000-0000-4000-8000-00000000000a'),
           isSerenityActiveForOrg: provisioningSandbox.stub().resolves(true),
           emptyProvisionedWorkspace: realProvisioning.emptyProvisionedWorkspace,
           upsertBrand: realBrandStorage.upsertBrand,
@@ -10899,8 +10900,9 @@ describe('Brands Controller', () => {
             expect(provision.callCount).to.equal(!pending && withMarket ? 1 : 0);
             expect(bare.callCount).to.equal(!pending && !withMarket ? 1 : 0);
             expect(mapping.callCount).to.equal(!pending && withMarket ? 1 : 0);
-            expect(mirror.callCount).to.equal(!pending && withMarket ? 1 : 0);
-            expect(link.callCount).to.equal(!pending && withMarket ? 1 : 0);
+            // P1b: resolved before provisioning, then linked after the brand row is written.
+            expect(mirror.callCount).to.equal(!pending && withMarket ? 2 : 0);
+            expect(link.callCount).to.equal(0);
             expect(upsert.firstCall.args[0]).to.include({
               forceBrandId: BRAND_UUID,
               semrushSubWorkspaceId: pending || !withMarket ? null : 'ordinary-workspace',
@@ -12421,6 +12423,8 @@ describe('Brands Controller', () => {
           semrushProjectId: 'proj-initial',
           geoTargetId: 2840,
           languageCode: 'en',
+          workspaceId: 'ws-1',
+          siteId: '5175e000-0000-4000-8000-00000000000a',
         });
       });
 
@@ -12456,7 +12460,7 @@ describe('Brands Controller', () => {
               provisionBrandSubworkspaceBare: sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-bare' }),
             },
             '../../src/support/serenity/site-linkage.js': {
-              ensureMarketSite: sinon.stub().resolves('site-x'),
+              ensureMarketSite: sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a'),
             },
             '../../src/support/serenity/serenity-active.js': {
               isSerenityActiveForOrg: sinon.stub().resolves(true),
@@ -12594,6 +12598,7 @@ describe('Brands Controller', () => {
             });
             const controller = await buildController({
               provisionBrandSubworkspace: provision,
+              upsertMappingRow: provisioningSandbox.stub().resolves(),
               upsertBrand: upsert,
               maybeEnqueueMarketGeneration: enqueue,
             });
@@ -12626,6 +12631,7 @@ describe('Brands Controller', () => {
           const baseSiteId = 'b2222222-2222-4222-b222-222222222222';
           const controller = await buildController({
             provisionBrandSubworkspace: provision,
+            upsertMappingRow: provisioningSandbox.stub().resolves(),
             upsertBrand: upsert,
             maybeEnqueueMarketGeneration: enqueue,
           });
@@ -12645,6 +12651,7 @@ describe('Brands Controller', () => {
           upsert.rejects(new Error('brand write failed'));
           const controller = await buildController({
             provisionBrandSubworkspace: provision,
+            upsertMappingRow: provisioningSandbox.stub().resolves(),
             upsertBrand: upsert,
             maybeEnqueueMarketGeneration: enqueue,
           });
@@ -12662,6 +12669,7 @@ describe('Brands Controller', () => {
         it('rejects a default-audience promise with 400 before provisioning or persistence', async () => {
           const controller = await buildController({
             provisionBrandSubworkspace: provision,
+            upsertMappingRow: provisioningSandbox.stub().resolves(),
             upsertBrand: upsert,
             maybeEnqueueMarketGeneration: enqueue,
           });
@@ -12683,6 +12691,7 @@ describe('Brands Controller', () => {
           exchangeToken.rejects(new Error('invalid_grant'));
           const controller = await buildController({
             provisionBrandSubworkspace: provision,
+            upsertMappingRow: provisioningSandbox.stub().resolves(),
             upsertBrand: upsert,
             maybeEnqueueMarketGeneration: enqueue,
           });
@@ -12710,6 +12719,7 @@ describe('Brands Controller', () => {
           it(`leaves the promise to provisioning when ${label}`, async () => {
             const controller = await buildController({
               provisionBrandSubworkspace: provision,
+              upsertMappingRow: provisioningSandbox.stub().resolves(),
               upsertBrand: upsert,
               ...(asyncFlagOn ? { maybeEnqueueMarketGeneration: enqueue } : {}),
             });
@@ -12730,6 +12740,7 @@ describe('Brands Controller', () => {
         it('keeps the IMS-bearer path minting in the producer when no promise is sent', async () => {
           const controller = await buildController({
             provisionBrandSubworkspace: provision,
+            upsertMappingRow: provisioningSandbox.stub().resolves(),
             upsertBrand: upsert,
             maybeEnqueueMarketGeneration: enqueue,
           });
@@ -12781,7 +12792,7 @@ describe('Brands Controller', () => {
       it('mirrors the url the market TRACKS as a Site (+ brand_sites link) after the row is written', async () => {
         const provisionStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1' });
         const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
-        const ensureSiteStub = sinon.stub().resolves('site-x');
+        const ensureSiteStub = sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a');
         const controller = await buildController({
           provisionBrandSubworkspace: provisionStub,
           upsertBrand: upsertStub,
@@ -12797,10 +12808,16 @@ describe('Brands Controller', () => {
         });
 
         expect(response.status).to.equal(201);
-        expect(ensureSiteStub).to.have.been.calledOnce;
-        // runs after the brand row is persisted (compensation safety)
-        expect(ensureSiteStub.calledAfter(upsertStub)).to.equal(true);
-        const opts = ensureSiteStub.firstCall.args[1];
+        // P1b: resolved (not linked) after provisioning and before the brand row, then
+        // linked after the row.
+        expect(ensureSiteStub).to.have.been.calledTwice;
+        expect(ensureSiteStub.firstCall.args[1]).to.include({ resolveOnly: true, domain: 'acme.com/path' });
+        expect(ensureSiteStub.firstCall.calledAfter(provisionStub.firstCall)).to.equal(true);
+        expect(ensureSiteStub.firstCall.calledBefore(upsertStub.firstCall)).to.equal(true);
+        // the link runs after the brand row is persisted (compensation safety)
+        expect(ensureSiteStub.secondCall.calledAfter(upsertStub.firstCall)).to.equal(true);
+        const opts = ensureSiteStub.secondCall.args[1];
+        expect(opts).to.include({ siteId: '5175e000-0000-4000-8000-00000000000a' });
         expect(opts.organizationId).to.equal(ORGANIZATION_ID);
         // The tracked url, not the host the project is filed under: the resolved
         // Site becomes brands.site_id, so mirroring the host would record a brand
@@ -12819,7 +12836,7 @@ describe('Brands Controller', () => {
         const controller = await buildController({
           provisionBrandSubworkspace: provisionStub,
           upsertBrand: sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' }),
-          ensureMarketSite: sinon.stub().resolves('site-x'),
+          ensureMarketSite: sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a'),
         });
 
         const response = await controller.createBrandForOrg({
@@ -12836,16 +12853,18 @@ describe('Brands Controller', () => {
         expect(params.primaryUrl).to.equal('acme.com/path');
       });
 
-      it('links the mirrored site onto the mapping row after ensureMarketSite resolves', async () => {
-        const provisionStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1' });
+      it('writes the mirrored site onto the mapping row after ensureMarketSite resolves (P1b)', async () => {
+        const provisionStub = sinon.stub().resolves({
+          semrushSubWorkspaceId: 'ws-1', projectId: 'proj-initial', geoTargetId: 2840, languageCode: 'en',
+        });
         const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
-        const ensureSiteStub = sinon.stub().resolves('site-x');
-        const linkSiteToLiveRowsStub = sinon.stub().resolves();
+        const ensureSiteStub = sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a');
+        const upsertMappingRowStub = sinon.stub().resolves();
         const controller = await buildController({
           provisionBrandSubworkspace: provisionStub,
           upsertBrand: upsertStub,
           ensureMarketSite: ensureSiteStub,
-          linkSiteToLiveRows: linkSiteToLiveRowsStub,
+          upsertMappingRow: upsertMappingRowStub,
         });
 
         const response = await controller.createBrandForOrg({
@@ -12857,19 +12876,101 @@ describe('Brands Controller', () => {
         });
 
         expect(response.status).to.equal(201);
-        expect(linkSiteToLiveRowsStub).to.have.been.calledOnceWithExactly(
-          mockDataAccess,
-          provisionStub.firstCall.args[1].brandId,
-          'site-x',
-          loggerStub,
-        );
-        expect(linkSiteToLiveRowsStub.calledAfter(ensureSiteStub)).to.equal(true);
+        expect(ensureSiteStub.firstCall.args[1]).to.include({ resolveOnly: true });
+        expect(upsertMappingRowStub.firstCall.args[1]).to.include({
+          workspaceId: 'ws-1', siteId: '5175e000-0000-4000-8000-00000000000a',
+        });
+        expect(upsertMappingRowStub.calledAfter(ensureSiteStub)).to.equal(true);
+      });
+
+      it('answers 503 with recovery when the Site lookup still fails after provisioning', async () => {
+        const provisionStub = sinon.stub().resolves({
+          semrushSubWorkspaceId: 'ws-1', projectId: 'proj-initial', geoTargetId: 2840, languageCode: 'en',
+        });
+        const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
+        const ensureSiteStub = sinon.stub().resolves(null);
+        const upsertMappingRowStub = sinon.stub().resolves();
+        const controller = await buildController({
+          provisionBrandSubworkspace: provisionStub,
+          upsertBrand: upsertStub,
+          ensureMarketSite: ensureSiteStub,
+          upsertMappingRow: upsertMappingRowStub,
+        });
+
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { ...semrushData },
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+
+        expect(response.status).to.equal(503);
+        const body = await response.json();
+        expect(body).to.include({ provisioningPending: true });
+        expect(body.recovery).to.include({ semrushSubWorkspaceId: 'ws-1' });
+        expect(ensureSiteStub).to.have.been.calledOnce;
+        expect(ensureSiteStub.calledAfter(provisionStub)).to.equal(true);
+        expect(upsertStub).not.to.have.been.called;
+        expect(upsertMappingRowStub).not.to.have.been.called;
+      });
+
+      it('refuses a tracked url whose Site belongs to another org before any Semrush write (O7)', async () => {
+        const provisionStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1' });
+        const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
+        const ensureSiteStub = sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a');
+        const controller = await buildController({
+          provisionBrandSubworkspace: provisionStub,
+          upsertBrand: upsertStub,
+          ensureMarketSite: ensureSiteStub,
+        });
+        const findByBaseURL = sinon.stub().resolves({ getOrganizationId: () => 'another-org' });
+
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { ...semrushData },
+          dataAccess: { ...mockDataAccess, Site: { ...mockDataAccess.Site, findByBaseURL } },
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+
+        expect(response.status).to.equal(400);
+        expect(await response.json()).to.include({ error: 'siteUnresolved' });
+        expect(findByBaseURL).to.have.been.calledWith('https://acme.com/path');
+        expect(provisionStub).not.to.have.been.called;
+        expect(ensureSiteStub).not.to.have.been.called;
+        expect(upsertStub).not.to.have.been.called;
+      });
+
+      it('fails the create when the initial project row is refused (O7)', async () => {
+        const provisionStub = sinon.stub().resolves({
+          semrushSubWorkspaceId: 'ws-1', projectId: 'proj-initial', geoTargetId: 2840, languageCode: 'en',
+        });
+        const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
+        const upsertMappingRowStub = sinon.stub()
+          .rejects(new ErrorWithStatusCode('Project workspace could not be resolved', 409));
+        const controller = await buildController({
+          provisionBrandSubworkspace: provisionStub,
+          upsertBrand: upsertStub,
+          upsertMappingRow: upsertMappingRowStub,
+        });
+
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { ...semrushData },
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+
+        expect(response.status).to.equal(409);
+        expect(upsertMappingRowStub.firstCall.args[1]).to.include({ siteId: '5175e000-0000-4000-8000-00000000000a' });
       });
 
       it('does NOT mirror a Site for a pending (draft) brand — nothing is provisioned yet', async () => {
         const provisionStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1' });
         const upsertStub = sinon.stub().resolves({ id: 'draft-id', name: 'New Brand', status: 'pending' });
-        const ensureSiteStub = sinon.stub().resolves('site-x');
+        const ensureSiteStub = sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a');
         const controller = await buildController({
           provisionBrandSubworkspace: provisionStub,
           upsertBrand: upsertStub,
@@ -13066,6 +13167,7 @@ describe('Brands Controller', () => {
           },
           '../../src/support/serenity/serenity-active.js': { isSerenityActiveForOrg: sinon.stub().resolves(true) },
           '../../src/support/brands-storage.js': { upsertBrand: upsertStub },
+          '../../src/support/serenity/site-linkage.js': { ensureMarketSite: sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a') },
         });
         const controller = Mocked.default(context, loggerStub, mockEnv);
 
@@ -13099,7 +13201,7 @@ describe('Brands Controller', () => {
           const empty = sandbox.stub();
           const mapping = sandbox.stub();
           const link = sandbox.stub();
-          const mirror = sandbox.stub();
+          const mirror = sandbox.stub().resolves('5175e000-0000-4000-8000-00000000000a');
           const upsert = sandbox.stub().rejects(Object.assign(
             new Error('The brand changed; reload before retrying.'),
             { status: 409, code: 'brand_stale_write' },
@@ -13141,7 +13243,10 @@ describe('Brands Controller', () => {
             }),
           );
           expect(provision).to.have.been.calledBefore(upsert);
-          for (const effect of [empty, mapping, link, mirror]) {
+          // Only the pre-provisioning Site resolution (P1b) ran; nothing was linked.
+          expect(mirror).to.have.been.calledOnce;
+          expect(mirror.firstCall.args[1]).to.include({ resolveOnly: true });
+          for (const effect of [empty, mapping, link]) {
             expect(effect).to.not.have.been.called;
           }
         });
@@ -13201,6 +13306,7 @@ describe('Brands Controller', () => {
           },
           '../../src/support/serenity/serenity-active.js': { isSerenityActiveForOrg: sinon.stub().resolves(true) },
           '../../src/support/brands-storage.js': { upsertBrand: upsertStub },
+          '../../src/support/serenity/site-linkage.js': { ensureMarketSite: sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a') },
         });
         const controller = Mocked.default(context, loggerStub, mockEnv);
 
@@ -13331,7 +13437,7 @@ describe('Brands Controller', () => {
         const provisionStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1' });
         const bareStub = sinon.stub().resolves(bareSentinel);
         const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
-        const ensureMarketSiteStub = sinon.stub().resolves('site-x');
+        const ensureMarketSiteStub = sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a');
         const controller = await buildController({
           provisionBrandSubworkspace: provisionStub,
           provisionBrandSubworkspaceBare: bareStub,
@@ -20395,11 +20501,13 @@ describe('Brands Controller — defensive branch coverage', () => {
     provisionBrandSubworkspace = stub().resolves({ semrushSubWorkspaceId: 'ws-1' }),
     upsertBrand = stub().resolves({ id: BRAND_UUID, name: 'New Brand' }),
     isSerenityActiveForOrg = stub().resolves(true),
+    ensureMarketSite = stub().resolves('5175e000-0000-4000-8000-00000000000a'),
   } = {}) {
     const Mocked = await esmock('../../src/controllers/brands.js', {
       '../../src/support/serenity/brand-provisioning.js': { provisionBrandSubworkspace },
       '../../src/support/brands-storage.js': { upsertBrand },
       '../../src/support/serenity/serenity-active.js': { isSerenityActiveForOrg },
+      '../../src/support/serenity/site-linkage.js': { ensureMarketSite },
     });
     const ctx = buildContext();
     return { controller: Mocked.default(ctx, loggerStub, mockEnv), ctx };

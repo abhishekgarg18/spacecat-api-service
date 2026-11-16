@@ -116,6 +116,26 @@ function makeTransport(overrides = {}) {
   };
 }
 
+const SITE_ID = '12121212-3434-4565-8787-909090909090';
+const UUID_WS = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+function mappingQuery(single = { data: { id: 'mapping-1' }, error: null }) {
+  return {
+    select: sinon.stub().returnsThis(),
+    eq: sinon.stub().returnsThis(),
+    maybeSingle: sinon.stub().resolves({ data: null, error: null }),
+    upsert: sinon.stub().returnsThis(),
+    single: sinon.stub().resolves(single),
+  };
+}
+
+function mappingDataAccess(query = mappingQuery()) {
+  return {
+    BrandSemrushProject: {},
+    services: { postgrestClient: { from: sinon.stub().returns(query) } },
+  };
+}
+
 function makeBrand({ workspaceId = WS } = {}) {
   let ws = workspaceId;
   return {
@@ -800,41 +820,34 @@ describe('markets-subworkspace handlers', () => {
       expect(res.body.message).to.match(/brandDomain or siteId/);
     });
 
-    it('upserts the mapping row when options.dataAccess is supplied', async () => {
+    it('writes the project row with the sub-workspace and Site before publishing (P1b)', async () => {
+      const query = mappingQuery();
       const transport = makeTransport();
-      const create = sinon.stub().resolves({});
-      const dataAccess = { BrandSemrushProject: { create } };
       const res = await handleCreateMarketSubworkspace(
         transport,
-        makeBrand(),
+        makeBrand({ workspaceId: UUID_WS }),
         PARENT,
         createBody,
         log,
         null,
         null,
-        { dataAccess },
+        { dataAccess: mappingDataAccess(query), siteId: SITE_ID },
       );
       expect(res.status).to.equal(201);
-      expect(create).to.have.been.calledOnce;
-      const [payload] = create.firstCall.args;
-      expect(payload).to.deep.equal({
-        brandId: BRAND,
-        semrushProjectId: 'new-proj',
-        geoTargetId: 2840,
-        languageCode: 'en',
-        deletedAt: null,
-      });
+      expect(query.upsert).to.have.been.calledOnceWithExactly({
+        brand_id: BRAND,
+        semrush_project_id: 'new-proj',
+        semrush_location_id: 2840,
+        language: 'en',
+        semrush_workspace_id: UUID_WS,
+        site_id: SITE_ID,
+        deleted_at: null,
+      }, { onConflict: 'semrush_project_id' });
+      sinon.assert.callOrder(query.single, transport.publishProject);
     });
 
-    it('persists the selected v2 project workspace instead of the brand binding', async () => {
-      const workspaceId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-      const create = sinon.stub().resolves({});
-      const query = {
-        upsert: sinon.stub().returnsThis(),
-        select: sinon.stub().returnsThis(),
-        single: sinon.stub().resolves({ data: { id: 'mapping-1' }, error: null }),
-      };
-      const client = { from: sinon.stub().returns(query) };
+    it('persists the pre-resolved project workspace instead of the brand binding', async () => {
+      const query = mappingQuery();
       const transport = makeTransport();
       const onProjectCreated = sinon.stub().resolves();
       const res = await handleCreateMarketSubworkspace(
@@ -843,26 +856,128 @@ describe('markets-subworkspace handlers', () => {
         PARENT,
         createBody,
         log,
-        workspaceId,
+        UUID_WS,
         null,
-        {
-          serenityV2: true,
-          dataAccess: {
-            BrandSemrushProject: { create }, services: { postgrestClient: client },
-          },
-          onProjectCreated,
-        },
+        { dataAccess: mappingDataAccess(query), siteId: SITE_ID, onProjectCreated },
       );
       expect(res.status).to.equal(201);
       // The project ID is reported before the mapping write, which can still fail.
       sinon.assert.callOrder(onProjectCreated, query.upsert);
-      expect(transport.createProject).to.have.been.calledWith(workspaceId);
+      expect(transport.createProject).to.have.been.calledWith(UUID_WS);
       expect(query.upsert).to.have.been.calledOnceWith(sinon.match({
-        semrush_workspace_id: workspaceId,
-        brand_id: BRAND,
-        semrush_project_id: 'new-proj',
+        semrush_workspace_id: UUID_WS,
+        site_id: SITE_ID,
       }));
-      sinon.assert.callOrder(query.single, transport.publishProject);
+    });
+
+    it('refuses the create before Semrush when no Site was resolved (O7)', async () => {
+      for (const siteId of [undefined, null, 'not-a-uuid']) {
+        const transport = makeTransport();
+        // eslint-disable-next-line no-await-in-loop
+        await expect(handleCreateMarketSubworkspace(
+          transport,
+          makeBrand(),
+          PARENT,
+          createBody,
+          log,
+          UUID_WS,
+          null,
+          { dataAccess: mappingDataAccess(), siteId },
+        )).to.be.rejectedWith('Project Site could not be resolved');
+        expect(transport.createProject).not.to.have.been.called;
+      }
+    });
+
+    it('resolves the Site only once the project exists, then writes it on the row (P1b)', async () => {
+      const query = mappingQuery();
+      const transport = makeTransport();
+      const resolveSiteId = sinon.stub().resolves(SITE_ID);
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        UUID_WS,
+        null,
+        { dataAccess: mappingDataAccess(query), resolveSiteId },
+      );
+      expect(res.status).to.equal(201);
+      sinon.assert.callOrder(transport.createProject, resolveSiteId, query.upsert);
+      expect(query.upsert.firstCall.args[0]).to.include({ site_id: SITE_ID });
+    });
+
+    it('does not resolve a Site for a request refused before the project exists', async () => {
+      const resolveSiteId = sinon.stub().resolves(SITE_ID);
+      const res = await handleCreateMarketSubworkspace(
+        makeTransport({ listProjects: sinon.stub().resolves({ items: [proj({ status: 'live' })] }) }),
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        UUID_WS,
+        null,
+        { dataAccess: mappingDataAccess(), resolveSiteId },
+      );
+      expect(res.status).to.equal(409);
+      expect(resolveSiteId).not.to.have.been.called;
+    });
+
+    it('deletes the new draft when its Site cannot be resolved (O7)', async () => {
+      const query = mappingQuery();
+      const transport = makeTransport();
+      const error = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        UUID_WS,
+        null,
+        { dataAccess: mappingDataAccess(query), resolveSiteId: sinon.stub().resolves(null) },
+      ).catch((e) => e);
+      expect(error).to.include({ status: 409, writeRejected: true });
+      expect(error.message).to.equal('Project Site could not be resolved');
+      expect(transport.deleteProject).to.have.been.calledOnceWithExactly(UUID_WS, 'new-proj');
+      expect(query.upsert).not.to.have.been.called;
+      expect(transport.publishProject).not.to.have.been.called;
+    });
+
+    it('treats a failing Site resolution as a rejected write and deletes the new draft', async () => {
+      const query = mappingQuery();
+      const transport = makeTransport();
+      const error = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        UUID_WS,
+        null,
+        {
+          dataAccess: mappingDataAccess(query),
+          resolveSiteId: sinon.stub().rejects(new Error('db down')),
+        },
+      ).catch((e) => e);
+      expect(error).to.include({ status: 409, writeRejected: true });
+      expect(transport.deleteProject).to.have.been.calledOnceWithExactly(UUID_WS, 'new-proj');
+      expect(query.upsert).not.to.have.been.called;
+    });
+
+    it('refuses a project row in a workspace that is not a valid id (O7)', async () => {
+      const transport = makeTransport();
+      const error = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        { dataAccess: mappingDataAccess(), siteId: SITE_ID },
+      ).catch((e) => e);
+      expect(error.message).to.equal('Project workspace could not be resolved');
+      expect(transport.createProject).not.to.have.been.called;
     });
 
     it('fails v2 creation when its workspace mapping cannot be persisted', async () => {
@@ -876,7 +991,7 @@ describe('markets-subworkspace handlers', () => {
         log,
         workspaceId,
         null,
-        { serenityV2: true, dataAccess: { BrandSemrushProject: { create: sinon.stub() } } },
+        { dataAccess: { BrandSemrushProject: {} }, siteId: SITE_ID },
       )).to.be.rejectedWith('Project mapping storage is unavailable');
       expect(transport.createProject).not.to.have.been.called;
       expect(transport.publishProject).not.to.have.been.called;
@@ -904,14 +1019,10 @@ describe('markets-subworkspace handlers', () => {
     ].forEach((scenario) => {
       it(`holds ambiguous mappings and compensates only a rejected new draft: ${JSON.stringify(scenario)}`, async () => {
         const workspaceId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-        const query = {
-          upsert: sinon.stub().returnsThis(),
-          select: sinon.stub().returnsThis(),
-          single: sinon.stub().resolves({
-            data: null,
-            error: { code: scenario.code, message: 'mapping write failed' },
-          }),
-        };
+        const query = mappingQuery({
+          data: null,
+          error: { code: scenario.code, message: 'mapping write failed' },
+        });
         const transport = makeTransport({
           listProjects: sinon.stub().resolves({
             items: scenario.adopted ? [proj({ status: 'draft' })] : [],
@@ -930,13 +1041,7 @@ describe('markets-subworkspace handlers', () => {
           log,
           workspaceId,
           null,
-          {
-            serenityV2: true,
-            dataAccess: {
-              BrandSemrushProject: { create: sinon.stub() },
-              services: { postgrestClient: { from: sinon.stub().returns(query) } },
-            },
-          },
+          { dataAccess: mappingDataAccess(query), siteId: SITE_ID },
         ).catch((e) => e);
         expect(error).to.be.instanceOf(Error);
         if (scenario.held) {
@@ -968,23 +1073,6 @@ describe('markets-subworkspace handlers', () => {
       // No dataAccess passed in at all — nothing to assert a call on beyond the
       // absence of a thrown error; the "no DB write" case above already covers
       // this via its exact-body deep.equal.
-    });
-
-    it('does not fail the create when the mapping-row upsert fails (best-effort)', async () => {
-      const transport = makeTransport();
-      const create = sinon.stub().rejects(new Error('postgrest unavailable'));
-      const dataAccess = { BrandSemrushProject: { create } };
-      const res = await handleCreateMarketSubworkspace(
-        transport,
-        makeBrand(),
-        PARENT,
-        createBody,
-        log,
-        null,
-        null,
-        { dataAccess },
-      );
-      expect(res.status).to.equal(201);
     });
 
     it('defaults the project brand_names to just the primary brand name when no aliases', async () => {
@@ -1252,13 +1340,13 @@ describe('markets-subworkspace handlers', () => {
     });
 
     describe('LLMO-7421: main-brand benchmark invariant is blocking', () => {
-      it('aborts before publish and does not persist the mapping row when the benchmark cannot be established', async () => {
+      it('aborts before publish when the benchmark cannot be established (the draft row is kept for adoption)', async () => {
         const transport = makeTransport({
           listBenchmarks: sinon.stub().resolves({ aio_benchmarks: [] }),
           createBenchmarks: sinon.stub().resolves({}), // no id — create silently failed to flag
         });
-        const create = sinon.stub().resolves({});
-        const dataAccess = { BrandSemrushProject: { create } };
+        const query = mappingQuery();
+        const dataAccess = mappingDataAccess(query);
 
         const err = await handleCreateMarketSubworkspace(
           transport,
@@ -1266,14 +1354,14 @@ describe('markets-subworkspace handlers', () => {
           PARENT,
           createBody,
           log,
+          UUID_WS,
           null,
-          null,
-          { dataAccess },
+          { dataAccess, siteId: SITE_ID },
         ).then(() => null, (e) => e);
 
         expect(err).to.be.instanceOf(MainBrandBenchmarkInvariantError);
         expect(transport.publishProject).to.not.have.been.called;
-        expect(create).to.not.have.been.called;
+        expect(query.upsert).to.have.been.calledOnce;
       });
 
       it('does not re-check the published view after publish (publish is asynchronous) and persists the mapping row', async () => {
@@ -1285,8 +1373,8 @@ describe('markets-subworkspace handlers', () => {
         const transport = makeTransport({
           listBenchmarks: sinon.stub().resolves({ aio_benchmarks: [{ id: 'bench-1', main_brand: true }] }),
         });
-        const create = sinon.stub().resolves({});
-        const dataAccess = { BrandSemrushProject: { create } };
+        const query = mappingQuery();
+        const dataAccess = mappingDataAccess(query);
 
         const res = await handleCreateMarketSubworkspace(
           transport,
@@ -1294,14 +1382,14 @@ describe('markets-subworkspace handlers', () => {
           PARENT,
           createBody,
           log,
+          UUID_WS,
           null,
-          null,
-          { dataAccess },
+          { dataAccess, siteId: SITE_ID },
         );
 
         expect(res.status).to.equal(201);
         expect(transport.publishProject).to.have.been.calledOnce;
-        expect(create).to.have.been.calledOnce;
+        expect(query.upsert).to.have.been.calledOnce;
         // ensureOwnBrandBenchmark's own read + the pre-publish assert; nothing
         // after publish.
         expect(transport.listBenchmarks).to.have.callCount(2);

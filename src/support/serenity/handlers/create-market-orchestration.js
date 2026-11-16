@@ -157,6 +157,22 @@ export async function runCreateMarket({
   // likely other markets) already exists — mirror whichever models those
   // markets already track, falling back to the canonical net-new default
   // only if none of them has any (see resolveDefaultModelIds).
+  // WP 1 P1b: the project row is written with its Site. A supplied Site was resolved and
+  // org-checked above; otherwise the handler resolves (finds or creates) the Site of the
+  // tracked url only once the Semrush project exists, so a request that fails earlier never
+  // claims a domain. A market whose Site cannot be resolved is refused (O7).
+  let projectSiteId = suppliedSiteId;
+  const resolveProjectSiteId = async () => {
+    projectSiteId = await ensureMarketSite(ctx, {
+      organizationId: ctx?.params?.spaceCatId,
+      brandId: auth.brandUuid,
+      domain: effectiveBody.primaryUrl ?? effectiveBody.brandDomain,
+      resolveOnly: true,
+      updatedBy: 'serenity-create-market',
+      log,
+    });
+    return projectSiteId;
+  };
   const newMarketModelIds = await resolveDefaultModelIds(
     transport,
     /** @type {string} */ (auth.workspaceId),
@@ -173,7 +189,8 @@ export async function runCreateMarket({
     auth.serenityV2 ? null : brandPointerReloader(ctx, auth.brandUuid),
     {
       modelIds: newMarketModelIds,
-      serenityV2: auth.serenityV2 === true,
+      siteId: projectSiteId,
+      resolveSiteId: resolveProjectSiteId,
       generateTopics: syncGenMarketTopics,
       topicCap: syncGenMarketTopics ? maxTopicsOnCreate : 0,
       brandAliases,
@@ -225,9 +242,9 @@ export async function runCreateMarket({
       // soon as a market carries a url of its own, and the Site must follow
       // the tracked value, never the host.
       domain: effectiveBody.primaryUrl ?? effectiveBody.brandDomain,
-      // When the caller supplied a siteId, link THAT site directly (skip the
-      // domain→Site find-or-create); the client already holds the identity.
-      siteId: suppliedSiteId ?? undefined,
+      // Link the Site already recorded on the project row (P1b), from the
+      // supplied siteId or resolved from the tracked url before the row write.
+      siteId: projectSiteId ?? undefined,
       updatedBy: 'serenity-create-market',
       // Market-create: the brand_sites mirror is best-effort, so bind the
       // market↔site on the mapping row (what the DTO surfaces) even if that
@@ -274,7 +291,7 @@ export async function runCreateMarket({
         // siteId being supplied, which would otherwise log a null siteId for
         // a market that in fact had one. Matches the flat handler's own
         // telemetry, which reports the supplied siteId the same way.
-        siteId: suppliedSiteId ?? null,
+        siteId: projectSiteId ?? null,
         brandDomain: effectiveBody.brandDomain,
         primaryUrl: effectiveBody.primaryUrl,
         semrushWorkspaceId: successBody.workspaceId,

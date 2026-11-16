@@ -605,7 +605,12 @@ export async function runActivateMarkets({
           // row, so the mapping-row upsert's FK to brands is satisfied.
           // Narrowed to the one model the mapping-row helpers touch — see
           // the single-market create orchestration for the same rationale.
-          dataAccess: { BrandSemrushProject: ctx.dataAccess.BrandSemrushProject },
+          dataAccess: {
+            BrandSemrushProject: ctx.dataAccess.BrandSemrushProject,
+            services: { postgrestClient },
+          },
+          // WP 1 P1b: every row of this batch is written with the activation Site.
+          siteId: activationSiteId,
           // serenity-docs#72 §5: feeds the quota-rejection Slack alert (opt-in via
           // SERENITY_QUOTA_ALERTS_ENABLED) — never required, a no-op when unset.
           orgId: ctx?.params?.spaceCatId,

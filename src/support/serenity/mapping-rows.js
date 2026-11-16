@@ -16,10 +16,10 @@ import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ErrorWithStatusCode } from '../utils.js';
 
 /**
- * Mapping maintenance for non-root project workspaces. V1 bookkeeping is
- * best-effort. V2 workspace identity is required for subsequent resolution, so
- * its upsert reports persistence failures. Callers supply data access only
- * after the target brand exists.
+ * Mapping maintenance for project workspaces. Inserts and restores require the
+ * project's workspace and Site and report persistence failures; tombstone and
+ * Site-link bookkeeping stays best-effort. Callers supply data access only after
+ * the target brand exists.
  */
 
 // Alarmed (CloudWatch metric filter, spec §6): a real write failure that needs
@@ -51,8 +51,7 @@ export class ProjectMappingWriteError extends ErrorWithStatusCode {
 }
 
 /**
- * Classifies a `BrandSemrushProject.create` failure. `DataAccessError.cause`
- * (spacecat-shared-data-access) is the raw postgrest-js error: `.code` is the
+ * Classifies a mapping-row upsert failure. `cause` is the raw postgrest-js error: `.code` is the
  * Postgres error code, `.message` names the violated constraint. Anything this
  * cannot positively classify as the accepted race falls through to "error" —
  * fail noisy into the alarmed token, never silently swallow an unrecognized
@@ -70,106 +69,117 @@ function classifyUpsertError(error) {
 }
 
 /**
- * Upserts a mapping row after a sub-workspace project is created or adopted.
- * Native PostgREST upsert keyed on `semrushProjectId` — atomic for the common
- * path, and reviving a tombstoned row (an earlier reconcile marked it deleted
- * while the project still existed upstream) for free: `deletedAt: null` is in
- * the payload, `siteId` deliberately is NOT (an upsert only touches the
- * columns it submits — omitting `siteId` leaves any existing link untouched;
- * `linkSiteToLiveRows` is the only writer of that column).
+ * Writes the mapping row of a project that was just created or adopted, or restores its
+ * tombstone. Every insert or restore carries the project's Semrush workspace (the workspace that
+ * holds the project, never the org root) and its Site (WP 1 P1b). A write without either is
+ * refused before anything is written (O7), and a write never moves a project to another brand:
+ * brand changes go only through `wrpc_reassign_semrush_project`. An existing Site link is kept;
+ * a restore only fills a Site the row does not have.
  *
  * IMPORTANT: only call this with a `brandId` that already exists as a row in
- * `brands` — the FK requires it. The sub-workspace market handlers (create,
- * activate's per-market loop) satisfy this; the brand-CREATE provisioning path
- * (`provisionBrandSubworkspace`) does not — it runs before the brand row is
- * written, so it must not receive `dataAccess` here (its caller writes the
- * initial-market row itself, after the brand row exists).
+ * `brands` — the FK requires it. The brand-CREATE provisioning path
+ * (`provisionBrandSubworkspace`) runs before the brand row is written, so it must not receive
+ * `dataAccess` here (its caller writes the initial-market row itself, after the brand row exists).
  *
- * @param {any} dataAccess - `ctx.dataAccess`, or undefined/null to no-op.
+ * @param {any} dataAccess - `ctx.dataAccess` (needs `services.postgrestClient`).
  * @param {{
  *   brandId: string|null|undefined,
  *   semrushProjectId: string|null|undefined,
  *   geoTargetId: number|null|undefined,
  *   languageCode: string|null|undefined,
- *   workspaceId?: string,
+ *   workspaceId: string|null|undefined,
+ *   siteId: string|null|undefined,
  * }} slice
  * @param {any} [log]
  */
 export async function upsertMappingRow(dataAccess, {
-  brandId, semrushProjectId, geoTargetId, languageCode, workspaceId,
+  brandId, semrushProjectId, geoTargetId, languageCode, workspaceId, siteId,
 }, log) {
-  const BrandSemrushProject = dataAccess?.BrandSemrushProject;
-  const projectScoped = workspaceId !== undefined;
   const client = dataAccess?.services?.postgrestClient;
-  if (projectScoped && !isValidUUID(workspaceId)) {
-    throw new ErrorWithStatusCode('Project workspace identity is invalid', 409);
+  if (!workspaceId || !isValidUUID(workspaceId)) {
+    log?.warn?.('serenity mapping row: write refused — no resolvable workspace', {
+      brandId, semrushProjectId, workspaceId,
+    });
+    throw new ErrorWithStatusCode('Project workspace could not be resolved', 409);
   }
-  if (projectScoped && (!BrandSemrushProject || !client?.from)) {
+  if (!siteId || !isValidUUID(siteId)) {
+    log?.warn?.('serenity mapping row: write refused — no resolvable Site', {
+      brandId, semrushProjectId, siteId,
+    });
+    throw new ErrorWithStatusCode('Project Site could not be resolved', 409);
+  }
+  if (!client?.from) {
     throw new ErrorWithStatusCode('Project mapping storage is unavailable', 503);
-  }
-  if (!BrandSemrushProject) {
-    return;
   }
   if (!brandId || !hasText(brandId) || !semrushProjectId || !hasText(semrushProjectId)
       || !languageCode || !hasText(languageCode) || !geoTargetId || geoTargetId <= 0) {
-    // Every real call site resolves these before calling in; a miss here means
-    // an upstream bug, not an expected condition — worth a log, unlike the
-    // silent `!BrandSemrushProject` no-op above (no data-access wired at all).
-    // geoTargetId <= 0 catches a resolved-but-invalid slice (e.g. a caller
-    // that couldn't read the upstream geoTargetId and normalized it to 0
-    // rather than leaving it undefined) — 0 is never a real Google Ads Geo
-    // Target ID (see handlers/markets.js's "must be a positive integer").
-    log?.warn?.('serenity mapping row: upsert skipped — incomplete slice', {
+    // geoTargetId <= 0 catches a resolved-but-invalid slice: 0 is never a real
+    // Google Ads Geo Target ID (see handlers/markets.js's "must be a positive integer").
+    log?.warn?.('serenity mapping row: upsert refused — incomplete slice', {
       brandId, semrushProjectId, geoTargetId, languageCode,
     });
-    if (projectScoped) {
-      throw new ErrorWithStatusCode('Project mapping identity is incomplete', 409);
-    }
-    return;
+    throw new ErrorWithStatusCode('Project mapping identity is incomplete', 409);
+  }
+  const normalizedWorkspaceId = workspaceId.toLowerCase();
+  const existing = await client.from('brand_to_semrush_projects')
+    .select('brand_id,site_id,semrush_workspace_id')
+    .eq('semrush_project_id', semrushProjectId)
+    .maybeSingle();
+  if (existing.error) {
+    log?.error?.(`serenity mapping row: ${WRITE_FAILED_TOKEN} — existing row unreadable`, {
+      brandId, semrushProjectId, op: 'upsert', error: existing.error.message,
+    });
+    throw new ProjectMappingWriteError('Project mapping could not be read', 503, true);
+  }
+  const current = existing.data;
+  // Refused before anything is written, so the caller may treat it like any rejected write
+  // (create paths delete only a project they just created, never an adopted one).
+  if (current && current.brand_id !== brandId) {
+    log?.error?.(`serenity mapping row: ${WRITE_FAILED_TOKEN} — project owned by another brand`, {
+      brandId, semrushProjectId, op: 'upsert',
+    });
+    throw new ProjectMappingWriteError(
+      'Project belongs to another brand; brand changes go through project reassignment',
+      409,
+      true,
+    );
+  }
+  if (current && hasText(current.semrush_workspace_id ?? '')
+      && String(current.semrush_workspace_id).toLowerCase() !== normalizedWorkspaceId) {
+    log?.error?.(`serenity mapping row: ${WRITE_FAILED_TOKEN} — project recorded under another workspace`, {
+      brandId, semrushProjectId, workspaceId: normalizedWorkspaceId, op: 'upsert',
+    });
+    throw new ProjectMappingWriteError('Project is recorded under another workspace', 409, true);
   }
   try {
-    if (projectScoped) {
-      // The shared model does not yet expose the producer-owned workspace column.
-      const { data, error } = await client.from('brand_to_semrush_projects')
-        .upsert({
-          brand_id: brandId,
-          semrush_project_id: semrushProjectId,
-          semrush_location_id: geoTargetId,
-          language: languageCode,
-          semrush_workspace_id: workspaceId,
-          deleted_at: null,
-        }, { onConflict: 'semrush_project_id' })
-        .select('id')
-        .single();
-      if (error || !data?.id) {
-        throw new Error('Project workspace identity was not persisted', { cause: error });
-      }
-    } else {
-      await BrandSemrushProject.create(
-        {
-          brandId, semrushProjectId, geoTargetId, languageCode, deletedAt: null,
-        },
-        { upsert: true, onConflict: 'semrushProjectId' },
-      );
+    const { data, error } = await client.from('brand_to_semrush_projects')
+      .upsert({
+        brand_id: brandId,
+        semrush_project_id: semrushProjectId,
+        semrush_location_id: geoTargetId,
+        language: languageCode,
+        semrush_workspace_id: normalizedWorkspaceId,
+        site_id: current?.site_id || siteId,
+        deleted_at: null,
+      }, { onConflict: 'semrush_project_id' })
+      .select('id')
+      .single();
+    if (error || !data?.id) {
+      throw new Error('Project workspace identity was not persisted', { cause: error });
     }
   } catch (e) {
     if (classifyUpsertError(e) === 'duplicate-slice') {
       log?.warn?.(`serenity mapping row: ${DUPLICATE_SLICE_SKIPPED_TOKEN} — another live row already owns this slice; not written`, {
         brandId, semrushProjectId, geoTargetId, languageCode, op: 'upsert',
       });
-      if (projectScoped) {
-        throw new ProjectMappingWriteError('Project mapping conflicts with an existing slice', 409, true);
-      }
-      return;
+      throw new ProjectMappingWriteError('Project mapping conflicts with an existing slice', 409, true);
     }
     log?.error?.(`serenity mapping row: ${WRITE_FAILED_TOKEN} — upsert failed`, {
       brandId, semrushProjectId, geoTargetId, languageCode, op: 'upsert', error: e?.message,
     });
-    if (projectScoped) {
-      // SQL statement errors prove rollback; transport and response-shape errors do not.
-      const writeRejected = /^(22|23|42)[A-Z0-9]{3}$/.test(e?.cause?.code || '');
-      throw new ProjectMappingWriteError('Project workspace mapping could not be persisted', 503, writeRejected);
-    }
+    // SQL statement errors prove rollback; transport and response-shape errors do not.
+    const writeRejected = /^(22|23|42)[A-Z0-9]{3}$/.test(e?.cause?.code || '');
+    throw new ProjectMappingWriteError('Project workspace mapping could not be persisted', 503, writeRejected);
   }
 }
 

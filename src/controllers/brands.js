@@ -156,9 +156,9 @@ import { recordProvisioningRequestRefused } from '../support/serenity/provisioni
 import { resolveCallerId } from '../support/serenity/handlers/prompts.js';
 import { readPromptDeletionSummary } from '../support/serenity/prompt-deletion-records.js';
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
-import { ensureMarketSite } from '../support/serenity/site-linkage.js';
+import { ensureMarketSite, isMarketSiteRefused } from '../support/serenity/site-linkage.js';
 import {
-  upsertMappingRow, linkSiteToLiveRows, projectsForSite, relinkSiteForRows,
+  upsertMappingRow, projectsForSite, relinkSiteForRows,
 } from '../support/serenity/mapping-rows.js';
 import { propagateSiteUrlToSemrush } from '../support/serenity/site-url-propagation.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
@@ -3590,6 +3590,7 @@ function BrandsController(ctx, log, env) {
       // (must happen AFTER the brand row exists — provisionBrandSubworkspace
       // runs before it does, see brand-provisioning.js's return doc).
       let provisionedInitialMarket = null;
+      let provisionedMarketSiteId = null;
       // Set when the bare (no-market) create hands workspace creation to the worker.
       let provisioningSentinel = null;
       // A pending (draft) brand defers ALL Semrush provisioning: no
@@ -3757,6 +3758,20 @@ function BrandsController(ctx, log, env) {
               ...(exchanged.token_type ? { token_type: exchanged.token_type } : {}),
             };
           }
+          // WP 1 P1b: a tracked url that can never become a Site of this org (not public,
+          // no identity, or a Site of another org) is refused after the request's own checks
+          // and before any Semrush write, so the refusal (O7) leaves nothing behind. Lookup
+          // only: no Site is created here.
+          if (await isMarketSiteRefused(context, {
+            organizationId: spaceCatId,
+            domain: provisionedBrandPrimaryUrl ?? provisionedBrandDomain,
+            log,
+          })) {
+            return createResponse({
+              error: 'siteUnresolved',
+              message: 'The initial market could not be resolved to a Site',
+            }, 400);
+          }
           const provisioned = await provisionBrandSubworkspace(context, {
             spaceCatId,
             brandId: provisionedBrandId,
@@ -3785,6 +3800,23 @@ function BrandsController(ctx, log, env) {
             geoTargetId: provisioned.geoTargetId,
             languageCode: provisioned.languageCode,
           };
+          // WP 1 P1b: the initial project row is written with its Site. It is resolved
+          // (found or created, not yet linked) only now that provisioning succeeded, so a
+          // request that fails earlier never claims a domain, and before the brand row is
+          // written, so a refusal (O7) returns the recovery envelope below rather than
+          // leaving a live brand without its project row.
+          provisionedMarketSiteId = await ensureMarketSite(context, {
+            organizationId: spaceCatId,
+            brandId: provisionedBrandId ?? undefined,
+            domain: provisionedBrandPrimaryUrl ?? provisionedBrandDomain ?? undefined,
+            resolveOnly: true,
+            updatedBy,
+            log,
+          });
+          if (!provisionedMarketSiteId || !isValidUUID(provisionedMarketSiteId)) {
+            // Only transient failures reach this point after the lookup above.
+            throw new ErrorWithStatusCode('The initial market could not be resolved to a Site', 503);
+          }
           brandPublishPending = provisioned.publishPending === true;
           // Async prompt generation: prepare the DRS-backed producer for the
           // just-provisioned initial market. It is enqueued after the brand row is
@@ -3950,13 +3982,17 @@ function BrandsController(ctx, log, env) {
       // brand_to_semrush_projects mapping row for it NOW that the brand row exists
       // (its brand_id FK requires a persisted row — provisionBrandSubworkspace ran
       // before this, against a throwaway id, so it could not write it itself; see
-      // brand-provisioning.js's return doc). Best-effort, like every mapping write.
+      // brand-provisioning.js's return doc). WP 1 P1b: the row carries the
+      // sub-workspace that holds the project and the market's Site; a row with
+      // neither resolvable is refused (O7), not written.
       if (provisionedInitialMarket && hasText(provisionedInitialMarket.projectId)) {
         await upsertMappingRow(context.dataAccess, {
           brandId: provisionedBrandId,
           semrushProjectId: provisionedInitialMarket.projectId,
           geoTargetId: provisionedInitialMarket.geoTargetId,
           languageCode: provisionedInitialMarket.languageCode,
+          workspaceId: provisionedWorkspaceId,
+          siteId: provisionedMarketSiteId,
         }, log);
       }
 
@@ -3988,26 +4024,25 @@ function BrandsController(ctx, log, env) {
       // `nba.com/kings` would be recorded against the root `nba.com` Site — and
       // that Site becomes `brands.site_id`, which sibling brands on one apex would
       // then collide on.
-      // INVARIANT: ensureMarketSite MUST NOT throw — it sits inside the try/catch
-      // whose catch releases the just-provisioned workspace; a throw here would
-      // tear down a live brand's workspace. ensureMarketSite is best-effort by
-      // contract (its own catch-all swallows + logs), so this holds.
+      // ensureMarketSite is best-effort by contract (its own catch-all swallows +
+      // logs), so this link never fails a brand that is already persisted.
       // Only when an initial MARKET was provisioned (project path) — a
       // sub-workspace-only create (B) has no market domain to mirror, so it skips
       // this. The brand's own primary site is set from baseSiteId by upsertBrand.
       if (provisionedWorkspaceId && hasText(provisionedWorkspaceId)
         && provisionedBrandDomain && hasText(provisionedBrandDomain)) {
-        const linkedSiteId = await ensureMarketSite(context, {
+        await ensureMarketSite(context, {
           organizationId: spaceCatId,
           brandId: provisionedBrandId ?? undefined,
           // The initial market's tracked url, resolved during provisioning above;
           // its host when the payload's spelling yielded no identity — the same
           // value the create handler then tracked.
           domain: provisionedBrandPrimaryUrl ?? provisionedBrandDomain ?? undefined,
+          // Links the Site resolved before provisioning, which the row records.
+          ...(provisionedMarketSiteId ? { siteId: provisionedMarketSiteId } : {}),
           updatedBy,
           log,
         });
-        await linkSiteToLiveRows(context.dataAccess, provisionedBrandId, linkedSiteId, log);
       }
 
       const replayHeaders = idempotentReplay ? { 'idempotent-replayed': 'true' } : undefined;

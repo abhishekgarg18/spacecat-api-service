@@ -4010,6 +4010,32 @@ describe('SerenityController', () => {
       expect(opts).to.include({ organizationId: ORG, brandId: BRAND, domain: 'x.com' });
     });
 
+    it('createMarket resolves the project Site through the handler before the row, then links that Site (P1b)', async () => {
+      handlers.handleCreateMarketSubworkspace.callsFake(async (...args) => {
+        const siteId = await args[7].resolveSiteId();
+        expect(siteId).to.equal('site-uuid-1');
+        return {
+          status: 201,
+          body: {
+            brandId: BRAND, geoTargetId: 2840, languageCode: 'en', projectId: 'P-NEW',
+          },
+        };
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.createMarket(fakeContext({
+        data: {
+          market: 'us', languageCode: 'en', brandDomain: 'x.com', brandNames: ['X'],
+        },
+      }));
+      expect(response.status).to.equal(201);
+      expect(ensureMarketSiteStub).to.have.been.calledTwice;
+      expect(ensureMarketSiteStub.firstCall.args[1]).to.include({
+        organizationId: ORG, brandId: BRAND, domain: 'x.com', resolveOnly: true,
+      });
+      expect(ensureMarketSiteStub.secondCall.args[1]).to.include({ siteId: 'site-uuid-1' });
+      expect(ensureMarketSiteStub.secondCall.args[1]).not.to.have.property('resolveOnly');
+    });
+
     describe('createMarket async prompt generation (flag-gated)', () => {
       const asyncData = {
         market: 'us', languageCode: 'en', brandDomain: 'x.com', brandNames: ['X'], generatePrompts: true,
@@ -4310,9 +4336,11 @@ describe('SerenityController', () => {
       // writeDeadline is a request-scoped epoch-ms deadline (dynamic) — asserted
       // as a number, then dropped before the deep-equal.
       const {
-        writeDeadline, brandCollection, ...marketOptions
+        writeDeadline, brandCollection, resolveSiteId, ...marketOptions
       } = handlers.handleCreateMarketSubworkspace.firstCall.args[7];
       expect(writeDeadline).to.be.a('number');
+      // P1b: the Site is resolved by the handler once the project exists.
+      expect(resolveSiteId).to.be.a('function');
       // Threaded so ensureSubworkspace's claim filter can tell this brand's own
       // interrupted create from a same-named sibling brand's sub-workspace.
       expect(brandCollection).to.equal(ctx.dataAccess.Brand);
@@ -4338,7 +4366,8 @@ describe('SerenityController', () => {
           // Caller identity for the created_* stamp (LLMO-6289); the test context
           // has no auth profile, so it resolves to the `unknown` sentinel.
           callerId: 'unknown',
-          serenityV2: false,
+          // No siteId supplied: the handler resolves it through resolveSiteId.
+          siteId: null,
         });
       // The org parent is threaded POSITIONALLY (arg index 2), not in the options bag —
       // the same id given to ensureSubworkspace.
@@ -6093,19 +6122,23 @@ describe('SerenityController', () => {
         brandUrlSources: { urls: [], socialAccounts: [], earnedContent: [] },
         competitors: [],
         env: {},
-        dataAccess: { BrandSemrushProject: ctx.dataAccess.BrandSemrushProject },
         // serenity-docs#72 §5: threaded through for the (opt-in) quota-rejection Slack alert.
         orgId: ORG,
         // Caller id resolved once for the batch; no auth profile in the test
         // context → the `unknown` sentinel (LLMO-6289).
         callerId: 'unknown',
+        // P1b: every row of the batch carries the activation Site.
+        siteId: 'site-uuid-1',
       };
       const { firstCall, secondCall } = handlers.handleCreateMarketSubworkspace;
       // writeDeadline is computed ONCE at activate entry, so every market in the
       // batch receives the SAME dynamic epoch-ms deadline — assert that, then
       // drop it before comparing the rest of the options bag.
-      const { writeDeadline: dl1, ...opts1 } = firstCall.args[7];
-      const { writeDeadline: dl2, ...opts2 } = secondCall.args[7];
+      const { writeDeadline: dl1, dataAccess: da1, ...opts1 } = firstCall.args[7];
+      const { writeDeadline: dl2, dataAccess: da2, ...opts2 } = secondCall.args[7];
+      expect(da1.BrandSemrushProject).to.equal(ctx.dataAccess.BrandSemrushProject);
+      expect(da1.services.postgrestClient.from).to.be.a('function');
+      expect(da2).to.deep.equal(da1);
       expect(dl1).to.be.a('number');
       expect(dl2).to.equal(dl1);
       expect(opts1).to.deep.equal(expectedOpts);

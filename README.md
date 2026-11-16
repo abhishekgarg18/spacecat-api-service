@@ -32,7 +32,9 @@ V1 project operations use brand-exclusive child workspaces. V2 workspaces may
 contain several brands; each brand's live project mappings define its project
 allowlist, including queued CSV imports and locale-based writes. Organization
 roots remain hierarchy and administration context, never project-execution targets.
-V2 mapping writes persist project and workspace identity atomically before publication.
+Every mapping write persists project, workspace and Site identity atomically; a write
+without a resolvable workspace or Site is refused. Market creates write it before
+publication; a brand create writes its initial market's row after provisioning.
 
 Elements uses report-specific scoping: Brands and Content Types use project
 contexts, Markets excludes unmapped projects, and Weeks, Topics and Prompts use

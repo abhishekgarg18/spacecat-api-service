@@ -330,6 +330,44 @@ export async function ensureMarketSite(ctx, {
 }
 
 /**
+ * Lookup-only twin of {@link ensureMarketSite}'s domain path: tells whether the tracked url can
+ * never become a Site of the organization, without creating one. True for a url with no public
+ * hostname or no site identity, and for a url whose Site already belongs to another org
+ * (`base_url` is globally unique). False when the Site exists in the org, does not exist yet,
+ * or the lookup could not be made; those cases are left to the find-or-create that runs later.
+ *
+ * @param {any} ctx
+ * @param {{ organizationId: string, domain?: string|null, log?: any }} opts
+ * @returns {Promise<boolean>}
+ */
+export async function isMarketSiteRefused(ctx, { organizationId, domain, log }) {
+  const hostname = domain && hasText(domain) ? hostnameFromUrlString(domain) : null;
+  const identity = domain && hasText(domain) ? siteIdentityFromUrlString(domain) : null;
+  if (!hostname || !isPublicHostname(hostname) || !identity || !hasText(identity)) {
+    return true;
+  }
+  const Site = ctx?.dataAccess?.Site;
+  if (!Site || typeof Site.findByBaseURL !== 'function') {
+    return false;
+  }
+  const [identityHost, ...identitySegments] = identity.split('/');
+  const identityPath = identitySegments.length > 0 ? `/${identitySegments.join('/')}` : '';
+  const baseURL = `${composeBaseURL(identityHost)}${identityPath}`;
+  try {
+    let site = await Site.findByBaseURL(baseURL);
+    if (!site && identity !== hostname) {
+      site = await Site.findByBaseURL(`${baseURL}/`);
+    }
+    return !!site && site.getOrganizationId() !== organizationId;
+  } catch (e) {
+    log?.warn?.('isMarketSiteRefused: site lookup failed; deferring to find-or-create', {
+      domain, error: e?.message,
+    });
+    return false;
+  }
+}
+
+/**
  * Resolves a SpaceCat Site UUID to BOTH URL-ish values a Semrush project tracks:
  * the host-only `domain` (grouping key, `hostnameFromUrlString`) and the full
  * `primaryUrl` "site identity" (`siteIdentityFromUrlString`, keeping any
