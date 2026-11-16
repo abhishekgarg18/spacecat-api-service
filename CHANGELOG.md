@@ -1,3 +1,10 @@
+## [1.961.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.1...v1.961.2) (2026-11-16)
+
+
+### Bug Fixes
+
+* **elements:** fetch the second Stats-per-URL page in parallel (LLMO-9689) ([#436](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/436)) ([1f7f128](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1f7f128e9b27e67e918233d1efc5e2a5dad0cfc5)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.961.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.0...v1.961.1) (2026-11-16)
 
 
