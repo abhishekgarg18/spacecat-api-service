@@ -2146,7 +2146,10 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
   it('shares the response-feed slice with explicit 429 and bodyless HEAD contracts', () => {
     const pathItem = spec.paths['/v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses'];
     expect(pathItem).to.exist;
-    const common = pathItem.parameters;
+    const headers = pathItem.parameters.filter(({ in: location }) => location === 'header');
+    expect(headers.map(({ name }) => name)).to.deep.equal(['x-promise-token', 'x-promise-audience']);
+    headers.forEach((parameter) => expect(parameter.required, parameter.name).to.equal(false));
+    const common = pathItem.parameters.filter(({ in: location }) => location !== 'header');
     expect(common.map(({ name, in: location }) => `${location}:${name}`)).to.deep.equal([
       'path:spaceCatId', 'path:brandId', 'query:geoTargetId', 'query:languageCode', 'query:date',
       'query:latest', 'query:metadataOnly',
@@ -2178,7 +2181,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(head.parameters[0]).to.include({ name: 'date', in: 'query', required: true });
     const headPagination = head.parameters.slice(1);
     [get, head].forEach((operation) => {
-      const pagination = operation === head ? headPagination : operation.parameters;
+      const pagination = operation === head ? headPagination : operation.parameters.slice(0, 2);
       expect(pagination.map(({ name }) => name)).to.deep.equal(['offset', 'pageSize']);
       pagination.forEach((parameter) => {
         expect(parameter.in).to.equal('query');
@@ -2189,6 +2192,14 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(headPagination[0].schema).to.deep.equal(get.parameters[0].schema);
     expect(get.parameters[1].schema).to.deep.equal({
       type: 'integer', minimum: 1, maximum: 500, default: 500,
+    });
+    expect(get.parameters.slice(2).map(({ name }) => name))
+      .to.deep.equal(['platform', 'prompt', 'startDate', 'endDate']);
+    expect(get.parameters[2].schema.default).to.equal('search-gpt');
+    expect(get.parameters[3].schema).to.deep.equal({ type: 'string', minLength: 1 });
+    get.parameters.slice(4).forEach(({ required, schema }) => {
+      expect(required).to.equal(false);
+      expect(schema).to.deep.equal({ type: 'string', format: 'date' });
     });
     expect(headPagination[1].schema).to.deep.equal({ type: 'integer', minimum: 1, maximum: 500 });
     expect(headPagination[0].description).to.include('ignored by the snapshot lookup');
@@ -2698,6 +2709,44 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(validate(brand)).to.equal(false);
   });
 
+  it('requires a nonempty deduplicated model array in both response-feed slice shapes', () => {
+    const operation = opsByOperationId.get('listSerenityBrandPresenceResponses');
+    const validate = responseValidator('listSerenityBrandPresenceResponses', 200, operation.responseSchema(200));
+    const { examples } = operation.operation.responses['200'].content['application/json'];
+    for (const example of [examples.brand, examples.market]) {
+      for (const models of [undefined, [], ['search-gpt', 'search-gpt'], ['search-gpt', 1], 'search-gpt']) {
+        const body = structuredClone(example.value);
+        body.slice.models = models;
+        expect(validate(body), JSON.stringify(body.slice)).to.equal(false);
+      }
+    }
+  });
+
+  it('accepts range response slices in both scopes while rejecting incomplete or hybrid date metadata', () => {
+    const operation = opsByOperationId.get('listSerenityBrandPresenceResponses');
+    const validate = responseValidator('listSerenityBrandPresenceResponses', 200, operation.responseSchema(200));
+    const { examples } = operation.operation.responses['200'].content['application/json'];
+    for (const example of [examples.brand, examples.market]) {
+      const body = structuredClone(example.value);
+      const { date } = body.slice;
+      delete body.slice.date;
+      Object.assign(body.slice, {
+        startDate: date,
+        endDate: date,
+        model: 'search-gpt,chatgpt-paid',
+        prompt: body.data[0].prompt,
+        models: ['search-gpt', 'chatgpt-paid'],
+      });
+      body.data[0].model = 'chatgpt-paid';
+      expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);
+      delete body.slice.endDate;
+      expect(validate(body)).to.equal(false);
+      body.slice.endDate = date;
+      body.slice.date = date;
+      expect(validate(body)).to.equal(false);
+    }
+  });
+
   it('validates discovery examples and requires native run coverage for every advertised market', () => {
     const operation = opsByOperationId.get('listSerenityBrandPresenceResponses');
     const validate = responseValidator('listSerenityBrandPresenceResponses', 200, operation.responseSchema(200));
@@ -2729,7 +2778,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(response.status).to.equal(200);
     const body = await readJsonBody(response);
     expect(body.slice).to.deep.equal({
-      scope: 'brand', date: '2026-08-24', model: 'search-gpt', markets: [market],
+      scope: 'brand', date: '2026-08-24', model: 'search-gpt', models: ['search-gpt'], markets: [market],
     });
     const validate = responseValidator(
       'listSerenityBrandPresenceResponses',

@@ -4224,6 +4224,15 @@ v2-serenity-brand-presence-sentiment-overview:
 
 v2-serenity-brand-presence-responses:
   parameters:
+    - <<: *workspacePromiseToken
+      required: false
+      description: |
+        IMS-exchangeable promise token required for execution reads by session-JWT
+        callers. Also required for v2 latest=true&metadataOnly=true workspace validation
+        before snapshot access. Not needed for S2S Enterprise OAuth execution reads or
+        v1 snapshot-backed metadata.
+        No machine-credential fallback is attempted if this token is missing or rejected.
+    - *workspacePromiseAudience
     - name: spaceCatId
       in: path
       required: true
@@ -4247,7 +4256,10 @@ v2-serenity-brand-presence-responses:
     - name: date
       in: query
       required: false
-      description: Exact execution date. Required unless GET latest=true; HEAD still requires a Monday.
+      description: |
+        Exact execution date. When supplied, takes precedence over startDate and endDate,
+        which are ignored even if malformed. GET alternatively accepts both range bounds,
+        or latest=true discovery. HEAD still requires a non-future Monday date.
       schema: { type: string, format: date }
     - name: latest
       in: query
@@ -4264,11 +4276,33 @@ v2-serenity-brand-presence-responses:
     summary: One paginated brand-wide or market slice of Brand Claims responses
     description: |
       Returns one page from combined Semrush element `ba1264b1` for one selected
-      execution date and model `search-gpt`. Omit both geoTargetId and languageCode for
+      execution date or inclusive startDate/endDate range. A supplied date always takes
+      precedence, including when range bounds are incomplete, reversed or malformed.
+      An invalid date is still rejected, never replaced with the range. Without date,
+      both bounds must be valid YYYY-MM-DD values with startDate <= endDate.
+      Existing date responses retain slice.date and their existing shape; range-only
+      requests return slice.startDate and slice.endDate instead. HEAD remains date-only;
+      latest=true does not accept range bounds.
+      The optional `platform` is a comma-separated model/alias selection
+      (default `search-gpt`, no `all`). Optional `prompt` matches the complete prompt text
+      exactly, including case and whitespace. Both filters apply to rows and rowCount
+      in brand and market modes, and are rejected on HEAD or `latest=true`.
+      `slice.model` contains the resolved model codes joined by commas;
+      `slice.prompt` is present only when the prompt filter is supplied.
+      Omit both geoTargetId and languageCode for
       brand-wide mode, or supply both for the existing one-market mode. Supplying
       exactly one market selector, or repeating any query key (even an unknown key
       or the same value), returns 400 on GET and HEAD.
       The service resolves the brand sub-workspace; callers cannot supply it.
+      Execution reads use the interactive caller's IMS token; session-JWT callers
+      supply x-promise-token for the existing IMS exchange. This applies to dated/range
+      GET, full latest discovery, and v2 HEAD history reads. S2S consumers retain
+      Enterprise OAuth. Missing or rejected user credentials never trigger a machine
+      fallback. Shared snapshot metadata (metadataOnly=true and v1 HEAD) keeps its
+      existing cache/provider authentication independently of execution-read identity.
+      V1 snapshot-backed metadata does not require a promise token. V2 metadata-only
+      reads still require x-promise-token from session-JWT callers for caller workspace
+      validation before snapshot access.
       Market mode also resolves the owned Semrush project and keeps its existing
       response shape, without scope, markets, or per-row market additions.
       V1 brand mode makes one Elements call per page in its exclusive workspace.
@@ -4276,7 +4310,7 @@ v2-serenity-brand-presence-responses:
       windows intersecting the requested page, never the shared workspace corpus.
       Both modes preserve upstream order:
       project_id asc, prompt asc, model asc, date asc.
-      Brand slice metadata is {scope: 'brand', date, model: 'search-gpt', markets};
+      Brand slice metadata is {scope: 'brand', date, model, markets} plus optional prompt;
       markets contains the same live owned market values and order as
       GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets.
       Each brand-mode row adds market with geoTargetId, languageCode, and region,
@@ -4360,7 +4394,9 @@ v2-serenity-brand-presence-responses:
       The SerenityBrandPresenceResponseFeedRecord schema defines complete-row retention,
       field normalization, optional metadata, and upstream validation rules. blocks.data
       becomes data, with page and slice metadata added. Existing projectId readers remain
-      compatible. This GET contract is not protected by the Brand Claims worker rollout flag.
+      compatible. Both brand and market slices expose models as an array of resolved,
+      deduplicated codes in selection order, alongside the legacy model CSV string.
+      This GET contract is not protected by the Brand Claims worker rollout flag.
       Defaults are 8 MiB for the upstream response and 5 MiB for the complete outbound JSON
       envelope (both configurable). Retained metadata counts toward those limits, so
       pageSize=500 is not a guarantee that a page fits. A single GET row must also fit
@@ -4369,8 +4405,10 @@ v2-serenity-brand-presence-responses:
       generic and does not distinguish byte-limit failures from other upstream failures.
       Clients must not automatically reduce pageSize on a 502. Operators must first
       diagnose the failure using server diagnostics. For a confirmed byte-limit failure,
-      operators can arrange a retry at the same offset with a smaller pageSize and resume
-      only from a successful page's nextOffset. If pageSize=1 still exceeds the limit,
+      operators can arrange a retry at the same offset with the same date or range
+      and a smaller pageSize, and resume only from a successful page's nextOffset.
+      Both date-selection forms honor explicit page sizes from 1 to 500.
+      If pageSize=1 still exceeds the limit,
       escalate the oversized execution instead of truncating its metadata.
     operationId: listSerenityBrandPresenceResponses
     security: &responseFeedSecurity
@@ -4384,10 +4422,39 @@ v2-serenity-brand-presence-responses:
         in: query
         required: false
         description: |
-          Maximum rows requested, not a byte-size guarantee. Byte-limit failures require
+          Maximum rows for both exact-date and date-range requests, default 500.
+          Explicit integer values from 1 to 500 are honored for either date-selection
+          form. Callers wanting 100 rows must send pageSize=100; ranges never override
+          the requested size. A supplied date takes precedence over range bounds.
+          The number of selected platforms never changes the page size.
+          Response page.pageSize reports the effective limit; offset and nextOffset
+          continue to count actual rows.
+          This is not a byte-size guarantee. Byte-limit failures require
           operator diagnosis as described above; a generic 502 is not a signal to reduce
           pageSize automatically. All metadata is retained even on smaller pages.
         schema: { type: integer, minimum: 1, maximum: 500, default: 500 }
+      - name: platform
+        in: query
+        required: false
+        description: Model/alias CSV selection for dated GET only. HEAD and latest discovery reject this filter.
+        schema: { $ref: './schemas.yaml#/SerenityBrandPresenceResponseFeedPlatform' }
+      - name: prompt
+        in: query
+        required: false
+        description: |
+          Optional exact prompt text, URL-encoded. Case and whitespace are preserved;
+          empty or whitespace-only values are rejected. Dated GET only.
+        schema: { type: string, minLength: 1 }
+      - name: startDate
+        in: query
+        required: false
+        description: Inclusive execution start date for GET. Requires endDate if date is absent. Ranges may cover at most 56 inclusive calendar days (eight weeks); wider ranges return 400 before upstream reads. Ignored when date is supplied.
+        schema: { type: string, format: date }
+      - name: endDate
+        in: query
+        required: false
+        description: Inclusive execution end date for GET, on or after startDate, with at most 56 inclusive calendar days (eight weeks) in the range. Requires startDate if date is absent; ignored when date is supplied.
+        schema: { type: string, format: date }
     responses:
       '200':
         description: Response page or latest-input descriptor retrieved.

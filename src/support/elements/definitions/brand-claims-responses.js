@@ -11,11 +11,21 @@
  */
 
 import { ElementsTransportError } from '../errors.js';
-import { buildAdvancedFilters } from '../constants.js';
+import {
+  buildAdvancedFilters, buildModelOrFilter, containsAllModelsToken,
+  isValidModelSelection, resolvePromptModels,
+} from '../constants.js';
 
 export const DEFAULT_BRAND_CLAIMS_PAGE_SIZE = 500;
 export const MAX_BRAND_CLAIMS_PAGE_SIZE = 500;
 export const BRAND_CLAIMS_MODEL = 'search-gpt';
+
+export function parseBrandClaimsPlatform(platform = BRAND_CLAIMS_MODEL) {
+  if (!isValidModelSelection(platform) || containsAllModelsToken(platform)) {
+    return { error: 'platform must be a comma-separated list of model codes or platform aliases; all is not supported' };
+  }
+  return { models: resolvePromptModels(platform) };
+}
 
 const SORT_COLUMNS = Object.freeze([
   'project_id asc',
@@ -32,28 +42,35 @@ function invalidResponse(path) {
 }
 
 /**
- * Builds the verified brand-wide or one-project, exact-date request for Brand Claims element
+ * Builds the brand-wide or one-project, inclusive-date request for Brand Claims element
  * ba1264b1. The Enterprise OAuth transport sends this payload without a wrapper.
- * Start/end select the same literal execution date, not a next-day partition boundary.
+ * A date overrides range bounds; end dates are inclusive, not next-day partition boundaries.
  */
 export function buildBrandClaimsResponsesPayload({
   projectId,
   date,
+  startDate,
+  endDate,
+  models = [BRAND_CLAIMS_MODEL],
+  prompt,
   pageSize = DEFAULT_BRAND_CLAIMS_PAGE_SIZE,
   offset = 0,
 } = {}) {
+  const fromDate = date !== undefined ? date : startDate;
+  const toDate = date !== undefined ? date : endDate;
   return {
     ...(projectId !== undefined && { project_id: projectId }),
     statistics: { rowCount: { col: '*', func: 'count' } },
     filters: {
       simple: {
-        CBF_date__start: date,
-        CBF_date__end: date,
+        CBF_date__start: fromDate,
+        CBF_date__end: toDate,
       },
       ...buildAdvancedFilters([
-        { op: 'or', filters: [{ op: 'eq', val: BRAND_CLAIMS_MODEL, col: 'CBF_model' }] },
-        { op: 'gte', val: date, col: 'CBF_date__start' },
-        { op: 'lte', val: date, col: 'CBF_date__end' },
+        buildModelOrFilter(models),
+        ...(prompt !== undefined ? [{ op: 'eq', val: prompt, col: 'prompt' }] : []),
+        { op: 'gte', val: fromDate, col: 'CBF_date__start' },
+        { op: 'lte', val: toDate, col: 'CBF_date__end' },
       ]),
     },
     pagination: {

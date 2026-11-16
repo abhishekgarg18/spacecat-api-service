@@ -148,22 +148,66 @@ selection behavior.
 
 ## Brand Claims response feed
 
-The feed data uses Enterprise OAuth independently of the caller's credentials.
-V2 still validates caller workspace reachability with IMS before constructing the
-Enterprise data transport; the proof token is never forwarded to the feed.
+Execution reads use the caller's IMS bearer token for interactive users, including
+dated/range GET, full `latest=true` discovery, and v2 HEAD history reads. A session
+JWT is not an upstream IMS credential: session callers must also send an
+`x-promise-token`, which is exchanged through the existing Semrush token flow.
+V2 retains caller workspace reachability checks and reuses that IMS identity for
+the execution read. User execution reads do not require Enterprise credentials.
+S2S consumers retain Enterprise OAuth with `SEMRUSH_ENTERPRISE_CLIENT_ID` and
+`SEMRUSH_ENTERPRISE_CLIENT_SECRET`; their bearer is never forwarded as an IMS token.
+Rejected or missing user credentials never fall back to machine authority.
+Shared snapshot-backed metadata (`latest=true&metadataOnly=true` and v1 HEAD)
+retains its existing cache/provider authentication and may need service credentials
+for refresh; it does not switch the shared cache to a user's identity.
+V1 snapshot-backed metadata does not require a promise token. V2 metadata-only reads
+still validate caller workspace reachability before accessing the snapshot, so
+session-JWT callers must send `x-promise-token` even with
+`latest=true&metadataOnly=true`. Provider authentication does not replace this
+caller workspace-validation requirement.
 
 `GET|HEAD /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses`
-requires `date=<exact execution date>` for GET, or `date=<Monday>` for legacy HEAD.
+accepts `date=<exact execution date>` or both `startDate` and `endDate` for GET,
+and still requires `date=<Monday>` for legacy HEAD.
 Omit both `geoTargetId` and `languageCode` for a brand-wide
 read; supply both for the existing market read. Exactly one selector or any repeated
 query key returns 400, including repeated unknown keys or identical values.
 
+On dated GET, `platform=search-gpt,chatgpt-paid` selects multiple models (or platform
+aliases); omission defaults to `search-gpt`. Duplicates collapse in input order,
+and well-formed new model codes are forwarded without catalog substitution.
+Empty selections and `all` return 400. Optional URL-encoded `prompt` adds an exact
+text filter, preserving case and whitespace; blank values return 400. Both filters
+apply to rows and pagination counts in brand and market modes. HEAD availability
+and `latest=true` discovery remain unchanged and reject either filter.
+Both brand and market response slices include `models`, an array of the resolved,
+deduplicated model codes in selection order, alongside the unchanged legacy `model`
+CSV string. With no platform filter, `models` is `["search-gpt"]`.
+Exact-date and date-range GET both default to `pageSize=500` and honor explicit
+integer values 1-500. Callers wanting 100 rows must send `pageSize=100`; selecting
+a range never overrides the requested size. Platform count does not affect pagination.
+`page.pageSize` reports the effective limit; `offset` and `nextOffset` continue to
+count actual rows. The existing byte limit still applies, so the requested number
+of rows is not guaranteed to fit. For a confirmed byte-limit failure, retry the same
+date or range and offset with a smaller `pageSize`; no date-scope change is required.
+GET range bounds are inclusive and must be valid YYYY-MM-DD dates with
+`startDate <= endDate`; an equal start/end is allowed. A range may cover at most
+56 inclusive calendar days (eight weeks); wider ranges return 400 before any
+upstream count or page requests. A supplied `date` always
+takes precedence: start/end are ignored even if incomplete or invalid. An invalid
+`date` is rejected rather than falling back to the range. Existing `date` requests
+retain `slice.date` and the existing envelope; range-only requests expose
+`slice.startDate` and `slice.endDate` instead. Ranges apply to rows and counts.
+HEAD still requires its non-future Monday `date` and ignores start/end when date
+is supplied; `latest=true` does not accept range bounds.
+
 V1 brand mode makes one combined Elements request per page, without `project_id`.
-The existing `search-gpt` model, exact date bounds, and stable
+The selected models, inclusive date bounds, and stable
 `project_id asc,prompt asc,model asc,date asc` ordering apply. It does not fan out
 over markets or re-sort rows by market. `page.rowCount` is the brand-total upstream
 count; offsets and `nextOffset` remain in that global ordering.
-`slice` is `{scope: 'brand', date, model: 'search-gpt', markets}`, with the same
+`slice` is `{scope: 'brand', date, model, markets}`, with model codes joined by commas
+(`search-gpt` by default) and optional `prompt` only when supplied, with the same
 live owned market values and order as `GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets`.
 Each row adds `market: {geoTargetId, languageCode, region}` or `market: null` when
 its project is unknown, deleted, or not a live owned mapping. Such rows remain in
@@ -294,6 +338,14 @@ Deploy Mystique daily-date/native-run compatibility first, this API second and t
 worker selector last. The worker freezes the actual date in its legacy `monday`
 field and carries optional `run_ids` without changing event schema 2/policy 1.
 No new worker selection flag is required.
+
+Mystique is currently the only consumer of this endpoint and uses S2S authentication.
+Its execution reads retain Enterprise OAuth, so no existing-client authentication
+migration is required.
+Before onboarding interactive consumers, ensure they send `x-promise-token` alongside
+their session JWT and that their IMS user has access to the target Semrush workspace.
+Enterprise OAuth is reserved for S2S execution reads; user-authentication failures
+never fall back to machine credentials.
 
 V1 workspace-wide Elements reads rely on the brand-exclusive sub-workspace binding
 (`brands_semrush_sub_workspace_id_key`). V2 workspaces may contain several brands;
@@ -1117,8 +1169,7 @@ OpenAPI sources are authoritative. Noncanonical `docs:build` hash-only churn in
 
 ## Architecture
 
-Except for the Brand Claims response feed described below, user Elements calls
-forward the caller's IMS bearer token. S2S Elements calls
+User Elements calls forward the caller's IMS bearer token. S2S Elements calls
 instead use Enterprise OAuth against the fixed `https://api.semrush.com` gateway
 and forward rate limiting with an execution-local, OAuth-principal cooldown.
 Forced-machine SEO snapshots and the ChatGPT Paid PROMPTS eligibility fallback use
@@ -1128,27 +1179,33 @@ preserving its DRS data-source fallback. Under organization-level `serenity_v2`,
 mapped URL-to-prompts reads require an IMS user principal and never fall back to
 DRS. The selector-free, confirmed non-Semrush path retains its existing S2S behavior.
 
-Brand Claims response-feed GET (including `latest=true` date/run discovery) uses
-Enterprise Styx OAuth for element `ba1264b1-7386-4f84-bed7-ab76f0f8f2b8`, regardless
-of caller credential type. GET and latest discovery explicitly require LLMO product
+Brand Claims response-feed GET (including `latest=true` date/run discovery) reads
+element `ba1264b1-7386-4f84-bed7-ab76f0f8f2b8`. Interactive execution reads use the
+existing user IMS token-resolution flow: session-JWT callers must supply
+`x-promise-token`, which is exchanged for an upstream IMS token. Only S2S consumers
+use Enterprise Styx OAuth. Missing or rejected user credentials never fall back to
+machine credentials, and neither session JWTs nor S2S bearer tokens are forwarded
+as user IMS tokens. GET and latest discovery explicitly require LLMO product
 access and a valid entitlement through `hasAccess(organization, '', 'LLMO')`
-before constructing the machine-credential transport; existing administrator
+before constructing the upstream transport; existing administrator
 access rules remain in force. Human FREE_TRIAL callers without a trial identity
 receive 403 rather than an unexpected error; S2S consumers still require the
 organization entitlement but not a personal trial profile.
-Caller authentication, organization/brand ownership,
-project validation, execution-row schema, filtering, byte limits and pagination
-are unchanged. This feed does not exchange or forward an IMS/promise token.
+Organization/brand ownership, project validation, execution-row schema, filtering,
+byte limits and pagination are unchanged by this authentication split.
 HEAD still reads the shared prompt-usage freshness snapshot; it does not call
 this element. Its refresh uses Enterprise OAuth; availability/count headers,
 bodyless responses and no-store behavior are unchanged.
+Snapshot/provider machine authentication does not bypass caller workspace
+validation: session-JWT callers still need `x-promise-token` for v2
+`latest=true&metadataOnly=true` reads; v1 snapshot-backed metadata does not require it.
 
 The trial-identity and S2S bookkeeping changes are in shared `validateEntitlement`,
 so they also apply to other product-gated callers, not just Brand Claims or LLMO.
 Existing route-specific denial mappings remain in place. Existing administrator
-and read-only-administrator read privileges intentionally include this shared
-credential; ownership and route capability checks still apply, and no new write
-privilege is granted.
+and read-only-administrator read privileges remain unchanged, but do not bypass
+the interactive IMS/promise-token requirement. Ownership and route capability
+checks still apply, and no new write privilege is granted.
 
 The service exchanges `SEMRUSH_ENTERPRISE_CLIENT_ID` and
 `SEMRUSH_ENTERPRISE_CLIENT_SECRET` at

@@ -30,6 +30,7 @@ import { createHttpClient } from '../shared/http-client.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import { enterpriseTokenUrl, enterpriseTokenResponse } from '../shared/enterprise-elements.js';
 import claimsMetadataTests from '../shared/tests/claims-metadata.js';
+import brandClaimsResponseFiltersTests, { brandClaimsImsAuthTests } from '../shared/tests/brand-claims-response-filters.js';
 import {
   BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, BRAND_CLAIMS_EMPTY_WORKSPACE_ID, NON_EXISTENT_BRAND_ID,
   ORG_1_ID, ORG_2_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID, SERENITY_ORG_PARENT_WS_ID,
@@ -280,6 +281,7 @@ describe('Brand Claims response feed persistence boundaries', () => {
   let execution;
   let tokenCalls;
   let dataCalls;
+  let dataRequests;
 
   before(async () => {
     await resetPostgres();
@@ -307,6 +309,7 @@ describe('Brand Claims response feed persistence boundaries', () => {
     };
     tokenCalls = 0;
     dataCalls = 0;
+    dataRequests = [];
     // Keep application HTTP and PostgreSQL real; intercept both Enterprise upstream calls.
     globalThis.fetch = async (input, init) => {
       const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
@@ -317,7 +320,9 @@ describe('Brand Claims response feed persistence boundaries', () => {
       if (url === enterpriseDataUrl) {
         dataCalls += 1;
         expect(init.headers.Authorization).to.equal('Bearer it-enterprise-access-token');
-        expect(JSON.parse(init.body)).not.to.have.property('render_data');
+        const payload = JSON.parse(init.body);
+        dataRequests.push(payload);
+        expect(payload).not.to.have.property('render_data');
         return new Response(JSON.stringify({
           blocks: { data: [execution], data_statistics: [{ rowCount: 1 }] },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -329,6 +334,12 @@ describe('Brand Claims response feed persistence boundaries', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     sandbox.restore();
+  });
+
+  brandClaimsResponseFiltersTests(ctx, {
+    feedUrl,
+    getRequests: () => dataRequests,
+    setExecution: (overrides) => Object.assign(execution, overrides),
   });
 
   it('admits S2S brand:read through the real wrappers using cached brand freshness', async () => {
@@ -607,6 +618,11 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
         expect(init.headers.Authorization).to.equal('Bearer it-enterprise-access-token');
         expect(body).not.to.have.property('render_data');
       }
+      if (url.includes('/enterprise/pages/api/v3/')
+        && url.endsWith(`/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}/data`)) {
+        expect(init.headers.Authorization).to.equal('Bearer it-brand-claims-ims-access-token');
+        expect(body).not.to.have.property('render_data');
+      }
       calls.push({ url, body });
       return handler(body.render_data ?? body);
     };
@@ -663,6 +679,21 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
   afterEach(() => {
     globalThis.fetch = originalFetch;
     sandbox.restore();
+  });
+
+  brandClaimsImsAuthTests(ctx, {
+    feedUrl,
+    prepareUser: () => {
+      sandbox.stub(ImsPromiseClient, 'createFrom').returns({
+        exchangeToken: sandbox.stub().resolves({
+          access_token: 'it-brand-claims-ims-access-token',
+        }),
+      });
+      return { 'x-promise-token': 'it-brand-claims-promise-token' };
+    },
+    rejectUpstream: (status) => interceptElements(() => new Response(null, { status })),
+    getCalls: () => calls,
+    getTokenCalls: () => tokenCalls,
   });
 
   it('discovery advertises only the market contributing rows on the newest execution date', async () => {
@@ -735,7 +766,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
         nextOffset: offset + pageSize >= rows.length ? null : offset + pageSize,
       });
       expect(response.body.slice).to.deep.equal({
-        scope: 'brand', date, model: 'search-gpt', markets: markets.body.markets,
+        scope: 'brand', date, model: 'search-gpt', models: ['search-gpt'], markets: markets.body.markets,
       });
       expect(response.body.data.map((row) => row.projectId)).to.deep.equal(
         rows.slice(offset, offset + pageSize).map((row) => row.project_id),
@@ -800,7 +831,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
         offset: 0, pageSize: 500, returned: 0, rowCount: 0, nextOffset: null,
       },
       slice: {
-        scope: 'brand', date, model: 'search-gpt', markets: [usa],
+        scope: 'brand', date, model: 'search-gpt', models: ['search-gpt'], markets: [usa],
       },
     });
     const head = await ctx.httpClient.s2sSentimentRead.head(
@@ -936,9 +967,9 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
     expect(calls).to.have.length(0);
     expect(tokenCalls).to.equal(0);
     const withoutPromise = await ctx.httpClient.trialUser.get(feedUrl(BRAND_1_ID));
-    expect(withoutPromise.status).to.equal(200);
+    expect(withoutPromise.status).to.equal(401);
     expect(clientFactory.callCount).to.equal(0);
-    expect(calls).to.have.length(1);
+    expect(calls).to.have.length(0);
 
     const response = await ctx.httpClient.trialUser.get(feedUrl(BRAND_1_ID), promiseHeaders);
     expect(response.status).to.equal(200);
@@ -949,22 +980,23 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
         offset: 0, pageSize: 500, returned: 1, rowCount: 1, nextOffset: null,
       },
       slice: {
-        geoTargetId: 2356, languageCode: 'en', date, model: 'search-gpt',
+        geoTargetId: 2356, languageCode: 'en', date, model: 'search-gpt', models: ['search-gpt'],
       },
     });
-    expect(calls).to.have.length(2);
-    expect(calls[1].body.project_id).to.equal(indiaProject);
+    expect(calls).to.have.length(1);
+    expect(calls[0].body.project_id).to.equal(indiaProject);
     const brand = await ctx.httpClient.trialUser.get(
       feedUrl(BRAND_1_ID, `date=${date}`),
       promiseHeaders,
     );
     expect(brand.status).to.equal(200);
     expect(brand.body.data).to.deep.equal([expectedRow(row, india)]);
-    expect(calls).to.have.length(3);
-    expect(calls[2].body).not.to.have.property('project_id');
-    expect(calls.every((call) => call.url === enterpriseDataUrl)).to.equal(true);
-    expect(clientFactory.callCount).to.equal(0);
-    expect(exchangeToken.callCount).to.equal(0);
+    expect(calls).to.have.length(2);
+    expect(calls[1].body).not.to.have.property('project_id');
+    expect(calls.every((call) => call.url.includes('/enterprise/pages/api/v3/'))).to.equal(true);
+    expect(clientFactory.callCount).to.equal(2);
+    expect(exchangeToken.callCount).to.equal(2);
+    expect(tokenCalls).to.equal(0);
   });
 
   it('rejects a persisted brand with only deleted markets before making a probe', async () => {

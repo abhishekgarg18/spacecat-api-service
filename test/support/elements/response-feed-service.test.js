@@ -331,6 +331,112 @@ describe('createElementsService#getResponseFeed', () => {
     });
   });
 
+  it('accepts all selected models and forwards an optional exact prompt in brand scope', async () => {
+    const prompt = 'Are EV SUVs practical for daily driving?';
+    const models = ['search-gpt', 'chatgpt-paid'];
+    transport.fetchElement.resolves(page(models.map((model) => row({ prompt, model })), 2));
+    const result = await service.getResponseFeed('workspace-1', {
+      date: '2026-09-07', models, prompt,
+    });
+    expect(result.data.map((execution) => execution.model)).to.deep.equal(models);
+    const payload = transport.fetchElement.firstCall.args[2];
+    expect(payload).not.to.have.property('project_id');
+    expect(payload.filters.advanced.filters).to.deep.include({ op: 'eq', val: prompt, col: 'prompt' });
+    expect(result.page.rowCount).to.equal(2);
+  });
+
+  it('applies identical range, model and prompt filters to v2 project counts and page windows', async () => {
+    const prompt = 'Which shoes are best?';
+    const models = ['search-gpt', 'chatgpt-paid'];
+    transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => {
+      const { limit, offset } = payload.pagination;
+      const rows = models.map((model) => row({ project_id: payload.project_id, prompt, model }));
+      return page(rows.slice(offset, offset + limit), 2);
+    });
+    const result = await service.getResponseFeed('workspace-1', {
+      projectIds: ['project-2', 'project-1'],
+      startDate: '2026-09-06',
+      endDate: '2026-09-08',
+      models,
+      prompt,
+      offset: 1,
+      pageSize: 2,
+    });
+    expect(result.data.map((execution) => [execution.projectId, execution.model])).to.deep.equal([
+      ['project-1', 'chatgpt-paid'], ['project-2', 'search-gpt'],
+    ]);
+    expect(result.page).to.deep.equal({
+      offset: 1, pageSize: 2, returned: 2, rowCount: 4, nextOffset: 3,
+    });
+    expect(transport.fetchElement).to.have.been.calledThrice;
+    for (const call of transport.fetchElement.getCalls()) {
+      expect(call.args[2].filters.advanced.filters.slice(0, 2)).to.deep.equal([
+        {
+          op: 'or',
+          filters: models.map((model) => ({ op: 'eq', val: model, col: 'CBF_model' })),
+        },
+        { op: 'eq', val: prompt, col: 'prompt' },
+      ]);
+      expect(call.args[2].filters.simple).to.deep.equal({
+        CBF_date__start: '2026-09-06', CBF_date__end: '2026-09-08',
+      });
+      expect(call.args[2].filters.advanced.filters.slice(2)).to.deep.equal([
+        { op: 'gte', val: '2026-09-06', col: 'CBF_date__start' },
+        { op: 'lte', val: '2026-09-08', col: 'CBF_date__end' },
+      ]);
+    }
+  });
+
+  it('accepts both inclusive date boundaries and normalizes dates within the range', async () => {
+    transport.fetchElement.resolves(page([
+      row({ date: '2026-11-01' }),
+      row({ date: '2026-11-03T00:00:00Z' }),
+      row({ date: '2026-11-05', model: 'chatgpt-paid' }),
+    ], 3));
+    const result = await service.getResponseFeed('workspace-1', {
+      startDate: '2026-11-01',
+      endDate: '2026-11-05',
+      models: ['search-gpt', 'chatgpt-paid'],
+    });
+    expect(result.data.map(({ date }) => date))
+      .to.deep.equal(['2026-11-01', '2026-11-03', '2026-11-05']);
+    expect(result.page.rowCount).to.equal(3);
+  });
+
+  ['2026-10-31', '2026-11-06'].forEach((date) => {
+    it(`rejects an upstream execution outside the inclusive range: ${date}`, async () => {
+      transport.fetchElement.resolves(page([row({ date })], 1));
+      await expect(service.getResponseFeed('workspace-1', {
+        startDate: '2026-11-01', endDate: '2026-11-05',
+      })).to.be.rejectedWith('outside the requested slice');
+    });
+  });
+
+  it('uses the exact date for fetching and validation even with conflicting range bounds', async () => {
+    transport.fetchElement.resolves(page([row()], 1));
+    const result = await service.getResponseFeed('workspace-1', {
+      date: '2026-09-07', startDate: 'not-a-date', endDate: '2026-01-01',
+    });
+    expect(result.data[0].date).to.equal('2026-09-07');
+    expect(transport.fetchElement.firstCall.args[2].filters.simple).to.deep.equal({
+      CBF_date__start: '2026-09-07', CBF_date__end: '2026-09-07',
+    });
+  });
+
+  [
+    { model: 'gemini-2.5-flash' },
+    { prompt: 'A different prompt' },
+  ].forEach((overrides) => {
+    it(`rejects upstream rows outside the selected filters: ${JSON.stringify(overrides)}`, async () => {
+      transport.fetchElement.resolves(page([row(overrides)], 1));
+      await expect(service.getResponseFeed('workspace-1', {
+        date: '2026-09-07',
+        models: ['search-gpt', 'chatgpt-paid'],
+        prompt: 'Which shoes are best?',
+      })).to.be.rejectedWith('outside the requested slice');
+    });
+  });
+
   it('preserves metadata and compatible projectId while validating the requested slice', async () => {
     const execution = row({
       date: '2026-09-07T00:00:00Z',

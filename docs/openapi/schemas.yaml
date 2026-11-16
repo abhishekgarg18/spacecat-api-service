@@ -17519,6 +17519,17 @@ SerenityBrandPresenceSubredditRow:
       description: Semrush project the row belongs to.
       example: 'cb4f6443-e01f-4075-a586-85511f136e31'
 
+SerenityBrandPresenceResponseFeedPlatform:
+  type: string
+  minLength: 1
+  default: search-gpt
+  description: |
+    One model code/platform alias or a comma-separated selection, for dated GET only.
+    Aliases resolve to Semrush model codes and duplicate models collapse in input order.
+    Well-formed new model codes are forwarded without local catalog substitution.
+    Empty selections and the all sentinel are rejected.
+  example: search-gpt,chatgpt-paid
+
 SerenityBrandPresenceResponseFeedRecord:
   type: object
   description: |
@@ -17561,7 +17572,8 @@ SerenityBrandPresenceResponseFeedRecord:
     date: { type: string, format: date }
     model:
       type: string
-      enum: [search-gpt]
+      minLength: 1
+      description: Semrush model code; must belong to the requested platform selection.
     responses:
       type: integer
       minimum: 0
@@ -17588,17 +17600,54 @@ SerenityBrandPresenceResponseFeedPage:
       type: [integer, 'null']
       minimum: 0
 
+SerenityBrandPresenceResponseFeedDateSelection:
+  type: object
+  description: Existing date requests retain date; range-only requests return inclusive startDate and endDate.
+  properties:
+    date: { type: string, format: date }
+    startDate: { type: string, format: date }
+    endDate: { type: string, format: date }
+  oneOf:
+    - required: [date]
+      not:
+        anyOf:
+          - required: [startDate]
+            properties: { startDate: {} }
+          - required: [endDate]
+            properties: { endDate: {} }
+    - required: [startDate, endDate]
+      not:
+        required: [date]
+        properties: { date: {} }
+
+SerenityBrandPresenceResponseFeedModels:
+  type: array
+  minItems: 1
+  uniqueItems: true
+  description: Resolved, deduplicated model codes in selection order. Defaults to search-gpt as the sole item.
+  items: { type: string, minLength: 1 }
+
 SerenityBrandPresenceResponseFeedSlice:
   type: object
   additionalProperties: false
-  required: [geoTargetId, languageCode, date, model]
+  required: [geoTargetId, languageCode, model, models]
+  allOf:
+    - $ref: '#/SerenityBrandPresenceResponseFeedDateSelection'
   properties:
     geoTargetId: { type: integer, minimum: 1 }
     languageCode: { type: string, minLength: 1 }
     date: { type: string, format: date }
+    startDate: { type: string, format: date }
+    endDate: { type: string, format: date }
     model:
       type: string
-      enum: [search-gpt]
+      description: Resolved model codes joined by commas, in selection order. Defaults to search-gpt.
+    models:
+      $ref: '#/SerenityBrandPresenceResponseFeedModels'
+    prompt:
+      type: string
+      minLength: 1
+      description: Exact prompt filter, present only when supplied.
 
 SerenityBrandPresenceResponseFeed:
   oneOf:
@@ -17631,11 +17680,23 @@ SerenityBrandPresenceBrandResponseFeedRecord:
 SerenityBrandPresenceBrandResponseFeedSlice:
   type: object
   additionalProperties: false
-  required: [scope, date, model, markets]
+  required: [scope, model, models, markets]
+  allOf:
+    - $ref: '#/SerenityBrandPresenceResponseFeedDateSelection'
   properties:
     scope: { type: string, enum: [brand] }
     date: { type: string, format: date }
-    model: { type: string, enum: [search-gpt] }
+    startDate: { type: string, format: date }
+    endDate: { type: string, format: date }
+    model:
+      type: string
+      description: Resolved model codes joined by commas, in selection order. Defaults to search-gpt.
+    models:
+      $ref: '#/SerenityBrandPresenceResponseFeedModels'
+    prompt:
+      type: string
+      minLength: 1
+      description: Exact prompt filter, present only when supplied.
     markets:
       type: array
       minItems: 1

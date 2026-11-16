@@ -5525,6 +5525,271 @@ describe('ElementsController', () => {
       });
     });
 
+    ['?date=2026-09-07', '?startDate=2026-09-01&endDate=2026-09-09', '?latest=true']
+      .forEach((query) => {
+        it(`uses user IMS credentials for execution reads without requiring Enterprise credentials: ${query}`, async () => {
+          const ctx = validContext({ url: feedUrl(query) });
+          const env = {
+            ...ENV,
+            SEMRUSH_ENTERPRISE_CLIENT_ID: undefined,
+            SEMRUSH_ENTERPRISE_CLIENT_SECRET: undefined,
+          };
+          const response = await ElementsController(ctx, fakeLog(), env).listResponseFeed(ctx);
+          expect(response.status).to.equal(200);
+          expect(createElementsTransportStub).to.have.been.calledOnce;
+          expect(createElementsTransportStub.firstCall.args[0]).to.include({
+            imsToken: IMS_TOKEN, isS2SConsumer: false,
+          });
+          expect(createElementsTransportStub.firstCall.args[0]).not.to.have.property('enterpriseBrandClaims');
+          expect(exchangePromiseTokenStub).not.to.have.been.called;
+        });
+
+        it(`keeps S2S execution reads on Enterprise OAuth without forwarding the caller bearer: ${query}`, async () => {
+          const ctx = validContext({
+            url: feedUrl(query),
+            authType: 's2s',
+            isS2SConsumer: true,
+            bearer: 's2s-access-token',
+            promiseToken: 'unused-user-promise-token',
+          });
+          const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+          expect(response.status).to.equal(200);
+          expect(createElementsTransportStub).to.have.been.calledOnce;
+          expect(createElementsTransportStub.firstCall.args[0]).to.include({
+            enterpriseBrandClaims: true, isS2SConsumer: true, imsToken: undefined,
+          });
+          expect(exchangePromiseTokenStub).not.to.have.been.called;
+        });
+      });
+
+    it('requires an IMS credential or promise token for a user session instead of using machine authority', async () => {
+      const ctx = validContext({ authType: 'jwt' });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(401);
+      expect(createElementsTransportStub).not.to.have.been.called;
+      expect(serviceStub.getResponseFeed).not.to.have.been.called;
+    });
+
+    [401, 403].forEach((status) => {
+      it(`preserves an IMS upstream rejection without retrying as Enterprise OAuth: ${status}`, async () => {
+        serviceStub.getResponseFeed.rejects(new MockElementsTransportError(status, 'private upstream detail'));
+        const ctx = validContext();
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(status);
+        expect(JSON.stringify(await response.json())).not.to.include('private upstream detail');
+        expect(createElementsTransportStub).to.have.been.calledOnce;
+        expect(createElementsTransportStub.firstCall.args[0]).to.include({ imsToken: IMS_TOKEN });
+        expect(createElementsTransportStub.firstCall.args[0]).not.to.have.property('enterpriseBrandClaims');
+        expect(serviceStub.getResponseFeed).to.have.been.calledOnce;
+      });
+    });
+
+    [true, false].forEach((brandScope) => {
+      it(`forwards multiple platforms and exact prompt in ${brandScope ? 'brand' : 'market'} scope`, async () => {
+        const prompt = 'Are EV SUVs practical for daily driving?';
+        const market = brandScope ? '' : '&geoTargetId=2840&languageCode=en';
+        const ctx = validContext({
+          url: feedUrl(`?date=2026-09-07${market}&platform=chatgpt,search-gpt,openai,chatgpt-paid&prompt=${encodeURIComponent(prompt)}`),
+        });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getResponseFeed).to.have.been.calledOnceWith(
+          SUB_WORKSPACE_ID,
+          sinon.match({ models: ['search-gpt', 'chatgpt-paid'], prompt, pageSize: 500 }),
+        );
+        const { slice } = await response.json();
+        expect(slice).to.include({
+          model: 'search-gpt,chatgpt-paid', prompt,
+        });
+        expect(slice.models).to.deep.equal(['search-gpt', 'chatgpt-paid']);
+      });
+    });
+
+    [
+      { selection: 'date=2026-09-07', expected: 500 },
+      { selection: 'date=2026-09-07', requested: 33, expected: 33 },
+      { selection: 'date=2026-09-07&startDate=invalid&endDate=invalid', expected: 500 },
+      { selection: 'startDate=2026-09-01&endDate=2026-09-09', expected: 500 },
+      { selection: 'startDate=2026-09-01&endDate=2026-09-09', requested: 1, expected: 1 },
+      { selection: 'startDate=2026-09-01&endDate=2026-09-09', requested: 100, expected: 100 },
+      { selection: 'startDate=2026-09-01&endDate=2026-09-09', requested: 500, expected: 500 },
+    ].forEach(({ selection, requested, expected }) => {
+      it(`uses page size ${expected} for ${selection} with requested size ${requested ?? 'default'}`, async () => {
+        const pageSize = requested === undefined ? '' : `&pageSize=${requested}`;
+        const ctx = validContext({
+          url: feedUrl(`?${selection}&platform=search-gpt,chatgpt-paid,perplexity${pageSize}&offset=17`),
+        });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getResponseFeed).to.have.been.calledOnceWith(
+          SUB_WORKSPACE_ID,
+          sinon.match({ pageSize: expected, offset: 17 }),
+        );
+      });
+    });
+
+    it('accepts multiple platforms without requiring a prompt', async () => {
+      const ctx = validContext({ url: feedUrl('?date=2026-09-07&platform=search-gpt,chatgpt-paid') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      expect(serviceStub.getResponseFeed.firstCall.args[1]).not.to.have.property('prompt');
+      expect(serviceStub.getResponseFeed.firstCall.args[1].models)
+        .to.deep.equal(['search-gpt', 'chatgpt-paid']);
+      expect((await response.json()).slice).not.to.have.property('prompt');
+    });
+
+    it('preserves exact prompt whitespace and the default platform when platform is omitted', async () => {
+      const prompt = ' Are EV SUVs practical for daily driving? ';
+      const ctx = validContext({
+        url: feedUrl(`?date=2026-09-07&prompt=${encodeURIComponent(prompt)}`),
+      });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      expect(serviceStub.getResponseFeed.firstCall.args[1]).to.include({ prompt });
+      expect(serviceStub.getResponseFeed.firstCall.args[1]).not.to.have.property('models');
+      expect((await response.json()).slice).to.include({ model: 'search-gpt', prompt });
+    });
+
+    [true, false].forEach((brandScope) => {
+      it(`accepts a date range with platform and prompt filters in ${brandScope ? 'brand' : 'market'} scope`, async () => {
+        const prompt = 'Are EV SUVs practical for daily driving?';
+        const market = brandScope ? '' : '&geoTargetId=2840&languageCode=en';
+        const ctx = validContext({
+          url: feedUrl(`?startDate=2026-11-01&endDate=2026-11-05${market}&platform=search-gpt,chatgpt-paid&prompt=${encodeURIComponent(prompt)}`),
+        });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getResponseFeed.firstCall.args[1]).to.include({
+          startDate: '2026-11-01', endDate: '2026-11-05', prompt, pageSize: 500,
+        });
+        expect(serviceStub.getResponseFeed.firstCall.args[1]).not.to.have.property('date');
+        const { slice } = await response.json();
+        expect(slice).to.include({
+          startDate: '2026-11-01', endDate: '2026-11-05', model: 'search-gpt,chatgpt-paid', prompt,
+        });
+        expect(slice.models).to.deep.equal(['search-gpt', 'chatgpt-paid']);
+        expect(slice).not.to.have.property('date');
+      });
+    });
+
+    it('allows a single-day range without platform or prompt filters', async () => {
+      const ctx = validContext({ url: feedUrl('?startDate=2024-02-29&endDate=2024-02-29') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      expect((await response.json()).slice).to.include({
+        startDate: '2024-02-29', endDate: '2024-02-29', model: 'search-gpt',
+      });
+    });
+
+    [true, false].forEach((brandScope) => {
+      it(`accepts exactly 56 inclusive days across a leap day in ${brandScope ? 'brand' : 'market'} scope`, async () => {
+        const market = brandScope ? '' : '&geoTargetId=2840&languageCode=en';
+        const ctx = validContext({
+          url: feedUrl(`?startDate=2024-01-15&endDate=2024-03-10${market}`),
+        });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getResponseFeed).to.have.been.calledOnceWith(
+          SUB_WORKSPACE_ID,
+          sinon.match({ startDate: '2024-01-15', endDate: '2024-03-10', pageSize: 500 }),
+        );
+      });
+
+      it(`rejects 57 inclusive days before upstream work in ${brandScope ? 'brand' : 'market'} scope`, async () => {
+        const market = brandScope ? '' : '&geoTargetId=2840&languageCode=en';
+        const ctx = validContext({
+          url: feedUrl(`?startDate=2024-01-15&endDate=2024-03-11${market}`),
+        });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.equal('Date range must not exceed 56 days');
+        expect(createElementsTransportStub).not.to.have.been.called;
+        expect(createElementsServiceStub).not.to.have.been.called;
+        expect(serviceStub.getResponseFeed).not.to.have.been.called;
+      });
+    });
+
+    ['startDate=invalid&endDate=invalid', 'startDate=2026-11-05&endDate=2026-11-01', 'startDate=invalid', 'endDate=invalid', 'startDate=2020-01-01&endDate=2026-11-05']
+      .forEach((bounds) => {
+        it(`preserves the date contract and ignores range bounds: ${bounds}`, async () => {
+          const ctx = validContext({ url: feedUrl(`?date=2026-09-07&${bounds}`) });
+          const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+          expect(response.status).to.equal(200);
+          const selection = serviceStub.getResponseFeed.firstCall.args[1];
+          expect(selection).to.include({ date: '2026-09-07' });
+          expect(selection).not.to.have.property('startDate');
+          expect(selection).not.to.have.property('endDate');
+          expect((await response.json()).slice).to.deep.equal({
+            scope: 'brand',
+            date: '2026-09-07',
+            model: 'search-gpt',
+            models: ['search-gpt'],
+            markets: [{ geoTargetId: 2840, languageCode: 'en', region: 'US' }],
+          });
+        });
+      });
+
+    [
+      'startDate=2026-11-01', 'endDate=2026-11-05',
+      'startDate=&endDate=2026-11-05',
+      'startDate=2026-02-30&endDate=2026-03-05',
+      'startDate=2026-11-01&endDate=invalid',
+      'startDate=2026-11-05&endDate=2026-11-01',
+      'date=&startDate=2026-11-01&endDate=2026-11-05',
+      'date=invalid&startDate=2026-11-01&endDate=2026-11-05',
+      'startDate=2026-11-01&startDate=2026-11-02&endDate=2026-11-05',
+      'latest=true&startDate=2026-11-01&endDate=2026-11-05',
+    ].forEach((query) => {
+      it(`rejects invalid date selection without upstream work: ${query}`, async () => {
+        const ctx = validContext({ url: feedUrl(`?${query}`) });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(400);
+        expect(createElementsServiceStub).not.to.have.been.called;
+        expect(serviceStub.getResponseFeed).not.to.have.been.called;
+        expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+      });
+    });
+
+    it('keeps HEAD date-based and ignores range bounds only when date is present', async () => {
+      const ctx = validContext({ url: feedUrl('?date=2026-09-07&startDate=invalid&endDate=invalid') });
+      const response = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(response.status).to.equal(200);
+      expect(await response.text()).to.equal('');
+      const ranged = validContext({ url: feedUrl('?startDate=2026-11-01&endDate=2026-11-05') });
+      const rejected = await ElementsController(ranged, fakeLog(), ENV).headResponseFeed(ranged);
+      expect(rejected.status).to.equal(400);
+      expect(await rejected.text()).to.equal('');
+    });
+
+    [
+      'platform=all', 'platform=search-gpt,all', 'platform=', 'platform=search-gpt,',
+      'platform=search-gpt&platform=chatgpt-paid', 'prompt=', 'prompt=%20',
+      'prompt=one&prompt=two',
+      'latest=true&platform=chatgpt-paid', 'latest=true&prompt=one',
+    ].forEach((query) => {
+      it(`rejects unsupported response filters before upstream I/O: ${query}`, async () => {
+        const ctx = validContext({
+          url: feedUrl(`?${query.startsWith('latest=') ? '' : 'date=2026-09-07&'}${query}`),
+        });
+        const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+        expect(response.status).to.equal(400);
+        expect(createElementsServiceStub).not.to.have.been.called;
+        expect(serviceStub.getResponseFeed).not.to.have.been.called;
+        expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+      });
+    });
+
+    ['platform=chatgpt-paid', 'prompt=one'].forEach((query) => {
+      it(`rejects response filters on availability-only HEAD: ${query}`, async () => {
+        const ctx = validContext({ url: feedUrl(`?date=2026-09-07&${query}`) });
+        const response = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+        expect(response.status).to.equal(400);
+        expect(await response.text()).to.equal('');
+        expect(serviceStub.getResponseFeed).not.to.have.been.called;
+        expect(serviceStub.getLatestResponseFeed).not.to.have.been.called;
+      });
+    });
+
     it('opts into metadata discovery with literal dates, owned scope, no run IDs and original freshness', async () => {
       const ctx = validContext({ url: feedUrl('?latest=true&metadataOnly=true') });
       ctx.s3 = { s3Client: { send: sandbox.stub() } };
@@ -5759,12 +6024,13 @@ describe('ElementsController', () => {
         expect(createSerenityTransportStub).to.have.been.calledOnceWith(proofToken);
         expect(exchangePromiseTokenStub).to.have.been.calledOnce;
         expect(createElementsTransportStub.firstCall.args[0]).to.include({
-          enterpriseBrandClaims: true, imsToken: undefined,
+          imsToken: 'exchanged-ims-token', isS2SConsumer: false,
         });
+        expect(createElementsTransportStub.firstCall.args[0]).not.to.have.property('enterpriseBrandClaims');
         expect(promptUsageStub).not.to.have.been.called;
       });
 
-      it(`refuses the v2 Enterprise feed without caller workspace reachability for ${query}`, async () => {
+      it(`refuses the v2 feed without caller workspace reachability for ${query}`, async () => {
         resolveBrandWorkspaceStub.resolves({
           workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID, serenityV2: true,
         });
@@ -5843,19 +6109,20 @@ describe('ElementsController', () => {
       );
       expect(serviceStub.getResponseFeed).not.to.have.been.called;
       expect(createElementsTransportStub.firstCall.args[0]).to.include({
-        enterpriseBrandClaims: true, imsToken: undefined,
+        imsToken: IMS_TOKEN, isS2SConsumer: false,
       });
+      expect(createElementsTransportStub.firstCall.args[0]).not.to.have.property('enterpriseBrandClaims');
     });
 
-    it('uses Enterprise OAuth for an authorized JWT caller without exchanging a promise token', async () => {
-      const ctx = validContext({ authType: 'jwt', promiseToken: 'unused-promise-token' });
-      exchangePromiseTokenStub.rejects(new Error('must not exchange'));
+    it('exchanges the promise token of an authorized JWT caller for the execution read', async () => {
+      const ctx = validContext({ authType: 'jwt', promiseToken: 'user-promise-token' });
       const response = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
       expect(response.status).to.equal(200);
-      expect(exchangePromiseTokenStub).not.to.have.been.called;
+      expect(exchangePromiseTokenStub).to.have.been.calledOnce;
       expect(createElementsTransportStub.firstCall.args[0]).to.include({
-        enterpriseBrandClaims: true, imsToken: undefined,
+        imsToken: 'exchanged-ims-token', isS2SConsumer: false,
       });
+      expect(createElementsTransportStub.firstCall.args[0]).not.to.have.property('enterpriseBrandClaims');
       expect(accessControlHasAccessStub).to.have.been.calledWith(await ctx.dataAccess.Organization.findById(ORG_ID), '', Entitlement.PRODUCT_CODES.LLMO);
     });
 
@@ -5907,7 +6174,9 @@ describe('ElementsController', () => {
             getId: () => ORG_ID,
             getImsOrgId: () => 'test-ims-org',
           };
-          const ctx = validContext({ authType: 'jwt', org, url: feedUrl(query) });
+          const ctx = validContext({
+            authType: 'jwt', org, url: feedUrl(query), promiseToken: 'user-promise-token',
+          });
           ctx.pathInfo.headers['x-product'] = scenario.header;
           Object.assign(ctx.attributes.authInfo, {
             isAdmin: () => false,
@@ -5934,8 +6203,9 @@ describe('ElementsController', () => {
           } else {
             expect(createElementsTransportStub).to.have.been.calledOnce;
             expect(createElementsTransportStub.firstCall.args[0]).to.include({
-              enterpriseBrandClaims: true, imsToken: undefined,
+              imsToken: 'exchanged-ims-token', isS2SConsumer: false,
             });
+            expect(createElementsTransportStub.firstCall.args[0]).not.to.have.property('enterpriseBrandClaims');
           }
           expect(ctx.dataAccess.TrialUser.create).not.to.have.been.called;
           if (!scenario.profile?.trial_email) {
@@ -6380,7 +6650,7 @@ describe('ElementsController', () => {
         data: data.map((row, index) => ({ ...row, market: markets[index] ?? null })),
         page,
         slice: {
-          scope: 'brand', date: '2026-09-07', model: 'search-gpt', markets,
+          scope: 'brand', date: '2026-09-07', model: 'search-gpt', models: ['search-gpt'], markets,
         },
       });
       expect(serviceStub.getResponseFeed).to.have.been.calledOnceWithExactly(SUB_WORKSPACE_ID, {
@@ -6420,7 +6690,7 @@ describe('ElementsController', () => {
           })),
           page,
           slice: {
-            scope: 'brand', date: '2026-09-07', model: 'search-gpt', markets: [marketB, marketA],
+            scope: 'brand', date: '2026-09-07', model: 'search-gpt', models: ['search-gpt'], markets: [marketB, marketA],
           },
         });
         expect(serviceStub.getResponseFeed.getCall(offset / 2).args).to.deep.equal([
@@ -6623,6 +6893,7 @@ describe('ElementsController', () => {
           languageCode: 'en',
           date: '2026-09-07',
           model: 'search-gpt',
+          models: ['search-gpt'],
         },
       });
       expect(serviceStub.getResponseFeed).to.have.been.calledWith(SUB_WORKSPACE_ID, {
@@ -6670,7 +6941,7 @@ describe('ElementsController', () => {
       expect(body.data[0]).not.to.have.property('project_id');
       expect(body.page).to.deep.equal(FEED_RESULT.page);
       expect(body.slice).to.deep.equal({
-        geoTargetId: 2840, languageCode: 'en', date: '2026-09-07', model: 'search-gpt',
+        geoTargetId: 2840, languageCode: 'en', date: '2026-09-07', model: 'search-gpt', models: ['search-gpt'],
       });
     });
 
@@ -6974,6 +7245,7 @@ describe('ElementsController', () => {
           languageCode: 'en',
           date: '2026-09-07',
           model: 'search-gpt',
+          models: ['search-gpt'],
         },
       };
       const limit = new TextEncoder().encode(JSON.stringify(envelope)).byteLength;
@@ -7002,7 +7274,7 @@ describe('ElementsController', () => {
       const envelope = {
         ...FEED_RESULT,
         slice: {
-          geoTargetId: 2840, languageCode: 'en', date: '2026-09-07', model: 'search-gpt',
+          geoTargetId: 2840, languageCode: 'en', date: '2026-09-07', model: 'search-gpt', models: ['search-gpt'],
         },
       };
       const limit = new TextEncoder().encode(JSON.stringify(envelope)).byteLength;
@@ -7022,44 +7294,59 @@ describe('ElementsController', () => {
       );
     });
 
-    it('supports operator-arranged smaller-page recovery at the same offset without metadata loss', async () => {
-      const execution = { ...FEED_RESULT.data[0], future_metadata: 'x'.repeat(1000) };
-      const slice = {
-        geoTargetId: 2840, languageCode: 'en', date: '2026-09-07', model: 'search-gpt',
-      };
-      const smallerPage = {
-        data: [execution],
-        page: {
-          offset: 0, pageSize: 1, returned: 1, rowCount: 2, nextOffset: 1,
-        },
-      };
-      const expected = { ...smallerPage, slice };
-      const limit = new TextEncoder().encode(JSON.stringify(expected)).byteLength;
-      serviceStub.getResponseFeed.onFirstCall().resolves({
-        data: [execution, { ...execution, prompt: 'another prompt' }],
-        page: {
-          offset: 0, pageSize: 2, returned: 2, rowCount: 2, nextOffset: null,
-        },
+    [
+      { selection: 'date=2026-09-07', dateSelection: { date: '2026-09-07' } },
+      {
+        selection: 'startDate=2026-09-01&endDate=2026-09-09',
+        dateSelection: { startDate: '2026-09-01', endDate: '2026-09-09' },
+      },
+    ].forEach(({ selection, dateSelection }) => {
+      it(`supports smaller-page recovery at the same offset without metadata loss: ${selection}`, async () => {
+        const execution = { ...FEED_RESULT.data[0], future_metadata: 'x'.repeat(1000) };
+        const slice = {
+          geoTargetId: 2840,
+          languageCode: 'en',
+          ...dateSelection,
+          model: 'search-gpt',
+          models: ['search-gpt'],
+        };
+        const smallerPage = {
+          data: [execution],
+          page: {
+            offset: 0, pageSize: 1, returned: 1, rowCount: 2, nextOffset: 1,
+          },
+        };
+        const expected = { ...smallerPage, slice };
+        const limit = new TextEncoder().encode(JSON.stringify(expected)).byteLength;
+        serviceStub.getResponseFeed.onFirstCall().resolves({
+          data: [execution, { ...execution, prompt: 'another prompt' }],
+          page: {
+            offset: 0, pageSize: 2, returned: 2, rowCount: 2, nextOffset: null,
+          },
+        });
+        serviceStub.getResponseFeed.onSecondCall().resolves(smallerPage);
+        const env = { ...ENV, BRAND_CLAIMS_MAX_OUTBOUND_BYTES: String(limit) };
+        const firstCtx = validContext({
+          url: feedUrl(`?geoTargetId=2840&languageCode=en&${selection}&offset=0&pageSize=2`),
+        });
+        const log = fakeLog();
+        const failed = await ElementsController(firstCtx, log, env).listResponseFeed(firstCtx);
+        expect(failed.status).to.equal(502);
+        expect(log.error).to.have.been.calledWithMatch(
+          `Brand Claims response exceeds configured ${limit}-byte limit`,
+        );
+        const nextCtx = validContext({
+          url: feedUrl(`?geoTargetId=2840&languageCode=en&${selection}&offset=0&pageSize=1`),
+        });
+        const nextController = ElementsController(nextCtx, fakeLog(), env);
+        const succeeded = await nextController.listResponseFeed(nextCtx);
+        expect(succeeded.status).to.equal(200);
+        expect(await readBody(succeeded)).to.deep.equal(expected);
+        expect(serviceStub.getResponseFeed.firstCall.args[1])
+          .to.include({ offset: 0, pageSize: 2 });
+        expect(serviceStub.getResponseFeed.secondCall.args[1])
+          .to.include({ offset: 0, pageSize: 1 });
       });
-      serviceStub.getResponseFeed.onSecondCall().resolves(smallerPage);
-      const env = { ...ENV, BRAND_CLAIMS_MAX_OUTBOUND_BYTES: String(limit) };
-      const firstCtx = validContext({
-        url: feedUrl('?geoTargetId=2840&languageCode=en&date=2026-09-07&offset=0&pageSize=2'),
-      });
-      const log = fakeLog();
-      const failed = await ElementsController(firstCtx, log, env).listResponseFeed(firstCtx);
-      expect(failed.status).to.equal(502);
-      expect(log.error).to.have.been.calledWithMatch(
-        `Brand Claims response exceeds configured ${limit}-byte limit`,
-      );
-      const nextCtx = validContext({
-        url: feedUrl('?geoTargetId=2840&languageCode=en&date=2026-09-07&offset=0&pageSize=1'),
-      });
-      const succeeded = await ElementsController(nextCtx, fakeLog(), env).listResponseFeed(nextCtx);
-      expect(succeeded.status).to.equal(200);
-      expect(await readBody(succeeded)).to.deep.equal(expected);
-      expect(serviceStub.getResponseFeed.firstCall.args[1]).to.include({ offset: 0, pageSize: 2 });
-      expect(serviceStub.getResponseFeed.secondCall.args[1]).to.include({ offset: 0, pageSize: 1 });
     });
 
     it('redacts brand and workspace identifiers from endpoint error logs', async () => {

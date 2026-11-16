@@ -47,6 +47,7 @@ import {
   parsePromptCitationsQuery, PROMPT_CITATIONS_QUERY_KEYS,
 } from '../support/elements/definitions/index.js';
 import { GRANULARITIES, parseGranularity } from '../support/elements/granularity.js';
+import { parseBrandClaimsPlatform } from '../support/elements/definitions/brand-claims-responses.js';
 import {
   sentimentAnalysisSortOptions, buildSentimentAnalysisSortColumns,
 } from '../support/elements/definitions/sentiment-analysis.js';
@@ -98,6 +99,7 @@ const BEARER_PREFIX = 'Bearer ';
 const FANOUT_CONCURRENCY = 8;
 
 const BRAND_CLAIMS_PAGE_SIZE = 500;
+const BRAND_CLAIMS_MAX_DAYS = 56;
 // Defaults stay below Lambda's 6 MiB synchronous response ceiling while leaving room above
 // the largest measured 500-row upstream page (~2.5 MB). Environment overrides allow deployed
 // ceilings to be lowered without changing the contract.
@@ -105,6 +107,8 @@ const BRAND_CLAIMS_MAX_UPSTREAM_BYTES = 8 * 1024 * 1024;
 const BRAND_CLAIMS_MAX_OUTBOUND_BYTES = 5 * 1024 * 1024;
 const BRAND_CLAIMS_QUERY_KEYS = new Set([
   'geoTargetId', 'languageCode', 'date', 'offset', 'pageSize', 'latest', 'metadataOnly',
+  'platform', 'prompt',
+  'startDate', 'endDate',
 ]);
 // Prompt Rankings' PROMPTS_BY_TOPIC response is every prompt x project row of one model (one
 // call per model for an all-models request, LLMO-9185) for the current AND comparison windows;
@@ -2285,11 +2289,8 @@ export default function ElementsController(context, log, env) {
   }
 
   async function buildService(ctx, { enterpriseBrandClaims = false } = {}) {
-    // The response feed uses its own Enterprise machine identity for every caller.
-    // Machine data transport must not mint/forward IMS tokens or reuse PLG credentials.
-    // Caller IMS workspace proof remains separate from that machine data transport.
     const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
-    const imsToken = isS2SConsumer || enterpriseBrandClaims
+    const imsToken = isS2SConsumer
       ? undefined
       : projectWorkspaceTargets.get(ctx)?.imsToken ?? await resolveElementsImsToken(ctx);
     await validateWorkspaceTarget(ctx, imsToken);
@@ -2298,7 +2299,7 @@ export default function ElementsController(context, log, env) {
         env,
         imsToken,
         isS2SConsumer,
-        ...(enterpriseBrandClaims && { enterpriseBrandClaims: true }),
+        ...(enterpriseBrandClaims && isS2SConsumer && { enterpriseBrandClaims: true }),
         log,
         requestContext: elementsRequestLogContext(ctx, 'elements-controller'),
       }),
@@ -4742,7 +4743,7 @@ export default function ElementsController(context, log, env) {
   /**
    * Returns one page of a brand's or one owned market's Brand Claims execution corpus.
    * The caller optionally selects a market by geo/language; project and workspace identifiers are
-   * resolved server-side, not caller-selected. Model is search-gpt; dates are exact executions.
+   * resolved server-side, not caller-selected. Dates are exact executions.
    */
   const responseFeed = async (ctx, { method = 'GET' } = {}) => {
     const isHead = method === 'HEAD';
@@ -4780,7 +4781,9 @@ export default function ElementsController(context, log, env) {
         return badRequest(safeError(`Unsupported query parameter: ${unsupported[0]}`));
       }
 
-      const { geoTargetId, languageCode, date } = query;
+      const {
+        geoTargetId, languageCode, date, startDate, endDate, platform, prompt,
+      } = query;
       const brandScope = geoTargetId === undefined && languageCode === undefined;
       const latest = query.latest === 'true';
       metadataOnly = query.metadataOnly === 'true';
@@ -4792,6 +4795,16 @@ export default function ElementsController(context, log, env) {
           || Object.keys(query).some((key) => !['latest', 'metadataOnly'].includes(key)))) {
         return badRequest('latest=true requires brand-wide GET with only optional metadataOnly=true');
       }
+      if (isHead && (platform !== undefined || prompt !== undefined)) {
+        return badRequest('platform and prompt filters are only supported on dated GET');
+      }
+      const { models, error: platformError } = parseBrandClaimsPlatform(platform);
+      if (platformError) {
+        return badRequest(platformError);
+      }
+      if (prompt !== undefined && !hasText(prompt.trim())) {
+        return badRequest('prompt must be non-empty text');
+      }
       if ((geoTargetId === undefined) !== (languageCode === undefined)) {
         return badRequest('geoTargetId and languageCode must be provided together');
       }
@@ -4801,9 +4814,28 @@ export default function ElementsController(context, log, env) {
       if (!brandScope && (!hasText(languageCode) || languageCode.trim() !== languageCode)) {
         return badRequest('languageCode is required');
       }
-      if (!latest && !isYmdDate(date)) {
-        return badRequest('date must be a valid YYYY-MM-DD date');
+      if (!latest) {
+        if (date !== undefined || isHead || (startDate === undefined && endDate === undefined)) {
+          if (!isYmdDate(date)) {
+            return badRequest('date must be a valid YYYY-MM-DD date');
+          }
+        } else {
+          if (!isYmdDate(startDate) || !isYmdDate(endDate)) {
+            return badRequest('startDate and endDate must both be valid YYYY-MM-DD dates when date is omitted');
+          }
+          if (startDate > endDate) {
+            return badRequest('startDate must be on or before endDate');
+          }
+          const { error: rangeError } = resolveOptionalDateWindow(
+            { startDate, endDate },
+            BRAND_CLAIMS_MAX_DAYS,
+          );
+          if (rangeError) {
+            return rangeError;
+          }
+        }
       }
+      const dateSelection = date !== undefined ? { date } : { startDate, endDate };
       if (isHead && new Date(`${date}T00:00:00Z`).getUTCDay() !== 1) {
         return badRequest('date must be a Monday');
       }
@@ -5009,7 +5041,9 @@ export default function ElementsController(context, log, env) {
         ...(brandScope && projectWorkspaceTargets.get(ctx)?.serenityV2 && {
           projectIds: liveProjects.map((owned) => owned.semrushProjectId),
         }),
-        date,
+        ...dateSelection,
+        ...(platform !== undefined && { models }),
+        ...(prompt !== undefined && { prompt }),
         offset,
         pageSize,
         maxUpstreamBytes,
@@ -5033,14 +5067,18 @@ export default function ElementsController(context, log, env) {
         }),
         slice: brandScope ? {
           scope: 'brand',
-          date,
-          model: 'search-gpt',
+          ...dateSelection,
+          model: models.join(','),
+          models,
+          ...(prompt !== undefined && { prompt }),
           markets,
         } : {
           geoTargetId: Number(project.geoTargetId),
           languageCode: project.languageCode,
-          date,
-          model: 'search-gpt',
+          ...dateSelection,
+          model: models.join(','),
+          models,
+          ...(prompt !== undefined && { prompt }),
         },
       });
       if (new TextEncoder().encode(JSON.stringify(envelope)).byteLength > maxOutboundBytes) {

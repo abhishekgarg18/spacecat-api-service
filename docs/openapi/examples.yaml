@@ -225,6 +225,7 @@ SerenityBrandPresenceBrandResponseFeed:
       scope: brand
       date: '2026-08-24'
       model: search-gpt
+      models: [search-gpt]
       markets:
         - {geoTargetId: 2840, languageCode: en, region: US}
 
@@ -241,7 +242,7 @@ SerenityBrandPresenceMarketResponseFeed:
         sources: ['https://example.com/source']
         tags: []
     page: {offset: 0, pageSize: 500, returned: 1, rowCount: 1, nextOffset: null}
-    slice: {geoTargetId: 2840, languageCode: en, date: '2026-08-24', model: search-gpt}
+    slice: {geoTargetId: 2840, languageCode: en, date: '2026-08-24', model: search-gpt, models: [search-gpt]}
 
 SerenityPromptExecutions:
   value:

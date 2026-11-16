@@ -118,7 +118,81 @@ describe('Brand Claims Enterprise OAuth transport', () => {
     expect(JSON.stringify(log.info.args)).not.to.include('enterprise-access-token');
   });
 
-  it('uses the same Enterprise path for authorized non-S2S callers without IMS', async () => {
+  it('uses the IMS endpoint for user execution pages without Enterprise credentials', async () => {
+    fetch.resetBehavior();
+    fetch.resolves(page());
+    const user = createElementsTransport({
+      env: { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' },
+      imsToken: 'user-ims-token',
+      log,
+    });
+    const selection = {
+      startDate: '2026-11-01',
+      endDate: '2026-11-05',
+      models: ['search-gpt', 'chatgpt-paid'],
+      prompt: 'Are EV SUVs practical for daily driving?',
+    };
+    await createElementsService(user).getResponseFeed('workspace-1', selection);
+    expect(fetch.callCount).to.equal(1);
+    const [url, options] = fetch.firstCall.args;
+    expect(url).to.equal(`https://www.semrush.com/enterprise/pages/api/v3/workspaces/workspace-1/products/ai/elements/${ELEMENT_ID}/data`);
+    expect(options.headers.Authorization).to.equal('Bearer user-ims-token');
+    expect(JSON.parse(options.body)).to.deep.equal(buildBrandClaimsResponsesPayload(selection));
+    expect(JSON.stringify(log.info.args)).to.include('ims_bearer');
+    expect(JSON.stringify(log.info.args)).not.to.include('user-ims-token');
+  });
+
+  [401, 403].forEach((status) => {
+    it(`never exchanges machine credentials after an IMS data request is rejected: ${status}`, async () => {
+      fetch.resetBehavior();
+      fetch.resolves(json({ message: 'denied' }, status));
+      const user = createElementsTransport({
+        env: { ...env, SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' },
+        imsToken: 'user-ims-token',
+        log,
+      });
+      await expect(user.fetchElement('workspace-1', ELEMENT_ID, {}))
+        .to.be.rejected.and.eventually.have.property('status', status);
+      expect(fetch.callCount).to.equal(1);
+      expect(fetch.firstCall.args[1].headers.Authorization).to.equal('Bearer user-ims-token');
+      expect(fetch.firstCall.args[0]).not.to.equal(TOKEN_URL);
+      expect(fetch.firstCall.args[0]).not.to.equal(DATA_URL);
+    });
+  });
+
+  it('uses IMS for both latest-date discovery and its subsequent execution page', async () => {
+    fetch.resetBehavior();
+    const runId = '00000000-0000-4000-8000-000000000001';
+    const execution = {
+      project_id: 'project-1',
+      prompt: 'Question',
+      response: 'Answer',
+      date: '2026-09-07',
+      model: 'search-gpt',
+      responses: 1,
+      sources: [],
+      tags: [],
+      run_id: runId,
+    };
+    fetch.callsFake(async () => page([execution]));
+    const user = createElementsTransport({
+      env: { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' },
+      imsToken: 'user-ims-token',
+      log,
+    });
+    const result = await createElementsService(user).getLatestResponseFeed('workspace-1', {
+      projectIds: ['project-1'],
+    });
+    expect(result.date).to.equal('2026-09-07');
+    expect(result.runIds).to.deep.equal([runId]);
+    expect(fetch.callCount).to.equal(2);
+    for (const call of fetch.getCalls()) {
+      expect(call.args[0]).to.include(`/enterprise/pages/api/v3/workspaces/workspace-1/products/ai/elements/${ELEMENT_ID}/data`);
+      expect(call.args[1].headers.Authorization).to.equal('Bearer user-ims-token');
+    }
+  });
+
+  it('supports an explicitly selected Enterprise transport independently of caller credentials', async () => {
     transport = createElementsTransport({ env, enterpriseBrandClaims: true, log });
     await transport.fetchElement('workspace-1', ELEMENT_ID, {});
     expect(fetch.secondCall.args[0]).to.equal(DATA_URL);

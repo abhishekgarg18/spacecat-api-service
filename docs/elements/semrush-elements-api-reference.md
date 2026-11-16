@@ -632,25 +632,31 @@ rate limit, an internal error) keeps its `mapError` response.
 | Variable | Source | Used by |
 |---|---|---|
 | `SEMRUSH_PROJECTS_BASE_URL` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `baseUrl()` — the Elements API base host (e.g. `https://www.semrush.com`) for regular (IMS-authenticated) callers |
-| `SEMRUSH_ENTERPRISE_CLIENT_ID` / `SEMRUSH_ENTERPRISE_CLIENT_SECRET` | Separate Vault fields in `dx_mysticat/<env>/api-service` | Enterprise OAuth credentials for all machine AI/SEO Elements calls, including prompt-usage snapshots, eligibility fallback and Brand Claims GET/latest; never `SEO_CLIENT_ID` / `SEO_CLIENT_SECRET` |
+| `SEMRUSH_ENTERPRISE_CLIENT_ID` / `SEMRUSH_ENTERPRISE_CLIENT_SECRET` | Separate Vault fields in `dx_mysticat/<env>/api-service` | Enterprise OAuth credentials for all machine AI/SEO Elements calls, including prompt-usage snapshots, eligibility fallback and S2S Brand Claims GET/latest; never `SEO_CLIENT_ID` / `SEO_CLIENT_SECRET` |
 | `BRAND_CLAIMS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed `ba1264b1` response body read before the transport cancels and fails with 502 |
 | `PROMPT_RANKINGS_MAX_AGGREGATE_UPSTREAM_BYTES` | Optional environment override; default 24 MiB | Bound on the sum of the per-model `PROMPTS_BY_TOPIC` bodies read for one all-models or multi-model Prompt Rankings request; the model whose body crosses it fails the request with 502 `responseTooLarge` |
 | `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed Prompt Rankings `PROMPTS_BY_TOPIC` response body read per call (one call per model for all-models requests) before the transport cancels and fails with 502 `responseTooLarge` |
 | `BRAND_CLAIMS_MAX_OUTBOUND_BYTES` | Optional environment override; default 5 MiB | Maximum Brand Claims API envelope measured as serialized UTF-8 bytes before response compression; exceeding it fails with 502 |
 
-Except for Brand Claims responses, the Elements transport reuses the same `SEMRUSH_PROJECTS_BASE_URL` already configured for the Serenity (prompts/markets) transport for regular callers. S2S consumers (see [S2S Elements Access](#s2s-elements-access) below) use a different upstream gateway and credential entirely.
+The Elements transport reuses the same `SEMRUSH_PROJECTS_BASE_URL` already configured for the Serenity (prompts/markets) transport for regular callers. S2S consumers (see [S2S Elements Access](#s2s-elements-access) below) use a different upstream gateway and credential entirely.
 
-**Brand Claims response-feed exception:** dated GET and `latest=true` discovery use
-element `ba1264b1-7386-4f84-bed7-ab76f0f8f2b8` through Enterprise Styx OAuth for all
-authorized callers. GET and latest discovery require LLMO product access and
-entitlement before using the shared credential, preserving existing administrator
-access rules. Token exchange is a form-encoded POST to
+**Brand Claims response-feed authentication:** dated GET and `latest=true` discovery
+use element `ba1264b1-7386-4f84-bed7-ab76f0f8f2b8`. Interactive execution reads use
+the existing user IMS token-resolution flow: session-JWT callers must supply
+`x-promise-token`, which is exchanged for an upstream IMS token. Interactive data
+requests use `POST {SEMRUSH_PROJECTS_BASE_URL}/enterprise/pages/api/v3/workspaces/{workspaceId}/products/ai/elements/{elementId}/data`.
+Only S2S consumers use Enterprise Styx OAuth. GET and latest discovery require
+LLMO product access and entitlement before constructing the upstream transport,
+preserving existing administrator access rules. The S2S token exchange is a
+form-encoded POST to
 `https://api.semrush.com/apis/v4-raw/auth/v0/oauth2/access_token` with the separate
 Enterprise credentials, `grant_type=client_credentials` and explicit
-`scope=enterprise.element-data.read`. Data requests use
+`scope=enterprise.element-data.read`. S2S data requests use
 `POST https://api.semrush.com/apis/v4-raw/entsol/pagemanager/v0/workspaces/{workspaceId}/products/ai/elements/{elementId}/data`,
 a Bearer token and the unchanged bare payload, not `{ "render_data": payload }`.
-No caller IMS exchange or legacy/PLG credential fallback occurs on that path.
+Interactive data requests also use a Bearer token and the bare payload. Missing or
+rejected user credentials never fall back to Enterprise OAuth, and neither path
+falls back to legacy/PLG credentials.
 Latest discovery probes one row per owned project to select the execution date,
 then collects run IDs from full response pages of at most 250 rows. This internal
 page size is independent of the dated GET endpoint's default and maximum of 500.
@@ -682,8 +688,7 @@ An S2S consumer holding the `brand:read` capability can call the corresponding E
 Brand Claims GET/latest additionally supplies the `LLMO` product code to this
 check, enforcing the LLMO product header and entitlement before Enterprise OAuth.
 
-Once authorized, the upstream request shape differs from the regular (IMS) path
-for elements other than the Brand Claims response-feed exception above:
+Once authorized, the S2S upstream request shape differs from the regular (IMS) path:
 
 | | Regular (IMS bearer) | S2S consumer |
 |---|---|---|

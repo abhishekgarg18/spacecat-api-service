@@ -1,3 +1,14 @@
+## Unreleased
+
+### Features
+
+* **serenity:** support multiple platforms and optional exact prompt filtering on dated Brand Claims response reads.
+* **serenity:** support inclusive startDate/endDate response ranges while preserving date precedence and existing single-date responses.
+* **serenity:** use user IMS credentials for interactive Brand Claims execution reads while retaining Enterprise OAuth for S2S consumers.
+* **serenity:** retain a shared 500-row default and honor explicit page sizes from 1-500 for both exact-date and date-range Brand Claims reads.
+* **serenity:** reject Brand Claims execution date ranges exceeding 56 inclusive days before upstream requests.
+* **serenity:** expose resolved model selections as slice.models arrays while preserving the existing slice.model string.
+
 # [1.960.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.959.2...v1.960.0) (2026-11-16)
 
 

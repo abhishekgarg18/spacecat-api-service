@@ -13,6 +13,7 @@
 import { expect } from 'chai';
 import {
   buildBrandClaimsResponsesPayload,
+  parseBrandClaimsPlatform,
   transformBrandClaimsResponsesResponse,
 } from '../../../../src/support/elements/definitions/brand-claims-responses.js';
 
@@ -33,6 +34,58 @@ const raw = (rows = [row()], rowCount = rows.length) => ({
 });
 
 describe('brand-claims-responses definition', () => {
+  it('defaults the platform and resolves aliases without dropping new model codes', () => {
+    expect(parseBrandClaimsPlatform()).to.deep.equal({ models: ['search-gpt'] });
+    expect(parseBrandClaimsPlatform(' openai,chatgpt-paid,search-gpt,new-model '))
+      .to.deep.equal({ models: ['chatgpt-paid', 'search-gpt', 'new-model'] });
+  });
+
+  ['', ' ', 'search-gpt,', 'search-gpt,,chatgpt-paid', 'Chat GPT', 'all', 'search-gpt,all']
+    .forEach((platform) => {
+      it(`rejects invalid or unbounded platform selection ${JSON.stringify(platform)}`, () => {
+        expect(parseBrandClaimsPlatform(platform)).to.have.property('error');
+      });
+    });
+
+  it('combines multiple models and an exact prompt with inclusive date range and pagination filters', () => {
+    const prompt = 'Are EV SUVs practical for daily driving?';
+    const payload = buildBrandClaimsResponsesPayload({
+      projectId: 'project-1',
+      startDate: '2026-11-01',
+      endDate: '2026-11-05',
+      models: ['search-gpt', 'chatgpt-paid'],
+      prompt,
+      pageSize: 125,
+      offset: 250,
+    });
+    expect(payload.filters).to.deep.equal({
+      simple: { CBF_date__start: '2026-11-01', CBF_date__end: '2026-11-05' },
+      advanced: {
+        op: 'and',
+        filters: [
+          {
+            op: 'or',
+            filters: [
+              { op: 'eq', val: 'search-gpt', col: 'CBF_model' },
+              { op: 'eq', val: 'chatgpt-paid', col: 'CBF_model' },
+            ],
+          },
+          { op: 'eq', val: prompt, col: 'prompt' },
+          { op: 'gte', val: '2026-11-01', col: 'CBF_date__start' },
+          { op: 'lte', val: '2026-11-05', col: 'CBF_date__end' },
+        ],
+      },
+    });
+    expect(payload.pagination).to.include({ limit: 125, offset: 250 });
+  });
+
+  it('retains the exact-date payload when ignored range bounds are also supplied', () => {
+    const selection = { projectId: 'project-1', date: '2026-11-01' };
+    expect(buildBrandClaimsResponsesPayload({
+      ...selection, startDate: 'not-a-date', endDate: '2026-01-01',
+    })).to.deep.equal(buildBrandClaimsResponsesPayload(selection));
+  });
+
   it('omits project_id entirely for brand scope while preserving all other filters and sorting', () => {
     const marketPayload = buildBrandClaimsResponsesPayload({
       projectId: 'project-1', date: '2026-09-07', pageSize: 125, offset: 250,

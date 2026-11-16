@@ -880,7 +880,11 @@ export function createElementsService(transport, log) {
      * @param {object} params
      * @param {string} [params.projectId] - Server-resolved project; omitted for brand scope.
      * @param {string[]} [params.projectIds] - Server-resolved v2 brand project allowlist.
-     * @param {string} params.date - Exact selected execution date (YYYY-MM-DD).
+     * @param {string} [params.date] - Exact execution date, overrides range bounds.
+     * @param {string} [params.startDate] - Inclusive start, required with endDate if no date.
+     * @param {string} [params.endDate] - Inclusive end, required with startDate if no date.
+     * @param {string[]} [params.models] - Resolved platform selection, default search-gpt.
+     * @param {string} [params.prompt] - Exact prompt text, omitted for all prompts.
      * @param {number} params.offset - Non-negative row offset.
      * @param {number} params.pageSize - Page size in 1..500.
      * @returns {Promise<{data: object[], page: object}>}
@@ -889,12 +893,18 @@ export function createElementsService(transport, log) {
       projectId,
       projectIds,
       date,
+      startDate,
+      endDate,
+      models = [DEFAULT_ELEMENT_MODEL],
+      prompt,
       offset = 0,
       pageSize = DEFAULT_BRAND_CLAIMS_PAGE_SIZE,
       maxUpstreamBytes = BRAND_CLAIMS_UPSTREAM_MAX_BYTES,
       timeoutMs = BRAND_CLAIMS_TIMEOUT_MS,
       projectCounts = new Map(),
     }) {
+      const fromDate = date !== undefined ? date : startDate;
+      const toDate = date !== undefined ? date : endDate;
       if (projectIds !== undefined) {
         if (!Array.isArray(projectIds) || !projectIds.length
           || projectIds.some((id) => !hasText(id))) {
@@ -917,7 +927,15 @@ export function createElementsService(transport, log) {
               projectCounts.set(id, {
                 projectId: id,
                 ...await service.getResponseFeed(workspaceId, {
-                  projectId: id, date, pageSize: 1, maxUpstreamBytes, timeoutMs: remaining(),
+                  projectId: id,
+                  date,
+                  startDate,
+                  endDate,
+                  models,
+                  prompt,
+                  pageSize: 1,
+                  maxUpstreamBytes,
+                  timeoutMs: remaining(),
                 }),
               });
             }
@@ -952,6 +970,10 @@ export function createElementsService(transport, log) {
               : await service.getResponseFeed(workspaceId, {
                 projectId: slice.result.projectId,
                 date,
+                startDate,
+                endDate,
+                models,
+                prompt,
                 offset: slice.offset,
                 pageSize: slice.pageSize,
                 maxUpstreamBytes,
@@ -987,7 +1009,7 @@ export function createElementsService(transport, log) {
         workspaceId,
         ELEMENT_IDS.BRAND_CLAIMS_RESPONSES,
         buildBrandClaimsResponsesPayload({
-          projectId, date, offset, pageSize,
+          projectId, date, startDate, endDate, models, prompt, offset, pageSize,
         }),
         {
           timeoutMs,
@@ -1007,7 +1029,8 @@ export function createElementsService(transport, log) {
       }
       for (const row of data) {
         if ((projectId !== undefined && row.projectId !== projectId)
-          || row.date !== date || row.model !== 'search-gpt') {
+          || !(row.date >= fromDate && row.date <= toDate) || !models.includes(row.model)
+          || (prompt !== undefined && row.prompt !== prompt)) {
           throw new ElementsTransportError(502, 'Brand Claims row is outside the requested slice');
         }
       }

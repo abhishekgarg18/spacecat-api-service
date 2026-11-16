@@ -179,8 +179,29 @@ The Brand Claims response feed supports a brand-wide GET/HEAD by omitting both
 `latest=true` discovery; legacy HEAD still requires a Monday as `date`.
 Paired market selectors retain the existing market response shape. Brand mode
 uses one Elements call per page, includes live market metadata, and preserves
-unknown/deleted-project rows with `market: null`. Existing page and byte limits
-remain unchanged. See the [feed and rollout contract](docs/serenity.md#brand-claims-response-feed).
+unknown/deleted-project rows with `market: null`. Existing byte limits remain
+unchanged. See the [feed and rollout contract](docs/serenity.md#brand-claims-response-feed).
+
+Dated GET requests accept `platform=search-gpt,chatgpt-paid` and an optional URL-encoded
+`prompt` for an exact text match. Platform defaults to `search-gpt`; `all` is not supported.
+Both filters apply to pagination totals and rows. HEAD and `latest=true` reject these filters.
+Both response scopes expose resolved, deduplicated codes in `slice.models`; the existing
+comma-separated `slice.model` string is retained for compatibility.
+Exact-date and date-range GET both default to 500 rows and honor an explicit integer
+`pageSize` from 1-500. Callers wanting 100 rows must send `pageSize=100`.
+Platform count does not affect the limit. The response reports the effective page
+size; offsets still count actual rows.
+GET also accepts inclusive `startDate=2026-11-01&endDate=2026-11-05` instead of `date`.
+Ranges are limited to 56 inclusive calendar days (eight weeks); wider ranges return 400.
+When `date` is supplied, range bounds are ignored and the existing response shape is preserved.
+Range-only responses expose `slice.startDate`/`slice.endDate` instead of `slice.date`.
+HEAD still requires its existing Monday `date`; latest discovery does not accept ranges.
+Interactive execution reads use the user's IMS bearer (or an exchanged `x-promise-token`
+alongside the session JWT), while S2S reads retain Enterprise OAuth. A user-token failure
+never falls back to machine credentials. Shared snapshot metadata keeps its existing
+cache/provider authentication. V1 snapshot-backed metadata does not require a promise
+token. For v2 brands, session-JWT callers must still send `x-promise-token` on
+`latest=true&metadataOnly=true` reads for caller workspace validation before cache access.
 
 Opt-in `latest=true&metadataOnly=true` discovers the latest owned project date
 without downloading answers. It preserves the descriptor's market fields and omits

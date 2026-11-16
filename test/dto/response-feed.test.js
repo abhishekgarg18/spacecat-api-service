@@ -19,6 +19,7 @@ const row = {
   response: 'A complete answer',
   date: '2026-09-07',
   model: 'search-gpt',
+  models: ['search-gpt'],
   responses: 1,
   sources: ['https://example.com/b', 'https://example.com/a'],
   tags: ['$abv_tags$intent__commercial'],
@@ -72,7 +73,7 @@ describe('ResponseFeedDto', () => {
       offset: 3, pageSize: 2, returned: 2, rowCount: 8, nextOffset: 5,
     };
     const slice = {
-      scope: 'brand', date: row.date, model: row.model, markets: [market],
+      scope: 'brand', date: row.date, model: row.model, models: [row.model], markets: [market],
     };
     const result = ResponseFeedDto.toEnvelopeJSON({ data: executions, page, slice });
     expect(result).to.deep.equal({ data: executions, page, slice });
