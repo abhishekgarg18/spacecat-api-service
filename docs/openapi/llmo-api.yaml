@@ -5011,9 +5011,13 @@ site-llmo-cloudfront-log-delivery:
     description: |
       Enables CloudWatch Logs delivery of the selected CloudFront distribution's access logs to
       Adobe's cross-account cdn-logs destination, via the customer's connector role. Idempotent —
-      returns `alreadyExisted: true` and mutates nothing when forwarding is already set up. The
-      assume-role `externalId` is the per-session value from bootstrap; the delivery destination is
-      org-scoped, resolved server-side from the site's IMS organization.
+      returns `alreadyExisted: true` and mutates nothing when forwarding is already set up with
+      the required S3 suffix `/{yyyy}/{MM}/{dd}/{HH}`. Existing matching deliveries with a missing
+      or different suffix return HTTP 400 with message `DeliveryConfigurationMismatch`; no
+      delivery settings are changed. Have an authorized AWS administrator correct the suffix,
+      then retry. This validation does not grant additional AWS permissions. The
+      assume-role external ID and the org-scoped delivery destination are both resolved
+      server-side from the site's IMS organization.
     operationId: enableLlmoCloudFrontLogDelivery
     parameters:
       - $ref: './parameters.yaml#/siteId'
@@ -5062,6 +5066,11 @@ site-llmo-cloudfront-log-rescan:
       customer account. Intended for recovery/re-scan: e.g. after a new distribution is added or
       a missed setup. Each distribution is attempted independently — one failure never aborts the
       rest — and the response summarizes per-distribution outcomes.
+      Existing matching deliveries with a missing or incorrect S3 suffix are counted as failed,
+      with per-distribution error `DeliveryConfigurationMismatch`, not as already enabled.
+      These deliveries are not modified. Have an authorized AWS administrator correct their
+      suffix to `/{yyyy}/{MM}/{dd}/{HH}`, then retry. This validation does not grant additional
+      AWS permissions.
     operationId: rescanLlmoCloudFrontLogDelivery
     parameters:
       - $ref: './parameters.yaml#/siteId'

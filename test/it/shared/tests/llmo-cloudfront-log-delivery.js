@@ -11,12 +11,22 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { STSClient, AssumeRoleCommand } from '@aws-sdk/client-sts';
+import { CloudFrontEdgeClient } from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
+import {
+  CloudWatchLogsClient, GetDeliverySourceCommand, DescribeDeliveriesCommand,
+} from '@aws-sdk/client-cloudwatch-logs';
 
 import {
   SITE_1_ID,
   SITE_3_ID,
   NON_EXISTENT_SITE_ID,
+  ORG_1_IMS_ORG_ID,
 } from '../seed-ids.js';
+import {
+  buildDeliverySourceName, buildDeliveryDestinationArn,
+} from '../../../../src/support/cdn-log-delivery.js';
 
 /**
  * Shared LLMO CloudFront CDN log-delivery endpoint tests.
@@ -25,13 +35,13 @@ import {
  *   POST /sites/:siteId/llmo/cdn-onboard/cloudfront/log-delivery
  *   POST /sites/:siteId/llmo/cdn-onboard/cloudfront/log-rescan
  *
- * SCOPE — IT only exercises code paths that short-circuit BEFORE any external (AWS STS /
- * CloudWatch Logs) call. Both handlers (a) validate the caller-supplied credentials
- * (validateCloudfrontCredentials) and then (b) run the LLMO-admin access gate — both before
- * assuming the connector role. The IT harness has no AWS mocking, so the success path and the
- * org/destination resolution past the gate stay in the unit tests. What IS covered here:
+ * Both handlers validate credentials and run the LLMO-admin access gate before assuming the
+ * connector role. Access/input cases short-circuit before AWS. The suffix-validation cases
+ * exercise the real delivery helper over HTTP, with STS/CloudFront/CloudWatch clients stubbed
+ * at their external boundaries. No live AWS requests are made. Coverage:
  *   - access control: 404 (site not found), 403 (no org access), 403 (not an LLMO admin)
  *   - request-body validation: 400 (bad/missing accountId, externalId, distributionId)
+ *   - existing delivery suffix: valid no-op, actionable 400, per-distribution rescan failure
  *
  * Validation runs BEFORE the gate, so the 400 cases use the llmoAdmin persona with bad input,
  * while the 404/403 cases use VALID credentials so execution reaches the gate. None of these
@@ -130,6 +140,114 @@ export default function llmoCloudFrontLogDeliveryTests(getHttpClient, resetData)
           accountId: '123', externalId: VALID_EXTERNAL_ID,
         });
         expect(res.status).to.equal(400);
+      });
+    });
+
+    describe('existing delivery suffix validation over HTTP', () => {
+      let sandbox;
+      let originalDestinationAccount;
+      let stsSend;
+      let logsSend;
+      let listDistributions;
+      let deliveries;
+
+      beforeEach(() => {
+        sandbox = sinon.createSandbox();
+        originalDestinationAccount = process.env.CDN_LOG_DELIVERY_DEST_ACCOUNT_ID;
+        process.env.CDN_LOG_DELIVERY_DEST_ACCOUNT_ID = '111122223333';
+        stsSend = sandbox.stub(STSClient.prototype, 'send').callsFake(async (command) => {
+          if (command instanceof AssumeRoleCommand) {
+            return {
+              Credentials: {
+                AccessKeyId: 'test-access-key',
+                SecretAccessKey: 'test-secret',
+                SessionToken: 'test-token',
+              },
+            };
+          }
+          throw new Error(`Unexpected STS command: ${command.constructor.name}`);
+        });
+        listDistributions = sandbox.stub(CloudFrontEdgeClient.prototype, 'listDistributions')
+          .resolves([
+            { id: VALID_DISTRIBUTION_ID, aliases: ['site1.example.com'] },
+            { id: 'E2EXAMPLE456', aliases: ['site1.example.com'] },
+          ]);
+        deliveries = [VALID_DISTRIBUTION_ID, 'E2EXAMPLE456'].map((resourceId) => ({
+          id: resourceId,
+          deliverySourceName: buildDeliverySourceName({ imsOrgId: ORG_1_IMS_ORG_ID, resourceId }),
+          deliveryDestinationArn: buildDeliveryDestinationArn({
+            imsOrgId: ORG_1_IMS_ORG_ID, adobeAccountId: '111122223333',
+          }),
+          s3DeliveryConfiguration: { suffixPath: '/{yyyy}/{MM}/{dd}/{HH}' },
+        }));
+        logsSend = sandbox.stub(CloudWatchLogsClient.prototype, 'send').callsFake(async (command) => {
+          if (command instanceof GetDeliverySourceCommand) {
+            return {};
+          }
+          if (command instanceof DescribeDeliveriesCommand) {
+            return { deliveries };
+          }
+          throw new Error(`Unexpected CloudWatch Logs mutation: ${command.constructor.name}`);
+        });
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+        if (originalDestinationAccount === undefined) {
+          delete process.env.CDN_LOG_DELIVERY_DEST_ACCOUNT_ID;
+        } else {
+          process.env.CDN_LOG_DELIVERY_DEST_ACCOUNT_ID = originalDestinationAccount;
+        }
+      });
+
+      const assertReadOnlyAwsCalls = () => {
+        expect(stsSend.calledOnce).to.equal(true);
+        expect(stsSend.firstCall.args[0]).to.be.instanceOf(AssumeRoleCommand);
+        expect(stsSend.firstCall.args[0].input.ExternalId).to.equal(ORG_1_IMS_ORG_ID);
+        expect(listDistributions.calledOnce).to.equal(true);
+        expect(logsSend.called).to.equal(true);
+        expect(logsSend.getCalls().every(({ args: [command] }) => (
+          command instanceof GetDeliverySourceCommand
+          || command instanceof DescribeDeliveriesCommand
+        ))).to.equal(true);
+      };
+
+      it('returns 400 for a flat suffix without modifying the existing delivery', async () => {
+        deliveries[0].s3DeliveryConfiguration.suffixPath = '';
+
+        const res = await getHttpClient().llmoAdmin.post(`/sites/${SITE_1_ID}/llmo/cdn-onboard/cloudfront/log-delivery`, validCreds);
+
+        expect(res.status).to.equal(400);
+        expect(res.body.message).to.equal('DeliveryConfigurationMismatch');
+        expect(logsSend.callCount).to.equal(2);
+        assertReadOnlyAwsCalls();
+      });
+
+      it('keeps a valid hourly delivery as a successful no-op', async () => {
+        const res = await getHttpClient().llmoAdmin.post(`/sites/${SITE_1_ID}/llmo/cdn-onboard/cloudfront/log-delivery`, validCreds);
+
+        expect(res.status).to.equal(200);
+        expect(res.body.created).to.equal(false);
+        expect(res.body.alreadyExisted).to.equal(true);
+        expect(logsSend.callCount).to.equal(2);
+        assertReadOnlyAwsCalls();
+      });
+
+      it('reports the misconfigured delivery as failed while accepting the valid one', async () => {
+        delete deliveries[0].s3DeliveryConfiguration.suffixPath;
+
+        const res = await getHttpClient().llmoAdmin.post(`/sites/${SITE_1_ID}/llmo/cdn-onboard/cloudfront/log-rescan`, validCreds);
+
+        expect(res.status).to.equal(200);
+        expect(res.body).to.include({
+          scanned: 2, created: 0, alreadyExisted: 1, failed: 1,
+        });
+        expect(res.body.distributions[0]).to.deep.equal({
+          distributionId: VALID_DISTRIBUTION_ID, error: 'DeliveryConfigurationMismatch',
+        });
+        expect(res.body.distributions[1].alreadyExisted).to.equal(true);
+        expect(logsSend.callCount).to.equal(4);
+        assertReadOnlyAwsCalls();
       });
     });
   });

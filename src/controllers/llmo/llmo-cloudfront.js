@@ -273,7 +273,7 @@ function LlmoCloudFrontController(ctx) {
     'ThrottlingException', 'TooManyRequestsException', 'InvalidArgument', 'NoSuchDistribution',
     // CloudWatch Logs delivery errors (cdn-log-delivery endpoints):
     'ServiceQuotaExceededException', 'ValidationException', 'ConflictException',
-    'ExpiredTokenException', 'DeliverySourceConflict',
+    'ExpiredTokenException', 'DeliverySourceConflict', 'DeliveryConfigurationMismatch',
   ]);
   // Return only the error name for categorized AWS errors — not the full message, which can
   // contain cross-account ARNs, assumed-role paths, or other sensitive infra details.

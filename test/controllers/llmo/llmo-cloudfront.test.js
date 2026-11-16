@@ -2519,6 +2519,20 @@ describe('LlmoCloudFrontController', () => {
       expect((await result.json()).message).to.equal('An unexpected error occurred');
     });
 
+    it('returns a configuration error category without leaking delivery details', async () => {
+      createCdnLogDeliveryStub.rejects(Object.assign(
+        new Error('UpdateDeliveryConfiguration required for arn:aws:logs:private-destination'),
+        { name: 'DeliveryConfigurationMismatch' },
+      ));
+
+      const result = await controller.enableCdnLogDelivery(logDeliveryContext);
+
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('DeliveryConfigurationMismatch');
+      expect(createCdnLogDeliveryStub.calledOnce).to.equal(true);
+      expect(logDeliveryContext.log.error.called).to.equal(true);
+    });
+
     it('returns 404 when the site is not found', async () => {
       mockDataAccess.Site.findById.resolves(null);
 
@@ -2637,6 +2651,30 @@ describe('LlmoCloudFrontController', () => {
       expect(body.created).to.equal(1);
       expect(body.failed).to.equal(1);
       expect(body.distributions[1].error).to.equal('AccessDeniedException');
+    });
+
+    it('counts suffix mismatches as failed rather than already enabled and continues scanning', async () => {
+      createCdnLogDeliveryStub.onFirstCall().rejects(Object.assign(
+        new Error('UpdateDeliveryConfiguration required for arn:aws:logs:private-destination'),
+        { name: 'DeliveryConfigurationMismatch' },
+      ));
+      createCdnLogDeliveryStub.onSecondCall().resolves({
+        created: false, alreadyExisted: true, deliveryId: 'del-valid',
+      });
+
+      const result = await controller.rescanCdnLogDelivery(rescanContext);
+      const body = await result.json();
+
+      expect(result.status).to.equal(200);
+      expect(body.scanned).to.equal(2);
+      expect(body.failed).to.equal(1);
+      expect(body.created).to.equal(0);
+      expect(body.alreadyExisted).to.equal(1);
+      expect(body.distributions[0]).to.deep.equal({
+        distributionId: 'E2EXAMPLE001', error: 'DeliveryConfigurationMismatch',
+      });
+      expect(body.distributions[1].deliveryId).to.equal('del-valid');
+      expect(createCdnLogDeliveryStub.callCount).to.equal(2);
     });
 
     it('uses a custom role name when EDGE_OPTIMIZE_ROLE_NAME is set', async () => {

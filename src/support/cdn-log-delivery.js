@@ -110,7 +110,8 @@ export function buildDeliverySourceName({
  * the cdn-logs S3 bucket.
  *
  * Idempotent — returns `{ created: false, alreadyExisted: true }` and mutates nothing when a
- * delivery from this resource's source already exists.
+ * delivery from this resource's source already exists with the required hourly S3 suffix.
+ * Throws DeliveryConfigurationMismatch for an existing delivery with a different or missing suffix.
  *
  * @param {object} credentials - temporary credentials from the connector role assume-role.
  * @param {object} params
@@ -168,6 +169,11 @@ export async function createCdnLogDelivery(credentials, {
           && d.deliveryDestinationArn === deliveryDestinationArn,
       );
       if (match) {
+        if (match.s3DeliveryConfiguration?.suffixPath !== CDN_LOG_S3_SUFFIX_PATH) {
+          const error = new Error(`Existing CDN log delivery must use suffixPath "${CDN_LOG_S3_SUFFIX_PATH}". Ask your AWS administrator to use UpdateDeliveryConfiguration to correct the suffix, then retry.`);
+          error.name = 'DeliveryConfigurationMismatch';
+          throw error;
+        }
         return match;
       }
       nextToken = page.nextToken;

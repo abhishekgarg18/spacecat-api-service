@@ -6,6 +6,19 @@
 
 https://opensource.adobe.com/spacecat-api-service/
 
+### CloudFront Log Delivery
+
+CloudFront log delivery requires the S3 suffix `/{yyyy}/{MM}/{dd}/{HH}`.
+New deliveries set it automatically. Enable and rescan validate existing matching
+deliveries without modifying them. A missing or incorrect suffix produces
+`DeliveryConfigurationMismatch` (HTTP 400 for enable, a failed distribution in
+rescan), rather than reporting forwarding as already enabled.
+
+Have an authorized AWS administrator correct the suffix, then retry. This
+validation does not modify existing deliveries or grant additional AWS
+permissions. Previously delivered flat-path logs require separate recovery;
+changing the suffix does not move them.
+
 ### Organization Workspace Tree
 
 The internal [CT-TREE reader](docs/serenity-workspace-tree.md) reads titles and

@@ -173,6 +173,7 @@ describe('cdn-log-delivery support', () => {
               deliverySourceName: 'llmo-cf-abc123-E2EXAMPLE123',
               deliveryDestinationArn: baseParams.deliveryDestinationArn,
               id: 'del-existing',
+              s3DeliveryConfiguration: { suffixPath: '/{yyyy}/{MM}/{dd}/{HH}' },
             }],
           });
         }
@@ -185,6 +186,40 @@ describe('cdn-log-delivery support', () => {
       expect(result.created).to.equal(false);
       expect(result.alreadyExisted).to.equal(true);
       expect(result.deliveryId).to.equal('del-existing');
+      expect(sendStub.getCalls().map(({ args: [cmd] }) => cmd.type))
+        .to.deep.equal(['get', 'describe', 'describe']);
+    });
+
+    [
+      { name: 'missing S3 configuration', configuration: undefined },
+      { name: 'missing suffix', configuration: {} },
+      { name: 'flat suffix', configuration: { suffixPath: '' } },
+      { name: 'daily suffix', configuration: { suffixPath: '/{yyyy}/{MM}/{dd}' } },
+    ].forEach(({ name, configuration }) => {
+      it(`rejects an existing delivery with ${name} without changing it`, async () => {
+        sendStub.callsFake(async (cmd) => {
+          if (cmd.type === 'describe') {
+            return {
+              deliveries: [{
+                deliverySourceName: 'llmo-cf-abc123-E2EXAMPLE123',
+                deliveryDestinationArn: baseParams.deliveryDestinationArn,
+                id: 'del-misconfigured',
+                s3DeliveryConfiguration: configuration,
+              }],
+            };
+          }
+          return {};
+        });
+
+        const error = await mod.createCdnLogDelivery(creds, baseParams).catch((e) => e);
+
+        expect(error).to.be.instanceOf(Error);
+        expect(error.name).to.equal('DeliveryConfigurationMismatch');
+        expect(error.message).to.include('/{yyyy}/{MM}/{dd}/{HH}');
+        expect(error.message).to.include('UpdateDeliveryConfiguration');
+        expect(sendStub.getCalls().map(({ args: [cmd] }) => cmd.type))
+          .to.deep.equal(['get', 'describe']);
+      });
     });
 
     it('treats a CreateDelivery ConflictException as already-existed (TOCTOU race)', async () => {
@@ -204,6 +239,7 @@ describe('cdn-log-delivery support', () => {
               deliverySourceName: 'llmo-cf-abc123-E2EXAMPLE123',
               deliveryDestinationArn: baseParams.deliveryDestinationArn,
               id: 'del-raced',
+              s3DeliveryConfiguration: { suffixPath: '/{yyyy}/{MM}/{dd}/{HH}' },
             }],
           });
         }
@@ -216,6 +252,35 @@ describe('cdn-log-delivery support', () => {
       expect(result.alreadyExisted).to.equal(true);
       expect(result.deliveryId).to.equal('del-raced');
       expect(describeCalls).to.equal(1); // looked up the winner's delivery id after the conflict
+    });
+
+    it('rejects a misconfigured delivery found after a CreateDelivery conflict', async () => {
+      sendStub.callsFake(async (cmd) => {
+        if (cmd.type === 'get') {
+          throw rnf();
+        }
+        if (cmd.type === 'create') {
+          throw Object.assign(new Error('exists'), { name: 'ConflictException' });
+        }
+        if (cmd.type === 'describe') {
+          return {
+            deliveries: [{
+              deliverySourceName: 'llmo-cf-abc123-E2EXAMPLE123',
+              deliveryDestinationArn: baseParams.deliveryDestinationArn,
+              id: 'del-raced',
+              s3DeliveryConfiguration: { suffixPath: '' },
+            }],
+          };
+        }
+        return {};
+      });
+
+      const error = await mod.createCdnLogDelivery(creds, baseParams).catch((e) => e);
+
+      expect(error).to.be.instanceOf(Error);
+      expect(error.name).to.equal('DeliveryConfigurationMismatch');
+      expect(sendStub.getCalls().map(({ args: [cmd] }) => cmd.type))
+        .to.deep.equal(['get', 'put', 'create', 'describe']);
     });
 
     it('recovers when the source already exists but no delivery is found (partial state)', async () => {
