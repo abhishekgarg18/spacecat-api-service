@@ -1,3 +1,10 @@
+## [1.959.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.959.1...v1.959.2) (2026-11-16)
+
+
+### Bug Fixes
+
+* **deps:** remove unused manifest packages and patch proxy trust ([#484](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/484)) ([bf38f01](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/bf38f01890d072eb18562a82c48a81a6dae4b6b9)), closes [#481](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/481)
+
 ## [1.959.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.959.0...v1.959.1) (2026-11-16)
 
 
