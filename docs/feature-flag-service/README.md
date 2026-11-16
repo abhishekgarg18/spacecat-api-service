@@ -20,6 +20,7 @@ Section-14 references are guidance, not hidden runtime dependencies.
 | `contracts/v1/rpc-families.json` | Exact function/DTO/writer-route map, not executable SQL |
 | `contracts/v1/http-errors.json` | Request-level code-to-HTTP-status register |
 | `contracts/v1/deployment-inputs.json` | All 13 section-13 inputs: baseline, owner, evidence and fail-closed gate; concrete engineering budgets |
+| `contracts/v1/text-domains.json` | Machine-readable Nov16 NUL rules and exact freeform schema locations for coordinated unreleased-v1 consumers |
 | `../../test/fixtures/feature-flag-service/v1/schema-cases.json` | Positive/negative examples with `{document,schema,valid}` and exactly one of `value` or `rawJson`; both JS and Python can use a standard JSON Schema validator |
 | `../../test/fixtures/feature-flag-service/v1/evaluation.json` | Shared Python/JS full result, validator, mixed batch, replacement and negative-group-change examples |
 | `../../test/fixtures/feature-flag-service/v1/semantics.json` | Portable precedence, conditional, prefix, concurrency, authorization, lifecycle and legacy acceptance vectors |
@@ -82,6 +83,17 @@ Definition edits/managed writes must additionally validate against the *current
 immutable parent type*: a partial edit cannot prove that relationship by itself.
 Null is allowed only at explicitly nullable **metadata** positions (for example
 clearing self-service/override/default policy, unknown usage time, terminal cursor).
+
+The approved 2026-11-16 amendment rejects **actual U+0000** in decoded
+PostgreSQL-bound freeform text: scalar strings (defaults, disabled/rule outputs,
+assignments and filters), context labels, metadata, actors and reasons.
+`PostgresText` is also reused by freeform wire/header/query text for consistency.
+Validate after JSON decoding, exactly once; do not strip, replace, base64-encode
+or introduce another codec. The literal six characters `\u0000` remain valid,
+as do empty strings where the existing domain permits them, ordinary Unicode,
+emoji and other previously valid controls. Existing enum/UUID/name/version/time
+restrictions remain; no broad ASCII restriction is added. This is a coordinated
+**unreleased v1** update, not a v2 service or a public `contractVersion` field.
 
 Evaluation is precisely:
 
@@ -343,7 +355,7 @@ These are API adapter interfaces, **not claims that SQL functions exist**.
 | Group/member and prefix functions | MDS bounded keyed mutation, independent revisions, group-reference RESTRICT and retained prefix defaults |
 | Protected `read_*`, `list_*`, `inspect_scopes` | Service-only definition/group/prefix/customer-slot reads, scope inspection, inventory/history/prefix impact; API performs application authorization first |
 | `wrpc_fflags_record_usage` | MDS server-time monotonic/coalesced per-generation observation; best effort, no edit/semantic locks |
-| Infrastructure | Existing pooled writer PostgREST, isolated identity/grants, gateway cache reload and endpoint/origin bindings |
+| Infrastructure | Existing pooled writer PostgREST, ordinary project roles/grants, schema-cache reload and existing API endpoint/origin bindings |
 | Dashboard | Existing **Mystique Operations** screens/settings overlay and deployment; no new host/app, React rewrite, Semrush project hierarchy or API relocation |
 | Corporate clients | `Adobe-AEM-Sites/spacecat-shared`; publish `@adobe-aem-sites/spacecat-shared-fflags-client` through corporate `npm-adobe-release`, not public-npm fallback |
 
@@ -415,12 +427,19 @@ are invented here.
   writes. Authorization outages remain explicit 503, not false or silent denial.
 * Technical accounts have no mutation rights by default; approve narrow
   identity/environment/flag/operation scopes separately from evaluation.
-* Exclude private tables from exposed schemas. Prove EXECUTE-only access using
-  non-login ownership and isolated service roles, safe SECURITY DEFINER owner/
-  search_path/qualified relations, and no PUBLIC/shared anon/writer/default/
-  inherited grants. A shared key able to mint the service role **fails isolation**.
-  Require approved isolated issuer/signing/role binding or protected gateway.
-  Shared API runtime is trusted as a unit; no false per-handler isolation claim.
+* Storage is developer encapsulation and a paved road, **not an adversarial
+  barrier against trusted engineers**. Reuse existing Aurora/PostgREST, ordinary
+  project roles/grants, private implementation tables and managed APIs/libraries.
+  Keep normal SQL hygiene: qualified relations, safe function/search-path
+  configuration and appropriate grants. No extra PostgREST service/deployment,
+  isolated issuer/signing/key-to-role approval, signer gateway or forged-signer
+  proof is a prerequisite. This does not remove customer/tenant/operator API
+  authorization or any identity, membership or capability approval above.
+* Managed HTTP adapters and the API JS evaluator remain the initial engineering
+  plan. Shared JS/Python libraries are an accepted reuse option, not a second
+  evaluator implemented here. No new direct SQL pool, engine or UI is introduced.
+  Readers and values migrate together to authoritative new state; no runtime
+  legacy fallback, mirror, synchronization or dual write.
 * Existing Mystique Operations hosts/workflow must gain approved API token/
   audience/origin binding. Legacy production write refusal applies only to
   legacy actions; authorized **new-service** production kill remains supported.
@@ -479,7 +498,7 @@ no idle polling, producer fetch or per-request legacy fallback.
 | Independent ETags, no-op, parent/generation/policy/import conflicts | RPC DTOs and write vectors | MDS absent-row races, current policy locks, exact receipt resume, atomic audit/rollback |
 | Resource moves/deletes and correction boundary | Lifecycle/correction vectors, README | MDS native FK/trigger/transaction/concurrency tests and business-authority approval |
 | Legacy preservation | Separate standalone OpenAPI, compatibility vectors, no legacy source changes | No caller migration until released prerequisites; explicit retirement only |
-| Private storage/identity/capability negatives | Authorization vectors and pending input register | Real credential/grant/forged-role tests and approved mappings; fixture booleans are not evidence of deployment authority |
+| Storage encapsulation and real API authorization | Encapsulation policy, authorization vectors and input register | Normal SQL/project-role checks plus real API token/tenant/operator tests and approved mappings, not isolated-signer proof |
 | Full API/storage/module/UI/publication handoff | Standalone OpenAPI, 24-family RPC map, input register | Independent coordinator review, compatible MDS/API/UI/package releases and corporate install smoke |
 
 Run from the API worktree with existing Node 24.15.0:
@@ -500,5 +519,6 @@ database, vendor, credential or production experiment is part of this task.
 Scout CLI/MCP was unavailable; local evidence is **UNINDEXED**, from the approved
 spec/ticket and known source files (`src/index.js`, legacy flag controller/DTO/
 storage/OpenAPI, capability catalogue, `package.json`, `.npmrc`, testing guide).
-No policies, lockfiles, runtime files, legacy routes or generated active docs
-are changed.
+No policies, lockfiles, legacy routes or generated active docs are changed.
+The Nov16 follow-up also tightens the already-merged auth text/context validation;
+it does not implement other feature-flag controllers or cut over callers.

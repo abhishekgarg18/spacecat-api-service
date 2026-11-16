@@ -1514,7 +1514,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "allow"
@@ -1534,7 +1533,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1554,7 +1552,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1574,7 +1571,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1594,7 +1590,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "allow"
@@ -1614,7 +1609,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1634,7 +1628,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1654,7 +1647,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false,
         "genericAdmin": true
       },
@@ -1675,7 +1667,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "allow"
@@ -1695,7 +1686,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1715,7 +1705,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": true,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "allow"
@@ -1735,7 +1724,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1755,7 +1743,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1775,7 +1762,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "allow"
@@ -1795,7 +1781,6 @@
         "boolean": false,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1815,7 +1800,6 @@
         "boolean": true,
         "activeScope": false,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1835,7 +1819,6 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": false
       },
       "expected": "deny"
@@ -1855,91 +1838,9 @@
         "boolean": true,
         "activeScope": true,
         "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
         "authorizationUnavailable": true
       },
       "expected": "unavailable"
-    },
-    {
-      "id": "SDK-cannot-call-storage",
-      "input": {
-        "authenticated": true,
-        "supportedIdentity": true,
-        "validRelationships": true,
-        "targetAccess": true,
-        "operation": "storage",
-        "verifiedSitesInternal": false,
-        "allTargetEvaluationGrant": true,
-        "effectiveCapability": false,
-        "mappingApproved": false,
-        "boolean": true,
-        "activeScope": true,
-        "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
-        "authorizationUnavailable": false
-      },
-      "expected": "deny"
-    },
-    {
-      "id": "shared-anon-writer-cannot-call-storage",
-      "input": {
-        "authenticated": true,
-        "supportedIdentity": true,
-        "validRelationships": true,
-        "targetAccess": true,
-        "operation": "storage",
-        "verifiedSitesInternal": false,
-        "allTargetEvaluationGrant": false,
-        "effectiveCapability": false,
-        "mappingApproved": false,
-        "boolean": true,
-        "activeScope": true,
-        "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
-        "authorizationUnavailable": false
-      },
-      "expected": "deny"
-    },
-    {
-      "id": "forged-shared-role-cannot-call-storage",
-      "input": {
-        "authenticated": true,
-        "supportedIdentity": true,
-        "validRelationships": true,
-        "targetAccess": true,
-        "operation": "storage",
-        "verifiedSitesInternal": false,
-        "allTargetEvaluationGrant": false,
-        "effectiveCapability": false,
-        "mappingApproved": false,
-        "boolean": true,
-        "activeScope": true,
-        "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": false,
-        "authorizationUnavailable": false,
-        "forgedRoleClaim": true
-      },
-      "expected": "deny"
-    },
-    {
-      "id": "trusted-isolated-api-runtime",
-      "input": {
-        "authenticated": true,
-        "supportedIdentity": true,
-        "validRelationships": true,
-        "targetAccess": true,
-        "operation": "storage",
-        "verifiedSitesInternal": false,
-        "allTargetEvaluationGrant": false,
-        "effectiveCapability": false,
-        "mappingApproved": false,
-        "boolean": true,
-        "activeScope": true,
-        "approvedNarrowMutationGrant": false,
-        "isolatedApiStorageIdentity": true,
-        "authorizationUnavailable": false
-      },
-      "expected": "allow"
     }
   ],
   "prefixes": [
@@ -2624,9 +2525,9 @@
     },
     {
       "id": "quote-and-control",
-      "serialized": "\"\\\"\\u0000\\n\"",
+      "serialized": "\"\\\"\\u0001\\n\"",
       "valid": true,
-      "decoded": "\"\u0000\n"
+      "decoded": "\"\u0001\n"
     },
     {
       "id": "unicode",
@@ -2659,6 +2560,17 @@
       "id": "double-overflow",
       "serialized": "1e309",
       "valid": false
+    },
+    {
+      "id": "actual-nul",
+      "serialized": "\"\\u0000\"",
+      "valid": false
+    },
+    {
+      "id": "literal-backslash-u0000",
+      "serialized": "\"\\\\u0000\"",
+      "valid": true,
+      "decoded": "\\u0000"
     }
   ],
   "httpRoutes": [
@@ -3217,5 +3129,13 @@
       "one writer RPC, no broad locks/network/JS in transaction or second API storage read",
       "observation is not latest at commit/response; lost acknowledgement is not proof of rollback"
     ]
+  },
+  "storageEncapsulation": {
+    "boundary": "developer_encapsulation",
+    "trustedEngineers": true,
+    "separateDeploymentRequired": false,
+    "isolatedSignerProofRequired": false,
+    "apiTenantOperatorAuthorizationRequired": true,
+    "sdkPavedRoad": "Managed evaluation/management APIs or approved shared libraries, not raw tables."
   }
 }

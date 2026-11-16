@@ -92,7 +92,8 @@
     "StringValue": {
       "type": "string",
       "minLength": 0,
-      "maxLength": 4096
+      "maxLength": 4096,
+      "$ref": "#/$defs/PostgresText"
     },
     "Scalar": {
       "anyOf": [
@@ -192,7 +193,8 @@
             "value": {
               "type": "string",
               "minLength": 0,
-              "maxLength": 4096
+              "maxLength": 4096,
+              "$ref": "#/$defs/PostgresText"
             }
           },
           "required": [
@@ -212,12 +214,14 @@
         "resourceImsOrgId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "viewerImsOrgId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "brandId": {
           "$ref": "#/$defs/Id"
@@ -228,32 +232,38 @@
         "siteBaseUrl": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 2048
+          "maxLength": 2048,
+          "$ref": "#/$defs/PostgresText"
         },
         "userKey": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "entitlementId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "productCode": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "tier": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "applicationEnvironment": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         }
       },
       "required": [],
@@ -325,7 +335,8 @@
             "value": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048
+              "maxLength": 2048,
+              "$ref": "#/$defs/PostgresText"
             }
           },
           "required": [
@@ -383,7 +394,8 @@
               "items": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 2048
+                "maxLength": 2048,
+                "$ref": "#/$defs/PostgresText"
               },
               "minItems": 1,
               "maxItems": 128,
@@ -540,12 +552,14 @@
         "description": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "$ref": "#/$defs/PostgresText"
         },
         "owner": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         }
       },
       "required": [
@@ -595,12 +609,14 @@
         "description": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "$ref": "#/$defs/PostgresText"
         },
         "owner": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         }
       },
       "required": [],
@@ -675,12 +691,14 @@
         "description": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "$ref": "#/$defs/PostgresText"
         },
         "owner": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "flagId": {
           "$ref": "#/$defs/Id"
@@ -940,7 +958,8 @@
         "ruleId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "$ref": "#/$defs/PostgresText"
         }
       },
       "required": [
@@ -1054,7 +1073,8 @@
               "value": {
                 "type": "string",
                 "minLength": 0,
-                "maxLength": 4096
+                "maxLength": 4096,
+                "$ref": "#/$defs/PostgresText"
               },
               "selfService": false
             }
@@ -1105,7 +1125,8 @@
               "ruleId": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "$ref": "#/$defs/PostgresText"
               }
             },
             "required": [
@@ -1422,7 +1443,8 @@
                   "value": {
                     "type": "string",
                     "minLength": 0,
-                    "maxLength": 4096
+                    "maxLength": 4096,
+                    "$ref": "#/$defs/PostgresText"
                   },
                   "selfService": false
                 }
@@ -1693,7 +1715,8 @@
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048
+              "maxLength": 2048,
+              "$ref": "#/$defs/PostgresText"
             },
             {
               "type": "null"
@@ -1749,7 +1772,8 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "kind": {
           "enum": [
@@ -1760,7 +1784,8 @@
         "description": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "$ref": "#/$defs/PostgresText"
         }
       },
       "required": [
@@ -1775,12 +1800,14 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "description": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "$ref": "#/$defs/PostgresText"
         }
       },
       "required": [],
@@ -1793,7 +1820,8 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         },
         "kind": {
           "enum": [
@@ -1804,7 +1832,8 @@
         "description": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "$ref": "#/$defs/PostgresText"
         },
         "groupId": {
           "$ref": "#/$defs/Id"
@@ -1885,7 +1914,8 @@
         "subjectId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 255,
+          "$ref": "#/$defs/PostgresText"
         }
       },
       "required": [
@@ -1977,7 +2007,8 @@
         "reason": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "$ref": "#/$defs/PostgresText"
         },
         "operation": {
           "enum": [
@@ -2625,7 +2656,8 @@
         "cursor": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 2048
+          "maxLength": 2048,
+          "$ref": "#/$defs/PostgresText"
         }
       },
       "required": [],
@@ -2646,7 +2678,8 @@
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048
+              "maxLength": 2048,
+              "$ref": "#/$defs/PostgresText"
             },
             {
               "type": "null"
@@ -2675,7 +2708,8 @@
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048
+              "maxLength": 2048,
+              "$ref": "#/$defs/PostgresText"
             },
             {
               "type": "null"
@@ -2704,7 +2738,8 @@
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048
+              "maxLength": 2048,
+              "$ref": "#/$defs/PostgresText"
             },
             {
               "type": "null"
@@ -2733,7 +2768,8 @@
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048
+              "maxLength": 2048,
+              "$ref": "#/$defs/PostgresText"
             },
             {
               "type": "null"
@@ -2762,7 +2798,8 @@
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048
+              "maxLength": 2048,
+              "$ref": "#/$defs/PostgresText"
             },
             {
               "type": "null"
@@ -2791,7 +2828,8 @@
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048
+              "maxLength": 2048,
+              "$ref": "#/$defs/PostgresText"
             },
             {
               "type": "null"
@@ -2987,12 +3025,14 @@
             "message": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 255
+              "maxLength": 255,
+              "$ref": "#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "#/$defs/PostgresText"
             }
           },
           "required": [
@@ -3244,12 +3284,14 @@
               "disabledValue": {
                 "type": "string",
                 "minLength": 0,
-                "maxLength": 4096
+                "maxLength": 4096,
+                "$ref": "#/$defs/PostgresText"
               },
               "defaultValue": {
                 "type": "string",
                 "minLength": 0,
-                "maxLength": 4096
+                "maxLength": 4096,
+                "$ref": "#/$defs/PostgresText"
               },
               "rules": {
                 "items": {
@@ -3257,7 +3299,8 @@
                     "value": {
                       "type": "string",
                       "minLength": 0,
-                      "maxLength": 4096
+                      "maxLength": 4096,
+                      "$ref": "#/$defs/PostgresText"
                     }
                   }
                 }
@@ -3345,6 +3388,13 @@
         "code"
       ],
       "additionalProperties": false
+    },
+    "PostgresText": {
+      "type": "string",
+      "not": {
+        "pattern": "\\u0000"
+      },
+      "description": "Decoded text without actual U+0000. Empty strings, other controls, ordinary Unicode and literal backslash-u0000 remain valid subject to existing domain bounds; no normalization or replacement."
     }
   }
 }

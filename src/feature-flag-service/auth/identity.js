@@ -66,7 +66,10 @@ export function createIdentityAdapter({ binding, resolveHumanSession } = {}) {
     if (!text(binding?.approvalReference) || binding.issuer !== ISSUER
       || !text(binding.environment) || !text(binding.audience)
       || binding.tokenClass !== 'spacecat-session'
-      || !Array.isArray(binding.clientIds) || !binding.clientIds.length) {
+      || !Array.isArray(binding.clientIds) || !binding.clientIds.length
+      || (binding.resourceProductCode !== undefined
+        && (typeof binding.resourceProductCode !== 'string'
+          || binding.resourceProductCode.includes('\u0000')))) {
       reject('APPROVAL_REQUIRED', 503);
     }
     if (!text(context.env?.AUTH_PUBLIC_KEY_B64)) {
@@ -116,7 +119,8 @@ export function createIdentityAdapter({ binding, resolveHumanSession } = {}) {
         reject('UNAUTHENTICATED', 401);
       }
     }
-    if (!binding.clientIds.includes(session?.clientId) || !text(session.viewerImsOrgId)
+    if (!text(session?.clientId) || !binding.clientIds.includes(session.clientId)
+      || !text(session.viewerImsOrgId)
       || session.viewerImsOrgId.length > 255
       || !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= now) {
       reject('UNAUTHENTICATED', 401);

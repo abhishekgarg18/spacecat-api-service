@@ -14,6 +14,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { exportSPKI, generateKeyPair, SignJWT } from 'jose';
 import { createIdentityAdapter, requirePrincipal } from '../../../src/feature-flag-service/auth/identity.js';
+import { text } from '../../../src/feature-flag-service/auth/errors.js';
 import { createManagementAuthorizer } from '../../../src/feature-flag-service/auth/management.js';
 import { createServiceAuthorizer, MANAGEMENT_ACTIONS } from '../../../src/feature-flag-service/auth/service-capabilities.js';
 import {
@@ -96,12 +97,44 @@ describe('flag-independent verified session and management authorization', () =>
     ['future issuance', { iat: 4102444800 }],
     ['guest subject', { sub: '' }],
     ['unsupported S2S class', { is_s2s_consumer: 'true' }],
+    ['NUL subject', { sub: 'before\u0000after' }],
+    ['NUL session ID', { jti: 'before\u0000after' }],
   ];
   invalid.forEach(([label, payload]) => {
     it(`rejects ${label} through real token verification/constraints`, async () => {
       await expect(f.authenticate(payload)).rejectedWith('UNAUTHENTICATED');
       expect(f.humanSession).not.called;
       expect(f.context.dataAccess.Organization.findById).not.called;
+    });
+  });
+
+  it('rejects NUL in a verified human viewer identity before any resource lookup', async () => {
+    f.session.viewerImsOrgId = 'before\u0000after';
+    await expect(f.authenticate()).rejectedWith('UNAUTHENTICATED');
+    expect(f.context.dataAccess.Organization.findById).not.called;
+    expect(f.from).not.called;
+  });
+
+  it('rejects NUL service client/org identity before the consumer storage lookup', async () => {
+    const invalidClient = 'before\u0000after';
+    f.binding.clientIds.push(invalidClient);
+    await expect(f.technical({ client_id: invalidClient })).rejectedWith('UNAUTHENTICATED');
+    await expect(f.technical({ org: 'before\u0000after' })).rejectedWith('UNAUTHENTICATED');
+    expect(f.context.dataAccess.Consumer.findByClientIdAndImsOrgId).not.called;
+  });
+
+  it('rejects a NUL product binding as configuration failure, not a targeting dimension', async () => {
+    f.binding.resourceProductCode = 'before\u0000after';
+    await expect(f.authenticate()).rejectedWith('APPROVAL_REQUIRED');
+    expect(f.humanSession).not.called;
+  });
+
+  it('keeps auth nonempty-text semantics without stripping other controls or decoding escapes', () => {
+    ['é 日本語 😀', '\u0001\b\f\n\r\t\u001f', '\\u0000'].forEach((value) => {
+      expect(text(value)).to.equal(true);
+    });
+    ['', '\u0000', 'before\u0000after', 'trailing\u0000', null, 1].forEach((value) => {
+      expect(text(value)).to.equal(false);
     });
   });
 

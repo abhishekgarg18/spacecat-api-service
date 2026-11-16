@@ -5921,7 +5921,7 @@
       "document": "schemas",
       "schema": "Scalar",
       "valid": true,
-      "rawJson": "\"\\\"\\u0000\\n\""
+      "rawJson": "\"\\\"\\u0001\\n\\t\""
     },
     {
       "id": "filter-scalar-unicode",
@@ -11147,6 +11147,1023 @@
           },
           "groups": []
         }
+      }
+    },
+    {
+      "id": "nul-schemas-domain-0",
+      "document": "schemas",
+      "schema": "StringValue",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-1",
+      "document": "schemas",
+      "schema": "TypedValue/oneOf/4/properties/value",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-2",
+      "document": "schemas",
+      "schema": "FlagContext/properties/resourceImsOrgId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-3",
+      "document": "schemas",
+      "schema": "FlagContext/properties/viewerImsOrgId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-4",
+      "document": "schemas",
+      "schema": "FlagContext/properties/siteBaseUrl",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-5",
+      "document": "schemas",
+      "schema": "FlagContext/properties/userKey",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-6",
+      "document": "schemas",
+      "schema": "FlagContext/properties/entitlementId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-7",
+      "document": "schemas",
+      "schema": "FlagContext/properties/productCode",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-8",
+      "document": "schemas",
+      "schema": "FlagContext/properties/tier",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-9",
+      "document": "schemas",
+      "schema": "FlagContext/properties/applicationEnvironment",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-10",
+      "document": "schemas",
+      "schema": "Condition/oneOf/0/properties/value",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-11",
+      "document": "schemas",
+      "schema": "Condition/oneOf/1/properties/values/items",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-12",
+      "document": "schemas",
+      "schema": "CreateDefinition/properties/description",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-13",
+      "document": "schemas",
+      "schema": "CreateDefinition/properties/owner",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-14",
+      "document": "schemas",
+      "schema": "DefinitionPatch/properties/description",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-15",
+      "document": "schemas",
+      "schema": "DefinitionPatch/properties/owner",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-16",
+      "document": "schemas",
+      "schema": "Definition/properties/description",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-17",
+      "document": "schemas",
+      "schema": "Definition/properties/owner",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-18",
+      "document": "schemas",
+      "schema": "OkResult/properties/ruleId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-19",
+      "document": "schemas",
+      "schema": "OkResult/allOf/4/then/properties/value",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-20",
+      "document": "schemas",
+      "schema": "OkResult/allOf/7/then/properties/ruleId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-21",
+      "document": "schemas",
+      "schema": "Slot/oneOf/0/allOf/4/then/properties/value",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-22",
+      "document": "schemas",
+      "schema": "PrefixList/properties/nextCursor/anyOf/0",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-23",
+      "document": "schemas",
+      "schema": "CreateGroup/properties/name",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-24",
+      "document": "schemas",
+      "schema": "CreateGroup/properties/description",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-25",
+      "document": "schemas",
+      "schema": "GroupPatch/properties/name",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-26",
+      "document": "schemas",
+      "schema": "GroupPatch/properties/description",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-27",
+      "document": "schemas",
+      "schema": "Group/properties/name",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-28",
+      "document": "schemas",
+      "schema": "Group/properties/description",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-29",
+      "document": "schemas",
+      "schema": "Actor/properties/subjectId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-30",
+      "document": "schemas",
+      "schema": "AuditEvent/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-31",
+      "document": "schemas",
+      "schema": "PageRequest/properties/cursor",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-32",
+      "document": "schemas",
+      "schema": "DefinitionPage/properties/nextCursor/anyOf/0",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-33",
+      "document": "schemas",
+      "schema": "GroupPage/properties/nextCursor/anyOf/0",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-34",
+      "document": "schemas",
+      "schema": "MemberPage/properties/nextCursor/anyOf/0",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-35",
+      "document": "schemas",
+      "schema": "AssignmentPage/properties/nextCursor/anyOf/0",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-36",
+      "document": "schemas",
+      "schema": "HistoryPage/properties/nextCursor/anyOf/0",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-37",
+      "document": "schemas",
+      "schema": "PrefixImpactPage/properties/nextCursor/anyOf/0",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-38",
+      "document": "schemas",
+      "schema": "HttpError/properties/error/properties/message",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-39",
+      "document": "schemas",
+      "schema": "HttpError/properties/error/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-40",
+      "document": "schemas",
+      "schema": "DefinitionValueConstraints/allOf/4/then/properties/disabledValue",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-41",
+      "document": "schemas",
+      "schema": "DefinitionValueConstraints/allOf/4/then/properties/defaultValue",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-schemas-domain-42",
+      "document": "schemas",
+      "schema": "DefinitionValueConstraints/allOf/4/then/properties/rules/items/properties/value",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-0",
+      "document": "rpc",
+      "schema": "wrpc_fflags_create_definitionRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-1",
+      "document": "rpc",
+      "schema": "wrpc_fflags_create_definitionRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-2",
+      "document": "rpc",
+      "schema": "wrpc_fflags_edit_definitionRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-3",
+      "document": "rpc",
+      "schema": "wrpc_fflags_edit_definitionRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-4",
+      "document": "rpc",
+      "schema": "wrpc_fflags_delete_definitionRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-5",
+      "document": "rpc",
+      "schema": "wrpc_fflags_delete_definitionRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-6",
+      "document": "rpc",
+      "schema": "wrpc_fflags_write_managedRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-7",
+      "document": "rpc",
+      "schema": "wrpc_fflags_write_managedRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-8",
+      "document": "rpc",
+      "schema": "wrpc_fflags_write_choiceRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-9",
+      "document": "rpc",
+      "schema": "wrpc_fflags_write_choiceRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-10",
+      "document": "rpc",
+      "schema": "wrpc_fflags_create_groupRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-11",
+      "document": "rpc",
+      "schema": "wrpc_fflags_create_groupRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-12",
+      "document": "rpc",
+      "schema": "wrpc_fflags_edit_groupRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-13",
+      "document": "rpc",
+      "schema": "wrpc_fflags_edit_groupRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-14",
+      "document": "rpc",
+      "schema": "wrpc_fflags_delete_groupRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-15",
+      "document": "rpc",
+      "schema": "wrpc_fflags_delete_groupRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-16",
+      "document": "rpc",
+      "schema": "wrpc_fflags_write_memberRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-17",
+      "document": "rpc",
+      "schema": "wrpc_fflags_write_memberRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-18",
+      "document": "rpc",
+      "schema": "wrpc_fflags_set_active_prefixesRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-19",
+      "document": "rpc",
+      "schema": "wrpc_fflags_set_active_prefixesRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-20",
+      "document": "rpc",
+      "schema": "wrpc_fflags_set_prefix_policyRequest/properties/p_request/properties/reason",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-21",
+      "document": "rpc",
+      "schema": "wrpc_fflags_set_prefix_policyRequest/properties/p_request/properties/requestId",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-22",
+      "document": "rpc",
+      "schema": "rpc_fflags_list_definitionsRequest/properties/p_request/properties/filters/properties/owner",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-23",
+      "document": "rpc",
+      "schema": "rpc_fflags_list_assignmentsRequest/properties/p_request/properties/filters/properties/actor",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-rpc-domain-24",
+      "document": "rpc",
+      "schema": "rpc_fflags_list_historyRequest/properties/p_request/properties/filters/properties/actor",
+      "valid": false,
+      "value": "before\u0000after",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "postgres-text-valid-empty",
+      "document": "schemas",
+      "schema": "PostgresText",
+      "valid": true,
+      "value": ""
+    },
+    {
+      "id": "postgres-text-valid-unicode",
+      "document": "schemas",
+      "schema": "PostgresText",
+      "valid": true,
+      "value": "é 日本語 😀"
+    },
+    {
+      "id": "postgres-text-valid-other-controls",
+      "document": "schemas",
+      "schema": "PostgresText",
+      "valid": true,
+      "value": "\u0001\b\f\n\r\t\u001f"
+    },
+    {
+      "id": "postgres-text-valid-literal-escape",
+      "document": "schemas",
+      "schema": "PostgresText",
+      "valid": true,
+      "value": "\\u0000"
+    },
+    {
+      "id": "postgres-text-rejects-nul-0",
+      "document": "schemas",
+      "schema": "PostgresText",
+      "valid": false,
+      "value": "\u0000",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "postgres-text-rejects-nul-1",
+      "document": "schemas",
+      "schema": "PostgresText",
+      "valid": false,
+      "value": "\u0000first",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "postgres-text-rejects-nul-2",
+      "document": "schemas",
+      "schema": "PostgresText",
+      "valid": false,
+      "value": "last\u0000",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "nul-string-from-raw-json",
+      "document": "schemas",
+      "schema": "StringValue",
+      "valid": false,
+      "rawJson": "\"\\u0000\"",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
+      }
+    },
+    {
+      "id": "literal-escape-from-raw-json",
+      "document": "schemas",
+      "schema": "StringValue",
+      "valid": true,
+      "rawJson": "\"\\\\u0000\""
+    },
+    {
+      "id": "name-valid-__proto__",
+      "document": "schemas",
+      "schema": "Name",
+      "valid": true,
+      "value": "__proto__"
+    },
+    {
+      "id": "name-valid-constructor",
+      "document": "schemas",
+      "schema": "Name",
+      "valid": true,
+      "value": "constructor"
+    },
+    {
+      "id": "name-valid-prototype",
+      "document": "schemas",
+      "schema": "Name",
+      "valid": true,
+      "value": "prototype"
+    },
+    {
+      "id": "nul-definition-disabledValue",
+      "document": "schemas",
+      "schema": "CreateDefinition",
+      "valid": false,
+      "value": {
+        "name": "llmo.example-feature",
+        "type": "string",
+        "disabled": false,
+        "disabledValue": "bad\u0000text",
+        "defaultValue": "",
+        "rules": []
+      },
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": "/disabledValue"
+      }
+    },
+    {
+      "id": "nul-definition-defaultValue",
+      "document": "schemas",
+      "schema": "CreateDefinition",
+      "valid": false,
+      "value": {
+        "name": "llmo.example-feature",
+        "type": "string",
+        "disabled": false,
+        "disabledValue": "",
+        "defaultValue": "bad\u0000text",
+        "rules": []
+      },
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": "/defaultValue"
+      }
+    },
+    {
+      "id": "nul-definition-description",
+      "document": "schemas",
+      "schema": "CreateDefinition",
+      "valid": false,
+      "value": {
+        "name": "llmo.example-feature",
+        "type": "string",
+        "disabled": false,
+        "disabledValue": "",
+        "defaultValue": "",
+        "rules": [],
+        "description": "bad\u0000text"
+      },
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": "/description"
+      }
+    },
+    {
+      "id": "nul-definition-owner",
+      "document": "schemas",
+      "schema": "CreateDefinition",
+      "valid": false,
+      "value": {
+        "name": "llmo.example-feature",
+        "type": "string",
+        "disabled": false,
+        "disabledValue": "",
+        "defaultValue": "",
+        "rules": [],
+        "owner": "bad\u0000text"
+      },
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": "/owner"
+      }
+    },
+    {
+      "id": "nul-definition-rule-output",
+      "document": "schemas",
+      "schema": "CreateDefinition",
+      "valid": false,
+      "value": {
+        "name": "llmo.example-feature",
+        "type": "string",
+        "disabled": false,
+        "disabledValue": "",
+        "defaultValue": "",
+        "rules": [
+          {
+            "id": "test",
+            "conditions": [
+              {
+                "attribute": "tier",
+                "op": "eq",
+                "value": "ok"
+              }
+            ],
+            "value": "\u0000"
+          }
+        ]
+      },
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": "/rules/0/value"
+      }
+    },
+    {
+      "id": "nul-rule-literal-eq",
+      "document": "schemas",
+      "schema": "Condition",
+      "valid": false,
+      "value": {
+        "attribute": "tier",
+        "op": "eq",
+        "value": "\u0000"
+      },
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": "/value"
+      }
+    },
+    {
+      "id": "nul-rule-literal-in",
+      "document": "schemas",
+      "schema": "Condition",
+      "valid": false,
+      "value": {
+        "attribute": "tier",
+        "op": "in",
+        "values": [
+          "\u0000"
+        ]
+      },
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": "/values/0"
+      }
+    },
+    {
+      "id": "nul-context-nested",
+      "document": "schemas",
+      "schema": "EvaluateRequest",
+      "valid": false,
+      "value": {
+        "context": {
+          "organizationId": "11111111-1111-4111-8111-111111111111",
+          "tier": "\u0000"
+        },
+        "flags": [
+          {
+            "name": "aso.groups",
+            "expectedType": "string"
+          }
+        ]
+      },
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": "/context/tier"
+      }
+    },
+    {
+      "id": "nul-scalar-filter",
+      "document": "schemas",
+      "schema": "Scalar",
+      "valid": false,
+      "value": "\u0000",
+      "expectedError": {
+        "keyword": "not",
+        "instancePath": ""
       }
     }
   ]

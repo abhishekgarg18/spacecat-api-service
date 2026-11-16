@@ -35,4 +35,7 @@ export async function authorizationLookup(fn) {
   }
 }
 
-export const text = (value) => typeof value === 'string' && value.length > 0;
+// PostgreSQL text cannot carry actual U+0000. Do not trim or decode again:
+// ordinary controls/Unicode and the literal six characters \u0000 stay intact.
+export const text = (value) => typeof value === 'string' && value.length > 0
+  && !value.includes('\u0000');

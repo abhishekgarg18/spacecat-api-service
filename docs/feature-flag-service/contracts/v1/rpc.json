@@ -441,12 +441,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "definition": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/CreateDefinition"
@@ -548,12 +550,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "name": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
@@ -640,12 +644,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "name": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
@@ -727,12 +733,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "name": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
@@ -920,12 +928,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "name": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Name"
@@ -1092,12 +1102,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "group": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/CreateGroup"
@@ -1171,12 +1183,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "groupId": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
@@ -1259,12 +1273,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "groupId": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
@@ -1342,12 +1358,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "groupId": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
@@ -1452,12 +1470,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "activePrefixes": {
               "type": "array",
@@ -1540,12 +1560,14 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "requestId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 128
+              "maxLength": 128,
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
             },
             "prefix": {
               "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Prefix"
@@ -1685,7 +1707,8 @@
                 "owner": {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 255
+                  "maxLength": 255,
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
                 }
               },
               "required": [],
@@ -1754,7 +1777,8 @@
                 "actor": {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 255
+                  "maxLength": 255,
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
                 },
                 "changedSince": {
                   "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Time"
@@ -1908,7 +1932,8 @@
                 "actor": {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 255
+                  "maxLength": 255,
+                  "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/PostgresText"
                 },
                 "changedSince": {
                   "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Time"

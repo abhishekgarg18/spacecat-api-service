@@ -57,14 +57,14 @@
       "enabled": false
     },
     {
-      "id": "storage-isolation",
-      "owner": "Infrastructure/PostgREST and MDS security owners",
+      "id": "storage-encapsulation",
+      "owner": "MDS/API and existing PostgREST maintainers",
       "routeThrough": "Aurelio",
-      "baseline": "EXECUTE-only isolated service identity; shared API runtime trusted as a unit.",
-      "gate": "No activation if shared signing material can mint service role; no raw/shared/inherited/default access.",
-      "evidenceRequired": "Issuer/key/audience/role binding proof or approved trusted gateway; negative grant tests.",
-      "externalApproval": true,
-      "status": "pending",
+      "baseline": "Existing Aurora/PostgREST, ordinary project roles/grants, private implementation and managed APIs/libraries. Developer encapsulation, not an adversarial barrier against trusted engineers.",
+      "gate": "Apply normal SQL hygiene and private implementation boundaries. No extra PostgREST service/deployment, signer gateway or isolated issuer/key-to-role approval prerequisite. Customer/tenant/operator API authorization remains mandatory.",
+      "evidenceRequired": "Existing project-role/grant and safe SQL/function checks, compatible managed API/library and writer-routing tests; not forged-signer isolation proof.",
+      "externalApproval": false,
+      "status": "engineering_baseline",
       "enabled": false
     },
     {
@@ -74,8 +74,8 @@
       "baseline": "One coherent STABLE SQL snapshot; existing pooled writer path data-svc.internal.",
       "gate": "MDS migration/grants/cache before pinned clients; no separate calls claimed atomic. Choice write/reset success must include the same compact one-flag snapshot; prove coherent post-DML own-write visibility and atomic rollback of mutation/version/audit on snapshot-construction failure. A STABLE label alone is not proof.",
       "evidenceRequired": "Compatible RPC release, writer routing tests, SQL/HTTP timings and cache reload evidence. Downstream PostgreSQL own-write, concurrent dependency/owner changes, no-op/reset, fault-injection rollback and byte/deadline/lock tests. Contracts/semantic vectors are not SQL evidence.",
-      "externalApproval": true,
-      "status": "pending",
+      "externalApproval": false,
+      "status": "engineering_baseline",
       "enabled": false
     },
     {
@@ -201,8 +201,6 @@
       "allTargetSessionBinding": null,
       "technicalMutationGrantReferences": [],
       "dynamicScopeMappingApproval": null,
-      "storageIdentityApproval": null,
-      "storageIssuerSigningRoleBindingReference": null,
       "writerPostgrestHost": "data-svc.internal",
       "mdsCompatibleRelease": null,
       "schemaCacheReloadEvidence": null,
@@ -210,7 +208,7 @@
       "existingDashboardRelease": null,
       "corporatePackageRelease": null,
       "measuredPoolConcurrencyApproval": null,
-      "gate": "Unset fields/empty approvals grant no authority. Provision through existing release and identity owners, then validate before enablement.",
+      "gate": "Unset public API identity/capability inputs grant no authority. Validate existing storage roles, compatible releases and normal deployment checks; no additional isolated-signer approval.",
       "requestTargetBudgetApproval": null,
       "requestTargetMeasurementEvidence": null
     },
@@ -230,8 +228,6 @@
       "allTargetSessionBinding": null,
       "technicalMutationGrantReferences": [],
       "dynamicScopeMappingApproval": null,
-      "storageIdentityApproval": null,
-      "storageIssuerSigningRoleBindingReference": null,
       "writerPostgrestHost": "data-svc.internal",
       "mdsCompatibleRelease": null,
       "schemaCacheReloadEvidence": null,
@@ -239,7 +235,7 @@
       "existingDashboardRelease": null,
       "corporatePackageRelease": null,
       "measuredPoolConcurrencyApproval": null,
-      "gate": "Unset fields/empty approvals grant no authority. Provision through existing release and identity owners, then validate before enablement.",
+      "gate": "Unset public API identity/capability inputs grant no authority. Validate existing storage roles, compatible releases and normal deployment checks; no additional isolated-signer approval.",
       "requestTargetBudgetApproval": null,
       "requestTargetMeasurementEvidence": null
     },
@@ -259,8 +255,6 @@
       "allTargetSessionBinding": null,
       "technicalMutationGrantReferences": [],
       "dynamicScopeMappingApproval": null,
-      "storageIdentityApproval": null,
-      "storageIssuerSigningRoleBindingReference": null,
       "writerPostgrestHost": "data-svc.internal",
       "mdsCompatibleRelease": null,
       "schemaCacheReloadEvidence": null,
@@ -268,7 +262,7 @@
       "existingDashboardRelease": null,
       "corporatePackageRelease": null,
       "measuredPoolConcurrencyApproval": null,
-      "gate": "Unset fields/empty approvals grant no authority. Provision through existing release and identity owners, then validate before enablement.",
+      "gate": "Unset public API identity/capability inputs grant no authority. Validate existing storage roles, compatible releases and normal deployment checks; no additional isolated-signer approval.",
       "requestTargetBudgetApproval": null,
       "requestTargetMeasurementEvidence": null
     }
@@ -286,5 +280,15 @@
     "normalPathStorageCalls": [
       "wrpc_fflags_write_choice"
     ]
+  },
+  "storagePrinciple": {
+    "boundary": "developer_encapsulation",
+    "trustedEngineers": true,
+    "additionalPostgrestServiceRequired": false,
+    "isolatedIssuerOrSignerGatewayRequired": false,
+    "publicApiAuthorizationRequired": true,
+    "initialEngineeringPlan": "Managed HTTP adapters and API JS evaluator on existing pooled writer PostgREST; no new SQL pool or engine.",
+    "sharedJsPythonLibraries": "Accepted reuse option, not a second evaluator implemented by this contract change.",
+    "migration": "Reader and value move together to authoritative new state; no legacy read/fallback/mirror/dual write."
   }
 }

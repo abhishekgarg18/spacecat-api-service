@@ -72,6 +72,38 @@ describe('flag-independent explicit context access through real resource helpers
     expect(normalizeContext({ tier: '😀'.repeat(255) })).to.have.property('tier');
   });
 
+  const textFields = [
+    'resourceImsOrgId', 'viewerImsOrgId', 'siteBaseUrl', 'userKey',
+    'entitlementId', 'productCode', 'tier', 'applicationEnvironment',
+  ];
+  textFields.forEach((field) => {
+    it(`rejects actual NUL in ${field} before resource/value I/O`, async () => {
+      const principal = await f.authenticate();
+      await expect(f.authorizeContext(principal, {
+        organizationId: ORG, [field]: 'before\u0000after',
+      })).rejectedWith('INVALID_CONTEXT');
+      expect(f.context.dataAccess.Organization.findById).not.called;
+      expect(f.from).not.called;
+      expect(f.context.featureFlags.evaluate).not.called;
+    });
+  });
+
+  it('preserves ordinary Unicode, other controls and literal backslash-u0000 labels exactly', () => {
+    textFields.forEach((field) => {
+      ['é 日本語 😀', '\u0001\b\f\n\r\t\u001f', '\\u0000'].forEach((value) => {
+        expect(normalizeContext({ [field]: value })).to.deep.equal({ [field]: value });
+      });
+    });
+  });
+
+  it('reports NUL in trusted resource metadata as unavailable, without downstream queries', async () => {
+    const principal = await f.authenticate();
+    sandbox.stub(f.organization, 'getImsOrgId').returns('bad\u0000org');
+    await expect(f.authorizeContext(principal, { organizationId: ORG, brandId: BRAND }))
+      .rejectedWith('AUTHORIZATION_UNAVAILABLE');
+    expect(f.from).not.called;
+  });
+
   [
     null, [], 'context', { brandId: BRAND }, { siteId: SITE },
     { organizationId: '00000000-0000-0000-0000-000000000000' },

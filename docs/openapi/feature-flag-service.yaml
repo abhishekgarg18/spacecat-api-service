@@ -97,6 +97,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -166,6 +167,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 2048
         - name: prefix
@@ -183,6 +185,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 255
         - name: notRequestedSince
@@ -356,6 +359,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 2048
     put:
@@ -413,6 +417,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -485,6 +490,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -559,6 +565,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 2048
   /feature-flags/groups:
@@ -618,6 +625,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -685,6 +693,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 2048
         - name: kind
@@ -799,6 +808,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -864,6 +874,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -932,6 +943,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 2048
   /feature-flags/groups/{groupId}/history:
@@ -998,6 +1010,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 2048
         - name: actor
@@ -1005,6 +1018,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 255
         - name: changedSince
@@ -1086,6 +1100,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -1145,6 +1160,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -1228,6 +1244,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -1287,6 +1304,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -1350,6 +1368,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 2048
         - name: namePrefix
@@ -1377,6 +1396,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 255
         - name: kind
@@ -1502,6 +1522,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -1567,6 +1588,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -1701,6 +1723,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 2048
         - name: organizationId
@@ -1723,6 +1746,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 255
         - name: kind
@@ -1807,6 +1831,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 2048
         - name: actor
@@ -1814,6 +1839,7 @@ paths:
           required: false
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 255
         - name: changedSince
@@ -1964,6 +1990,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -2063,6 +2090,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -2136,6 +2164,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -2300,6 +2329,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -2399,6 +2429,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.
@@ -2472,6 +2503,7 @@ paths:
           required: true
           schema:
             type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
             minLength: 1
             maxLength: 1024
           description: Human reason; actor/time are server-derived.

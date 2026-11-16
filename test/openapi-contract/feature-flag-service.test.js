@@ -26,6 +26,7 @@ const cases = read('../fixtures/feature-flag-service/v1/schema-cases.json');
 const wire = read('../fixtures/feature-flag-service/v1/evaluation.json');
 const vectors = read('../fixtures/feature-flag-service/v1/semantics.json');
 const inputs = read('../../docs/feature-flag-service/contracts/v1/deployment-inputs.json');
+const textDomains = read('../../docs/feature-flag-service/contracts/v1/text-domains.json');
 const httpErrors = read('../../docs/feature-flag-service/contracts/v1/http-errors.json');
 const spec = YAML.parse(readFileSync(new URL('../../docs/openapi/feature-flag-service.yaml', import.meta.url), 'utf8'));
 const operations = Object.entries(spec.paths).flatMap(([path, item]) => Object.entries(item)
@@ -177,9 +178,6 @@ function authorize(input) {
   if (!input.authenticated || !input.supportedIdentity) {
     return 'deny';
   }
-  if (input.operation === 'storage') {
-    return input.isolatedApiStorageIdentity ? 'allow' : 'deny';
-  }
   if (input.operation === 'management') {
     return input.verifiedSitesInternal ? 'allow' : 'deny';
   }
@@ -276,6 +274,64 @@ describe('Feature flag service v1 contract artifacts (not runtime conformance)',
     ['1e309', '-1e309'].forEach((rawJson) => {
       expect(JSON.parse(rawJson)).not.to.equal(null);
       expect(Number.isFinite(JSON.parse(rawJson))).to.equal(false);
+    });
+  });
+
+  it('covers every freeform text schema with the shared decoded-NUL restriction', () => {
+    const pointer = (key) => key.replaceAll('~', '~0').replaceAll('/', '~1');
+    [schemas, rpc].forEach((document) => {
+      const actual = [];
+      const visit = (node, path = '') => {
+        if (!node || typeof node !== 'object') {
+          return;
+        }
+        if (node.type === 'string' && node !== schemas.$defs.PostgresText
+          && !['enum', 'const', 'pattern', 'format'].some((key) => Object.hasOwn(node, key))) {
+          expect(node.$ref, path).to.match(/#\/\$defs\/PostgresText$/);
+          actual.push(path);
+          const validate = ajv.compile({
+            $ref: `${document.$id}#${path}`,
+          });
+          expect(validate('before\u0000after'), path).to.equal(false);
+          expect(validate('é😀\u0001\\u0000'), path).to.equal(true);
+        }
+        Object.entries(node).forEach(([key, child]) => visit(child, `${path}/${pointer(key)}`));
+      };
+      visit(document);
+      expect(actual).to.have.members(textDomains.schemaLocations[document === schemas ? 'schemas' : 'rpc']);
+    });
+    expect(textDomains.decodedRejectedCodePoints).to.deep.equal(['U+0000']);
+    expect(textDomains.semantics.stripReplaceBase64OrCodec).to.equal(false);
+    operations.forEach(({ operation }) => {
+      (operation.parameters ?? []).filter((p) => p.schema?.type === 'string'
+        && !['enum', 'const', 'pattern', 'format'].some((key) => Object.hasOwn(p.schema, key)))
+        .forEach((parameter) => {
+          expect(parameter.schema.$ref).to.match(/\/PostgresText$/);
+          const validate = ajv.compile(resolveHttpSchema(parameter.schema));
+          expect(validate('bad\u0000text')).to.equal(false);
+          expect(validate('Unicode😀\t\\u0000')).to.equal(true);
+        });
+    });
+  });
+
+  it('keeps developer storage encapsulation separate from real public API authorization', () => {
+    expect(inputs.storagePrinciple.boundary).to.equal('developer_encapsulation');
+    expect(inputs.storagePrinciple.publicApiAuthorizationRequired).to.equal(true);
+    expect(inputs.storagePrinciple.additionalPostgrestServiceRequired).to.equal(false);
+    expect(inputs.storagePrinciple.isolatedIssuerOrSignerGatewayRequired).to.equal(false);
+    const storage = inputs.items.find((item) => item.id === 'storage-encapsulation');
+    expect(storage.externalApproval).to.equal(false);
+    expect(storage.status).to.equal('engineering_baseline');
+    expect(vectors.storageEncapsulation.apiTenantOperatorAuthorizationRequired).to.equal(true);
+    expect(vectors.authorization.every((v) => v.input.operation !== 'storage')).to.equal(true);
+    Object.values(inputs.environmentInputs).forEach((environment) => {
+      expect(environment).not.to.have.property('storageIdentityApproval');
+      expect(environment).not.to.have.property('storageIssuerSigningRoleBindingReference');
+      ['approvedTokenIssuer', 'apiAudience', 'sitesInternalImmutableImsOrgId',
+        'sitesInternalMembershipAuthority', 'dynamicScopeMappingApproval'].forEach((key) => {
+        expect(environment).to.have.property(key, null);
+      });
+      expect(environment.enabled).to.equal(false);
     });
   });
 
@@ -493,7 +549,7 @@ describe('Feature flag service v1 contract artifacts (not runtime conformance)',
       flag.definition.rules[0].conditions = [{
         attribute: 'userKey',
         op: 'in',
-        values: Array.from({ length: 64 }, (_, i) => `${i}:${'\u0000'.repeat(length)}`),
+        values: Array.from({ length: 64 }, (_, i) => `${i}:${'\u0001'.repeat(length)}`),
       }];
       return flag;
     };
@@ -695,7 +751,7 @@ describe('Feature flag service v1 contract artifacts (not runtime conformance)',
     const validate = ajv.getSchema(`${schemas.$id}#/$defs/Scalar`);
     const serialized = [
       JSON.stringify('"'.repeat(maximum)),
-      JSON.stringify('\u0000'.repeat(maximum)),
+      JSON.stringify('\u0001'.repeat(maximum)),
       JSON.stringify('😀'.repeat(maximum)),
       `"${'\\ud83d\\ude00'.repeat(maximum)}"`,
     ];

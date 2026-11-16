@@ -21,7 +21,7 @@ import { CUSTOMER_VISIBLE_TIERS } from '../../support/utils.js';
 import { requirePrincipal } from './identity.js';
 import { createCapabilityAuthorizer } from './capabilities.js';
 import { createServiceAuthorizer } from './service-capabilities.js';
-import { authorizationLookup, reject } from './errors.js';
+import { authorizationLookup, reject, text } from './errors.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const UUID_FIELDS = new Set(['organizationId', 'brandId', 'siteId']);
@@ -48,8 +48,8 @@ export function normalizeContext(input) {
       }
       context[field] = value.toLowerCase();
     } else {
-      if (!Object.hasOwn(LIMITS, field) || typeof value !== 'string'
-        || [...value].length < 1 || [...value].length > LIMITS[field]) {
+      if (!Object.hasOwn(LIMITS, field) || !text(value)
+        || [...value].length > LIMITS[field]) {
         reject('INVALID_CONTEXT', 400);
       }
       context[field] = value;
@@ -130,7 +130,7 @@ export async function resolveContextResources(principal, normalized) {
     }
     return resources.organization.getImsOrgId();
   });
-  if (typeof imsOrgId !== 'string' || !imsOrgId) {
+  if (!text(imsOrgId)) {
     reject('AUTHORIZATION_UNAVAILABLE', 503);
   }
   if (normalized.resourceImsOrgId && normalized.resourceImsOrgId !== imsOrgId) {
