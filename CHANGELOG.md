@@ -1,3 +1,10 @@
+# [1.957.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.956.0...v1.957.0) (2026-11-16)
+
+
+### Features
+
+* **llmo:** add Eclipse HLX owned URL citations ([#491](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/491)) ([4636807](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/46368075e402458088cb04c4ed8725d861877eca)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 # [1.956.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.955.1...v1.956.0) (2026-11-14)
 
 
