@@ -1,12 +1,14 @@
 # ── Serenity API ──
 # Public surface for AI-visibility prompts and markets. The upstream is
 # currently Semrush AIO (proxied via www.semrush.com); upstream
-# routing details (`workspaceId`, internal project ids) are NOT exposed.
+# legacy routes resolve workspace/project addresses server-side. The exact
+# configuration reader takes a project ID and expected local workspace binding.
 #
 # The client sends its IMS user token; api-service forwards it; the upstream
 # gateway exchanges IMS → upstream-internal server-side.
 #
-# Slice key for everything below is (brandId, geoTargetId, languageCode).
+# Legacy slice key is (brandId, geoTargetId, languageCode); configuration reads
+# use immutable project identity instead.
 # `:brandId` MUST be a UUID — the controller rejects name-based ids with 400.
 #
 # All operations are tagged `serenity` so the OpenAPI contract test suite can
@@ -1478,6 +1480,112 @@ v2-serenity-market-generation-job-reauth:
       '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 # ─── Markets ──────────────────────────────────────────────────────────────────
+
+v2-serenity-project-configuration:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat organization UUID.
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand UUID owned by the organization.
+      schema: { type: string, format: uuid }
+    - name: serenityProjectId
+      in: path
+      required: true
+      description: |
+        Exact opaque native project ID (`semrushProjectId`) under the path name the WP 1 project
+        routes use; encoded once. Not a SpaceCat Project ID or FACS `projectId`.
+      schema: { type: string, minLength: 1, maxLength: 256 }
+  get:
+    tags: [serenity]
+    operationId: getSerenityProjectConfiguration
+    summary: Read one selected project's settings in an explicit view
+    description: |
+      S2-READ-r1.1 source-labelled settings read, not a configure grant or complete
+      editor baseline. Requires organization:read and llmo/can_view on the brand,
+      the existing caller-token path, an owned live exact-project mapping and a
+      matching current local workspace binding (legacy: the brand sub-workspace
+      pointer; serenity_v2: the selected project's live mapping row, also
+      validated against the organization workspace family). Local binding and lifecycle are
+      rechecked around the read. All responses are no-store.
+
+      Uses native projects-get-project with the requested workspace/project,
+      draft=true for draft or draft=false for published, and type=ai. Never
+      substitutes Brand, locale, analytics, a different project or another view.
+      Only settings.ai supplies settings; primaryUrl never falls back to domain
+      or a flat write echo. Unknown revisions and mode authority remain null.
+      Read success enables no Save, Apply, Publish or provider mutation.
+
+      This local implementation does not prove native caller-effective
+      requested-view access, current physical location after a move/rebind, or
+      canonical ID/no silent native view fallback. Those are unverified gates
+      before real use or release. An echoed view is not native view proof.
+      Interactive callers use the existing IMS/promise-token contract; reporting
+      service authority is not silently substituted.
+
+      Both query parameters are required. Duplicate, unknown, malformed or
+      unsafe selectors are rejected. Native IDs are opaque nonempty strings,
+      not UUIDs. expectedWorkspaceId is a local binding precondition, not a
+      caller grant, revision, lease or permission to choose another workspace.
+      Missing whole settings/view content is unavailable, not an empty baseline.
+      A genuine empty AI settings object can return a partial snapshot.
+
+      Controller rejections use error/message; authentication and FACS wrappers
+      retain their existing envelopes.
+    security:
+      - session_token: []
+    parameters:
+      - name: view
+        in: query
+        required: true
+        schema: { type: string, enum: [draft, published] }
+        description: Explicit requested view; no default or other-view fallback.
+      - name: expectedWorkspaceId
+        in: query
+        required: true
+        schema: { type: string, minLength: 1 }
+        description: Expected opaque local physical-workspace binding, encoded once.
+    responses:
+      '200':
+        description: Selected source-labelled settings snapshot; not write authority.
+        headers:
+          Cache-Control:
+            schema: { type: string, enum: [no-store] }
+            description: Configuration snapshots must not be cached.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityProjectConfigurationRead' }
+            examples:
+              synthetic:
+                $ref: './examples.yaml#/SerenityProjectConfigurationRead'
+      '400':
+        description: invalidRequest; missing, duplicate, malformed or unsafe selector.
+        content: &projectConfigurationReadError
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityProjectConfigurationReadError' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403':
+        description: projectReadDenied, or the existing authentication/FACS denial envelope.
+      '404':
+        description: projectReadNotFound; local owned/live target is absent or not admitted.
+        content: *projectConfigurationReadError
+      '409':
+        description: projectBindingChanged; the expected local binding no longer matches.
+        content: *projectConfigurationReadError
+      '429':
+        description: projectReadRateLimited; native read was rate limited.
+        content: *projectConfigurationReadError
+      '502':
+        description: invalidProjectResponse; malformed settings or a nonmatching project ID.
+        content: *projectConfigurationReadError
+      '503':
+        description: projectReadUnavailable; requested configuration/view or native read unavailable.
+        content: *projectConfigurationReadError
+      '500': { $ref: './responses.yaml#/500' }
 
 v2-serenity-markets:
   parameters:
@@ -4311,8 +4419,10 @@ v2-serenity-brand-presence-responses:
       Both modes preserve upstream order:
       project_id asc, prompt asc, model asc, date asc.
       Brand slice metadata is {scope: 'brand', date, model, markets} plus optional prompt;
-      markets contains the same live owned market values and order as
-      GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets.
+      markets preserves the live owned locale values and order from
+      GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets, projected to
+      {geoTargetId, languageCode, region}. Discovery additionally exposes
+      semrushProjectId; Claims slice market entries remain locale-only.
       Each brand-mode row adds market with geoTargetId, languageCode, and region,
       or null if projectId is not a live owned market mapping (including a deleted
       project). Rows are never dropped or reordered for market attribution.

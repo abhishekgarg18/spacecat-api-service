@@ -24,6 +24,7 @@ import {
   resetSemrushMocks, setUmMockQuota, dumpUmMock, dumpPeMock, putPeBenchmark,
 } from './setup.js';
 import serenityTests from '../shared/tests/serenity.js';
+import projectConfigurationIntegrationTests from '../shared/tests/serenity-project-configuration.js';
 
 serenityTests(() => ctx.httpClient, resetPostgres, resetSemrushMocks, {
   // Both mock dumps assert activation's persisted vendor state. The quota control remains for
@@ -40,3 +41,10 @@ serenityTests(() => ctx.httpClient, resetPostgres, resetSemrushMocks, {
   seedActivationSiteConflict: seedActivationSiteConflictFixture,
   reviewCandidates: seedBrandReviewCandidatesFixture,
 });
+
+projectConfigurationIntegrationTests(
+  () => ctx.httpClient,
+  resetPostgres,
+  seedSentimentAnalysisProjectFixture,
+  () => ctx,
+);

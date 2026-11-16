@@ -26,12 +26,17 @@ import { marketForGeoTargetId } from './locations.js';
  * `geoTargetId` or a blank `languageCode` is skipped rather than mislabeled,
  * and the skipped rows are reported in a single warn.
  *
- * @param {Array<object>} [rows] - rows exposing `getGeoTargetId()` and `getLanguageCode()`.
+ * @param {Array<object>} [rows] - rows exposing `getGeoTargetId()` and `getLanguageCode()`,
+ * plus `getSemrushProjectId()` when `includeProjectId` is true.
  * @param {{ warn?: Function }} [log] - logger; `warn` is called once with the skipped count.
- * @param {{ brandId?: string }} [options] - `brandId` is included in the skip warning.
- * @returns {{ markets: Array<{ region: string, languageCode: string, geoTargetId: number }> }}
+ * @param {{ brandId?: string, includeProjectId?: boolean }} [options] -
+ * `brandId` is included in the skip warning. The S2S discovery read opts into project identity;
+ * existing locale-only consumers keep their response shape.
+ * @returns {{ markets: Array<{
+ *   region: string, languageCode: string, geoTargetId: number, semrushProjectId?: string
+ * }> }}
  */
-export function buildBrandMarketsResponse(rows, log, { brandId } = {}) {
+export function buildBrandMarketsResponse(rows, log, { brandId, includeProjectId = false } = {}) {
   if (!Array.isArray(rows) || rows.length === 0) {
     return { markets: [] };
   }
@@ -53,6 +58,7 @@ export function buildBrandMarketsResponse(rows, log, { brandId } = {}) {
       region,
       languageCode,
       geoTargetId,
+      ...(includeProjectId ? { semrushProjectId: row.getSemrushProjectId() } : {}),
     });
   }
   if (skippedGeoTargetIds.length > 0) {

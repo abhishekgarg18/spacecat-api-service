@@ -770,8 +770,11 @@ v2-brand-markets-for-org:
     description: |
       Returns the brand's configured markets, derived from its
       `BrandSemrushProject` rows, as whole-country
-      `(region, languageCode, geoTargetId)` entries. Soft-deleted rows are
-      excluded.
+      `(region, languageCode, geoTargetId, semrushProjectId)` entries.
+      `semrushProjectId` is the immutable stored project address; country and
+      language are attributes, not project identity. Soft-deleted rows are excluded.
+      This mapping read does not establish physical workspace membership,
+      project-level configure permission, migration state or configuration authority.
 
       Whole-countries-only: `region` is derived server-side from each row's
       `geoTargetId` (a Google Ads Geo Target ID) via the whole-country

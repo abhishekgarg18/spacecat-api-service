@@ -13,19 +13,31 @@
 import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
+import nock from 'nock';
+import { createServer } from 'node:http';
+import { fetch, Request } from '@adobe/fetch';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
-import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
 import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
+import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
 import {
   ErrorWithStatusCode, exchangePromiseTokenResponse, getIMSPromiseToken, getSemrushPair,
+  resolveSemrushImsToken as realResolveSemrushImsToken,
 } from '../../src/support/utils.js';
 import {
   ERROR_CODES,
   MainBrandBenchmarkInvariantError,
 } from '../../src/support/serenity/errors.js';
 import { brandPointerReloader } from '../../src/controllers/serenity.js';
+import { createSerenityTransport as createRealSerenityTransport } from '../../src/support/serenity/rest-transport.js';
+import {
+  ORG_1_ID as READ_ORG,
+  BRAND_1_ID as READ_BRAND,
+  SERENITY_MOCK_WORKSPACE_ID as READ_WORKSPACE,
+  SERENITY_MOCK_PROJECT_ID as READ_PROJECT,
+  SERENITY_ORG_PARENT_WS_ID as READ_PARENT,
+} from '../it/shared/seed-ids.js';
 import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
 import {
   BRAND_BASE_SITE_CONFLICT,
@@ -231,6 +243,7 @@ describe('SerenityController', () => {
   let listBrandsStub;
   let listViewableResourceIdsStub;
   let exchangePromiseTokenStub;
+  let resolveSemrushImsTokenImpl;
   let exchangePromiseTokenResponseStub;
   let linkSiteToLiveRowsStub;
   let linkSiteToRowStub;
@@ -354,9 +367,7 @@ describe('SerenityController', () => {
       unlinkMarketSiteIfOrphaned: callCurrent(() => unlinkMarketSiteIfOrphanedStub),
     },
     '../../src/support/utils.js': {
-      resolveSemrushImsToken: makeResolveSemrushImsTokenStub(
-        callCurrent(() => exchangePromiseTokenStub),
-      ),
+      resolveSemrushImsToken: callCurrent(() => resolveSemrushImsTokenImpl),
       getRawPromiseToken: (ctx) => {
         const token = ctx?.pathInfo?.headers?.['x-promise-token'];
         if (!token) {
@@ -486,6 +497,7 @@ describe('SerenityController', () => {
     listBrandsStub = sinon.stub().resolves([]);
     listViewableResourceIdsStub = sinon.stub().resolves(new Set());
     exchangePromiseTokenStub = sinon.stub().resolves('exchanged-ims-token');
+    resolveSemrushImsTokenImpl = makeResolveSemrushImsTokenStub(exchangePromiseTokenStub);
     exchangePromiseTokenResponseStub = sinon.stub().resolves({
       access_token: 'bulk-tags-ims-token',
       promise_token: 'rotated-promise-token',
@@ -517,6 +529,486 @@ describe('SerenityController', () => {
   });
 
   afterEach(() => sinon.restore());
+
+  describe('getProjectConfiguration', () => {
+    let sandbox;
+    let ctx;
+    let log;
+    let transport;
+    let payload;
+    let mapping;
+    const path = `/v2/orgs/${READ_ORG}/brands/${READ_BRAND}/serenity/projects/${READ_PROJECT}/configuration`;
+    const query = `view=draft&expectedWorkspaceId=${READ_WORKSPACE}`;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      log = fakeLog();
+      payload = {
+        id: READ_PROJECT,
+        name: 'Synthetic local project',
+        is_paused: false,
+        settings: {
+          ai: {
+            brand_name_display: 'Example',
+            brand_names: ['Example', 'EXAMPLE'],
+            primary_url: 'https://example.com/nested',
+            language: { id: 'english', name: 'English', code: 'en-GB' },
+          },
+        },
+      };
+      mapping = {
+        getBrandId: () => READ_BRAND,
+        getSemrushProjectId: () => READ_PROJECT,
+        getDeletedAt: () => null,
+      };
+      const brand = makeBrandModel({
+        getId: () => READ_BRAND,
+        getOrganizationId: () => READ_ORG,
+        getSemrushSubWorkspaceId: () => READ_WORKSPACE,
+      });
+      ctx = fakeContext({
+        brandId: READ_BRAND,
+        brand,
+        params: { spaceCatId: READ_ORG, serenityProjectId: READ_PROJECT },
+        projectIds: [READ_PROJECT],
+      });
+      ctx.request = new Request(`https://api.example.invalid${path}?${query}`);
+      ctx.dataAccess.Organization.findById.resolves({
+        getId: () => READ_ORG,
+        getSemrushWorkspaceId: () => READ_PARENT,
+      });
+      ctx.dataAccess.BrandSemrushProject = {
+        allByBrandId: sandbox.stub().resolves([mapping]),
+      };
+      getBrandIdentityStub.resolves({ id: READ_BRAND, name: 'Synthetic local brand' });
+      resolveBrandWorkspaceStub.resolves({
+        mode: 'subworkspace', workspaceId: 'stale-cached-workspace', parentWorkspaceId: READ_PARENT,
+      });
+      transport = { getProject: sandbox.stub().callsFake(async () => payload) };
+      createTransportStub.returns(transport);
+    });
+
+    afterEach(() => sandbox.restore());
+
+    function read() {
+      return SerenityController(ctx, log, ctx.env).getProjectConfiguration(ctx);
+    }
+
+    it('uses the fresh local binding, reauthorizes and does not require or imply configure', async () => {
+      accessControlHasOrgCapabilityStub.resolves({
+        allowed: false, reason: 'missing-capability', capability: 'llmo/can_configure',
+      });
+      const response = await read();
+      const body = await readBody(response);
+      expect(response.status).to.equal(200);
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+      expect(body.target).to.deep.equal({
+        organizationId: READ_ORG,
+        brandId: READ_BRAND,
+        workspaceId: READ_WORKSPACE,
+        semrushProjectId: READ_PROJECT,
+      });
+      expect(body.settings.primaryUrl).to.equal('https://example.com/nested');
+      expect(body.evidence).to.deep.equal({ revision: null, modeAuthority: null });
+      expect(transport.getProject).to.have.been.calledOnceWithExactly(
+        READ_WORKSPACE,
+        READ_PROJECT,
+        { draft: true },
+      );
+      expect(accessControlHasAccessStub).to.have.been.calledTwice;
+      expect(ctx.dataAccess.BrandSemrushProject.allByBrandId).to.have.been.calledTwice;
+      expect(accessControlHasOrgCapabilityStub).not.to.have.been.called;
+      expect(createAndEnqueueJobStub).not.to.have.been.called;
+      const brand = await ctx.dataAccess.Brand.findById(READ_BRAND);
+      expect(brand.save).not.to.have.been.called;
+      expect(brand.setSemrushSubWorkspaceId).not.to.have.been.called;
+    });
+
+    it('uses the freshly authorized organization rather than the cached parent binding', async () => {
+      const getSemrushWorkspaceId = sandbox.stub().returns(READ_PARENT);
+      ctx.dataAccess.Organization.findById.resolves({
+        getId: () => READ_ORG,
+        getSemrushWorkspaceId,
+      });
+      resolveBrandWorkspaceStub.resolves({
+        mode: 'subworkspace',
+        workspaceId: 'stale-cached-workspace',
+        parentWorkspaceId: READ_WORKSPACE,
+      });
+      const response = await read();
+      expect(response.status).to.equal(200);
+      expect(getSemrushWorkspaceId).to.have.been.calledTwice;
+      expect(transport.getProject).to.have.been.calledOnceWithExactly(
+        READ_WORKSPACE,
+        READ_PROJECT,
+        { draft: true },
+      );
+    });
+
+    describe('serenity_v2 brands', () => {
+      const OTHER_WORKSPACE = 'c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f';
+
+      // PostgREST fake that honours eq filters, so project-scoped resolution is exercised.
+      function useMappingRows(rows) {
+        ctx.dataAccess.services.postgrestClient.from = () => {
+          const filters = [];
+          const chain = {
+            select() { return chain; },
+            eq(column, value) {
+              filters.push([column, value]);
+              return chain;
+            },
+            is() { return chain; },
+            then(resolve) {
+              const data = rows.filter((row) => filters
+                .every(([column, value]) => String(row[column]) === String(value)));
+              return Promise.resolve({ data, error: null }).then(resolve);
+            },
+          };
+          return chain;
+        };
+      }
+
+      const mappingRow = (projectId, workspaceId) => ({
+        brand_id: READ_BRAND, semrush_project_id: projectId, semrush_workspace_id: workspaceId,
+      });
+
+      function useV2(workspaceId) {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'subworkspace', workspaceId, parentWorkspaceId: READ_PARENT, serenityV2: true,
+        });
+      }
+
+      it('reads the selected mapping row, not the legacy brand pointer (null pointer)', async () => {
+        ctx.dataAccess.Brand.findById.resolves(makeBrandModel({
+          getId: () => READ_BRAND,
+          getOrganizationId: () => READ_ORG,
+          getSemrushSubWorkspaceId: () => null,
+        }));
+        useV2(READ_WORKSPACE);
+        useMappingRows([
+          mappingRow(READ_PROJECT, READ_WORKSPACE),
+          {
+            brand_id: READ_BRAND, semrush_project_id: 'other-project', semrush_workspace_id: OTHER_WORKSPACE,
+          },
+        ]);
+        const response = await read();
+        expect(response.status).to.equal(200);
+        expect(response.headers.get('cache-control')).to.equal('no-store');
+        expect(validateProjectWorkspaceStub).to.have.been.calledOnce;
+        expect(transport.getProject).to.have.been.calledOnceWithExactly(
+          READ_WORKSPACE,
+          READ_PROJECT,
+          { draft: true },
+        );
+      });
+
+      it('rejects a stale expected workspace before native when the mapping moved', async () => {
+        useV2(OTHER_WORKSPACE);
+        useMappingRows([
+          mappingRow(READ_PROJECT, OTHER_WORKSPACE),
+        ]);
+        const response = await read();
+        expect(response.status).to.equal(409);
+        expect(await readBody(response)).to.have.property('error', 'projectBindingChanged');
+        expect(transport.getProject).not.to.have.been.called;
+      });
+
+      [
+        [403, 'projectReadDenied'], [409, 'projectBindingChanged'], [503, 'projectReadUnavailable'],
+      ].forEach(([status, code]) => {
+        it(`maps workspace validation ${status} into the read error enum`, async () => {
+          useV2(READ_WORKSPACE);
+          useMappingRows([
+            mappingRow(READ_PROJECT, READ_WORKSPACE),
+          ]);
+          validateProjectWorkspaceStub.rejects(new ErrorWithStatusCode('Not reachable', status));
+          const response = await read();
+          expect(response.status).to.equal(status);
+          expect(await readBody(response)).to.have.property('error', code);
+          expect(response.headers.get('cache-control')).to.equal('no-store');
+          expect(transport.getProject).not.to.have.been.called;
+        });
+      });
+
+      [[429, 429, 'projectReadRateLimited'], [500, 503, 'projectReadUnavailable'],
+        [403, 403, 'projectReadDenied']].forEach(([upstream, status, code]) => {
+        it(`maps a native workspace-role probe ${upstream} into the read error enum`, async () => {
+          useV2(READ_WORKSPACE);
+          useMappingRows([mappingRow(READ_PROJECT, READ_WORKSPACE)]);
+          validateProjectWorkspaceStub.rejects(new RealSerenityTransportError(upstream, 'role probe failed'));
+          const response = await read();
+          expect(response.status).to.equal(status);
+          expect(await readBody(response)).to.have.property('error', code);
+          expect(transport.getProject).not.to.have.been.called;
+        });
+      });
+
+      it('keeps a native workspace-role probe 401 as the upstream authorization error', async () => {
+        useV2(READ_WORKSPACE);
+        useMappingRows([mappingRow(READ_PROJECT, READ_WORKSPACE)]);
+        validateProjectWorkspaceStub.rejects(new RealSerenityTransportError(401, 'expired'));
+        const response = await read();
+        expect(response.status).to.equal(401);
+        expect(response.headers.get('cache-control')).to.equal('no-store');
+        expect(await readBody(response)).not.to.have.property('error', 'conflict');
+        expect(transport.getProject).not.to.have.been.called;
+      });
+
+      it('ignores a stale legacy pointer when the mapping matches the expected workspace', async () => {
+        ctx.dataAccess.Brand.findById.resolves(makeBrandModel({
+          getId: () => READ_BRAND,
+          getOrganizationId: () => READ_ORG,
+          getSemrushSubWorkspaceId: () => OTHER_WORKSPACE,
+        }));
+        useV2(READ_WORKSPACE);
+        useMappingRows([mappingRow(READ_PROJECT, READ_WORKSPACE)]);
+        const response = await read();
+        expect(response.status).to.equal(200);
+        expect(resolveBrandWorkspaceStub).to.have.been.calledWith(
+          sinon.match.any,
+          READ_ORG,
+          READ_BRAND,
+          sinon.match({ projectId: READ_PROJECT }),
+        );
+        expect(transport.getProject).to.have.been.calledOnceWithExactly(
+          READ_WORKSPACE,
+          READ_PROJECT,
+          { draft: true },
+        );
+      });
+
+      it('answers projectReadNotFound when the brand has no live mapping for the project', async () => {
+        useV2(READ_WORKSPACE);
+        useMappingRows([]);
+        const response = await read();
+        expect(response.status).to.equal(404);
+        expect(await readBody(response)).to.have.property('error', 'projectReadNotFound');
+        expect(transport.getProject).not.to.have.been.called;
+      });
+    });
+
+    it('rejects invalid selectors before token/target work', async () => {
+      resolveSemrushImsTokenImpl = sandbox.spy(resolveSemrushImsTokenImpl);
+      ctx.request = new Request(`https://api.example.invalid${path}?view=draft`);
+      const response = await read();
+      expect(response.status).to.equal(400);
+      expect(await readBody(response)).to.have.property('error', 'invalidRequest');
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+      expect(resolveSemrushImsTokenImpl).not.to.have.been.called;
+      expect(accessControlHasAccessStub).not.to.have.been.called;
+      expect(createTransportStub).not.to.have.been.called;
+    });
+
+    it('refuses denied org access before resolving the brand or calling native', async () => {
+      accessControlHasAccessStub.resolves(false);
+      const response = await read();
+      expect(response.status).to.equal(403);
+      expect(await readBody(response)).to.have.property('error', 'projectReadDenied');
+      expect(getBrandIdentityStub).not.to.have.been.called;
+      expect(createTransportStub).not.to.have.been.called;
+    });
+
+    it('refuses a brand outside the addressed organization before native', async () => {
+      getBrandIdentityStub.resolves(null);
+      const response = await read();
+      expect(response.status).to.equal(404);
+      expect(await readBody(response)).to.have.property('error', 'projectReadNotFound');
+      expect(createTransportStub).not.to.have.been.called;
+    });
+
+    it('rejects a wrong expected binding before native', async () => {
+      ctx.request = new Request(`https://api.example.invalid${path}?view=draft&expectedWorkspaceId=other`);
+      const response = await read();
+      expect(response.status).to.equal(409);
+      expect(await readBody(response)).to.have.property('error', 'projectBindingChanged');
+      expect(createTransportStub).not.to.have.been.called;
+    });
+
+    it('discards the snapshot when the local binding changes during the read', async () => {
+      const brand = makeBrandModel({ getSemrushSubWorkspaceId: () => 'moved-workspace' });
+      transport.getProject.callsFake(async () => {
+        ctx.dataAccess.Brand.findById.resolves(brand);
+        return payload;
+      });
+      const response = await read();
+      const body = await readBody(response);
+      expect(response.status).to.equal(409);
+      expect(body).to.have.property('error', 'projectBindingChanged');
+      expect(body).not.to.have.any.keys('target', 'settings');
+      expect(transport.getProject).to.have.been.calledOnce;
+    });
+
+    it('discards the snapshot when the exact mapping is tombstoned during the read', async () => {
+      ctx.dataAccess.BrandSemrushProject.allByBrandId.onSecondCall().resolves([]);
+      const response = await read();
+      expect(response.status).to.equal(404);
+      expect(await readBody(response)).to.have.property('error', 'projectReadNotFound');
+      expect(transport.getProject).to.have.been.calledOnce;
+    });
+
+    it('discards the snapshot if the organization workspace is cleared during the read', async () => {
+      ctx.dataAccess.Organization.findById.onSecondCall().resolves({
+        getId: () => READ_ORG,
+        getSemrushWorkspaceId: () => null,
+      });
+      const response = await read();
+      expect(response.status).to.equal(409);
+      expect(await readBody(response)).to.have.property('error', 'projectBindingChanged');
+      expect(transport.getProject).to.have.been.calledOnce;
+    });
+
+    it('discards the snapshot if organization access is revoked during the read', async () => {
+      accessControlHasAccessStub.onSecondCall().resolves(false);
+      const response = await read();
+      expect(response.status).to.equal(403);
+      expect(await readBody(response)).to.have.property('error', 'projectReadDenied');
+      expect(transport.getProject).to.have.been.calledOnce;
+    });
+
+    it('keeps selected promise-token exchange failure terminal without bearer fallback', async () => {
+      resolveSemrushImsTokenImpl = realResolveSemrushImsToken;
+      ctx.pathInfo.headers['x-promise-token'] = 'synthetic-expired-promise';
+      ctx.pathInfo.headers.authorization = 'Bearer synthetic-valid-ims';
+      const exchangeToken = sandbox.stub().rejects(new Error('synthetic exchange failure'));
+      const createImsClient = sandbox.stub(ImsPromiseClient, 'createFrom').returns({ exchangeToken });
+      const response = await read();
+      expect(response.status).to.equal(401);
+      expect(await readBody(response)).to.have.property('message', 'Invalid or expired promise token');
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+      expect(createImsClient).to.have.been.calledOnceWithExactly(
+        ctx,
+        ImsPromiseClient.CLIENT_TYPE.CONSUMER,
+        { pair: undefined },
+      );
+      expect(exchangeToken).to.have.been.calledOnceWithExactly('synthetic-expired-promise', false);
+      expect(exchangePromiseTokenStub).not.to.have.been.called;
+      expect(createTransportStub).not.to.have.been.called;
+      expect(transport.getProject).not.to.have.been.called;
+    });
+
+    it('keeps native configuration unavailable rather than misreporting local absence', async () => {
+      transport.getProject.rejects(new ProjectEngineApiError(500, 'GET', {
+        private: 'protected settings must not leak',
+      }));
+      const response = await read();
+      expect(response.status).to.equal(503);
+      expect(await readBody(response)).to.deep.equal({
+        error: 'projectReadUnavailable', message: 'Project configuration read unavailable',
+      });
+    });
+
+    [undefined, 'http://project-read-native.example.invalid'].forEach((baseUrl) => {
+      it(`rejects missing/non-HTTPS native configuration (${baseUrl}) without a read`, async () => {
+        ctx.env = { SEMRUSH_PROJECTS_BASE_URL: baseUrl };
+        createTransportStub.callsFake(createRealSerenityTransport);
+        const response = await read();
+        expect(response.status).to.equal(503);
+        expect(response.headers.get('cache-control')).to.equal('no-store');
+        expect(await readBody(response)).to.have.property('error', 'projectReadUnavailable');
+        expect(transport.getProject).not.to.have.been.called;
+      });
+    });
+
+    it('sends opaque native IDs encoded once through the existing SDK', async () => {
+      const workspaceId = 'workspace:child %1';
+      const projectId = 'project %2Fname';
+      const nativeOrigin = 'https://project-read-native.example.invalid';
+      const encodedProjectId = encodeURIComponent(projectId);
+      ctx.env = { SEMRUSH_PROJECTS_BASE_URL: nativeOrigin };
+      ctx.params.serenityProjectId = encodedProjectId;
+      ctx.request = new Request(
+        `https://api.example.invalid${path.replace(READ_PROJECT, encodedProjectId)}?view=draft&expectedWorkspaceId=${encodeURIComponent(workspaceId)}`,
+      );
+      ctx.dataAccess.Brand.findById.resolves(makeBrandModel({
+        getSemrushSubWorkspaceId: () => workspaceId,
+      }));
+      ctx.dataAccess.BrandSemrushProject.allByBrandId.resolves([{
+        ...mapping, getSemrushProjectId: () => projectId,
+      }]);
+      payload.id = projectId;
+      createTransportStub.callsFake(createRealSerenityTransport);
+      const interceptor = nock(nativeOrigin, {
+        reqheaders: { authorization: 'Bearer ims-token-123' },
+      }).get(`/enterprise/projects/api/v1/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodedProjectId}`)
+        .query({ draft: 'true', type: 'ai' });
+      const scope = interceptor.reply(200, payload);
+      try {
+        const response = await read();
+        expect(response.status).to.equal(200);
+        const body = await readBody(response);
+        expect(body.target).to.include({ workspaceId, semrushProjectId: projectId });
+        expect(scope.isDone()).to.equal(true);
+      } finally {
+        nock.removeInterceptor(interceptor);
+      }
+    });
+
+    it('serves real local HTTP through the controller and existing native SDK for both views', async () => {
+      const nativeOrigin = 'https://project-read-native.example.invalid';
+      ctx.env = { SEMRUSH_PROJECTS_BASE_URL: nativeOrigin };
+      createTransportStub.callsFake(createRealSerenityTransport);
+      const nativePath = `/enterprise/projects/api/v1/workspaces/${READ_WORKSPACE}/projects/${READ_PROJECT}`;
+      const interceptors = ['draft', 'published'].map((view) => nock(nativeOrigin, {
+        reqheaders: { authorization: 'Bearer ims-token-123' },
+      }).get(nativePath).query({ draft: String(view === 'draft'), type: 'ai' }));
+      const scopes = interceptors.map((interceptor) => interceptor.reply(200, payload));
+      const controller = SerenityController(ctx, log, ctx.env);
+      let origin;
+      const server = createServer(async (request, response) => {
+        const url = new URL(request.url, origin);
+        if (request.method !== 'GET' || url.pathname !== path) {
+          response.writeHead(404);
+          response.end();
+          return;
+        }
+        ctx.request = new Request(url.href);
+        ctx.pathInfo.headers = request.headers;
+        const result = await controller.getProjectConfiguration(ctx);
+        response.writeHead(result.status, Object.fromEntries(result.headers));
+        response.end(await result.text());
+      });
+      try {
+        await new Promise((resolve) => {
+          server.listen(0, '127.0.0.1', resolve);
+        });
+        origin = `http://127.0.0.1:${server.address().port}`;
+        for (const view of ['draft', 'published']) {
+          // eslint-disable-next-line no-await-in-loop
+          const response = await fetch(`${origin}${path}?view=${view}&expectedWorkspaceId=${READ_WORKSPACE}`, {
+            headers: { authorization: 'Bearer ims-token-123' },
+          });
+          expect(response.status).to.equal(200);
+          expect(response.headers.get('cache-control')).to.equal('no-store');
+          // eslint-disable-next-line no-await-in-loop
+          const body = await response.json();
+          expect(body).to.include({ source: 'semrush', view });
+          expect(body.target).to.deep.equal({
+            organizationId: READ_ORG,
+            brandId: READ_BRAND,
+            workspaceId: READ_WORKSPACE,
+            semrushProjectId: READ_PROJECT,
+          });
+          expect(body.settings.primaryUrl).to.equal('https://example.com/nested');
+        }
+        expect(scopes.every((scope) => scope.isDone())).to.equal(true);
+        expect(createTransportStub).to.have.been.calledTwice;
+        expect(createAndEnqueueJobStub).not.to.have.been.called;
+      } finally {
+        interceptors.forEach((interceptor) => nock.removeInterceptor(interceptor));
+        server.closeAllConnections();
+        await new Promise((resolve, reject) => {
+          server.close((error) => {
+            if (error) {
+              reject(error);
+            } else {
+              resolve();
+            }
+          });
+        });
+      }
+    });
+  });
 
   describe('starter recovery', () => {
     const siteId = '44444444-4444-4444-8444-444444444444';

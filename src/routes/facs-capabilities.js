@@ -980,6 +980,7 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/jobs/:jobId': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/jobs/:jobId': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/projects/:serenityProjectId/configuration': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation/jobs/:jobId': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/:geoTargetId/:languageCode': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/projects': 'llmo/can_view',
@@ -1567,7 +1568,8 @@ const routeFacsCapabilities = {
     // resources. The enclosing :brandId is the FACS resource for these routes.
     'semrushPromptId', 'geoTargetId', 'languageCode', 'tagId',
     // WP 1 project routes: the Semrush project ID, not FACS `projectId`; FACS authorizes
-    // these routes through the enclosing :brandId.
+    // these routes through the enclosing :brandId; the project configuration read
+    // additionally runs authorizeExactProjectRead (owned live mapping + local binding).
     'serenityProjectId',
     // SEO read surface operation selector (filters, portfolio, trends, ...) - a route verb
     // from a fixed allowlist, not an entity. The enclosing :brandId is the FACS resource.

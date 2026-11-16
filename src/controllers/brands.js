@@ -2648,7 +2648,8 @@ function BrandsController(ctx, log, env) {
    * out here before calling {@link buildBrandMarketsResponse}, which is a
    * pure builder with no DB-read/soft-delete concern of its own.
    *
-   * @returns {Promise<Response>} `{ markets: [{ region, languageCode, geoTargetId }] }`.
+   * @returns {Promise<Response>}
+   * `{ markets: [{ region, languageCode, geoTargetId, semrushProjectId }] }`.
    */
   const listBrandMarketsForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
@@ -2693,7 +2694,9 @@ function BrandsController(ctx, log, env) {
       // (buildBrandMarketsResponse's JSDoc return type, unlike the untyped/`any`
       // values other ok(...) call sites in this file pass) fails `tsc` strict
       // type-check. Byte-for-byte identical response.
-      return createResponse(buildBrandMarketsResponse(liveRows, log, { brandId }), 200);
+      return createResponse(buildBrandMarketsResponse(liveRows, log, {
+        brandId, includeProjectId: true,
+      }), 200);
     } catch (error) {
       log.error(`Error getting markets for brand ${brandId} in organization ${spaceCatId}:`, error);
       return createErrorResponse(error, reqCtxOf(context));

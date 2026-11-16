@@ -41,6 +41,7 @@ import { ensureFetchResponseWrapper } from './support/ensure-fetch-response-wrap
 import { brandClaimsHeadResponseWrapper } from './support/brand-claims-head-response-wrapper.js';
 import facsWrapper from './support/facs-wrapper.js';
 import { serenityCsvImportReportBodyLimit } from './support/serenity-csv-import-report-body-limit.js';
+import { projectConfigurationNoStore } from './support/serenity/project-read.js';
 
 import dataAccess from './support/data-access.js';
 import sqs from './support/sqs.js';
@@ -594,6 +595,7 @@ export const main = wrappedMain
   .with(helixStatus)
   // Normalize this HEAD route even when an auth/FACS wrapper returns before its controller.
   .with(brandClaimsHeadResponseWrapper)
+  .with(projectConfigurationNoStore)
   .with(workspaceManagementResponseWrapper)
   // OUTERMOST wrapper (runs LAST on the response path, just before helix-universal's
   // AWS Lambda adapter serializes the response). Guarantees the response reaching

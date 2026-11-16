@@ -612,6 +612,20 @@ describe('Index Tests', () => {
     expect(context.dataAccess.Audit.findBySiteIdAndAuditTypeAndAuditedAt).to.have.been.calledOnce;
   });
 
+  it('sets no-store when project configuration is rejected before its controller', async () => {
+    const path = '/v2/orgs/invalid-org/brands/ab111111-1111-4111-b111-111111111111/serenity/projects/opaque-project/configuration';
+    context.pathInfo.suffix = path;
+    request = new Request(`${baseUrl}${path}?view=draft&expectedWorkspaceId=child-workspace`, {
+      headers: { 'x-api-key': apiKey },
+    });
+    const response = await main(request, context);
+    expect(response.status).to.equal(400);
+    expect(response.headers.get('cache-control')).to.equal('no-store');
+    expect(response.headers.get('x-error')).to.equal(
+      'Organization Id (spaceCatId) is invalid. Please provide a valid UUID.',
+    );
+  });
+
   it('wires readOnlyAdminWrapper with routeCapabilities and internalRoutes', async () => {
     let capturedOpts;
     const { main: testMain } = await esmock('../src/index.js', {
@@ -623,6 +637,7 @@ describe('Index Tests', () => {
         s2sAuthWrapper: s2sAuthWrapperStub,
       },
     });
+
     // Trigger a request so the chain initialises (top-level .with() runs at import time,
     // but we confirm capturedOpts was populated by the module load)
     expect(capturedOpts, 'readOnlyAdminWrapper must receive an options object').to.be.an('object');

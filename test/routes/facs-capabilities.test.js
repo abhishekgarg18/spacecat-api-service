@@ -92,6 +92,30 @@ function loadAllDeclaredRouteParams(discoveryRoutes = SITE_BRAND_DISCOVERY_ROUTE
  * product maps. The invariant applies once for the union, not per product.
  */
 describe('routeFacsCapabilities', () => {
+  it('resolves exact project configuration to the primary brand, not a vendor project grant', () => {
+    const route = 'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/projects/:serenityProjectId/configuration';
+    const brandId = 'ab111111-1111-4111-b111-111111111111';
+    const context = {
+      pathInfo: {
+        method: 'GET',
+        suffix: `/v2/orgs/11111111-1111-4111-b111-111111111111/brands/${brandId}/serenity/projects/opaque-project/configuration`,
+      },
+    };
+    const routes = routeFacsCapabilities.PRODUCTS_ROUTES.LLMO;
+    expect(findMatchedRouteKey(context, routes)).to.equal(route);
+    expect(routes[route]).to.equal('llmo/can_view');
+    expect(routeFacsCapabilities.INTERNAL_ROUTES).not.to.include(route);
+    expect(routeFacsCapabilities.FACS_NON_RESOURCE_PARAMS).to.include('serenityProjectId');
+    expect(resolveFacsResource({
+      productCode: 'LLMO',
+      routePattern: route,
+      params: extractRouteParams(context, routes),
+      aliasLookupsPerProduct: buildAliasLookupsPerProduct(
+        routeFacsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES,
+      ),
+    })).to.deep.equal({ resourceType: 'brand', resourceId: brandId, source: 'param' });
+  });
+
   it('classifies every site-scoped Claims/impact-highlights brand-data route with explicit selector precedence', () => {
     const claimsReads = [...loadAllDeclaredRoutes()].filter(
       (route) => /^(?:GET|POST) \/sites\/:siteId\/llmo\/(brand-claims(?:\/weeks|\/dismissals)?|impact-highlights)$/.test(route),

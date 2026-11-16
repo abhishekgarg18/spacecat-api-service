@@ -579,6 +579,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
   const deletedProject = 'it-brand-markets-deleted-de';
   const unknownProject = 'it-brand-claims-responses-unmapped';
   const india = { geoTargetId: 2356, languageCode: 'en', region: 'IN' };
+  const greatBritain = { geoTargetId: 2826, languageCode: 'en', region: 'GB' };
   const usa = { geoTargetId: 2840, languageCode: 'en', region: 'US' };
   const execution = (projectId, prompt) => ({
     project_id: projectId,
@@ -720,9 +721,9 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
       runIds: [runId],
       markets: [{ ...usa, runIds: [runId] }],
     });
-    expect(calls).to.have.length(3);
+    expect(calls).to.have.length(4);
     expect(calls.map(({ body }) => body.project_id).filter(Boolean))
-      .to.have.members([indiaProject, usaProject]);
+      .to.have.members([indiaProject, 'it-brand-markets-live-gb', usaProject]);
     expect(calls.every(({ url }) => url === enterpriseDataUrl)).to.equal(true);
     expect(tokenCalls).to.equal(1);
     expect(cache.read).not.to.have.been.called;
@@ -744,8 +745,17 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
       `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/markets`,
     );
     expect(markets.status).to.equal(200);
-    expect(markets.body.markets).to.have.deep.members([india, usa]);
-    expect([india, usa]).to.deep.equal([...markets.body.markets].reverse());
+    expect(markets.body.markets).to.have.deep.members([
+      { ...india, semrushProjectId: indiaProject },
+      { ...greatBritain, semrushProjectId: 'it-brand-markets-live-gb' },
+      { ...usa, semrushProjectId: usaProject },
+    ]);
+    const marketLocales = markets.body.markets.map(
+      ({ geoTargetId, languageCode, region }) => ({ geoTargetId, languageCode, region }),
+    );
+    expect([india, usa]).to.deep.equal(
+      marketLocales.filter(({ region }) => region !== 'GB').reverse(),
+    );
     expect(calls).to.have.length(0);
 
     const pages = [];
@@ -766,7 +776,7 @@ describe('Brand Claims brand-wide response feed through HTTP and PostgreSQL', ()
         nextOffset: offset + pageSize >= rows.length ? null : offset + pageSize,
       });
       expect(response.body.slice).to.deep.equal({
-        scope: 'brand', date, model: 'search-gpt', models: ['search-gpt'], markets: markets.body.markets,
+        scope: 'brand', date, model: 'search-gpt', models: ['search-gpt'], markets: marketLocales,
       });
       expect(response.body.data.map((row) => row.projectId)).to.deep.equal(
         rows.slice(offset, offset + pageSize).map((row) => row.project_id),

@@ -49,7 +49,8 @@ const WORKSPACE = '22222222-3333-4444-5555-666666666666';
 const SITE = '33333333-4444-5555-6666-777777777777';
 
 function fakeContext({
-  params = {}, data = undefined, query = {}, projectId = 'proj-1',
+  params = {}, data = undefined, query = {}, projectId = 'proj-1', subworkspaceId = WORKSPACE,
+  requestPath = '/serenity',
 } = {}) {
   // Build a request.url from `query` so handlers that read params via extractQuery
   // (the ElementsController endpoints) see them. Handlers that read ctx.query
@@ -57,7 +58,7 @@ function fakeContext({
   const search = new URLSearchParams(query).toString();
   return {
     env: {},
-    request: { url: `https://api.example.com/serenity${search ? `?${search}` : ''}` },
+    request: { url: `https://api.example.com${requestPath}${search ? `?${search}` : ''}` },
     pathInfo: { headers: { authorization: 'Bearer ims-token' } },
     // getScopes → admin so the REAL AccessControlUtil inside loadJobScopedToCaller
     // (the #3232 fail-closed site-ownership check; not the esmock-mocked instance the
@@ -79,7 +80,7 @@ function fakeContext({
           getId: () => BRAND,
           getName: () => 'Test Brand',
           getOrganizationId: () => ORG,
-          getSemrushSubWorkspaceId: () => WORKSPACE,
+          getSemrushSubWorkspaceId: () => subworkspaceId,
           setSemrushSubWorkspaceId: sinon.stub(),
           setStatus: sinon.stub(),
           save: sinon.stub().resolves(),
@@ -90,7 +91,17 @@ function fakeContext({
           rpc: sinon.stub().resolves({
             data: [{ matched: true, changed: true }], error: null,
           }),
-          from: () => ({
+          from: (table) => (table === 'brand_to_semrush_projects' ? {
+            // Live mapping read of the WP 1 project path (findLiveProjectRow).
+            select() { return this; },
+            eq() { return this; },
+            is() { return this; },
+            then(resolve) {
+              return Promise.resolve({
+                data: [{ semrush_project_id: projectId }], error: null,
+              }).then(resolve);
+            },
+          } : {
             select: () => ({
               eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
             }),
@@ -105,6 +116,7 @@ function fakeContext({
         allByBrandId: () => Promise.resolve([{
           getBrandId: () => BRAND,
           getSemrushProjectId: () => projectId,
+          getDeletedAt: () => null,
           getGeoTargetId: () => 2840,
           getLanguageCode: () => 'en',
         }]),
@@ -137,6 +149,21 @@ async function readJsonBody(response) {
  * is 204 no-body).
  */
 const FIXTURES = {
+  getSerenityProjectConfiguration: {
+    expectedStatus: 200,
+    controllerMethod: 'getProjectConfiguration',
+    mode: 'subworkspace',
+    subworkspaceId: WORKSPACE,
+    params: { serenityProjectId: 'proj-1' },
+    requestPath: `/v2/orgs/${ORG}/brands/${BRAND}/serenity/projects/proj-1/configuration`,
+    query: { view: 'draft', expectedWorkspaceId: WORKSPACE },
+    projectResult: {
+      id: 'proj-1',
+      name: 'Synthetic configuration schema fixture',
+      is_paused: false,
+      settings: { ai: {} },
+    },
+  },
   listSerenityBrandPresencePrompts: {
     expectedStatus: 200,
     usesElementsController: true,
@@ -2069,6 +2096,7 @@ function activateFixture(fixture, { rejectElementsService = false } = {}) {
         settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } },
       }],
     }),
+    getProject: sinon.stub().callsFake(() => Promise.resolve(fixture.projectResult)),
   };
   activeFixtureState = {
     fixture, handlerStubs, elementsServiceStubs, transportStubs,
@@ -2964,6 +2992,8 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         params: fx.params || {},
         data: fx.data,
         query: fx.query || {},
+        subworkspaceId: fx.subworkspaceId,
+        requestPath: fx.requestPath,
       });
       if (fx.promiseToken) {
         ctx.pathInfo.headers['x-promise-token'] = fx.promiseToken;

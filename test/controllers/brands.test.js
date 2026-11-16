@@ -7352,15 +7352,17 @@ describe('Brands Controller', () => {
 
   describe('listBrandMarketsForOrg', () => {
     const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    const PROJECT_ID = '66666666-1111-2222-3333-444444444444';
 
     function makeMarketRow({
-      geoTargetId, languageCode, deletedAt = null,
+      geoTargetId, languageCode, deletedAt = null, semrushProjectId = PROJECT_ID,
     }) {
       return {
         getGeoTargetId: () => geoTargetId,
         getLanguageCode: () => languageCode,
         getDeletedAt: () => deletedAt,
         getBrandId: () => BRAND_UUID,
+        getSemrushProjectId: () => semrushProjectId,
       };
     }
 
@@ -7394,7 +7396,9 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(200);
       const body = await response.json();
       expect(body).to.deep.equal({
-        markets: [{ region: 'IN', languageCode: 'en', geoTargetId: 2356 }],
+        markets: [{
+          region: 'IN', languageCode: 'en', geoTargetId: 2356, semrushProjectId: PROJECT_ID,
+        }],
       });
       expect(mockDataAccess.BrandSemrushProject.allByBrandId).to.have.been.calledWith(BRAND_UUID);
     });
@@ -7430,7 +7434,9 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(200);
       const body = await response.json();
       expect(body).to.deep.equal({
-        markets: [{ region: 'IN', languageCode: 'en', geoTargetId: 2356 }],
+        markets: [{
+          region: 'IN', languageCode: 'en', geoTargetId: 2356, semrushProjectId: PROJECT_ID,
+        }],
       });
     });
 
@@ -7504,6 +7510,7 @@ describe('Brands Controller', () => {
         dataAccess: mockDataAccess,
       });
       expect(response.status).to.equal(404);
+      expect(mockDataAccess.BrandSemrushProject.allByBrandId).not.to.have.been.called;
     });
 
     it('returns 403 when user lacks access', async () => {
@@ -7527,6 +7534,8 @@ describe('Brands Controller', () => {
         dataAccess: mockDataAccess,
       });
       expect(response.status).to.equal(403);
+      expect(mockDataAccess.services.postgrestClient.from).not.to.have.been.called;
+      expect(mockDataAccess.BrandSemrushProject.allByBrandId).not.to.have.been.called;
     });
 
     it('returns 500 when storage throws', async () => {

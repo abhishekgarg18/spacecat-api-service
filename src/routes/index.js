@@ -297,6 +297,7 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/jobs/:jobId': serenityController.getPromptsJobStatus,
     'PATCH /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/:semrushPromptId': serenityController.updatePrompt,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets': serenityController.listMarkets,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/projects/:serenityProjectId/configuration': serenityController.getProjectConfiguration,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets': serenityController.createMarket,
     'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/default': serenityController.setDefaultMarket,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation': serenityController.recoverSemrushMarketGeneration,

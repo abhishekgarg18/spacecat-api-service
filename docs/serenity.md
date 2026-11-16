@@ -207,8 +207,11 @@ The selected models, inclusive date bounds, and stable
 over markets or re-sort rows by market. `page.rowCount` is the brand-total upstream
 count; offsets and `nextOffset` remain in that global ordering.
 `slice` is `{scope: 'brand', date, model, markets}`, with model codes joined by commas
-(`search-gpt` by default) and optional `prompt` only when supplied, with the same
-live owned market values and order as `GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets`.
+(`search-gpt` by default) and optional `prompt` only when supplied. Its `markets`
+preserves the live owned locale values and order from
+`GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets`, projected to
+`{geoTargetId, languageCode, region}`. Discovery additionally exposes
+`semrushProjectId`; Claims slice market entries remain locale-only.
 Each row adds `market: {geoTargetId, languageCode, region}` or `market: null` when
 its project is unknown, deleted, or not a live owned mapping. Such rows remain in
 the v1 feed and count. V2 brand mode counts and pages only live mapped projects in

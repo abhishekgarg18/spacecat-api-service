@@ -22,7 +22,17 @@ import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import { createWriterDataAccess, createWriterPostgrestClient } from '../support/data-access.js';
 
 import { createSerenityTransport, redactUpstreamMessage } from '../support/serenity/rest-transport.js';
-import { scopeBrandProjectTransport, validateProjectWorkspace } from '../support/serenity/project-workspace.js';
+import {
+  resolveProjectWorkspaceId, scopeBrandProjectTransport, validateProjectWorkspace,
+} from '../support/serenity/project-workspace.js';
+import {
+  authorizeExactProjectRead,
+  parseProjectReadRequest,
+  ProjectReadError,
+  projectReadAdmissionError,
+  projectReadWorkspaceError,
+  readExactProjectConfiguration,
+} from '../support/serenity/project-read.js';
 import {
   ERROR_CODES, isSemrushTransportError, unwrapTransportCause,
 } from '../support/serenity/errors.js';
@@ -2008,6 +2018,68 @@ function SerenityController(context, log, env) {
     }
   };
 
+  const getProjectConfiguration = async (ctx) => {
+    let response;
+    try {
+      const { target: requested, view } = parseProjectReadRequest(ctx);
+      const imsToken = await resolveSemrushImsToken(ctx);
+      // Admit through the WP 1 project path (#503) with the once-decoded project ID, so a
+      // serenity_v2 brand resolves the workspace of this project's mapping row.
+      const admitCtx = {
+        ...ctx,
+        params: { ...ctx.params, serenityProjectId: requested.semrushProjectId },
+      };
+      const admit = async () => {
+        const auth = await authorize(admitCtx, { project: true });
+        if (auth.error) {
+          throw projectReadAdmissionError(auth.error.status);
+        }
+        if (!auth.brandUuid || !auth.organization) {
+          throw new ProjectReadError('internalServerError', 500, 'Authorized project scope unavailable');
+        }
+        // V2 never reads the legacy brand pointer; the workspace of this project's live mapping
+        // row (read fresh, filtered by project) is the binding.
+        const reloadWorkspace = auth.serenityV2
+          ? () => resolveProjectWorkspaceId(admitCtx, auth.brandUuid, {
+            projectId: requested.semrushProjectId,
+          })
+          : brandPointerReloader(ctx, auth.brandUuid);
+        return authorizeExactProjectRead(
+          ctx.dataAccess,
+          { ...requested, brandId: auth.brandUuid },
+          {
+            reloadWorkspace,
+            parentWorkspaceId: auth.organization.getSemrushWorkspaceId(),
+          },
+        );
+      };
+      const target = await admit();
+      let transport;
+      try {
+        transport = await buildTransport(admitCtx, imsToken);
+      } catch (e) {
+        throw projectReadWorkspaceError(e);
+      }
+      const snapshot = await readExactProjectConfiguration(transport, target, view);
+      await admit();
+      response = createResponse(snapshot, 200);
+    } catch (e) {
+      // Keep resolver/workspace-validation errors inside the closed read error enum; 401 keeps
+      // the generic upstream-authorization envelope like the native read.
+      const remap = e instanceof ErrorWithStatusCode && !(e instanceof ProjectReadError)
+        && [400, 403, 404, 409, 429, 503].includes(e.status);
+      const error = remap ? projectReadAdmissionError(e.status) : e;
+      if (error instanceof ProjectReadError) {
+        log.warn('serenity: exact project read rejected', {
+          error: error.code, status: error.status, requestId: ctx?.invocation?.id,
+        });
+      }
+      response = mapError(error, log, reqCtxOf(ctx));
+    }
+    response.headers.set('cache-control', 'no-store');
+    return response;
+  };
+
   /**
    * @typedef {{
    *   geoTargetId: number, languageCode: string|null, workspaceId: string,
@@ -3852,6 +3924,7 @@ function SerenityController(context, log, env) {
     listMarkets,
     setDefaultMarket,
     getMarket,
+    getProjectConfiguration,
     createMarket,
     deleteMarket,
     listProjects,

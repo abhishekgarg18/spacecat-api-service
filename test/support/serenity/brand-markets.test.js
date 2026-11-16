@@ -18,10 +18,11 @@ import { buildBrandMarketsResponse } from '../../../src/support/serenity/brand-m
 
 use(sinonChai);
 
-function makeRow({ geoTargetId, languageCode }) {
+function makeRow({ geoTargetId, languageCode, semrushProjectId }) {
   return {
     getGeoTargetId: () => geoTargetId,
     getLanguageCode: () => languageCode,
+    getSemrushProjectId: () => semrushProjectId,
   };
 }
 
@@ -56,6 +57,25 @@ describe('brand-markets.js — buildBrandMarketsResponse', () => {
         { region: 'GB', languageCode: 'en', geoTargetId: 2826 },
       ],
     });
+    expect(log.warn).not.to.have.been.called;
+  });
+
+  it('carries exact project IDs only when the discovery read opts in', () => {
+    const rows = [
+      makeRow({ geoTargetId: 2356, languageCode: 'en', semrushProjectId: 'project-in' }),
+      makeRow({ geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'project-us' }),
+    ];
+    const legacy = buildBrandMarketsResponse(rows, log);
+    const discovery = buildBrandMarketsResponse(rows, log, { includeProjectId: true });
+
+    expect(legacy.markets).to.deep.equal([
+      { region: 'IN', languageCode: 'en', geoTargetId: 2356 },
+      { region: 'US', languageCode: 'en', geoTargetId: 2840 },
+    ]);
+    expect(discovery.markets).to.deep.equal([
+      { ...legacy.markets[0], semrushProjectId: 'project-in' },
+      { ...legacy.markets[1], semrushProjectId: 'project-us' },
+    ]);
     expect(log.warn).not.to.have.been.called;
   });
 

@@ -25,8 +25,9 @@ import {
  * by the brand-markets suite via seedBrandMarketsFixture(), after that suite's
  * own resetPostgres().
  *
- * Three rows under BRAND_1:
+ * Four rows under BRAND_1 (the two live countries have different locale tuples):
  *  - a live whole-country row (India, geoTargetId 2356 = 2000 + ISO numeric 356)
+ *  - another live whole-country project (United Kingdom)
  *  - a soft-deleted row (deleted_at set) — must be excluded from the response
  *  - a live row whose geoTargetId is not a whole country (sub-national) — must
  *    be skipped rather than mislabeled
@@ -38,6 +39,14 @@ export const brandSemrushProjects = [
     brand_id: BRAND_1_ID,
     semrush_project_id: 'it-brand-markets-live-in',
     semrush_location_id: 2356,
+    language: 'en',
+    deleted_at: null,
+    updated_by: 'seed',
+  },
+  {
+    brand_id: BRAND_1_ID,
+    semrush_project_id: 'it-brand-markets-live-gb',
+    semrush_location_id: 2826,
     language: 'en',
     deleted_at: null,
     updated_by: 'seed',

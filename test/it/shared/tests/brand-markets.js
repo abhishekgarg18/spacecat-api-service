@@ -19,10 +19,9 @@ import {
  * Shared IT for GET /v2/orgs/:spaceCatId/brands/:brandId/markets — the S2S read
  * of a brand's Serenity markets straight from `brand_to_semrush_projects`.
  *
- * The seeded fixture (seed-data/brand-semrush-projects.js) gives BRAND_1 three
- * rows: a live whole-country market (India), a soft-deleted market, and a live
- * market whose geoTargetId is not a whole country. Only the first should ever
- * reach the response.
+ * The seeded fixture gives BRAND_1 two distinct live whole-country projects,
+ * a soft-deleted market, and a live non-country market. Only the two live
+ * whole-country projects should reach the response; locale uniqueness stays intact.
  *
  * @param {() => object} getHttpClient - Getter returning the initialized HTTP client
  * @param {() => Promise<void>} resetData - Truncates all data and re-seeds baseline
@@ -36,14 +35,19 @@ export default function brandMarketsTests(getHttpClient, resetData, seedFixture)
       await seedFixture();
     });
 
-    it('returns only the live whole-country market, excluding soft-deleted and non-country rows', async () => {
+    it('retains distinct live project identities, excluding soft-deleted and non-country rows', async () => {
       const http = getHttpClient();
       const res = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/markets`);
 
       expect(res.status).to.equal(200);
-      expect(res.body).to.deep.equal({
-        markets: [{ region: 'IN', languageCode: 'en', geoTargetId: 2356 }],
-      });
+      expect(res.body.markets).to.have.deep.members([
+        {
+          region: 'IN', languageCode: 'en', geoTargetId: 2356, semrushProjectId: 'it-brand-markets-live-in',
+        },
+        {
+          region: 'GB', languageCode: 'en', geoTargetId: 2826, semrushProjectId: 'it-brand-markets-live-gb',
+        },
+      ]);
     });
 
     it('user: returns 200 via the tenant-admission path (not the admin bypass)', async () => {
@@ -51,9 +55,14 @@ export default function brandMarketsTests(getHttpClient, resetData, seedFixture)
       const res = await http.user.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/markets`);
 
       expect(res.status).to.equal(200);
-      expect(res.body).to.deep.equal({
-        markets: [{ region: 'IN', languageCode: 'en', geoTargetId: 2356 }],
-      });
+      expect(res.body.markets).to.have.deep.members([
+        {
+          region: 'IN', languageCode: 'en', geoTargetId: 2356, semrushProjectId: 'it-brand-markets-live-in',
+        },
+        {
+          region: 'GB', languageCode: 'en', geoTargetId: 2826, semrushProjectId: 'it-brand-markets-live-gb',
+        },
+      ]);
     });
 
     it('returns an empty list for a brand with no mapping rows', async () => {
