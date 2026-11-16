@@ -1,3 +1,10 @@
+## [1.961.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.0...v1.961.1) (2026-11-16)
+
+
+### Bug Fixes
+
+* **url-utils:** deny extra trailing dots in isPublicHostname (LLMO-8164) ([#498](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/498)) ([52f3796](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/52f3796c27203a16259527f84a23e83b13156a6b)), closes [Adobe-AEM-Sites/spacecat-content-scraper#41](https://github.com/Adobe-AEM-Sites/spacecat-content-scraper/issues/41) [#78](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/78) [#78](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/78) [Adobe-AEM-Sites/spacecat-shared#78](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/78)
+
 # [1.961.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.960.0...v1.961.0) (2026-11-16)
 
 
