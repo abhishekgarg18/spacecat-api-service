@@ -1,0 +1,823 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.example.invalid/feature-flag-service/database-authority-fixtures.schema.json",
+  "title": "LLMO-9645 draft integration fixture format; not a new service wire protocol",
+  "$defs": {
+    "source": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository": {
+          "enum": [
+            "spacecat-api-service",
+            "mysticat-data-service"
+          ]
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "lines": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "repository",
+        "revision",
+        "path",
+        "sha256",
+        "lines"
+      ],
+      "additionalProperties": false
+    },
+    "invariant": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requirement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "requirement",
+        "sourceRefs"
+      ],
+      "additionalProperties": false
+    },
+    "path": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "preflight",
+            "final",
+            "compatibility",
+            "direct",
+            "qualification",
+            "grant",
+            "revocation",
+            "lifecycle",
+            "api"
+          ]
+        },
+        "entrypoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "invariants": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "entrypoint",
+        "sourceRef",
+        "invariants"
+      ],
+      "additionalProperties": false
+    },
+    "decision": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner": {
+          "const": "Aurelio via parent"
+        },
+        "status": {
+          "const": "decided_preserve_current_behavior"
+        },
+        "approvalReference": {
+          "type": "null"
+        },
+        "direction": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "status",
+        "approvalReference",
+        "direction"
+      ],
+      "additionalProperties": false
+    },
+    "witness": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+        },
+        "definition": {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Version"
+        },
+        "slot": {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Version"
+        },
+        "member": {
+          "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Version"
+        },
+        "qualification": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "brandCas": {
+          "type": "string",
+          "minLength": 1
+        },
+        "census": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "workspace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "slotPresent": {
+          "type": "boolean",
+          "description": "Presence of the particular assignment/choice slot represented by slot, independent of memberPresent."
+        },
+        "memberPresent": {
+          "type": "boolean",
+          "description": "Presence of the particular group-member link represented by member, independent of slotPresent."
+        }
+      },
+      "required": [
+        "generation",
+        "definition",
+        "slot",
+        "member",
+        "qualification",
+        "owner",
+        "brandCas",
+        "census",
+        "workspace",
+        "slotPresent",
+        "memberPresent"
+      ],
+      "additionalProperties": false
+    },
+    "expected": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "enum": [
+            "revalidate",
+            "serialized",
+            "rollback",
+            "retain",
+            "revoke",
+            "preserve",
+            "deny",
+            "unknown"
+          ]
+        },
+        "businessCommitted": {
+          "type": "boolean"
+        },
+        "configurationCommitted": {
+          "type": "boolean"
+        },
+        "entitlement": {
+          "enum": [
+            "unchanged",
+            "present",
+            "absent"
+          ]
+        },
+        "ledgerDelta": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "auditDelta": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "legacyRead": {
+          "const": false
+        }
+      },
+      "required": [
+        "outcome",
+        "businessCommitted",
+        "configurationCommitted",
+        "entitlement",
+        "ledgerDelta",
+        "auditDelta",
+        "legacyRead"
+      ],
+      "additionalProperties": false
+    },
+    "race": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "category": {
+          "enum": [
+            "dependency",
+            "serialization",
+            "rollback",
+            "final-state",
+            "lifecycle",
+            "compatibility",
+            "qualification",
+            "delivery",
+            "recovery",
+            "non-semantic"
+          ]
+        },
+        "invariants": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "requiresPolicyDecision": {
+          "const": false
+        },
+        "before": {
+          "$ref": "#/$defs/witness"
+        },
+        "after": {
+          "$ref": "#/$defs/witness"
+        },
+        "schedule": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "properties": {
+              "session": {
+                "enum": [
+                  "A",
+                  "B"
+                ]
+              },
+              "action": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "session",
+              "action"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "expected": {
+          "$ref": "#/$defs/expected"
+        },
+        "finalEligibility": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "invariants",
+        "requiresPolicyDecision",
+        "before",
+        "after",
+        "schedule",
+        "expected"
+      ],
+      "additionalProperties": false
+    },
+    "invariants": {
+      "type": "object",
+      "properties": {
+        "fixtureVersion": {
+          "const": "1"
+        },
+        "kind": {
+          "const": "invariants"
+        },
+        "ticket": {
+          "const": "LLMO-9645"
+        },
+        "status": {
+          "const": "draft_owner_preservation_mandate"
+        },
+        "activationAllowed": {
+          "const": false
+        },
+        "sqlEvidence": {
+          "type": "null"
+        },
+        "apiSourceParent": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "protectedGateScope": {
+          "type": "object",
+          "properties": {
+            "serenity": {
+              "const": "organization_and_brand"
+            },
+            "shared_primary_sites": {
+              "const": "organization_only"
+            }
+          },
+          "required": [
+            "serenity",
+            "shared_primary_sites"
+          ],
+          "additionalProperties": false
+        },
+        "ordinaryFlagsFullFeature": {
+          "const": true
+        },
+        "directTrustedSameOrgSharing": {
+          "const": "preserve_existing_exception"
+        },
+        "conditionalDependencySchedules": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          },
+          "minItems": 1
+        },
+        "invariants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/invariant"
+          },
+          "minItems": 1
+        },
+        "resourceBindings": {
+          "type": "object",
+          "properties": {
+            "org-A": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "org-B": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "brand-A": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "brand-B": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            },
+            "site-A": {
+              "$ref": "https://contracts.example.invalid/feature-flag-service/v1/schemas.json#/$defs/Id"
+            }
+          },
+          "required": [
+            "org-A",
+            "org-B",
+            "brand-A",
+            "brand-B",
+            "site-A"
+          ],
+          "additionalProperties": false
+        },
+        "sourceScan": {
+          "type": "object",
+          "properties": {
+            "literalLegacyFlagReaders": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "literalBrandWriters": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "limitation": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "literalLegacyFlagReaders",
+            "literalBrandWriters",
+            "limitation"
+          ],
+          "additionalProperties": false
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/path"
+          },
+          "minItems": 1
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decision"
+          },
+          "minItems": 1
+        },
+        "dependencyFamilies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "semanticMutations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "nonSemanticMutations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "lockProposal": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "engineering_proposal_requires_qualification"
+            },
+            "approved": {
+              "const": false
+            },
+            "runtimeEvidence": {
+              "type": "null"
+            },
+            "order": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "requirements": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "status",
+            "approved",
+            "runtimeEvidence",
+            "order",
+            "requirements"
+          ],
+          "additionalProperties": false
+        },
+        "deploymentOrder": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "requiredSqlGates": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "migrationSemantics": {
+          "type": "object",
+          "properties": {
+            "serenity": {
+              "const": "managed_boolean_brand_then_org_then_default_false"
+            },
+            "shared_primary_sites": {
+              "const": "managed_boolean_org_only_then_default_false"
+            },
+            "preserveAllExistingSerenityControls": {
+              "const": true
+            },
+            "controlMapping": {
+              "type": "object",
+              "properties": {
+                "on": {
+                  "const": "managed_set_true"
+                },
+                "off": {
+                  "const": "managed_set_false_not_reset"
+                },
+                "orgWriteLeavesBrandOverrides": {
+                  "const": true
+                },
+                "legacyTrueDoesNotEnrollCustomer": {
+                  "const": true
+                }
+              },
+              "required": [
+                "on",
+                "off",
+                "orgWriteLeavesBrandOverrides",
+                "legacyTrueDoesNotEnrollCustomer"
+              ],
+              "additionalProperties": false
+            },
+            "fixedBusinessStateSubstitution": {
+              "const": false
+            },
+            "permanentTargetingBanApproved": {
+              "const": false
+            },
+            "ordinaryFlagsFullFeature": {
+              "const": true
+            },
+            "futureAdvancedDependencies": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "serenity",
+            "shared_primary_sites",
+            "preserveAllExistingSerenityControls",
+            "controlMapping",
+            "fixedBusinessStateSubstitution",
+            "permanentTargetingBanApproved",
+            "ordinaryFlagsFullFeature",
+            "futureAdvancedDependencies"
+          ],
+          "additionalProperties": false
+        },
+        "parityHandoff": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "const": "LLMO-9974"
+            },
+            "url": {
+              "const": "https://jira.corp.adobe.com/browse/LLMO-9974"
+            },
+            "purpose": {
+              "type": "string",
+              "minLength": 1
+            },
+            "blockedBy": {
+              "const": [
+                "LLMO-9649",
+                "LLMO-9651"
+              ]
+            },
+            "blocks": {
+              "const": [
+                "LLMO-9673"
+              ]
+            },
+            "productionActivation": {
+              "const": "LLMO-9674"
+            },
+            "deployedStateVerified": {
+              "const": false
+            },
+            "devParityEvidence": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "ticket",
+            "url",
+            "purpose",
+            "blockedBy",
+            "blocks",
+            "productionActivation",
+            "deployedStateVerified",
+            "devParityEvidence"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "fixtureVersion",
+        "kind",
+        "ticket",
+        "status",
+        "activationAllowed",
+        "sqlEvidence",
+        "apiSourceParent",
+        "protectedGateScope",
+        "ordinaryFlagsFullFeature",
+        "directTrustedSameOrgSharing",
+        "conditionalDependencySchedules",
+        "sources",
+        "invariants",
+        "resourceBindings",
+        "sourceScan",
+        "paths",
+        "decisions",
+        "dependencyFamilies",
+        "semanticMutations",
+        "nonSemanticMutations",
+        "lockProposal",
+        "deploymentOrder",
+        "requiredSqlGates",
+        "migrationSemantics",
+        "parityHandoff"
+      ],
+      "additionalProperties": false
+    },
+    "races": {
+      "type": "object",
+      "properties": {
+        "fixtureVersion": {
+          "const": "1"
+        },
+        "kind": {
+          "const": "races"
+        },
+        "evidenceState": {
+          "const": "fixture_consistency_only_requires_real_two_session_sql"
+        },
+        "cases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/race"
+          },
+          "minItems": 1
+        },
+        "migrationParity": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/migrationParity"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "fixtureVersion",
+        "kind",
+        "evidenceState",
+        "cases",
+        "migrationParity"
+      ],
+      "additionalProperties": false
+    },
+    "migrationParity": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gate": {
+          "enum": [
+            "serenity",
+            "shared_primary_sites"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "organization",
+            "brand"
+          ]
+        },
+        "orgValue": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "brandValue": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "historicalOrgOnly": {
+          "type": "boolean"
+        },
+        "expectedValue": {
+          "type": "boolean"
+        },
+        "expectedSource": {
+          "enum": [
+            "brand",
+            "organization",
+            "default"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "gate",
+        "scope",
+        "orgValue",
+        "brandValue",
+        "historicalOrgOnly",
+        "expectedValue",
+        "expectedSource"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/invariants"
+    },
+    {
+      "$ref": "#/$defs/races"
+    }
+  ]
+}

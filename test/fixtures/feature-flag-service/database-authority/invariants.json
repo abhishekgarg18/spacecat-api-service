@@ -1,0 +1,705 @@
+{
+  "fixtureVersion": "1",
+  "kind": "invariants",
+  "ticket": "LLMO-9645",
+  "status": "draft_owner_preservation_mandate",
+  "activationAllowed": false,
+  "sqlEvidence": null,
+  "apiSourceParent": "07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1",
+  "protectedGateScope": {
+    "serenity": "organization_and_brand",
+    "shared_primary_sites": "organization_only"
+  },
+  "ordinaryFlagsFullFeature": true,
+  "directTrustedSameOrgSharing": "preserve_existing_exception",
+  "conditionalDependencySchedules": [
+    "admission-race-rule-or-order",
+    "admission-race-active-customer-choice",
+    "admission-race-self-service-scope",
+    "admission-race-group-positive",
+    "admission-race-group-negative-insert"
+  ],
+  "sources": [
+    {
+      "id": "resolved",
+      "repository": "mysticat-data-service",
+      "revision": "bf14577795e1087adac023c707e4b37c6503d8d9",
+      "path": "db/schema.sql",
+      "sha256": "01b8f1436d5dee38d095c3eb321e6a4df830bf16374c52c9984e822033d0d64f",
+      "lines": "1375,2672,3080-3416,4586-4634,15493-15529,20745-21100,24478-24519,25001-25114,26979-27036,153917-153994,154389"
+    },
+    {
+      "id": "admission-migration",
+      "repository": "mysticat-data-service",
+      "revision": "bf14577795e1087adac023c707e4b37c6503d8d9",
+      "path": "db/migrations/20261020160000_brand_primary_binding_admission.sql",
+      "sha256": "d08aa9825ba5ed44dd446dcde983d7e3271413bb335be1c11e567ae846e973b2",
+      "lines": "1-69,71-406,408-531"
+    },
+    {
+      "id": "brand24-migration",
+      "repository": "mysticat-data-service",
+      "revision": "bf14577795e1087adac023c707e4b37c6503d8d9",
+      "path": "db/migrations/20261104102131_brand24_entitlements.sql",
+      "sha256": "5921b844d559f7829442371ee71d493c8dd714f4d427893cb34cd8fd4d55eee7",
+      "lines": "1-224"
+    },
+    {
+      "id": "binding-tests",
+      "repository": "mysticat-data-service",
+      "revision": "bf14577795e1087adac023c707e4b37c6503d8d9",
+      "path": "tests/integration/shared_primary_site/test_binding_admission.py",
+      "sha256": "100cce96e979f41fb52bed19fd92e16b8ab900391f3bc1c30570fb588f8a7291",
+      "lines": "650-1039,1706-1898,1958-2153"
+    },
+    {
+      "id": "brand24-tests",
+      "repository": "mysticat-data-service",
+      "revision": "bf14577795e1087adac023c707e4b37c6503d8d9",
+      "path": "tests/api/test_brand24_entitlements.py",
+      "sha256": "8e0b8563f39e2904db9d3b0196755cfb63b34c1ef7b9e999a4ab0c8b600b608d",
+      "lines": "93-151,176-223,265-446"
+    },
+    {
+      "id": "core-locks",
+      "repository": "mysticat-data-service",
+      "revision": "bf14577795e1087adac023c707e4b37c6503d8d9",
+      "path": "docs/feature-flags/README.md",
+      "sha256": "1116c2eca7fdc781b5974e26e85f56b3feb3380f0ac94eaa1f687c58d090b60d",
+      "lines": "237-286"
+    },
+    {
+      "id": "api-adapter",
+      "repository": "spacecat-api-service",
+      "revision": "07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1",
+      "path": "src/support/primary-site-admission.js",
+      "sha256": "44c6e0e3739830a0b81b3228029197836d3c2450c70ea6216474cdfb5e9f4928",
+      "lines": "15-30,119-174"
+    },
+    {
+      "id": "api-bindings",
+      "repository": "spacecat-api-service",
+      "revision": "07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1",
+      "path": "src/support/brands-storage.js",
+      "sha256": "6f154a47971081e265a19f6a47490bac5ef9f4c6cd7760ccc9a0eca7702fe59c",
+      "lines": "131,1094,2649-2697,3641,3996,4398,4508"
+    },
+    {
+      "id": "api-provision",
+      "repository": "spacecat-api-service",
+      "revision": "07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1",
+      "path": "src/support/serenity/handlers/provision-workspace-job.js",
+      "sha256": "56f0739a0a539480e117caf8d153ea8fb40cd580960b7bcfbaf48320c26f1ee1",
+      "lines": "703-743"
+    },
+    {
+      "id": "api-brand24",
+      "repository": "spacecat-api-service",
+      "revision": "07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1",
+      "path": "src/support/slack/commands/onboard-brand24.js",
+      "sha256": "6fa5e50c08f8a02328d9cc14af25f66c41ea47208fcbff3a5da9570a19ae32cb",
+      "lines": "98-137"
+    },
+    {
+      "id": "api-safety",
+      "repository": "spacecat-api-service",
+      "revision": "07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1",
+      "path": "src/controllers/market-discovery.js",
+      "sha256": "1589cefef40830159fcc7168988944340b92be38144613210864cb1b5af09130",
+      "lines": "149-193"
+    },
+    {
+      "id": "legacy-scope-resolver",
+      "repository": "spacecat-api-service",
+      "revision": "07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1",
+      "path": "src/support/feature-flags-storage.js",
+      "sha256": "4929e6df4cf411754b4ef01b01a9a5506cff81ee08bc8273d6356f8b329e8ee5",
+      "lines": "145-166"
+    },
+    {
+      "id": "legacy-scope-tests",
+      "repository": "spacecat-api-service",
+      "revision": "07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1",
+      "path": "test/support/feature-flags-storage.test.js",
+      "sha256": "b5e675e3a6beb5f881955443e82f4c501fc0def3742a596f089c627cce93397d",
+      "lines": "604-632"
+    },
+    {
+      "id": "serenity-reader",
+      "repository": "spacecat-api-service",
+      "revision": "07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1",
+      "path": "src/support/serenity/serenity-active.js",
+      "sha256": "025ef2ed70678115dfaa5f775473ef0ca3ee389f3e834434e8e04cec68d447a6",
+      "lines": "276-313"
+    }
+  ],
+  "invariants": [
+    {
+      "id": "tenant",
+      "owner": "API/MDS",
+      "requirement": "Exact owner pair and site organization; no brand-to-current-org remap or public token claim as authority.",
+      "sourceRefs": [
+        "resolved",
+        "api-adapter"
+      ]
+    },
+    {
+      "id": "request-cas",
+      "owner": "API/MDS",
+      "requirement": "READ COMMITTED, exact updated_at CAS, active-site requirement, operation/metadata allowlists, no skip_updated_at.",
+      "sourceRefs": [
+        "resolved",
+        "admission-migration"
+      ]
+    },
+    {
+      "id": "advisory-admission",
+      "owner": "API/MDS",
+      "requirement": "Pre-vendor admission is a point-in-time check, not a reservation or final commit authorization.",
+      "sourceRefs": [
+        "api-adapter",
+        "api-provision",
+        "admission-migration"
+      ]
+    },
+    {
+      "id": "qualification",
+      "owner": "Business/MDS",
+      "requirement": "Latest database publication_order, exact revision, irreversible revocation; no timestamp/commit-order or older-row fallback.",
+      "sourceRefs": [
+        "resolved",
+        "admission-migration",
+        "binding-tests"
+      ]
+    },
+    {
+      "id": "census",
+      "owner": "Business/MDS",
+      "requirement": "Exact nondeleted owner census including pending and existing candidate; fence first owner insertion and publication phantoms.",
+      "sourceRefs": [
+        "resolved",
+        "binding-tests"
+      ]
+    },
+    {
+      "id": "workloads",
+      "owner": "Business",
+      "requirement": "Per-owner weekly/daily/manual/queued/retry dispositions disabled/drained/not_applicable with evidence; no invented approvals.",
+      "sourceRefs": [
+        "resolved",
+        "binding-tests"
+      ]
+    },
+    {
+      "id": "workspace",
+      "owner": "Business/MDS",
+      "requirement": "Nonempty organization workspace and distinct non-root brand workspaces; preserve only the existing candidate provisioning-stage exception.",
+      "sourceRefs": [
+        "resolved",
+        "binding-tests"
+      ]
+    },
+    {
+      "id": "compatibility",
+      "owner": "Business/API/MDS",
+      "requirement": "Unchanged bindings, valid clears/deletes/disconnects and existing provisioning/restoration conditions retain their current scope.",
+      "sourceRefs": [
+        "resolved",
+        "binding-tests",
+        "api-bindings"
+      ]
+    },
+    {
+      "id": "direct-scope",
+      "owner": "API/MDS/business",
+      "requirement": "Preserve the explicit existing trusted same-org sharing exception under unchanged business behavior; it is not an additional approval blocker or permission for API customers.",
+      "sourceRefs": [
+        "binding-tests",
+        "admission-migration"
+      ]
+    },
+    {
+      "id": "new-only",
+      "owner": "API/MDS/migration",
+      "requirement": "New authority never reads/vetoes/falls back to/mirrors legacy truth. Reader and value migrate together; no force overwrite.",
+      "sourceRefs": [
+        "api-adapter",
+        "core-locks"
+      ]
+    },
+    {
+      "id": "complete-dependencies",
+      "owner": "API/MDS",
+      "requirement": "Current generation, kill/default/rules, applicable live and absent slots/groups, ownership/CAS/qualification/workspace and required write-policy dependencies.",
+      "sourceRefs": [
+        "resolved",
+        "core-locks"
+      ]
+    },
+    {
+      "id": "absence",
+      "owner": "MDS",
+      "requirement": "Persistent exact slot/member absence keys, uniqueness and permanent versions including negative membership and away-and-back changes.",
+      "sourceRefs": [
+        "resolved",
+        "core-locks"
+      ]
+    },
+    {
+      "id": "same-commit",
+      "owner": "MDS",
+      "requirement": "Resolve approved bounded eligibility or revalidate trusted complete dependencies and hold locks through one business commit; never trust a request Boolean/unchecked ETag.",
+      "sourceRefs": [
+        "resolved",
+        "core-locks"
+      ]
+    },
+    {
+      "id": "brand24-explicit",
+      "owner": "API/MDS",
+      "requirement": "Grant explicitly only under current eligible nondeleted brand; idempotent revoke may address a deleted brand still in the exact org.",
+      "sourceRefs": [
+        "brand24-migration",
+        "brand24-tests",
+        "api-brand24",
+        "legacy-scope-resolver",
+        "legacy-scope-tests",
+        "serenity-reader"
+      ]
+    },
+    {
+      "id": "brand24-final",
+      "owner": "MDS",
+      "requirement": "Deferred final-state revocation is atomic with applicable mutation; same-tx true replacement differs from two committed off/on transactions.",
+      "sourceRefs": [
+        "brand24-migration",
+        "brand24-tests"
+      ]
+    },
+    {
+      "id": "no-auto-restore",
+      "owner": "API/MDS",
+      "requirement": "Eligibility enable/re-enable never creates a deleted entitlement; preserve brand24_project_id and unrelated brand data.",
+      "sourceRefs": [
+        "brand24-tests",
+        "api-brand24"
+      ]
+    },
+    {
+      "id": "lifecycle",
+      "owner": "MDS",
+      "requirement": "Hard delete and owner move remove only old live links with atomic exact tombstone/audit; no transfer, NULL widening, history FK blocker or move-back resurrection.",
+      "sourceRefs": [
+        "resolved",
+        "core-locks"
+      ]
+    },
+    {
+      "id": "move",
+      "owner": "MDS/business",
+      "requirement": "Old-pair cleanup precedes owner update; evaluate existing Brand24 entitlement against destination new state while preserving unrelated business co-movement.",
+      "sourceRefs": [
+        "resolved",
+        "brand24-tests",
+        "core-locks"
+      ]
+    },
+    {
+      "id": "least-privilege",
+      "owner": "API/MDS",
+      "requirement": "Real API tenant/operator auth; ordinary existing trusted SQL roles, PUBLIC/anon privileged EXECUTE revokes and safe SQL, no dedicated signer/deployment gate.",
+      "sourceRefs": [
+        "admission-migration",
+        "brand24-migration",
+        "core-locks"
+      ]
+    },
+    {
+      "id": "failure",
+      "owner": "API/MDS",
+      "requirement": "Denial/conflict/unavailable/unknown outcome stay distinct; a precommit failure rolls back configuration, business effects, revisions and audit.",
+      "sourceRefs": [
+        "resolved",
+        "api-adapter",
+        "api-provision"
+      ]
+    },
+    {
+      "id": "retry",
+      "owner": "API/MDS",
+      "requirement": "Bound deadlock/serialization retries, re-read complete dependencies; no retry overwrites stale CAS or repeats acknowledged external work.",
+      "sourceRefs": [
+        "api-adapter",
+        "api-provision",
+        "binding-tests"
+      ]
+    },
+    {
+      "id": "rollout",
+      "owner": "Migration/business",
+      "requirement": "Dependency-first deployment, writer fence/backfill verification/drain, explicit new-only boundary, then dependency-first legacy retirement. ALL existing Serenity controls and side effects migrate; LLMO-9974 records baseline/dev parity readiness for LLMO-9673, while production activation remains LLMO-9674.",
+      "sourceRefs": [
+        "core-locks",
+        "api-bindings"
+      ]
+    }
+  ],
+  "resourceBindings": {
+    "org-A": "33333333-3333-4333-8333-333333333333",
+    "org-B": "44444444-4444-4444-8444-444444444444",
+    "brand-A": "55555555-5555-4555-8555-555555555555",
+    "brand-B": "66666666-6666-4666-8666-666666666666",
+    "site-A": "77777777-7777-4777-8777-777777777777"
+  },
+  "sourceScan": {
+    "literalLegacyFlagReaders": [
+      "public._brand24_serenity_on",
+      "public._validate_brand_primary_binding",
+      "public.rpc_org_move_preview",
+      "public.wrpc_move_brandalf_org"
+    ],
+    "literalBrandWriters": [
+      "public.wrpc_move_brandalf_org",
+      "public.wrpc_save_brand_context_text",
+      "public.wrpc_set_brand_default_market",
+      "public.wrpc_set_brand_primary_binding",
+      "public.wrpc_set_brand_prompt_preferences",
+      "public.wrpc_write_brand_primary_binding"
+    ],
+    "limitation": "Read-only scan of resolved source function bodies, not proof about dynamic SQL, future/third-party callers, actual grants or deployed catalogs."
+  },
+  "paths": [
+    {
+      "id": "admit",
+      "kind": "preflight",
+      "entrypoint": "public.wrpc_admit_brand_primary_binding",
+      "sourceRef": "resolved",
+      "invariants": [
+        "request-cas",
+        "advisory-admission",
+        "tenant",
+        "qualification",
+        "census",
+        "workspace",
+        "workloads"
+      ]
+    },
+    {
+      "id": "write",
+      "kind": "final",
+      "entrypoint": "public.wrpc_write_brand_primary_binding",
+      "sourceRef": "resolved",
+      "invariants": [
+        "same-commit",
+        "complete-dependencies",
+        "request-cas",
+        "compatibility"
+      ]
+    },
+    {
+      "id": "legacy-binding",
+      "kind": "compatibility",
+      "entrypoint": "public.wrpc_set_brand_primary_binding",
+      "sourceRef": "resolved",
+      "invariants": [
+        "tenant",
+        "request-cas",
+        "compatibility"
+      ]
+    },
+    {
+      "id": "direct-validation",
+      "kind": "direct",
+      "entrypoint": "public._validate_brand_primary_binding invoked by trusted writer",
+      "sourceRef": "admission-migration",
+      "invariants": [
+        "same-commit",
+        "advisory-admission"
+      ]
+    },
+    {
+      "id": "direct-brands",
+      "kind": "direct",
+      "entrypoint": "trusted INSERT/UPDATE/DELETE public.brands",
+      "sourceRef": "binding-tests",
+      "invariants": [
+        "direct-scope",
+        "census",
+        "tenant",
+        "lifecycle"
+      ]
+    },
+    {
+      "id": "qualification-write",
+      "kind": "qualification",
+      "entrypoint": "qualification INSERT / UPDATE(revoked_at)",
+      "sourceRef": "admission-migration",
+      "invariants": [
+        "qualification",
+        "census",
+        "least-privilege"
+      ]
+    },
+    {
+      "id": "brand24-grant",
+      "kind": "grant",
+      "entrypoint": "public.wrpc_set_brand24_enabled",
+      "sourceRef": "brand24-migration",
+      "invariants": [
+        "tenant",
+        "brand24-explicit",
+        "same-commit",
+        "retry"
+      ]
+    },
+    {
+      "id": "brand24-reconcile",
+      "kind": "revocation",
+      "entrypoint": "public._clear_brand24_without_serenity",
+      "sourceRef": "brand24-migration",
+      "invariants": [
+        "brand24-final",
+        "no-auto-restore",
+        "failure"
+      ]
+    },
+    {
+      "id": "flag-triggers",
+      "kind": "revocation",
+      "entrypoint": "feature_flags_clear_brand24_on_serenity_{insert,revoke,delete}",
+      "sourceRef": "brand24-migration",
+      "invariants": [
+        "brand24-final",
+        "complete-dependencies"
+      ]
+    },
+    {
+      "id": "brand-move-trigger",
+      "kind": "lifecycle",
+      "entrypoint": "brands_clear_brand24_on_move / clear_brand24_on_brand_move",
+      "sourceRef": "brand24-migration",
+      "invariants": [
+        "move",
+        "brand24-final"
+      ]
+    },
+    {
+      "id": "org-move",
+      "kind": "lifecycle",
+      "entrypoint": "public.wrpc_move_brandalf_org / trusted owner updates",
+      "sourceRef": "resolved",
+      "invariants": [
+        "move",
+        "lifecycle",
+        "new-only"
+      ]
+    },
+    {
+      "id": "org-move-preview",
+      "kind": "preflight",
+      "entrypoint": "public.rpc_org_move_preview (legacy counts, never commit authority)",
+      "sourceRef": "resolved",
+      "invariants": [
+        "advisory-admission",
+        "new-only",
+        "rollout"
+      ]
+    },
+    {
+      "id": "context-metadata",
+      "kind": "compatibility",
+      "entrypoint": "public.wrpc_save_brand_context_text (unrelated business metadata)",
+      "sourceRef": "resolved",
+      "invariants": [
+        "compatibility",
+        "request-cas"
+      ]
+    },
+    {
+      "id": "market-metadata",
+      "kind": "compatibility",
+      "entrypoint": "public.wrpc_set_brand_default_market (deliberately preserves editor token)",
+      "sourceRef": "resolved",
+      "invariants": [
+        "compatibility"
+      ]
+    },
+    {
+      "id": "prompt-metadata",
+      "kind": "compatibility",
+      "entrypoint": "public.wrpc_set_brand_prompt_preferences (deliberately preserves editor token)",
+      "sourceRef": "resolved",
+      "invariants": [
+        "compatibility"
+      ]
+    },
+    {
+      "id": "hard-delete",
+      "kind": "lifecycle",
+      "entrypoint": "native org/brand delete / fflags.cleanup_assignment / cleanup_member",
+      "sourceRef": "resolved",
+      "invariants": [
+        "lifecycle",
+        "absence",
+        "failure"
+      ]
+    },
+    {
+      "id": "api-adapter",
+      "kind": "api",
+      "entrypoint": "admitPrimarySiteBinding / writePrimarySiteBinding and all inventory-pinned call sites",
+      "sourceRef": "api-bindings",
+      "invariants": [
+        "advisory-admission",
+        "request-cas",
+        "failure",
+        "rollout"
+      ]
+    },
+    {
+      "id": "api-brand24",
+      "kind": "api",
+      "entrypoint": "onboard-brand24 / setBrandBrand24Enabled / Market Discovery safety check",
+      "sourceRef": "api-brand24",
+      "invariants": [
+        "brand24-explicit",
+        "no-auto-restore",
+        "least-privilege"
+      ]
+    },
+    {
+      "id": "privileged-maintenance",
+      "kind": "direct",
+      "entrypoint": "trusted SECURITY DEFINER / installer / maintenance SQL entry points",
+      "sourceRef": "core-locks",
+      "invariants": [
+        "least-privilege",
+        "same-commit",
+        "absence",
+        "move"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "id": "preserve-existing-serenity",
+      "owner": "Aurelio via parent",
+      "status": "decided_preserve_current_behavior",
+      "approvalReference": null,
+      "direction": "Like-for-like migrate ALL existing Serenity on/off controls, capabilities and side effects. Preserve brand-over-org precedence, historical org-only fallback, absent=false and shared_primary_sites org-only. Do not omit, permanently freeze, retire or substitute fixed business state. No blanket permanent targeting ban or other owner sign-off is claimed."
+    }
+  ],
+  "dependencyFamilies": [
+    "name-generation-binding",
+    "definition-evaluation",
+    "kill-off-default-rule",
+    "managed-org-presence-version",
+    "managed-brand-presence-version",
+    "active-choice-scope-presence-version",
+    "positive-negative-group-member",
+    "owner-pair-brand-cas",
+    "site-owner",
+    "qualification-latest-revocation",
+    "exact-owner-census",
+    "workspace-provisioning-attempt",
+    "required-flag-prefix-write-policy",
+    "entitlement-presence"
+  ],
+  "semanticMutations": [
+    "kill",
+    "disabled-output",
+    "default",
+    "rule-or-order",
+    "managed-set",
+    "managed-reset-delete",
+    "active-customer-choice",
+    "self-service-scope",
+    "group-positive",
+    "group-negative-insert",
+    "generation-replacement",
+    "owner-move",
+    "hard-delete",
+    "qualification-revoke",
+    "qualification-publish",
+    "owner-census-insert",
+    "workspace-change",
+    "brand-cas-change"
+  ],
+  "nonSemanticMutations": [
+    "usage",
+    "description-owner-metadata",
+    "capability-only",
+    "unrelated-target-member"
+  ],
+  "lockProposal": {
+    "status": "engineering_proposal_requires_qualification",
+    "approved": false,
+    "runtimeEvidence": null,
+    "order": [
+      "protected-gate logical fences sorted; shared business/lifecycle, exclusive semantic mutation",
+      "organization resources old+new sorted",
+      "brand/site resource and complete owner-census keys sorted",
+      "applicable prefix/policy locks",
+      "name/generation root locks",
+      "referenced groups sorted",
+      "persistent slot/member absence keys then ledger rows sorted",
+      "entitlement rows sorted, held through final-state reconciliation/commit"
+    ],
+    "requirements": [
+      "all competing wrappers, lifecycle and trusted direct paths enter before root row work",
+      "no shared-to-exclusive fence upgrade after acquiring resources",
+      "do not remove current relation phantom fences before equivalent census coverage",
+      "reject scope/size/deadline overflow atomically; no partial revocation chunks",
+      "actual two-session tests must prove compatibility with existing core/deferred-trigger order"
+    ]
+  },
+  "deploymentOrder": [
+    "approve policy/bindings and verify actual deployed paths",
+    "core private schema and normal trusted-role grants",
+    "business integration and schema-cache reload",
+    "compatible managed callers and external-side-effect recovery",
+    "fence every wave legacy writer; protected writer export",
+    "create-only seed and business equivalence verification",
+    "canary, recycle caches, drain callers/jobs/retries",
+    "explicit new-only boundary then approved new edits",
+    "compatible new-store rollback only; retire dependency-first"
+  ],
+  "requiredSqlGates": [
+    "coherent current-state and own-transaction authority",
+    "all named two-session race schedules with actual blocking observations",
+    "direct trusted/privileged paths and normal-role negative tests",
+    "whole-RPC timeout/lock/serialized-byte/fanout qualification",
+    "deferred reconciliation and cleanup fault rollback",
+    "deployed catalog/caller/grant equivalence at wave admission"
+  ],
+  "migrationSemantics": {
+    "serenity": "managed_boolean_brand_then_org_then_default_false",
+    "shared_primary_sites": "managed_boolean_org_only_then_default_false",
+    "preserveAllExistingSerenityControls": true,
+    "controlMapping": {
+      "on": "managed_set_true",
+      "off": "managed_set_false_not_reset",
+      "orgWriteLeavesBrandOverrides": true,
+      "legacyTrueDoesNotEnrollCustomer": true
+    },
+    "fixedBusinessStateSubstitution": false,
+    "permanentTargetingBanApproved": false,
+    "ordinaryFlagsFullFeature": true,
+    "futureAdvancedDependencies": "Beyond like-for-like migration; require extension/conformance evidence, not a generic blocker for existing controls or unrelated foundation."
+  },
+  "parityHandoff": {
+    "ticket": "LLMO-9974",
+    "url": "https://jira.corp.adobe.com/browse/LLMO-9974",
+    "purpose": "Current-behavior baseline and end-to-end development parity before caller-readiness admission.",
+    "blockedBy": [
+      "LLMO-9649",
+      "LLMO-9651"
+    ],
+    "blocks": [
+      "LLMO-9673"
+    ],
+    "productionActivation": "LLMO-9674",
+    "deployedStateVerified": false,
+    "devParityEvidence": null
+  }
+}

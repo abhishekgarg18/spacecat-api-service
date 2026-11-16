@@ -1,0 +1,3126 @@
+{
+  "fixtureVersion": "1",
+  "kind": "races",
+  "evidenceState": "fixture_consistency_only_requires_real_two_session_sql",
+  "cases": [
+    {
+      "id": "admission-race-kill",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "11",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "kill-change-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-disabled-output",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "11",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "disabled-output-change-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-default",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "11",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "default-change-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-rule-or-order",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "11",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "rule-or-order-change-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-managed-set",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "1",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": true,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "managed-slot-set-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-managed-reset-delete",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "1",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": true,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "2",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "managed-slot-reset-delete-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-active-customer-choice",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "1",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": true,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "active-choice-set-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-self-service-scope",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "11",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "self-service-scope-change-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-group-positive",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "1",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": true
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "2",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "member-remove-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-group-negative-insert",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "1",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": true
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "member-add-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-generation-replacement",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "3",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": true,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "22222222-2222-4222-8222-222222222222",
+        "definition": "1",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "generation-replacement-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-owner-move",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-B",
+        "brandCas": "cas-2",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "owner-move-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-hard-delete",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "deleted",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "resource-hard-delete-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-qualification-revoke",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "revoked",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "qualification-revoke-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-qualification-publish",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q2",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "qualification-publish-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-owner-census-insert",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A",
+          "brand-B"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "owner-census-insert-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-workspace-change",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "root-workspace",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "workspace-change-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "admission-race-brand-cas-change",
+      "category": "dependency",
+      "invariants": [
+        "advisory-admission",
+        "complete-dependencies",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-2",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "brand-cas-change-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "locked-grant-versus-disable",
+      "category": "serialization",
+      "invariants": [
+        "brand24-final",
+        "same-commit",
+        "absence"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "11",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "guard-and-resource-lock"
+        },
+        {
+          "session": "B",
+          "action": "competing-writer-blocks"
+        },
+        {
+          "session": "A",
+          "action": "business-commit"
+        },
+        {
+          "session": "B",
+          "action": "mutation-and-revocation-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "serialized",
+        "businessCommitted": true,
+        "configurationCommitted": true,
+        "entitlement": "absent",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "confirmed-negative-member-away-and-back",
+      "category": "dependency",
+      "invariants": [
+        "absence",
+        "complete-dependencies"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "2",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "member-add-live"
+        },
+        {
+          "session": "B",
+          "action": "member-remove-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "slot-away-and-back",
+      "category": "dependency",
+      "invariants": [
+        "absence",
+        "complete-dependencies"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "2",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "slot-set-live"
+        },
+        {
+          "session": "B",
+          "action": "slot-reset-commit"
+        },
+        {
+          "session": "A",
+          "action": "final-revalidate-deny-or-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "revalidate",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "snapshot-read-outage",
+      "category": "rollback",
+      "invariants": [
+        "failure",
+        "same-commit"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "observe-current-true-with-entitlement"
+        },
+        {
+          "session": "A",
+          "action": "stage-uncommitted-work"
+        },
+        {
+          "session": "B",
+          "action": "observe-no-partial-state"
+        },
+        {
+          "session": "A",
+          "action": "abort-transaction"
+        }
+      ],
+      "expected": {
+        "outcome": "rollback",
+        "businessCommitted": false,
+        "configurationCommitted": false,
+        "entitlement": "present",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      },
+      "finalEligibility": true
+    },
+    {
+      "id": "cleanup-failure",
+      "category": "rollback",
+      "invariants": [
+        "lifecycle",
+        "failure"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "observe-current-true-with-entitlement"
+        },
+        {
+          "session": "A",
+          "action": "stage-uncommitted-work"
+        },
+        {
+          "session": "B",
+          "action": "observe-no-partial-state"
+        },
+        {
+          "session": "A",
+          "action": "abort-transaction"
+        }
+      ],
+      "expected": {
+        "outcome": "rollback",
+        "businessCommitted": false,
+        "configurationCommitted": false,
+        "entitlement": "present",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      },
+      "finalEligibility": true
+    },
+    {
+      "id": "byte-or-deadline-overflow",
+      "category": "rollback",
+      "invariants": [
+        "failure",
+        "same-commit"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "stage-uncommitted-work"
+        },
+        {
+          "session": "B",
+          "action": "observe-no-partial-state"
+        },
+        {
+          "session": "A",
+          "action": "abort-transaction"
+        }
+      ],
+      "expected": {
+        "outcome": "rollback",
+        "businessCommitted": false,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "privilege-denial",
+      "category": "rollback",
+      "invariants": [
+        "least-privilege",
+        "failure"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "stage-uncommitted-work"
+        },
+        {
+          "session": "B",
+          "action": "observe-no-partial-state"
+        },
+        {
+          "session": "A",
+          "action": "abort-transaction"
+        }
+      ],
+      "expected": {
+        "outcome": "rollback",
+        "businessCommitted": false,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "deadlock-serialization-retry-exhausted",
+      "category": "rollback",
+      "invariants": [
+        "retry",
+        "failure"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "stage-uncommitted-work"
+        },
+        {
+          "session": "B",
+          "action": "observe-no-partial-state"
+        },
+        {
+          "session": "A",
+          "action": "abort-transaction"
+        }
+      ],
+      "expected": {
+        "outcome": "rollback",
+        "businessCommitted": false,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "same-transaction-true-replacement",
+      "category": "final-state",
+      "invariants": [
+        "brand24-final",
+        "no-auto-restore"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "stage-off-then-on"
+        },
+        {
+          "session": "B",
+          "action": "observe-no-partial-state"
+        },
+        {
+          "session": "A",
+          "action": "reconcile-final-state-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "retain",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "present",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      },
+      "finalEligibility": true
+    },
+    {
+      "id": "committed-off-then-on-never-restores",
+      "category": "final-state",
+      "invariants": [
+        "brand24-final",
+        "no-auto-restore"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "mutation-and-revocation-commit"
+        },
+        {
+          "session": "B",
+          "action": "enable-without-entitlement-grant-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "revoke",
+        "businessCommitted": false,
+        "configurationCommitted": true,
+        "entitlement": "absent",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      },
+      "finalEligibility": true
+    },
+    {
+      "id": "move-to-ineligible-owner",
+      "category": "lifecycle",
+      "invariants": [
+        "move",
+        "lifecycle",
+        "brand24-final"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "1",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": true,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "2",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-B",
+        "brandCas": "cas-2",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "lock-old-owner-live-assignment-and-ledger"
+        },
+        {
+          "session": "A",
+          "action": "remove-old-pair-links-and-audit"
+        },
+        {
+          "session": "A",
+          "action": "change-owner"
+        },
+        {
+          "session": "B",
+          "action": "competing-enrollment-blocks"
+        },
+        {
+          "session": "A",
+          "action": "reconcile-final-state-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "revoke",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "absent",
+        "ledgerDelta": 1,
+        "auditDelta": 1,
+        "legacyRead": false
+      },
+      "finalEligibility": false
+    },
+    {
+      "id": "move-to-eligible-owner",
+      "category": "lifecycle",
+      "invariants": [
+        "move",
+        "lifecycle",
+        "brand24-final"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "1",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": true,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "2",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-B",
+        "brandCas": "cas-2",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "lock-old-owner-live-assignment-and-ledger"
+        },
+        {
+          "session": "A",
+          "action": "remove-old-pair-links-and-audit"
+        },
+        {
+          "session": "A",
+          "action": "change-owner"
+        },
+        {
+          "session": "B",
+          "action": "competing-enrollment-blocks"
+        },
+        {
+          "session": "A",
+          "action": "reconcile-final-state-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "retain",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "present",
+        "ledgerDelta": 1,
+        "auditDelta": 1,
+        "legacyRead": false
+      },
+      "finalEligibility": true
+    },
+    {
+      "id": "move-away-and-back-no-resurrection",
+      "category": "lifecycle",
+      "invariants": [
+        "move",
+        "lifecycle",
+        "no-auto-restore"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "1",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": true,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "2",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-3",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "lock-old-owner-live-assignment-and-ledger"
+        },
+        {
+          "session": "A",
+          "action": "remove-old-pair-links-and-audit"
+        },
+        {
+          "session": "A",
+          "action": "change-owner"
+        },
+        {
+          "session": "A",
+          "action": "move-away-and-revocation-commit"
+        },
+        {
+          "session": "B",
+          "action": "later-move-back-without-enrollment-commit"
+        },
+        {
+          "session": "A",
+          "action": "observe-advanced-tombstone"
+        }
+      ],
+      "expected": {
+        "outcome": "revoke",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "absent",
+        "ledgerDelta": 1,
+        "auditDelta": 1,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "existing-binding-resave",
+      "category": "compatibility",
+      "invariants": [
+        "compatibility",
+        "request-cas"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "validate-existing-binding-exemption"
+        },
+        {
+          "session": "B",
+          "action": "disable-rollout"
+        },
+        {
+          "session": "A",
+          "action": "same-binding-metadata-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "latest-revoked-not-older-qualification",
+      "category": "qualification",
+      "invariants": [
+        "qualification",
+        "workloads",
+        "census"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "revoked",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "publish-and-revoke-newest-qualification"
+        },
+        {
+          "session": "A",
+          "action": "reject-without-older-fallback"
+        }
+      ],
+      "expected": {
+        "outcome": "deny",
+        "businessCommitted": false,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "unready-or-duplicate-root-workspace",
+      "category": "qualification",
+      "invariants": [
+        "workspace",
+        "tenant",
+        "request-cas"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "root-workspace",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "preflight-read"
+        },
+        {
+          "session": "B",
+          "action": "invalidate-workspace"
+        },
+        {
+          "session": "A",
+          "action": "reject-without-business-write"
+        }
+      ],
+      "expected": {
+        "outcome": "deny",
+        "businessCommitted": false,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "direct-trusted-sharing-compatible",
+      "category": "compatibility",
+      "invariants": [
+        "direct-scope",
+        "least-privilege"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "direct-trusted-same-org-sharing-commit"
+        },
+        {
+          "session": "B",
+          "action": "observe-existing-exception-without-new-api-authority"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "serenity-controls-migrate-without-new-policy-blocker",
+      "category": "compatibility",
+      "invariants": [
+        "same-commit",
+        "complete-dependencies"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "baseline-all-existing-serenity-on-off-controls"
+        },
+        {
+          "session": "B",
+          "action": "migrate-controls-and-side-effects-like-for-like"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": true,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "lost-commit-acknowledgement",
+      "category": "delivery",
+      "invariants": [
+        "failure",
+        "retry",
+        "same-commit"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "business-commit"
+        },
+        {
+          "session": "B",
+          "action": "lose-response"
+        },
+        {
+          "session": "A",
+          "action": "authorized-state-reconciliation-no-blind-retry"
+        }
+      ],
+      "expected": {
+        "outcome": "unknown",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "safe-new-only-recovery",
+      "category": "recovery",
+      "invariants": [
+        "rollout",
+        "new-only"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "cross-new-only-boundary"
+        },
+        {
+          "session": "B",
+          "action": "compatible-new-store-recovery"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": false,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "unrelated-metadata-does-not-invalidate",
+      "category": "non-semantic",
+      "invariants": [
+        "complete-dependencies",
+        "compatibility"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "guard-and-resource-lock"
+        },
+        {
+          "session": "B",
+          "action": "unrelated-flag-metadata-commit"
+        },
+        {
+          "session": "A",
+          "action": "business-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "absent-old-owner-link-noop",
+      "category": "lifecycle",
+      "invariants": [
+        "move",
+        "lifecycle",
+        "no-auto-restore"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "2",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "2",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "lock-old-owner-absent-assignment-and-ledger"
+        },
+        {
+          "session": "A",
+          "action": "verify-no-live-link-noop"
+        },
+        {
+          "session": "B",
+          "action": "observe-unchanged-tombstone"
+        },
+        {
+          "session": "A",
+          "action": "commit-without-flag-audit"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "usage-does-not-invalidate",
+      "category": "non-semantic",
+      "invariants": [
+        "complete-dependencies",
+        "compatibility"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "guard-and-resource-lock"
+        },
+        {
+          "session": "B",
+          "action": "usage-observation-commit"
+        },
+        {
+          "session": "A",
+          "action": "business-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "capability-only-does-not-invalidate",
+      "category": "non-semantic",
+      "invariants": [
+        "complete-dependencies",
+        "compatibility"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "guard-and-resource-lock"
+        },
+        {
+          "session": "B",
+          "action": "capability-only-commit"
+        },
+        {
+          "session": "A",
+          "action": "business-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "unrelated-member-does-not-invalidate",
+      "category": "non-semantic",
+      "invariants": [
+        "complete-dependencies",
+        "compatibility"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "guard-and-resource-lock"
+        },
+        {
+          "session": "B",
+          "action": "unrelated-target-member-commit"
+        },
+        {
+          "session": "A",
+          "action": "business-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "absent-slot-reset-is-noop",
+      "category": "non-semantic",
+      "invariants": [
+        "complete-dependencies",
+        "compatibility"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "guard-and-resource-lock"
+        },
+        {
+          "session": "B",
+          "action": "noop-slot-reset-commit"
+        },
+        {
+          "session": "A",
+          "action": "business-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    },
+    {
+      "id": "absent-member-remove-is-noop",
+      "category": "non-semantic",
+      "invariants": [
+        "complete-dependencies",
+        "compatibility"
+      ],
+      "requiresPolicyDecision": false,
+      "before": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "after": {
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "definition": "10",
+        "slot": "0",
+        "member": "0",
+        "qualification": "q1",
+        "owner": "org-A",
+        "brandCas": "cas-1",
+        "census": [
+          "brand-A"
+        ],
+        "workspace": "workspace-A",
+        "slotPresent": false,
+        "memberPresent": false
+      },
+      "schedule": [
+        {
+          "session": "A",
+          "action": "guard-and-resource-lock"
+        },
+        {
+          "session": "B",
+          "action": "noop-member-remove-commit"
+        },
+        {
+          "session": "A",
+          "action": "business-commit"
+        }
+      ],
+      "expected": {
+        "outcome": "preserve",
+        "businessCommitted": true,
+        "configurationCommitted": false,
+        "entitlement": "unchanged",
+        "ledgerDelta": 0,
+        "auditDelta": 0,
+        "legacyRead": false
+      }
+    }
+  ],
+  "migrationParity": [
+    {
+      "id": "serenity-brand-org-absent-brand-absent",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": null,
+      "brandValue": null,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "default"
+    },
+    {
+      "id": "shared_primary_sites-organization-org-absent-brand-absent",
+      "gate": "shared_primary_sites",
+      "scope": "organization",
+      "orgValue": null,
+      "brandValue": null,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "default"
+    },
+    {
+      "id": "serenity-brand-org-absent-brand-false",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": null,
+      "brandValue": false,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "brand"
+    },
+    {
+      "id": "shared_primary_sites-organization-org-absent-brand-false",
+      "gate": "shared_primary_sites",
+      "scope": "organization",
+      "orgValue": null,
+      "brandValue": false,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "default"
+    },
+    {
+      "id": "serenity-brand-org-absent-brand-true",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": null,
+      "brandValue": true,
+      "historicalOrgOnly": false,
+      "expectedValue": true,
+      "expectedSource": "brand"
+    },
+    {
+      "id": "shared_primary_sites-organization-org-absent-brand-true",
+      "gate": "shared_primary_sites",
+      "scope": "organization",
+      "orgValue": null,
+      "brandValue": true,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "default"
+    },
+    {
+      "id": "serenity-brand-org-absent-brand-absent-historical",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": null,
+      "brandValue": null,
+      "historicalOrgOnly": true,
+      "expectedValue": false,
+      "expectedSource": "default"
+    },
+    {
+      "id": "serenity-brand-org-false-brand-absent",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": false,
+      "brandValue": null,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "shared_primary_sites-organization-org-false-brand-absent",
+      "gate": "shared_primary_sites",
+      "scope": "organization",
+      "orgValue": false,
+      "brandValue": null,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "serenity-brand-org-false-brand-false",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": false,
+      "brandValue": false,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "brand"
+    },
+    {
+      "id": "shared_primary_sites-organization-org-false-brand-false",
+      "gate": "shared_primary_sites",
+      "scope": "organization",
+      "orgValue": false,
+      "brandValue": false,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "serenity-brand-org-false-brand-true",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": false,
+      "brandValue": true,
+      "historicalOrgOnly": false,
+      "expectedValue": true,
+      "expectedSource": "brand"
+    },
+    {
+      "id": "shared_primary_sites-organization-org-false-brand-true",
+      "gate": "shared_primary_sites",
+      "scope": "organization",
+      "orgValue": false,
+      "brandValue": true,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "serenity-brand-org-false-brand-absent-historical",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": false,
+      "brandValue": null,
+      "historicalOrgOnly": true,
+      "expectedValue": false,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "serenity-brand-org-true-brand-absent",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": true,
+      "brandValue": null,
+      "historicalOrgOnly": false,
+      "expectedValue": true,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "shared_primary_sites-organization-org-true-brand-absent",
+      "gate": "shared_primary_sites",
+      "scope": "organization",
+      "orgValue": true,
+      "brandValue": null,
+      "historicalOrgOnly": false,
+      "expectedValue": true,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "serenity-brand-org-true-brand-false",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": true,
+      "brandValue": false,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "brand"
+    },
+    {
+      "id": "shared_primary_sites-organization-org-true-brand-false",
+      "gate": "shared_primary_sites",
+      "scope": "organization",
+      "orgValue": true,
+      "brandValue": false,
+      "historicalOrgOnly": false,
+      "expectedValue": true,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "serenity-brand-org-true-brand-true",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": true,
+      "brandValue": true,
+      "historicalOrgOnly": false,
+      "expectedValue": true,
+      "expectedSource": "brand"
+    },
+    {
+      "id": "shared_primary_sites-organization-org-true-brand-true",
+      "gate": "shared_primary_sites",
+      "scope": "organization",
+      "orgValue": true,
+      "brandValue": true,
+      "historicalOrgOnly": false,
+      "expectedValue": true,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "serenity-brand-org-true-brand-absent-historical",
+      "gate": "serenity",
+      "scope": "brand",
+      "orgValue": true,
+      "brandValue": null,
+      "historicalOrgOnly": true,
+      "expectedValue": true,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "serenity-organization-org-false-brand-true",
+      "gate": "serenity",
+      "scope": "organization",
+      "orgValue": false,
+      "brandValue": true,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "organization"
+    },
+    {
+      "id": "serenity-organization-org-absent-brand-true",
+      "gate": "serenity",
+      "scope": "organization",
+      "orgValue": null,
+      "brandValue": true,
+      "historicalOrgOnly": false,
+      "expectedValue": false,
+      "expectedSource": "default"
+    },
+    {
+      "id": "serenity-organization-org-true-brand-false",
+      "gate": "serenity",
+      "scope": "organization",
+      "orgValue": true,
+      "brandValue": false,
+      "historicalOrgOnly": false,
+      "expectedValue": true,
+      "expectedSource": "organization"
+    }
+  ]
+}
