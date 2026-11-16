@@ -3625,7 +3625,7 @@ describe('SerenityController', () => {
   });
 
   describe('controller surface', () => {
-    it('exposes the new method names and does NOT expose listProjects / listWorkspaceProjects', () => {
+    it('exposes the new method names and does NOT expose the retired flat-mode project methods', () => {
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       expect(controller.listPrompts).to.be.a('function');
       expect(controller.createPrompts).to.be.a('function');
@@ -3641,8 +3641,9 @@ describe('SerenityController', () => {
       expect(controller.listModels).to.be.a('function');
       expect(controller.updateModels).to.be.a('function');
 
-      expect(controller.listProjects).to.be.undefined;
-      expect(controller.createProject).to.be.undefined;
+      // WP 1 (LLMO-9084) reintroduces these names for the project routes by Semrush project ID.
+      expect(controller.listProjects).to.be.a('function');
+      expect(controller.createProject).to.be.a('function');
       expect(controller.listProjectTags).to.be.undefined;
       expect(controller.listProjectModels).to.be.undefined;
       expect(controller.listWorkspaceProjects).to.be.undefined;

@@ -836,6 +836,7 @@ describe('markets-subworkspace handlers', () => {
       };
       const client = { from: sinon.stub().returns(query) };
       const transport = makeTransport();
+      const onProjectCreated = sinon.stub().resolves();
       const res = await handleCreateMarketSubworkspace(
         transport,
         makeBrand(),
@@ -849,9 +850,12 @@ describe('markets-subworkspace handlers', () => {
           dataAccess: {
             BrandSemrushProject: { create }, services: { postgrestClient: client },
           },
+          onProjectCreated,
         },
       );
       expect(res.status).to.equal(201);
+      // The project ID is reported before the mapping write, which can still fail.
+      sinon.assert.callOrder(onProjectCreated, query.upsert);
       expect(transport.createProject).to.have.been.calledWith(workspaceId);
       expect(query.upsert).to.have.been.calledOnceWith(sinon.match({
         semrush_workspace_id: workspaceId,
@@ -1624,6 +1628,34 @@ describe('markets-subworkspace handlers', () => {
       expect(res.status).to.equal(201);
       expect(transport.createProject).to.not.have.been.called;
       expect(transport.publishProject).to.have.been.calledWith(WS, 'draft-1');
+    });
+
+    it('reports the project to onProjectCreated as soon as it exists, created or adopted', async () => {
+      const created = makeTransport();
+      const onProjectCreated = sinon.stub().resolves();
+      const res = await handleCreateMarketSubworkspace(
+        created,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        { onProjectCreated },
+      );
+      expect(res.status).to.equal(201);
+      expect(onProjectCreated).to.have.been.calledOnceWith(res.body.projectId);
+      expect(onProjectCreated).to.have.been.calledBefore(created.publishProject);
+
+      const adopted = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj({ id: 'draft-1', status: 'draft' })] }),
+      });
+      const onAdopted = sinon.stub().resolves();
+      const options = { onProjectCreated: onAdopted };
+      const brand = makeBrand();
+      const args = [adopted, brand, PARENT, createBody, log, null, null, options];
+      await handleCreateMarketSubworkspace(...args);
+      expect(onAdopted).to.have.been.calledOnceWith('draft-1');
     });
 
     it('400s on an invalid body', async () => {

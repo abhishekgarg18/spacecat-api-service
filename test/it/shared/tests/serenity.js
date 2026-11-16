@@ -1793,6 +1793,74 @@ export default function serenityTests(
   // through the list DTO would conflate "the write did not stamp" with "the read did not ask".
   // The dump separates the two, so this block pins the WRITE contract only; the read side is
   // pinned on its own by the list-read block that follows.
+  describe('Serenity API — projects by Semrush project ID (WP 1, LLMO-9084, live mock)', () => {
+    // The project routes against the real schema (brand_to_semrush_projects incl.
+    // semrush_workspace_id, idempotency_keys) and the Project Engine mock: create keyed by
+    // operationId, list, detail, the one projectNotFound, and delete.
+    const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity`;
+    const operationId = '5e0f6c1a-2b3d-4e5f-8a9b-0c1d2e3f4a5b';
+    const createBody = {
+      operationId, market: 'US', languageCode: 'en', siteId: SITE_1_ID, brandNames: ['Test Brand'],
+    };
+
+    beforeEach(async () => {
+      await resetData();
+      await resetMocks();
+    });
+
+    it('creates once per operationId, lists, reads, refuses a foreign ID and deletes', async () => {
+      const client = getHttpClient().admin;
+      const created = await client.post(`${base}/projects`, createBody);
+      expect(created.status, JSON.stringify(created.body)).to.equal(201);
+      const { semrushProjectId } = created.body;
+      expect(semrushProjectId).to.be.a('string').and.not.empty;
+      expect(created.body).to.include({
+        brandId: BRAND_1_ID, geoTargetId: 2840, languageCode: 'en', siteId: SITE_1_ID,
+      });
+      expect(created.body.semrushWorkspaceId).to.be.a('string').and.not.empty;
+
+      // The same operationId replays the stored response instead of creating again.
+      const replay = await client.post(`${base}/projects`, createBody);
+      expect(replay.status, JSON.stringify(replay.body)).to.equal(201);
+      expect(replay.body.semrushProjectId).to.equal(semrushProjectId);
+      const changed = await client.post(`${base}/projects`, { ...createBody, market: 'GB' });
+      expect(changed.status, JSON.stringify(changed.body)).to.equal(409);
+      expect(changed.body.error).to.equal('idempotencyConflict');
+
+      // The replay created nothing: one project of the brand on US/en, the first one.
+      const list = await client.get(`${base}/projects?geoTargetId=2840&languageCode=en`);
+      expect(list.status, JSON.stringify(list.body)).to.equal(200);
+      expect(list.body.items).to.have.lengthOf(1);
+      expect(list.body.items[0].semrushProjectId).to.equal(semrushProjectId);
+      expect(list.body.items[0].siteId).to.equal(SITE_1_ID);
+
+      const detail = await client.get(`${base}/projects/${semrushProjectId}`);
+      expect(detail.status, JSON.stringify(detail.body)).to.equal(200);
+      expect(detail.body.semrushProjectId).to.equal(semrushProjectId);
+
+      const foreign = await client.get(`${base}/projects/00000000-0000-4000-8000-000000000000`);
+      expect(foreign.status).to.equal(404);
+      expect(foreign.body.error).to.equal('projectNotFound');
+
+      const deleted = await client.delete(`${base}/projects/${semrushProjectId}`);
+      expect(deleted.status, JSON.stringify(deleted.body)).to.equal(204);
+      const gone = await client.get(`${base}/projects/${semrushProjectId}`);
+      expect(gone.status).to.equal(404);
+      expect(gone.body.error).to.equal('projectNotFound');
+    });
+
+    it('answers 400 for a create without operationId and for a half location filter', async () => {
+      const client = getHttpClient().admin;
+      const { operationId: omitted, ...withoutOperation } = createBody;
+      expect(omitted).to.be.a('string');
+      const missing = await client.post(`${base}/projects`, withoutOperation);
+      expect(missing.status).to.equal(400);
+      expect(missing.body.fieldErrors).to.have.property('operationId');
+      const half = await client.get(`${base}/projects?geoTargetId=2840`);
+      expect(half.status).to.equal(400);
+    });
+  });
+
   describe('Serenity API — prompt authorship metadata (live mock)', () => {
     const { dumpPeMock } = mockControls;
     const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity`;

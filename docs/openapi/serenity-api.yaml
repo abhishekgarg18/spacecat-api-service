@@ -1436,7 +1436,8 @@ v2-serenity-market-generation-job-reauth:
       Re-authorizes a `serenity-generate-semrush-market` job that failed with
       `NEEDS_REAUTH` (its delegated Semrush promise token was rejected by IMS).
       STRICT, fail-closed authorization: the caller must be the SAME IMS user that
-      originally enqueued the job (single stable `user_id` claim). A replacement
+      originally enqueued the job (the session's IMS user ID: `user_id`, else `sub`, else
+      `email`). A replacement
       token is accepted ONLY on the explicit Semrush promise pair
       (`x-promise-audience: semrush`); the job record is updated atomically and the
       SAME job id is re-enqueued. Returns 202 with the job handle.
@@ -1779,8 +1780,8 @@ v2-serenity-market-by-slice:
       '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
 
 # ─── Projects (WP 1 "Markets become projects", LLMO-9084) ────────────────────
-# Contract (CT-API) published before the implementation (P3). Until P3 ships,
-# these operations carry the `serenity-projects` tag and are not served.
+# Contract (CT-API) published before the implementation; P3 serves E1-E5, E7 and E8
+# (`x-implementation-status: active`). The default project (E6, P8) is still planned.
 # Design: mysticat-architecture products/abv/abv-aio-markets-become-projects-delivery.md, section 3.
 
 v2-serenity-projects:
@@ -1797,9 +1798,9 @@ v2-serenity-projects:
       schema: { type: string, format: uuid }
   get:
     tags: [serenity-projects]
-    summary: List the brand's projects (planned, WP 1)
+    summary: List the brand's projects (WP 1)
     description: |
-      **Not implemented yet** (WP 1, P3, LLMO-9084). Lists the brand's live Semrush
+      WP 1 (P3, LLMO-9084). Lists the brand's live Semrush
       projects, identified by `semrushProjectId`. Location and language are
       attributes: the optional `geoTargetId` + `languageCode` filter (both or
       neither) narrows the list and can return several projects for orgs on
@@ -1808,7 +1809,7 @@ v2-serenity-projects:
       Answers for every Serenity organization, with or without `serenity_v2`.
       A brand without a Semrush sub-workspace returns an empty list. No pagination.
     operationId: listSerenityProjects
-    x-implementation-status: planned
+    x-implementation-status: active
     security:
       - session_token: []
     parameters:
@@ -1850,15 +1851,15 @@ v2-serenity-projects:
       '500': { $ref: './responses.yaml#/500' }
   post:
     tags: [serenity-projects]
-    summary: Create a project (planned, WP 1)
+    summary: Create a project (WP 1)
     description: |
-      **Not implemented yet** (WP 1, P3, LLMO-9084). Creates a Semrush project for
+      WP 1 (P3, LLMO-9084). Creates a Semrush project for
       the brand. The body is the market-create body plus `operationId`, a UUID the
       client generates once per create attempt and reuses on every retry.
 
       - **Idempotency.** An `operationId` is scoped to the path organization, the
-        path brand and the caller (`callerId`, the caller's stable IMS `user_id`
-        claim, the identity the reauth check uses): the same value sent by another
+        path brand and the caller (`callerId`, the caller's IMS user ID from the session (`user_id`, else `sub`, else `email`),
+        the identity the reauth check uses): the same value sent by another
         caller, or for another organization or brand, is a different key and never
         returns or reveals a stored response. Like keyed prompt finalize requests,
         a create requires a resolved caller identity: without one it answers 400
@@ -1883,20 +1884,18 @@ v2-serenity-projects:
         `serenity_v2`, and every org until P6: 409 `sliceExists`. Orgs on
         `serenity_v2` after P6: created.
       - **Prompt generation.** When starter-prompt generation starts, the response
-        carries `promptGeneration`. Its `jobId` is a UUID made from a SHA-256 hash of
-        the reservation key
-        `serenity-generate-semrush-project:<organizationId>:<brandId>:<callerId>:<operationId>`,
-        the full `operationId` scope. It is derived deterministically like market
-        jobs, but scoped per create attempt rather than per slice, and the hash keeps
-        the organization and the caller out of the job ID. A retry of the same create
-        finds the same job, and two callers' creates never collapse into one job. Any
+        carries `promptGeneration`. Its `jobId` is the random UUID of the generation
+        worker job, as for market creation today (decided for P3; it replaces the
+        SHA-256-derived ID proposed earlier). It reveals neither the organization nor
+        the caller. A retry of the same create replays the stored response with the
+        same `jobId` (`reused: true`), and two callers' creates never share a job. Any
         caller with view access to the brand may poll it with
         `GET …/projects/{serenityProjectId}/generation/jobs/{jobId}`; the
         `…/markets/generation/jobs` routes answer 410 `locationRouteDeprecated` for
         orgs on `serenity_v2`.
       - Rate-limited per organization (429 `rateLimited`, PROPOSED).
     operationId: createSerenityProject
-    x-implementation-status: planned
+    x-implementation-status: active
     security:
       - session_token: []
     requestBody:
@@ -1918,7 +1917,8 @@ v2-serenity-projects:
         description: |
           Invalid body (`invalidRequest`, with `fieldErrors.name` for a blank name), unknown
           market (`unknownMarket`) or unknown language (`unknownLanguage`). Also
-          `invalidRequest` when the caller identity (IMS `user_id`) cannot be resolved,
+          `invalidRequest` when the caller's IMS user ID (`user_id`, else `sub`, else `email`)
+          cannot be resolved,
           before the `operationId` lookup.
         content:
           application/json:
@@ -1973,14 +1973,14 @@ v2-serenity-project-by-id:
       schema: { type: string, minLength: 1, maxLength: 256 }
   get:
     tags: [serenity-projects]
-    summary: Get one project (planned, WP 1)
+    summary: Get one project (WP 1)
     description: |
-      **Not implemented yet** (WP 1, P3, LLMO-9084). Returns the project plus its
+      WP 1 (P3, LLMO-9084). Returns the project plus its
       AIO readiness (`initialized`). A project of another organization or another
       brand, a deleted project and an unknown ID all answer the same 404
       `projectNotFound`, without a Semrush call.
     operationId: getSerenityProject
-    x-implementation-status: planned
+    x-implementation-status: active
     security:
       - session_token: []
     responses:
@@ -1997,15 +1997,15 @@ v2-serenity-project-by-id:
       '500': { $ref: './responses.yaml#/500' }
   patch:
     tags: [serenity-projects]
-    summary: Rename a project or change its Site (planned, WP 1)
+    summary: Rename a project or change its Site (WP 1)
     description: |
-      **Not implemented yet** (WP 1, P3, LLMO-9084). Renames the project and/or
+      WP 1 (P3, LLMO-9084). Renames the project and/or
       changes the Site it tracks. Names are never checked against other names. A
       new `siteId` must be a Site of the organization that is linked to the
       project's brand; otherwise 400 `invalidRequest` with `fieldErrors.siteId`.
       Rate-limited per organization (429 `rateLimited`, PROPOSED).
     operationId: updateSerenityProject
-    x-implementation-status: planned
+    x-implementation-status: active
     security:
       - session_token: []
     requestBody:
@@ -2039,9 +2039,9 @@ v2-serenity-project-by-id:
       '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
   delete:
     tags: [serenity-projects]
-    summary: Delete a project (planned, WP 1)
+    summary: Delete a project (WP 1)
     description: |
-      **Not implemented yet** (WP 1, P3, LLMO-9084). Deletes the project in Semrush
+      WP 1 (P3, LLMO-9084). Deletes the project in Semrush
       (with all its prompts) and keeps ABV's record of it as deleted. If it was the
       brand's default project, the default is cleared; no other project becomes the
       default. A Site is removed from the brand only when no other live project of
@@ -2049,7 +2049,7 @@ v2-serenity-project-by-id:
       `projectNotFound` as already deleted. Rate-limited per organization (429
       `rateLimited`, PROPOSED).
     operationId: deleteSerenityProject
-    x-implementation-status: planned
+    x-implementation-status: active
     security:
       - session_token: []
     responses:
@@ -2091,9 +2091,9 @@ v2-serenity-project-generation-job-by-id:
       schema: { type: string, format: uuid }
   get:
     tags: [serenity-projects]
-    summary: Poll a project's prompt-generation job (planned, WP 1)
+    summary: Poll a project's prompt-generation job (WP 1)
     description: |
-      **Not implemented yet** (WP 1, P3, LLMO-9084). The project-addressed form of
+      WP 1 (P3, LLMO-9084). The project-addressed form of
       `GET …/markets/generation/jobs/{jobId}`, which answers 410 `locationRouteDeprecated`
       for orgs on `serenity_v2`. Answers for every Serenity organization, with the same
       secret-free body as the market route.
@@ -2107,7 +2107,7 @@ v2-serenity-project-generation-job-by-id:
       IDs exist. Any caller allowed on the brand may poll the job; it need not be the
       user who started it.
     operationId: getSerenityProjectGenerationJobStatus
-    x-implementation-status: planned
+    x-implementation-status: active
     security:
       - session_token: []
     responses:
@@ -2147,9 +2147,9 @@ v2-serenity-project-generation-job-reauth:
       schema: { type: string, format: uuid }
   post:
     tags: [serenity-projects]
-    summary: Re-authenticate a project's generation job (planned, WP 1)
+    summary: Re-authenticate a project's generation job (WP 1)
     description: |
-      **Not implemented yet** (WP 1, P3, LLMO-9084). The project-addressed form of
+      WP 1 (P3, LLMO-9084). The project-addressed form of
       `POST …/markets/generation/jobs/{jobId}/reauth`, with the same rules: the
       replacement token comes on the Semrush promise pair, and the same job ID is
       re-enqueued. Requires `llmo/can_configure`.
@@ -2159,11 +2159,11 @@ v2-serenity-project-generation-job-reauth:
       `brandId` and `serenityProjectId`. An unknown job and a job of another project,
       brand or organization get the same 404,
       and the request then changes nothing: no token is minted, stored or forwarded and
-      nothing is re-enqueued. Only the IMS user who started the job (its stored IMS
-      `user_id`) may re-authorize it; any other caller gets 403, also when allowed on
-      the brand.
+      nothing is re-enqueued. Only the IMS user who started the job (its stored IMS user ID,
+      resolved from the session as `user_id`, else `sub`, else `email`) may re-authorize it;
+      any other caller gets 403, also when allowed on the brand.
     operationId: reauthSerenityProjectGenerationJob
-    x-implementation-status: planned
+    x-implementation-status: active
     security:
       - session_token: []
     parameters:

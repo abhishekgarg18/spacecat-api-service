@@ -237,6 +237,14 @@ export const ERROR_CODES = Object.freeze({
   RETRY_JOB: 'retryJob',
   NEEDS_REAUTH: 'needsReauth',
   MARKET_NOT_FOUND: 'marketNotFound',
+  // WP 1 project routes (LLMO-9084): the one 404 for a project the caller may not address —
+  // another org's or brand's, deleted, unknown, or of a brand without a sub-workspace.
+  PROJECT_NOT_FOUND: 'projectNotFound',
+  // WP 1: a location-addressed route called for an organization on `serenity_v2` (O2: 410).
+  LOCATION_ROUTE_DEPRECATED: 'locationRouteDeprecated',
+  // A Semrush project was created but its ABV mapping (Site, workspace) could not be recorded:
+  // retrying the create would make a second project, so the caller must not retry.
+  PROJECT_MAPPING_RECONCILIATION_REQUIRED: 'projectMappingReconciliationRequired',
   INVALID_TAG_FILTER: 'invalidTagFilter',
   TAG_FILTER_TOO_LARGE: 'tagFilterTooLarge',
   TAG_LIMIT_EXCEEDED: 'tagLimitExceeded',

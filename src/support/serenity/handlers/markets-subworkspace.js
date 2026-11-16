@@ -582,6 +582,9 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   prompt this create attaches (LLMO-6289). Defaults to the `unknown` sentinel
  *   so a caller that omits it never writes an empty author.
  * @param {boolean} [options.serenityV2=false] - retain the validated workspace on its mapping.
+ * @param {(projectId: string) => Promise<void>} [options.onProjectCreated] - awaited once the
+ *   Semrush project exists (created or adopted), before anything else can fail, so a caller can
+ *   record that a retry must not create another (WP 1 project create, LLMO-9084).
  */
 export async function handleCreateMarketSubworkspace(
   transport,
@@ -610,6 +613,7 @@ export async function handleCreateMarketSubworkspace(
     organizationId = null,
     callerId = 'unknown',
     serenityV2 = false,
+    onProjectCreated = undefined,
   } = {},
 ) {
   const errors = validateCreateBody(body);
@@ -762,6 +766,9 @@ export async function handleCreateMarketSubworkspace(
     if (!hasText(projectId)) {
       return { status: 502, body: { error: 'createNoProjectId', message: 'Upstream createProject returned no id' } };
     }
+  }
+  if (onProjectCreated) {
+    await onProjectCreated(projectId);
   }
 
   if (serenityV2) {
@@ -1110,6 +1117,58 @@ export async function handleCreateMarketSubworkspace(
 }
 
 /**
+ * Deletes one known project (404-as-success), then tombstones its mapping row. Shared by the
+ * location-addressed market delete and the project delete by ID (WP 1, LLMO-9084). The live
+ * prompt count is read before the delete for the deletion ledger; it is null when unavailable
+ * or already gone.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} resolvedWorkspaceId - the workspace that holds the project.
+ * @param {string} projectId - the Semrush project ID.
+ * @param {object} log - logger.
+ * @param {object} [options]
+ * @param {any} [options.dataAccess]
+ * @param {string|null} [options.organizationId] - count-failure log context.
+ * @param {string|null} [options.brandId] - count-failure log context.
+ */
+export async function deleteProjectFromWorkspace(
+  transport,
+  resolvedWorkspaceId,
+  projectId,
+  log,
+  { dataAccess = null, organizationId = null, brandId = null } = {},
+) {
+  let promptCount = await countLivePrompts(
+    transport,
+    resolvedWorkspaceId,
+    projectId,
+    log,
+    { organizationId, brandId },
+  );
+  let alreadyGone = false;
+  try {
+    await transport.deleteProject(resolvedWorkspaceId, projectId);
+  } catch (e) {
+    if (!isUpstreamGone(e)) {
+      throw e;
+    }
+    promptCount = null;
+    alreadyGone = true;
+  }
+  // Tombstone the mapping row and capture the deleted market's linked Site
+  // (LLMO-6405 R12) in one read, so the controller can reference-count and unlink
+  // an orphaned brand_sites row. Best-effort — never fails a successful delete.
+  let deletedSiteId = null;
+  if (dataAccess) {
+    const tombstoned = await tombstoneMappingRow(dataAccess, projectId, log);
+    deletedSiteId = tombstoned?.siteId ?? null;
+  }
+  return {
+    status: 204, deletedSiteId, semrushProjectId: projectId, promptCount, alreadyGone,
+  };
+}
+
+/**
  * DELETE /serenity/markets/:geo/:lang (subworkspace, design flow 4) — resolve from the
  * listing, delete the project (404-as-success). NO floor check: removing the
  * last market is allowed; the empty subworkspace is kept.
@@ -1175,35 +1234,13 @@ export async function handleDeleteMarketSubworkspace(
   // Reaching here means `resolveProject` matched a project from `listProjects(workspaceId)`,
   // so `workspaceId` is a real, non-blank id — narrow the (JSDoc-optional) `string|null` once
   // for tsc, which cannot infer that. The DELETE below relies on it.
-  const resolvedWorkspaceId = /** @type {string} */ (workspaceId);
-  let promptCount = await countLivePrompts(
+  return deleteProjectFromWorkspace(
     transport,
-    resolvedWorkspaceId,
-    projectId,
+    /** @type {string} */ (workspaceId),
+    /** @type {string} */ (projectId),
     log,
-    { organizationId, brandId },
+    { dataAccess, organizationId, brandId },
   );
-  let alreadyGone = false;
-  try {
-    await transport.deleteProject(resolvedWorkspaceId, projectId);
-  } catch (e) {
-    if (!isUpstreamGone(e)) {
-      throw e;
-    }
-    promptCount = null;
-    alreadyGone = true;
-  }
-  // Tombstone the mapping row and capture the deleted market's linked Site
-  // (LLMO-6405 R12) in one read, so the controller can reference-count and unlink
-  // an orphaned brand_sites row. Best-effort — never fails a successful delete.
-  let deletedSiteId = null;
-  if (dataAccess) {
-    const tombstoned = await tombstoneMappingRow(dataAccess, projectId, log);
-    deletedSiteId = tombstoned?.siteId ?? null;
-  }
-  return {
-    status: 204, deletedSiteId, semrushProjectId: projectId, promptCount, alreadyGone,
-  };
 }
 
 /**

@@ -25,7 +25,7 @@ import {
 } from '../brands-storage.js';
 import { ErrorWithStatusCode, resolvePromisePair } from '../utils.js';
 import { createAndEnqueueJob, PROMISE_PAIR_SEMRUSH } from './async-job-runner.js';
-import { resolveStableImsUserId } from './async-prompt-gen.js';
+import { resolveJobStarterId } from './async-prompt-gen.js';
 import { SEMRUSH_MARKET_JOBS_QUEUE_ENV } from './handlers/semrush-market-generation-job.js';
 import { PROVISION_WORKSPACE_JOB_TYPE } from './handlers/provision-workspace-job.js';
 import { recordProvisioningRequestRefused } from './provisioning-metrics.js';
@@ -266,7 +266,7 @@ export async function startAndEnqueueProvisioning(ctx, {
             ...sentinel.chainedPayload,
             parentWorkspaceId,
             callerId,
-            imsUserId: resolveStableImsUserId(ctx),
+            imsUserId: resolveJobStarterId(ctx),
           },
         } : {}),
       },

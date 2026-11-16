@@ -1080,9 +1080,11 @@ export async function exchangePromiseToken(context, promiseToken, pair) {
  * unresolved author.
  *
  * NOT the identity to forward upstream (that is a token, see
- * {@link resolveSemrushImsToken}) and NOT an authorization signal — a caller is
- * already authenticated by the time this runs; an unresolvable identity is a
- * display concern, never an access decision.
+ * {@link resolveSemrushImsToken}). It IS also the job-starter identity that
+ * Serenity generation-job reauth compares (`resolveJobStarterId` in
+ * `serenity/async-prompt-gen.js`), so the claim order (`user_id`, else `sub`, else
+ * `email`) is part of an authorization check: do not add a fallback to an
+ * unsigned or non-unique claim (for example a display name).
  *
  * @param {object} context - The request context.
  * @returns {string|null} The caller's IMS user id, or null when unresolvable.

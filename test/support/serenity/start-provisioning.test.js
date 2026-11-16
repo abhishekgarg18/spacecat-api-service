@@ -165,6 +165,13 @@ describe('startAndEnqueueProvisioning', () => {
 
   // A 202 passes whether the job is minted or forwarded; only this assertion pins the
   // forward-don't-mint contract (minting from a SpaceCat JWT bearer 401s at IMS).
+  it('stamps an enterprise starter (IMS user id in sub, no user_id) on the chained job', async () => {
+    ctx.attributes = { authInfo: { getProfile: () => ({ sub: 'ENT@AdobeID' }) } };
+    await startAndEnqueueProvisioning(ctx, params());
+    expect(createAndEnqueueJob.firstCall.args[1].metadata.chainedJobMetadata.imsUserId)
+      .to.equal('ENT@AdobeID');
+  });
+
   it('forwards the caller promise token with the semrush pair instead of letting the runner mint', async () => {
     const promiseToken = { promise_token: 'caller-token' };
 

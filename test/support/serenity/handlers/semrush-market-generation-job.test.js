@@ -318,6 +318,13 @@ describe('semrush-market-generation-job — producer', () => {
     expect(serialized).to.not.contain('access_token');
   });
 
+  it('stores the SpaceCat organization only when the caller passes one (project job routes)', async () => {
+    await enqueueSemrushMarketGeneration(context(), baseParams({ organizationId: 'org-1' }));
+    expect(createAndEnqueueJobStub.firstCall.args[1].metadata.organizationId).to.equal('org-1');
+    await enqueueSemrushMarketGeneration(context(), baseParams());
+    expect(createAndEnqueueJobStub.secondCall.args[1].metadata).to.not.have.property('organizationId');
+  });
+
   it('caps a requested starter batch at forty prompts before enqueue', async () => {
     await enqueueSemrushMarketGeneration(context(), baseParams({ count: 50 }));
     expect(createAndEnqueueJobStub.firstCall.args[1].metadata.count).to.equal(40);

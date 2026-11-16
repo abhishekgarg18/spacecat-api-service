@@ -52,7 +52,7 @@ import { SEMRUSH_MARKET_GENERATION_JOB_TYPE } from '../support/serenity/handlers
 import { PROVISION_WORKSPACE_JOB_TYPE } from '../support/serenity/handlers/provision-workspace-job.js';
 import {
   isAsyncPromptGenEnabled,
-  resolveStableImsUserId,
+  resolveJobStarterId,
   callerMayReauth,
   toGenerationJobDto,
   maybeEnqueueMarketGeneration,
@@ -92,6 +92,7 @@ import {
   handleGetMarketSubworkspace,
   handleCreateMarketSubworkspace,
   handleDeleteMarketSubworkspace,
+  deleteProjectFromWorkspace,
   handleListTagsSubworkspace,
   handleListModelsSubworkspace,
   handleUpdateModelsSubworkspace,
@@ -204,6 +205,31 @@ import {
 } from '../support/serenity/mapping-rows.js';
 import { logUpstreamError } from '../support/serenity/upstream-log.js';
 import { runCreateMarket } from '../support/serenity/handlers/create-market-orchestration.js';
+import {
+  beginCreateProjectOperation,
+  checkpointCreateProjectOperation,
+  completeCreateProjectOperation,
+  defaultProjectName,
+  fieldErrorResponse,
+  findLiveProjectRow,
+  isDefaultProject,
+  isProjectIdParam,
+  isSiteLinkedToBrand,
+  listLiveProjectRows,
+  listWorkspaceProjectsById,
+  locationRouteDeprecatedResponse,
+  parseUpdateProjectBody,
+  projectJobNotFoundResponse,
+  projectMappingReconciliationBody,
+  projectNotFoundResponse,
+  recordProjectSiteAndWorkspace,
+  releaseCreateProjectOperation,
+  toProjectDto,
+  updateProjectSite,
+  workspaceHoldsOtherBrands,
+} from '../support/serenity/handlers/projects.js';
+import { propagateSiteUrlToSemrush } from '../support/serenity/site-url-propagation.js';
+import { republish } from '../support/serenity/brand-urls.js';
 import { runActivateMarkets } from '../support/serenity/handlers/activate-markets-orchestration.js';
 import {
   isProvisioningPaused,
@@ -839,6 +865,45 @@ function deactivateDeletionHooks({
 // IMS-type gate — it must only ever be set for local/automated E2E).
 let warnedNonImsAuth = false;
 
+/** @typedef {import('../support/serenity/handlers/projects.js').StoredOperation} StoredOperation */
+
+/**
+ * A successful `authorize` result on the project routes.
+ * @typedef {{
+ *   organization: any, projectRow: import('../support/serenity/handlers/projects.js').ProjectRow,
+ *   brandName?: string, brandUuid: string, workspaceId: string, serenityV2?: boolean,
+ *   defaultMarketLocationId?: number|null, defaultMarketLanguage?: string|null,
+ *   job?: any, noProjects?: boolean, parentWorkspaceId?: string|null,
+ * }} ProjectAuth
+ */
+
+/**
+ * Does a generation job belong to the path organization, brand and project? Project routes
+ * answer one 404 when it does not (WP 1, delivery §3.3). New jobs store `organizationId`; older
+ * ones only the IMS org (or the SpaceCat org where the organization had no IMS org).
+ *
+ * @param {any} job
+ * @param {any} organization
+ * @param {string} spaceCatId
+ * @param {string} brandUuid
+ * @param {any} projectRow - the live project row `authorize` loaded.
+ * @returns {boolean}
+ */
+function jobMatchesProject(job, organization, spaceCatId, brandUuid, projectRow) {
+  const metadata = job.getMetadata();
+  if (metadata.organizationId !== undefined && metadata.organizationId !== spaceCatId) {
+    return false;
+  }
+  const imsOrgId = organization?.getImsOrgId?.();
+  const orgMatches = typeof imsOrgId === 'string' && hasText(imsOrgId)
+    ? metadata.imsOrgId === imsOrgId
+    : metadata.imsOrgId === spaceCatId;
+  return orgMatches
+    && metadata.brandId === brandUuid
+    && typeof metadata.projectId === 'string'
+    && metadata.projectId.toLowerCase() === String(projectRow.semrush_project_id).toLowerCase();
+}
+
 function SerenityController(context, log, env) {
   const workspaceTargets = new WeakMap();
   if (!isNonEmptyObject(context)) {
@@ -905,6 +970,13 @@ function SerenityController(context, log, env) {
    * @param {Array<{geoTargetId?: unknown, languageCode?: unknown}>} [options.marketSlices]
    *   Nested prompt/finalize locales; every valid slice must select the same workspace.
    * @param {boolean} [options.bindingWrite=false] - Bypass read caches on writer-bound context.
+   * @param {boolean} [options.locationRoute=false] - A `…/serenity/markets` route: an organization
+   *   on `serenity_v2` gets 410 `locationRouteDeprecated` (WP 1, delivery §3.6).
+   * @param {boolean} [options.project=false] - A route addressed by `:serenityProjectId`: the
+   *   project must be a live project of the path brand, or the request gets the one 404
+   *   `projectNotFound`, with no Semrush call and no write (WP 1, delivery §3.3).
+   * @param {boolean} [options.listingProjects=false] - The project list: a brand without a
+   *   sub-workspace or without projects resolves `{ noProjects: true }` (delivery §3.8).
    */
   async function authorize(ctx, {
     requireLlmoWrite = false, workspaceLifecycle = false, bindingWrite = false,
@@ -914,6 +986,9 @@ function SerenityController(context, log, env) {
     pollingJob = false,
     generationJob = false,
     marketSlices,
+    locationRoute = false,
+    project = false,
+    listingProjects = false,
   } = {}) {
     const spaceCatId = ctx?.params?.spaceCatId;
     const brandId = ctx?.params?.brandId;
@@ -1009,8 +1084,30 @@ function SerenityController(context, log, env) {
     if (!serenityActive) {
       return { error: notFound('Serenity is not active for this brand') };
     }
+    // After the organization, brand and capability checks, so the answer never tells a caller
+    // without access whether an organization is on serenity_v2. An unreadable flag throws 503.
+    if (locationRoute && await isSerenityV2ActiveForOrg(ctx, spaceCatId, log)) {
+      log.warn('serenity: location-addressed route refused for a serenity_v2 organization', {
+        method: ctx?.pathInfo?.method,
+        path: ctx?.pathInfo?.suffix,
+        spaceCatId,
+        brandUuid,
+        callerId: resolveJobStarterId(ctx) ?? 'unknown',
+      });
+      return { error: locationRouteDeprecatedResponse() };
+    }
     if (clearingDefaultMarket) {
       return { organization, brand, brandUuid };
+    }
+    let projectRow;
+    if (project) {
+      const { serenityProjectId } = ctx.params;
+      projectRow = isProjectIdParam(serenityProjectId)
+        ? await findLiveProjectRow(postgrestClient, brandUuid, serenityProjectId, log)
+        : null;
+      if (!projectRow) {
+        return { error: projectNotFoundResponse() };
+      }
     }
     let polledJob;
     if (pollingJob || generationJob) {
@@ -1026,6 +1123,17 @@ function SerenityController(context, log, env) {
           allowedJobTypes: [SEMRUSH_MARKET_GENERATION_JOB_TYPE],
           resolveOwnerSiteId: (j) => j.getMetadata?.()?.siteId,
         });
+        // Project routes: an unknown job and a job of another project, brand or organization
+        // all get the same 404, so the answer does not show which job IDs exist.
+        if (project && (error
+          || !jobMatchesProject(job, organization, spaceCatId, brandUuid, projectRow))) {
+          if (!error) {
+            log.warn('serenity: generation job does not belong to the path project', {
+              spaceCatId, brandUuid, jobId,
+            });
+          }
+          return { error: projectJobNotFoundResponse(jobId) };
+        }
         if (error) {
           return { error };
         }
@@ -1063,12 +1171,15 @@ function SerenityController(context, log, env) {
       ])).values()];
       const resolveSlice = (selected = slice) => resolveBrandWorkspace(ctx, spaceCatId, brandUuid, {
         allowUnprovisioned: workspaceLifecycle,
+        ...(project && !generationJob ? { projectId: projectRow.semrush_project_id } : {}),
         ...(pollingJob || generationJob ? {
           workspaceId: jobMetadata.workspaceId ?? jobMetadata.semrushWorkspaceId,
           projectId: jobMetadata.projectId,
         } : {}),
-        geoTargetId: creatingMarket ? undefined : selected.geoTargetId,
-        languageCode: creatingMarket ? undefined : selected.languageCode,
+        geoTargetId: creatingMarket || project || listingProjects
+          ? undefined : selected.geoTargetId,
+        languageCode: creatingMarket || project || listingProjects
+          ? undefined : selected.languageCode,
         log,
         ...(requireLlmoWrite || bindingWrite ? { bypassCache: true } : {}),
       });
@@ -1080,6 +1191,14 @@ function SerenityController(context, log, env) {
         }
       }
     } catch (e) {
+      const noWorkspace = e instanceof BrandNotProvisionedError
+        || (e instanceof ErrorWithStatusCode && e.code === 'PROJECT_WORKSPACE_NOT_FOUND');
+      if (project && noWorkspace) {
+        return { error: projectNotFoundResponse() };
+      }
+      if (listingProjects && noWorkspace) {
+        return { brandUuid, noProjects: true };
+      }
       if (deletingMarket && e instanceof ErrorWithStatusCode
         && e.code === 'PROJECT_WORKSPACE_NOT_FOUND'
         && /^\d+$/.test(String(ctx.params?.geoTargetId ?? ''))
@@ -1125,11 +1244,22 @@ function SerenityController(context, log, env) {
         ),
       };
     }
+    if (projectRow && hasText(projectRow.semrush_workspace_id ?? '')
+      && String(projectRow.semrush_workspace_id).toLowerCase()
+        !== String(workspaceId).toLowerCase()) {
+      log.warn('serenity: project row workspace differs from the resolved workspace', {
+        spaceCatId, brandUuid, semrushProjectId: projectRow.semrush_project_id,
+      });
+      return { error: projectNotFoundResponse() };
+    }
     workspaceTargets.set(ctx, {
       organization, workspaceId, serenityV2, brandUuid,
     });
     return {
       job: polledJob,
+      organization,
+      projectRow,
+      brandName: brand.name,
       brandUuid,
       siteId: brand.baseSiteId,
       mode,
@@ -1774,7 +1904,7 @@ function SerenityController(context, log, env) {
     let auth;
     try {
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { locationRoute: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1800,7 +1930,9 @@ function SerenityController(context, log, env) {
     try {
       const body = ctx.data;
       const clearing = body?.geoTargetId === null && body?.languageCode === null;
-      auth = await authorize(ctx, { requireLlmoWrite: true, clearingDefaultMarket: clearing });
+      auth = await authorize(ctx, {
+        requireLlmoWrite: true, clearingDefaultMarket: clearing, locationRoute: true,
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -1851,7 +1983,7 @@ function SerenityController(context, log, env) {
       // read (no upstream), but subworkspace mode reads the live listing, so the token
       // is captured here and a transport built only when needed.
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { locationRoute: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1890,7 +2022,9 @@ function SerenityController(context, log, env) {
       // classification during topic/prompt generation budgets against the true
       // request start (serenity-docs#32).
       const writeDeadline = computeWriteDeadline();
-      auth = await authorize(ctx, { requireLlmoWrite: true, creatingMarket: true });
+      auth = await authorize(ctx, {
+        requireLlmoWrite: true, creatingMarket: true, locationRoute: true,
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -1913,7 +2047,9 @@ function SerenityController(context, log, env) {
   const deleteMarket = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, deletingMarket: true });
+      auth = await authorize(ctx, {
+        requireLlmoWrite: true, deletingMarket: true, locationRoute: true,
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -2871,6 +3007,7 @@ function SerenityController(context, log, env) {
     try {
       auth = await authorize(ctx, {
         requireLlmoWrite: true,
+        locationRoute: true,
         marketSlices: [{
           geoTargetId: resolveLocation(ctx.data?.market)?.geoTargetId,
           languageCode: ctx.data?.languageCode,
@@ -3010,7 +3147,7 @@ function SerenityController(context, log, env) {
   const getSemrushMarketGenerationJobStatus = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { generationJob: true });
+      auth = await authorize(ctx, { generationJob: true, locationRoute: true });
       if (auth.error) {
         return auth.error;
       }
@@ -3019,6 +3156,90 @@ function SerenityController(context, log, env) {
       return mapError(e, log, reqCtxOf(ctx, auth));
     }
   };
+
+  /**
+   * The re-authentication of a generation job that `authorize` loaded and scoped, shared by the
+   * market route and the project route (E8). Only the IMS user who started the job may
+   * re-authenticate it; anyone else gets 403 and nothing changes.
+   *
+   * @param {any} ctx
+   * @param {any} auth - a non-error `authorize` result with `job`.
+   * @returns {Promise<Response>}
+   */
+  async function reauthAuthorizedGenerationJob(ctx, auth) {
+    const { jobId } = ctx?.params || {};
+    const { job } = auth;
+    const metadata = job.getMetadata?.() ?? {};
+    // Brand scoping (the route is brand-scoped). Site-level ownership was already
+    // enforced by loadJobScopedToCaller (the producer stamps metadata.siteId; a
+    // resolver-supplied job with no siteId is denied fail-closed there since #3232).
+    // This brand-match is a defense-in-depth secondary control (see the poll note).
+    if (metadata.brandId !== auth.brandUuid) {
+      return notFound(`Job not found: ${jobId}`);
+    }
+
+    // Strict, fail-closed identity check — the re-authenticating caller must be
+    // the original enqueuer, by the same resolver that stamped it (resolveJobStarterId).
+    if (!callerMayReauth(metadata.imsUserId, resolveJobStarterId(ctx))) {
+      return forbidden('Only the original requester may re-authenticate this job');
+    }
+
+    // Fast pre-check for a clean 409 + to avoid minting a token when the job
+    // plainly is not awaiting reauth. The atomic guarantee is the CAS below.
+    if (job.getStatus() !== 'FAILED' || job.getError?.()?.code !== 'NEEDS_REAUTH') {
+      return createResponse(
+        { error: 'invalidState', message: 'Job is not awaiting re-authentication' },
+        409,
+      );
+    }
+
+    // The replacement token MUST be presented on the explicit Semrush pair.
+    if (resolvePromisePair(ctx) !== PROMISE_PAIR_SEMRUSH) {
+      return createResponse(
+        {
+          error: 'invalidRequest',
+          message: 'Re-authentication requires the Semrush promise pair (x-promise-audience: semrush)',
+        },
+        400,
+      );
+    }
+
+    // Atomic reauth claim (TOCTOU): flip FAILED+NEEDS_REAUTH → IN_PROGRESS with a
+    // conditional PostgREST update. Exactly one of two racing reauth requests wins
+    // and proceeds to mint; the loser gets a 409 and never mints a second token
+    // (which would bank an unexchanged, un-invalidated promise token).
+    const claimed = await claimJobForReauth(ctx, jobId);
+    if (!claimed) {
+      return createResponse(
+        { error: 'invalidState', message: 'Job is not awaiting re-authentication' },
+        409,
+      );
+    }
+    const promiseTokenResponse = await getIMSPromiseToken(ctx, PROMISE_PAIR_SEMRUSH);
+
+    // Persist the fresh token + clear the failure on the SAME record (the CAS
+    // already flipped status to IN_PROGRESS), then re-enqueue the SAME job id.
+    job.setMetadata({
+      ...metadata,
+      promiseToken: promiseTokenResponse,
+      promisePair: PROMISE_PAIR_SEMRUSH,
+    });
+    job.setStatus('IN_PROGRESS');
+    job.setError(null);
+    await job.save();
+    // Re-enqueue onto the DEDICATED market-jobs queue (infra#780), not the
+    // shared classify/bulk-tags queue.
+    await ctx.sqs.sendMessage(ctx.env.SERENITY_MARKET_JOBS_QUEUE_URL, {
+      jobId: job.getId(),
+      type: SEMRUSH_MARKET_GENERATION_JOB_TYPE,
+    });
+
+    return accepted({
+      jobId: job.getId(),
+      jobType: 'generateSemrushMarket',
+      status: job.getStatus(),
+    });
+  }
 
   /**
    * POST .../serenity/markets/generation/jobs/:jobId/reauth — re-authenticate a
@@ -3034,82 +3255,553 @@ function SerenityController(context, log, env) {
   const reauthSemrushMarketGenerationJob = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, generationJob: true });
+      auth = await authorize(ctx, {
+        requireLlmoWrite: true, generationJob: true, locationRoute: true,
+      });
       if (auth.error) {
         return auth.error;
       }
-      const { jobId } = ctx?.params || {};
-      const { job } = auth;
-      const metadata = job.getMetadata?.() ?? {};
-      // Brand scoping (the route is brand-scoped). Site-level ownership was already
-      // enforced by loadJobScopedToCaller (the producer stamps metadata.siteId; a
-      // resolver-supplied job with no siteId is denied fail-closed there since #3232).
-      // This brand-match is a defense-in-depth secondary control (see the poll note).
-      if (metadata.brandId !== auth.brandUuid) {
-        return notFound(`Job not found: ${jobId}`);
-      }
+      return await reauthAuthorizedGenerationJob(ctx, auth);
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
 
-      // Strict, fail-closed identity check — the re-authenticating caller must be
-      // the original enqueuer (one stable claim only).
-      if (!callerMayReauth(metadata.imsUserId, resolveStableImsUserId(ctx))) {
-        return forbidden('Only the original requester may re-authenticate this job');
-      }
+  /**
+   * `{canEdit, canDelete}` of the caller on the brand's projects (O4): both follow
+   * `llmo/can_configure`, which rename, Site change and delete require. An unavailable check
+   * answers false; the write routes still check it themselves.
+   *
+   * @param {any} ctx
+   * @param {ProjectAuth} target
+   * @returns {Promise<{canEdit: boolean, canDelete: boolean}>}
+   */
+  async function projectCapabilities(ctx, target) {
+    let allowed = false;
+    try {
+      const decision = await AccessControlUtil.fromContext(ctx).hasOrgCapability(
+        target.organization,
+        'llmo/can_configure',
+        { brandUuid: target.brandUuid, legacy: 'llmo-admin' },
+      );
+      allowed = decision?.allowed === true;
+    } catch (e) {
+      log.warn('serenity projects: capability check unavailable; reporting read-only', {
+        brandUuid: target.brandUuid, error: e?.message,
+      });
+    }
+    return { canEdit: allowed, canDelete: allowed };
+  }
 
-      // Fast pre-check for a clean 409 + to avoid minting a token when the job
-      // plainly is not awaiting reauth. The atomic guarantee is the CAS below.
-      if (job.getStatus() !== 'FAILED' || job.getError?.()?.code !== 'NEEDS_REAUTH') {
-        return createResponse(
-          { error: 'invalidState', message: 'Job is not awaiting re-authentication' },
-          409,
+  /**
+   * Builds one project's DTO from its row and a fresh workspace listing.
+   * @param {any} ctx
+   * @param {ProjectAuth} target
+   * @param {any} transport
+   * @param {any} row
+   * @param {{fallbackName?: string, tolerateListing?: boolean}} [options] - `tolerateListing`
+   *   builds the DTO from the row alone when Semrush cannot be listed (after a create).
+   */
+  async function readProjectDto(ctx, target, transport, row, {
+    fallbackName, tolerateListing = false,
+  } = {}) {
+    let project;
+    try {
+      const projects = await listWorkspaceProjectsById(transport, target.workspaceId);
+      project = projects.get(String(row.semrush_project_id).toLowerCase());
+    } catch (e) {
+      if (!tolerateListing) {
+        throw e;
+      }
+      log.warn('serenity projects: listing after create failed; answering from the row', {
+        brandUuid: target.brandUuid, error: e?.message,
+      });
+    }
+    return toProjectDto({
+      row,
+      project,
+      brandId: target.brandUuid,
+      isDefault: isDefaultProject(row, target),
+      capabilities: await projectCapabilities(ctx, target),
+      fallbackName,
+      workspaceId: target.workspaceId,
+    });
+  }
+
+  /**
+   * E1 GET …/serenity/projects — the brand's live projects, optionally filtered by location
+   * and language (both or neither). A brand without a sub-workspace has none.
+   */
+  const listProjects = async (ctx) => {
+    let auth;
+    try {
+      const query = extractQuery(ctx);
+      const hasGeo = query.geoTargetId !== undefined;
+      const hasLang = query.languageCode !== undefined;
+      const geoTargetId = hasGeo && /^\d+$/.test(String(query.geoTargetId))
+        ? normalizeGeoTargetId(Number(query.geoTargetId)) : null;
+      const languageCode = hasLang
+        && normalizeLanguageCode(query.languageCode) === query.languageCode
+        ? query.languageCode : null;
+      if (hasGeo !== hasLang || (hasGeo && (geoTargetId === null || languageCode === null))) {
+        return createResponse({
+          error: ERROR_CODES.INVALID_REQUEST,
+          message: 'Send both geoTargetId (positive integer) and languageCode (lowercase), or neither',
+        }, 400);
+      }
+      const imsToken = await resolveSemrushImsToken(ctx);
+      auth = await authorize(ctx, { listingProjects: true });
+      if (auth.error) {
+        return auth.error;
+      }
+      const target = /** @type {ProjectAuth} */ (auth);
+      if (target.noProjects) {
+        return createResponse({ items: [] }, 200);
+      }
+      const rows = (await listLiveProjectRows(
+        ctx.dataAccess.services.postgrestClient,
+        target.brandUuid,
+        log,
+      )).filter((row) => !hasGeo || (Number(row.semrush_location_id) === geoTargetId
+        && String(row.language).toLowerCase() === languageCode));
+      if (rows.length === 0) {
+        return createResponse({ items: [] }, 200);
+      }
+      const transport = await buildTransport(ctx, imsToken);
+      const projects = await listWorkspaceProjectsById(transport, target.workspaceId);
+      const capabilities = await projectCapabilities(ctx, target);
+      const items = rows
+        .filter((row) => {
+          const listed = projects.has(String(row.semrush_project_id).toLowerCase());
+          if (!listed) {
+            log.warn('serenity projects: live project row not listed by Semrush; omitted', {
+              brandUuid: target.brandUuid, semrushProjectId: row.semrush_project_id,
+            });
+          }
+          return listed;
+        })
+        .map((row) => toProjectDto({
+          row,
+          project: projects.get(String(row.semrush_project_id).toLowerCase()),
+          brandId: target.brandUuid,
+          isDefault: isDefaultProject(row, target),
+          capabilities,
+          workspaceId: target.workspaceId,
+        }));
+      return createResponse({ items }, 200);
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
+
+  /** E2 GET …/serenity/projects/:serenityProjectId — one project plus `initialized`. */
+  const getProject = async (ctx) => {
+    let auth;
+    try {
+      const imsToken = await resolveSemrushImsToken(ctx);
+      auth = await authorize(ctx, { project: true });
+      if (auth.error) {
+        return auth.error;
+      }
+      const target = /** @type {ProjectAuth} */ (auth);
+      const transport = await buildTransport(ctx, imsToken);
+      const dto = await readProjectDto(ctx, target, transport, target.projectRow);
+      // As the list, which omits it: a live row that Semrush no longer lists is not served.
+      if (dto.status === undefined) {
+        log.warn('serenity projects: live project row not listed by Semrush; answering 404', {
+          brandUuid: target.brandUuid, semrushProjectId: target.projectRow.semrush_project_id,
+        });
+        return projectNotFoundResponse();
+      }
+      let initialized = null;
+      try {
+        const status = await transport.getInitStatus(
+          target.workspaceId,
+          target.projectRow.semrush_project_id,
         );
+        initialized = status?.initialized ?? null;
+      } catch (e) {
+        log.info('serenity projects: init_status read failed (non-fatal)', {
+          brandUuid: target.brandUuid, error: e?.message,
+        });
       }
+      return createResponse({ ...dto, initialized }, 200);
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
 
-      // The replacement token MUST be presented on the explicit Semrush pair.
-      if (resolvePromisePair(ctx) !== PROMISE_PAIR_SEMRUSH) {
-        return createResponse(
-          {
-            error: 'invalidRequest',
-            message: 'Re-authentication requires the Semrush promise pair (x-promise-audience: semrush)',
+  /**
+   * One create attempt after the operation is reserved: `{ created, status }` once the Semrush
+   * project exists (201, or 409 `projectMappingReconciliationRequired` when its Site or
+   * workspace could not be recorded), or `{ response }` when nothing was created.
+   * @param {any} ctx
+   * @param {ProjectAuth} target
+   * @param {Record<string, any>} createBody
+   * @param {number} writeDeadline
+   * @param {StoredOperation} operation - the reserved receipt, checkpointed once the project
+   *   exists.
+   * @returns {Promise<{created: Record<string, unknown>, status: number}
+   *   | {response: Response}>}
+   */
+  async function createProjectOnce(ctx, target, createBody, writeDeadline, operation) {
+    const { spaceCatId } = ctx.params;
+    const { postgrestClient } = ctx.dataAccess.services;
+    if (createBody.name !== undefined
+      && (typeof createBody.name !== 'string' || createBody.name.trim().length === 0)) {
+      return { response: fieldErrorResponse('name', 'name must not be blank') };
+    }
+    // O7: the project's Site must resolve before Semrush is called.
+    let siteId;
+    if (createBody.siteId !== undefined) {
+      const site = typeof createBody.siteId === 'string' && isValidUUID(createBody.siteId)
+        ? await ctx.dataAccess.Site.findById(createBody.siteId) : null;
+      if (!site || site.getOrganizationId() !== spaceCatId) {
+        return { response: fieldErrorResponse('siteId', 'siteId must be a Site of the organization') };
+      }
+      siteId = site.getId();
+    } else if (typeof createBody.brandDomain === 'string' && hasText(createBody.brandDomain)) {
+      siteId = await ensureMarketSite(ctx, {
+        organizationId: spaceCatId,
+        brandId: target.brandUuid,
+        domain: createBody.brandDomain,
+        resolveOnly: true,
+        log,
+      });
+      if (!siteId) {
+        return {
+          response: fieldErrorResponse('brandDomain', 'brandDomain did not resolve to a Site of the organization'),
+        };
+      }
+    } else {
+      return { response: fieldErrorResponse('siteId', 'siteId or brandDomain is required') };
+    }
+    const shared = await workspaceHoldsOtherBrands(
+      postgrestClient,
+      target.workspaceId,
+      target.brandUuid,
+      log,
+    );
+    const name = createBody.name ?? defaultProjectName({
+      market: createBody.market,
+      languageCode: createBody.languageCode,
+      brandName: target.brandName,
+      shared,
+    }) ?? undefined;
+    const effectiveBody = {
+      ...createBody,
+      siteId,
+      ...(name === undefined ? {} : { name }),
+    };
+    const imsToken = await resolveSemrushImsToken(ctx);
+    const transport = await buildTransport(ctx, imsToken);
+    let checkpointed;
+    const result = await runCreateMarket({
+      ctx: { ...ctx, data: effectiveBody },
+      auth: target,
+      transport,
+      writeDeadline,
+      log,
+      deps: createMarketDeps,
+      // Recorded as soon as Semrush returns the project, before the rest of the create can
+      // fail, so a retry after an interruption never creates a second one.
+      onProjectCreated: async (projectId) => {
+        checkpointed = String(projectId);
+        await checkpointCreateProjectOperation(operation, checkpointed, log);
+      },
+    });
+    if (result.status !== 201) {
+      return { response: createResponse(result.body, result.status) };
+    }
+    const created = /** @type {any} */ (result.body);
+    const semrushProjectId = String(created.projectId);
+    if (checkpointed !== semrushProjectId) {
+      await checkpointCreateProjectOperation(operation, semrushProjectId, log);
+    }
+    let row;
+    try {
+      // Read-after-write: the mapping was just written through the writer, so read it there.
+      row = await recordProjectSiteAndWorkspace(createWriterPostgrestClient(ctx, log), {
+        brandId: target.brandUuid,
+        semrushProjectId,
+        siteId,
+        workspaceId: created.workspaceId ?? target.workspaceId,
+      });
+    } catch (e) {
+      log.error('SERENITY_PROJECT_MAPPING_RECONCILIATION_REQUIRED: created project could not be recorded (O7)', {
+        brandUuid: target.brandUuid, semrushProjectId, status: e?.status, error: e?.message,
+      });
+      return { status: 409, created: projectMappingReconciliationBody(semrushProjectId) };
+    }
+    const dto = await readProjectDto(ctx, target, transport, row, {
+      fallbackName: name, tolerateListing: true,
+    });
+    return {
+      status: 201,
+      created: {
+        ...dto,
+        ...(created.publishPending ? { publishPending: true } : {}),
+        ...(created.promptGeneration?.jobId ? {
+          promptGeneration: {
+            jobId: created.promptGeneration.jobId,
+            status: created.promptGeneration.status,
+            reused: created.promptGeneration.reused === true,
           },
-          400,
-        );
+        } : {}),
+      },
+    };
+  }
+
+  /**
+   * E3 POST …/serenity/projects — creates a project through the market-create flow, keyed by
+   * the client's `operationId` (scoped to the organization, the brand and the caller's IMS
+   * `user_id`). Only a successful create is stored for replay; a retry after a failure creates
+   * again (O5). The Site and the workspace are resolved before any Semrush call and recorded on
+   * the project row; a create without both is refused (O7).
+   */
+  const createProject = async (ctx) => {
+    let auth;
+    let operation;
+    try {
+      const writeDeadline = computeWriteDeadline();
+      auth = await authorize(ctx, { requireLlmoWrite: true, creatingMarket: true });
+      if (auth.error) {
+        return auth.error;
       }
-
-      // Atomic reauth claim (TOCTOU): flip FAILED+NEEDS_REAUTH → IN_PROGRESS with a
-      // conditional PostgREST update. Exactly one of two racing reauth requests wins
-      // and proceeds to mint; the loser gets a 409 and never mints a second token
-      // (which would bank an unexchanged, un-invalidated promise token).
-      const claimed = await claimJobForReauth(ctx, jobId);
-      if (!claimed) {
-        return createResponse(
-          { error: 'invalidState', message: 'Job is not awaiting re-authentication' },
-          409,
-        );
+      const target = /** @type {ProjectAuth} */ (auth);
+      // The session's IMS user ID (user_id, else sub, else email); the same identity a job
+      // stores as its starter and E8 compares. Enterprise sessions carry it in `sub`.
+      const callerId = resolveJobStarterId(ctx);
+      if (!callerId) {
+        return createResponse({
+          error: ERROR_CODES.INVALID_REQUEST,
+          message: 'Creating a project requires a caller identity (IMS user ID)',
+        }, 400);
       }
-      const promiseTokenResponse = await getIMSPromiseToken(ctx, PROMISE_PAIR_SEMRUSH);
+      const body = ctx.data;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return createResponse({ error: ERROR_CODES.INVALID_REQUEST, message: 'Body must be an object' }, 400);
+      }
+      const { operationId, ...createBody } = body;
+      if (typeof operationId !== 'string' || !isValidUUID(operationId)) {
+        return fieldErrorResponse('operationId', 'operationId must be a UUID');
+      }
+      const { spaceCatId } = ctx.params;
+      const begun = await beginCreateProjectOperation(ctx.dataAccess.IdempotencyKey, {
+        organizationId: spaceCatId,
+        brandId: target.brandUuid,
+        callerId,
+        operationId,
+        body: createBody,
+      });
+      if (begun.conflict) {
+        return begun.conflict;
+      }
+      if (begun.replay) {
+        return createResponse(begun.replay.body, begun.replay.status);
+      }
+      operation = /** @type {StoredOperation} */ (begun.entry);
+      const outcome = await createProjectOnce(ctx, target, createBody, writeDeadline, operation);
+      if ('created' in outcome) {
+        // From here the Semrush project exists: the receipt is kept, never released, so a
+        // retry replays this answer instead of creating again.
+        await completeCreateProjectOperation(operation, outcome.created, log, outcome.status);
+        return createResponse(outcome.created, outcome.status);
+      }
+      await releaseCreateProjectOperation(operation, log);
+      return outcome.response;
+    } catch (e) {
+      if (operation) {
+        await releaseCreateProjectOperation(operation, log);
+      }
+      return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
 
-      // Persist the fresh token + clear the failure on the SAME record (the CAS
-      // already flipped status to IN_PROGRESS), then re-enqueue the SAME job id.
-      job.setMetadata({
-        ...metadata,
-        promiseToken: promiseTokenResponse,
-        promisePair: PROMISE_PAIR_SEMRUSH,
-      });
-      job.setStatus('IN_PROGRESS');
-      job.setError(null);
-      await job.save();
-      // Re-enqueue onto the DEDICATED market-jobs queue (infra#780), not the
-      // shared classify/bulk-tags queue.
-      await ctx.sqs.sendMessage(ctx.env.SERENITY_MARKET_JOBS_QUEUE_URL, {
-        jobId: job.getId(),
-        type: SEMRUSH_MARKET_GENERATION_JOB_TYPE,
-      });
+  /**
+   * E4 PATCH …/serenity/projects/:serenityProjectId — renames the project and/or moves it to
+   * another Site of the organization that is linked to the brand.
+   */
+  const updateProject = async (ctx) => {
+    let auth;
+    try {
+      auth = await authorize(ctx, { requireLlmoWrite: true, project: true });
+      if (auth.error) {
+        return auth.error;
+      }
+      const target = /** @type {ProjectAuth} */ (auth);
+      const parsed = parseUpdateProjectBody(ctx.data);
+      if ('error' in parsed) {
+        return parsed.error;
+      }
+      const { postgrestClient } = ctx.dataAccess.services;
+      let row = target.projectRow;
+      let site;
+      if (parsed.siteId !== undefined) {
+        site = await ctx.dataAccess.Site.findById(parsed.siteId);
+        if (!site || site.getOrganizationId() !== ctx.params.spaceCatId
+          || !await isSiteLinkedToBrand(postgrestClient, target.brandUuid, parsed.siteId, log)) {
+          return fieldErrorResponse('siteId', 'siteId must be a Site of the organization linked to the brand');
+        }
+      }
+      const imsToken = await resolveSemrushImsToken(ctx);
+      const transport = await buildTransport(ctx, imsToken);
+      const projectId = String(row.semrush_project_id);
+      const moveSite = site && site.getId() !== row.site_id;
+      if (parsed.name !== undefined) {
+        await transport.updateProject(target.workspaceId, projectId, { type: 'ai', name: parsed.name });
+      }
+      if (moveSite) {
+        // Re-points the tracked URL and the own-brand benchmark, then republishes.
+        await propagateSiteUrlToSemrush({
+          dataAccess: ctx.dataAccess,
+          transport,
+          workspaceId: target.workspaceId,
+          brandId: target.brandUuid,
+          siteId: site.getId(),
+          brandIdentity: {
+            name: target.brandName ?? '',
+            aliases: await getBrandAliases(target.brandUuid, postgrestClient),
+          },
+          newBaseURL: site.getBaseURL(),
+          log,
+          rows: [{ getSemrushProjectId: () => projectId }],
+        });
+        row = await updateProjectSite(postgrestClient, row, site.getId());
+      } else if (parsed.name !== undefined) {
+        await republish(transport, target.workspaceId, projectId, log);
+      }
+      return createResponse(await readProjectDto(ctx, target, transport, row), 200);
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
 
-      return accepted({
-        jobId: job.getId(),
-        jobType: 'generateSemrushMarket',
-        status: job.getStatus(),
-      });
+  /**
+   * E5 DELETE …/serenity/projects/:serenityProjectId — deletes the project in Semrush and keeps
+   * its row as a tombstone. Clears the brand's default when it pointed at this project's
+   * location and language and no other live project of the brand remains there.
+   */
+  const deleteProject = async (ctx) => {
+    let auth;
+    try {
+      auth = await authorize(ctx, { requireLlmoWrite: true, project: true });
+      if (auth.error) {
+        return auth.error;
+      }
+      const target = /** @type {ProjectAuth} */ (auth);
+      const organizationId = ctx.params.spaceCatId;
+      const { postgrestClient } = ctx.dataAccess.services;
+      const row = target.projectRow;
+      const projectId = String(row.semrush_project_id);
+      const imsToken = await resolveSemrushImsToken(ctx);
+      const transport = await buildTransport(ctx, imsToken);
+      const deleted = await deleteProjectFromWorkspace(
+        transport,
+        target.workspaceId,
+        projectId,
+        log,
+        {
+          dataAccess: { BrandSemrushProject: ctx.dataAccess.BrandSemrushProject },
+          organizationId,
+          brandId: target.brandUuid,
+        },
+      );
+      const geoTargetId = Number(row.semrush_location_id);
+      const languageCode = String(row.language).toLowerCase();
+      try {
+        const siblings = (await listLiveProjectRows(postgrestClient, target.brandUuid, log))
+          .filter((other) => String(other.semrush_project_id).toLowerCase()
+              !== projectId.toLowerCase()
+            && Number(other.semrush_location_id) === geoTargetId
+            && String(other.language).toLowerCase() === languageCode);
+        if (siblings.length === 0) {
+          await clearBrandDefaultMarketIfMatches({
+            organizationId,
+            brandId: target.brandUuid,
+            geoTargetId,
+            languageCode,
+            postgrestClient,
+          });
+        }
+      } catch (e) {
+        log.warn('serenity deleteProject: clearing the default failed (non-fatal)', {
+          brandId: target.brandUuid, error: e?.message,
+        });
+      }
+      if (deleted.alreadyGone === false && deleted.promptCount !== null) {
+        const callerId = resolveCallerId(ctx);
+        await recordPromptDeletions(postgrestClient, [{
+          organization_id: organizationId,
+          brand_id: target.brandUuid,
+          reason: 'market',
+          semrush_workspace_id: target.workspaceId,
+          semrush_project_id: projectId,
+          geo_target_id: geoTargetId,
+          language_code: languageCode,
+          prompt_count: deleted.promptCount,
+          deleted_by: callerId === 'unknown' ? null : callerId,
+        }], log, { organizationId, brandId: target.brandUuid, reason: 'market' });
+      }
+      if (typeof deleted.deletedSiteId === 'string' && hasText(deleted.deletedSiteId)) {
+        let primarySiteId = null;
+        let primaryResolved = true;
+        try {
+          primarySiteId = await getBrandBaseSiteId(
+            organizationId,
+            target.brandUuid,
+            postgrestClient,
+          );
+        } catch (lookupErr) {
+          primaryResolved = false;
+          log.warn('serenity deleteProject: primary-site lookup failed; skipping brand_sites unlink', {
+            brandId: target.brandUuid, error: lookupErr?.message,
+          });
+        }
+        if (primaryResolved) {
+          await unlinkMarketSiteIfOrphaned(ctx, {
+            brandId: target.brandUuid,
+            siteId: deleted.deletedSiteId,
+            primarySiteId,
+          }, log);
+        }
+      }
+      return noContent();
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
+
+  /**
+   * E7 GET …/serenity/projects/:serenityProjectId/generation/jobs/:jobId — the job's stored
+   * organization, brand and project must equal the path; anyone allowed on the brand may poll.
+   */
+  const getProjectGenerationJobStatus = async (ctx) => {
+    let auth;
+    try {
+      auth = await authorize(ctx, { project: true, generationJob: true });
+      if (auth.error) {
+        return auth.error;
+      }
+      return createResponse(toGenerationJobDto(auth.job), 200);
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
+
+  /**
+   * E8 POST …/serenity/projects/:serenityProjectId/generation/jobs/:jobId/reauth — the same job
+   * checks as E7; then only the IMS user who started the job may re-authenticate it (403 for
+   * anyone else, after the project and job checks).
+   */
+  const reauthProjectGenerationJob = async (ctx) => {
+    let auth;
+    try {
+      auth = await authorize(ctx, { requireLlmoWrite: true, project: true, generationJob: true });
+      if (auth.error) {
+        return auth.error;
+      }
+      return await reauthAuthorizedGenerationJob(ctx, auth);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
     }
@@ -3132,6 +3824,13 @@ function SerenityController(context, log, env) {
     getMarket,
     createMarket,
     deleteMarket,
+    listProjects,
+    getProject,
+    createProject,
+    updateProject,
+    deleteProject,
+    getProjectGenerationJobStatus,
+    reauthProjectGenerationJob,
     listTags,
     searchTags,
     createTag,

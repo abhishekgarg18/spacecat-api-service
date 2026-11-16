@@ -166,6 +166,8 @@ export function boundCatalogueSeeds(rawTopics, {
  * @param {string} params.brandId - SpaceCat brand uuid.
  * @param {string} params.siteId - SpaceCat site id (for DRS + ownership scoping).
  * @param {string} params.imsOrgId - IMS org id.
+ * @param {string} [params.organizationId] - SpaceCat organization id, stored for the project
+ *   job routes' organization check.
  * @param {string} params.workspaceId - Semrush (sub-)workspace id the project lives in.
  * @param {string} [params.projectId] - server-resolved existing project identifier.
  * @param {boolean} [params.recover] - explicit authorized recovery request.
@@ -365,6 +367,8 @@ export async function enqueueSemrushMarketGeneration(context, params) {
       operationId,
       projectId,
       requiresInitialInventory: receipt.getMetadata().requiresInitialInventory === true,
+      // The SpaceCat organization, which the project job routes compare with the path.
+      ...(params.organizationId ? { organizationId: params.organizationId } : {}),
       brandId,
       siteId,
       imsOrgId,

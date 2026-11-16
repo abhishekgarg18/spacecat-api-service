@@ -80,6 +80,7 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
       },
       '../../src/support/serenity/serenity-active.js': {
         isSerenityActiveForBrand: sinon.stub().resolves(true),
+        isSerenityV2ActiveForOrg: sinon.stub().resolves(false),
       },
       '../../src/support/serenity/workspace-resolver.js': {
         resolveBrandWorkspace: resolveBrandWorkspaceStub,
@@ -286,6 +287,15 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
       // The loser must NOT mint a second promise token.
       expect(getIMSPromiseTokenStub).to.not.have.been.called;
       expect(ctx.sqs.sendMessage).to.not.have.been.called;
+    });
+
+    it('lets an enterprise starter (IMS user id in sub, no user_id) re-authenticate', async () => {
+      loadJobScopedToCallerStub.resolves({ job: reauthJob() });
+      const ctx = baseCtx({ attributes: { authInfo: { getProfile: () => ({ sub: 'U1' }) } } });
+      const controller = SerenityController(ctx, fakeLog(), {});
+      const res = await controller.reauthSemrushMarketGenerationJob(ctx);
+      expect(res.status).to.equal(202);
+      expect(claimJobForReauthStub).to.have.been.calledOnceWith(ctx, JOB_ID);
     });
 
     it('403s a different IMS user (fail-closed strict claim)', async () => {

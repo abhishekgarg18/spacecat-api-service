@@ -18,7 +18,7 @@ import esmock from 'esmock';
 
 import {
   isAsyncPromptGenEnabled,
-  resolveStableImsUserId,
+  resolveJobStarterId,
   callerMayReauth,
   toGenerationJobDto,
 } from '../../../src/support/serenity/async-prompt-gen.js';
@@ -55,12 +55,14 @@ describe('async-prompt-gen', () => {
     });
   });
 
-  describe('resolveStableImsUserId (strict, single-claim)', () => {
-    it('reads ONLY user_id — never sub/email', () => {
-      expect(resolveStableImsUserId(ctxWithProfile({ user_id: 'U1' }))).to.equal('U1');
-      expect(resolveStableImsUserId(ctxWithProfile({ sub: 'S1', email: 'e@x' }))).to.equal(null);
-      expect(resolveStableImsUserId(ctxWithProfile({}))).to.equal(null);
-      expect(resolveStableImsUserId({})).to.equal(null);
+  describe('resolveJobStarterId (the job starter, as enterprise sessions carry it)', () => {
+    it('reads user_id, else sub, else email, and null when none is present', () => {
+      // user_id wins when present, so jobs stamped before sub was accepted still match.
+      expect(resolveJobStarterId(ctxWithProfile({ user_id: 'U1', sub: 'S1' }))).to.equal('U1');
+      expect(resolveJobStarterId(ctxWithProfile({ sub: 'S1', email: 'e@x' }))).to.equal('S1');
+      expect(resolveJobStarterId(ctxWithProfile({ email: 'e@x' }))).to.equal('e@x');
+      expect(resolveJobStarterId(ctxWithProfile({}))).to.equal(null);
+      expect(resolveJobStarterId({})).to.equal(null);
     });
   });
 
@@ -221,6 +223,22 @@ describe('async-prompt-gen', () => {
       });
       expect(out).to.deep.equal({ jobId: 'job-1', status: 'provisioning', reused: false });
       expect(enqueueStub.firstCall.args[1].imsUserId).to.equal('U1');
+    });
+
+    it('stamps an enterprise starter (no user_id) by the IMS user id in sub', async () => {
+      enqueueStub.resolves({ enqueued: true, jobId: 'job-1', status: 'IN_PROGRESS' });
+      await maybeEnqueueMarketGeneration(ctxWithProfile({ sub: 'ENT@AdobeID', email: 'ENT@AdobeID' }), {
+        enabled: true, generateRequested: true, producerParams: { brandId: 'b', siteId: 's' },
+      });
+      expect(enqueueStub.firstCall.args[1].imsUserId).to.equal('ENT@AdobeID');
+    });
+
+    it('stamps no starter when the session carries no IMS user id', async () => {
+      enqueueStub.resolves({ enqueued: true, jobId: 'job-1', status: 'IN_PROGRESS' });
+      await maybeEnqueueMarketGeneration(ctxWithProfile({}), {
+        enabled: true, generateRequested: true, producerParams: { brandId: 'b', siteId: 's' },
+      });
+      expect(enqueueStub.firstCall.args[1].imsUserId).to.equal(null);
     });
 
     it('maps a reused live job to a provisioning handle', async () => {

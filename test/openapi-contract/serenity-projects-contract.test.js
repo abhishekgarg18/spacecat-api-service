@@ -13,8 +13,9 @@
 /*
  * WP 1 "Markets become projects" (LLMO-9084): the CT-API contract is published before the
  * implementation (P3). These tests pin the contract itself — its operations, examples and the
- * "one addressing form, not both" rule — so Elmo's mocks and the later implementation build
- * against a fixed shape. Response conformance of the real handlers is added with P3.
+ * "one addressing form, not both" rule — so Elmo's mocks and the implementation build against a
+ * fixed shape. Response conformance of the real handlers (P3) is pinned in
+ * test/controllers/serenity-projects.test.js.
  */
 
 import { expect } from 'chai';
@@ -69,7 +70,7 @@ function addressingOneOf(schema) {
   return candidates.find((oneOf) => oneOf?.some((branch) => branch.required?.includes('semrushProjectId')));
 }
 
-describe('OpenAPI contract — /serenity/projects (WP 1, not implemented yet)', () => {
+describe('OpenAPI contract — /serenity/projects (WP 1)', () => {
   const spec = loadBundledSpec();
   const ajv = makeAjv();
   const ops = new Map(operationsForTag(spec, 'serenity-projects').map((op) => [op.operationId, op]));
@@ -95,9 +96,17 @@ describe('OpenAPI contract — /serenity/projects (WP 1, not implemented yet)', 
       `${BASE}/projects/{serenityProjectId}/generation/jobs/{jobId}`,
       `${BASE}/projects/{serenityProjectId}/generation/jobs/{jobId}/reauth`,
     ]);
+    // P3 serves E1-E5, E7 and E8; the default project (E6) ships with P8.
+    const planned = ['setSerenityDefaultProject'];
     ops.forEach(({ operation }, operationId) => {
-      expect(operation['x-implementation-status'], operationId).to.equal('planned');
-      expect(operation.description, operationId).to.match(/^\*\*Not implemented yet\*\*/);
+      if (planned.includes(operationId)) {
+        expect(operation['x-implementation-status'], operationId).to.equal('planned');
+        expect(operation.description, operationId).to.match(/^\*\*Not implemented yet\*\*/);
+      } else {
+        expect(operation['x-implementation-status'], operationId).to.equal('active');
+        expect(operation.description, operationId).to.not.match(/Not implemented yet/);
+        expect(operation.summary, operationId).to.not.match(/planned/);
+      }
       expect(operation.responses, operationId).to.not.have.property('410');
     });
   });

@@ -213,7 +213,7 @@ AiVisibilityUnscopedQueryError:
       $ref: './headers.yaml#/xError'
 '404-serenity-project-not-found':
   description: |
-    Planned (WP 1, P3; not returned yet). `projectNotFound` (`SerenityErrorResponse`): the ID is
+    WP 1 (P3). `projectNotFound` (`SerenityErrorResponse`): the ID is
     not a live project of the path brand. A project of another organization or another brand, a
     deleted project, an unknown ID and a project of a brand without a Semrush sub-workspace all
     get this same response, without a Semrush call or a write. An organization or brand that
@@ -229,14 +229,14 @@ AiVisibilityUnscopedQueryError:
         projectNotFound: { $ref: './examples.yaml#/SerenityErrorProjectNotFound' }
 '404-serenity-project-job-not-found':
   description: |
-    Planned (WP 1, P3; not returned yet). The project or the job is not found. A project that
+    WP 1 (P3). The project or the job is not found. A project that
     is not a live project of the path brand gets `projectNotFound` (`SerenityErrorResponse`), as
     on the other project routes. An unknown job and a job whose stored organization, brand or
     project differs from the path get one and the same 404, so the answer does not show which
-    job IDs exist; on the reauth route such a request changes nothing. Delivery §3.3 does not
-    name the error code of the job case (open; today's market job routes answer a
-    `SerenityMessageResponse`). An organization or brand that does not exist answers as on the
-    other Serenity routes (`SerenityMessageResponse`).
+    job IDs exist; on the reauth route such a request changes nothing. The job case answers a
+    `SerenityMessageResponse` (`Job with ID … not found`), as the market job routes do. An
+    organization or brand that does not exist answers as on the other Serenity routes
+    (`SerenityMessageResponse`).
   content:
     application/json:
       schema:
@@ -247,11 +247,12 @@ AiVisibilityUnscopedQueryError:
         projectNotFound: { $ref: './examples.yaml#/SerenityErrorProjectNotFound' }
 '410-serenity-location-route-deprecated':
   description: |
-    Planned (WP 1, P3; not returned yet). `locationRouteDeprecated` (status and code PROPOSED,
-    decision O2). Returned only to organizations on `serenity_v2`, for every `…/serenity/markets`
-    route (list, create, detail, delete, default, starter generation and the generation-job
-    routes) and for a request that addresses a project by `geoTargetId` + `languageCode`
-    instead of `semrushProjectId`, whether one or several projects match.
+    WP 1 (P3). `locationRouteDeprecated` (status and code decided, O2). Returned only to
+    organizations on `serenity_v2`, for every `…/serenity/markets` route (list, create, detail,
+    delete, default, starter generation and the generation-job routes). Planned, not returned
+    yet: the same answer for a prompt, tag or model request that addresses a project by
+    `geoTargetId` + `languageCode` instead of `semrushProjectId`, whether one or several projects
+    match; it ships with the `semrushProjectId` form of those routes.
     `details.replacement` names the project route to use; the caller is logged. It is returned
     after authentication and the organization and brand checks, so it never tells a caller
     without access whether an organization is on `serenity_v2`. Organizations without

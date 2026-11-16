@@ -18,6 +18,7 @@ import {
   SEMRUSH_MARKET_GENERATION_PUBLIC_JOB_TYPE,
 } from './handlers/semrush-market-generation-job.js';
 import { getBrandBaseSiteId } from '../brands-storage.js';
+import { resolveCallerImsUserId } from '../utils.js';
 
 /**
  * Controller-side helpers for the async Semrush-market prompt-generation surface
@@ -42,27 +43,24 @@ export function isAsyncPromptGenEnabled(env) {
 }
 
 /**
- * Resolves the caller's IMS user id from a SINGLE stable claim (`user_id`) — the
- * authorization-grade resolver for reauth (Gap 6). Deliberately NOT the permissive
- * `resolveCallerImsUserId`, whose own docstring warns it reads `user_id`/`sub`/`email`
- * interchangeably for DISPLAY and is "not an authorization signal". Fails closed
- * (returns null) when the stable claim is absent, so an unresolvable identity can
- * never satisfy the reauth equality check.
+ * The identity stamped on a generation job as its starter (`metadata.imsUserId`) and compared
+ * on reauth: the session's IMS user id, `user_id`, else `sub`, else `email`
+ * ({@link resolveCallerImsUserId}, the same resolver that scopes a project create's
+ * `operationId`, WP 1). The session token is signed, so none of these claims is caller-chosen;
+ * a session with no such claim resolves null and can never re-authenticate.
  * @param {object} context
  * @returns {string|null}
  */
-export function resolveStableImsUserId(context) {
-  const profile = context?.attributes?.authInfo?.getProfile?.();
-  const raw = profile?.user_id;
-  return (typeof raw === 'string' && raw.length > 0) ? raw : null;
+export function resolveJobStarterId(context) {
+  return resolveCallerImsUserId(context);
 }
 
 /**
  * Strict, fail-closed reauth authorization: the re-authenticating caller must be
  * the SAME IMS user that originally enqueued the job. Fails closed if either the
- * stored or the current stable id is unresolvable, or they differ.
+ * stored or the current id is unresolvable, or they differ.
  * @param {string|null|undefined} originalImsUserId - stored at enqueue.
- * @param {string|null|undefined} callerImsUserId - resolved now via {@link resolveStableImsUserId}.
+ * @param {string|null|undefined} callerImsUserId - resolved now via {@link resolveJobStarterId}.
  * @returns {boolean}
  */
 export function callerMayReauth(originalImsUserId, callerImsUserId) {
@@ -124,7 +122,7 @@ export async function maybeEnqueueMarketGeneration(context, {
       ...producerParams,
       siteId,
       // A chained job forwards the stable id resolved at the original HTTP enqueue.
-      imsUserId: resolveStableImsUserId(context) ?? producerParams.imsUserId ?? null,
+      imsUserId: resolveJobStarterId(context) ?? producerParams.imsUserId ?? null,
     });
   } catch {
     context.log?.warn?.('[semrush-market-gen] starter admission unavailable');

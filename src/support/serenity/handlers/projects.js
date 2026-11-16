@@ -1,0 +1,636 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+// @ts-check
+
+import { createHash } from 'node:crypto';
+import { createResponse } from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
+
+import { ErrorWithStatusCode, isUniqueViolation } from '../../utils.js';
+import { ERROR_CODES } from '../errors.js';
+import { listAllProjects } from '../resolve-projects.js';
+import { projectToSlice } from '../subworkspace-projects.js';
+import { normalizeLanguageCode } from '../validation.js';
+import { resolveLocation } from '../locations.js';
+
+/**
+ * Project routes by Semrush project ID (WP 1 "Markets become projects", P3, LLMO-9084).
+ * Contract: `docs/openapi/serenity-api.yaml`, tag `serenity-projects`.
+ *
+ * Identity is `semrushProjectId`; the brand's live `brand_to_semrush_projects` rows decide
+ * which projects a brand has, and Semrush supplies the name, status and counts. Rows are read
+ * through PostgREST because the released shared model (6.5.0) has no workspace column; the P2
+ * model (7.0.0) is a breaking upgrade left to its own change.
+ */
+
+/** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
+/**
+ * @typedef {{
+ *   id: string, brand_id: string, semrush_project_id: string, semrush_location_id: number,
+ *   language: string, semrush_workspace_id?: string|null, site_id?: string|null,
+ *   created_at?: string|null, updated_at?: string|null,
+ * }} ProjectRow
+ */
+/** @typedef {{canEdit: boolean, canDelete: boolean}} ProjectCapabilities */
+
+/** The replacement named by the deprecation error of the location-addressed routes. */
+export const PROJECTS_ROUTE = '/v2/orgs/{spaceCatId}/brands/{brandId}/serenity/projects';
+
+/** Upper bound of `serenityProjectId`, as in the contract. */
+export const MAX_PROJECT_ID_LENGTH = 256;
+
+/** `idempotency_keys.endpoint` of a project create. */
+export const CREATE_PROJECT_OPERATION_ENDPOINT = 'serenity-create-project';
+
+/** How long a successful create is replayable. Retention is open (O5); this matches finalize. */
+export const CREATE_PROJECT_OPERATION_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How long a running create holds its `operationId`. A reservation older than this was left by
+ * an interrupted request (for example a Lambda timeout) and is taken over by the next retry
+ * instead of blocking it until the receipt expires.
+ */
+export const CREATE_PROJECT_OPERATION_LEASE_MS = 15 * 60 * 1000;
+
+const ROW_COLUMNS = 'id,brand_id,semrush_project_id,semrush_location_id,language,'
+  + 'semrush_workspace_id,site_id,created_at,updated_at';
+
+/** @param {unknown} value */
+const sha256 = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+/**
+ * One response for every project a caller may not address: another org's or brand's, a
+ * deleted one, an unknown ID and a project of a brand without a sub-workspace.
+ * @returns {Response}
+ */
+export function projectNotFoundResponse() {
+  return createResponse({
+    error: ERROR_CODES.PROJECT_NOT_FOUND,
+    message: 'Project not found',
+  }, 404);
+}
+
+/**
+ * One response for an unknown job and for a job of another project, brand or organization.
+ * @param {string} jobId
+ * @returns {Response}
+ */
+export function projectJobNotFoundResponse(jobId) {
+  return createResponse({ message: `Job with ID ${jobId} not found` }, 404);
+}
+
+/**
+ * The deprecation error of a location-addressed route for an organization on `serenity_v2`.
+ * @returns {Response}
+ */
+export function locationRouteDeprecatedResponse() {
+  return createResponse({
+    error: ERROR_CODES.LOCATION_ROUTE_DEPRECATED,
+    message: 'This organization addresses projects by semrushProjectId. Use the projects routes.',
+    details: { replacement: PROJECTS_ROUTE },
+  }, 410);
+}
+
+/**
+ * @param {string} field
+ * @param {string} message
+ * @returns {Response}
+ */
+export function fieldErrorResponse(field, message) {
+  return createResponse({
+    error: ERROR_CODES.INVALID_REQUEST,
+    message,
+    fieldErrors: { [field]: message },
+  }, 400);
+}
+
+/**
+ * @param {unknown} value - the `:serenityProjectId` path value.
+ * @returns {value is string}
+ */
+export function isProjectIdParam(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_PROJECT_ID_LENGTH
+    && value.trim() === value;
+}
+
+/**
+ * @param {string} operation
+ * @param {any} error
+ * @param {any} [log]
+ */
+function storageUnavailable(operation, error, log) {
+  log?.error?.('serenity projects: project storage read failed', {
+    operation, code: error?.code ?? 'unknown',
+  });
+  return new ErrorWithStatusCode('Project storage is unavailable', 503);
+}
+
+/**
+ * The live mapping row of one project of the brand, or null.
+ * @param {any} postgrestClient
+ * @param {string} brandId
+ * @param {string} semrushProjectId
+ * @param {any} [log]
+ * @returns {Promise<ProjectRow|null>}
+ */
+export async function findLiveProjectRow(postgrestClient, brandId, semrushProjectId, log) {
+  const { data, error } = await postgrestClient.from('brand_to_semrush_projects')
+    .select(ROW_COLUMNS)
+    .eq('brand_id', brandId)
+    .eq('semrush_project_id', semrushProjectId.toLowerCase())
+    .is('deleted_at', null);
+  if (error) {
+    throw storageUnavailable('findLiveProjectRow', error, log);
+  }
+  const rows = Array.isArray(data) ? data : [];
+  if (rows.length > 1) {
+    log?.warn?.('serenity projects: several live rows for one project; answering not found', {
+      brandId, semrushProjectId,
+    });
+  }
+  return rows.length === 1 ? rows[0] : null;
+}
+
+/**
+ * Every live mapping row of the brand, oldest first (the order clients number repeated names).
+ * @param {any} postgrestClient
+ * @param {string} brandId
+ * @param {any} [log]
+ * @returns {Promise<ProjectRow[]>}
+ */
+export async function listLiveProjectRows(postgrestClient, brandId, log) {
+  const { data, error } = await postgrestClient.from('brand_to_semrush_projects')
+    .select(ROW_COLUMNS)
+    .eq('brand_id', brandId)
+    .is('deleted_at', null)
+    .order('created_at', { ascending: true })
+    .order('semrush_project_id', { ascending: true });
+  if (error) {
+    throw storageUnavailable('listLiveProjectRows', error, log);
+  }
+  return Array.isArray(data) ? data : [];
+}
+
+/**
+ * Does the workspace hold live projects of another brand? Decides the default name.
+ * @param {any} postgrestClient
+ * @param {string} workspaceId
+ * @param {string} brandId
+ * @param {any} [log]
+ * @returns {Promise<boolean>}
+ */
+export async function workspaceHoldsOtherBrands(postgrestClient, workspaceId, brandId, log) {
+  const { data, error } = await postgrestClient.from('brand_to_semrush_projects')
+    .select('brand_id')
+    .eq('semrush_workspace_id', workspaceId.toLowerCase())
+    .neq('brand_id', brandId)
+    .is('deleted_at', null)
+    .limit(1);
+  if (error) {
+    throw storageUnavailable('workspaceHoldsOtherBrands', error, log);
+  }
+  return Array.isArray(data) && data.length > 0;
+}
+
+/**
+ * Is the Site linked to the brand in `brand_sites`?
+ * @param {any} postgrestClient
+ * @param {string} brandId
+ * @param {string} siteId
+ * @param {any} [log]
+ * @returns {Promise<boolean>}
+ */
+export async function isSiteLinkedToBrand(postgrestClient, brandId, siteId, log) {
+  const { data, error } = await postgrestClient.from('brand_sites')
+    .select('site_id')
+    .eq('brand_id', brandId)
+    .eq('site_id', siteId)
+    .limit(1);
+  if (error) {
+    throw storageUnavailable('isSiteLinkedToBrand', error, log);
+  }
+  return Array.isArray(data) && data.length > 0;
+}
+
+/**
+ * @param {string} semrushProjectId
+ * @returns {ErrorWithStatusCode}
+ */
+function reconciliationRequired(semrushProjectId) {
+  const error = new ErrorWithStatusCode(
+    `Project ${semrushProjectId} was created but its Site or workspace could not be recorded; do not retry creation`,
+    409,
+  );
+  error.code = ERROR_CODES.PROJECT_MAPPING_RECONCILIATION_REQUIRED;
+  return error;
+}
+
+/**
+ * Writes the Site (and, where the row has none yet, the workspace) of a live project row and
+ * requires the write to be acknowledged. A row without both is refused, not warned (O7).
+ * @param {any} postgrestClient
+ * @param {object} params
+ * @param {string} params.brandId
+ * @param {string} params.semrushProjectId
+ * @param {string} params.siteId
+ * @param {string} params.workspaceId
+ * @param {string} [params.updatedBy]
+ * @returns {Promise<ProjectRow>}
+ */
+export async function recordProjectSiteAndWorkspace(postgrestClient, {
+  brandId, semrushProjectId, siteId, workspaceId, updatedBy = 'serenity-projects',
+}) {
+  const current = await findLiveProjectRow(postgrestClient, brandId, semrushProjectId);
+  if (!current) {
+    throw reconciliationRequired(semrushProjectId);
+  }
+  const values = {
+    site_id: siteId,
+    updated_by: updatedBy,
+    ...(hasText(current.semrush_workspace_id ?? '') ? {} : { semrush_workspace_id: workspaceId.toLowerCase() }),
+  };
+  const { data, error } = await postgrestClient.from('brand_to_semrush_projects')
+    .update(values)
+    .eq('id', current.id)
+    .eq('brand_id', brandId)
+    .is('deleted_at', null)
+    .select(ROW_COLUMNS);
+  if (error || !Array.isArray(data) || data.length !== 1
+    || !data[0].site_id || !hasText(data[0].semrush_workspace_id ?? '')) {
+    throw reconciliationRequired(semrushProjectId);
+  }
+  return data[0];
+}
+
+/**
+ * Moves a live project row to another Site and requires the write to be acknowledged.
+ * @param {any} postgrestClient
+ * @param {ProjectRow} row
+ * @param {string} siteId
+ * @returns {Promise<ProjectRow>}
+ */
+export async function updateProjectSite(postgrestClient, row, siteId) {
+  const { data, error } = await postgrestClient.from('brand_to_semrush_projects')
+    .update({ site_id: siteId, updated_by: 'serenity-projects' })
+    .eq('id', row.id)
+    .eq('brand_id', row.brand_id)
+    .is('deleted_at', null)
+    .select(ROW_COLUMNS);
+  if (error || !Array.isArray(data) || data.length !== 1) {
+    throw new ErrorWithStatusCode('Project Site could not be recorded', 503);
+  }
+  return data[0];
+}
+
+/**
+ * The default project name: `<REGION>-<language>`, prefixed with the brand name in a workspace
+ * that holds projects of other brands (delivery §3.4). Null when the market or language is not
+ * valid, so the create handler reports that error itself.
+ * @param {object} params
+ * @param {unknown} params.market
+ * @param {unknown} params.languageCode
+ * @param {string|null|undefined} params.brandName
+ * @param {boolean} params.shared
+ * @returns {string|null}
+ */
+export function defaultProjectName({
+  market, languageCode, brandName, shared,
+}) {
+  const location = typeof market === 'string' && /^[A-Za-z]{2}$/.test(market)
+    ? resolveLocation(market) : null;
+  const language = typeof languageCode === 'string' ? normalizeLanguageCode(languageCode) : null;
+  if (!location || !language) {
+    return null;
+  }
+  const base = `${String(market).toUpperCase()}-${language}`;
+  return shared && brandName && hasText(brandName) ? `${brandName} ${base}` : base;
+}
+
+/**
+ * Builds the `SerenityProject` DTO from the mapping row and, when Semrush listed it, the
+ * Semrush project.
+ * @param {object} params
+ * @param {ProjectRow} params.row
+ * @param {any} [params.project] - the Semrush project from the workspace listing.
+ * @param {string} params.brandId
+ * @param {boolean} params.isDefault
+ * @param {ProjectCapabilities} params.capabilities
+ * @param {string} [params.fallbackName] - the name sent at create, when Semrush did not list it.
+ * @param {string} params.workspaceId - the authorized workspace, for a row that records none.
+ * @returns {Record<string, unknown>}
+ */
+export function toProjectDto({
+  row, project, brandId, isDefault, capabilities, fallbackName, workspaceId,
+}) {
+  const slice = project ? projectToSlice(project, brandId) : null;
+  let name = '';
+  if (project && hasText(project.name ?? '')) {
+    name = String(project.name);
+  } else if (fallbackName) {
+    name = fallbackName;
+  }
+  return {
+    semrushProjectId: String(row.semrush_project_id),
+    id: row.id,
+    brandId,
+    name,
+    geoTargetId: Number(row.semrush_location_id),
+    languageCode: String(row.language).toLowerCase(),
+    semrushWorkspaceId: String(row.semrush_workspace_id ?? workspaceId),
+    workspaceName: null,
+    siteId: row.site_id ?? null,
+    ...(slice ? { status: slice.status, isPaused: project.is_paused === true } : {}),
+    capabilities,
+    isDefault,
+    ...(slice?.promptsCount === undefined ? {} : { promptsCount: slice.promptsCount }),
+    ...(slice?.modelsCount === undefined ? {} : { modelsCount: slice.modelsCount }),
+    domain: slice?.domain ?? null,
+    primaryUrl: slice?.primaryUrl ?? null,
+    createdAt: row.created_at ?? null,
+    updatedAt: row.updated_at ?? null,
+  };
+}
+
+/**
+ * Lists the workspace once and returns its projects by lowercase ID.
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @returns {Promise<Map<string, any>>}
+ */
+export async function listWorkspaceProjectsById(transport, workspaceId) {
+  const projects = await listAllProjects(transport, workspaceId);
+  return new Map(projects
+    .filter((project) => project?.id !== undefined && project?.id !== null)
+    .map((project) => [String(project.id).toLowerCase(), project]));
+}
+
+/**
+ * Is the row the brand's default? Before P8 the default is the location pair on the brand.
+ * @param {ProjectRow} row
+ * @param {{defaultMarketLocationId?: number|null, defaultMarketLanguage?: string|null}} brand
+ * @returns {boolean}
+ */
+export function isDefaultProject(row, brand) {
+  return brand.defaultMarketLocationId !== null && brand.defaultMarketLocationId !== undefined
+    && Number(row.semrush_location_id) === Number(brand.defaultMarketLocationId)
+    && hasText(brand.defaultMarketLanguage ?? '')
+    && String(row.language).toLowerCase() === String(brand.defaultMarketLanguage).toLowerCase();
+}
+
+/**
+ * Validates E4's body: `{name?, siteId?}`, at least one, nothing else.
+ * @param {unknown} body
+ * @returns {{name?: string, siteId?: string} | {error: Response}}
+ */
+export function parseUpdateProjectBody(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: createResponse({ error: ERROR_CODES.INVALID_REQUEST, message: 'Body must be an object with name or siteId' }, 400) };
+  }
+  const record = /** @type {Record<string, unknown>} */ (body);
+  const keys = Object.keys(record);
+  const unknown = keys.filter((key) => !['name', 'siteId'].includes(key));
+  if (keys.length === 0 || unknown.length > 0) {
+    return { error: createResponse({ error: ERROR_CODES.INVALID_REQUEST, message: 'Body must contain only name and/or siteId' }, 400) };
+  }
+  /** @type {{name?: string, siteId?: string}} */
+  const parsed = {};
+  if ('name' in record) {
+    if (typeof record.name !== 'string' || record.name.trim().length === 0) {
+      return { error: fieldErrorResponse('name', 'name must not be blank') };
+    }
+    parsed.name = record.name;
+  }
+  if ('siteId' in record) {
+    if (typeof record.siteId !== 'string' || !isValidUUID(record.siteId)) {
+      return { error: fieldErrorResponse('siteId', 'siteId must be a UUID') };
+    }
+    parsed.siteId = record.siteId;
+  }
+  return parsed;
+}
+
+/**
+ * A JSON value with object keys in a stable order, so a retried body hashes the same whatever
+ * the client's key order.
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function canonical(value) {
+  if (Array.isArray(value)) {
+    return value.map(canonical);
+  }
+  if (value && typeof value === 'object') {
+    const record = /** @type {Record<string, unknown>} */ (value);
+    return Object.fromEntries(Object.keys(record).sort()
+      .map((key) => [key, canonical(record[key])]));
+  }
+  return value;
+}
+
+/**
+ * @typedef {{
+ *   getStatus: () => string, getResponse: () => any,
+ *   setStatus: (status: string) => any, setResponse: (response: any) => any,
+ *   save: () => Promise<unknown>, remove: () => Promise<unknown>,
+ * }} StoredOperation
+ */
+
+/**
+ * The refusal of a create whose Semrush project exists but whose mapping could not be recorded.
+ * @param {string} semrushProjectId
+ * @returns {{error: string, message: string, details: {semrushProjectId: string}}}
+ */
+export function projectMappingReconciliationBody(semrushProjectId) {
+  return {
+    error: ERROR_CODES.PROJECT_MAPPING_RECONCILIATION_REQUIRED,
+    message: 'The project was created but its Site or workspace could not be recorded; do not retry creation',
+    details: { semrushProjectId },
+  };
+}
+
+/**
+ * Looks up and reserves a create by `operationId`, scoped to the organization, the brand and
+ * the caller (`callerId`, the IMS `user_id`). Runs after authorization and before body
+ * validation and any Semrush call.
+ *
+ * - completed, same body: `{ replay }`, the stored status and body (a 201 body with
+ *   `promptGeneration.reused`, or the stored refusal of a create whose project exists);
+ * - same key, different body: `{ conflict }`, 409 `idempotencyConflict`;
+ * - still running within its lease: `{ conflict }`, 409 `idempotencyConflict` with
+ *   `retryable: true`;
+ * - lapsed after its Semrush project was created (checkpointed `semrushProjectId`):
+ *   `{ replay }` of 409 `projectMappingReconciliationRequired`, never a second create;
+ * - otherwise (none, failed, or lapsed before any project): `{ entry }`, a reservation the
+ *   caller completes or releases.
+ *
+ * @param {any} model - `dataAccess.IdempotencyKey`.
+ * @param {object} params
+ * @param {string} params.organizationId
+ * @param {string} params.brandId
+ * @param {string} params.callerId
+ * @param {string} params.operationId
+ * @param {Record<string, unknown>} params.body - the create body without `operationId`.
+ * @returns {Promise<{
+ *   entry?: StoredOperation, replay?: {status: number, body: any}, conflict?: Response,
+ * }>}
+ */
+export async function beginCreateProjectOperation(model, {
+  organizationId, brandId, callerId, operationId, body,
+}) {
+  if (!model?.create || !model?.findActiveKey) {
+    throw new ErrorWithStatusCode('Project create operation storage is unavailable', 503);
+  }
+  const key = sha256([
+    CREATE_PROJECT_OPERATION_ENDPOINT, organizationId, brandId, callerId, operationId,
+  ]);
+  const requestHash = sha256(canonical(body));
+  /** @param {StoredOperation} entry */
+  const answer = (entry) => {
+    const response = entry.getResponse() ?? {};
+    if (response.requestHash !== requestHash) {
+      return {
+        conflict: createResponse({
+          error: ERROR_CODES.IDEMPOTENCY_CONFLICT,
+          message: 'operationId was already used with a different create request',
+        }, 409),
+      };
+    }
+    if (entry.getStatus() === 'completed' && response.body) {
+      const stored = response.body;
+      return {
+        replay: {
+          status: response.status ?? 201,
+          body: stored.promptGeneration
+            ? { ...stored, promptGeneration: { ...stored.promptGeneration, reused: true } }
+            : stored,
+        },
+      };
+    }
+    return {
+      conflict: createResponse({
+        error: ERROR_CODES.IDEMPOTENCY_CONFLICT,
+        message: 'A create with this operationId is still running; retry later',
+        retryable: true,
+      }, 409),
+    };
+  };
+  const existing = await model.findActiveKey(key, organizationId);
+  const leaseStart = Date.now() - CREATE_PROJECT_OPERATION_LEASE_MS;
+  const stored = existing?.getResponse() ?? {};
+  const lapsed = existing?.getStatus() === 'processing'
+    && !(Date.parse(stored.startedAt) > leaseStart);
+  if (lapsed && stored.requestHash === requestHash && hasText(stored.semrushProjectId ?? '')) {
+    // The interrupted create got as far as Semrush: never create a second project.
+    return {
+      replay: {
+        status: 409,
+        body: projectMappingReconciliationBody(String(stored.semrushProjectId)),
+      },
+    };
+  }
+  if (existing && (existing.getStatus() === 'failed' || (lapsed && stored.requestHash === requestHash))) {
+    // A failed create is not replayed (O5), and an interrupted one that made no project does
+    // not block its retry: drop the receipt and create again. A racing retry may have removed
+    // it already; the unique insert below then decides.
+    await existing.remove().catch(() => {});
+  } else if (existing) {
+    return answer(existing);
+  }
+  try {
+    const entry = await model.create({
+      key,
+      organizationId,
+      endpoint: CREATE_PROJECT_OPERATION_ENDPOINT,
+      status: 'processing',
+      response: { requestHash, startedAt: new Date().toISOString() },
+      expiresAt: new Date(Date.now() + CREATE_PROJECT_OPERATION_TTL_MS).toISOString(),
+    });
+    return { entry };
+  } catch (error) {
+    if (!isUniqueViolation(error)) {
+      throw error;
+    }
+    const raced = await model.findActiveKey(key, organizationId);
+    if (raced) {
+      return answer(raced);
+    }
+    // An expired key can occupy the unique slot until cleanup; never delete it here.
+    const unavailable = new ErrorWithStatusCode('The create cannot be reserved yet; retry with the same operationId later', 503);
+    throw unavailable;
+  }
+}
+
+/**
+ * Records on the receipt that the Semrush project exists, before anything else can fail, so a
+ * retry after an interruption never creates a second project.
+ * @param {StoredOperation} entry
+ * @param {string} semrushProjectId
+ * @param {any} [log]
+ */
+export async function checkpointCreateProjectOperation(entry, semrushProjectId, log) {
+  try {
+    entry.setResponse({ ...(entry.getResponse() ?? {}), semrushProjectId });
+    await entry.save();
+  } catch (error) {
+    log?.error?.('serenity projects: created project could not be checkpointed on the receipt', {
+      semrushProjectId, error: error?.message,
+    });
+  }
+}
+
+/**
+ * Stores the outcome of a create whose Semrush project exists, for replay: the 201 body, or
+ * the refusal returned when the project could not be recorded (so a retry does not create a
+ * second project). A create that made no project is released instead (O5).
+ * @param {StoredOperation} entry
+ * @param {Record<string, unknown>} body - the response body.
+ * @param {any} [log]
+ * @param {number} [status=201] - the response status.
+ */
+export async function completeCreateProjectOperation(entry, body, log, status = 201) {
+  const response = entry.getResponse() ?? {};
+  try {
+    entry.setStatus('completed');
+    entry.setResponse({ ...response, status, body });
+    await entry.save();
+  } catch (error) {
+    // The project exists. The receipt keeps its checkpointed semrushProjectId, so a retry is
+    // refused (409) rather than replayed or created again.
+    log?.error?.('serenity projects: create operation could not be stored for replay', {
+      error: error?.message,
+    });
+  }
+}
+
+/**
+ * Releases a reservation after a failed create, so a retry creates again (O5).
+ * @param {StoredOperation} entry
+ * @param {any} [log]
+ */
+export async function releaseCreateProjectOperation(entry, log) {
+  try {
+    await entry.remove();
+  } catch (error) {
+    log?.warn?.('serenity projects: create operation could not be released; marking it failed', {
+      error: error?.message,
+    });
+    try {
+      entry.setStatus('failed');
+      await entry.save();
+    } catch (saveError) {
+      log?.error?.('serenity projects: create operation could not be marked failed', {
+        error: saveError?.message,
+      });
+    }
+  }
+}

@@ -615,3 +615,110 @@ describe('isSerenityUiActiveForOrg', () => {
     expect(readScopesStub).to.have.been.calledTwice;
   });
 });
+
+describe('isSerenityV2ActiveForOrg', () => {
+  let readScopesStub;
+  let isSerenityV2ActiveForOrg;
+  let isSerenityActiveForOrg;
+  let clearSerenityFlagCache;
+  let SERENITY_V2_FEATURE_FLAG_NAME;
+
+  before(async () => {
+    readScopesStub = sinon.stub();
+    const mod = await esmock('../../../src/support/serenity/serenity-active.js', {
+      '../../../src/support/feature-flags-storage.js': {
+        readFeatureFlagScopes: readScopesStub,
+      },
+    });
+    ({
+      isSerenityV2ActiveForOrg,
+      isSerenityActiveForOrg,
+      clearSerenityFlagCache,
+      SERENITY_V2_FEATURE_FLAG_NAME,
+    } = mod);
+  });
+
+  beforeEach(() => {
+    readScopesStub.reset();
+    clearSerenityFlagCache();
+  });
+
+  it('exposes the org-wide LLMO/serenity_v2 flag identity', () => {
+    expect(SERENITY_V2_FEATURE_FLAG_NAME).to.equal('serenity_v2');
+  });
+
+  it('returns true when the org row is true and reads it with the right key', async () => {
+    readScopesStub.resolves(scopes({ org: true }));
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(true);
+    expect(readScopesStub.firstCall.args[0]).to.include({
+      organizationId: ORG,
+      product: 'LLMO',
+      flagName: 'serenity_v2',
+    });
+  });
+
+  it('defaults OFF for an absent row and a false row', async () => {
+    const log = fakeLog();
+    readScopesStub.resolves(scopes());
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, log)).to.equal(false);
+    clearSerenityFlagCache();
+    readScopesStub.resolves(scopes({ org: false }));
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, log)).to.equal(false);
+  });
+
+  it('stays org-wide: a brand row never turns it on', async () => {
+    readScopesStub.resolves(scopes({ brands: { [BRAND]: true } }));
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(false);
+  });
+
+  it('stays org-wide: a brand row never turns it off', async () => {
+    readScopesStub.resolves(scopes({ org: true, brands: { [BRAND]: false } }));
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(true);
+  });
+
+  it('fails closed with 503 when the flag read fails, and does not cache the failure', async () => {
+    readScopesStub.rejects(new Error('boom'));
+    const log = fakeLog();
+    const error = await isSerenityV2ActiveForOrg(fakeCtx(), ORG, log).catch((e) => e);
+    expect(error.status).to.equal(503);
+    expect(log.error).to.have.been.calledWithMatch(/serenity_v2/);
+
+    // The next call reads again: a recovered store answers at once, not after a TTL.
+    readScopesStub.resolves(scopes({ org: true }));
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, log)).to.equal(true);
+    expect(readScopesStub).to.have.been.calledTwice;
+  });
+
+  it('fails closed with 503 for a blank org and an unavailable PostgREST client, without reading', async () => {
+    const blank = await isSerenityV2ActiveForOrg(fakeCtx(), '', fakeLog()).catch((e) => e);
+    expect(blank.status).to.equal(503);
+    const error = await isSerenityV2ActiveForOrg(
+      { dataAccess: { services: {} } },
+      ORG,
+      fakeLog(),
+    ).catch((e) => e);
+    expect(error.status).to.equal(503);
+    expect(readScopesStub).to.not.have.been.called;
+  });
+
+  it('bypassCache reads past a cached value', async () => {
+    readScopesStub.resolves(scopes({ org: false }));
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(false);
+    readScopesStub.resolves(scopes({ org: true }));
+    // Cached: the stale `false` is served without a read.
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(false);
+    expect(readScopesStub).to.have.been.calledOnce;
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, fakeLog(), { bypassCache: true }))
+      .to.equal(true);
+    expect(readScopesStub).to.have.been.calledTwice;
+  });
+
+  it('caches separately from the serenity flag', async () => {
+    readScopesStub.withArgs(sinon.match({ flagName: 'serenity' })).resolves(scopes({ org: true }));
+    readScopesStub.withArgs(sinon.match({ flagName: 'serenity_v2' })).resolves(scopes({ org: false }));
+    expect(await isSerenityActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(true);
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(false);
+    expect(await isSerenityV2ActiveForOrg(fakeCtx(), ORG, fakeLog())).to.equal(false);
+    expect(readScopesStub).to.have.been.calledTwice;
+  });
+});

@@ -380,12 +380,25 @@ export async function isSerenityUiActiveForOrg(ctx, spaceCatId, log) {
 }
 
 /**
- * An unreadable v2 flag must not select the brand-binding implementation.
- * @param {object} ctx
- * @param {string} spaceCatId
- * @param {object} [log]
- * @param {{bypassCache?: boolean}} [options]
- * @returns {Promise<boolean>}
+ * Is the organization on `serenity_v2`, the org-wide switch that moves one
+ * organization to the v2 ABV Semrush connection, where markets become
+ * projects (WP 1, LLMO-8928; flag registered by F1, checked by F2 / LLMO-9073)?
+ * Org-scoped only: one `feature_flags` row per org with product `LLMO` and no
+ * brand; no row, or `flag_value` false, means off. A brand row is never
+ * consulted. Cached unless `options.bypassCache`.
+ *
+ * An unreadable flag never selects an implementation: it throws a 503
+ * `ErrorWithStatusCode` for reads and writes alike, because an org on
+ * `serenity_v2` gets no fallback to the v1 behaviour. A failed read is not
+ * cached.
+ *
+ * @param {object} ctx - Request context (uses
+ *   `ctx.dataAccess.services.postgrestClient`).
+ * @param {string} spaceCatId - SpaceCat organization UUID.
+ * @param {object} [log] - Optional logger.
+ * @param {{bypassCache?: boolean, postgrestClient?: any}} [options]
+ * @returns {Promise<boolean>} `true` only when the org's serenity_v2 row is on.
+ * @throws {ErrorWithStatusCode} 503 when the flag cannot be read.
  */
 export async function isSerenityV2ActiveForOrg(ctx, spaceCatId, log, options = {}) {
   const scopes = await readCachedFlagScopes(
