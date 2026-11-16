@@ -35,6 +35,22 @@ const { Site: SiteModel } = /** @type {{ Site: { DELIVERY_TYPES: Record<string, 
 export const SERENITY_BRAND_SITE_TYPE = 'serenity';
 
 /**
+ * The Site `base_url` a market's site identity (`host[/path]`) is stored under:
+ * `composeBaseURL` on the host only (it lowercases the whole string, and paths are
+ * case-sensitive), then the path as the identity produced it. Shared by
+ * {@link ensureMarketSite} and {@link isMarketSiteRefused}, so the preflight checks the
+ * same stored host the create path does.
+ *
+ * @param {string} identity - a site identity from `siteIdentityFromUrlString`.
+ * @returns {string}
+ */
+function composeMarketBaseURL(identity) {
+  const [identityHost, ...identitySegments] = identity.split('/');
+  const identityPath = identitySegments.length > 0 ? `/${identitySegments.join('/')}` : '';
+  return `${composeBaseURL(identityHost)}${identityPath}`;
+}
+
+/**
  * Mirrors a Semrush market (project) as a SpaceCat Site entity, linked to the
  * owning brand via a `brand_sites` row tagged `type='serenity'`.
  *
@@ -267,9 +283,14 @@ export async function ensureMarketSite(ctx, {
   // 3 sites whose path carries capitals and 6 on a `www.` host, and not one of
   // them is a brand's primary site, a brand_sites link, or a market's site. So
   // there is no row for such a lookup to find, only a round-trip on every create.
-  const [identityHost, ...identitySegments] = identity.split('/');
-  const identityPath = identitySegments.length > 0 ? `/${identitySegments.join('/')}` : '';
-  const baseURL = `${composeBaseURL(identityHost)}${identityPath}`;
+  const baseURL = composeMarketBaseURL(identity);
+  // Check the host that is actually stored as well (LLMO-8164): composeBaseURL
+  // strips `www.`, so `www.metadata` passes the check above as a dotted name but
+  // would be stored as the single-label internal host `https://metadata`.
+  if (!isPublicHostname(baseURL)) {
+    log?.warn?.('ensureMarketSite: composed base URL is not a public host; refusing to mirror as a Site', { brandId, domain, hostname });
+    return null;
+  }
 
   try {
     // base_url is unique over the whole url including its path, so a host may back
@@ -332,7 +353,9 @@ export async function ensureMarketSite(ctx, {
 /**
  * Lookup-only twin of {@link ensureMarketSite}'s domain path: tells whether the tracked url can
  * never become a Site of the organization, without creating one. True for a url with no public
- * hostname or no site identity, and for a url whose Site already belongs to another org
+ * hostname or no site identity, for a url whose composed base URL is not a public host (the same
+ * stored-host check `ensureMarketSite` makes, so brand provisioning is refused up front rather
+ * than after its upstream writes), and for a url whose Site already belongs to another org
  * (`base_url` is globally unique). False when the Site exists in the org, does not exist yet,
  * or the lookup could not be made; those cases are left to the find-or-create that runs later.
  *
@@ -346,13 +369,14 @@ export async function isMarketSiteRefused(ctx, { organizationId, domain, log }) 
   if (!hostname || !isPublicHostname(hostname) || !identity || !hasText(identity)) {
     return true;
   }
+  const baseURL = composeMarketBaseURL(identity);
+  if (!isPublicHostname(baseURL)) {
+    return true;
+  }
   const Site = ctx?.dataAccess?.Site;
   if (!Site || typeof Site.findByBaseURL !== 'function') {
     return false;
   }
-  const [identityHost, ...identitySegments] = identity.split('/');
-  const identityPath = identitySegments.length > 0 ? `/${identitySegments.join('/')}` : '';
-  const baseURL = `${composeBaseURL(identityHost)}${identityPath}`;
   try {
     let site = await Site.findByBaseURL(baseURL);
     if (!site && identity !== hostname) {

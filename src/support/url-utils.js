@@ -15,6 +15,21 @@
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
+ * Parses a URL, or a bare host read as `https://<host>`. Shared by
+ * `hostnameFromUrlString` and `isPublicHostname` so both read the same host.
+ *
+ * @param {string} value
+ * @returns {URL | null} the parsed URL, or null when unparseable
+ */
+function parseAsUrl(value) {
+  try {
+    return new URL(value.includes('://') ? value : `https://${value}`);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Derives the bare hostname from a URL or host string, tolerating a missing
  * scheme (bare hostnames). Returns null for empty/unparseable input.
  *
@@ -32,12 +47,7 @@ export function hostnameFromUrlString(value) {
   if (!value || !hasText(value)) {
     return null;
   }
-  try {
-    const url = new URL(value.includes('://') ? value : `https://${value}`);
-    return url.hostname || null;
-  } catch {
-    return null;
-  }
+  return parseAsUrl(value)?.hostname || null;
 }
 
 /**
@@ -86,7 +96,9 @@ export function endpointOf(url) {
 
 /**
  * True when `hostname` is a routable PUBLIC domain name — i.e. NOT a loopback,
- * link-local, private, single-label, IP-literal, or reserved-TLD host.
+ * link-local, private, single-label, IP-literal, or reserved-TLD host, and not a
+ * name with an empty label (`a..com`, or more than one trailing dot as in
+ * `localhost..`). A URL is only public when its scheme is http(s).
  *
  * Guards the side-effect Site-creation paths (e.g. `ensureMarketSite`): a market
  * domain becomes a SpaceCat Site `base_url`, and downstream workers fetch/scrape
@@ -97,12 +109,12 @@ export function endpointOf(url) {
  * legitimate registrable domain (e.g. `example.com`, `www.acme.co.uk`).
  *
  * Self-defending: the input is canonicalized through the same WHATWG-`URL`
- * normalization as `hostnameFromUrlString` (which it calls internally), so
+ * normalization as `hostnameFromUrlString`, so
  * IP-literal evasions (decimal/hex/octal-encoded addresses — e.g. `2130706433`
  * or `0x7f.1` collapsing to a `127.x` loopback) are folded to their dotted form
  * here even when a caller forgets to pre-normalize. Callers may still pass the
  * output of `hostnameFromUrlString` (re-normalization is idempotent). Fails
- * closed: an unparseable input yields null → treated as non-public.
+ * closed: an unparseable input returns false.
  *
  * SYNTACTIC guard only — it inspects the hostname string, never resolves DNS.
  * Wildcard-DNS services (e.g. `nip.io`, `sslip.io`) that embed a private IP in a
@@ -118,31 +130,40 @@ export function isPublicHostname(hostnameOrUrl) {
   }
   // Canonicalize through WHATWG `URL` so the function is self-defending rather
   // than relying on every caller having passed `hostnameFromUrlString` output.
-  const normalized = hostnameFromUrlString(hostnameOrUrl);
-  if (normalized === null) {
+  // Only http(s): for any other scheme WHATWG leaves the host opaque (not
+  // percent-decoded, IP forms not folded), so `foo://127.0.0.%31` would
+  // otherwise read as a domain name.
+  const url = parseAsUrl(hostnameOrUrl);
+  if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
     return false;
   }
-  const host = normalized.toLowerCase().trim().replace(/\.$/, '');
-  // localhost (and any *.localhost) is never public.
-  if (host === 'localhost' || host.endsWith('.localhost')) {
+  // Drop only the one trailing dot of a fully qualified name (`example.com.`). A
+  // second one leaves an empty label, denied below: WHATWG keeps `localhost..`,
+  // `db.internal..` and `127.0.0.1..` as domain names, so stripping every dot would
+  // let them pass the checks that follow.
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  const labels = host.split('.');
+  if (labels.includes('')) {
     return false;
   }
   // IPv6 literal (a hostname containing ':') — we mirror domains, not IPs.
   if (host.includes(':')) {
     return false;
   }
-  // IPv4 literal — rejects loopback/link-local/RFC1918 numeric addresses outright.
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+  // IPv4 literal: WHATWG folds every http(s) IPv4 form to dotted decimal, so any
+  // host whose last label is all digits is an address, never a TLD.
+  if (/^\d+$/.test(labels[labels.length - 1])) {
     return false;
   }
-  // Must be a dotted domain. A bare single label ("intranet", "metadata") is
-  // never a public site.
-  if (!host.includes('.')) {
+  // Must be a dotted domain. A bare single label ("localhost", "intranet",
+  // "metadata") is never a public site.
+  if (labels.length < 2) {
     return false;
   }
-  // Reserved / internal-use TLDs (RFC 6761 + the common `.internal`/`.local`).
+  // Reserved / internal-use TLDs (RFC 6761 + the common `.internal`/`.local`),
+  // including any `*.localhost`.
   // Source of truth for this list is RFC 6761 / the IANA Special-Use Domain Names registry.
-  if (/\.(local|internal|localdomain|intranet|home|corp|lan|test|invalid|example|localhost)$/.test(host)) {
+  if (/\.(local|internal|localdomain|intranet|home|corp|lan|test|invalid|example|localhost|arpa|onion|alt)$/.test(host)) {
     return false;
   }
   return true;

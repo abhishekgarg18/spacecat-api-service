@@ -12951,6 +12951,34 @@ describe('Brands Controller', () => {
         expect(upsertStub).not.to.have.been.called;
       });
 
+      it('refuses a tracked url that is public only before `www.` is stripped, before any Semrush write (LLMO-8164)', async () => {
+        const provisionStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1' });
+        const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
+        const ensureSiteStub = sinon.stub().resolves('5175e000-0000-4000-8000-00000000000a');
+        const controller = await buildController({
+          provisionBrandSubworkspace: provisionStub,
+          upsertBrand: upsertStub,
+          ensureMarketSite: ensureSiteStub,
+        });
+        const findByBaseURL = sinon.stub().resolves(null);
+
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          // Stored as `https://metadata`, a single-label internal host.
+          data: { ...semrushData, urls: [{ value: 'https://www.metadata/path' }] },
+          dataAccess: { ...mockDataAccess, Site: { ...mockDataAccess.Site, findByBaseURL } },
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+
+        expect(response.status).to.equal(400);
+        expect(await response.json()).to.include({ error: 'siteUnresolved' });
+        expect(findByBaseURL).not.to.have.been.called;
+        expect(provisionStub).not.to.have.been.called;
+        expect(ensureSiteStub).not.to.have.been.called;
+        expect(upsertStub).not.to.have.been.called;
+      });
+
       it('fails the create when the initial project row is refused (O7)', async () => {
         const provisionStub = sinon.stub().resolves({
           semrushSubWorkspaceId: 'ws-1', projectId: 'proj-initial', geoTargetId: 2840, languageCode: 'en',

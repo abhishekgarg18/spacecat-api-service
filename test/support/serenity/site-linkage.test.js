@@ -355,6 +355,20 @@ describe('serenity site-linkage: ensureMarketSite', () => {
     expect(log.warn.callCount).to.equal(internalHosts.length);
   });
 
+  it('refuses a host that is public only before `www.` is stripped (LLMO-8164)', async () => {
+    // composeBaseURL strips `www.`, so these would be stored as single-label
+    // internal hosts (`https://metadata`, `https://instance-data`).
+    for (const domain of ['www.metadata', 'https://www.instance-data/x', 'www.metadata.internal..']) {
+      // eslint-disable-next-line no-await-in-loop
+      const result = await ensureMarketSite(ctx, {
+        organizationId: ORG, brandId: BRAND, domain, log,
+      });
+      expect(result, `expected ${domain} to be refused`).to.equal(null);
+    }
+    expect(Site.findByBaseURL).to.not.have.been.called;
+    expect(Site.create).to.not.have.been.called;
+  });
+
   it('returns null (does not throw) when ctx is null', async () => {
     const result = await ensureMarketSite(null, {
       organizationId: ORG, brandId: BRAND, domain: 'acme.com', log,
@@ -449,6 +463,20 @@ describe('serenity site-linkage: isMarketSiteRefused', () => {
       expect(await isMarketSiteRefused(ctxWith(findByBaseURL), { organizationId: ORG, domain }))
         .to.equal(true);
     }
+    expect(findByBaseURL).not.to.have.been.called;
+  });
+
+  it('refuses a url that is public only before `www.` is stripped, like ensureMarketSite (LLMO-8164)', async () => {
+    const findByBaseURL = sinon.stub().resolves(null);
+    for (const domain of ['www.metadata', 'https://www.instance-data/x']) {
+      // eslint-disable-next-line no-await-in-loop
+      const refused = await isMarketSiteRefused(ctxWith(findByBaseURL), {
+        organizationId: ORG, domain,
+      });
+      expect(refused, domain).to.equal(true);
+    }
+    // Refused even when data access is unavailable: the check needs no lookup.
+    expect(await isMarketSiteRefused({}, { organizationId: ORG, domain: 'www.metadata' })).to.equal(true);
     expect(findByBaseURL).not.to.have.been.called;
   });
 

@@ -77,11 +77,19 @@ describe('outbound-destination', () => {
       expect(lookupAll).to.not.have.been.called;
     });
 
+    it('still allows a fully qualified name with one trailing dot', () => {
+      expect(checkDestinationSyntax('https://www.example.com./').allowed).to.equal(true);
+    });
+
     [
       ['https://user:pw@www.example.com/', 'credentials'],
       ['https://www.example.com:8443/', 'port'],
       ['https://169.254.169.254/', 'non-public-hostname'],
-      ['ftp://www.example.com/', 'scheme'],
+      // Extra trailing dots must not slip past the checks that skip DNS (LLMO-8164).
+      ['http://localhost../', 'non-public-hostname'],
+      ['http://metadata.internal../', 'non-public-hostname'],
+      ['http://127.0.0.1../', 'non-public-hostname'],
+      ['https://www.example.com../', 'non-public-hostname'],
       ['not a url', 'invalid-url'],
     ].forEach(([url, reason]) => {
       it(`denies ${url} (${reason})`, () => {

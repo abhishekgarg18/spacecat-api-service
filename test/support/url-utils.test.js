@@ -107,6 +107,44 @@ describe('url-utils: isPublicHostname', () => {
   it('returns false for an unparseable input (fails closed)', () => {
     expect(isPublicHostname('https://[')).to.equal(false);
   });
+
+  // LLMO-8164: WHATWG keeps empty trailing labels, so a second trailing dot used to
+  // survive the single-dot strip and slip past every check that follows.
+  it('rejects hosts with more than one trailing dot or an empty label', () => {
+    ['localhost..', 'db.internal..', '127.0.0.1..', '127.1..', '0x7f.0.0.1..', '0177.0.0.1..',
+      'example.com..', 'a..example.com', '.', '..', 'http://metadata.internal../',
+      // A leading dot used to pass.
+      '.example.com',
+      // Encoded dots decode to the same empty labels.
+      'localhost%2e%2e', 'localhost\u3002\u3002'].forEach((host) => {
+      expect(isPublicHostname(host), host).to.equal(false);
+    });
+  });
+
+  it('still rejects reserved hosts written with one trailing dot', () => {
+    ['localhost.', 'db.internal.', '127.0.0.1.', 'app.localhost.'].forEach((host) => {
+      expect(isPublicHostname(host), host).to.equal(false);
+    });
+  });
+
+  it('accepts public http(s) URLs in any case and with a non-default port', () => {
+    ['http://acme.com', 'HTTPS://ACME.COM/Path', 'https://acme.com:8443/x', 'xn--bcher-kva.example.de']
+      .forEach((url) => {
+        expect(isPublicHostname(url), url).to.equal(true);
+      });
+  });
+
+  it('rejects the special-use .arpa, .onion and .alt TLDs', () => {
+    ['router.home.arpa', '1.0.0.127.in-addr.arpa', 'hidden.onion', 'name.alt'].forEach((host) => {
+      expect(isPublicHostname(host), host).to.equal(false);
+    });
+  });
+
+  it('rejects a URL whose scheme is not http(s), whose host is left opaque', () => {
+    ['foo://127.0.0.%31', 'foo://x.%6cocal', 'git://host.123', 'ftp://example.com/'].forEach((url) => {
+      expect(isPublicHostname(url), url).to.equal(false);
+    });
+  });
 });
 
 describe('url-utils: endpointOf', () => {
