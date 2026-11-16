@@ -1,3 +1,13 @@
+# [1.961.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.960.0...v1.961.0) (2026-11-16)
+
+
+### Features
+
+* enhance serenity response api ([#517](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/517)) ([07932bd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/07932bdd40bfb592d5a2e9a8798ac02ed3d76ce1))
+* **fulfillment:** accept FACS facs_relation_changed ABV permission changes ([#520](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/520)) ([d794ef1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d794ef131a28dab7ada2c7978bf15e0a1f2a9824)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **geo-experiment:** log the opportunity on experiment create ([#522](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/522)) ([ae27296](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ae27296875cb5fcbc2f734db3bfed7c71eebde47))
+* project-specific Serenity reads and market identity ([#316](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/316)) ([f6154ba](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f6154bac22bae91286454f1e1b4da592951f1e8c))
+
 ## Unreleased
 
 ### Features
