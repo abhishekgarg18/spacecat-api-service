@@ -853,6 +853,13 @@ LLMO onboarding requires the following env variable:
 SLACK_LLMO_ALERTS_CHANNEL_ID=slack channel id for LLMO onboarding alerts (data folder exists, site already assigned)
 ```
 
+Brand Claims sync Slack command (`sync-brand-claims [apply]`, LLMO-8351):
+
+```plaintext
+BRAND_CLAIMS_SYNC_EXCLUDED_ORG_IDS=comma- or space-separated organization IDs (internal or test orgs) that the sync skips.
+  Optional. When unset, no organization is excluded.
+```
+
 LLMO onboarding completion link (Slack -> elmo-ui hand-off, LLMO-7369):
 
 ```plaintext

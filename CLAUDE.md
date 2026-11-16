@@ -619,8 +619,8 @@ Commands for operations (see `src/support/slack/commands.js` for the full, curre
 - Audit operations: `/run-audit`, `/run-audit-for-all-sites`
 - Organization setup: `/add-slack-channel`, `/configure-slack`
 - Debugging: `/site-info`, `/audit-info`
-- LLMO: `/brand-profile`, `/llmo-onboard`, `enable-brand-claims`, `disable-brand-claims`, `onboard-brand24`, `disable-brand24`, `link-brand24-project`, `unlink-brand24-project`
-  (`enable-brand-claims {siteId|baseURL} {brandId}` and `disable-brand-claims {siteId|baseURL} {brandId}` set the brand flag and the `(siteId, brandId)` target of the `brand-claims` job; both need the job to have a `targets` record. A manual run needs the brand too: `run audit {baseURL} audit:brand-claims brandId:{brandId}`.)
+- LLMO: `/brand-profile`, `/llmo-onboard`, `enable-brand-claims`, `disable-brand-claims`, `sync-brand-claims`, `onboard-brand24`, `disable-brand24`, `link-brand24-project`, `unlink-brand24-project`
+  (`enable-brand-claims {siteId|baseURL} {brandId}` and `disable-brand-claims {siteId|baseURL} {brandId}` set the brand flag and the `(siteId, brandId)` target of the `brand-claims` job; both need the job to have a `targets` record. A manual run needs the brand too: `run audit {baseURL} audit:brand-claims brandId:{brandId}`. `sync-brand-claims [apply]` adds the missing targets and brand flags for every active, enrolled brand of an LLMO PAID organization; it never removes a target, skips the organizations in `BRAND_CLAIMS_SYNC_EXCLUDED_ORG_IDS`, and is a dry run without `apply`.)
 - Geo-experiments: `/trigger-impact-measurement`, `/check-impact-measurement`, `/get-experiment`, `/auto-extend`
 
 ## Common Utilities
