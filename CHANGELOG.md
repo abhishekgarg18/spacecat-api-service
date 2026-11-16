@@ -1,3 +1,17 @@
+# [1.960.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.959.2...v1.960.0) (2026-11-16)
+
+
+### Bug Fixes
+
+* **feature-flags:** reject NUL and simplify storage contracts (LLMO-9621) ([#516](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/516)) ([86624a4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/86624a4b813d244dae582ba85ed8b3b3c0ce36f8)), closes [Hi#level](https://github.com/Hi/issues/level)
+* preserve new-market worker token handoff (LLMO-8700) ([#421](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/421)) ([2bb6540](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2bb6540136ece2c81738021ab4d253782f9bf1d8)), closes [Hi#level](https://github.com/Hi/issues/level) [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
+
+### Features
+
+* **llmo:** sync-brand-claims Slack command for LLMO PAID brands ([#514](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/514)) ([e803343](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e803343f09c10ad45a35d3decd51266ad77fc003)), closes [Hi#level](https://github.com/Hi/issues/level) [Adobe-AEM-Sites/spacecat-api-service#475](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/475) [#475](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/475) [Adobe-AEM-Sites/spacecat-api-service#475](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/475)
+* write workspace and Site on every project row (WP 1 P1b, LLMO-9130) ([#515](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/515)) ([894e527](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/894e527998225c8ff0faaf4d3cc5c22deb506926)), closes [mysticat-data-service#222](https://github.com/mysticat-data-service/issues/222) [#503](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/503) [#503](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/503) [mysticat-data-service#222](https://github.com/mysticat-data-service/issues/222) [#503](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/503) [Adobe-AEM-Sites/mysticat-architecture#200](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/200)
+
 ## [1.959.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.959.1...v1.959.2) (2026-11-16)
 
 
