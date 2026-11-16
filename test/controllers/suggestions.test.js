@@ -12718,6 +12718,10 @@ describe('Suggestions Controller', () => {
         expect(args.suggestionIds).to.deep.equal(SUGGESTION_IDS);
         // No DRS schedule config / ChatGPT Paid state: these experiments run no prompts.
         expect(args.metadata).to.not.have.property('scheduleConfig');
+        // The created log names the opportunity, for experiment-started alerts.
+        expect(context.log.info).to.have.been.calledWith(
+          `[geo-experiment] Created ${OAS_TYPE} GeoExperiment new-exp-1 for site ${SITE_ID} (experimentType=${OAS_TYPE}, opportunityId=${OPPORTUNITY_ID}, opportunityType=headings, name="Improve page headings")`,
+        );
       });
 
       it('drops engine-owned keys from caller metadata and ignores a stated opportunityType', async () => {

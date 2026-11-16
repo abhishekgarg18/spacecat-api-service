@@ -3591,7 +3591,8 @@ function SuggestionsController(ctx, sqs, env) {
       }
     }
 
-    context.log.info(`[geo-experiment] Created ${type} GeoExperiment ${geoExperiment.getId()} for site ${siteId}`);
+    // Opportunity fields let alerts/dashboards name what the experiment was started for.
+    context.log.info(`[geo-experiment] Created ${type} GeoExperiment ${geoExperiment.getId()} for site ${siteId} (experimentType=${geoExperiment.getType?.()}, opportunityId=${opportunityId}, opportunityType=${oasOpportunityType}, name="${experimentName}")`);
     return createResponse(GeoExperimentDto.toJSON(geoExperiment), 201);
   };
 
