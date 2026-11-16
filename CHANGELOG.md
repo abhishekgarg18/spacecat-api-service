@@ -1,3 +1,10 @@
+# [1.959.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.958.1...v1.959.0) (2026-11-16)
+
+
+### Features
+
+* project routes by Semrush project ID (WP 1 P3, LLMO-9084) ([#503](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/503)) ([bca23a1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/bca23a130597016094e0d35d8c2eebe930a6e984)), closes [#444](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/444) [#316](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/316) [#444](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/444) [#479](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/479)
+
 ## [1.958.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.958.0...v1.958.1) (2026-11-16)
 
 
