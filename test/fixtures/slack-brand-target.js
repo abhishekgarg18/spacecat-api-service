@@ -106,7 +106,8 @@ export function createSlackBrandTargetFixture(sandbox) {
     }
     const failure = isWrite ? writeError : readError;
     if (failure) {
-      return [503, { message: failure }];
+      // 500, not 503: postgrest-js retries a GET after 503 with a delay.
+      return [500, { message: failure }];
     }
     if (isWrite) {
       hooks.beforeWrite?.();
@@ -144,6 +145,7 @@ export function createSlackBrandTargetFixture(sandbox) {
   };
   const configuration = {
     getHandlers: () => Object.fromEntries([...BRAND_SCOPED_AUDIT_TYPES, 'cwv'].map((audit) => [audit, {}])),
+    isHandlerEnabledForSite: sandbox.stub().returns(false),
     enableHandlerForSite: sandbox.stub(),
     disableHandlerForSite: sandbox.stub(),
     save: sandbox.stub().resolves(),

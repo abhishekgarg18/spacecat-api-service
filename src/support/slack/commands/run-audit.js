@@ -14,6 +14,7 @@ import {
   isNonEmptyArray,
   isNonEmptyObject,
   isValidUrl,
+  isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 
@@ -29,8 +30,16 @@ import {
 
 import { isOffsiteAuditType, triggerAuditForSite } from '../../utils.js';
 import { isRetiredAudit } from '../../retired-audits.js';
-import { resolveLegacyOffsiteExecutionTarget } from '../../brand-execution-target.js';
-import { getBrandTargetErrorDiagnostic, isBrandTargetError } from '../../brand-target-error.js';
+import {
+  resolveBrandExecutionTarget,
+  resolveLegacyOffsiteExecutionTarget,
+} from '../../brand-execution-target.js';
+import {
+  getBrandTargetErrorDiagnostic,
+  getBrandTargetErrorLogLevel,
+  isBrandTargetError,
+} from '../../brand-target-error.js';
+import { BRAND_CLAIMS_AUDIT_TYPE } from '../../brand-claims-scheduling.js';
 import {
   normalizeOffsiteGenerationData,
   OFFSITE_BRIEF_AUDITS,
@@ -170,6 +179,31 @@ const parseKeywordArguments = (args) => {
 };
 
 /**
+ * Reads the brand ID for a brand-claims run. Accepts the keyword form
+ * (`brandId:UUID`, which arrives as JSON) and the positional form (a bare UUID).
+ * @param {string|undefined} auditData - Raw audit data from the command.
+ * @returns {{brandId: string|undefined, data: object}}
+ */
+const parseBrandClaimsAuditData = (auditData) => {
+  const raw = auditData?.trim();
+  if (isValidUUID(raw)) {
+    return { brandId: raw.toLowerCase(), data: {} };
+  }
+  let data = {};
+  try {
+    const parsed = raw ? JSON.parse(raw) : {};
+    data = isNonEmptyObject(parsed) && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    data = {};
+  }
+  const { brandId } = data;
+  return {
+    brandId: isValidUUID(brandId) ? brandId.toLowerCase() : undefined,
+    data,
+  };
+};
+
+/**
  * Factory function to create the RunAuditCommand object.
  *
  * @param {Object} context - The context object.
@@ -182,7 +216,7 @@ function RunAuditCommand(context) {
     name: 'Run Audit',
     description: 'Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary. For cited/reddit/youtube and offsite-brand-presence: output:v1 (default) or output:v2 (briefs); see help for v2 ceilings and playbooks.',
     phrases: PHRASES,
-    usageText: `${PHRASES[0]} {site} [auditType] [auditData] OR {site} audit:{auditType} [brandId:UUID (offsite-brand-presence)] [mode:all|ai-only|ai-only-current|ai-only-missing] [key:value ...]\nKeyword keys start with an ASCII letter and contain only letters, digits, underscores or hyphens; dotted or digit-prefixed keys are positional.\nCited, Reddit, YouTube and offsite-brand-presence: output:v1 (default, strategic recommendations) or output:v2 (actionable briefs). V2 only: maxRecommendations:1-10 (default 3), maxBriefsPerRecommendation:1-8 (default 3), playbooks:comma-separated-labels. V1 ignores these controls. Omit playbooks to consider all supported evidence-eligible work; ceilings are not quotas. Examples: {site} audit:cited-analysis output:v2; {site} audit:reddit-analysis output:v2 playbooks:produce-text; {site} audit:youtube-analysis output:v2 maxRecommendations:3 playbooks:produce-text,produce-video. Supported playbooks: ${OFFSITE_PLAYBOOKS.join(', ')}`,
+    usageText: `${PHRASES[0]} {site} [auditType] [auditData] OR {site} audit:{auditType} [brandId:UUID (required for brand-claims; optional for offsite-brand-presence)] [mode:all|ai-only|ai-only-current|ai-only-missing] [key:value ...]\nKeyword keys start with an ASCII letter and contain only letters, digits, underscores or hyphens; dotted or digit-prefixed keys are positional.\nCited, Reddit, YouTube and offsite-brand-presence: output:v1 (default, strategic recommendations) or output:v2 (actionable briefs). V2 only: maxRecommendations:1-10 (default 3), maxBriefsPerRecommendation:1-8 (default 3), playbooks:comma-separated-labels. V1 ignores these controls. Omit playbooks to consider all supported evidence-eligible work; ceilings are not quotas. Examples: {site} audit:cited-analysis output:v2; {site} audit:reddit-analysis output:v2 playbooks:produce-text; {site} audit:youtube-analysis output:v2 maxRecommendations:3 playbooks:produce-text,produce-video. Supported playbooks: ${OFFSITE_PLAYBOOKS.join(', ')}`,
   });
 
   const { dataAccess, log } = context;
@@ -233,6 +267,39 @@ function RunAuditCommand(context) {
     }
 
     return urls;
+  };
+
+  /**
+   * Runs Brand Claims for one site and one brand. The brand must be active, in the
+   * site's organization and primary for the site. The brand ID is stamped in both
+   * the audit context and the data, which is where the audit worker reads it.
+   */
+  const runBrandClaimsAuditForSite = async (site, auditData, slackContext) => {
+    const { say } = slackContext;
+    const { brandId, data } = parseBrandClaimsAuditData(auditData);
+    if (!brandId) {
+      await say(`:warning: \`${BRAND_CLAIMS_AUDIT_TYPE}\` needs a site and a brand ID (UUID). Use \`${PHRASES[0]} {site} audit:${BRAND_CLAIMS_AUDIT_TYPE} brandId:{brandId}\` or \`${PHRASES[0]} {site} ${BRAND_CLAIMS_AUDIT_TYPE} {brandId}\`.`);
+      return;
+    }
+    let target;
+    try {
+      target = await resolveBrandExecutionTarget(context, site, { brandId });
+    } catch (error) {
+      if (!isBrandTargetError(error)) {
+        throw error;
+      }
+      log[getBrandTargetErrorLogLevel(error)](`run-audit: ${BRAND_CLAIMS_AUDIT_TYPE} target rejected siteId=${site.getId()} brandId=${brandId} reason=${error.code}${getBrandTargetErrorDiagnostic(error)}`);
+      await postErrorMessage(say, error);
+      return;
+    }
+    await triggerAuditForSite(
+      site,
+      BRAND_CLAIMS_AUDIT_TYPE,
+      JSON.stringify({ ...data, brandId: target.brandId }),
+      slackContext,
+      context,
+      { brandId: target.brandId },
+    );
   };
 
   /**
@@ -397,6 +464,8 @@ function RunAuditCommand(context) {
             log.error(`Failed to queue offsite analysis for site domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_spacecat_request_dispatched outcome=failure peer=spacecat-audit-worker direction=outbound siteId=${site.getId()} reason=sqs_send_failed ${renderErrorField('errorName', error.name)} ${renderErrorField('errorMessage', error.message)}`);
             await postOffsiteErrorMessage(say, error, auditType, site.getId());
           }
+        } else if (auditType === BRAND_CLAIMS_AUDIT_TYPE) {
+          await runBrandClaimsAuditForSite(site, auditData, slackContext);
         } else {
           await triggerAuditForSite(
             site,

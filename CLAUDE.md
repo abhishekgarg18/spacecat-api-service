@@ -620,6 +620,7 @@ Commands for operations (see `src/support/slack/commands.js` for the full, curre
 - Organization setup: `/add-slack-channel`, `/configure-slack`
 - Debugging: `/site-info`, `/audit-info`
 - LLMO: `/brand-profile`, `/llmo-onboard`, `enable-brand-claims`, `disable-brand-claims`, `onboard-brand24`, `disable-brand24`, `link-brand24-project`, `unlink-brand24-project`
+  (`enable-brand-claims {siteId|baseURL} {brandId}` and `disable-brand-claims {siteId|baseURL} {brandId}` set the brand flag and the `(siteId, brandId)` target of the `brand-claims` job; both need the job to have a `targets` record. A manual run needs the brand too: `run audit {baseURL} audit:brand-claims brandId:{brandId}`.)
 - Geo-experiments: `/trigger-impact-measurement`, `/check-impact-measurement`, `/get-experiment`, `/auto-extend`
 
 ## Common Utilities

@@ -35,6 +35,7 @@ before(async () => {
     // Real storage/target/publisher coverage lives in run-audit-brand-target.test.js.
     '../../../../src/support/brand-execution-target.js': {
       resolveLegacyOffsiteExecutionTarget: (...args) => mockBrandTargetResolver.resolve(...args),
+      resolveBrandExecutionTarget: (...args) => mockBrandTargetResolver.resolveBrand(...args),
     },
   });
 });
@@ -65,6 +66,11 @@ describe('RunAuditCommand', () => {
       siteId: site.getId(),
       brandId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       data: auditData === undefined ? {} : JSON.parse(auditData),
+    }));
+    mockBrandTargetResolver.resolveBrand = sinon.stub().callsFake(async (ctx, site, opts) => ({
+      organizationId: site.getOrganizationId?.(),
+      siteId: site.getId(),
+      brandId: opts.brandId,
     }));
     dataAccessStub = {
       Configuration: { findLatest: sinon.stub() },
@@ -774,6 +780,76 @@ describe('RunAuditCommand', () => {
         'date-start': '2025-09-07',
         source: 'test-source',
       });
+    });
+  });
+
+  describe('Brand Claims runs need a site and a brand', () => {
+    const brandId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const site = { getId: () => 'siteId', getOrganizationId: () => 'orgId' };
+
+    beforeEach(() => {
+      dataAccessStub.Site.findByBaseURL.resolves(site);
+      dataAccessStub.Configuration.findLatest.resolves(
+        createDefaultConfigurationMock('brand-claims', ['LLMO']),
+      );
+    });
+
+    [
+      ['keyword form', ['site.com', 'audit:brand-claims', `brandId:${brandId.toUpperCase()}`]],
+      ['positional form', ['site.com', 'brand-claims', brandId.toUpperCase()]],
+      ['positional JSON form', ['site.com', 'brand-claims', `{"brandId":"${brandId}","extra":"x"}`]],
+    ].forEach(([label, args]) => {
+      it(`validates the brand and stamps it on the message (${label})`, async () => {
+        await RunAuditCommand(context).handleExecution(args, slackContext);
+
+        expect(mockBrandTargetResolver.resolveBrand)
+          .to.have.been.calledOnceWith(context, site, { brandId });
+        expect(sqsStub.sendMessage).to.have.been.calledOnce;
+        const [, message] = sqsStub.sendMessage.firstCall.args;
+        expect(message).to.include({ type: 'brand-claims', siteId: 'siteId' });
+        expect(message.auditContext.brandId).to.equal(brandId);
+        expect(JSON.parse(message.data).brandId).to.equal(brandId);
+      });
+    });
+
+    [
+      ['no brand', ['site.com', 'audit:brand-claims']],
+      ['an invalid brand keyword', ['site.com', 'audit:brand-claims', 'brandId:not-a-uuid']],
+      ['an invalid positional brand', ['site.com', 'brand-claims', 'not-a-uuid']],
+      ['a JSON array', ['site.com', 'brand-claims', '[]']],
+    ].forEach(([label, args]) => {
+      it(`refuses ${label} and sends nothing`, async () => {
+        await RunAuditCommand(context).handleExecution(args, slackContext);
+
+        expect(mockBrandTargetResolver.resolveBrand).not.to.have.been.called;
+        expect(sqsStub.sendMessage).not.to.have.been.called;
+        expect(slackContext.say).to.have.been.calledWithMatch(/`brand-claims` needs a site and a brand ID/);
+      });
+    });
+
+    [false, true].forEach((retryable) => {
+      it(`reports a rejected brand target and sends nothing (retryable=${retryable})`, async () => {
+        mockBrandTargetResolver.resolveBrand.rejects(createBrandTargetError(
+          retryable ? 'Brand target validation is unavailable. Retry the request.' : 'Brand does not own this site.',
+          retryable ? 503 : 422,
+          retryable ? 'brand_target_lookup_unavailable' : 'brand_target_site_mismatch',
+        ));
+        await RunAuditCommand(context).handleExecution(['site.com', 'brand-claims', brandId], slackContext);
+
+        expect(sqsStub.sendMessage).not.to.have.been.called;
+        expect(slackContext.say).to.have.been.calledWithMatch(
+          retryable ? /Brand target validation is unavailable/ : /Brand does not own this site/,
+        );
+        expect(context.log[retryable ? 'error' : 'info']).to.have.been.calledWithMatch(/brand-claims target rejected/);
+      });
+    });
+
+    it('passes unexpected resolver failures to the generic error reply', async () => {
+      mockBrandTargetResolver.resolveBrand.rejects(new Error('boom'));
+      await RunAuditCommand(context).handleExecution(['site.com', 'brand-claims', brandId], slackContext);
+
+      expect(sqsStub.sendMessage).not.to.have.been.called;
+      expect(context.log.error).to.have.been.calledWithMatch(/Error running audit brand-claims/);
     });
   });
 
