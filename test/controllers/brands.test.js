@@ -5101,7 +5101,7 @@ describe('Brands Controller', () => {
     const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
     let rpc;
 
-    // from('brands') → getBrandIdentity; from('offsite_brand_context') → getBrandContext.
+    // from('brands') → getBrandIdentity; from('brand_context') → getBrandContext.
     const postgrestWith = (contextRow) => ({
       rpc,
       from: sandbox.stub().callsFake((table) => ({
@@ -5112,7 +5112,7 @@ describe('Brands Controller', () => {
         order: sandbox.stub().returnsThis(),
         ilike: sandbox.stub().returnsThis(),
         maybeSingle: sandbox.stub().resolves({
-          data: table === 'offsite_brand_context' ? contextRow : { id: BRAND_UUID },
+          data: table === 'brand_context' ? contextRow : { id: BRAND_UUID },
           error: null,
         }),
       })),
@@ -5440,7 +5440,7 @@ describe('Brands Controller', () => {
         select: sandbox.stub().returnsThis(),
         eq: sandbox.stub().returnsThis(),
         maybeSingle: sandbox.stub().resolves({
-          data: table === 'offsite_brand_context' ? row : { id: BRAND_UUID, status: 'active' },
+          data: table === 'brand_context' ? row : { id: BRAND_UUID, status: 'active' },
           error: null,
         }),
       })),
@@ -5481,7 +5481,7 @@ describe('Brands Controller', () => {
 
       expect(response.status).to.equal(200);
       expect((await response.json()).identity.brandTagline).to.equal('Fresh');
-      expect(writer.from).to.have.been.calledWith('offsite_brand_context');
+      expect(writer.from).to.have.been.calledWith('brand_context');
     });
 
     it('returns a newly created context instead of a false 404 when the reader lags', async () => {
@@ -6005,13 +6005,13 @@ describe('Brands Controller', () => {
       brand: { business_goals: 'Win in the modular sofas market' },
     };
 
-    // from('brands') → resolveBrandUuid; from('offsite_brand_context') → getBrandContext.
+    // from('brands') → resolveBrandUuid; from('brand_context') → getBrandContext.
     let contextEqCalls;
     const postgrestWith = (contextRow) => ({
       from: sandbox.stub().callsFake((table) => ({
         select: sandbox.stub().returnsThis(),
         eq: sandbox.stub().callsFake(function eq(col, val) {
-          if (table === 'offsite_brand_context') {
+          if (table === 'brand_context') {
             contextEqCalls.push([col, val]);
           }
           return this;
@@ -6021,7 +6021,7 @@ describe('Brands Controller', () => {
         order: sandbox.stub().returnsThis(),
         ilike: sandbox.stub().returnsThis(),
         maybeSingle: sandbox.stub().resolves({
-          data: table === 'offsite_brand_context' ? contextRow : { id: BRAND_UUID },
+          data: table === 'brand_context' ? contextRow : { id: BRAND_UUID },
           error: null,
         }),
       })),
@@ -6157,7 +6157,7 @@ describe('Brands Controller', () => {
           neq: sandbox.stub().returnsThis(),
           order: sandbox.stub().returnsThis(),
           ilike: sandbox.stub().returnsThis(),
-          maybeSingle: sandbox.stub().resolves(table === 'offsite_brand_context'
+          maybeSingle: sandbox.stub().resolves(table === 'brand_context'
             ? { data: null, error: { message: 'boom' } }
             : { data: { id: BRAND_UUID }, error: null }),
         })),
@@ -6657,7 +6657,7 @@ describe('Brands Controller', () => {
       brand_aliases: [],
       competitors: [],
       brand_sites: [],
-      offsite_brand_context: [{
+      brand_profile: [{
         status: 'active',
         organization_id: ORGANIZATION_ID,
         brand_tagline: 'Sit better',
@@ -6690,7 +6690,7 @@ describe('Brands Controller', () => {
             order: sandbox.stub().returnsThis(),
             ilike: sandbox.stub().returnsThis(),
             maybeSingle: sandbox.stub().resolves({
-              data: table === 'offsite_brand_context' ? contextRow : brandRow,
+              data: table === 'brand_context' ? contextRow : brandRow,
               error: null,
             }),
             then: (resolve) => resolve({ data: [brandRow], error: null }),
@@ -6713,7 +6713,7 @@ describe('Brands Controller', () => {
       params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
       invocation: {},
     });
-    const profileReads = () => selects.filter(([, columns]) => columns.includes('offsite_brand_context'));
+    const profileReads = () => selects.filter(([, columns]) => columns.includes('brand_profile:brand_context('));
 
     it('does not return or read the profile for a member who selects another product', async () => {
       const { ctx, controller } = controllerFor('ACO');
@@ -6735,7 +6735,7 @@ describe('Brands Controller', () => {
       const response = await call(controller.getBrandContextForOrg, ctx);
 
       expect(response.status).to.equal(403);
-      expect(selects.map(([table]) => table)).to.not.include('offsite_brand_context');
+      expect(selects.map(([table]) => table)).to.not.include('brand_context');
     });
 
     it('rejects brand-context details for an S2S consumer of another tenant', async () => {

@@ -201,9 +201,9 @@ export async function seedAliasReconciliationPlanFixture() {
  * blackboard_fact has no FK to organizations/sites either (website_id is a
  * plain varchar, mystique-owned) - it isn't touched by the organizations
  * CASCADE, so it's cleared explicitly here too (see seedAuditScopePages below).
- * offsite_brand_context.organization_id is ON DELETE RESTRICT as well, so Brand
+ * brand_context.organization_id is ON DELETE RESTRICT as well, so Brand
  * Context records (seedBrandContextFixture) are cleared before organizations.
- * offsite_customer_profiles (the brand_context_profiles rows of seedBrandContextDetailsFixture)
+ * brand_context_profiles (the profile rows of seedBrandContextDetailsFixture)
  * is ON DELETE RESTRICT too; the other brand_context_* tables cascade.
  * suggestion_grants.token_id references tokens with ON DELETE RESTRICT, so the grants (written
  * by the opportunity fixtures) go first; the two agentic traffic tables are cleared
@@ -231,9 +231,9 @@ const CLEAR_SQL = 'DELETE FROM access_grant_logs;'
     + 'DELETE FROM suggestion_grants;'
     + 'DELETE FROM agentic_traffic_weekly;'
     + 'DELETE FROM agentic_traffic;'
-    + 'DELETE FROM offsite_brand_context;'
-    + "DO 'BEGIN IF to_regclass(''public.offsite_customer_profiles'') IS NOT NULL THEN "
-    + "DELETE FROM offsite_customer_profiles; END IF; END';"
+    + 'DELETE FROM brand_context;'
+    + "DO 'BEGIN IF to_regclass(''public.brand_context_profiles'') IS NOT NULL THEN "
+    + "DELETE FROM brand_context_profiles; END IF; END';"
     + 'DELETE FROM brand_primary_binding_qualifications;'
     + "DO 'BEGIN IF to_regclass(''public.serenity_prompt_deletion'') IS NOT NULL THEN "
     + "DELETE FROM serenity_prompt_deletion; END IF; END';"
@@ -919,13 +919,13 @@ export async function seedBrandCandidateLifecycleFixture(brandId) {
 
 /**
  * Optional per-test fixture (LLMO-7617): a governed Brand Context record
- * (offsite_brand_context, the persisted mystique a_brand_context roll-up) for an ORG_1
+ * (brand_context, the persisted mystique a_brand_context roll-up) for an ORG_1
  * brand. Carries a stale business-goals snapshot and focus areas so the read can prove it
  * serves the canonical brands.business_goals and never exposes focus areas. Cleared by
  * resetPostgres (explicit DELETE: the org FK is ON DELETE RESTRICT).
  */
 export async function seedBrandContextFixture(brandId, { status = 'active' } = {}) {
-  await insertRows('offsite_brand_context', [{
+  await insertRows('brand_context', [{
     organization_id: ORG_1_ID,
     brand_id: brandId,
     company_name: 'Context Brand Inc',

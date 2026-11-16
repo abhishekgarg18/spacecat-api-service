@@ -1370,7 +1370,7 @@ describe('brands-storage', () => {
       const profileOf = async (embed) => getBrandById(
         ORG_ID,
         BRAND_ID,
-        profileClientFor(makeBrandRow({ organization_id: ORG_ID, offsite_brand_context: embed })),
+        profileClientFor(makeBrandRow({ organization_id: ORG_ID, brand_profile: embed })),
         { includeProfile: true },
       );
 
@@ -1398,12 +1398,12 @@ describe('brands-storage', () => {
         const plain = recordingClient(makeBrandRow());
         const brand = await getBrandById(ORG_ID, BRAND_ID, plain.client);
 
-        expect(plain.calls.select[0]).to.not.include('offsite_brand_context');
-        expect(plain.calls.eq.map(([c]) => c)).to.not.include('offsite_brand_context.status');
+        expect(plain.calls.select[0]).to.not.include('brand_profile:brand_context(');
+        expect(plain.calls.eq.map(([c]) => c)).to.not.include('brand_profile.status');
         expect(brand).to.not.have.property('keyProducts');
 
         const withProfile = recordingClient(
-          makeBrandRow({ organization_id: ORG_ID, offsite_brand_context: [] }),
+          makeBrandRow({ organization_id: ORG_ID, brand_profile: [] }),
         );
         const read = await getBrandById(
           ORG_ID,
@@ -1413,14 +1413,14 @@ describe('brands-storage', () => {
         );
 
         expect(withProfile.calls.select[0]).to.include(
-          'offsite_brand_context(status, organization_id, key_products:identity->key_products, '
+          'brand_profile:brand_context(status, organization_id, key_products:identity->key_products, '
           + 'key_products_label:field_provenance->>key_products',
         );
         // Only the projected keys, never the whole jsonb columns.
         expect(withProfile.calls.select[0]).to.not.match(/[(,]\s*(identity|field_provenance)\s*[,)]/);
         expect(withProfile.calls.eq).to.deep.include.members([
-          ['offsite_brand_context.status', 'active'],
-          ['offsite_brand_context.organization_id', ORG_ID],
+          ['brand_profile.status', 'active'],
+          ['brand_profile.organization_id', ORG_ID],
         ]);
         expect(read).to.deep.include(EMPTY);
       });
@@ -1428,15 +1428,15 @@ describe('brands-storage', () => {
       it('lists brands with the profile only for an includeProfile read', async () => {
         const plain = recordingClient(makeBrandRow());
         expect((await listBrands(ORG_ID, plain.client))[0]).to.not.have.property('keyProducts');
-        expect(plain.calls.select[0]).to.not.include('offsite_brand_context');
+        expect(plain.calls.select[0]).to.not.include('brand_profile:brand_context(');
 
         const withProfile = recordingClient(
-          makeBrandRow({ organization_id: ORG_ID, offsite_brand_context: [] }),
+          makeBrandRow({ organization_id: ORG_ID, brand_profile: [] }),
         );
         const [listed] = await listBrands(ORG_ID, withProfile.client, { includeProfile: true });
 
-        expect(withProfile.calls.select[0]).to.include('offsite_brand_context(');
-        expect(withProfile.calls.eq).to.deep.include(['offsite_brand_context.status', 'active']);
+        expect(withProfile.calls.select[0]).to.include('brand_profile:brand_context(');
+        expect(withProfile.calls.eq).to.deep.include(['brand_profile.status', 'active']);
         expect(listed).to.deep.include(EMPTY);
       });
 

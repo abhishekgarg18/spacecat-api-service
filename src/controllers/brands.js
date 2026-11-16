@@ -1984,7 +1984,7 @@ function BrandsController(ctx, log, env) {
 
   /**
    * GET /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context — read the brand's governed
-   * Brand Context record from `offsite_brand_context` (the persisted a_brand_context roll-up:
+   * Brand Context record from `brand_context` (the persisted a_brand_context roll-up:
    * identity + per-field provenance + web-search references, with canonical business goals
    * embedded from brands.business_goals; the roll-up's focus areas are deliberately not
    * exposed, see mapDbBrandContextToV2) as a camelCase V2 DTO, for

@@ -182,7 +182,7 @@ const BRAND_SELECT = [
   'brand_urls(url, source, status)',
 ].join(', ');
 
-// Brand-profile fields in offsite_brand_context.identity; the label is in field_provenance under
+// Brand-profile fields in brand_context.identity; the label is in field_provenance under
 // the same key. `name` is the API key, `max` the item cap (lists) or character cap (text);
 // caps mirror wrpc_set_brand_profile and Mystique. `objects`: the persona objects (read as a
 // whole, edited per persona).
@@ -207,9 +207,10 @@ const BRAND_PROFILE_UNAVAILABLE_MESSAGE = 'Brand profile editing is temporarily 
 /**
  * Embed for the brand-profile fields, added only by the GET brand and list reads (which require
  * `llmo/can_view`), never by write responses. Projects the eight `identity` values and their
- * `field_provenance` labels (`<key>_label`) instead of the whole jsonb columns.
+ * `field_provenance` labels (`<key>_label`) instead of the whole jsonb columns. Aliased as
+ * `brand_profile` because `brands` has its own `brand_context` column.
  */
-const BRAND_PROFILE_EMBED = `offsite_brand_context(status, organization_id, ${
+const BRAND_PROFILE_EMBED = `brand_profile:brand_context(status, organization_id, ${
   BRAND_PROFILE_KEYS.map((k) => `${k}:identity->${k}, ${k}_label:field_provenance->>${k}`).join(', ')
 })`;
 
@@ -223,8 +224,8 @@ function brandReadQuery(postgrestClient, organizationId, includeProfile) {
     .select(includeProfile ? `${BRAND_SELECT}, ${BRAND_PROFILE_EMBED}` : BRAND_SELECT);
   return includeProfile
     ? query
-      .eq('offsite_brand_context.status', 'active')
-      .eq('offsite_brand_context.organization_id', organizationId)
+      .eq('brand_profile.status', 'active')
+      .eq('brand_profile.organization_id', organizationId)
     : query;
 }
 
@@ -735,7 +736,7 @@ function mapDbBrandToV2(row, { includeCandidates = false, includeProfile = false
     relatedBrands: mapAssociatedBrandsToV2(row.brand_associated_brands, includeCandidates),
     siteIds,
     // Only an authorized GET read (`includeProfile`) carries the profile.
-    ...(includeProfile ? mapBrandProfileToV2(row.offsite_brand_context, row.organization_id) : {}),
+    ...(includeProfile ? mapBrandProfileToV2(row.brand_profile, row.organization_id) : {}),
     createdAt: row.created_at,
     createdBy: row.created_by,
     updatedAt: row.updated_at,
@@ -1953,7 +1954,7 @@ export async function getBrandById(organizationId, brandId, postgrestClient, opt
 }
 
 /**
- * Map a governed `offsite_brand_context` row (the persisted `a_brand_context` roll-up) to
+ * Map a governed `brand_context` row (the persisted `a_brand_context` roll-up) to
  * the camelCase V2 Brand Context DTO the UI consumes. `businessGoals` comes from the embedded
  * canonical `brands.business_goals` (customer-authored, editable in Brands Management) —
  * authoritative over the generation-time snapshot the roll-up itself carried — and
@@ -1962,7 +1963,7 @@ export async function getBrandById(organizationId, brandId, postgrestClient, opt
  * The roll-up's `focus_areas` are deliberately NOT exposed: prioritized focus areas are
  * an Offsite-pipeline output, not part of the Brand Foundation contract.
  *
- * @param {object} row - offsite_brand_context row with a `brand:brands(business_goals)` embed.
+ * @param {object} row - brand_context row with a `brand:brands(business_goals)` embed.
  * @returns {object} Brand Context in V2 DTO shape (camelCase).
  */
 function mapDbBrandContextToV2(row) {
@@ -2005,7 +2006,7 @@ function mapDbBrandContextToV2(row) {
       buyerPersonas: mapBuyerPersonas(identity.buyer_personas),
     },
     // Canonical, customer-authored goals (brands.business_goals) — authoritative over the
-    // generation-time snapshot in offsite_brand_context.business_goals.
+    // generation-time snapshot in brand_context.business_goals.
     businessGoals: row.brand?.business_goals ?? null,
     businessGoalsSource: hasText(row.brand?.business_goals) ? 'customer' : 'empty',
     fieldProvenance: row.field_provenance || {},
@@ -2022,19 +2023,19 @@ function mapDbBrandContextToV2(row) {
 }
 
 /**
- * Read a brand's governed Brand Context record from `offsite_brand_context` — the persisted
+ * Read a brand's governed Brand Context record from `brand_context` — the persisted
  * projection of mystique's `a_brand_context` roll-up (identity + per-field provenance +
  * web-search references), one active row per brand. Customer-authored business goals are
  * embedded from `brands.business_goals` (the canonical, editable source). Scoped to the
  * organization as well as the brand (defense in depth on top of the caller's org check).
  * Returns the camelCase V2 DTO, or null when no active record exists (→ 404).
  *
- * Grounding note: the rich firmographics in `offsite_customer_profiles` are NOT re-read here.
+ * Grounding note: the rich firmographics in `brand_context_profiles` are NOT re-read here.
  * `a_brand_context` already IS the curated, synthesized view (mystique derives it from that
  * grounding upstream), so the read layer stays single-sourced and free of merge ambiguity.
  *
  * @param {string} organizationId - SpaceCat organization UUID
- * @param {string} brandId - Brand UUID (== brands.id == offsite_brand_context.brand_id)
+ * @param {string} brandId - Brand UUID (== brands.id == brand_context.brand_id)
  * @param {object} postgrestClient - PostgREST client
  * @returns {Promise<object|null>} the V2 Brand Context DTO or null when absent
  */
@@ -2044,7 +2045,7 @@ export async function getBrandContext(organizationId, brandId, postgrestClient) 
   }
 
   const { data, error } = await postgrestClient
-    .from('offsite_brand_context')
+    .from('brand_context')
     .select('*, brand:brands(business_goals)')
     .eq('organization_id', organizationId)
     .eq('brand_id', brandId)
