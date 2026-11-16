@@ -628,6 +628,189 @@ describe('createElementsTransport', () => {
         clock.restore();
       }
     });
+
+    describe('caller cancellation (signal)', () => {
+      const abortableFetch = (url, init) => new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+        });
+      });
+
+      it('aborts the in-flight request and rejects with the signal reason, logged as cancelled', async () => {
+        fetchStub.callsFake(abortableFetch);
+        const log = {
+          info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
+        };
+        const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN, log });
+        const controller = new AbortController();
+        const settled = transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+          signal: controller.signal,
+        }).catch((e) => e);
+
+        const reason = new Error('not needed');
+        controller.abort(reason);
+
+        expect(await settled).to.equal(reason);
+        expect(log.error).to.not.have.been.called;
+        expect(log.info.calledWithMatch(/"outcome":"cancelled"/)).to.equal(true);
+      });
+
+      it('does not issue a request when the signal is already aborted, logged as cancelled', async () => {
+        const log = {
+          info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
+        };
+        const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN, log });
+        const controller = new AbortController();
+        controller.abort(new Error('not needed'));
+
+        await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+          signal: controller.signal,
+        })).to.be.rejectedWith('not needed');
+        expect(fetchStub).to.not.have.been.called;
+        expect(log.info.calledWithMatch(/"outcome":"cancelled".*"upstreamAttempted":false/))
+          .to.equal(true);
+      });
+
+      it('lets a response that already arrived win over a later abort', async () => {
+        const controller = new AbortController();
+        fetchStub.callsFake(async () => {
+          controller.abort(new Error('not needed'));
+          return makeResponse(200, { ok: true });
+        });
+        const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
+
+        expect(await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+          signal: controller.signal,
+        })).to.deep.equal({ ok: true });
+      });
+
+      it('surfaces a final-attempt 429 as an upstream error even if the signal aborted', async () => {
+        const controller = new AbortController();
+        fetchStub.callsFake(async () => {
+          controller.abort(new Error('not needed'));
+          return makeResponse(429, { error: 'rate limited' });
+        });
+        const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
+
+        const err = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+          signal: controller.signal, maxRetries: 0,
+        }).catch((e) => e);
+        expect(err).to.be.instanceOf(ElementsTransportError);
+        expect(err.status).to.equal(429);
+      });
+
+      it('does not retry a 429 after the signal is aborted during backoff', async () => {
+        const controller = new AbortController();
+        fetchStub.callsFake(async () => {
+          controller.abort(new Error('not needed'));
+          return makeResponse(429, { error: 'rate limited' });
+        });
+        const transport = createElementsTransport({
+          env: ENV, imsToken: IMS_TOKEN, retryBaseDelayMs: 0,
+        });
+
+        await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+          signal: controller.signal,
+        })).to.be.rejectedWith('not needed');
+        expect(fetchStub).to.have.been.calledOnce;
+      });
+
+      it('stops a pending 429 backoff as soon as the signal is aborted, logged as cancelled', async () => {
+        fetchStub.resolves(makeResponse(429, { error: 'rate limited' }));
+        const log = {
+          info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
+        };
+        const transport = createElementsTransport({
+          env: ENV, imsToken: IMS_TOKEN, retryBaseDelayMs: 60_000, log,
+        });
+        const controller = new AbortController();
+        const settled = transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+          signal: controller.signal,
+        }).catch((e) => e);
+        await new Promise(setImmediate);
+
+        const reason = new Error('not needed');
+        controller.abort(reason);
+
+        expect(await settled).to.equal(reason);
+        expect(fetchStub).to.have.been.calledOnce;
+        expect(log.warn.calledWithMatch(/"outcome":"upstream_error"/)).to.equal(true);
+        expect(log.info.calledWithMatch(/"attempt":2.*"outcome":"cancelled".*"upstreamAttempted":false/))
+          .to.equal(true);
+      });
+
+      it('still raises a timeout when an unaborted caller signal is attached', async () => {
+        fetchStub.callsFake(abortableFetch);
+        const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
+
+        const err = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+          timeoutMs: 1,
+          signal: new AbortController().signal,
+        }).catch((e) => e);
+
+        expect(err).to.be.instanceOf(ElementsTimeoutError);
+      });
+
+      it('rejects with the signal reason before token acquisition or the shared cooldown', async () => {
+        const cooldown = createAdminCooldown();
+        cooldown.block('https://api.semrush.com|client', 60_000);
+        const log = {
+          info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
+        };
+        const transport = createElementsTransport({
+          env: { SEMRUSH_ENTERPRISE_CLIENT_ID: 'client', SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'secret' },
+          isS2SConsumer: true,
+          cooldown,
+          log,
+        });
+        const controller = new AbortController();
+        controller.abort(new Error('not needed'));
+
+        await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+          signal: controller.signal,
+        })).to.be.rejectedWith('not needed');
+        expect(log.warn.calledWithMatch(/local_cooldown/)).to.equal(false);
+        expect(fetchStub).to.not.have.been.called;
+      });
+
+      it('does not POST when the signal aborts during token acquisition, logged as cancelled', async () => {
+        const controller = new AbortController();
+        fetchStub.onCall(0).callsFake(async () => {
+          controller.abort(new Error('not needed'));
+          return makeResponse(200, { access_token: 'oauth', expires_in: 3600 });
+        });
+        const log = {
+          info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
+        };
+        const transport = createElementsTransport({
+          env: { SEMRUSH_ENTERPRISE_CLIENT_ID: 'client', SEMRUSH_ENTERPRISE_CLIENT_SECRET: 'secret' },
+          isS2SConsumer: true,
+          cooldown: createAdminCooldown(),
+          log,
+        });
+
+        await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+          signal: controller.signal,
+        })).to.be.rejectedWith('not needed');
+        expect(fetchStub).to.have.been.calledOnce;
+        expect(log.info.calledWithMatch(/"outcome":"cancelled".*"upstreamAttempted":false/))
+          .to.equal(true);
+      });
+
+      it('marks speculative request log lines', async () => {
+        fetchStub.resolves(makeResponse(200, {}));
+        const log = {
+          info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
+        };
+        const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN, log });
+
+        await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, { speculative: true });
+        await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
+
+        expect(log.info.firstCall.args[0]).to.include('"speculative":true');
+        expect(log.info.secondCall.args[0]).to.not.include('speculative');
+      });
+    });
   });
 
   describe('retry on 429', () => {
@@ -893,6 +1076,15 @@ describe('createElementsTransport', () => {
       await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, { foo: 'bar' });
       const [url] = fetchStub.secondCall.args;
       expect(url).to.equal(EXPECTED_S2S_URL);
+    });
+
+    it('opts out of speculative requests on the shared Enterprise OAuth principal', () => {
+      expect(createElementsTransport({ env: S2S_ENV, isS2SConsumer: true })
+        .supportsSpeculativeRequests).to.equal(false);
+      expect(createElementsTransport({ env: S2S_ENV, enterpriseBrandClaims: true })
+        .supportsSpeculativeRequests).to.equal(false);
+      expect(createElementsTransport({ env: ENV, imsToken: IMS_TOKEN })
+        .supportsSpeculativeRequests).to.equal(true);
     });
 
     it('sends the exchanged Bearer token, never the retired key', async () => {

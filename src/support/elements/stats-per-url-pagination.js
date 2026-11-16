@@ -17,6 +17,8 @@ export const STATS_PER_URL_PAGE_SIZE = 50_000;
 // Before pagination, aggregate and trend paths each had an independent concurrency-8 bound,
 // so a request could already issue 16 upstream calls. Keep that historical peak under one shared
 // limiter while the page/byte budgets below bound the newly retained data.
+// With more scopes than slots, a late page 0 can still wait behind an already-started
+// speculative page; it holds its slot until it settles or is cancelled.
 export const STATS_PER_URL_CONCURRENCY = 16;
 // Sixteen follow-up pages, matching the 800k-row ("sixteen full 50k pages") budget below so the
 // two ceilings are consistent: a request the row budget would admit is not separately rejected by
@@ -125,36 +127,80 @@ export async function fetchAllStatsPerUrlPages(
     workspaceId,
     projectId: payload.project_id,
   };
-  const firstRaw = await schedule(() => transport.fetchElement(
-    workspaceId,
-    ELEMENT_IDS.STATS_PER_URL,
-    buildPagePayload(payload, 0, pageSize),
-    { maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES },
-  ));
-  const first = parsePage(firstRaw, 0, pageSize, undefined, requestContext);
-  reserveBudget(requestBudget, 'rows', first.rowCount, requestContext);
-  const remainingPageCount = Math.ceil(Math.max(0, first.rowCount - pageSize) / pageSize);
-  reserveBudget(requestBudget, 'remainingPages', remainingPageCount, requestContext);
-  const offsets = Array.from(
-    { length: remainingPageCount },
-    (_, index) => (index + 1) * pageSize,
-  );
-  const rows = new Array(first.rowCount);
-  writePage(rows, first.rows, 0);
-
-  await Promise.all(offsets.map((offset) => schedule(async () => {
-    const raw = await transport.fetchElement(
+  let speculativeStarted = false;
+  const fetchPage = (offset, signal) => schedule(() => {
+    if (signal) {
+      // Aborted while still queued: free the slot without an upstream call.
+      signal.throwIfAborted();
+      speculativeStarted = true;
+    }
+    return transport.fetchElement(
       workspaceId,
       ELEMENT_IDS.STATS_PER_URL,
       buildPagePayload(payload, offset, pageSize),
-      { maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES },
+      {
+        maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES,
+        ...(signal && { signal, speculative: true }),
+      },
     );
-    writePage(
-      rows,
-      parsePage(raw, offset, pageSize, first.rowCount, requestContext).rows,
-      offset,
-    );
-  })));
+  }, { lowPriority: Boolean(signal) });
+
+  // The second page is requested alongside the first because each page costs a full upstream
+  // aggregate (~8-15s live); waiting for rowCount first pushed >50k-source scopes past the
+  // ~15s CDN first-byte timeout. It runs only in spare limiter slots, outside the page budget
+  // until page 0 proves it is needed (at most one per walk, capped at MAX_PAGE_BYTES).
+  // Opt-in per transport (only per-user IMS calls): on the shared Enterprise OAuth principal a
+  // speculative 429 would throttle required machine calls, and an abort does not stop Semrush.
+  const speculation = transport.supportsSpeculativeRequests === true
+    ? new AbortController()
+    : undefined;
+  const firstRawPending = fetchPage(0);
+  const speculativeRaw = speculation && fetchPage(pageSize, speculation.signal);
+  speculativeRaw?.catch(() => {});
+
+  let first;
+  let firstRaw;
+  let remainingPageCount;
+  try {
+    firstRaw = await firstRawPending;
+    first = parsePage(firstRaw, 0, pageSize, undefined, requestContext);
+    reserveBudget(requestBudget, 'rows', first.rowCount, requestContext);
+    remainingPageCount = Math.ceil(Math.max(0, first.rowCount - pageSize) / pageSize);
+    reserveBudget(requestBudget, 'remainingPages', remainingPageCount, requestContext);
+  } catch (e) {
+    speculation?.abort();
+    throw e;
+  }
+
+  let secondRaw;
+  if (remainingPageCount > 0 && speculativeStarted) {
+    secondRaw = speculativeRaw;
+  } else {
+    // Unneeded, or still queued behind required work: cancel it and, if needed, re-request
+    // the page at normal priority so it is not starved by the low-priority lane.
+    speculation?.abort();
+    if (remainingPageCount > 0) {
+      secondRaw = fetchPage(pageSize);
+    }
+  }
+
+  const rows = new Array(first.rowCount);
+  writePage(rows, first.rows, 0);
+
+  const storePage = (raw, offset) => writePage(
+    rows,
+    parsePage(raw, offset, pageSize, first.rowCount, requestContext).rows,
+    offset,
+  );
+  const offsets = Array.from(
+    { length: Math.max(0, remainingPageCount - 1) },
+    (_, index) => (index + 2) * pageSize,
+  );
+
+  await Promise.all([
+    ...(secondRaw ? [secondRaw.then((raw) => storePage(raw, pageSize))] : []),
+    ...offsets.map(async (offset) => storePage(await fetchPage(offset), offset)),
+  ]);
 
   const sources = new Set();
   for (let index = 0; index < rows.length; index += 1) {

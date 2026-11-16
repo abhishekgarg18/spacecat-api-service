@@ -56,18 +56,42 @@ export async function mapWithConcurrency(items, limit, mapper, { stopOnError = f
  *
  * Unlike {@link mapWithConcurrency}, callers may submit work incrementally (for example,
  * pagination follow-ups discovered only after page 0 returns) while sharing one global
- * upstream-call ceiling.
+ * upstream-call ceiling. `lowPriority` tasks (speculative work) only take a slot no
+ * normal task is waiting for. They start no earlier than the next macrotask, so normal tasks
+ * submitted in the same synchronous fan-out (or in microtasks after a completion) claim free
+ * slots first. A low-priority task that already started still holds its slot until it settles.
+ * The priority guarantee covers only normal work submitted before that macrotask: a caller that
+ * awaits I/O before submitting required work can find the slots taken. Keep the limiter
+ * request-scoped: it does not see caller aborts, so a queued low-priority task settles only when
+ * a later drain runs it; a long-lived limiter could hold such tasks indefinitely.
  *
  * @param {number} limit - Max active tasks.
- * @returns {<T>(task: () => Promise<T>) => Promise<T>}
+ * @returns {<T>(task: () => Promise<T>, opts?: {lowPriority?: boolean}) => Promise<T>}
  * @template T
  */
 export function createConcurrencyLimiter(limit) {
   const maxActive = Math.max(1, limit);
   let active = 0;
+  let drainScheduled = false;
   const queue = [];
+  const lowPriorityQueue = [];
 
-  return (task) => new Promise((resolve, reject) => {
+  const drainLowPriority = () => {
+    // Reset first: a task cancelled while queued fails synchronously in the loop and may
+    // schedule one extra (harmless) drain.
+    drainScheduled = false;
+    while (active < maxActive && queue.length === 0 && lowPriorityQueue.length > 0) {
+      lowPriorityQueue.shift()();
+    }
+  };
+  const scheduleLowPriorityDrain = () => {
+    if (!drainScheduled && lowPriorityQueue.length > 0) {
+      drainScheduled = true;
+      setImmediate(drainLowPriority);
+    }
+  };
+
+  return (task, { lowPriority = false } = {}) => new Promise((resolve, reject) => {
     const run = async () => {
       active += 1;
       try {
@@ -76,11 +100,19 @@ export function createConcurrencyLimiter(limit) {
         reject(e);
       } finally {
         active -= 1;
-        queue.shift()?.();
+        const next = queue.shift();
+        if (next) {
+          next();
+        } else {
+          scheduleLowPriorityDrain();
+        }
       }
     };
 
-    if (active < maxActive) {
+    if (lowPriority) {
+      lowPriorityQueue.push(run);
+      scheduleLowPriorityDrain();
+    } else if (active < maxActive) {
       run();
     } else {
       queue.push(run);

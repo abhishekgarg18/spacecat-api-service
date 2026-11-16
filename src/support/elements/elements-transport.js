@@ -309,8 +309,22 @@ function enc(segment) {
   return encodeURIComponent(String(segment ?? ''));
 }
 
-const sleep = (ms) => new Promise((resolve) => {
-  setTimeout(resolve, ms);
+// Resolves after `ms`, or early on abort; the retry loop then logs and throws the cancellation.
+const sleep = (ms, signal) => new Promise((resolve) => {
+  if (signal?.aborted) {
+    resolve();
+    return;
+  }
+  let timer;
+  const onAbort = () => {
+    clearTimeout(timer);
+    resolve();
+  };
+  timer = setTimeout(() => {
+    signal?.removeEventListener('abort', onAbort);
+    resolve();
+  }, ms);
+  signal?.addEventListener('abort', onAbort, { once: true });
 });
 
 /**
@@ -437,6 +451,11 @@ async function discardErrorBody(response, log, requestContext) {
  *   attempt's decoded body once it was read in full, so a caller fanning out several calls
  *   can bound their sum (LLMO-9185)
  * @param {boolean} [opts.redactWorkspaceInErrors] omit workspace identifiers from errors
+ * @param {AbortSignal} [opts.signal] caller cancellation; aborts the in-flight attempt, token
+ *   acquisition wait or retry backoff, skips further retries and rejects with `signal.reason`
+ *   (not a timeout). A response that already arrived wins: its result or upstream error is
+ *   returned even if the signal aborts afterwards.
+ * @param {boolean} [opts.speculative] marks the request log lines as speculative work
  * @returns {Promise<*>} parsed response body on success
  */
 async function request(url, headers, body, {
@@ -448,6 +467,8 @@ async function request(url, headers, body, {
   maxResponseBytes = undefined,
   onResponseBytes = undefined,
   redactWorkspaceInErrors = false,
+  signal = undefined,
+  speculative = false,
   cooldownKey = undefined,
   cooldown = sharedAdminCooldown,
   log = console,
@@ -493,7 +514,7 @@ async function request(url, headers, body, {
     let level = 'info';
     if (status === 429) {
       level = 'warn';
-    } else if (outcome !== 'success') {
+    } else if (outcome !== 'success' && outcome !== 'cancelled') {
       level = 'error';
     }
     log[level](`Semrush Elements request ${JSON.stringify({
@@ -511,11 +532,18 @@ async function request(url, headers, body, {
       status,
       upstreamAttempted,
       retryAfter,
+      ...(speculative ? { speculative: true } : {}),
       ...(errorName ? { errorName } : {}),
       upstreamRequestIds: upstreamRequestIdsOf(response),
     })}`);
   };
 
+  const checkCancelled = () => {
+    if (signal?.aborted) {
+      logAttempt(Date.now(), 'cancelled', null, false);
+      throw signal.reason;
+    }
+  };
   const checkCooldown = () => {
     if (cooldownKey) {
       const remainingMs = cooldown.remainingMs(cooldownKey);
@@ -529,6 +557,7 @@ async function request(url, headers, body, {
 
   for (; ; attempt += 1) {
     const attemptStartedAt = Date.now();
+    checkCancelled();
     checkCooldown();
     if (typeof requestHeaders === 'function') {
       // Resolve only after local admission; another request may throttle during acquisition.
@@ -536,10 +565,13 @@ async function request(url, headers, body, {
       const prepared = await requestHeaders();
       requestHeaders = prepared.headers;
       requestTimeoutMs = prepared.timeoutMs;
+      checkCancelled();
       checkCooldown();
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+    const onCallerAbort = () => controller.abort();
+    signal?.addEventListener('abort', onCallerAbort, { once: true });
     response = undefined;
     let parsed;
     try {
@@ -571,7 +603,7 @@ async function request(url, headers, body, {
       if (e instanceof AdminRateLimitError) {
         outcome = 'rate_limited';
       } else if (e?.name === 'AbortError') {
-        outcome = 'timeout';
+        outcome = signal?.aborted ? 'cancelled' : 'timeout';
       }
       logAttempt(
         attemptStartedAt,
@@ -582,6 +614,9 @@ async function request(url, headers, body, {
         enterpriseOAuth ? safeErrorName(e) : undefined,
       );
       if (e?.name === 'AbortError') {
+        if (signal?.aborted) {
+          throw signal.reason;
+        }
         throw new ElementsTimeoutError(requestTimeoutMs, `Elements API POST ${errorUrl} timed out after ${requestTimeoutMs}ms`, requestInfo());
       }
       if (enterpriseOAuth && !(e instanceof ElementsTransportError)
@@ -595,6 +630,7 @@ async function request(url, headers, body, {
         await discardErrorBody(response, log, logContext);
       }
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onCallerAbort);
     }
 
     logAttempt(
@@ -612,7 +648,7 @@ async function request(url, headers, body, {
     if (response.status === 429 && attempt < retries) {
       const delayMs = nextRetryDelayMs(attempt, retryBaseDelayMs, response);
       // eslint-disable-next-line no-await-in-loop
-      await sleep(delayMs);
+      await sleep(delayMs, signal);
     } else {
       if (enterpriseOAuth && (response.status === 401 || response.status === 403)) {
         throw new ErrorWithStatusCode('Elements service is temporarily unavailable', 503);
@@ -688,6 +724,10 @@ export function createElementsTransport({
   const enterpriseToken = createEnterpriseTokenProvider(env, log, logContext);
 
   return {
+    // Optional cancellable work is safe only on per-user IMS calls: on the shared Enterprise OAuth
+    // principal a 429 would throttle every machine caller. Treat a missing flag as false.
+    supportsSpeculativeRequests: !enterpriseOAuth,
+
     /**
      * Regular: POST {ELEMENTS_API_PATH}/{workspaceId}/products/{product}/elements/{elementId}/data
      * Machine: POST {ENTERPRISE_ELEMENTS_PATH}/{workspaceId}
@@ -709,6 +749,8 @@ export function createElementsTransport({
      * @param {(bytes: number) => void} [callOpts.onResponseBytes] - receives the decoded body's
      *   byte count once it was read in full (see `request`).
      * @param {boolean} [callOpts.redactWorkspaceInErrors]
+     * @param {AbortSignal} [callOpts.signal] - caller cancellation (see `request`).
+     * @param {boolean} [callOpts.speculative] - tags the request log lines (see `request`).
      */
     async fetchElement(workspaceId, elementId, payload, callOpts = {}) {
       if (enterpriseOAuth) {
@@ -762,6 +804,8 @@ export function createElementsTransport({
         maxResponseBytes: callOpts.maxResponseBytes,
         onResponseBytes: callOpts.onResponseBytes,
         redactWorkspaceInErrors: callOpts.redactWorkspaceInErrors,
+        signal: callOpts.signal,
+        speculative: callOpts.speculative,
         log,
         requestContext: logContext,
       });

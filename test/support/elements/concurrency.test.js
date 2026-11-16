@@ -127,4 +127,71 @@ describe('createConcurrencyLimiter', () => {
     await Promise.all(runs);
     expect(peak).to.equal(1);
   });
+
+  it('runs queued normal tasks before queued low-priority tasks', async () => {
+    const schedule = createConcurrencyLimiter(1);
+    const gate = deferred();
+    const order = [];
+
+    const blocker = schedule(() => gate.promise);
+    const low = schedule(async () => order.push('low'), { lowPriority: true });
+    const normal = schedule(async () => order.push('normal'));
+
+    gate.resolve();
+    await Promise.all([blocker, low, normal]);
+    expect(order).to.deep.equal(['normal', 'low']);
+  });
+
+  it('starts a low-priority task in a later macrotask when a slot is free', async () => {
+    const schedule = createConcurrencyLimiter(2);
+    const gate = deferred();
+    let started = false;
+
+    const blocker = schedule(() => gate.promise);
+    const low = schedule(async () => {
+      started = true;
+    }, { lowPriority: true });
+
+    await Promise.resolve();
+    expect(started).to.equal(false);
+    await new Promise(setImmediate);
+    expect(started).to.equal(true);
+    gate.resolve();
+    await Promise.all([blocker, low]);
+  });
+
+  it('lets normal tasks submitted after a low-priority task in the same tick take free slots first', async () => {
+    const schedule = createConcurrencyLimiter(2);
+    const gates = [deferred(), deferred()];
+    const order = [];
+
+    const low = schedule(async () => order.push('low'), { lowPriority: true });
+    const normals = gates.map((gate, i) => schedule(async () => {
+      order.push(`normal-${i}`);
+      await gate.promise;
+    }));
+
+    await new Promise(setImmediate);
+    expect(order).to.deep.equal(['normal-0', 'normal-1']);
+
+    gates[0].resolve();
+    await normals[0];
+    await new Promise(setImmediate);
+    expect(order).to.deep.equal(['normal-0', 'normal-1', 'low']);
+
+    gates[1].resolve();
+    await Promise.all([low, ...normals]);
+  });
+
+  it('runs a follow-up normal task submitted on completion before a queued low-priority task', async () => {
+    const schedule = createConcurrencyLimiter(1);
+    const order = [];
+
+    const low = schedule(async () => order.push('low'), { lowPriority: true });
+    const followUp = schedule(async () => order.push('first'))
+      .then(() => schedule(async () => order.push('follow-up')));
+
+    await Promise.all([low, followUp]);
+    expect(order).to.deep.equal(['first', 'follow-up', 'low']);
+  });
 });

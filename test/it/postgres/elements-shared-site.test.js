@@ -223,13 +223,16 @@ describe('Elements shared primary-site membership (LLMO-8295)', () => {
         weekStart: '2026-09-01', weekEnd: '2026-09-07', ...stats,
       }]);
     });
+    // S2S Enterprise OAuth transport: no speculative second page, so one weekly call plus one
+    // aggregate first page per shared owner.
     expect(elementCalls).to.have.lengthOf(4);
     [
       [SERENITY_MOCK_WORKSPACE_ID, SERENITY_MOCK_PROJECT_ID],
       [SHARED_PRIMARY_SIBLING_WORKSPACE_ID, siblingProjectId],
     ].forEach(([workspaceId, projectId]) => {
       const calls = elementCalls.filter((call) => call.workspaceId === workspaceId);
-      expect(calls).to.have.lengthOf(2);
+      expect(calls.map((call) => call.payload.pagination?.offset))
+        .to.have.members([undefined, 0]);
       calls.forEach((call) => {
         expect(call.method).to.equal('POST');
         expect(call.elementId).to.equal(ELEMENT_IDS.STATS_PER_URL);

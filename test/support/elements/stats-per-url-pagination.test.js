@@ -44,7 +44,9 @@ describe('Stats-per-URL pagination', () => {
     transport.fetchElement.callsFake(async (workspaceId, elementId, payload, callOpts) => {
       expect(workspaceId).to.equal('ws-1');
       expect(elementId).to.equal(ELEMENT_IDS.STATS_PER_URL);
-      expect(callOpts).to.deep.equal({ maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES });
+      expect(callOpts.maxResponseBytes).to.equal(STATS_PER_URL_MAX_PAGE_BYTES);
+      // Transports that do not opt in to speculation get only required, uncancellable pages.
+      expect(callOpts).to.not.have.property('signal');
       expect(payload.pagination).to.include({
         limit: 2,
       });
@@ -308,5 +310,318 @@ describe('Stats-per-URL pagination', () => {
     )));
 
     expect(maxInFlight).to.be.at.most(2);
+  });
+
+  describe('speculative second page', () => {
+    const deferred = () => {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    // Low-priority work starts no earlier than the next macrotask.
+    const nextMacrotask = () => new Promise(setImmediate);
+    const offsetsRequested = () => transport.fetchElement.getCalls()
+      .map((c) => c.args[2].pagination.offset);
+
+    beforeEach(() => {
+      transport.supportsSpeculativeRequests = true;
+    });
+
+    it('requests the second page before the first page returns', async () => {
+      const firstPage = deferred();
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+        payload.pagination.offset === 0 ? firstPage.promise : page(['/c'], 3)
+      ));
+
+      const pending = fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {} },
+        createConcurrencyLimiter(2),
+        budget(2, 3),
+        2,
+      );
+      await nextMacrotask();
+      expect(offsetsRequested()).to.deep.equal([0, 2]);
+      expect(transport.fetchElement.secondCall.args[3]).to.include({ speculative: true });
+
+      firstPage.resolve(page(['/a', '/b'], 3));
+      const result = await pending;
+      expect(result.blocks.data.map((row) => row.source)).to.deep.equal(['/a', '/b', '/c']);
+      expect(transport.fetchElement).to.have.been.calledTwice;
+    });
+
+    it('does not wait for or fail on an unneeded speculative page', async () => {
+      const firstPage = deferred();
+      const speculative = deferred();
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+        payload.pagination.offset === 0 ? firstPage.promise : speculative.promise
+      ));
+
+      const pending = fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {} },
+        createConcurrencyLimiter(2),
+        budget(2, 1),
+        2,
+      );
+      await nextMacrotask();
+      firstPage.resolve(page(['/a'], 1));
+      const result = await pending;
+      speculative.reject(new Error('upstream 500'));
+
+      expect(result.blocks.data.map((row) => row.source)).to.deep.equal(['/a']);
+      expect(transport.fetchElement.secondCall.args[3].signal.aborted).to.equal(true);
+    });
+
+    it('cancels the speculative page when the first page holds exactly pageSize rows', async () => {
+      const firstPage = deferred();
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+        payload.pagination.offset === 0 ? firstPage.promise : new Promise(() => {})
+      ));
+
+      const pending = fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {} },
+        createConcurrencyLimiter(2),
+        budget(2, 2),
+        2,
+      );
+      await nextMacrotask();
+      firstPage.resolve(page(['/a', '/b'], 2));
+      const result = await pending;
+
+      expect(result.blocks.data.map((row) => row.source)).to.deep.equal(['/a', '/b']);
+      expect(transport.fetchElement).to.have.been.calledTwice;
+      expect(transport.fetchElement.secondCall.args[3].signal.aborted).to.equal(true);
+    });
+
+    it('fails closed when a needed speculative page fails', async () => {
+      const firstPage = deferred();
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => {
+        if (payload.pagination.offset === 0) {
+          return firstPage.promise;
+        }
+        throw new Error('upstream 500');
+      });
+
+      const pending = fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {} },
+        createConcurrencyLimiter(2),
+        budget(2, 3),
+        2,
+      );
+      await nextMacrotask();
+      firstPage.resolve(page(['/a', '/b'], 3));
+
+      await expect(pending).to.be.rejectedWith('upstream 500');
+      expect(transport.fetchElement).to.have.been.calledTwice;
+    });
+
+    it('cancels the speculative page when the first page fails', async () => {
+      const firstPage = deferred();
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+        payload.pagination.offset === 0 ? firstPage.promise : new Promise(() => {})
+      ));
+
+      const pending = fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {} },
+        createConcurrencyLimiter(2),
+        budget(2, 3),
+        2,
+      );
+      await nextMacrotask();
+      firstPage.reject(new Error('first page failed'));
+
+      await expect(pending).to.be.rejectedWith('first page failed');
+      expect(transport.fetchElement.secondCall.args[3].signal.aborted).to.equal(true);
+    });
+
+    it('issues no upstream call for an unneeded speculative page that never left the queue', async () => {
+      transport.fetchElement.callsFake(async () => page(['/a'], 1));
+
+      const result = await fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {} },
+        createConcurrencyLimiter(1),
+        budget(2, 1),
+        2,
+      );
+      await nextMacrotask();
+
+      expect(result.blocks.data.map((row) => row.source)).to.deep.equal(['/a']);
+      expect(transport.fetchElement).to.have.been.calledOnce;
+    });
+
+    it('re-requests a still-queued needed speculative page at normal priority', async () => {
+      const firstPage = deferred();
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+        payload.pagination.offset === 0 ? firstPage.promise : page(['/c'], 3)
+      ));
+
+      const pending = fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {} },
+        createConcurrencyLimiter(1),
+        budget(2, 3),
+        2,
+      );
+      await nextMacrotask();
+      expect(offsetsRequested()).to.deep.equal([0]);
+      firstPage.resolve(page(['/a', '/b'], 3));
+      const result = await pending;
+      await nextMacrotask();
+
+      expect(result.blocks.data.map((row) => row.source)).to.deep.equal(['/a', '/b', '/c']);
+      expect(offsetsRequested()).to.deep.equal([0, 2]);
+      expect(transport.fetchElement.secondCall.args[3]).to.not.have.property('signal');
+    });
+
+    it('does not speculate unless the transport explicitly opts in', async () => {
+      transport.supportsSpeculativeRequests = undefined;
+      const firstPage = deferred();
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+        payload.pagination.offset === 0 ? firstPage.promise : page(['/c'], 3)
+      ));
+
+      const pending = fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {} },
+        createConcurrencyLimiter(2),
+        budget(2, 3),
+        2,
+      );
+      await nextMacrotask();
+      expect(offsetsRequested()).to.deep.equal([0]);
+      firstPage.resolve(page(['/a', '/b'], 3));
+      const result = await pending;
+
+      expect(result.blocks.data.map((row) => row.source)).to.deep.equal(['/a', '/b', '/c']);
+      transport.fetchElement.getCalls().forEach((c) => {
+        expect(c.args[3]).to.not.have.property('signal');
+        expect(c.args[3]).to.not.have.property('speculative');
+      });
+    });
+
+    it('releases a started speculative slot to queued required work as soon as it is cancelled', async () => {
+      const firstPage = deferred();
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload, callOpts) => {
+        if (payload.pagination.offset === 0) {
+          return firstPage.promise;
+        }
+        // An unneeded speculative page never completes on its own; only the abort frees it.
+        return new Promise((resolve, reject) => {
+          callOpts.signal.addEventListener('abort', () => reject(callOpts.signal.reason));
+        });
+      });
+      const schedule = createConcurrencyLimiter(2);
+
+      const walk = fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {} },
+        schedule,
+        budget(2, 2),
+        2,
+      );
+      await nextMacrotask();
+      expect(offsetsRequested()).to.deep.equal([0, 2]);
+
+      const started = [];
+      const required = ['r1', 'r2'].map((id) => schedule(async () => {
+        started.push(id);
+      }));
+      expect(started).to.deep.equal([]);
+
+      firstPage.resolve(page(['/a', '/b'], 2));
+      await walk;
+      await Promise.all(required);
+
+      expect(started).to.deep.equal(['r1', 'r2']);
+      expect(transport.fetchElement.secondCall.args[3].signal.aborted).to.equal(true);
+    });
+
+    it('does not let speculative pages delay other walks\' first pages', async () => {
+      const started = [];
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => {
+        started.push(`${payload.project_id}@${payload.pagination.offset}`);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
+        return page([`${payload.project_id}/a`], 1);
+      });
+      const schedule = createConcurrencyLimiter(1);
+      const requestBudget = budget(2, 2);
+
+      await Promise.all(['p1', 'p2'].map((projectId) => fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { project_id: projectId },
+        schedule,
+        requestBudget,
+        2,
+      )));
+
+      expect(started.slice(0, 2)).to.deep.equal(['p1@0', 'p2@0']);
+    });
+
+    it('starts every first page and same-tick normal call before any speculative page', async () => {
+      const started = [];
+      const gates = [];
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload, callOpts) => {
+        started.push(`${payload.project_id}@${payload.pagination?.offset ?? 'weekly'}`);
+        const gate = deferred();
+        gates.push(gate);
+        callOpts?.signal?.addEventListener('abort', () => gate.reject(callOpts.signal.reason));
+        await gate.promise;
+        return page([`${payload.project_id}/a`, `${payload.project_id}/b`], 2);
+      });
+      const schedule = createConcurrencyLimiter(4);
+      const projects = ['p1', 'p2', 'p3'];
+
+      const pending = Promise.all([
+        ...projects.map((projectId) => fetchAllStatsPerUrlPages(
+          transport,
+          'ws-1',
+          { project_id: projectId },
+          schedule,
+          budget(3, 6),
+          2,
+        )),
+        ...projects.map((projectId) => schedule(() => transport.fetchElement(
+          'ws-1',
+          ELEMENT_IDS.STATS_PER_URL,
+          { project_id: projectId },
+        ))),
+      ]);
+      await nextMacrotask();
+      expect(started).to.deep.equal(['p1@0', 'p2@0', 'p3@0', 'p1@weekly']);
+
+      // Freed slots go to the queued normal calls before any speculative page.
+      gates[0].resolve();
+      await nextMacrotask();
+      gates[1].resolve();
+      await nextMacrotask();
+      expect(started.slice(4, 6)).to.deep.equal(['p2@weekly', 'p3@weekly']);
+      expect(started.filter((s) => s.endsWith('@2'))).to.deep.equal([]);
+
+      gates.forEach((gate) => gate.resolve());
+      await nextMacrotask();
+      gates.forEach((gate) => gate.resolve());
+      await pending;
+    });
   });
 });

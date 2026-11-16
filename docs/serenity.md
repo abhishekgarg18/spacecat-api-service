@@ -1287,7 +1287,8 @@ revocation are separate operational work; response page sizes remain unchanged.
 #### Client-attributed request logs
 
 Every outbound Elements attempt (success, upstream error, timeout or network
-failure) and every local cooldown rejection emits one JSON record prefixed
+failure), every local cooldown rejection and every caller cancellation emits one
+JSON record prefixed
 `Semrush Elements request`, with `event=semrush_elements_request`.
 
 | Fields | Meaning |
@@ -1298,8 +1299,9 @@ failure) and every local cooldown rejection emits one JSON record prefixed
 | `requestId`, `traceId`, `lambdaFunction` | API invocation, available server trace and execution function. |
 | `route`, `requestMethod`, `spaceCatId`, `brandId`, `siteId` | Incoming route without query parameters and available tenant context. |
 | `authMode`, `elementId`, `endpoint`, `method`, `attempt` | Credential class (`enterprise_oauth` / `ims_bearer`), upstream operation and attempt number. |
-| `startedAt`, `durationMs`, `status`, `outcome`, `retryAfter` | Attempt timing, upstream status (null if no response), result and validated retry hint. |
-| `upstreamAttempted` | False for `local_cooldown`; true for actual outbound attempts. |
+| `startedAt`, `durationMs`, `status`, `outcome`, `retryAfter` | Attempt timing, upstream status (null if no response), result and validated retry hint. `outcome` is one of `success`, `upstream_error`, `rate_limited`, `local_cooldown`, `timeout`, `request_error` or `cancelled` (the caller aborted; not an upstream failure). |
+| `upstreamAttempted` | False for `local_cooldown` and for `cancelled` before an attempt started; true for actual outbound attempts. |
+| `speculative` | Present (`true`) only on optional, cancellable requests, such as the early Stats-per-URL second page. Count started-but-unneeded speculative calls with `speculative=true outcome=cancelled upstreamAttempted=true`. |
 
 Only bounded, allowlisted caller metadata is logged; credentials and recognizable
 secret patterns are scrubbed. Raw headers, payloads, query strings and vendor
