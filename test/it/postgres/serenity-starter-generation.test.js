@@ -101,6 +101,57 @@ describe('starter operation CAS (real Postgres)', () => {
     expect(stored.getResult()).to.deep.equal({ dispatched: true });
   });
 
+  it('checkpoints and completes forty legacy candidates without admitting an old stale writer', async () => {
+    const { receipt } = await reserveStarterOperation(context, operationId, binding);
+    const expected = structuredClone(receipt.getMetadata());
+    const workerId = expected.workerJobId;
+    ownedIds.add(workerId);
+    const worker = await context.dataAccess.AsyncJob.create({
+      asyncJobId: workerId,
+      status: 'IN_PROGRESS',
+      metadata: { ...binding, operationId, jobType: 'serenity-generate-semrush-market' },
+    });
+    const prompts = Array.from({ length: 40 }, (_, index) => ({
+      prompt: `Compare Café Santé hospital procurement options for UK care setting ${index}: `
+        + '20% savings, £ budgets & “value-based” regional supplier services.',
+    }));
+    const checkpoint = {
+      generatedBatch: { prompts },
+      writeAttempted: true,
+      writeCandidates: prompts.map(({ prompt }) => ({
+        name: prompt,
+        metadata: { created_by: 'fixture-user', created_at: '2026-11-10T13:12:00.000Z' },
+      })),
+      writeTagIds: ['source-tag', 'origin-tag'],
+    };
+    await checkpointStarterOperation(context, worker, checkpoint);
+
+    // An old writer's small pre-generation snapshot cannot erase the RPC's checkpoint.
+    const oldWrite = await context.dataAccess.services.postgrestClient.from('async_jobs')
+      .update({ metadata: { ...expected, writeAttempted: false } })
+      .eq('id', operationId)
+      .eq('status', 'IN_PROGRESS')
+      .eq('metadata', JSON.stringify(expected))
+      .select('id');
+    expect(oldWrite.error, oldWrite.error?.message).to.equal(null);
+    expect(oldWrite.data).to.deep.equal([]);
+
+    await checkpointStarterOperation(context, worker, { promptsWritten: true });
+    const result = {
+      promptCount: 40, written: true, projectId: binding.projectId, published: true, verdict: 'ship',
+    };
+    await checkpointStarterOperation(context, worker, { writtenPromptCount: 40 }, result);
+
+    const completed = await context.dataAccess.AsyncJob.findById(operationId);
+    expect(completed.getStatus()).to.equal('COMPLETED');
+    expect(completed.getResult()).to.deep.equal(result);
+    expect(completed.getMetadata()).to.deep.equal({
+      ...expected, ...checkpoint, promptsWritten: true, writtenPromptCount: 40,
+    });
+    expect(await claimStarterDispatch(context, completed)).to.equal(false);
+    expect((await readPersisted()).expires_at).to.equal(null);
+  });
+
   it('replaces an expired worker once while preserving its durable write checkpoint', async () => {
     const { receipt } = await reserveStarterOperation(context, operationId, binding);
     const workerId = receipt.getMetadata().workerJobId;

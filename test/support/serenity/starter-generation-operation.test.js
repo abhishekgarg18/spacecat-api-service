@@ -12,6 +12,7 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import {
   reserveStarterOperation, claimStarterDispatch, checkpointStarterOperation,
   recoverStarterOperation, refreshStarterOperation,
@@ -46,6 +47,7 @@ describe('starter-generation-operation', () => {
     row = null;
     worker = null;
     context = {
+      log: { error: sandbox.stub() },
       dataAccess: {
         AsyncJob: {
           findById: sandbox.stub().callsFake(async (id) => {
@@ -100,14 +102,15 @@ describe('starter-generation-operation', () => {
 
   it('does not claim dispatch or save a worker after an unacknowledged conditional write', async () => {
     const { receipt } = await reserveStarterOperation(context, operationId, binding);
-    const query = {
-      update: sandbox.stub().returnsThis(),
-      eq: sandbox.stub().returnsThis(),
-      is: sandbox.stub().returnsThis(),
-      select: sandbox.stub().resolves({ data: [], error: null }),
-    };
-    context.dataAccess.services = { postgrestClient: { from: () => query } };
+    const rpc = sandbox.stub().resolves({ data: [], error: null });
+    context.dataAccess.services = { postgrestClient: { rpc } };
     expect(await claimStarterDispatch(context, receipt)).to.equal(false);
+    sinon.assert.calledOnceWithExactly(rpc, 'wrpc_cas_starter_operation', {
+      p_operation_id: operationId,
+      p_expected_metadata: receipt.getMetadata(),
+      p_patch: { result: { dispatched: true } },
+      p_require_result_null: true,
+    });
     const job = {
       getId: () => row.metadata.workerJobId,
       getMetadata: () => ({ ...binding, operationId }),
@@ -117,17 +120,171 @@ describe('starter-generation-operation', () => {
     const error = await checkpointStarterOperation(context, job, {
       writeAttempted: true,
     }).catch((e) => e);
-    expect(error).to.be.instanceOf(Error);
+    expect(error.message).to.equal('Starter checkpoint acknowledgement unavailable');
+    sinon.assert.notCalled(job.setMetadata);
     sinon.assert.notCalled(job.save);
   });
 
-  it('refuses to checkpoint a worker whose resource binding no longer matches its receipt', async () => {
-    await reserveStarterOperation(context, operationId, binding);
-    const from = sandbox.stub();
-    context.dataAccess.services = { postgrestClient: { from } };
+  [null, {}, [{ id: 'another-id' }], [{ id: operationId }, { id: operationId }]].forEach((data) => {
+    it(`rejects a malformed checkpoint acknowledgement: ${JSON.stringify(data)}`, async () => {
+      await reserveStarterOperation(context, operationId, binding);
+      const rpc = sandbox.stub().resolves({ data, error: null });
+      context.dataAccess.services = { postgrestClient: { rpc } };
+      const job = {
+        getId: () => row.metadata.workerJobId,
+        getMetadata: () => ({ ...binding, operationId }),
+        setMetadata: sandbox.stub(),
+        save: sandbox.stub(),
+      };
+
+      const error = await checkpointStarterOperation(context, job, { promptsWritten: true })
+        .catch((e) => e);
+
+      expect(error.message).to.equal('Starter checkpoint acknowledgement unavailable');
+      sinon.assert.calledOnce(rpc);
+      sinon.assert.notCalled(job.setMetadata);
+      sinon.assert.notCalled(job.save);
+    });
+  });
+
+  [
+    [404, 'PGRST202', 'PGRST202'],
+    [400, '22023', '22023'],
+    [0, '', undefined],
+    [503, 'PRIVATE prompt/nonce/token', undefined],
+  ].forEach(([status, code, loggedCode]) => {
+    it(`holds checkpoint storage errors without a fallback or sensitive logs (${status})`, async () => {
+      await reserveStarterOperation(context, operationId, binding);
+      const rpc = sandbox.stub().resolves({
+        data: null, status, error: { code, message: 'PRIVATE prompt/nonce/token', details: row },
+      });
+      const from = sandbox.stub();
+      context.dataAccess.services = { postgrestClient: { rpc, from } };
+      const job = {
+        getId: () => row.metadata.workerJobId,
+        getMetadata: () => ({ ...binding, operationId }),
+        setMetadata: sandbox.stub(),
+        save: sandbox.stub(),
+      };
+
+      const error = await checkpointStarterOperation(context, job, { promptsWritten: true })
+        .catch((e) => e);
+
+      expect(error.message).to.equal('Starter operation storage unavailable');
+      expect(error.name).to.equal('RetryableJobError');
+      sinon.assert.calledOnceWithExactly(
+        context.log.error,
+        '[starter-operation] conditional write failed',
+        {
+          operationId, status, code: loggedCode,
+        },
+      );
+      sinon.assert.calledOnce(rpc);
+      sinon.assert.notCalled(from);
+      sinon.assert.notCalled(job.setMetadata);
+      sinon.assert.notCalled(job.save);
+    });
+  });
+
+  it('sends completion as one acknowledged snapshot update before saving the worker', async () => {
+    const { receipt } = await reserveStarterOperation(context, operationId, {
+      ...binding, projectId: 'project-1',
+    });
+    const metadata = structuredClone(receipt.getMetadata());
+    const rpc = sandbox.stub().resolves({ data: [{ id: operationId }], error: null });
+    context.dataAccess.services = { postgrestClient: { rpc } };
+    const workerMetadata = {
+      ...binding, projectId: 'project-1', operationId, promptsWritten: true,
+    };
     const job = {
-      getId: () => row.metadata.workerJobId,
-      getMetadata: () => ({ ...binding, operationId, siteId: 'another-site' }),
+      getId: () => metadata.workerJobId,
+      getMetadata: () => workerMetadata,
+      setMetadata: sandbox.stub(),
+      save: sandbox.stub().resolves(),
+    };
+    const result = {
+      promptCount: 40, written: true, projectId: 'project-1', published: true, verdict: 'ship',
+    };
+
+    await checkpointStarterOperation(context, job, { writtenPromptCount: 40 }, result);
+
+    sinon.assert.calledOnceWithExactly(rpc, 'wrpc_cas_starter_operation', {
+      p_operation_id: operationId,
+      p_expected_metadata: metadata,
+      p_patch: {
+        metadata: { ...metadata, promptsWritten: true, writtenPromptCount: 40 },
+        status: 'COMPLETED',
+        result,
+        error: null,
+      },
+      p_require_result_null: false,
+    });
+    sinon.assert.calledOnceWithExactly(job.setMetadata, {
+      ...workerMetadata, writtenPromptCount: 40,
+    });
+    sinon.assert.callOrder(rpc, job.setMetadata, job.save);
+  });
+
+  it('preserves a numeric legacy workspace binding in the full RPC snapshot and patch', async () => {
+    const numericBinding = { ...binding, workspaceId: 123456 };
+    const { receipt } = await reserveStarterOperation(context, operationId, numericBinding);
+    const metadata = structuredClone(receipt.getMetadata());
+    const rpc = sandbox.stub().resolves({ data: [{ id: operationId }], error: null });
+    context.dataAccess.services = { postgrestClient: { rpc } };
+    const job = {
+      getId: () => metadata.workerJobId,
+      getMetadata: () => ({ ...numericBinding, operationId }),
+      setMetadata: sandbox.stub(),
+      save: sandbox.stub().resolves(),
+    };
+
+    await checkpointStarterOperation(context, job, { promptsWritten: true });
+
+    sinon.assert.calledOnceWithExactly(rpc, 'wrpc_cas_starter_operation', {
+      p_operation_id: operationId,
+      p_expected_metadata: metadata,
+      p_patch: { metadata: { ...metadata, promptsWritten: true } },
+      p_require_result_null: false,
+    });
+    expect(rpc.firstCall.args[1].p_expected_metadata.workspaceId).to.equal(123456);
+    sinon.assert.calledOnce(job.save);
+  });
+
+  [
+    ['brandId', 'foreign-brand'], ['siteId', 'foreign-site'], ['imsOrgId', 'foreign-org'],
+    ['workspaceId', 'foreign-workspace'], ['projectId', 'foreign-project'],
+    ['geoTargetId', 2826], ['languageCode', 'fr'], ['operationId', 'another-operation'],
+  ].forEach(([key, value]) => {
+    it(`does not call storage for a worker with the wrong ${key}`, async () => {
+      await reserveStarterOperation(context, operationId, { ...binding, projectId: 'project-1' });
+      const rpc = sandbox.stub();
+      context.dataAccess.services = { postgrestClient: { rpc } };
+      const job = {
+        getId: () => row.metadata.workerJobId,
+        getMetadata: () => ({
+          ...binding, projectId: 'project-1', operationId, [key]: value,
+        }),
+        setMetadata: sandbox.stub(),
+        save: sandbox.stub(),
+      };
+
+      const error = await checkpointStarterOperation(context, job, { writeAttempted: true })
+        .catch((e) => e);
+
+      expect(error.message).to.equal('Starter attempt is no longer authoritative');
+      sinon.assert.notCalled(rpc);
+      sinon.assert.notCalled(job.setMetadata);
+      sinon.assert.notCalled(job.save);
+    });
+  });
+
+  it('refuses to checkpoint a worker that no longer owns its receipt', async () => {
+    await reserveStarterOperation(context, operationId, binding);
+    const rpc = sandbox.stub();
+    context.dataAccess.services = { postgrestClient: { rpc } };
+    const job = {
+      getId: () => 'superseded-worker',
+      getMetadata: () => ({ ...binding, operationId }),
       setMetadata: sandbox.stub(),
       save: sandbox.stub(),
     };
@@ -136,9 +293,78 @@ describe('starter-generation-operation', () => {
       .catch((e) => e);
     expect(error.message).to.equal('Starter attempt is no longer authoritative');
 
-    sinon.assert.notCalled(from);
+    sinon.assert.notCalled(rpc);
     sinon.assert.notCalled(job.save);
     expect(row.metadata).not.to.have.property('writeAttempted');
+  });
+
+  it('keeps a legacy forty-prompt checkpoint request below the ALB request-line limit', async () => {
+    await reserveStarterOperation(context, operationId, { ...binding, projectId: 'project-1' });
+    const prompts = Array.from({ length: 40 }, (_, index) => ({
+      prompt: 'How can Café Santé improve UK hospital procurement with “value-based” care, '
+        + `20% savings & £ budgets? Compare regional supplier options for care setting ${index + 1}.`,
+      category: 'Hospital procurement',
+    }));
+    row.metadata = {
+      ...row.metadata,
+      generatedBatch: { prompts },
+      writeAttempted: true,
+      writeCandidates: prompts.map(({ prompt }) => ({
+        name: prompt,
+        metadata: { created_by: 'fixture-user', created_at: '2026-11-10T13:12:00.000Z' },
+      })),
+      writeTagIds: ['source-tag', 'origin-tag'],
+    };
+    const previousMetadata = structuredClone(row.metadata);
+    const baseUrl = 'http://127.0.0.1:3300';
+    const PostgrestClient = createDataAccess({ postgrestUrl: baseUrl })
+      .services.postgrestClient.constructor;
+    const acknowledgement = JSON.stringify([{ id: operationId }]);
+    const send = sandbox.stub().callsFake(async () => new Response(acknowledgement, {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }));
+    context.dataAccess.services = {
+      postgrestClient: new PostgrestClient(baseUrl, { fetch: send }),
+    };
+    const job = {
+      getId: () => row.metadata.workerJobId,
+      getMetadata: () => ({
+        ...binding, ...row.metadata, operationId,
+      }),
+      setMetadata: sandbox.stub(),
+      save: sandbox.stub().resolves(),
+    };
+
+    await checkpointStarterOperation(context, job, { promptsWritten: true });
+
+    sinon.assert.calledOnce(send);
+    const [url, options] = send.firstCall.args;
+    const requestUrl = new URL(url);
+    const updated = JSON.parse(options.body);
+    expect(updated).to.deep.equal({
+      p_operation_id: operationId,
+      p_expected_metadata: previousMetadata,
+      p_patch: { metadata: { ...previousMetadata, promptsWritten: true } },
+      p_require_result_null: false,
+    });
+    expect(Buffer.byteLength(options.body, 'utf8')).to.be.greaterThan(16 * 1024);
+    expect(options.method).to.equal('POST');
+    expect(requestUrl.pathname).to.equal('/rpc/wrpc_cas_starter_operation');
+    expect(requestUrl.search).to.equal('');
+    const requestLine = `${options.method} ${requestUrl.pathname}${requestUrl.search} HTTP/1.1\r\n`;
+    expect(Buffer.byteLength(requestLine, 'utf8'), 'encoded HTTP request-line bytes')
+      .to.be.lessThan(1024);
+
+    row.metadata.generatedBatch = {
+      prompts: prompts.map((prompt) => ({ ...prompt, prompt: prompt.prompt.repeat(10) })),
+    };
+    row.metadata.writeCandidates = row.metadata.writeCandidates
+      .map((candidate) => ({ ...candidate, name: candidate.name.repeat(10) }));
+    await checkpointStarterOperation(context, job, { promptsWritten: true });
+    sinon.assert.calledTwice(send);
+    expect(send.secondCall.args[0]).to.equal(url);
+    expect(Buffer.byteLength(send.secondCall.args[1].body, 'utf8'))
+      .to.be.greaterThan(Buffer.byteLength(options.body, 'utf8'));
   });
 
   it('preserves checkpoints when an expired worker is replaced by an acknowledged attempt', async () => {
@@ -146,17 +372,20 @@ describe('starter-generation-operation', () => {
     const previous = row.metadata.workerJobId;
     row.metadata.generatedBatch = { prompts: [{ prompt: 'saved' }] };
     row.metadata.writeAttempted = true;
-    const query = {
-      update: sandbox.stub().returnsThis(),
-      eq: sandbox.stub().returnsThis(),
-      select: sandbox.stub().resolves({ data: [{ id: operationId }], error: null }),
-    };
-    context.dataAccess.services = { postgrestClient: { from: () => query } };
+    const expected = structuredClone(row.metadata);
+    const rpc = sandbox.stub().resolves({ data: [{ id: operationId }], error: null });
+    context.dataAccess.services = { postgrestClient: { rpc } };
     const recovered = await recoverStarterOperation(context, receipt, 'starter-worker');
     expect(recovered.owner).to.equal(true);
     expect(row.metadata.workerJobId).not.to.equal(previous);
     expect(row.metadata.generatedBatch.prompts[0].prompt).to.equal('saved');
     expect(row.metadata.writeAttempted).to.equal(true);
+    sinon.assert.calledOnceWithExactly(rpc, 'wrpc_cas_starter_operation', {
+      p_operation_id: operationId,
+      p_expected_metadata: expected,
+      p_patch: { metadata: row.metadata, result: null },
+      p_require_result_null: false,
+    });
     expect(JSON.stringify(row)).not.to.include('NEVER-PERSIST');
   });
 
@@ -210,30 +439,27 @@ describe('starter-generation-operation', () => {
     const writes = [];
     context.dataAccess.services = {
       postgrestClient: {
+        rpc: sandbox.stub().callsFake(async (name, args) => {
+          expect(name).to.equal('wrpc_cas_starter_operation');
+          writes.push(args.p_patch);
+          if (JSON.stringify(args.p_expected_metadata) !== JSON.stringify(row.metadata)) {
+            return { data: [], error: null };
+          }
+          Object.assign(row, args.p_patch);
+          return { data: [{ id: operationId }], error: null };
+        }),
         from: () => {
           let values;
-          const filters = [];
           const query = {
             update: (patch) => {
               values = patch;
               return query;
             },
-            eq: (key, value) => {
-              filters.push([key, value]);
-              return query;
-            },
+            eq: () => query,
             or: () => query,
             select: async () => {
               writes.push(values);
-              if (values.error) {
-                return { data: [{ id: previous }], error: null };
-              }
-              const expected = filters.find(([key]) => key === 'metadata')?.[1];
-              if (expected !== JSON.stringify(row.metadata)) {
-                return { data: [], error: null };
-              }
-              Object.assign(row, values);
-              return { data: [{ id: operationId }], error: null };
+              return { data: [{ id: previous }], error: null };
             },
           };
           return query;
@@ -255,6 +481,47 @@ describe('starter-generation-operation', () => {
     sinon.assert.notCalled(receipt.setMetadata);
     sinon.assert.notCalled(receipt.setResult);
     sinon.assert.calledOnce(job.save);
+  });
+
+  it('saves only the winner of concurrent checkpoints loaded from the same legacy snapshot', async () => {
+    await reserveStarterOperation(context, operationId, binding);
+    const workerId = row.metadata.workerJobId;
+    context.dataAccess.AsyncJob.findById.callsFake(async () => {
+      const snapshot = structuredClone(row);
+      return {
+        getId: () => snapshot.asyncJobId,
+        getMetadata: () => snapshot.metadata,
+      };
+    });
+    const rpc = sandbox.stub().callsFake(async (name, args) => {
+      expect(name).to.equal('wrpc_cas_starter_operation');
+      if (JSON.stringify(args.p_expected_metadata) !== JSON.stringify(row.metadata)) {
+        return { data: [], error: null };
+      }
+      Object.assign(row, args.p_patch);
+      return { data: [{ id: operationId }], error: null };
+    });
+    context.dataAccess.services = { postgrestClient: { rpc } };
+    const jobs = Array.from({ length: 2 }, () => ({
+      getId: () => workerId,
+      getMetadata: () => ({ ...binding, operationId }),
+      setMetadata: sandbox.stub(),
+      save: sandbox.stub().resolves(),
+    }));
+
+    const outcomes = await Promise.allSettled(jobs.map((job, index) => (
+      checkpointStarterOperation(context, job, {
+        generatedBatch: { prompts: [{ prompt: `candidate ${index}` }] },
+      })
+    )));
+
+    expect(outcomes.map(({ status }) => status)).to.deep.equal(['fulfilled', 'rejected']);
+    expect(outcomes[1].reason.message).to.equal('Starter checkpoint acknowledgement unavailable');
+    expect(row.metadata.generatedBatch.prompts).to.deep.equal([{ prompt: 'candidate 0' }]);
+    sinon.assert.calledTwice(rpc);
+    sinon.assert.calledOnce(jobs[0].save);
+    sinon.assert.notCalled(jobs[1].setMetadata);
+    sinon.assert.notCalled(jobs[1].save);
   });
 
   it('reads the acknowledged writer receipt without replacing checkpoint metadata', async () => {

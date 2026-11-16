@@ -16,6 +16,8 @@ import { retryableJobError } from './async-job-runner.js';
 
 export const STARTER_OPERATION_TYPE = 'serenity-starter-operation';
 
+// Must match the checkpoint keys in mysticat-data-service's wrpc_cas_starter_operation,
+// which rejects any other metadata change. Ship a new key there first.
 const CHECKPOINT_KEYS = [
   'generatedBatch', 'projectId', 'writeAttempted', 'writeCandidates',
   'writeTagIds', 'promptsWritten', 'writtenPromptCount',
@@ -50,17 +52,20 @@ export function starterWorkerOwnsReceipt(receipt, job) {
     && matchesStarterBinding(receipt.getMetadata(), job.getMetadata());
 }
 
-/** @param {any} context @param {any} receipt @param {any} values */
-function updateOperation(context, receipt, values) {
-  const metadata = receipt.getMetadata();
-  return context.dataAccess.services.postgrestClient.from('async_jobs').update(values)
-    .eq('id', receipt.getId())
-    .eq('metadata->>jobType', STARTER_OPERATION_TYPE)
-    .eq('metadata->>brandId', metadata.brandId)
-    .eq('metadata->>workspaceId', metadata.workspaceId)
-    .eq('metadata->>workerJobId', metadata.workerJobId)
-    .eq('metadata->>nonce', metadata.nonce)
-    .eq('metadata', JSON.stringify(metadata));
+/**
+ * @param {any} context
+ * @param {any} receipt
+ * @param {any} values
+ * @param {boolean} [requireResultNull]
+ */
+function updateOperation(context, receipt, values, requireResultNull = false) {
+  // The writer RPC compares the complete snapshot atomically, without putting it in the URL.
+  return context.dataAccess.services.postgrestClient.rpc('wrpc_cas_starter_operation', {
+    p_operation_id: receipt.getId(),
+    p_expected_metadata: receipt.getMetadata(),
+    p_patch: values,
+    p_require_result_null: requireResultNull,
+  });
 }
 
 /** @param {any} context @param {any} receipt */
@@ -87,10 +92,16 @@ export async function refreshStarterOperation(context, receipt) {
   };
 }
 
-/** @param {any} query @param {string} id */
-async function acknowledged(query, id) {
-  const { data, error } = await query.select('id');
+/** @param {any} context @param {any} query @param {string} id */
+async function acknowledged(context, query, id) {
+  const { data, error, status } = await query;
   if (error) {
+    context.log?.error?.('[starter-operation] conditional write failed', {
+      operationId: id,
+      status: Number.isInteger(status) && status >= 0 && status <= 599 ? status : undefined,
+      code: typeof error.code === 'string' && /^(?:[0-9A-Z]{5}|PGRST[0-9]{3})$/.test(error.code)
+        ? error.code : undefined,
+    });
     throw retryableJobError('Starter operation storage unavailable');
   }
   return Array.isArray(data) && data.length === 1 && data[0].id === id;
@@ -146,8 +157,8 @@ export async function reserveStarterOperation(context, operationId, binding) {
 /** @param {any} context @param {any} receipt */
 export async function claimStarterDispatch(context, receipt) {
   return acknowledged(
-    updateOperation(context, receipt, { result: { dispatched: true } })
-      .eq('status', 'IN_PROGRESS').is('result', null),
+    context,
+    updateOperation(context, receipt, { result: { dispatched: true } }, true),
     receipt.getId(),
   );
 }
@@ -165,12 +176,14 @@ export async function quiesceStarterWorker(context, worker, workerType) {
     return true;
   }
   return acknowledged(
+    context,
     context.dataAccess.services.postgrestClient.from('async_jobs')
       .update({ error: { code: 'STARTER_RECOVERY_SUPERSEDED' } })
       .eq('id', worker.getId())
       .eq('status', 'FAILED')
       .eq('metadata->>jobType', workerType)
-      .or(`metadata->lease.is.null,metadata->lease->>expiresAt.lt.${new Date().toISOString()}`),
+      .or(`metadata->lease.is.null,metadata->lease->>expiresAt.lt.${new Date().toISOString()}`)
+      .select('id'),
     worker.getId(),
   );
 }
@@ -185,8 +198,8 @@ export async function recoverStarterOperation(context, receipt, workerType) {
   }
   const metadata = { ...stored, workerJobId: randomUUID(), nonce: randomUUID() };
   const won = await acknowledged(
-    updateOperation(context, receipt, { metadata, result: null })
-      .eq('status', 'IN_PROGRESS'),
+    context,
+    updateOperation(context, receipt, { metadata, result: null }),
     receipt.getId(),
   );
   if (won) {
@@ -210,10 +223,11 @@ export async function checkpointStarterOperation(context, job, patch, result) {
       throw retryableJobError('Starter attempt is no longer authoritative');
     }
     const won = await acknowledged(
+      context,
       updateOperation(context, receipt, {
         metadata: { ...receipt.getMetadata(), ...starterCheckpoint(metadata) },
         ...(result ? { result, status: 'COMPLETED', error: null } : {}),
-      }).eq('status', 'IN_PROGRESS'),
+      }),
       receipt.getId(),
     );
     if (!won) {

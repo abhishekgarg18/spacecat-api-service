@@ -92,7 +92,7 @@ npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres
 ### Running against a local data-service image
 
 `docker-compose.yml`'s `data-service` image defaults to the pinned ECR tag
-(`682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.203.0`) via
+(`682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.206.1`) via
 `${IT_DATA_SERVICE_IMAGE:-<that tag>}` — unset, nothing changes. Set `IT_DATA_SERVICE_IMAGE`
 to run the suite against a different data-service image instead, e.g. one built locally from a
 reviewed-but-not-yet-released migration in a `mysticat-data-service` checkout:

@@ -23,6 +23,32 @@ worker or saved completion. Unavailable acknowledgement holds recovery without a
 V2 recovery selects the workspace using both the request's `market` country and
 `languageCode`, so same-language markets may live in different child workspaces.
 
+**Bounded checkpoint requests:** dispatch, recovery and checkpoints call the
+writer-only `wrpc_cas_starter_operation` RPC. The operation ID, full expected metadata,
+patch and dispatch-only result-null requirement are sent in the POST body, never
+the URL. A saved forty-prompt batch plus write candidates previously exceeded the
+ALB's 16 KiB request-line limit after URL encoding, causing a 414 before SQL ran.
+The RPC preserves the complete JSONB snapshot comparison, receipt type, tenant and
+worker/nonce bindings, `IN_PROGRESS` status and exact single-row acknowledgement.
+Legacy receipts need no new revision field or bootstrap. Concurrent old-style
+full-metadata writers still invalidate stale RPC snapshots, and vice versa.
+
+**Release dependency:** merging this caller to `main` deploys the API and the
+dedicated worker to production automatically. Merge only after
+`db/migrations/20261110135010_wrpc_cas_starter_operation.sql` from
+`Adobe-AEM-Sites/mysticat-data-service` is applied in production.
+The migration shipped in data-service v5.206.1
+([mysticat-data-service#216](https://github.com/Adobe-AEM-Sites/mysticat-data-service/pull/216)),
+which the API integration harness pins. No DAL version bump is needed. A missing RPC,
+permission failure, storage error or lost acknowledgement must hold the operation;
+there is no oversized-URL or weaker-comparison fallback.
+
+A prompt write may already have succeeded when its `promptsWritten` checkpoint
+failed. This storage fix does not establish draft inventory, confirm an uncertain
+write, or authorize publication/recovery. Do not publish, clear the receipt,
+regenerate, or repeat recovery merely to work around that failure. Owner-led
+reconciliation is still required for existing `STARTER_WRITE_UNCERTAIN` operations.
+
 Publication applies to the whole verified target project, including pending and
 concurrent edits. Verification reads the complete unfiltered project inventory,
 then attributes each starter candidate by its exact unique name, creator and creation
