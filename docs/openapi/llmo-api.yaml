@@ -2508,7 +2508,7 @@ llmo-impact-highlights:
         UI. When the resolved run did not write a localized artifact, English is
         served and `served_locale` differs from `requested_locale` — unless the
         run has no cards, in which case the requested locale is served without
-        `external_event` (the UI then generates Card B live).
+        `external_event` (the UI then shows no Card B).
       schema:
         type: string
         pattern: '^([a-z]{2}_[a-z]{2}|es_419)$'
@@ -2540,9 +2540,9 @@ llmo-impact-highlights:
       org is resolved from the site and is never taken from the request.
 
       - A run with no claimable dates returns 200 with `status: "empty"`.
-      - From `schema_version` 2 the artifact may carry `external_event` (Card B, LLMO-8438), served as the fields the UI reads; absent means the UI generates Card B live.
+      - From `schema_version` 2 the artifact may carry `external_event` (Card B, LLMO-8438), served as the fields the UI reads; absent means the UI shows no Card B.
       - A brand or site without a completed run returns 404.
-      - `weeks_behind > 2` means the artifact is stale; the UI then prefers live generation.
+      - `weeks_behind` is informational: the UI shows a card only when its deployment date falls in the selected chart range.
       - An artifact whose stored brand, site, week or locale disagrees with the key returns 500 and is never served.
       - A run whose English artifact is unreadable or malformed (no `cards` array) returns 500.
       - 503 when the results bucket is not configured.
@@ -2628,7 +2628,7 @@ llmo-impact-highlights:
                 weeks_behind:
                   type: integer
                   minimum: 0
-                  description: ISO weeks between the run and now. Greater than 2 means stale.
+                  description: ISO weeks between the run and now. Informational only; the UI shows a card only when its deployment date falls in the selected chart range.
                 brand_id:
                   type: string
                   format: uuid
@@ -2699,7 +2699,7 @@ llmo-impact-highlights:
                     the requested locale's artifact is missing. In a localized artifact
                     only `result.summary` is translated; a localized artifact whose
                     summary failed to translate is served without it (the UI then
-                    generates Card B live) rather than falling back to English.
+                    shows no Card B) rather than falling back to English.
                   required: [identity, identity_version, event_key, event, result]
                   properties:
                     identity:

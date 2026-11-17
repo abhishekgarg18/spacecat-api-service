@@ -44,9 +44,10 @@ const SUPPORTED_SCHEMA_VERSIONS = new Set([1, 2]);
 // The manifest statuses DRS writes (ManifestStatus).
 const SERVABLE_STATUSES = new Set(['ok', 'partial', 'empty']);
 // Bounds how many week folders are probed for a manifest. A folder without one is an
-// interrupted run; beyond a few of those the result would be too stale to render anyway.
+// interrupted run.
 const MAX_WEEK_PROBES = 4;
-// Fixed in the plan (§10) so the UI and the route cannot pick different numbers.
+// Only labels a served run as stale in the outcome and Freshness metric; nothing is
+// withheld for its age.
 const MAX_FRESH_WEEKS_BEHIND = 2;
 const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000;
 // An artifact is under 2 KB gzipped; the cap stops a corrupt or hostile gzip from
@@ -60,7 +61,7 @@ const MAX_LOGGED_VALUE_LENGTH = 100;
 const METRIC_NAMESPACE = 'Mysticat/ImpactHighlights';
 // Bounds each S3 call (and the read of its body). The shared client sets no timeout, and
 // a request makes up to about 11 serial calls against the UI's 5 s budget; a call that
-// hangs fails the request with 500, which the UI answers by computing the card live.
+// hangs fails the request with 500, which the UI answers by showing no cards.
 const S3_CALL_TIMEOUT_MS = 1500;
 
 const sitePrefix = (imsOrgId, brandId, siteId) => `${SERVED_PREFIX}/${imsOrgId}/${brandId}/${siteId}/`;
@@ -84,7 +85,7 @@ const pickDefined = (object, fields) => Object.fromEntries(
 
 /**
  * Card B (schema version 2) projected to the fields the UI reads, or null when the artifact
- * has none. `result` is passed whole: the UI revalidates it like a live result.
+ * has none.
  */
 function toExternalEvent(manifest, artifact) {
   const stored = artifact.external_event;
@@ -457,7 +458,7 @@ export async function handleImpactHighlights(context, site, now = new Date()) {
     let { servedLocale } = run;
     // With no cards, English served for another locale would cost the UI a Card A hit for
     // Card B's prose alone, so the requested locale is served without Card B (the UI then
-    // generates Card B live). DRS writes every sibling of a zero-card run, so this only
+    // shows no Card B). DRS writes every sibling of a zero-card run, so this only
     // happens when a listed sibling is unreadable.
     if (cards.length === 0 && servedLocale !== requestedLocale) {
       servedLocale = requestedLocale;
