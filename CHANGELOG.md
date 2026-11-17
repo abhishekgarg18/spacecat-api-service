@@ -1,3 +1,10 @@
+## [1.968.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.0...v1.968.1) (2026-11-17)
+
+
+### Bug Fixes
+
+* **llmo:** suppress internal-org opt-in Slack/email notifications (LLMO-9804) ([#546](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/546)) ([d90c549](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d90c549cd155ad8bf4ef115ffff89f8b3320057d))
+
 # [1.968.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.967.1...v1.968.0) (2026-11-17)
 
 
