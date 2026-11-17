@@ -4,7 +4,21 @@
 
 ## HTTP API Doc
 
-https://opensource.adobe.com/spacecat-api-service/
+The API reference is built from [`docs/openapi/`](docs/openapi/) and published to
+GitHub Pages by [`docs-pages.yaml`](.github/workflows/docs-pages.yaml) on every merge
+to `main` that changes the spec, `package.json` or `package-lock.json`. The site is
+private to repository members; open the latest
+[`github-pages` deployment](https://github.com/Adobe-AEM-Sites/spacecat-api-service/deployments/github-pages)
+and follow "View deployment". That page stays empty until a repository admin enables
+Pages (Settings → Pages → Source: GitHub Actions) and the workflow has run once. The
+old `opensource.adobe.com/spacecat-api-service` site no longer exists.
+
+`docs/openapi/` is the source; the published site is the current rendered reference.
+Its version number is read from `package.json` when the site is built; release
+version bumps do not trigger a rebuild, so it can show the previous release.
+`docs/index.html` is still in the repository, but it only changes when a PR happens
+to commit a rebuilt copy, so it can lag behind the spec; run `npm run docs:build` to
+regenerate it locally (see [Build documentation locally](#build-documentation-locally)).
 
 ### CloudFront Log Delivery
 

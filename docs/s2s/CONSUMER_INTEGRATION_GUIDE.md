@@ -761,7 +761,7 @@ The host you call determines the `x-product` value at the edge — see [Host-dri
 - **Secret Rotation Guide**: `docs/s2s/SECRET_ROTATION_GUIDE.md`
 - **Accessing Semrush Data via Serenity APIs**: `docs/s2s/SEMRUSH_SERENITY_ACCESS_GUIDE.md` — end-to-end example (IMS token → customer-scoped session token → Elements API call) for consumers reading Brand Presence/Semrush data
 - **Adobe Server-to-Server Authentication**: [Official Documentation](https://developer.adobe.com/developer-console/docs/guides/authentication/ServerToServerAuthentication/)
-- **SpaceCat API Documentation**: [API Reference](https://opensource.adobe.com/spacecat-api-service/)
+- **SpaceCat API Documentation**: [API Reference](https://github.com/Adobe-AEM-Sites/spacecat-api-service/deployments/github-pages) (GitHub Pages, repository members only; follow "View deployment"). Source: `docs/openapi/`
 
 ### Contact
 

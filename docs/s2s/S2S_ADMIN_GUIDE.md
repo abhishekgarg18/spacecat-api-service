@@ -591,7 +591,7 @@ Headers:
 ## Additional Resources
 
 - **Adobe Server-to-Server Authentication**: https://developer.adobe.com/developer-console/docs/guides/authentication/ServerToServerAuthentication/
-- **SpaceCat API Documentation**: https://opensource.adobe.com/spacecat-api-service/
+- **SpaceCat API Documentation**: published to GitHub Pages (repository members only); open the latest [`github-pages` deployment](https://github.com/Adobe-AEM-Sites/spacecat-api-service/deployments/github-pages). Source: `docs/openapi/`
 - **Data Model**: `@adobe-aem-sites/spacecat-shared-data-access` (Consumer model)
 
 ---

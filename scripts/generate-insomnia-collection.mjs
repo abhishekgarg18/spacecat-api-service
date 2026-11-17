@@ -305,8 +305,8 @@ function buildInsomniaResources() {
         + 'plus an `x-client-type: api-e2e-tests` header, to every request inside it (folder-level '
         + 'headers - Insomnia only reliably inherits from the direct parent folder, so these are set '
         + 'per-subfolder rather than once on "API"). The service accepts the session JWT via '
-        + 'Authorization header or cookie interchangeably (bearer checked first) - see '
-        + 'https://opensource.adobe.com/spacecat-api-service/#section/Authentication/cookie_auth',
+        + 'Authorization header or cookie interchangeably (bearer checked first) - see the '
+        + 'cookie_auth security scheme in docs/openapi/api.yaml',
       'Switch environments (bottom-left dropdown) to move between Dev and Prod - each carries its '
         + 'own baseUrl plus every distinct path parameter name used across the whole API (siteId, '
         + 'organizationId, opportunityId, etc.). Many of these names are reused across unrelated '
@@ -367,7 +367,7 @@ function buildInsomniaResources() {
       description: 'Authenticates with an IMS access token and returns { sessionToken } - a '
         + 'service-signed JWT containing the user profile and tenants. security: [] - no auth '
         + 'required for this call itself.\n\n'
-        + 'Ref: https://opensource.adobe.com/spacecat-api-service/#tag/auth/operation/login',
+        + 'Ref: operationId login in docs/openapi/auth-api.yaml.',
       method: method.toUpperCase(),
       url: `{{ _.baseUrl }}${insomniaUrl(path)}`,
       body: {

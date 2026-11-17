@@ -1,0 +1,149 @@
+name: API Docs (GitHub Pages)
+
+# Publishes the Redoc build of docs/openapi to GitHub Pages on every merge to main
+# that changes the spec (or package.json / package-lock.json, which pin @redocly/cli
+# and supply the spec's info.version). The docs were served from
+# opensource.adobe.com/spacecat-api-service until the repo moved to Adobe-AEM-Sites;
+# that site is gone.
+#
+# Requires a repo admin to set Settings -> Pages -> Source to "GitHub Actions" with
+# private visibility. Until then the `pages-status` job reports it and `deploy` is
+# skipped: a warning on push (main stays green), an error on a workflow_dispatch of
+# main (so a manual verification run cannot look successful). Any other ref only
+# builds, with a warning that nothing was deployed. `build` always runs, so lint/build
+# regressions in the spec still surface; the pull_request trigger exercises this
+# workflow before merge when the workflow itself changes.
+#
+# The site is copied into the runner's temp dir and never committed. docs:build also
+# rewrites docs/index.html in the runner's checkout, which is discarded; the committed
+# copy (still in .releaserc.cjs's assets) is not changed by this workflow.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/openapi/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/docs-pages.yaml'
+  pull_request:
+    paths:
+      - '.github/workflows/docs-pages.yaml'
+  workflow_dispatch:
+
+permissions: {}
+
+# Per ref: a newer run supersedes a queued one on the same ref, and only non-main
+# runs are cancelled mid-flight. Deploys are serialized separately (job-level `pages`).
+concurrency:
+  group: docs-pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: gh-hosted
+    timeout-minutes: 15
+    permissions:
+      contents: read # checkout
+    steps:
+      - name: Check out
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Same action and release as the other workflows' @v3.5.1, pinned to that tag's commit.
+      - name: Setup Node & NPM
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/setup-node-npm@a7b0177890d51389574212eb2f25ac9c07b2a42b # v3.5.1
+        env:
+          MYSTICAT_RELEASE_BOT_APP_ID: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_ID }}
+          MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY }}
+          MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN: ${{ secrets.MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN }}
+
+      - name: Docs lint
+        run: npm run docs:lint
+
+      # Reuse the package.json script (single source for the Redoc build), then copy
+      # its output into a clean site directory outside the checkout.
+      - name: Docs build
+        env:
+          SITE_DIR: ${{ runner.temp }}/site
+        run: |
+          set -euo pipefail
+          npm run docs:build
+          mkdir -p "$SITE_DIR"
+          cp docs/index.html "$SITE_DIR/index.html"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/site
+
+  pages-status:
+    runs-on: gh-hosted
+    timeout-minutes: 5
+    permissions:
+      pages: read # GET /repos/{repo}/pages
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - name: Check GitHub Pages is enabled with source "GitHub Actions"
+        id: check
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const main = 'refs/heads/main';
+            const fix = 'A repo admin must set Settings -> Pages -> Source to "GitHub Actions"'
+              + ' with private visibility.';
+            const skip = (msg) => {
+              core.setOutput('enabled', 'false');
+              if (context.eventName === 'workflow_dispatch' && context.ref === main) {
+                core.setFailed(`${msg} ${fix}`);
+              } else {
+                core.warning(`${msg} ${fix} Skipping deploy.`);
+              }
+            };
+            let pages;
+            try {
+              ({ data: pages } = await github.rest.repos.getPages(context.repo));
+            } catch (e) {
+              if (e.status === 404) {
+                skip('GitHub Pages is not enabled for this repository.');
+                return;
+              }
+              throw e;
+            }
+            if (pages.build_type !== 'workflow') {
+              skip(`GitHub Pages source is "${pages.build_type}", not "workflow".`);
+              return;
+            }
+            // Fail closed: deploy only when the API confirms the site is private.
+            if (pages.public !== false) {
+              skip(`GitHub Pages visibility is not private (public: ${pages.public}); the API reference must stay private.`);
+              return;
+            }
+            if (context.ref !== main) {
+              core.setOutput('enabled', 'false');
+              core.warning(`Ran on ${context.ref}: docs built, nothing deployed (deploys run only on ${main}).`);
+              return;
+            }
+            core.setOutput('enabled', 'true');
+            core.info(`GitHub Pages is enabled: ${pages.html_url}`);
+
+  deploy:
+    needs: [build, pages-status]
+    if: github.ref == 'refs/heads/main' && needs.pages-status.outputs.enabled == 'true'
+    runs-on: gh-hosted
+    timeout-minutes: 15
+    # One Pages deployment at a time; never cancel an in-flight deploy midway.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write # create the Pages deployment
+      id-token: write # deploy-pages authenticates with an OIDC token
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
