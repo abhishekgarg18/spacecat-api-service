@@ -1,3 +1,10 @@
+## [1.962.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.962.0...v1.962.1) (2026-11-17)
+
+
+### Bug Fixes
+
+* refuse incomplete project rows only for serenity_v2 orgs (WP 1 P1b, LLMO-9130) ([#523](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/523)) ([ea5a94d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ea5a94d7bb91a20309dbaac38b3ae15bcbb8adbf)), closes [#515](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/515) [#515](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/515) [#521](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/521) [#515](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/515) [pre-#515](https://github.com/pre-/issues/515) [#515](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/515) [#515](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/515) [#521](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/521) [Adobe-AEM-Sites/mysticat-architecture#200](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/200)
+
 # [1.962.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.4...v1.962.0) (2026-11-17)
 
 
