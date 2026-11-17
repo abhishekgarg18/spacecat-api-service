@@ -163,6 +163,38 @@ owner-pair brand sets, never user/site/Semrush/dynamic/nested sets. A required
 missing/unavailable group is an explicit error, not confirmed nonmembership.
 Unconditional higher-priority decisions need not inspect lower group rules.
 
+### Timestamp roles (LLMO-10007)
+
+The approved output/input distinction is recorded in the existing architecture
+[design](https://github.com/Adobe-AEM-Sites/mysticat-architecture/blob/main/platform/design-feature-flag-service.md#timestamp-roles--llmo-10007-2026-11-17).
+It does not change frozen v1 schema or fixture bytes.
+
+Management cutoff **inputs** retain the broader pinned Ajv/addFormats domain,
+including accepted case/separator/offset forms, valid leap cutoffs, year zero and
+fine fractions within existing budgets. Keep original decoded filter text for
+forwarding and cursor binding. Native filtering parses once: valid leap cutoffs
+ceil to the next whole UTC second; ordinary sub-microsecond fractions ceil to
+the next native microsecond, preserving history `>=` and not-requested `<`.
+
+Server-produced timestamp **outputs** use calendar-valid normal server-owned
+dates with four-digit years excluding `0000`, ordinary seconds, `T`, and explicit
+`Z` or a colonized numeric offset. Fractions preserve native stored precision
+(PostgreSQL microseconds here), not arbitrary-length fractions.
+Do not force UTC-only output or round through JavaScript milliseconds.
+Typed PostgreSQL DTO timestamps follow the read session's TimeZone, whereas
+already-stored `sourceChangedAt` JSON strings retain their write-time spelling.
+There is no unique-string-per-instant guarantee. Actual writer/session output
+must be qualified before activation; examples do not attest deployed settings.
+
+SDKs accept that produced profile and preserve their existing lowercase,
+ordinary-offset and nine-digit acceptance. Their intentional space/long-string
+rejections remain. The wider schema-valid result domain is not a promise that
+the service emits every spelling or that SDKs accept every invented result.
+Additive [Time fixtures](../../test/fixtures/feature-flag-service/time/v1/cases.json)
+separate management inputs, produced outputs and retained SDK acceptance using
+complete envelopes; consumer copies are SHA-pinned and offline. No runtime
+validator, timestamp ordering or revision identity changes are implied.
+
 `ok` includes `flagId`, `type`, typed `value`, `disabled`, the composite
 `evaluationRevision`, `reason`, and `governingChangedAt`. `ruleId` is required for
 `RULE`; `governingScope` for managed/customer sources. Governing time is the

@@ -1,0 +1,1568 @@
+{
+  "profileVersion": "1",
+  "authority": {
+    "repository": "Adobe-AEM-Sites/spacecat-api-service",
+    "path": "test/fixtures/feature-flag-service/time/v1/cases.json"
+  },
+  "policy": "LLMO-10007 approved option A: management inputs, produced outputs and retained SDK acceptance are distinct; not universal schema/SDK parity.",
+  "schemasSha256": "3621bdd031bf67566e62dcb1fb1c3fd833e819b27eb5c7548042f645122a57a3",
+  "rpcSha256": "5485594c9e2084f7b62320e8524613d64daa2d1ad0be57ce1b9bfc04923e9f0c",
+  "context": {
+    "organizationId": "00000001-0001-4001-8001-000000000001",
+    "brandId": "00000002-0002-4002-8002-000000000002"
+  },
+  "flagName": "llmo.example-feature",
+  "cases": [
+    {
+      "id": "native-utc-whole",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T21:00:00+00:00"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T21:00:00+00:00"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T21:00:00+00:00"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": true
+      },
+      "native": {
+        "zone": "UTC",
+        "instant": "2026-11-16T21:00:00Z",
+        "slot": {
+          "state": "set",
+          "version": "1",
+          "etag": "\"ff1.WyJtYW5hZ2VkIiwgIjAwMDAwMDAzLTAwMDMtNDAwMy04MDAzLTAwMDAwMDAwMDAwMyIsICIwMDAwMDAwMS0wMDAxLTQwMDEtODAwMS0wMDAwMDAwMDAwMDEiLCBudWxsLCAiMSJd\"",
+          "changedAt": "2026-11-16T21:00:00+00:00",
+          "type": "boolean",
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "native-utc-milliseconds",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T21:00:00.123+00:00"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T21:00:00.123+00:00"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T21:00:00.123+00:00"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": true
+      },
+      "native": {
+        "zone": "UTC",
+        "instant": "2026-11-16T21:00:00.123Z",
+        "slot": {
+          "state": "set",
+          "version": "1",
+          "etag": "\"ff1.WyJtYW5hZ2VkIiwgIjAwMDAwMDAzLTAwMDMtNDAwMy04MDAzLTAwMDAwMDAwMDAwMyIsICIwMDAwMDAwMS0wMDAxLTQwMDEtODAwMS0wMDAwMDAwMDAwMDEiLCBudWxsLCAiMSJd\"",
+          "changedAt": "2026-11-16T21:00:00.123+00:00",
+          "type": "boolean",
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "native-utc-microseconds",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T21:00:00.123456+00:00"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T21:00:00.123456+00:00"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T21:00:00.123456+00:00"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": true
+      },
+      "native": {
+        "zone": "UTC",
+        "instant": "2026-11-16T21:00:00.123456Z",
+        "slot": {
+          "state": "set",
+          "version": "1",
+          "etag": "\"ff1.WyJtYW5hZ2VkIiwgIjAwMDAwMDAzLTAwMDMtNDAwMy04MDAzLTAwMDAwMDAwMDAwMyIsICIwMDAwMDAwMS0wMDAxLTQwMDEtODAwMS0wMDAwMDAwMDAwMDEiLCBudWxsLCAiMSJd\"",
+          "changedAt": "2026-11-16T21:00:00.123456+00:00",
+          "type": "boolean",
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "native-los-angeles",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T13:00:00.123456-08:00"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T13:00:00.123456-08:00"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T13:00:00.123456-08:00"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": true
+      },
+      "native": {
+        "zone": "America/Los_Angeles",
+        "instant": "2026-11-16T21:00:00.123456Z",
+        "slot": {
+          "state": "set",
+          "version": "1",
+          "etag": "\"ff1.WyJtYW5hZ2VkIiwgIjAwMDAwMDAzLTAwMDMtNDAwMy04MDAzLTAwMDAwMDAwMDAwMyIsICIwMDAwMDAwMS0wMDAxLTQwMDEtODAwMS0wMDAwMDAwMDAwMDEiLCBudWxsLCAiMSJd\"",
+          "changedAt": "2026-11-16T13:00:00.123456-08:00",
+          "type": "boolean",
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "native-kolkata",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-17T02:30:00.123456+05:30"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-17T02:30:00.123456+05:30"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-17T02:30:00.123456+05:30"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": true
+      },
+      "native": {
+        "zone": "Asia/Kolkata",
+        "instant": "2026-11-16T21:00:00.123456Z",
+        "slot": {
+          "state": "set",
+          "version": "1",
+          "etag": "\"ff1.WyJtYW5hZ2VkIiwgIjAwMDAwMDAzLTAwMDMtNDAwMy04MDAzLTAwMDAwMDAwMDAwMyIsICIwMDAwMDAwMS0wMDAxLTQwMDEtODAwMS0wMDAwMDAwMDAwMDEiLCBudWxsLCAiMSJd\"",
+          "changedAt": "2026-11-17T02:30:00.123456+05:30",
+          "type": "boolean",
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "output-z",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T21:00:00.123456Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T21:00:00.123456Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T21:00:00.123456Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": true
+      }
+    },
+    {
+      "id": "retained-lowercase",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16t14:00:00z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16t14:00:00z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16t14:00:00z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "retained-nine-digits",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T14:00:00.123456789Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T14:00:00.123456789Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T14:00:00.123456789Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "retained-large-offset",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T14:00:00+23:59"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T14:00:00+23:59"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T14:00:00+23:59"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": false
+      },
+      "cutoffEpoch": "1794751260.000000"
+    },
+    {
+      "id": "leap-day",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2024-02-29T00:00:00Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2024-02-29T00:00:00Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2024-02-29T00:00:00Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": true
+      }
+    },
+    {
+      "id": "leap-second",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2016-12-31T23:59:60Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2016-12-31T23:59:60Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2016-12-31T23:59:60Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      },
+      "cutoffEpoch": "1483228800.000000"
+    },
+    {
+      "id": "leap-fraction",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2016-12-31T23:59:60.5Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2016-12-31T23:59:60.5Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2016-12-31T23:59:60.5Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      },
+      "cutoffEpoch": "1483228800.000000"
+    },
+    {
+      "id": "offset-leap",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2017-01-01T00:59:60.5+01:00"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2017-01-01T00:59:60.5+01:00"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2017-01-01T00:59:60.5+01:00"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      },
+      "cutoffEpoch": "1483228800.000000"
+    },
+    {
+      "id": "year-zero",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "0000-02-29T00:00:00Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "0000-02-29T00:00:00Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "0000-02-29T00:00:00Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": false,
+        "producedProfile": false
+      },
+      "cutoffEpoch": "-62162121600.000000"
+    },
+    {
+      "id": "space",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16 14:00:00Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16 14:00:00Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16 14:00:00Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "tab",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16\t14:00:00Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16\t14:00:00Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16\t14:00:00Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "compact-offset",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T14:00:00+0230"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T14:00:00+0230"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T14:00:00+0230"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "short-offset",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T14:00:00+02"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T14:00:00+02"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T14:00:00+02"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "sub-microsecond",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2017-01-01T00:00:00.0000001Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2017-01-01T00:00:00.0000001Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2017-01-01T00:00:00.0000001Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": true,
+        "python": true,
+        "producedProfile": false
+      },
+      "cutoffEpoch": "1483228800.000001"
+    },
+    {
+      "id": "long-fraction",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-01-01T00:00:00.11111111111111111111111111111111111111111111111111111111111111111Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-01-01T00:00:00.11111111111111111111111111111111111111111111111111111111111111111Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-01-01T00:00:00.11111111111111111111111111111111111111111111111111111111111111111Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": true,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "invalid-calendar",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-02-31T00:00:00Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-02-31T00:00:00Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-02-31T00:00:00Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": false,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "invalid-leap-day",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-02-29T00:00:00Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-02-29T00:00:00Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-02-29T00:00:00Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": false,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "invalid-leap-minute",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2016-12-31T12:00:60Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2016-12-31T12:00:60Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2016-12-31T12:00:60Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": false,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "invalid-hour",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-01-01T24:00:00Z"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-01-01T24:00:00Z"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-01-01T24:00:00Z"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": false,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "invalid-offset",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T14:00:00+24:00"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T14:00:00+24:00"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T14:00:00+24:00"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": false,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "missing-zone",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "2026-11-16T14:00:00"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "2026-11-16T14:00:00"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "2026-11-16T14:00:00"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": false,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    },
+    {
+      "id": "not-time",
+      "response": {
+        "results": {
+          "llmo.example-feature": {
+            "status": "ok",
+            "flagId": "00000003-0003-4003-8003-000000000003",
+            "type": "boolean",
+            "value": false,
+            "disabled": false,
+            "evaluationRevision": {
+              "definition": "12",
+              "managedOrganization": "3",
+              "managedBrand": "5",
+              "selfService": "0",
+              "groups": [
+                {
+                  "groupId": "00000004-0004-4004-8004-000000000004",
+                  "membershipVersion": "0"
+                }
+              ]
+            },
+            "reason": "DEFAULT",
+            "governingChangedAt": "tomorrow"
+          }
+        }
+      },
+      "requests": {
+        "definitions": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "notRequestedSince": "tomorrow"
+            }
+          }
+        },
+        "history": {
+          "p_request": {
+            "contractVersion": "1",
+            "page": {},
+            "filters": {
+              "flagId": "00000003-0003-4003-8003-000000000003",
+              "changedSince": "tomorrow"
+            }
+          }
+        }
+      },
+      "expected": {
+        "publishedSchema": false,
+        "javascript": false,
+        "python": false,
+        "producedProfile": false
+      }
+    }
+  ]
+}
