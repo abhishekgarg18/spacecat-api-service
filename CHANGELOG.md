@@ -1,3 +1,10 @@
+# [1.966.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.965.1...v1.966.0) (2026-11-17)
+
+
+### Features
+
+* **LLMO-9593:** map Vercel to byocdn-vercel in detection and validation ([#493](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/493)) ([95dbcc8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/95dbcc8e55c119911c9c70b5ed3e46d59dbe7805)), closes [Hi#level](https://github.com/Hi/issues/level) [auth-service#20](https://github.com/auth-service/issues/20) [audit-worker#134](https://github.com/audit-worker/issues/134)
+
 ## [1.965.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.965.0...v1.965.1) (2026-11-17)
 
 
