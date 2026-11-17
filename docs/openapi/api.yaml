@@ -426,6 +426,10 @@ paths:
     $ref: './sites-api.yaml#/sites-for-organization'
   /organizations/{organizationId}/entitlements:
     $ref: './entitlements-api.yaml#/entitlements-by-organization'
+  /organizations/{organizationId}/prompt-allowance:
+    $ref: './prompt-allowance-api.yaml#/prompt-allowance-by-organization'
+  /organizations/{organizationId}/prompt-allowance/refresh:
+    $ref: './prompt-allowance-api.yaml#/prompt-allowance-refresh'
   /organizations/{organizationId}/feature-flags:
     $ref: './feature-flags-api.yaml#/organization-feature-flags'
   /organizations/{organizationId}/feature-flags/{product}/{flagName}:

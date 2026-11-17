@@ -1,0 +1,148 @@
+prompt-allowance-by-organization:
+  parameters:
+    - $ref: './parameters.yaml#/organizationId'
+  get:
+    tags:
+      - entitlements
+    summary: Get the contracted prompt allowance for an organization
+    description: |
+      Returns the contracted prompt cap ("Y" in "X of Y prompts used") for the
+      organization's IMS org, cached (default TTL 1 h). CLAM `GET /licenses`
+      identifies the active `llm-optimizer` licence and its configured product
+      arrangement (CPA); the cap is read from that CPA via AOS
+      `GET /product_arrangements/{cpaIds}`. Only the `dx_llmo_question_request`
+      and `cxo_bv_prompts_weekly` fulfillable items are considered. Caps are
+      never summed across items.
+
+      CLAM or AOS failures, and reads that cannot be trusted (no active licence,
+      no `llm-optimizer` licence, CPA missing from AOS, malformed fulfillable
+      items), do not produce a 5xx and are not saved. The response then carries
+      the last cached value (`isStale: true`), or `status: UNAVAILABLE` when
+      nothing is cached. An unavailable allowance must never be shown as 0.
+
+      Requires organization access with LLM Optimizer entitlement (`x-product:
+      LLMO`), and `llmo/can_view` when FACS is enabled.
+    operationId: getPromptAllowanceByOrganization
+    responses:
+      '200':
+        description: Prompt allowance (possibly stale or unavailable).
+        headers:
+          Cache-Control:
+            description: |
+              `private, max-age=60` for a fresh OK or PARTIAL allowance,
+              `no-store` otherwise.
+            schema:
+              type: string
+            example: private, max-age=60
+        content:
+          application/json:
+            schema:
+              $ref: '#/PromptAllowance'
+      '400':
+        $ref: './responses.yaml#/400-no-organization-id'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404-organization-not-found-with-id'
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - session_token: [ ]
+
+prompt-allowance-refresh:
+  parameters:
+    - $ref: './parameters.yaml#/organizationId'
+  post:
+    tags:
+      - entitlements
+    summary: Force a CLAM/AOS re-read of the prompt allowance (admin only)
+    description: |
+      Admin only. Skips the cache TTL. The per-organization refresh lease and
+      the failure backoff still apply, so `refreshed` can be `false` with a
+      `reason`.
+    operationId: refreshPromptAllowance
+    responses:
+      '200':
+        description: Prompt allowance after the refresh attempt.
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/PromptAllowance'
+                - type: object
+                  properties:
+                    refreshed:
+                      type: boolean
+                    reason:
+                      type: [string, 'null']
+                      description: |
+                        Null when a new value was saved. Otherwise why not:
+                        LEASE_HELD, BACKOFF, CLAM_ERROR, AOS_ERROR,
+                        AOS_NOT_CONFIGURED, DEGRADED (read not trusted; see the
+                        logs), CLAM_NOT_CONFIGURED, CONFIG_ERROR, SUPERSEDED,
+                        DB_ERROR, REREAD_FAILED (saved, but the response shows
+                        the previous cache), NO_IMS_ORG.
+      '400':
+        $ref: './responses.yaml#/400-no-organization-id'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404-organization-not-found-with-id'
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - session_token: [ ]
+
+PromptAllowance:
+  type: object
+  required: [organizationId, imsOrgId, status, allowances, lastSyncedAt, isStale]
+  properties:
+    organizationId:
+      type: string
+      format: uuid
+    imsOrgId:
+      type: [string, 'null']
+      example: ABC123@AdobeOrg
+    status:
+      type: string
+      enum: [OK, PARTIAL, NOT_ENTITLED, UNAVAILABLE]
+    allowances:
+      type: array
+      items:
+        type: object
+        required: [fulfillableItemCode, cap, unit, status, fetchedAt]
+        properties:
+          fulfillableItemCode:
+            type: string
+            example: dx_llmo_question_request
+          cap:
+            type: [integer, 'null']
+            description: Contracted cap. Null unless status is OK.
+            example: 25200
+          unit:
+            type: [string, 'null']
+            example: PROMPTS
+          status:
+            type: string
+            description: FI_DATA_UNAVAILABLE only appears on rows cached by earlier versions.
+            enum: [OK, CAP_MISSING, INVALID, AMBIGUOUS, FI_DATA_UNAVAILABLE]
+          fetchedAt:
+            type: [string, 'null']
+            format: date-time
+            description: >-
+              Start of the CLAM/AOS read that produced this value. A last good cap
+              kept after a non-OK read retains its original fetchedAt, so it can be
+              older than lastSyncedAt.
+    lastSyncedAt:
+      type: [string, 'null']
+      format: date-time
+      description: Start of the last successful CLAM/AOS read; null until the first one.
+    isStale:
+      type: boolean
+      description: >-
+        True when the oldest OK cap (by fetchedAt; lastSyncedAt when no item is OK)
+        is at least the cache TTL old. Always false when lastSyncedAt is null.

@@ -113,6 +113,8 @@ function isStaticRoute(routePattern) {
  * @param {Object} abvOnboardingController - The ABV FREE_TRIAL fact-intake controller.
  * @param {Object} seoController - SEO (organic search) read controller (Semrush SEO elements).
  * @param {Object} serenityWorkspacesController - Organization workspace management.
+ * @param {Object} promptDeletionsController - Prompt deletion events and deleted prompts.
+ * @param {Object} promptAllowanceController - Contracted prompt allowance (CLAM + AOS, LLMO-6477).
  * @return {{staticRoutes: {}, dynamicRoutes: {}}} - An object with static and dynamic routes.
  */
 export default function getRouteHandlers(
@@ -193,6 +195,7 @@ export default function getRouteHandlers(
   brandSemanticIndexController,
   serenityWorkspacesController,
   promptDeletionsController,
+  promptAllowanceController,
 ) {
   const staticRoutes = {};
   const dynamicRoutes = {};
@@ -1001,6 +1004,8 @@ export default function getRouteHandlers(
     'GET /organizations/:organizationId/entitlements': entitlementController.getByOrganizationID,
     'POST /organizations/:organizationId/entitlements': entitlementController.createEntitlement,
     'PATCH /organizations/:organizationId/entitlements': entitlementController.patchEntitlement,
+    'GET /organizations/:organizationId/prompt-allowance': promptAllowanceController.getByOrganizationId,
+    'POST /organizations/:organizationId/prompt-allowance/refresh': promptAllowanceController.refresh,
     'POST /sites/:siteId/entitlements': entitlementController.createSiteEntitlement,
     'GET /organizations/:organizationId/feature-flags': featureFlagsController.listByOrganization,
     'PUT /organizations/:organizationId/feature-flags/:product/:flagName':

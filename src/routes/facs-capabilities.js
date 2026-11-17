@@ -182,6 +182,7 @@ const routeFacsCapabilities = {
     'DELETE /organizations/:organizationId', // restricted (always 403)
     'POST /organizations/:organizationId/entitlements', // hasEntitlementCreateAccess (admin || S2S cap)
     'PATCH /organizations/:organizationId/entitlements', // hasS2SAdminAccess (S2S-admin only)
+    'POST /organizations/:organizationId/prompt-allowance/refresh', // hasAdminAccess (forces a CLAM re-read)
     'PUT /organizations/:organizationId/feature-flags/:product/:flagName', // hasAdminAccess
     'DELETE /organizations/:organizationId/feature-flags/:product/:flagName', // hasAdminAccess
     'PUT /organizations/by-product-code/:productCode/feature-flags/:product/:flagName', // hasAdminAccess (bulk)
@@ -795,6 +796,7 @@ const routeFacsCapabilities = {
       'GET /organizations/:organizationId/feature-flags': 'llmo/can_view',
       'GET /organizations/:organizationId/projects': 'llmo/can_view',
       'GET /organizations/:organizationId/projects/:projectId/sites': 'llmo/can_view',
+      'GET /organizations/:organizationId/prompt-allowance': 'llmo/can_view',
       'GET /organizations/:organizationId/sites': 'llmo/can_view',
       'GET /organizations/:organizationId/sites/:siteId/contact-sales-lead': 'llmo/can_view',
       'GET /organizations/:organizationId/trial-users': 'llmo/can_view',

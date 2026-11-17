@@ -101,6 +101,7 @@ import SiteEnrollmentsController from './controllers/site-enrollments.js';
 import TrialUsersController from './controllers/trial-users.js';
 import UserDetailsController from './controllers/user-details.js';
 import EntitlementsController from './controllers/entitlements.js';
+import PromptAllowanceController from './controllers/prompt-allowance.js';
 import SandboxAuditController from './controllers/sandbox-audit.js';
 import EphemeralRunController from './controllers/ephemeral-run.js';
 import UrlStoreController from './controllers/url-store.js';
@@ -326,6 +327,7 @@ async function run(request, context) {
     const agenticPageTypesController = AgenticPageTypesController();
     const serenityController = SerenityController(context, log, context.env);
     const serenityWorkspacesController = SerenityWorkspacesController();
+    const promptAllowanceController = PromptAllowanceController(context);
     const elementsController = ElementsController(context, log, context.env);
     const seoController = SeoController(context, log, context.env);
     const proxyController = ProxyController();
@@ -416,6 +418,7 @@ async function run(request, context) {
       brandSemanticIndexController,
       serenityWorkspacesController,
       promptDeletionsController,
+      promptAllowanceController,
     );
 
     const routeMatch = matchPath(method, suffix, routeHandlers);

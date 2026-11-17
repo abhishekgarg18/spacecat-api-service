@@ -175,6 +175,39 @@ HTTP integration coverage runs against the PostgreSQL/MinIO harness:
 It covers all eight routes, physical JSON storage, permissions, personal favorites,
 concurrent revisions, replay, and atomic stale-batch rejection.
 
+### Prompt Allowance (LLMO-6477)
+
+The contracted prompt cap ("Y" in "X of Y prompts used") is served from a mysticat cache
+(`rpc_abv_get_prompt_allowance`) and refreshed from CLAM (`GET /licenses`, for the licence and
+its configured product arrangement id) and AOS (`GET /product_arrangements/{cpaId}`, for the cap).
+See the [OpenAPI spec](docs/openapi/prompt-allowance-api.yaml).
+
+* `GET /organizations/:organizationId/prompt-allowance` requires LLMO access to the organization
+  and, when FACS is enabled, `llmo/can_view`.
+  It refreshes only when the cache is older than the TTL, using a refresh lease and failure
+  backoff. If a refresh fails, the cached value is returned.
+* `POST /organizations/:organizationId/prompt-allowance/refresh` is admin-only. It skips the TTL,
+  but the lease and backoff still apply. It returns `refreshed` and `reason` with
+  `Cache-Control: no-store`.
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `CLAM_BASE_URL` | unset | CLAM base URL, e.g. `https://clam-stage.adobe.io` |
+| `CLAM_IMS_HOST` | `IMS_HOST` | IMS hostname for the service token |
+| `CLAM_IMS_CLIENT_ID` | unset | IMS client id, also sent as `x-api-key` to CLAM and AOS |
+| `CLAM_IMS_CLIENT_SECRET` | unset | IMS client secret |
+| `CLAM_IMS_CLIENT_CODE` | unset | When set, uses `authorization_code` (`/ims/token/v4`) |
+| `CLAM_IMS_SCOPE` | `system,CLAM_READ` | `client_credentials` scope (`/ims/token/v3`) |
+| `AOS_BASE_URL` | unset | AOS base URL, e.g. `https://aos-stage.adobe.io` |
+| `PROMPT_ALLOWANCE_TTL_SECONDS` | `3600` | Cache freshness |
+| `PROMPT_ALLOWANCE_CLAM_TIMEOUT_MS` | `3000` | CLAM call budget (includes token) |
+| `PROMPT_ALLOWANCE_AOS_TIMEOUT_MS` | `3000` | Shared budget across AOS batches |
+
+If `CLAM_BASE_URL`, the IMS host, the client id or the client secret is missing, the endpoint is
+cache-only (`CLAM_NOT_CONFIGURED`) and returns `status: UNAVAILABLE` when nothing is cached. If
+`AOS_BASE_URL` is missing, a refresh of a licence with a configured product arrangement fails
+with `AOS_NOT_CONFIGURED` and the cached value is kept.
+
 ### Semrush proxy (`/serenity/*`)
 
 Market lists include an `isDefault` flag in project-workspace mode,

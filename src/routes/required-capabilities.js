@@ -169,6 +169,11 @@ export const INTERNAL_ROUTES = [
   // routeRequiredCapabilities under entitlement:create so the Mystique S2S consumer can
   // provision entitlements on the unified onboarding path (SITES-50526).
   'PATCH /organizations/:organizationId/entitlements',
+  // Contracted prompt allowance (CLAM-backed, LLMO-6477). The GET is customer-facing
+  // (FACS llmo/can_view + hasAccess); no S2S consumer needs it yet, so no capability is
+  // granted. The refresh POST is admin only.
+  'GET /organizations/:organizationId/prompt-allowance',
+  'POST /organizations/:organizationId/prompt-allowance/refresh',
   // Feature flags write - admin only, mysticat-backed org config
   'PUT /organizations/:organizationId/feature-flags/:product/:flagName',
   'DELETE /organizations/:organizationId/feature-flags/:product/:flagName',

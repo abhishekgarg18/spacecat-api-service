@@ -442,6 +442,11 @@ describe('getRouteHandlers', () => {
     createSiteEntitlement: () => null,
   };
 
+  const mockPromptAllowanceController = {
+    getByOrganizationId: () => null,
+    refresh: () => null,
+  };
+
   const mockReportsController = {
     createReport: sinon.stub(),
     getAllReportsBySiteId: sinon.stub(),
@@ -839,6 +844,7 @@ describe('getRouteHandlers', () => {
       mockBrandSemanticIndexController,
       mockSerenityWorkspacesController,
       mockPromptDeletionsController,
+      mockPromptAllowanceController,
     );
 
     expect(staticRoutes).to.have.all.keys(
@@ -1654,6 +1660,8 @@ describe('getRouteHandlers', () => {
       'GET /organizations/:organizationId/entitlements',
       'POST /organizations/:organizationId/entitlements',
       'PATCH /organizations/:organizationId/entitlements',
+      'GET /organizations/:organizationId/prompt-allowance',
+      'POST /organizations/:organizationId/prompt-allowance/refresh',
       'POST /sites/:siteId/entitlements',
       'GET /organizations/:organizationId/feature-flags',
       'PUT /organizations/:organizationId/feature-flags/:product/:flagName',
@@ -1851,6 +1859,9 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /organizations/by-ims-org-id/:imsOrgId/slack-config'].paramNames).to.deep.equal(['imsOrgId']);
     expect(dynamicRoutes['GET /organizations/:organizationId/entitlements'].handler).to.equal(mockEntitlementController.getByOrganizationID);
     expect(dynamicRoutes['GET /organizations/:organizationId/entitlements'].paramNames).to.deep.equal(['organizationId']);
+    expect(dynamicRoutes['GET /organizations/:organizationId/prompt-allowance'].handler).to.equal(mockPromptAllowanceController.getByOrganizationId);
+    expect(dynamicRoutes['POST /organizations/:organizationId/prompt-allowance/refresh'].handler).to.equal(mockPromptAllowanceController.refresh);
+    expect(dynamicRoutes['POST /organizations/:organizationId/prompt-allowance/refresh'].paramNames).to.deep.equal(['organizationId']);
     expect(dynamicRoutes['GET /organizations/:organizationId/feature-flags'].handler).to.equal(mockFeatureFlagsController.listByOrganization);
     expect(dynamicRoutes['GET /organizations/:organizationId/feature-flags'].paramNames).to.deep.equal(['organizationId']);
     expect(dynamicRoutes['POST /organizations/:organizationId/entitlements'].handler).to.equal(mockEntitlementController.createEntitlement);
