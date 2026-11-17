@@ -1,3 +1,10 @@
+# [1.962.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.4...v1.962.0) (2026-11-17)
+
+
+### Features
+
+* **offsite:** default Slack offsite runs to v2 briefs with 5 x 8 limits (LLMO-5397) ([#518](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/518)) ([ffaec1a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ffaec1a326851d443593efab7a3be351ca798a28))
+
 ## [1.961.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.961.3...v1.961.4) (2026-11-16)
 
 
