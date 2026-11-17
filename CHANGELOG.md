@@ -1,3 +1,10 @@
+# [1.963.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.962.1...v1.963.0) (2026-11-17)
+
+
+### Features
+
+* add ABV prompt allowance endpoint backed by CLAM (LLMO-6477) ([#418](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/418)) ([2ae5877](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2ae587741374a9ee10de68d6944887ccce6dcb8a)), closes [Adobe-AEM-Sites/mysticat-data-service#208](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/208) [#208](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/208) [#7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/7) [#5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/5) [mysticat#208](https://github.com/mysticat/issues/208)
+
 ## [1.962.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.962.0...v1.962.1) (2026-11-17)
 
 
