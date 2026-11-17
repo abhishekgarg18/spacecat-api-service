@@ -1,3 +1,15 @@
+# [1.965.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.964.0...v1.965.0) (2026-11-17)
+
+
+### Bug Fixes
+
+* match Unicode strategy prompts safely ([#536](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/536)) ([0e666a5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0e666a5e8bf78a24b25ff43876915b3692572667)), closes [Hi#level](https://github.com/Hi/issues/level) [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
+
+### Features
+
+* address Serenity prompt, tag and model routes by Semrush project ID (WP 1 P3 §3.5, LLMO-9084) ([#519](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/519)) ([d06cd06](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d06cd06d2325f69605b58a02e881e7742565e7d1)), closes [#503](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/503) [#444](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/444) [#503](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/503) [#316](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/316) [#523](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/523) [#444](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/444) [#503](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/503)
+
 # [1.964.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.963.0...v1.964.0) (2026-11-17)
 
 
