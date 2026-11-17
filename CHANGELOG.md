@@ -1,3 +1,10 @@
+## [1.966.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.966.0...v1.966.1) (2026-11-17)
+
+
+### Bug Fixes
+
+* **elements:** read untagged KPI headline comparison value (LLMO-9909) ([#525](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/525)) ([c447074](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c447074f024673ab79dea828fca64ce10cabf2a1)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity) [#513](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/513) [#513](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/513)
+
 # [1.966.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.965.1...v1.966.0) (2026-11-17)
 
 
