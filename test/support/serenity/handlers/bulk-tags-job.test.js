@@ -17,6 +17,7 @@ import {
   acceptBulkTags,
   applyBulkTagOperation,
   bulkTagsHandler,
+  handleBulkTagsSubworkspace,
   MAX_BULK_TAG_PROMPT_ID_LENGTH,
   MAX_BULK_TAG_PROMPT_IDS,
   MAX_BULK_TAG_SEARCH_LENGTH,
@@ -1712,5 +1713,30 @@ describe('bulkTagsHandler worker accounting', () => {
     });
     expect(transport.listProjectTags).to.have.callCount(4);
     expect(transport.updatePromptTagsByIds).not.to.have.been.called;
+  });
+});
+
+describe('handleBulkTagsSubworkspace — semrushProjectId (WP 1 §3.5)', () => {
+  it('resolves the named project, not another project of the same location', async () => {
+    const transport = {
+      listProjects: sinon.stub().resolves({
+        items: [{ id: 'other', settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } }],
+      }),
+    };
+    const body = {
+      geoTargetId: 2840,
+      languageCode: 'en',
+      semrushProjectId: 'named',
+      operation: 'assign',
+      tagIds: ['child'],
+      filter: { tagFilterMode: 'faceted-v1' },
+    };
+    let error;
+    try {
+      await handleBulkTagsSubworkspace({}, transport, 'brand', 'org', 'ws', body, 'caller', undefined, { info() {}, warn() {}, error() {} });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).to.include({ status: 404, code: 'marketNotFound' });
   });
 });

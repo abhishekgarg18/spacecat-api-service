@@ -22,7 +22,7 @@ import {
   PUBLISH_OUTCOME, PUBLISH_STATUS, pollProjectPublished, startProjectPublish,
   publishAttemptBaseline,
 } from './publish-status.js';
-import { buildSliceProjectMap, sliceKey } from '../subworkspace-projects.js';
+import { buildSliceProjectMap, projectLookupKey } from '../subworkspace-projects.js';
 import { mapLimit, BULK_CREATE_CONCURRENCY } from './prompts.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
@@ -102,9 +102,20 @@ function assertSlices(rawSlices) {
   return rawSlices;
 }
 
-/** Validate keyed request slices before reserving a key, then canonicalize pairs.
+/**
+ * The `semrushProjectId` a slice is addressed by (WP 1, delivery §3.5), if any.
+ * @param {unknown} raw
+ * @returns {string | undefined}
+ */
+function semrushProjectIdOf(raw) {
+  const value = /** @type {any} */ (raw)?.semrushProjectId;
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** Validate keyed request slices before reserving a key, then canonicalize pairs. A slice
+ * addressed by `semrushProjectId` keeps it, so two projects of one location stay apart.
  * @param {unknown} rawSlices
- * @returns {Array<{geoTargetId: number, languageCode: string}>}
+ * @returns {Array<{geoTargetId: number, languageCode: string, semrushProjectId?: string}>}
  */
 export function normalizeFinalizeSlices(rawSlices) {
   const normalized = assertSlices(rawSlices).map((raw) => {
@@ -112,10 +123,16 @@ export function normalizeFinalizeSlices(rawSlices) {
     if (!slice) {
       throw new ErrorWithStatusCode('geoTargetId and languageCode are required', 400);
     }
-    return slice;
+    const semrushProjectId = semrushProjectIdOf(raw);
+    return semrushProjectId ? { ...slice, semrushProjectId } : slice;
   });
   const pairs = new Map(normalized.map((slice) => [
-    sliceKey(slice.geoTargetId, slice.languageCode), slice,
+    projectLookupKey(
+      slice.geoTargetId,
+      slice.languageCode,
+      /** @type {any} */ (slice).semrushProjectId,
+    ),
+    slice,
   ]));
   return [...pairs.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, slice]) => slice);
 }
@@ -248,7 +265,8 @@ export async function finalizeProjectPublish(
  * array (already capped at {@link MAX_FINALIZE_SLICES}, but still sizable)
  * drive that many concurrent upstream requests with no ceiling.
  * @param {Array<unknown>} rawSlices
- * @param {(slice: { geoTargetId: number, languageCode: string }) =>
+ * @param {(slice: { geoTargetId: number, languageCode: string },
+ *   semrushProjectId?: string) =>
  *   (string | undefined)} resolveProjectId
  * @param {SerenityTransport} transport
  * @param {string} semrushWorkspaceId
@@ -274,7 +292,7 @@ async function resolveAndFinalizeSlices(
         error: 'geoTargetId and languageCode are required',
       };
     }
-    const projectId = resolveProjectId(slice);
+    const projectId = resolveProjectId(slice, semrushProjectIdOf(raw));
     if (!projectId) {
       return {
         ...slice,
@@ -363,8 +381,10 @@ export async function handleFinalizePromptsSubworkspace(
 
   const slices = await resolveAndFinalizeSlices(
     rawSlices,
-    (slice) => {
-      const project = projectsBySlice.get(sliceKey(slice.geoTargetId, slice.languageCode));
+    (slice, semrushProjectId) => {
+      const project = projectsBySlice.get(
+        projectLookupKey(slice.geoTargetId, slice.languageCode, semrushProjectId),
+      );
       return project ? String(project.id) : undefined;
     },
     transport,

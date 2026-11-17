@@ -30,9 +30,11 @@ import {
   listLiveProjectRows,
   listWorkspaceProjectsById,
   locationRouteDeprecatedResponse,
+  MAX_TARGET_PROJECTS,
   parseUpdateProjectBody,
   projectJobNotFoundResponse,
   projectNotFoundResponse,
+  readProjectAddressing,
   recordProjectSiteAndWorkspace,
   releaseCreateProjectOperation,
   toProjectDto,
@@ -737,6 +739,45 @@ describe('serenity project routes support (WP 1, LLMO-9084)', () => {
       expect(markable.save).to.have.been.calledOnce;
       await completeCreateProjectOperation(markable, {});
       await releaseCreateProjectOperation(broken);
+    });
+  });
+
+  describe('readProjectAddressing (delivery §3.5)', () => {
+    it('reads the project form with distinct, lowercased IDs', () => {
+      expect(readProjectAddressing([
+        { semrushProjectId: 'AbC' }, { semrushProjectId: 'abc' }, { semrushProjectId: 'def' },
+      ])).to.deep.equal({ form: 'project', ids: ['abc', 'def'] });
+    });
+
+    it('reads the location form, also when only one field of the pair is sent', () => {
+      expect(readProjectAddressing([{ geoTargetId: 2840 }, {}]))
+        .to.deep.equal({ form: 'location', ids: [] });
+      expect(readProjectAddressing([{ languageCode: 'en' }]))
+        .to.deep.equal({ form: 'location', ids: [] });
+    });
+
+    it('reads neither form for no sources, empty sources and non-objects', () => {
+      expect(readProjectAddressing([])).to.deep.equal({ form: 'none', ids: [] });
+      expect(readProjectAddressing([{}, null, 'x'])).to.deep.equal({ form: 'none', ids: [] });
+    });
+
+    it('refuses both forms in one source, mixed sources and malformed IDs', () => {
+      expect(readProjectAddressing([{ semrushProjectId: 'a', languageCode: 'en' }]))
+        .to.have.property('error').that.matches(/not both/);
+      expect(readProjectAddressing([{ semrushProjectId: 'a' }, { geoTargetId: 1 }]))
+        .to.have.property('error').that.matches(/every item/);
+      expect(readProjectAddressing([{ semrushProjectId: 'a' }, {}]))
+        .to.have.property('error').that.matches(/every item/);
+      [null, 7, '', '   ', ' abc', 'abc ', 'x'.repeat(257)].forEach((value) => {
+        expect(readProjectAddressing([{ semrushProjectId: value }]), String(value))
+          .to.have.property('error').that.matches(/1 to 256/);
+      });
+      expect(readProjectAddressing([{ semrushProjectId: 'x'.repeat(256) }]))
+        .to.have.property('form', 'project');
+    });
+
+    it('caps target projects at 50', () => {
+      expect(MAX_TARGET_PROJECTS).to.equal(50);
     });
   });
 });

@@ -211,6 +211,22 @@ AiVisibilityUnscopedQueryError:
   headers:
     X-Error:
       $ref: './headers.yaml#/xError'
+'400-serenity-multi-project-write':
+  description: |
+    Invalid request (`SerenityErrorResponse`). Besides the route's own validation errors
+    (`invalidRequest`), WP 1 (P3, LLMO-9084): an item that sends both `semrushProjectId` and the
+    location pair, or items that use different forms, get `invalidRequest`; more than 50 distinct
+    `semrushProjectId` values get `tooManyTargetProjects`, checked before any project lookup or
+    Semrush call.
+  headers:
+    X-Error:
+      $ref: './headers.yaml#/xError'
+  content:
+    application/json:
+      schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      examples:
+        tooManyTargetProjects: { $ref: './examples.yaml#/SerenityErrorTooManyTargetProjects' }
+        mixedAddressing: { $ref: './examples.yaml#/SerenityErrorMixedAddressing' }
 '404-serenity-project-not-found':
   description: |
     WP 1 (P3). `projectNotFound` (`SerenityErrorResponse`): the ID is
@@ -249,10 +265,9 @@ AiVisibilityUnscopedQueryError:
   description: |
     WP 1 (P3). `locationRouteDeprecated` (status and code decided, O2). Returned only to
     organizations on `serenity_v2`, for every `…/serenity/markets` route (list, create, detail,
-    delete, default, starter generation and the generation-job routes). Planned, not returned
-    yet: the same answer for a prompt, tag or model request that addresses a project by
-    `geoTargetId` + `languageCode` instead of `semrushProjectId`, whether one or several projects
-    match; it ships with the `semrushProjectId` form of those routes.
+    delete, default, starter generation and the generation-job routes), and for a prompt, tag or
+    model request that addresses a project by `geoTargetId` + `languageCode` instead of
+    `semrushProjectId`, whether one or several projects match.
     `details.replacement` names the project route to use; the caller is logged. It is returned
     after authentication and the organization and brand checks, so it never tells a caller
     without access whether an organization is on `serenity_v2`. Organizations without

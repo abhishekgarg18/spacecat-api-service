@@ -1377,7 +1377,14 @@ export async function handleListTagsSubworkspace(transport, workspaceId, query, 
       400,
     );
   }
-  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  const project = await resolveProject(
+    transport,
+    workspaceId,
+    geoTargetId,
+    languageCode,
+    log,
+    query?.semrushProjectId,
+  );
   if (!project) {
     return { items: [] };
   }
@@ -1475,7 +1482,14 @@ export async function handleListModelsSubworkspace(transport, workspaceId, query
       400,
     );
   }
-  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  const project = await resolveProject(
+    transport,
+    workspaceId,
+    geoTargetId,
+    languageCode,
+    log,
+    query?.semrushProjectId,
+  );
   if (!project) {
     return { items: [] };
   }
@@ -1523,7 +1537,14 @@ export async function handleUpdateModelsSubworkspace(
     throw new ErrorWithStatusCode(`modelIds must not exceed ${MAX_MODEL_IDS} entries`, 400);
   }
 
-  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  const project = await resolveProject(
+    transport,
+    workspaceId,
+    geoTargetId,
+    languageCode,
+    log,
+    body?.semrushProjectId,
+  );
   if (!project) {
     throw new ErrorWithStatusCode('Market not found for this brand', 404);
   }

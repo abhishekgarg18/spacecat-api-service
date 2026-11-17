@@ -23,6 +23,8 @@ import {
   resolveProject,
   buildSliceProjectMap,
   sliceKey,
+  projectIdKey,
+  projectLookupKey,
 } from '../../../src/support/serenity/subworkspace-projects.js';
 
 use(chaiAsPromised);
@@ -271,6 +273,44 @@ describe('subworkspace-projects', () => {
     });
   });
 
+  describe('addressing by semrushProjectId (WP 1 §3.5)', () => {
+    const duplicates = () => ({
+      listProjects: sinon.stub().resolves({
+        items: [
+          project({ id: 'Older', createdAt: '2026-06-01T00:00:00Z' }),
+          project({ id: 'newer', createdAt: '2026-06-10T00:00:00Z' }),
+        ],
+      }),
+    });
+
+    it('resolveProject returns the project with that ID, not the oldest of its slice', async () => {
+      const alert = sinon.spy();
+      const p = await resolveProject(duplicates(), WS, 2276, 'de', { error: alert }, 'NEWER');
+      expect(p.id).to.equal('newer');
+      expect(alert).to.not.have.been.called;
+    });
+
+    it('resolveProject returns null for an ID the workspace does not list', async () => {
+      expect(await resolveProject(duplicates(), WS, 2276, 'de', log, 'gone')).to.equal(null);
+    });
+
+    it('resolveProject falls back to the slice when no ID is sent', async () => {
+      expect((await resolveProject(duplicates(), WS, 2276, 'de', log, '')).id).to.equal('Older');
+    });
+
+    it('buildSliceProjectMap also keys each addressable project by its ID', async () => {
+      const map = await buildSliceProjectMap(duplicates(), WS, log);
+      expect(map.get(projectLookupKey(2276, 'de', 'NEWER')).id).to.equal('newer');
+      expect(map.get(projectIdKey('older')).id).to.equal('Older');
+      expect(map.get(projectLookupKey(2276, 'de')).id).to.equal('Older');
+      expect(map.get(projectLookupKey(2276, 'de', 42))).to.equal(map.get(sliceKey(2276, 'de')));
+    });
+
+    it('an ID key never collides with a slice key', () => {
+      expect(projectIdKey('2276:de')).to.not.equal(sliceKey(2276, 'de'));
+    });
+  });
+
   describe('resolveProject', () => {
     it('returns the matching project for a slice', async () => {
       const transport = {
@@ -375,7 +415,8 @@ describe('subworkspace-projects', () => {
         }),
       };
       const map = await buildSliceProjectMap(transport, WS, log);
-      expect(map.size).to.equal(0);
+      // No slice key; the project stays addressable by its ID only.
+      expect([...map.keys()]).to.deep.equal([projectIdKey('bad')]);
     });
 
     it('keeps the oldest on a duplicate slice and alerts', async () => {

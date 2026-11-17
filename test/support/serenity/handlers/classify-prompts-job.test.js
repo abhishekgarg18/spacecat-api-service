@@ -390,6 +390,32 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       expect(dataAccess.BrandSemrushProject.allByBrandId).to.not.have.been.called;
     });
 
+    it('a prompt addressed by semrushProjectId goes to that project, not the oldest of its location (WP 1 §3.5)', async () => {
+      const intentByTextMap = new Map([['great product', 'Task']]);
+      transport.listProjects.resolves({
+        items: ['proj-sw-1', 'proj-sw-2'].map((id) => ({
+          id, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } },
+        })),
+      });
+      const { classifyPromptsHandler } = await load({
+        intentByTextMap, createAndEnqueueJobStub: sandbox.stub(), transport,
+      });
+      const job = makeJob({
+        mode: 'create',
+        authMode: 'subworkspace',
+        brandId: 'brand-1',
+        semrushWorkspaceId: WORKSPACE,
+        prompts: [{
+          text: 'great product', geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'PROJ-SW-2', tagIds: [TAG_IDS.categoryRunningShoes],
+        }],
+      });
+
+      const result = await classifyPromptsHandler({ env: {}, log: fakeLog(), dataAccess: dataAccessFor([]) }, job, 'token');
+
+      expect(result.created).to.have.lengthOf(1);
+      expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-sw-2');
+    });
+
     it('skips a prompt whose slice has no matching project in the live listing', async () => {
       const intentByTextMap = new Map([['great product', 'Task']]);
       const createAndEnqueueJobStub = sandbox.stub();
@@ -985,6 +1011,44 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         expect(result.failed[0].details).to.deep.equal(details);
         expect(result.outcome).to.equal('PARTIAL_FAILURE');
         expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+      });
+
+      it('resolves manual and CSV imports addressed by semrushProjectId by ID (WP 1 §3.5)', async () => {
+        const twoProjects = {
+          items: ['proj-1', 'proj-2'].map((id) => ({
+            id, settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } },
+          })),
+        };
+        const twoProjectContext = () => {
+          const context = oneProjectContext();
+          transport.listProjects.resolves(twoProjects);
+          return context;
+        };
+        let handler = await loadPromptImportHandler({ promptIndex: new Map([['proj-2', new Map()]]) });
+        await handler.classifyPromptsHandler(
+          twoProjectContext(),
+          durableJob([{ ...onePrompt()[0], semrushProjectId: 'proj-2' }]),
+          'token',
+        );
+        expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-2');
+
+        transport.publishProject.resetHistory();
+        const loadPromptImportCsv = sinon.stub().resolves([{
+          text: 'first prompt', geoTargetId: 2840, languageCode: 'en', category: '', subcategory: '', tags: '', rowNumber: 2,
+        }]);
+        handler = await loadPromptImportHandler({
+          promptIndex: new Map([['proj-2', new Map()]]),
+          loadPromptImportCsv,
+          resolveCsvPromptTags: sinon.stub().resolves([]),
+        });
+        const job = makeJob({
+          ...durableJob([]).getMetadata(),
+          input: {
+            kind: 'csv', geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'proj-2',
+          },
+        });
+        await handler.classifyPromptsHandler(twoProjectContext(), job, 'token');
+        expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-2');
       });
 
       it('starts and confirms async publish for staged writes', async () => {

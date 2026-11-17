@@ -1586,6 +1586,83 @@ describe('serenity prompt import support', () => {
     expect(createAndEnqueueJob.firstCall.args[1].queueUrl).to.equal(MARKET_QUEUE_URL);
   });
 
+  it('stores the semrushProjectId of a CSV import and keys idempotency on it (WP 1 §3.5)', async () => {
+    function PutObjectCommand(input) {
+      this.input = input;
+    }
+    function DeleteObjectCommand(input) {
+      this.input = input;
+    }
+    const entry = makeIdempotencyEntry();
+    const send = sinon.stub().resolves();
+    let activeEntry = null;
+    let acceptedJob = null;
+    const context = {
+      log: fakeLog(),
+      env: { SERENITY_MARKET_JOBS_QUEUE_URL: MARKET_QUEUE_URL },
+      dataAccess: {
+        IdempotencyKey: {
+          findActiveKey: sinon.stub().callsFake(async () => activeEntry),
+          create: sinon.stub().callsFake(async () => {
+            activeEntry = entry;
+            return entry;
+          }),
+        },
+        AsyncJob: {
+          findById: sinon.stub().callsFake(async () => acceptedJob),
+        },
+      },
+      s3: {
+        s3Client: { send },
+        s3Bucket: 'bucket',
+        PutObjectCommand,
+        DeleteObjectCommand,
+      },
+    };
+    createAndEnqueueJob.callsFake(async (ctx, args) => {
+      acceptedJob = {
+        getId: () => args.jobId,
+        getStatus: () => 'IN_PROGRESS',
+        getMetadata: () => args.metadata,
+      };
+      return acceptedJob;
+    });
+    const request = {
+      context,
+      orgId: ORG,
+      brandId: BRAND,
+      workspaceId: WORKSPACE,
+      parentWorkspaceId: WORKSPACE,
+      authMode: 'flat',
+      callerId: 'user@example.com',
+      originValue: 'human',
+      idempotencyKey: 'csv-1',
+      promiseToken: { promise_token: 'promise-token' },
+      promisePair: 'semrush',
+      input: {
+        kind: 'csv',
+        csv: 'prompt,category\nWhat is Adobe?,Brand',
+        geoTargetId: 2840,
+        languageCode: 'en',
+        semrushProjectId: 'project-a',
+      },
+    };
+
+    await acceptPromptImport(request);
+    await expect(acceptPromptImport({
+      ...request,
+      input: {
+        ...request.input,
+        semrushProjectId: 'project-b',
+      },
+    })).to.be.rejectedWith(/reused with a different prompt import request/);
+
+    expect(createAndEnqueueJob).to.have.been.calledOnce;
+    expect(createAndEnqueueJob.firstCall.args[1].metadata.input).to.include({
+      kind: 'csv', geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'project-a',
+    });
+  });
+
   it('resolves CSV categories, subcategories, and tag paths to persisted ids', async () => {
     const ensureDimensionRoots = sinon.stub().resolves(new Map([
       ['category', 'category-root'],

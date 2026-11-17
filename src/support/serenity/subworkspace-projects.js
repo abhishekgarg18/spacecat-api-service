@@ -235,6 +235,28 @@ export function sliceKey(geoTargetId, languageCode) {
 }
 
 /**
+ * Key of a project addressed by its Semrush project ID (WP 1, delivery §3.5) in the map
+ * buildSliceProjectMap returns. It cannot collide with a slice key, which has no `#`.
+ * @param {string} semrushProjectId
+ */
+export function projectIdKey(semrushProjectId) {
+  return `#${String(semrushProjectId).toLowerCase()}`;
+}
+
+/**
+ * The map key of one addressed input: its project ID when it sends `semrushProjectId`,
+ * otherwise its slice.
+ * @param {unknown} geoTargetId
+ * @param {unknown} languageCode
+ * @param {unknown} [semrushProjectId]
+ */
+export function projectLookupKey(geoTargetId, languageCode, semrushProjectId) {
+  return typeof semrushProjectId === 'string' && hasText(semrushProjectId)
+    ? projectIdKey(semrushProjectId)
+    : sliceKey(geoTargetId, languageCode);
+}
+
+/**
  * Lists a subworkspace's projects ONCE and returns a `"geo:lang" → project`
  * Map, applying the same deterministic oldest-wins rule as resolveProject
  * when a slice has duplicate projects (design §7). Bulk write handlers (create
@@ -247,6 +269,11 @@ export async function buildSliceProjectMap(transport, workspaceId, log) {
   const items = await listAllProjects(transport, workspaceId);
   const map = new Map();
   for (const p of items) {
+    // By ID first: a project addressed by `semrushProjectId` needs no slice in Semrush,
+    // as on the single-project routes.
+    if (hasText(p?.id)) {
+      map.set(projectIdKey(p.id), p);
+    }
     const geo = geoOf(p);
     const lang = langOf(p);
     if (geo === null || lang === null) {
@@ -278,11 +305,29 @@ export async function buildSliceProjectMap(transport, workspaceId, log) {
  * deterministic duplicate-slice rule (design §7): if more than one project
  * matches the slice, the OLDEST (`created_at`) wins and an error-level alert
  * is logged. Returns the raw project (so callers get `id`, `publish_status`,
- * settings) or null when no project matches.
+ * settings) or null when no project matches. A request addressed by `semrushProjectId`
+ * (WP 1, delivery §3.5) passes it, and the project with that ID is returned instead,
+ * whatever its slice: no path chooses among projects by location.
  * @param {SerenityTransport} transport
+ * @param {any} workspaceId
+ * @param {any} geoTargetId
+ * @param {any} languageCode
+ * @param {any} [log]
+ * @param {unknown} [semrushProjectId]
  */
-export async function resolveProject(transport, workspaceId, geoTargetId, languageCode, log) {
+export async function resolveProject(
+  transport,
+  workspaceId,
+  geoTargetId,
+  languageCode,
+  log,
+  semrushProjectId,
+) {
   const items = await listAllProjects(transport, workspaceId);
+  if (typeof semrushProjectId === 'string' && hasText(semrushProjectId)) {
+    const wanted = semrushProjectId.toLowerCase();
+    return items.find((p) => hasText(p?.id) && String(p.id).toLowerCase() === wanted) ?? null;
+  }
   const wantLang = hasText(languageCode) ? String(languageCode).toLowerCase() : null;
   const matches = items.filter(
     (p) => geoOf(p) === Number(geoTargetId) && langOf(p) === wantLang,

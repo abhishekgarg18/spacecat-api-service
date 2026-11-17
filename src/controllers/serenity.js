@@ -222,16 +222,19 @@ import {
   defaultProjectName,
   fieldErrorResponse,
   findLiveProjectRow,
+  findLiveProjectRows,
   isDefaultProject,
   isProjectIdParam,
   isSiteLinkedToBrand,
   listLiveProjectRows,
   listWorkspaceProjectsById,
   locationRouteDeprecatedResponse,
+  MAX_TARGET_PROJECTS,
   parseUpdateProjectBody,
   projectJobNotFoundResponse,
   projectMappingReconciliationBody,
   projectNotFoundResponse,
+  readProjectAddressing,
   recordProjectSiteAndWorkspace,
   releaseCreateProjectOperation,
   toProjectDto,
@@ -441,6 +444,51 @@ function extractQuery(context) {
     } catch { /* fall through to empty */ }
   }
   return {};
+}
+
+/**
+ * A copy of one addressed object (query, body or item) whose `semrushProjectId` is a checked
+ * project of the request (WP 1, delivery §3.5), with that project's location and language
+ * from its mapping row. The handlers then select the project by `semrushProjectId`; the pair
+ * only feeds their existing validation and response fields. Other objects are returned as is.
+ * @template T
+ * @param {T} source
+ * @param {Array<any>} [rows] - the live mapping rows `authorize` checked.
+ * @returns {T}
+ */
+function withProjectLocation(source, rows = []) {
+  const id = /** @type {any} */ (source)?.semrushProjectId;
+  if (typeof id !== 'string') {
+    return source;
+  }
+  const row = rows.find((r) => r.semrush_project_id === id.toLowerCase());
+  if (!row) {
+    return source;
+  }
+  return {
+    ...source,
+    semrushProjectId: row.semrush_project_id,
+    geoTargetId: Number(row.semrush_location_id),
+    languageCode: String(row.language).toLowerCase(),
+  };
+}
+
+/**
+ * The same as withProjectLocation for each item of `body[field]`, when it is an array.
+ * @param {any} body
+ * @param {string} field
+ * @param {Array<any>} [rows]
+ */
+function withItemsProjectLocation(body, field, rows = []) {
+  if (!Array.isArray(body?.[field]) || rows.length === 0) {
+    return body;
+  }
+  return { ...body, [field]: body[field].map((item) => withProjectLocation(item, rows)) };
+}
+
+/** @param {any} value */
+function itemsOf(value) {
+  return Array.isArray(value) ? value : [];
 }
 
 function parsedQuery(context) {
@@ -987,6 +1035,15 @@ function SerenityController(context, log, env) {
    *   `projectNotFound`, with no Semrush call and no write (WP 1, delivery §3.3).
    * @param {boolean} [options.listingProjects=false] - The project list: a brand without a
    *   sub-workspace or without projects resolves `{ noProjects: true }` (delivery §3.8).
+   * @param {Array<unknown>} [options.addressedBy] - A route addressed by `semrushProjectId` or
+   *   by location (WP 1, delivery §3.5): the query, the body, or the items that each name a
+   *   project. Both forms, mixed forms or a malformed ID get 400 `invalidRequest`; more than
+   *   MAX_TARGET_PROJECTS distinct IDs 400 `tooManyTargetProjects`; an ID that is not a live
+   *   project of the path brand the one 404 `projectNotFound`. For an organization on
+   *   `serenity_v2` the location form gets 410 `locationRouteDeprecated`, and a request with
+   *   neither form 400 unless `projectAddressOptional`.
+   * @param {boolean} [options.projectAddressOptional=false] - The route also answers without
+   *   any project (`GET /models`: the workspace catalog).
    */
   async function authorize(ctx, {
     requireLlmoWrite = false, workspaceLifecycle = false, bindingWrite = false,
@@ -999,6 +1056,8 @@ function SerenityController(context, log, env) {
     locationRoute = false,
     project = false,
     listingProjects = false,
+    addressedBy,
+    projectAddressOptional = false,
   } = {}) {
     const spaceCatId = ctx?.params?.spaceCatId;
     const brandId = ctx?.params?.brandId;
@@ -1094,9 +1153,59 @@ function SerenityController(context, log, env) {
     if (!serenityActive) {
       return { error: notFound('Serenity is not active for this brand') };
     }
+    let addressing;
+    if (addressedBy) {
+      addressing = readProjectAddressing(addressedBy);
+      if ('error' in addressing) {
+        return {
+          error: createResponse({
+            error: ERROR_CODES.INVALID_REQUEST, message: addressing.error,
+          }, 400),
+        };
+      }
+      // Counted before any project lookup or Semrush call.
+      if (addressing.ids.length > MAX_TARGET_PROJECTS) {
+        return {
+          error: createResponse({
+            error: ERROR_CODES.TOO_MANY_TARGET_PROJECTS,
+            message: `A request may target at most ${MAX_TARGET_PROJECTS} projects`,
+          }, 400),
+        };
+      }
+    }
+    const locationAddressed = locationRoute || addressing?.form === 'location';
+    const unaddressed = addressing?.form === 'none' && !projectAddressOptional;
     // After the organization, brand and capability checks, so the answer never tells a caller
-    // without access whether an organization is on serenity_v2. An unreadable flag throws 503.
-    if (locationRoute && await isSerenityV2ActiveForOrg(ctx, spaceCatId, log)) {
+    // without access whether an organization is on serenity_v2. On the `…/markets` routes an
+    // unreadable flag throws 503. On a prompt, tag or model route addressed by location (or not
+    // at all) it counts as off, so an organization without serenity_v2 never gets a new 503:
+    // the location form keeps working.
+    let serenityV2Org = false;
+    if (locationRoute) {
+      serenityV2Org = await isSerenityV2ActiveForOrg(ctx, spaceCatId, log);
+    } else if (locationAddressed || unaddressed) {
+      try {
+        serenityV2Org = await isSerenityV2ActiveForOrg(ctx, spaceCatId, log);
+      } catch (e) {
+        if (!(e instanceof ErrorWithStatusCode) || e.status !== 503) {
+          throw e;
+        }
+        log.warn('serenity.projectAddressing.flagUnreadable', {
+          method: ctx?.pathInfo?.method,
+          path: ctx?.pathInfo?.suffix,
+          spaceCatId,
+          brandUuid,
+        });
+      }
+    }
+    if (serenityV2Org && unaddressed) {
+      return {
+        error: createResponse({
+          error: ERROR_CODES.INVALID_REQUEST, message: 'semrushProjectId is required',
+        }, 400),
+      };
+    }
+    if (serenityV2Org) {
       log.warn('serenity: location-addressed route refused for a serenity_v2 organization', {
         method: ctx?.pathInfo?.method,
         path: ctx?.pathInfo?.suffix,
@@ -1110,6 +1219,7 @@ function SerenityController(context, log, env) {
       return { organization, brand, brandUuid };
     }
     let projectRow;
+    let projectRows = [];
     if (project) {
       const { serenityProjectId } = ctx.params;
       projectRow = isProjectIdParam(serenityProjectId)
@@ -1118,6 +1228,14 @@ function SerenityController(context, log, env) {
       if (!projectRow) {
         return { error: projectNotFoundResponse() };
       }
+      projectRows = [projectRow];
+    } else if (addressing?.form === 'project') {
+      // Every named project is checked, in one read, before any Semrush call or write.
+      const rowsById = await findLiveProjectRows(postgrestClient, brandUuid, addressing.ids, log);
+      if (addressing.ids.some((id) => !rowsById.has(id))) {
+        return { error: projectNotFoundResponse() };
+      }
+      projectRows = addressing.ids.map((id) => rowsById.get(id));
     }
     let polledJob;
     if (pollingJob || generationJob) {
@@ -1179,23 +1297,30 @@ function SerenityController(context, log, env) {
       const selectedSlices = [...new Map(validSlices.map((entry) => [
         `${entry.geoTargetId}:${entry.languageCode}`, entry,
       ])).values()];
-      const resolveSlice = (selected = slice) => resolveBrandWorkspace(ctx, spaceCatId, brandUuid, {
+      const byProject = projectRows.length > 0;
+      const resolveTarget = (selected, row) => resolveBrandWorkspace(ctx, spaceCatId, brandUuid, {
         allowUnprovisioned: workspaceLifecycle,
-        ...(project && !generationJob ? { projectId: projectRow.semrush_project_id } : {}),
+        ...(row && !generationJob ? { projectId: row.semrush_project_id } : {}),
         ...(pollingJob || generationJob ? {
           workspaceId: jobMetadata.workspaceId ?? jobMetadata.semrushWorkspaceId,
           projectId: jobMetadata.projectId,
         } : {}),
-        geoTargetId: creatingMarket || project || listingProjects
-          ? undefined : selected.geoTargetId,
-        languageCode: creatingMarket || project || listingProjects
-          ? undefined : selected.languageCode,
+        geoTargetId: creatingMarket || byProject || listingProjects
+          ? undefined : (selected ?? slice).geoTargetId,
+        languageCode: creatingMarket || byProject || listingProjects
+          ? undefined : (selected ?? slice).languageCode,
         log,
         ...(requireLlmoWrite || bindingWrite ? { bypassCache: true } : {}),
       });
-      resolved = await resolveSlice(selectedSlices[0]);
-      if (resolved.serenityV2 && selectedSlices.length > 1) {
-        const remaining = await Promise.all(selectedSlices.slice(1).map(resolveSlice));
+      // A request addressed by project resolves each project's workspace from its row;
+      // otherwise each requested slice resolves its own.
+      const targets = byProject
+        ? projectRows.map((row) => [undefined, row])
+        : (selectedSlices.length ? selectedSlices : [undefined]).map((s) => [s, undefined]);
+      resolved = await resolveTarget(targets[0][0], targets[0][1]);
+      if (resolved.serenityV2 && targets.length > 1) {
+        const remaining = await Promise.all(targets.slice(1)
+          .map(([selected, row]) => resolveTarget(selected, row)));
         if (remaining.some((target) => target.workspaceId !== resolved.workspaceId)) {
           throw new ErrorWithStatusCode('All requested slices must use the same project workspace', 409);
         }
@@ -1203,7 +1328,7 @@ function SerenityController(context, log, env) {
     } catch (e) {
       const noWorkspace = e instanceof BrandNotProvisionedError
         || (e instanceof ErrorWithStatusCode && e.code === 'PROJECT_WORKSPACE_NOT_FOUND');
-      if (project && noWorkspace) {
+      if (projectRows.length > 0 && noWorkspace) {
         return { error: projectNotFoundResponse() };
       }
       if (listingProjects && noWorkspace) {
@@ -1254,11 +1379,11 @@ function SerenityController(context, log, env) {
         ),
       };
     }
-    if (projectRow && hasText(projectRow.semrush_workspace_id ?? '')
-      && String(projectRow.semrush_workspace_id).toLowerCase()
-        !== String(workspaceId).toLowerCase()) {
+    const foreignRow = projectRows.find((row) => hasText(row.semrush_workspace_id ?? '')
+      && String(row.semrush_workspace_id).toLowerCase() !== String(workspaceId).toLowerCase());
+    if (foreignRow) {
       log.warn('serenity: project row workspace differs from the resolved workspace', {
-        spaceCatId, brandUuid, semrushProjectId: projectRow.semrush_project_id,
+        spaceCatId, brandUuid, semrushProjectId: foreignRow.semrush_project_id,
       });
       return { error: projectNotFoundResponse() };
     }
@@ -1269,6 +1394,7 @@ function SerenityController(context, log, env) {
       job: polledJob,
       organization,
       projectRow,
+      projectRows,
       brandName: brand.name,
       brandUuid,
       siteId: brand.baseSiteId,
@@ -1385,7 +1511,7 @@ function SerenityController(context, log, env) {
     let auth;
     try {
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { addressedBy: [parsedQuery(ctx)] });
       if (auth.error) {
         return auth.error;
       }
@@ -1393,7 +1519,7 @@ function SerenityController(context, log, env) {
       const result = await handleListPromptsSubworkspace(
         transport,
         auth.workspaceId,
-        parsedQuery(ctx),
+        withProjectLocation(parsedQuery(ctx), auth.projectRows),
         log,
       );
       return createResponse(result, 200);
@@ -1405,7 +1531,19 @@ function SerenityController(context, log, env) {
   const createPrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, marketSlices: ctx.data?.prompts });
+      const csvRequest = ctx.multipartFormData
+        && Object.prototype.hasOwnProperty.call(ctx.multipartFormData, 'file');
+      auth = await authorize(ctx, {
+        requireLlmoWrite: true,
+        marketSlices: ctx.data?.prompts,
+        addressedBy: csvRequest
+          ? [{
+            semrushProjectId: ctx.multipartFormData.semrushProjectId,
+            geoTargetId: ctx.multipartFormData.geoTargetId,
+            languageCode: ctx.multipartFormData.languageCode,
+          }]
+          : itemsOf(ctx.data?.prompts),
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -1413,7 +1551,7 @@ function SerenityController(context, log, env) {
       // `Idempotency-Key`, and the legacy `async: true` flag are the explicit
       // asynchronous entry points; existing JSON callers without them retain the
       // synchronous contract.
-      const body = ctx.data || {};
+      const body = withItemsProjectLocation(ctx.data || {}, 'prompts', auth.projectRows);
       // Deliberately diverges from the v2/Postgres path's `deriveV2PromptOrigin`
       // (prompts-storage.js), which reuses this SAME `isServicePrincipal`
       // classifier but then honours a service principal's declared body
@@ -1429,8 +1567,8 @@ function SerenityController(context, log, env) {
         ? ORIGIN_VALUE.AI
         : ORIGIN_VALUE.HUMAN;
       const idempotencyKey = headerValue(ctx?.pathInfo?.headers, 'idempotency-key');
-      const multipart = ctx.multipartFormData;
-      const isCsvImport = multipart && Object.prototype.hasOwnProperty.call(multipart, 'file');
+      const multipart = withProjectLocation(ctx.multipartFormData, auth.projectRows);
+      const isCsvImport = csvRequest;
       const asyncRequested = validateAsync(body);
       const durableImportRequested = isCsvImport || hasText(idempotencyKey);
       let durableImportEnabled = false;
@@ -1449,6 +1587,7 @@ function SerenityController(context, log, env) {
         }
       }
       if ((durableImportRequested && durableImportEnabled) || asyncRequested) {
+        /** @type {any} */
         let input;
         if (isCsvImport) {
           const csv = String(multipart.file ?? '');
@@ -1474,7 +1613,12 @@ function SerenityController(context, log, env) {
           }
           await parsePromptCsv(csv, geoTargetId, languageCode);
           input = {
-            kind: 'csv', csv, geoTargetId, languageCode,
+            kind: 'csv',
+            csv,
+            geoTargetId,
+            languageCode,
+            ...(typeof multipart.semrushProjectId === 'string'
+              ? { semrushProjectId: multipart.semrushProjectId } : {}),
           };
         } else {
           const prompts = Array.isArray(body.prompts) ? body.prompts : [];
@@ -1575,7 +1719,7 @@ function SerenityController(context, log, env) {
       const result = await handleCreatePromptsSubworkspace(
         transport,
         /** @type {string} */ (auth.workspaceId),
-        ctx.data || {},
+        body,
         log,
         classifyPromptType,
         ctx.env,
@@ -1681,10 +1825,15 @@ function SerenityController(context, log, env) {
   const finalizePrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true, marketSlices: ctx.data?.slices });
+      auth = await authorize(ctx, {
+        requireLlmoWrite: true,
+        marketSlices: ctx.data?.slices,
+        addressedBy: itemsOf(ctx.data?.slices),
+      });
       if (auth.error) {
         return auth.error;
       }
+      const body = withItemsProjectLocation(ctx.data || {}, 'slices', auth.projectRows);
       const imsToken = await resolveSemrushImsToken(ctx);
       const transport = await buildTransport(ctx, imsToken);
       const idempotencyKey = headerValue(ctx?.pathInfo?.headers, 'idempotency-key');
@@ -1700,13 +1849,13 @@ function SerenityController(context, log, env) {
           workspaceId,
           callerId: resolveCallerId(ctx),
           idempotencyKey,
-          slices: ctx.data?.slices,
+          slices: body.slices,
         });
       }
       const result = await handleFinalizePromptsSubworkspace(
         transport,
         /** @type {string} */ (auth.workspaceId),
-        ctx.data || {},
+        body,
         log,
         { finalizeProject },
       );
@@ -1723,7 +1872,7 @@ function SerenityController(context, log, env) {
       if (!hasText(semrushPromptId)) {
         throw new ErrorWithStatusCode('Missing semrushPromptId', 400);
       }
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, addressedBy: [ctx.data || {}] });
       if (auth.error) {
         return auth.error;
       }
@@ -1741,7 +1890,7 @@ function SerenityController(context, log, env) {
         transport,
         auth.workspaceId,
         semrushPromptId,
-        ctx.data || {},
+        withProjectLocation(ctx.data || {}, auth.projectRows),
         log,
         classifyPromptType,
         ctx.env,
@@ -1760,6 +1909,7 @@ function SerenityController(context, log, env) {
       auth = await authorize(ctx, {
         requireLlmoWrite: true,
         marketSlices: ctx.data?.prompts,
+        addressedBy: itemsOf(ctx.data?.prompts),
       });
       if (auth.error) {
         return auth.error;
@@ -1775,7 +1925,7 @@ function SerenityController(context, log, env) {
       const result = await handleBulkDeletePromptsSubworkspace(
         transport,
         /** @type {string} */ (auth.workspaceId),
-        ctx.data || {},
+        withItemsProjectLocation(ctx.data || {}, 'prompts', auth.projectRows),
         log,
         {
           orgId: ctx?.params?.spaceCatId, brandId: auth.brandUuid, env: ctx.env || env, callerId,
@@ -1853,7 +2003,7 @@ function SerenityController(context, log, env) {
   const bulkTagPrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, addressedBy: [ctx.data || {}] });
       if (auth.error) {
         return auth.error;
       }
@@ -1897,7 +2047,7 @@ function SerenityController(context, log, env) {
         /** @type {string} */ (auth.brandUuid),
         /** @type {string} */ (ctx?.params?.spaceCatId),
         /** @type {string} */ (auth.workspaceId),
-        ctx.data || {},
+        withProjectLocation(ctx.data || {}, auth.projectRows),
         callerId,
         idempotencyKey,
         log,
@@ -2270,7 +2420,7 @@ function SerenityController(context, log, env) {
     let auth;
     try {
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { addressedBy: [parsedQuery(ctx)] });
       if (auth.error) {
         return auth.error;
       }
@@ -2278,7 +2428,7 @@ function SerenityController(context, log, env) {
       const result = await handleListTagsSubworkspace(
         transport,
         auth.workspaceId,
-        parsedQuery(ctx),
+        withProjectLocation(parsedQuery(ctx), auth.projectRows),
         log,
       );
       return createResponse(result, 200);
@@ -2298,7 +2448,7 @@ function SerenityController(context, log, env) {
     let response;
     try {
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { addressedBy: [query] });
       if (auth.error) {
         response = auth.error;
         return response;
@@ -2324,7 +2474,7 @@ function SerenityController(context, log, env) {
       const result = await handleSearchTagsSubworkspace(
         transport,
         /** @type {string} */ (auth.workspaceId),
-        query,
+        withProjectLocation(query, auth.projectRows),
         log,
         budgets,
         telemetry,
@@ -2364,7 +2514,7 @@ function SerenityController(context, log, env) {
   const createTag = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, addressedBy: [ctx.data || {}] });
       if (auth.error) {
         return auth.error;
       }
@@ -2383,7 +2533,7 @@ function SerenityController(context, log, env) {
       const result = await handleCreateTagSubworkspace(
         transport,
         /** @type {string} */ (auth.workspaceId),
-        ctx.data || {},
+        withProjectLocation(ctx.data || {}, auth.projectRows),
         log,
         unboundedTagAuthoring,
         tagOptions,
@@ -2423,7 +2573,7 @@ function SerenityController(context, log, env) {
       if (!hasText(tagId)) {
         throw new ErrorWithStatusCode('Missing tagId', 400);
       }
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, addressedBy: [ctx.data || {}] });
       if (auth.error) {
         return auth.error;
       }
@@ -2439,7 +2589,7 @@ function SerenityController(context, log, env) {
         transport,
         /** @type {string} */ (auth.workspaceId),
         tagId,
-        ctx.data || {},
+        withProjectLocation(ctx.data || {}, auth.projectRows),
         log,
         unboundedTagAuthoring,
       );
@@ -2462,7 +2612,7 @@ function SerenityController(context, log, env) {
       if (!hasText(tagId)) {
         throw new ErrorWithStatusCode('Missing tagId', 400);
       }
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, addressedBy: [parsedQuery(ctx)] });
       if (auth.error) {
         return auth.error;
       }
@@ -2474,7 +2624,7 @@ function SerenityController(context, log, env) {
         transport,
         /** @type {string} */ (auth.workspaceId),
         tagId,
-        parsedQuery(ctx),
+        withProjectLocation(parsedQuery(ctx), auth.projectRows),
         log,
         ifMatch,
       );
@@ -2493,7 +2643,7 @@ function SerenityController(context, log, env) {
       if (!hasText(tagId)) {
         throw new ErrorWithStatusCode('Missing tagId', 400);
       }
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { addressedBy: [parsedQuery(ctx)] });
       if (auth.error) {
         return auth.error;
       }
@@ -2502,7 +2652,7 @@ function SerenityController(context, log, env) {
         transport,
         /** @type {string} */ (auth.workspaceId),
         tagId,
-        parsedQuery(ctx),
+        withProjectLocation(parsedQuery(ctx), auth.projectRows),
         log,
       );
       return createResponse(result.body, result.status, { ETag: result.body.revision });
@@ -2515,7 +2665,9 @@ function SerenityController(context, log, env) {
     let auth;
     try {
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, {
+        addressedBy: [parsedQuery(ctx)], projectAddressOptional: true,
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -2523,7 +2675,7 @@ function SerenityController(context, log, env) {
       const result = await handleListModelsSubworkspace(
         transport,
         auth.workspaceId,
-        parsedQuery(ctx),
+        withProjectLocation(parsedQuery(ctx), auth.projectRows),
         log,
       );
       return createResponse(result, 200);
@@ -2685,7 +2837,7 @@ function SerenityController(context, log, env) {
   const updateModels = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, addressedBy: [ctx.data || {}] });
       if (auth.error) {
         return auth.error;
       }
@@ -2694,7 +2846,7 @@ function SerenityController(context, log, env) {
       const result = await handleUpdateModelsSubworkspace(
         transport,
         /** @type {string} */ (auth.workspaceId),
-        ctx.data || {},
+        withProjectLocation(ctx.data || {}, auth.projectRows),
         log,
         {
           env: ctx.env || env,

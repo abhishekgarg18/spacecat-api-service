@@ -55,7 +55,9 @@ import {
   publishAffectedWithinBudget,
 } from './prompts.js';
 import { ORIGIN_VALUE, PROXY_CREATE_SOURCE_VALUE } from '../prompt-tags.js';
-import { resolveProject, buildSliceProjectMap, sliceKey } from '../subworkspace-projects.js';
+import {
+  resolveProject, buildSliceProjectMap, projectLookupKey,
+} from '../subworkspace-projects.js';
 import { redactUpstreamMessage } from '../rest-transport.js';
 import { classifyPromptIntents } from '../intent-classification.js';
 import { alertQuotaRejection } from '../quota-alerts.js';
@@ -111,7 +113,14 @@ export async function handleListPromptsSubworkspace(transport, workspaceId, quer
   // forwarded upstream — kept in lockstep with the flat-mode twin.
   const { sort, order } = resolveSort(query);
 
-  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  const project = await resolveProject(
+    transport,
+    workspaceId,
+    geoTargetId,
+    languageCode,
+    log,
+    query?.semrushProjectId,
+  );
   if (!project) {
     const err = new ErrorWithStatusCode(
       'No market for this brand and (geoTargetId, languageCode) slice',
@@ -267,7 +276,9 @@ export async function handleCreatePromptsSubworkspace(
   const normalizedInputs = inputs.map((raw) => {
     const { value, reason } = normalizePromptInput(raw);
     const project = value
-      ? projectsBySlice.get(sliceKey(value.geoTargetId, value.languageCode))
+      ? projectsBySlice.get(
+        projectLookupKey(value.geoTargetId, value.languageCode, raw?.semrushProjectId),
+      )
       : undefined;
     return {
       raw,
@@ -589,7 +600,14 @@ export async function handleUpdatePromptSubworkspace(
     };
   }
 
-  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  const project = await resolveProject(
+    transport,
+    workspaceId,
+    geoTargetId,
+    languageCode,
+    log,
+    body.semrushProjectId,
+  );
   if (!project) {
     return {
       status: 404,
@@ -748,7 +766,9 @@ export async function handleBulkDeletePromptsSubworkspace(
       });
       return;
     }
-    const project = projectsBySlice.get(sliceKey(geoTargetId, languageCode));
+    const project = projectsBySlice.get(
+      projectLookupKey(geoTargetId, languageCode, t?.semrushProjectId),
+    );
     if (!project) {
       failed.push({
         semrushPromptId: sid,

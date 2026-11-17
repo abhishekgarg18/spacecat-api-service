@@ -504,6 +504,7 @@ export async function handleSearchTagsSubworkspace(
     parsed.geoTargetId,
     parsed.languageCode,
     log,
+    query?.semrushProjectId,
   );
   if (!project) {
     throw marketNotFound();

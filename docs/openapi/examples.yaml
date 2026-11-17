@@ -4551,6 +4551,18 @@ SerenityErrorProjectNotFound:
     error: projectNotFound
     message: Project not found.
 
+SerenityErrorTooManyTargetProjects:
+  summary: More than 50 distinct projects in one write
+  value:
+    error: tooManyTargetProjects
+    message: A request may target at most 50 projects
+
+SerenityErrorMixedAddressing:
+  summary: Items addressed by project ID and by location in one request
+  value:
+    error: invalidRequest
+    message: Address every item by semrushProjectId or every item by location, not both
+
 SerenityErrorLocationRouteDeprecated:
   summary: Location-addressed request from an organization on serenity_v2
   value:

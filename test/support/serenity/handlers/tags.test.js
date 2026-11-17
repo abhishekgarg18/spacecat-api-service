@@ -429,6 +429,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         2840,
         'en',
         sinon.match.any,
+        undefined,
       );
       expect(transport.createProjectTags)
         .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-sub-1', ['Footwear'], { parentId: TAG_IDS.categoryRoot });

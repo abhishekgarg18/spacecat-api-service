@@ -17,6 +17,7 @@ import sinonChai from 'sinon-chai';
 
 import {
   finalizeProjectPublish, handleFinalizePromptsSubworkspace, FINALIZE_OUTCOME,
+  normalizeFinalizeSlices,
 } from '../../../../src/support/serenity/handlers/prompts-finalize.js';
 import { ErrorWithStatusCode } from '../../../../src/support/utils.js';
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
@@ -304,6 +305,35 @@ describe('handleFinalizePromptsSubworkspace', () => {
 
     expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'sub-proj-1');
     expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.PENDING);
+  });
+
+  it('a slice addressed by semrushProjectId finalizes that project, not the oldest of its location', async () => {
+    const transport = {
+      listProjects: sinon.stub().resolves({
+        items: [proj('first', 2840, 'en'), proj('second', 2840, 'en')],
+      }),
+      getPublishStatus: sinon.stub().resolves({ status: 'running', started_at: 'T0' }),
+      publishProject: sinon.stub().resolves(),
+    };
+    const result = await handleFinalizePromptsSubworkspace(transport, WS, {
+      slices: [{ geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'second' }],
+    }, noopLog);
+
+    expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'second');
+    expect(result.slices[0]).to.not.have.property('semrushProjectId');
+  });
+
+  it('normalizeFinalizeSlices keeps semrushProjectId, so two projects of one location stay apart', () => {
+    expect(normalizeFinalizeSlices([
+      { geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'b' },
+      { geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'a' },
+      { geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'a' },
+    ])).to.deep.equal([
+      { geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'a' },
+      { geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'b' },
+    ]);
+    expect(normalizeFinalizeSlices([{ geoTargetId: 2840, languageCode: 'en', semrushProjectId: '' }]))
+      .to.deep.equal([{ geoTargetId: 2840, languageCode: 'en' }]);
   });
 
   it('marketNotFound when the slice has no matching project in the listing', async () => {

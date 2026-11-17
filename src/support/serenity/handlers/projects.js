@@ -114,6 +114,65 @@ export function fieldErrorResponse(field, message) {
   }, 400);
 }
 
+/** At most this many distinct projects per multi-project write (WP 1, delivery §3.5). */
+export const MAX_TARGET_PROJECTS = 50;
+
+/**
+ * @typedef {{ form: 'project' | 'location' | 'none', ids: string[] }
+ *   | { error: string }} ProjectAddressing
+ */
+
+/** @param {any} source @param {string} field */
+function sends(source, field) {
+  return source !== null && typeof source === 'object' && source[field] !== undefined;
+}
+
+/**
+ * The addressing form of a request (WP 1, delivery §3.5): `semrushProjectId`, or the location
+ * pair `geoTargetId` + `languageCode`. Each source is one addressed object: the query, the
+ * body, or one item of `prompts[]` / `slices[]`; a source with neither form counts as the
+ * location form once another source sends it. A source that sends both forms, a request
+ * that mixes `semrushProjectId` with the other form or with neither, and a malformed
+ * `semrushProjectId` give `{ error }`.
+ * `ids` are the distinct project IDs, lowercased as the mapping table stores them.
+ * @param {Array<unknown>} sources
+ * @returns {ProjectAddressing}
+ */
+export function readProjectAddressing(sources) {
+  const forms = new Set();
+  const ids = new Set();
+  for (const source of sources) {
+    const project = sends(source, 'semrushProjectId');
+    const location = sends(source, 'geoTargetId') || sends(source, 'languageCode');
+    if (project && location) {
+      return { error: 'Send either semrushProjectId or geoTargetId and languageCode, not both' };
+    }
+    if (project) {
+      const value = /** @type {any} */ (source).semrushProjectId;
+      if (typeof value !== 'string' || !value.trim() || value.trim() !== value
+        || value.length > MAX_PROJECT_ID_LENGTH) {
+        return {
+          error: `semrushProjectId must be a string of 1 to ${MAX_PROJECT_ID_LENGTH} characters`
+            + ' without surrounding whitespace',
+        };
+      }
+      ids.add(value.toLowerCase());
+    }
+    if (project) {
+      forms.add('project');
+    } else {
+      forms.add(location ? 'location' : 'none');
+    }
+  }
+  if (forms.has('project') && forms.size > 1) {
+    return { error: 'Address every item by semrushProjectId or every item by location, not both' };
+  }
+  if (forms.has('project')) {
+    return { form: 'project', ids: [...ids] };
+  }
+  return { form: forms.has('location') ? 'location' : 'none', ids: [] };
+}
+
 /**
  * @param {unknown} value - the `:serenityProjectId` path value.
  * @returns {value is string}
@@ -159,6 +218,42 @@ export async function findLiveProjectRow(postgrestClient, brandId, semrushProjec
     });
   }
   return rows.length === 1 ? rows[0] : null;
+}
+
+/**
+ * The live mapping rows of several projects of the brand, read in one query, keyed by the
+ * lowercased project ID. An ID with no live row, or with several, is left out.
+ * @param {any} postgrestClient
+ * @param {string} brandId
+ * @param {string[]} semrushProjectIds - lowercased, distinct.
+ * @param {any} [log]
+ * @returns {Promise<Map<string, ProjectRow>>}
+ */
+export async function findLiveProjectRows(postgrestClient, brandId, semrushProjectIds, log) {
+  const { data, error } = await postgrestClient.from('brand_to_semrush_projects')
+    .select(ROW_COLUMNS)
+    .eq('brand_id', brandId)
+    .in('semrush_project_id', semrushProjectIds)
+    .is('deleted_at', null);
+  if (error) {
+    throw storageUnavailable('findLiveProjectRows', error, log);
+  }
+  const byId = new Map();
+  const repeated = new Set();
+  (Array.isArray(data) ? data : []).forEach((row) => {
+    const id = String(row.semrush_project_id).toLowerCase();
+    if (byId.has(id)) {
+      repeated.add(id);
+    }
+    byId.set(id, row);
+  });
+  repeated.forEach((id) => {
+    log?.warn?.('serenity projects: several live rows for one project; answering not found', {
+      brandId, semrushProjectId: id,
+    });
+    byId.delete(id);
+  });
+  return byId;
 }
 
 /**

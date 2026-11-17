@@ -67,6 +67,7 @@ function requestHash({
       csvHash: createHash('sha256').update(input.csv).digest('base64url'),
       geoTargetId: input.geoTargetId,
       languageCode: input.languageCode,
+      ...(input.semrushProjectId ? { semrushProjectId: input.semrushProjectId } : {}),
     }
     : { kind: input.kind, prompts: input.prompts };
   return createHash('sha256')
@@ -477,7 +478,8 @@ export async function archiveFailedPromptImportCsv(context, {
  * @param {object} options.promiseToken - Promise token carried to the worker.
  * @param {object} options.promisePair - Promise-token consumer configuration.
  * @param {{kind: string, csv?: string, geoTargetId?: number, languageCode?: string,
- *   prompts?: object[]}} options.input - Manual prompts or a complete CSV payload.
+ *   semrushProjectId?: string, prompts?: object[]}} options.input - Manual prompts or a
+ *   complete CSV payload; a CSV addressed by project (WP 1, delivery §3.5) names it.
  * @returns {Promise<object>} Fixed durable-acceptance response.
  */
 export async function acceptPromptImport({
@@ -565,6 +567,7 @@ export async function acceptPromptImport({
         s3Key: csvKey,
         geoTargetId: input.geoTargetId,
         languageCode: input.languageCode,
+        ...(input.semrushProjectId ? { semrushProjectId: input.semrushProjectId } : {}),
       };
     } else {
       storedInput = { kind: 'manual', prompts: input.prompts };

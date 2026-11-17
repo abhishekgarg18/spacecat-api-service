@@ -611,7 +611,14 @@ export async function handleCreateTagSubworkspace(
   const {
     type, name, geoTargetId, languageCode, parentId, isServerOwned,
   } = parseCreateTagBody(body);
-  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  const project = await resolveProject(
+    transport,
+    workspaceId,
+    geoTargetId,
+    languageCode,
+    log,
+    body?.semrushProjectId,
+  );
   if (!project) {
     throw marketNotFound();
   }
@@ -1018,7 +1025,14 @@ export async function handleUpdateTagSubworkspace(
   const id = requireTagId(tagId);
   const parsed = parseUpdateTagBody(body);
   const { geoTargetId, languageCode } = parsed;
-  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  const project = await resolveProject(
+    transport,
+    workspaceId,
+    geoTargetId,
+    languageCode,
+    log,
+    body?.semrushProjectId,
+  );
   if (!project) {
     throw marketNotFound();
   }
@@ -1362,7 +1376,14 @@ export async function handleDeleteTagSubworkspace(
 ) {
   const id = requireTagId(tagId);
   const { geoTargetId, languageCode } = requireSliceQuery(query);
-  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  const project = await resolveProject(
+    transport,
+    workspaceId,
+    geoTargetId,
+    languageCode,
+    log,
+    query?.semrushProjectId,
+  );
   if (!project) {
     throw marketNotFound();
   }
@@ -1401,7 +1422,14 @@ export async function handleTagImpactSubworkspace(
 ) {
   const id = requireTagId(tagId);
   const { geoTargetId, languageCode } = requireSliceQuery(query);
-  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  const project = await resolveProject(
+    transport,
+    workspaceId,
+    geoTargetId,
+    languageCode,
+    log,
+    query?.semrushProjectId,
+  );
   if (!project) {
     throw marketNotFound();
   }

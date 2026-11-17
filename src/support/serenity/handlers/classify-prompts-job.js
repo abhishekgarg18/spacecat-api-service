@@ -38,7 +38,7 @@ import {
 } from './prompts.js';
 import { ORIGIN_VALUE, PROXY_CREATE_SOURCE_VALUE } from '../prompt-tags.js';
 import { resolveIntentValueInjection } from '../tag-tree.js';
-import { buildSliceProjectMap, sliceKey } from '../subworkspace-projects.js';
+import { buildSliceProjectMap, projectLookupKey } from '../subworkspace-projects.js';
 import { scopeBrandProjectTransport } from '../project-workspace.js';
 import {
   loadPromptImportCsv,
@@ -380,8 +380,10 @@ async function projectResolver(context, transport, metadata) {
     metadata.semrushWorkspaceId,
     context.log,
   );
-  return (geoTargetId, languageCode) => {
-    const project = projectsBySlice.get(sliceKey(geoTargetId, languageCode));
+  return (geoTargetId, languageCode, semrushProjectId) => {
+    const project = projectsBySlice.get(
+      projectLookupKey(geoTargetId, languageCode, semrushProjectId),
+    );
     return project ? String(project.id) : null;
   };
 }
@@ -408,6 +410,7 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
           projectId: resolveProjectId(
             normalized.value.geoTargetId,
             normalized.value.languageCode,
+            raw?.semrushProjectId,
           ),
           rowNumber: index + 1,
           keepStoredTags: keepStoredTagsOf(raw),
@@ -436,7 +439,11 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
     if (textReason) {
       return { skipped: { text, reason: textReason, rowNumber: raw.rowNumber } };
     }
-    const projectId = resolveProjectId(raw.geoTargetId, raw.languageCode);
+    const projectId = resolveProjectId(
+      raw.geoTargetId,
+      raw.languageCode,
+      metadata.input?.semrushProjectId,
+    );
     if (!projectId) {
       return {
         skipped: {
@@ -1144,7 +1151,11 @@ async function createAndClassify(context, job, transport, metadata) {
     if (!input) {
       return { skipped: { text: String(raw?.text || ''), reason: /** @type {string} */ (reason) } };
     }
-    const projectId = resolveProjectIdForSlice(input.geoTargetId, input.languageCode);
+    const projectId = resolveProjectIdForSlice(
+      input.geoTargetId,
+      input.languageCode,
+      raw?.semrushProjectId,
+    );
     if (!projectId) {
       return {
         skipped: {

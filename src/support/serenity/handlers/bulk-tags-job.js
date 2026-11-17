@@ -839,6 +839,7 @@ export async function handleBulkTagsSubworkspace(
     parsed.geoTargetId,
     parsed.languageCode,
     log,
+    body?.semrushProjectId,
   );
   if (!project) {
     throw codedError('No market for this brand and slice', 404, ERROR_CODES.MARKET_NOT_FOUND);

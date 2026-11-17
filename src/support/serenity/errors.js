@@ -242,6 +242,8 @@ export const ERROR_CODES = Object.freeze({
   PROJECT_NOT_FOUND: 'projectNotFound',
   // WP 1: a location-addressed route called for an organization on `serenity_v2` (O2: 410).
   LOCATION_ROUTE_DEPRECATED: 'locationRouteDeprecated',
+  // WP 1 §3.5: a multi-project write naming more than MAX_TARGET_PROJECTS distinct projects.
+  TOO_MANY_TARGET_PROJECTS: 'tooManyTargetProjects',
   // A Semrush project was created but its ABV mapping (Site, workspace) could not be recorded:
   // retrying the create would make a second project, so the caller must not retry.
   PROJECT_MAPPING_RECONCILIATION_REQUIRED: 'projectMappingReconciliationRequired',

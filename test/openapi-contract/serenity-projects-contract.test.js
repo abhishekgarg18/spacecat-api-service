@@ -313,4 +313,54 @@ describe('OpenAPI contract — /serenity/projects (WP 1)', () => {
       expect(validate({ error: 'locationRouteDeprecated', message: 'x' })).to.equal(false);
     });
   });
+
+  describe('§3.5 project-ID form of the prompt, tag and model routes (active)', () => {
+    const addressed = () => allSerenityOps.filter(({ item, operation }) => !operation.tags?.includes('serenity-projects')
+      && ([...(item.parameters ?? []), ...(operation.parameters ?? [])].some((p) => p.name === 'semrushProjectId')
+        || Object.values(operation.requestBody?.content ?? {})
+          .some((media) => addressingSchemas(media.schema, '').length > 0)));
+    const descriptions = (node, out = []) => {
+      if (Array.isArray(node)) {
+        node.forEach((child) => descriptions(child, out));
+      } else if (node && typeof node === 'object') {
+        if (typeof node.description === 'string') {
+          out.push(node.description);
+        }
+        Object.values(node).forEach((child) => descriptions(child, out));
+      }
+      return out;
+    };
+
+    it('covers every §3.5 route and no longer marks the semrushProjectId form as planned', () => {
+      expect(addressed().map(({ operation }) => operation.operationId)).to.have.members([
+        'listSerenityPrompts', 'createSerenityPrompts', 'finalizeSerenityPrompts', 'updateSerenityPrompt',
+        'bulkDeleteSerenityPrompts', 'bulkTagSerenityPrompts', 'listSerenityTags', 'searchSerenityTags',
+        'createSerenityTag', 'updateSerenityTag', 'deleteSerenityTag', 'getSerenityTagImpact',
+        'listSerenityModels', 'updateSerenityModels',
+      ]);
+      addressed().forEach(({ operation }) => {
+        descriptions(operation).filter((text) => text.includes('semrushProjectId')).forEach((text) => {
+          expect(text, operation.operationId).to.not.match(/not accepted yet|until P3 ships|Planned \(WP 1/);
+        });
+      });
+    });
+
+    it('documents the 400, 404 and 410 answers the routes return', () => {
+      addressed().forEach(({ operation }) => {
+        ['400', '404', '410'].forEach((status) => {
+          expect(operation.responses[status], `${operation.operationId} ${status}`).to.exist;
+        });
+      });
+    });
+
+    it('accepts the documented tooManyTargetProjects body on the multi-project writes', () => {
+      ['createSerenityPrompts', 'finalizeSerenityPrompts', 'bulkDeleteSerenityPrompts'].forEach((operationId) => {
+        const { operation } = addressed().find((op) => op.operation.operationId === operationId);
+        const media = operation.responses['400'].content['application/json'];
+        const validate = ajv.compile(media.schema);
+        const tooMany = { error: 'tooManyTargetProjects', message: 'A request may target at most 50 projects' };
+        expect(validate(tooMany), `${operationId}: ${JSON.stringify(validate.errors)}`).to.equal(true);
+      });
+    });
+  });
 });
