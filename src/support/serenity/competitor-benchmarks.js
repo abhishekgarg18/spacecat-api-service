@@ -237,6 +237,28 @@ export function removedCompetitors(oldCompetitors, newCompetitors) {
 }
 
 /**
+ * How one competitor changed in a brand edit: `added` when it had no entry before
+ * the edit, `updated` when its name, domain or alias set changed, else `unchanged`.
+ * Regions are ignored — a competitor is tracked in every market regardless.
+ *
+ * @param {{name: string, domain: string, aliases: string[]}} competitor - after
+ *   the edit, from {@link collectCompetitorBenchmarks}.
+ * @param {{name: string, domain: string, aliases: string[]}|undefined} before - its
+ *   entry before the edit, matched by name or site identity.
+ * @returns {'added'|'updated'|'unchanged'}
+ */
+export function classifyCompetitorChange(competitor, before) {
+  if (!before) {
+    return 'added';
+  }
+  if (before.name !== competitor.name || before.domain !== competitor.domain
+    || !sameAliasSetExact(before.aliases, competitor.aliases)) {
+    return 'updated';
+  }
+  return 'unchanged';
+}
+
+/**
  * Matches each target competitor to the benchmark that represents it, returning
  * `key → { id, name, aliases, domain }` for the ones that resolve. A target with
  * no entry has no benchmark yet.
@@ -276,9 +298,11 @@ export function removedCompetitors(oldCompetitors, newCompetitors) {
  * duplicate on every sync.
  *
  * @param {Array<object>} benchmarks - `aio_benchmarks` from `listBenchmarks`.
- * @param {{key: string, name: string, domain: string|null}[]} targets - the
- *   competitors to place: the ones desired for this market plus the removed ones,
- *   whose benchmarks must still be found to be deleted.
+ * @param {{key: string, name: string, domain: string|null, previousKey?: string,
+ *   adopt?: boolean}[]} targets - the competitors to place: the ones desired for this
+ *   market plus the removed ones, whose benchmarks must still be found to be deleted.
+ *   A target with `previousKey` (renamed in this edit) also matches a benchmark still
+ *   carrying that name; one with `adopt: false` never adopts a benchmark by domain.
  * @param {Set<string>} [reservedIdentities] - the brand's own site identities; a
  *   benchmark on one of them is never adopted by domain.
  * @param {object} [log]
@@ -335,9 +359,23 @@ export function resolveBenchmarksByCompetitor(
   const resolved = new Map();
   const claimed = new Set();
   const pending = new Map();
-  for (const t of Array.isArray(targets) ? targets : []) {
+  const targetList = Array.isArray(targets) ? targets : [];
+  const unresolvedByName = [];
+  for (const t of targetList) {
     const entry = byName.get(t.key);
-    if (entry) {
+    if (entry && !claimed.has(entry.id)) {
+      resolved.set(t.key, entry);
+      claimed.add(entry.id);
+    } else {
+      unresolvedByName.push(t);
+    }
+  }
+  // A competitor renamed in this edit still carries its previous name upstream.
+  // Run after every exact match, so a name another target holds is never taken.
+  for (const t of unresolvedByName) {
+    const entry = typeof t.previousKey === 'string' && t.previousKey !== ''
+      ? byName.get(t.previousKey) : undefined;
+    if (entry && !claimed.has(entry.id)) {
       resolved.set(t.key, entry);
       claimed.add(entry.id);
     } else if (t.domain !== null) {
@@ -363,6 +401,13 @@ export function resolveBenchmarksByCompetitor(
       continue;
     }
     if (unresolved.length === 1 && candidates.length === 1) {
+      if (unresolved[0].adopt === false) {
+        // The caller allows name matches only (a brand-edit delta), so the lone
+        // benchmark on this host — possibly one added to the project only — is left
+        // alone.
+        // eslint-disable-next-line no-continue
+        continue;
+      }
       resolved.set(unresolved[0].key, candidates[0]);
       claimed.add(candidates[0].id);
       log?.info?.('competitor-benchmarks: adopted domain-keyed benchmark', {
@@ -432,6 +477,19 @@ function benchmarkBody(c, aliases) {
  *   through the same validation, so per competitor the aliases this edit dropped
  *   from THIS market are the only values removed from that benchmark; the rest of its
  *   live list (Semrush's enrichment) is carried forward.
+ * @param {object} [options]
+ * @param {boolean} [options.editDelta=false] - apply only what this edit changed
+ *   (the brand-edit re-sync of a serenity_v2 org, where a project may track a subset of
+ *   the brand's competitors). A competitor added to the brand is created (or brought
+ *   in line where the project already tracks that name); an updated one is written
+ *   only where the project still tracks it; an unchanged one is not touched, so a
+ *   competitor the project excluded stays excluded. Removals still delete only
+ *   where a benchmark is found. Benchmarks are matched by name only (a renamed
+ *   competitor also by its previous name), never adopted by domain, so a benchmark
+ *   added to this project only is never renamed, overwritten or deleted. A
+ *   competitor's site identity marks it as renamed only when its previous name no
+ *   longer exists after the edit. Off, every brand competitor is
+ *   created where missing (a new market).
  * @returns {Promise<{created: number, updated: number, deleted: number,
  *   changed: boolean, rejected: {name: string|null, domain: string|null,
  *   aliases: string[]}[]}>}
@@ -446,9 +504,57 @@ export async function syncCompetitorBenchmarksForProject(
   log,
   reservedIdentities = new Set(),
   previousCompetitors = [],
+  options = {},
 ) {
-  const desired = collectCompetitorBenchmarks(competitors, reservedIdentities);
+  const { editDelta = false } = options;
+  const collected = collectCompetitorBenchmarks(competitors, reservedIdentities);
   const removedList = (Array.isArray(removed) ? removed : []).filter((r) => hasText(r?.key));
+  const previousDesired = collectCompetitorBenchmarks(
+    previousCompetitors,
+    reservedIdentities,
+  );
+  const previousByKey = new Map(previousDesired.map((c) => [c.key, c]));
+  const previousByIdentity = new Map(
+    previousDesired.filter((c) => c.identity !== null).map((c) => [c.identity, c]),
+  );
+  // Each competitor's entry before this edit, matched by name OR site identity —
+  // the same rule {@link removedCompetitors} uses to decide a competitor is still
+  // present.
+  const legacyBeforeOf = (c) => previousByKey.get(c.key)
+    ?? (c.identity !== null ? previousByIdentity.get(c.identity) : undefined);
+  // In edit-delta mode the predecessor decides whether a competitor was added, so the
+  // site-identity fallback is reserved for a genuine rename: a predecessor whose name
+  // no longer exists after the edit, claimed by one successor only. A competitor that
+  // survives under its own name is never another one's predecessor, so a new
+  // competitor sharing its site is an addition, not an update.
+  const predecessors = new Map();
+  if (editDelta) {
+    const currentKeys = new Set(collected.map((c) => c.key));
+    const renamedByIdentity = new Map();
+    for (const p of previousDesired) {
+      if (!currentKeys.has(p.key) && p.identity !== null && !renamedByIdentity.has(p.identity)) {
+        renamedByIdentity.set(p.identity, p);
+      }
+    }
+    for (const c of collected) {
+      const exact = previousByKey.get(c.key);
+      if (exact) {
+        predecessors.set(c.key, exact);
+      } else if (c.identity !== null && renamedByIdentity.has(c.identity)) {
+        predecessors.set(c.key, renamedByIdentity.get(c.identity));
+        renamedByIdentity.delete(c.identity);
+      }
+    }
+  }
+  const beforeOf = editDelta ? (c) => predecessors.get(c.key) : legacyBeforeOf;
+  const changeOf = new Map(collected.map((c) => [c.key, classifyCompetitorChange(c, beforeOf(c))]));
+  // In edit-delta mode a project receives only what this edit changed. A project may
+  // track a subset of the brand's competitors, and one it does not carry is
+  // indistinguishable from one it excluded, so an unchanged competitor is never
+  // re-added and an updated one is written only where the project still has it.
+  const desired = editDelta
+    ? collected.filter((c) => changeOf.get(c.key) !== 'unchanged')
+    : collected;
   // Nothing to add or remove — skip the benchmark read entirely.
   if (desired.length === 0 && removedList.length === 0) {
     return {
@@ -464,35 +570,40 @@ export async function syncCompetitorBenchmarksForProject(
 
   // Competitor key → its benchmark. Resolved for the desired AND the removed in
   // one pass, so an adoption can never hand the same benchmark to both.
+  //
+  // In edit-delta mode a benchmark is ours only by name — the competitor's current
+  // name, or for a rename its previous one. Domain adoption is off: a project may
+  // carry benchmarks of its own on a brand competitor's host, and adopting one would
+  // rename, overwrite or delete it. The unchanged competitors are targets too, though
+  // nothing is written for them, so their benchmarks are claimed by name and a
+  // renamed competitor's previous name can never take one of them.
+  const noAdoption = editDelta ? { adopt: false } : {};
+  const targets = (editDelta ? collected : desired).map((c) => {
+    const before = beforeOf(c);
+    return {
+      ...c,
+      ...(editDelta && before && before.key !== c.key ? { previousKey: before.key } : {}),
+      ...noAdoption,
+    };
+  });
   const resolved = resolveBenchmarksByCompetitor(
     benchmarks,
-    [...desired, ...removedList],
+    [...targets, ...removedList.map((r) => ({ ...r, ...noAdoption }))],
     reservedIdentities,
     log,
     { workspaceId, projectId, market },
   );
 
-  const previousDesired = collectCompetitorBenchmarks(
-    previousCompetitors,
-    reservedIdentities,
-  );
-  const previousByKey = new Map(previousDesired.map((c) => [c.key, c.aliases]));
-  const previousByIdentity = new Map(
-    previousDesired.filter((c) => c.identity !== null).map((c) => [c.identity, c.aliases]),
-  );
   // Per competitor, the aliases this edit dropped from THIS market, case-folded —
   // the form both consumers want (`mergeBenchmarkAliases` folds its `removed` list,
   // and the rejected-alias filter compares folded).
   //
-  // Matched by name OR site identity, the same rule {@link removedCompetitors} uses
-  // to decide a competitor is still present. By name alone a RENAME finds nothing
-  // to drop, so an alias the edit removed is carried forward from the live list and
-  // then never removed at all: the next edit's `previousCompetitors` no longer holds
-  // it, so nothing will ever compute it as dropped again.
+  // Matched by name OR site identity (see `beforeOf`). By name alone a RENAME finds
+  // nothing to drop, so an alias the edit removed is carried forward from the live
+  // list and then never removed at all: the next edit's `previousCompetitors` no
+  // longer holds it, so nothing will ever compute it as dropped again.
   const droppedByKey = new Map(desired.map((c) => {
-    const before = previousByKey.get(c.key)
-      ?? (c.identity !== null ? previousByIdentity.get(c.identity) : undefined)
-      ?? [];
+    const before = beforeOf(c)?.aliases ?? [];
     const kept = new Set(c.aliases.map((a) => a.toLowerCase()));
     return [c.key, before.map((a) => a.toLowerCase()).filter((a) => !kept.has(a))];
   }));
@@ -534,6 +645,15 @@ export async function syncCompetitorBenchmarksForProject(
   const creatable = [];
   for (const c of desired) {
     const existing = resolved.get(c.key);
+    if (!existing && editDelta && changeOf.get(c.key) !== 'added') {
+      // The project does not track this competitor: left out of it on purpose, so
+      // an edit to the brand's copy has nothing to update here.
+      log?.debug?.('competitor-benchmarks: project does not track updated competitor', {
+        workspaceId, projectId, market, competitor: c.name,
+      });
+      // eslint-disable-next-line no-continue
+      continue;
+    }
     const ownerId = existing ? existing.id : `pending:${c.key}`;
     if (!availableTo(c.key, ownerId)) {
       log?.warn?.('competitor-benchmarks: skipped, name already used in project', {
@@ -691,9 +811,15 @@ export async function syncCompetitorBenchmarksForProject(
 
 /**
  * Re-syncs a brand's competitors as benchmarks across every market/project in
- * its sub-workspace (the brand-edit path): per project, validate + create
- * additions + update alias drift + delete removals, then republish when anything
- * changed. Create/update/delete errors propagate; per-market pending publishes are collected
+ * its sub-workspace (the brand-edit path): per project, create additions, update
+ * changed competitors, delete removals, then republish when anything changed. With
+ * `editDelta` (a serenity_v2 org) only what this edit changed is applied, so a project
+ * tracking a subset of the brand's competitors keeps that subset (see the `editDelta`
+ * option of {@link syncCompetitorBenchmarksForProject}); without it every active brand
+ * competitor is reconciled onto every project. The caller scopes `transport` (or
+ * `prefetchedProjects`) to the brand's own projects; in a workspace shared by
+ * several brands every listed project is synced. Create/update/delete errors
+ * propagate; per-market pending publishes are collected
  * until all markets have been staged. `rejected` aggregates the per-market competitor aliases
  * Semrush refused, tagged with their project/market, so the caller can surface them.
  *
@@ -714,10 +840,12 @@ export async function syncCompetitorBenchmarksForProject(
  *   to reuse; null/undefined lists here. An explicit `[]` reuses the empty prefetch.
  * @param {Array<{name?: string, url?: string, regions?: string[], aliases?: string[]}>}
  *   [options.previousCompetitors] - the competitors as they were BEFORE this edit (the same
- *   list `removed` was computed from), so each benchmark's alias write removes
- *   only what this edit dropped and carries Semrush's enrichment forward.
+ *   list `removed` was computed from). It defines the edit's delta — a competitor absent
+ *   from it is an addition — and lets each benchmark's alias write remove only what this
+ *   edit dropped, carrying Semrush's enrichment forward.
  * @param {Set<string>} [options.pendingProjects] - optional shared collector across brand-edit
  *   fanouts; without it, raise one pending conflict after staging every market.
+ * @param {boolean} [options.editDelta=false] - apply only this edit's delta per project.
  * @returns {Promise<{markets: number, created: number, updated: number,
  *   deleted: number, rejected: {projectId: string, market: string,
  *   name: string|null, domain: string|null, aliases: string[]}[]}>}
@@ -732,6 +860,7 @@ export async function syncCompetitorBenchmarksAcrossMarkets(
 ) {
   const {
     brandOwnUrls = [], prefetchedProjects = null, previousCompetitors = [], pendingProjects,
+    editDelta = false,
   } = options;
   const ownPending = pendingProjects === undefined;
   const pending = pendingProjects ?? new Set();
@@ -774,6 +903,7 @@ export async function syncCompetitorBenchmarksAcrossMarkets(
         log,
         reservedIdentities,
         previousCompetitors,
+        { editDelta },
       );
       created += result.created;
       updated += result.updated;

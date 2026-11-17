@@ -14251,6 +14251,10 @@ describe('Brands Controller', () => {
       // Serenity-UI OFF by default: the org is mid-migration, so Semrush failures
       // are absorbed. Tests that assert failures propagate override this to true.
       isSerenityUiActiveForOrg = sinon.stub().resolves(false),
+      // serenity_v2 OFF by default: the sub-workspace is the brand's own and the
+      // fan-out lists it unscoped. The shared-workspace cases turn it on.
+      isSerenityV2ActiveForOrg = sinon.stub().resolves(false),
+      scopeBrandProjectTransport,
       // Only override when a test supplies one; otherwise the real
       // support/utils.js#resolveSemrushImsToken runs (its own decode/exchange
       // logic is covered directly in test/support/utils.test.js).
@@ -14281,8 +14285,12 @@ describe('Brands Controller', () => {
         '../../src/support/serenity/serenity-active.js': {
           isSerenityActiveForBrand,
           isSerenityUiActiveForOrg,
+          isSerenityV2ActiveForOrg,
         },
       };
+      if (scopeBrandProjectTransport) {
+        overrides['../../src/support/serenity/project-workspace.js'] = { scopeBrandProjectTransport };
+      }
       if (resolveSemrushImsToken) {
         overrides['../../src/support/utils.js'] = { resolveSemrushImsToken };
       }
@@ -16566,6 +16574,137 @@ describe('Brands Controller', () => {
       expect((await response.json()).competitors).to.deep.equal(competitors);
     });
 
+    describe('brand-edit fan-out scope in a shared workspace (LLMO-9107 U10)', () => {
+      const ownProjects = [{ id: 'p-own', domain: 'acme.com' }];
+      const rival = { name: 'Rival', url: 'https://rival.com' };
+      // Loaded once; each case swaps the fakes the forwarders delegate to.
+      const fakes = {};
+      const forward = (name) => (...args) => fakes[name](...args);
+      let FanOutController;
+
+      before(async () => {
+        ({ default: FanOutController } = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/brands-storage.js': {
+            updateBrand: forward('updateBrand'),
+            getBrandById: forward('getBrandById'),
+            getBrandCompetitors: sinon.stub().resolves([]),
+            getIgnoredBrandCompetitors: sinon.stub().resolves([]),
+          },
+          '../../src/support/data-access.js': {
+            createWriterPostgrestClient: (ctx) => ctx.dataAccess.services.postgrestClient,
+          },
+          '../../src/support/prompts-storage.js': { resolveBrandUuid: sinon.stub().resolves(BRAND_UUID) },
+          '../../src/support/serenity/rest-transport.js': { createSerenityTransport: forward('createSerenityTransport') },
+          '../../src/support/serenity/brand-urls.js': { syncBrandUrlsAcrossMarkets: forward('syncBrandUrlsAcrossMarkets') },
+          '../../src/support/serenity/competitor-benchmarks.js': {
+            syncCompetitorBenchmarksAcrossMarkets: forward('syncCompetitorBenchmarksAcrossMarkets'),
+          },
+          '../../src/support/serenity/brand-aliases.js': {
+            syncBrandAliasesAcrossMarkets: sinon.stub().resolves({ rejected: [] }),
+          },
+          '../../src/support/serenity/serenity-active.js': {
+            isSerenityActiveForBrand: sinon.stub().resolves(true),
+            isSerenityUiActiveForOrg: sinon.stub().resolves(false),
+            isSerenityV2ActiveForOrg: forward('isSerenityV2ActiveForOrg'),
+          },
+          '../../src/support/serenity/project-workspace.js': {
+            scopeBrandProjectTransport: forward('scopeBrandProjectTransport'),
+          },
+          '../../src/support/utils.js': { resolveSemrushImsToken: sinon.stub().resolves('ims-test') },
+        }));
+      });
+
+      async function patchCompetitors({ v2, scope, guardBrand }) {
+        const updated = {
+          id: BRAND_UUID, name: 'Acme', semrushSubWorkspaceId: 'ws-shared', competitors: [rival], urls: [],
+        };
+        const raw = {
+          name: 'raw',
+          listProjects: sinon.stub().resolves({
+            items: [...ownProjects, { id: 'p-other-brand', domain: 'other.com' }],
+          }),
+        };
+        const scoped = { name: 'scoped', listProjects: sinon.stub().resolves({ items: ownProjects }) };
+        const scopeStub = scope ?? sinon.stub().resolves(scoped);
+        const sync = sinon.stub().resolves({ rejected: [] });
+        const syncUrls = sinon.stub().resolves({});
+        Object.assign(fakes, {
+          updateBrand: sinon.stub().resolves(updated),
+          getBrandById: sinon.stub().resolves(guardBrand ?? { id: BRAND_UUID, urls: [] }),
+          createSerenityTransport: sinon.stub().returns(raw),
+          syncCompetitorBenchmarksAcrossMarkets: sync,
+          syncBrandUrlsAcrossMarkets: syncUrls,
+          isSerenityV2ActiveForOrg: v2,
+          scopeBrandProjectTransport: scopeStub,
+        });
+        const controller = FanOutController(context, loggerStub, mockEnv);
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { competitors: [rival], urls: [{ value: 'https://acme.com' }] },
+          dataAccess: mockDataAccess,
+          pathInfo: { headers: { authorization: 'Bearer tok' } },
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+        return {
+          response, raw, scoped, scopeStub, sync, syncUrls,
+        };
+      }
+
+      it('re-syncs only the brand\'s own projects on serenity_v2', async () => {
+        const v2 = sinon.stub().resolves(true);
+        const {
+          response, raw, scoped, scopeStub, sync, syncUrls,
+        } = await patchCompetitors({ v2 });
+        expect(response.status).to.equal(200);
+        expect(v2).to.have.been.calledWith(sinon.match.any, ORGANIZATION_ID);
+        expect(scopeStub).to.have.been.calledWith(sinon.match.any, BRAND_UUID, 'ws-shared', raw);
+        expect(raw.listProjects).to.not.have.been.called;
+        expect(sync.firstCall.args[0]).to.equal(scoped);
+        expect(sync.firstCall.args[5].prefetchedProjects).to.deep.equal(ownProjects);
+        expect(sync.firstCall.args[5].editDelta).to.equal(true);
+        expect(syncUrls.firstCall.args[0]).to.equal(scoped);
+        expect(syncUrls.firstCall.args[4].prefetchedProjects).to.deep.equal(ownProjects);
+      });
+
+      it('scopes the pre-write competitor-guard listing too', async () => {
+        const { scopeStub, sync, raw } = await patchCompetitors({
+          v2: sinon.stub().resolves(true),
+          guardBrand: {
+            id: BRAND_UUID, baseUrl: 'https://acme.com', urls: [], semrushSubWorkspaceId: 'ws-shared',
+          },
+        });
+        expect(scopeStub).to.have.been.calledTwice;
+        expect(raw.listProjects).to.not.have.been.called;
+        expect(sync.firstCall.args[5].prefetchedProjects).to.deep.equal(ownProjects);
+      });
+
+      it('keeps the unscoped sub-workspace listing for an org without serenity_v2', async () => {
+        const {
+          response, raw, scopeStub, sync,
+        } = await patchCompetitors({ v2: sinon.stub().resolves(false) });
+        expect(response.status).to.equal(200);
+        expect(scopeStub).to.not.have.been.called;
+        expect(sync.firstCall.args[0]).to.equal(raw);
+        expect(sync.firstCall.args[5].editDelta).to.equal(false);
+        expect(raw.listProjects).to.have.been.calledOnce;
+      });
+
+      it('fans out to no project when the brand\'s projects cannot be scoped', async () => {
+        const {
+          response, raw, sync, syncUrls,
+        } = await patchCompetitors({
+          v2: sinon.stub().resolves(true),
+          scope: sinon.stub().rejects(Object.assign(new Error('Brand project identity is unavailable'), { status: 409 })),
+        });
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.include({ semrushSyncPending: true });
+        expect(raw.listProjects).to.not.have.been.called;
+        expect(sync).to.not.have.been.called;
+        expect(syncUrls).to.not.have.been.called;
+      });
+    });
+
     describe('ignored competitor removals (LLMO-8842)', () => {
       const ignoredRow = (name, url) => ({
         name, url, aliases: [], regions: [],
@@ -16778,6 +16917,7 @@ describe('Brands Controller', () => {
       async function invoke({
         state, scopes, sync, conflict = true, workspace = 'owned-workspace',
         createWriterPostgrestClient, getIgnoredBrandCompetitors, expectedStatus = 409,
+        isSerenityV2ActiveForOrg, scopeBrandProjectTransport,
       }) {
         const error = Object.assign(new Error('Competitor configuration changed; retry'), {
           code: 'brand_stale_write',
@@ -16803,6 +16943,8 @@ describe('Brands Controller', () => {
           syncCompetitorBenchmarksAcrossMarkets: sync,
           ...(createWriterPostgrestClient ? { createWriterPostgrestClient } : {}),
           ...(getIgnoredBrandCompetitors ? { getIgnoredBrandCompetitors } : {}),
+          ...(isSerenityV2ActiveForOrg ? { isSerenityV2ActiveForOrg } : {}),
+          ...(scopeBrandProjectTransport ? { scopeBrandProjectTransport } : {}),
         });
         const response = await controller.updateBrandForOrg({
           ...context,
@@ -16835,6 +16977,31 @@ describe('Brands Controller', () => {
         expect(sync.firstCall.args[5].prefetchedProjects).to.deep.equal(projects);
         expect(body).not.to.have.property('competitorRecovery');
         expect(body).not.to.have.property('competitors');
+      });
+
+      it('synchronizes only the brand\'s own projects on serenity_v2 (LLMO-9107 U10)', async () => {
+        const ownProjects = [{ id: 'own-project', country: 'us' }];
+        const scoped = { listProjects: sinon.stub().resolves({ items: ownProjects }) };
+        const scopeBrandProjectTransport = sinon.stub().resolves(scoped);
+        const sync = sinon.stub().resolves({ rejected: [] });
+        const { body, transport } = await invoke({
+          state: sinon.stub().resolves(current),
+          scopes: sinon.stub().resolves(activeScopes),
+          sync,
+          isSerenityV2ActiveForOrg: sinon.stub().resolves(true),
+          scopeBrandProjectTransport,
+        });
+        expect(body).to.include({ partialSave: true, semrushSyncPending: false });
+        expect(scopeBrandProjectTransport).to.have.been.calledWith(
+          sinon.match.any,
+          BRAND_UUID,
+          'owned-workspace',
+          transport,
+        );
+        expect(transport.listProjects).to.not.have.been.called;
+        expect(sync.firstCall.args[0]).to.equal(scoped);
+        expect(sync.firstCall.args[5].prefetchedProjects).to.deep.equal(ownProjects);
+        expect(sync.firstCall.args[5].editDelta).to.equal(true);
       });
 
       it('also removes ignored competitors, except the brand itself, during conflict recovery', async () => {

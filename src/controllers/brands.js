@@ -179,7 +179,9 @@ import {
   isSerenityActiveForBrand,
   isSerenityActiveForOrg,
   isSerenityUiActiveForOrg,
+  isSerenityV2ActiveForOrg,
 } from '../support/serenity/serenity-active.js';
+import { scopeBrandProjectTransport } from '../support/serenity/project-workspace.js';
 import {
   buildReservedIdentities,
   competitorKey,
@@ -347,6 +349,38 @@ function competitorRemovals(previous, ignored, current, brandName) {
     .filter((r) => !taken.has(r.key))
     .map((r) => ({ ...r, domain: null, ignored: true }));
   return [...removed, ...ignoredRemovals];
+}
+
+/**
+ * The transport a brand-wide fan-out lists the brand's projects through. On
+ * serenity_v2 a workspace can hold several brands' projects, so the listing is
+ * narrowed to the brand's live mapping rows; otherwise the sub-workspace belongs to
+ * the brand alone and is listed as is. An unreadable flag or mapping throws rather
+ * than widen the fan-out to another brand's projects.
+ *
+ * `serenityV2` also selects how the competitor re-sync applies an edit: on v2 a
+ * project may track a subset of the brand's competitors (D5), so only the edit's
+ * delta is applied; otherwise every active brand competitor is reconciled onto
+ * every project, which is also how a competitor activated outside this edit (an
+ * approved candidate, an import) reaches Semrush.
+ *
+ * @param {object} context
+ * @param {string} spaceCatId
+ * @param {string} brandId - Brand UUID.
+ * @param {string} workspaceId
+ * @param {import('../support/serenity/rest-transport.js').SerenityTransport} transport
+ * @param {object} log
+ * @returns {Promise<{transport: import('../support/serenity/rest-transport.js')
+ *   .SerenityTransport, serenityV2: boolean}>}
+ */
+async function brandFanOut(context, spaceCatId, brandId, workspaceId, transport, log) {
+  if (!await isSerenityV2ActiveForOrg(context, spaceCatId, log)) {
+    return { transport, serenityV2: false };
+  }
+  return {
+    transport: await scopeBrandProjectTransport(context, brandId, workspaceId, transport),
+    serenityV2: true,
+  };
 }
 
 /**
@@ -4402,7 +4436,14 @@ function BrandsController(ctx, log, env) {
           // real and rejects the write before the row is touched.
           try {
             const imsToken = await resolveSemrushImsToken(context, log, 'brands');
-            const transport = createSerenityTransport({ env: context.env, imsToken });
+            const { transport } = await brandFanOut(
+              context,
+              spaceCatId,
+              brandUuid,
+              brandState.semrushSubWorkspaceId,
+              createSerenityTransport({ env: context.env, imsToken }),
+              log,
+            );
             prefetchedProjects = await resolveProjects(transport, brandState.semrushSubWorkspaceId);
           } catch (guardError) {
             // Logged before the rethrow either way: the outer catch only sees a
@@ -4669,7 +4710,7 @@ function BrandsController(ctx, log, env) {
 
       // Brand-level Semrush re-sync: when an edit changes URL sources, competitors
       // or aliases and the brand is in sub-workspace mode, propagate the change onto
-      // every market/project. Skipped for flat-mode
+      // every one of the brand's markets/projects. Skipped for flat-mode
       // brands and unrelated edits. One transport shared across all three syncs.
       //
       // For a migrating org this is best-effort, matching the create path: the brand
@@ -4729,7 +4770,17 @@ function BrandsController(ctx, log, env) {
           // re-sync failure, and must soft-fail like any other rather than report
           // an edit that did persist as an auth error.
           const imsToken = await resolveSemrushImsToken(context, log, 'brands');
-          const transport = createSerenityTransport({ env: context.env, imsToken });
+          // Scoped to the brand's own projects: on serenity_v2 the workspace may be
+          // shared, and the URL/competitor/alias syncs below must reach no other
+          // brand's project.
+          const { transport, serenityV2 } = await brandFanOut(
+            context,
+            spaceCatId,
+            brandUuid,
+            updated.semrushSubWorkspaceId,
+            createSerenityTransport({ env: context.env, imsToken }),
+            log,
+          );
           // List the sub-workspace's projects ONCE and share the result across the
           // URL/competitor/alias syncs below — the listing is stable across the
           // brand-row write above, so this collapses up to three redundant
@@ -4779,6 +4830,7 @@ function BrandsController(ctx, log, env) {
                 prefetchedProjects: sharedProjects,
                 previousCompetitors: oldCompetitors,
                 pendingProjects,
+                editDelta: serenityV2,
               },
             );
             rejectedAliases.push(...(competitorResult?.rejected ?? []));
@@ -4887,7 +4939,14 @@ function BrandsController(ctx, log, env) {
               throw new Error('Competitor repair binding, lifecycle or release is no longer eligible');
             }
             const imsToken = await resolveSemrushImsToken(context, log, 'brands');
-            const transport = createSerenityTransport({ env: context.env, imsToken });
+            const { transport, serenityV2 } = await brandFanOut(
+              context,
+              spaceCatId,
+              recovery.brandId,
+              first.semrushSubWorkspaceId,
+              createSerenityTransport({ env: context.env, imsToken }),
+              log,
+            );
             const projects = await resolveProjects(transport, first.semrushSubWorkspaceId);
             // This primary reread narrows the race; it does not serialize external
             // publication against another save after the snapshot.
@@ -4918,6 +4977,7 @@ function BrandsController(ctx, log, env) {
                 prefetchedProjects: projects,
                 previousCompetitors: recovery.previousCompetitors,
                 pendingProjects,
+                editDelta: serenityV2,
               },
             );
             error.semrushSyncPending = pendingProjects.size > 0

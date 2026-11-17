@@ -17,6 +17,7 @@ import sinonChai from 'sinon-chai';
 
 import {
   buildReservedIdentities,
+  classifyCompetitorChange,
   collectCompetitorBenchmarks,
   dropReservedCompetitors,
   removedCompetitors,
@@ -24,6 +25,7 @@ import {
   syncCompetitorBenchmarksForProject,
   syncCompetitorBenchmarksAcrossMarkets,
 } from '../../../src/support/serenity/competitor-benchmarks.js';
+import { scopeBrandProjectTransport } from '../../../src/support/serenity/project-workspace.js';
 import { SerenityTransportError } from '../../../src/support/serenity/rest-transport.js';
 
 use(chaiAsPromised);
@@ -1529,6 +1531,318 @@ describe('competitor-benchmarks helpers', () => {
         markets: 0, created: 0, updated: 0, deleted: 0, rejected: [],
       });
       expect(transport.listBenchmarks).to.not.have.been.called;
+    });
+  });
+
+  describe('brand-edit re-sync applies only the edit (LLMO-9107 U10)', () => {
+    const alpha = { name: 'Alpha', url: 'https://alpha.com' };
+    const beta = { name: 'Beta', url: 'https://beta.com' };
+    const gamma = { name: 'Gamma', url: 'https://gamma.com' };
+    const delta = { name: 'Delta', url: 'https://delta.com' };
+    // In-sync benchmarks: each carries the derived alias the brand writes, so an
+    // untouched competitor needs no write.
+    const bm = (id, name, domain, aliases = [name.toLowerCase()]) => ({
+      id, brand_name: name, domain, brand_aliases: aliases,
+    });
+    const own = {
+      id: 'own', brand_name: 'Brand', domain: 'brand.com', main_brand: true, brand_aliases: [],
+    };
+    const fullList = () => [
+      own,
+      bm('b-alpha', 'Alpha', 'alpha.com'),
+      bm('b-beta', 'Beta', 'beta.com'),
+      bm('b-gamma', 'Gamma', 'gamma.com'),
+    ];
+    const sync = (transport, competitors, removed, previous, options) => (
+      syncCompetitorBenchmarksForProject(
+        transport,
+        WS,
+        PID,
+        competitors,
+        removed,
+        'us',
+        undefined,
+        new Set(),
+        previous,
+        options,
+      ));
+    const edit = (transport, competitors, previous) => sync(
+      transport,
+      competitors,
+      removedCompetitors(previous, competitors),
+      previous,
+      { editDelta: true },
+    );
+
+    describe('classifyCompetitorChange', () => {
+      const [a] = collectCompetitorBenchmarks([{ ...alpha, aliases: ['A1'] }]);
+      it('reports added, updated and unchanged', () => {
+        expect(classifyCompetitorChange(a, undefined)).to.equal('added');
+        expect(classifyCompetitorChange(a, { ...a })).to.equal('unchanged');
+        expect(classifyCompetitorChange(a, { ...a, name: 'Alpha Co' })).to.equal('updated');
+        expect(classifyCompetitorChange(a, { ...a, domain: 'alpha.net' })).to.equal('updated');
+        expect(classifyCompetitorChange(a, { ...a, aliases: [] })).to.equal('updated');
+      });
+    });
+
+    it('does not re-add a brand competitor a project left out', async () => {
+      const transport = makeTransport([own, bm('b-alpha', 'Alpha', 'alpha.com')]);
+      const previous = [alpha, beta, gamma];
+      const result = await edit(
+        transport,
+        [alpha, beta, { ...gamma, aliases: ['Gamma Inc'] }],
+        previous,
+      );
+      expect(transport.listBenchmarks).to.have.been.called;
+      expect(transport.createBenchmarks).to.not.have.been.called;
+      expect(transport.updateBenchmark).to.not.have.been.called;
+      expect(result.changed).to.equal(false);
+    });
+
+    it('reads nothing when the edit changed no competitor', async () => {
+      const transport = makeTransport(fullList());
+      await edit(transport, [alpha, beta], [alpha, beta]);
+      expect(transport.listBenchmarks).to.not.have.been.called;
+    });
+
+    it('adds a new brand competitor to a project that tracks a subset', async () => {
+      const transport = makeTransport([own, bm('b-alpha', 'Alpha', 'alpha.com')]);
+      const result = await edit(transport, [alpha, beta, delta], [alpha, beta]);
+      expect(transport.createBenchmarks).to.have.been.calledOnceWith(WS, PID, [
+        { brand_name: 'Delta', domain: 'delta.com', brand_aliases: ['delta'] },
+      ]);
+      expect(result.created).to.equal(1);
+    });
+
+    it('updates a changed competitor only where the project tracks it', async () => {
+      const previous = [alpha, beta];
+      const next = [{ ...alpha, aliases: ['Alpha Inc'] }, { ...beta, aliases: ['Beta Inc'] }];
+      const transport = makeTransport([own, bm('b-alpha', 'Alpha', 'alpha.com')]);
+      const result = await edit(transport, next, previous);
+      expect(transport.updateBenchmark).to.have.been.calledOnce;
+      expect(transport.updateBenchmark.firstCall.args.slice(0, 3)).to.deep.equal([WS, PID, 'b-alpha']);
+      expect(transport.updateBenchmark.firstCall.args[3].brand_aliases).to.include('alpha inc');
+      expect(transport.createBenchmarks).to.not.have.been.called;
+      expect(result).to.include({ created: 0, updated: 1, deleted: 0 });
+    });
+
+    it('logs, at debug, a changed competitor the project does not track', async () => {
+      const debug = sandbox.stub();
+      const transport = makeTransport([own]);
+      await syncCompetitorBenchmarksForProject(
+        transport,
+        WS,
+        PID,
+        [{ ...beta, aliases: ['Beta Inc'] }],
+        [],
+        'us',
+        { debug },
+        new Set(),
+        [beta],
+        { editDelta: true },
+      );
+      expect(debug).to.have.been.calledOnceWith(
+        'competitor-benchmarks: project does not track updated competitor',
+        {
+          workspaceId: WS, projectId: PID, market: 'us', competitor: 'Beta',
+        },
+      );
+      expect(transport.updateBenchmark).to.not.have.been.called;
+    });
+
+    it('never resolves a previous name another target holds by its current name', () => {
+      const resolved = resolveBenchmarksByCompetitor(
+        [bm('b-old', 'Old', 'old.com'), bm('b-other', 'Other', 'new.com')],
+        [
+          {
+            key: 'new', name: 'New', domain: 'new.com', previousKey: 'old',
+          },
+          { key: 'old', name: 'Old', domain: 'old.com' },
+        ],
+        new Set(),
+      );
+      expect(resolved.get('old').id).to.equal('b-old');
+      // Its previous name is taken, so it falls back to the domain adoption pass.
+      expect(resolved.get('new').id).to.equal('b-other');
+    });
+
+    it('renames a competitor in place by its previous name, even beside a sibling on its host', async () => {
+      const suns = { name: 'Suns', url: 'https://nba.com/suns' };
+      const lakers = { name: 'Lakers', url: 'https://nba.com/lakers' };
+      const transport = makeTransport([
+        own, bm('b-suns', 'Suns', 'nba.com'), bm('b-lakers', 'Lakers', 'nba.com'),
+      ]);
+      const result = await edit(
+        transport,
+        [{ ...suns, name: 'Phoenix Suns' }, lakers],
+        [suns, lakers],
+      );
+      expect(transport.updateBenchmark).to.have.been.calledOnce;
+      expect(transport.updateBenchmark.firstCall.args[2]).to.equal('b-suns');
+      expect(transport.updateBenchmark.firstCall.args[3].brand_name).to.equal('Phoenix Suns');
+      expect(transport.createBenchmarks).to.not.have.been.called;
+      expect(result.updated).to.equal(1);
+    });
+
+    it('removes a removed competitor only where the project has it', async () => {
+      const withBeta = makeTransport([own, bm('b-beta', 'Beta', 'beta.com')]);
+      const withoutBeta = makeTransport([own, bm('b-alpha', 'Alpha', 'alpha.com')]);
+      await edit(withBeta, [alpha], [alpha, beta]);
+      await edit(withoutBeta, [alpha], [alpha, beta]);
+      expect(withBeta.deleteBenchmarks).to.have.been.calledOnceWith(WS, PID, ['b-beta']);
+      expect(withoutBeta.deleteBenchmarks).to.not.have.been.called;
+      expect(withoutBeta.createBenchmarks).to.not.have.been.called;
+    });
+
+    it('never touches a benchmark added to the project only', async () => {
+      const custom = bm('b-custom', 'Local Rival', 'local-rival.com', ['local rival', 'LR']);
+      const transport = makeTransport([own, bm('b-alpha', 'Alpha', 'alpha.com'), custom]);
+      await edit(
+        transport,
+        [{ ...alpha, aliases: ['Alpha Inc'] }, delta],
+        [alpha, beta, gamma],
+      );
+      const touched = [
+        ...transport.updateBenchmark.getCalls().map((c) => c.args[2]),
+        ...transport.deleteBenchmarks.getCalls().flatMap((c) => c.args[2]),
+      ];
+      expect(touched).to.not.include('b-custom');
+      expect(touched).to.deep.equal(['b-alpha']);
+      expect(transport.createBenchmarks).to.have.been.calledOnceWith(WS, PID, [
+        { brand_name: 'Delta', domain: 'delta.com', brand_aliases: ['delta'] },
+      ]);
+    });
+
+    it('adds a new competitor that shares a surviving competitor\'s site', async () => {
+      const sibling = { name: 'Alpha Labs', url: 'https://alpha.com' };
+      const transport = makeTransport([own, bm('b-alpha', 'Alpha', 'alpha.com')]);
+      const result = await edit(transport, [alpha, sibling], [alpha]);
+      expect(transport.createBenchmarks).to.have.been.calledOnceWith(WS, PID, [
+        { brand_name: 'Alpha Labs', domain: 'alpha.com', brand_aliases: ['alpha labs'] },
+      ]);
+      expect(transport.updateBenchmark).to.not.have.been.called;
+      expect(result.created).to.equal(1);
+    });
+
+    it('never adopts a project-only benchmark on the host of an updated or removed competitor', async () => {
+      const custom = bm('b-custom', 'Local Rival', 'beta.com', ['local rival']);
+      const updatedBeta = makeTransport([own, custom]);
+      const removedBeta = makeTransport([own, custom]);
+      await edit(updatedBeta, [{ ...beta, aliases: ['Beta Inc'] }], [beta]);
+      await edit(removedBeta, [], [beta]);
+      for (const transport of [updatedBeta, removedBeta]) {
+        expect(transport.updateBenchmark).to.not.have.been.called;
+        expect(transport.deleteBenchmarks).to.not.have.been.called;
+        expect(transport.createBenchmarks).to.not.have.been.called;
+      }
+    });
+
+    it('never adopts a project-only benchmark on the host of an added competitor', async () => {
+      const custom = bm('b-custom', 'Delta Labs', 'delta.com', ['delta labs']);
+      const transport = makeTransport([own, custom]);
+      await edit(transport, [alpha, delta], [alpha]);
+      expect(transport.updateBenchmark).to.not.have.been.called;
+      expect(transport.createBenchmarks).to.have.been.calledOnceWith(WS, PID, [
+        { brand_name: 'Delta', domain: 'delta.com', brand_aliases: ['delta'] },
+      ]);
+    });
+
+    it('writes the same as a full re-sync on a project that tracks every brand competitor', async () => {
+      const previous = [alpha, beta, gamma];
+      const next = [{ ...alpha, aliases: ['Alpha Inc'] }, gamma, delta];
+      const calls = async (options) => {
+        const transport = makeTransport(fullList());
+        const result = await sync(
+          transport,
+          next,
+          removedCompetitors(previous, next),
+          previous,
+          options,
+        );
+        return {
+          result,
+          created: transport.createBenchmarks.getCalls().map((c) => c.args),
+          updated: transport.updateBenchmark.getCalls().map((c) => c.args),
+          deleted: transport.deleteBenchmarks.getCalls().map((c) => c.args),
+        };
+      };
+      const deltaWrites = await calls({ editDelta: true });
+      expect(deltaWrites).to.deep.equal(await calls(undefined));
+      expect(deltaWrites.result).to.include({ created: 1, updated: 1, deleted: 1 });
+    });
+
+    it('re-syncs only the brand\'s own projects in a workspace shared with another brand', async () => {
+      const BRAND_A = '11111111-1111-4111-8111-111111111111';
+      const SHARED = '22222222-2222-4222-8222-222222222222';
+      const queries = [];
+      const query = {
+        select: () => query,
+        eq: (column, value) => {
+          queries.push([column, value]);
+          return query;
+        },
+        is: async () => ({
+          data: [{ semrush_project_id: 'p-a-us' }, { semrush_project_id: 'p-a-de' }],
+          error: null,
+        }),
+      };
+      const ctx = { dataAccess: { services: { postgrestClient: { from: () => query } } } };
+      const raw = {
+        listProjects: sandbox.stub().resolves({
+          items: [
+            { id: 'p-a-us', domain: 'brand-a.com' },
+            { id: 'p-b-us', domain: 'brand-b.com' },
+            { id: 'p-a-de', domain: 'brand-a.de' },
+          ],
+          total: 3,
+        }),
+        listBenchmarks: sandbox.stub().resolves({ aio_benchmarks: [] }),
+        createBenchmarks: sandbox.stub().resolves({ ids: ['x'], existing_count: 0 }),
+        updateBenchmark: sandbox.stub().resolves(null),
+        deleteBenchmarks: sandbox.stub().resolves(null),
+        publishProject: sandbox.stub().resolves({}),
+      };
+      const transport = await scopeBrandProjectTransport(ctx, BRAND_A, SHARED, raw);
+      const result = await syncCompetitorBenchmarksAcrossMarkets(
+        transport,
+        [alpha, delta],
+        [],
+        SHARED,
+        undefined,
+        { previousCompetitors: [alpha], editDelta: true },
+      );
+      expect(queries).to.deep.include(['brand_id', BRAND_A]);
+      expect(raw.createBenchmarks.getCalls().map((c) => c.args[1])).to.deep.equal(['p-a-us', 'p-a-de']);
+      expect(raw.createBenchmarks.firstCall.args[2]).to.deep.equal([
+        { brand_name: 'Delta', domain: 'delta.com', brand_aliases: ['delta'] },
+      ]);
+      expect(raw.listBenchmarks.getCalls().map((c) => c.args[1])).to.not.include('p-b-us');
+      expect(result).to.include({ markets: 2, created: 2 });
+    });
+
+    it('reconciles every brand competitor onto every project without editDelta (orgs not on serenity_v2)', async () => {
+      const transport = {
+        listProjects: sandbox.stub().resolves({ items: [{ id: 'p-us' }] }),
+        listBenchmarks: sandbox.stub().resolves({ aio_benchmarks: [own] }),
+        createBenchmarks: sandbox.stub().resolves({ ids: ['x'], existing_count: 0 }),
+        updateBenchmark: sandbox.stub().resolves(null),
+        deleteBenchmarks: sandbox.stub().resolves(null),
+        publishProject: sandbox.stub().resolves({}),
+      };
+      await syncCompetitorBenchmarksAcrossMarkets(
+        transport,
+        [alpha, beta],
+        [],
+        WS,
+        undefined,
+        { previousCompetitors: [alpha, beta] },
+      );
+      // An unchanged competitor the project lacks (e.g. one approved outside this edit)
+      // is still created, as before U10.
+      expect(transport.createBenchmarks).to.have.been.calledOnceWith(WS, 'p-us', [
+        { brand_name: 'Alpha', domain: 'alpha.com', brand_aliases: ['alpha'] },
+        { brand_name: 'Beta', domain: 'beta.com', brand_aliases: ['beta'] },
+      ]);
     });
   });
 });
