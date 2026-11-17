@@ -64,6 +64,11 @@ export function buildEnv(publicKeyB64) {
     // Impact highlights (LLMO-7967) reads impact-highlights/v1/ artifacts from here.
     DRS_RESULTS_BUCKET: 'spacecat-it-test',
     ABV_ID_HASH_SALT: 'it-shared-abv-hash-salt',
+    // CTA rollout stays off; controller persistence tests opt in with a scoped context.
+    CONVERSATION_CTAS_ENABLED: 'false',
+    SERVICE_REQUESTS_ENABLED: 'false',
+    ABV_CTA_UI_ORIGIN: '',
+    SERVICE_REQUEST_SLACK_CHANNEL_ID: '',
 
     // ASO redirect overlay endpoint (GET /config/:service/redirects.txt). The
     // bucket name encodes the deployment env (dev); the controller reads from it

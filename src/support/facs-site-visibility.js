@@ -33,9 +33,9 @@ const LLMO_VIEW_CAPABILITY = 'llmo/can_view';
  *
  * Interim: the mirror exists only because `facsWrapper` sets no `attributes.facs` on a request it
  * evaluated and admitted on a state-layer grant. Once the shared wrapper sets that marker on every
- * evaluated admit, `resolveViewableSiteIds` works unchanged and this function and
- * `routeNamesResource` can be deleted; the `no marker` sentinels in
- * `test/controllers/llmo/opportunities-facs.test.js` fail the day it does.
+ * evaluated admit, the site-visibility and CTA-scope callers can use that explicit decision.
+ * Migrate every caller before deleting this mirror or `routeNamesResource`; the no-marker
+ * sentinels in `test/controllers/llmo/opportunities-facs.test.js` protect that transition.
  *
  * Fails closed on any LaunchDarkly failure. Since launchdarkly-client 1.3.1,
  * `isFlagEnabledForIMSOrg` swallows an SDK initialization failure and returns `false`, which would
@@ -50,7 +50,7 @@ const LLMO_VIEW_CAPABILITY = 'llmo/can_view';
  *   handler runs; here the lookup rejects, so no caller is ever treated as "not enforced" on a
  *   LaunchDarkly failure.
  */
-async function isLlmoFacsEnforced(context) {
+export async function isLlmoFacsEnforced(context) {
   const authInfo = context.attributes?.authInfo;
   const authType = authInfo?.getType?.();
   // No scoped-API-key exemption (LLMO-8161 / VULN-40054): a scoped key is evaluated like any

@@ -135,6 +135,10 @@ const routeFacsCapabilities = {
    * Inline comment after each entry records the gate so the rationale is greppable.
    */
   INTERNAL_ROUTES: [
+    // Staff queue: verified IMS/JWT human plus hasAdminAccess in the controller.
+    'GET /service-requests',
+    'GET /service-requests/:requestId',
+    'PATCH /service-requests/:requestId',
     // ASO redirect overlay — authenticated by X-ASO-API-Key, not a FACS user.
     'GET /config/:service/redirects.txt',
     // Detail reads require an admin JWT or explicit S2S history capability, not FACS grants.
@@ -782,6 +786,14 @@ const routeFacsCapabilities = {
       'GET /organizations/:organizationId/permission/audit-logs': 'llmo/can_manage_users',
       'GET /product/capabilities': 'llmo/can_view',
       'GET /user/capabilities/:resourceId': 'llmo/can_view',
+
+      // Customer help writes: owned offers/events and consented contact storage/notification.
+      // Body brandId and stored-offer scope are enforced by verifyCtaScope in the controller;
+      // these routes name no brand resource for the wrapper to authorize on its own.
+      'POST /organizations/:organizationId/conversation-ctas/evaluate': 'llmo/can_view',
+      'GET /organizations/:organizationId/conversation-ctas/:offerId': 'llmo/can_view',
+      'POST /organizations/:organizationId/conversation-ctas/:offerId/events': 'llmo/can_view',
+      'POST /organizations/:organizationId/service-requests': 'llmo/can_view',
 
       // ---- View (read-only) ----------------------------------------------
       // Cross-product GETs + POSTs that are body-based queries (no side
@@ -1555,6 +1567,8 @@ const routeFacsCapabilities = {
     'topicId', 'trialUserId',
     // Custom View IDs are not ReBAC resources.
     'customViewId', 'workspaceId',
+    // Caller-owned CTA offers and staff request IDs are not independent ReBAC resources.
+    'offerId', 'requestId',
     // Resources not yet in any product's FACS scope (graduate to a product
     // map when ReBAC is added). `siteId` is omitted — it is the ASO ReBAC
     // anchor and lives in PRODUCTS_FACS_RESOURCE_PARAM_ALIASES.ASO above.

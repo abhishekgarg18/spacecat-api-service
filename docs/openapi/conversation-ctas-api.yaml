@@ -1,0 +1,512 @@
+evaluate:
+  parameters:
+    - &organization
+      name: organizationId
+      in: path
+      required: true
+      description: Organization the authenticated end user may access.
+      schema: { type: string, format: uuid }
+  post:
+    tags: [llmo]
+    operationId: evaluateConversationCtas
+    summary: Evaluate registered conversation CTAs without requesting staff contact
+    description: |
+      Human IMS/JWT identity and organization access are required. Anonymous, API-key
+      and S2S callers are denied. CONVERSATION_CTAS_ENABLED defaults false; the CTA
+      also requires its organization-level LLMO eligibility flag. Source and page
+      are attribution/filtering, never authorization. The API revalidates brand/site
+      ownership and visible scope. No transcript or contact data is accepted.
+      Creates or reuses an offer only, never an impression, request or notification.
+      Switching site under an existing session/CTA/brand identity returns no offer;
+      the original persisted scope is never rebound or broadened. Returning to the
+      original site can reuse the same offer. Under FACS, brandless context requires
+      organization-wide llmo/can_view; a brand grant authorizes only that brand.
+      CTA read scope follows the existing live-brand normalization for legacy null
+      status values. Deleted/pending brands remain unavailable. FACS wrapper bypasses
+      and rollout decisions are shared with the existing LLMO authorization helper.
+      Enrollment is recognized by the wrapper defer marker or the FACS-enabled
+      login claim; unmarked legacy sessions retain their existing organization
+      access. A marked session whose enrollment lookup fails gets 503, not a bypass.
+      Non-primary sites always require explicit organization-scoped brand membership,
+      including legacy null-status brands; a primary-site identity is checked directly.
+      Session/turn/page identifiers are nonblank and bounded to 128 characters.
+      Disabled evaluation returns 200 with an empty CTA list after identity, organization
+      and input validation, including optional brand/site UUID syntax, without live
+      scope resolution or touching offer storage. Staff offers additionally
+      require submission enabled, a valid private Slack destination and no open request
+      for the same actor/service/brand. An explicit staff ask may revive a dismissed
+      unaccepted offer only when its current action resolves successfully. Revival
+      retains the same offer ID and its first impression/open timestamps; these
+      measure first engagement with the durable offer, not per-display impressions.
+      Evaluation echoes the current matched trigger and requested
+      source without rewriting stored attribution. One accepted request per offer
+      remains final even after CLOSED; a new conversation is required for a new offer.
+      First-party actions use fixed same-origin relative URLs; only MCP-source
+      evaluation requires a configured approved absolute HTTPS UI origin.
+    security: &session
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [turnId, triggerIds, source]
+            properties:
+              sessionId: { type: string, minLength: 1, maxLength: 128 }
+              turnId: { type: string, minLength: 1, maxLength: 128 }
+              pageId: { type: string, minLength: 1, maxLength: 128 }
+              brandId: { type: string, format: uuid }
+              siteId: { type: string, format: uuid }
+              source: { type: string, enum: [conversation_ui, mcp] }
+              triggerIds:
+                type: array
+                minItems: 1
+                maxItems: 3
+                uniqueItems: true
+                items: { $ref: '#/schemas/TriggerId' }
+          example:
+            sessionId: session-1
+            turnId: turn-1
+            pageId: prompt-strategy
+            triggerIds: [explicit_staff_follow_up]
+            source: mcp
+    responses:
+      '200':
+        description: Stable session identifier and eligible registered offers.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId, ctas]
+              properties:
+                sessionId: { type: string }
+                ctas:
+                  type: array
+                  items: { $ref: '#/schemas/ResolvedConversationCta' }
+            example:
+              sessionId: session-1
+              ctas:
+                - offerId: 3276dc69-bd2b-4aeb-8e95-2f84135549ab
+                  ctaId: prompt_strategy_help
+                  version: prompt_strategy_help_v1
+                  triggerId: explicit_staff_follow_up
+                  source: mcp
+                  organizationId: 11111111-1111-4111-b111-111111111111
+                  organizationName: Example Organization
+                  presentation:
+                    titleKey: app.conversationCtaPromptStrategyHelpTitle
+                    bodyKey: app.conversationCtaPromptStrategyHelpBody
+                    actionLabelKey: app.conversationCtaPromptStrategyHelpAction
+                    title: Would you like a staff member to help with prompt strategy?
+                    body: Share a short brief and contact details if you want a staff member to follow up.
+                    actionLabel: Ask for staff follow-up
+                  action:
+                    type: service_request
+                    serviceId: prompt_strategy_help
+                    reviewUrl: https://abv.example.test/org/11111111-1111-4111-b111-111111111111/service-request?offerId=3276dc69-bd2b-4aeb-8e95-2f84135549ab
+                    copyVersion: prompt_strategy_help_v1
+                    consentVersion: staff_follow_up_v1
+                    consentKey: app.conversationCtaStaffFollowUpConsent
+                    briefLabelKey: app.conversationCtaServiceRequestBriefLabel
+      '400':
+        description: INVALID_ORGANIZATION, INVALID_EVALUATION or INVALID_SCOPE — invalid organization, bounded context, triggers, source or scope identifiers.
+      '401': &unauthorized
+        description: Authenticated end-user identity required.
+      '403': &forbidden
+        description: Organization or required LLMO view access denied, or caller is an API-key/S2S identity.
+      '404': &notFound
+        description: Organization or caller-owned offer does not exist.
+      '409': &scopeUnavailable
+        description: SCOPE_UNAVAILABLE — original context is deleted, reassigned or out of scope.
+      '503': &unavailable
+        description: Storage failure, required configuration unavailable or FACS enrollment could not be evaluated; feature-off evaluation is 200 with an empty list.
+
+offer:
+  parameters:
+    - *organization
+    - &offer
+      name: offerId
+      in: path
+      required: true
+      description: Caller-owned offer UUID; foreign offers are indistinguishable from missing offers.
+      schema: { type: string, format: uuid }
+  get:
+    tags: [llmo]
+    operationId: getConversationCtaOffer
+    summary: Load authoritative CTA form state or a PII-free accepted receipt
+    description: |
+      Reauthorizes original stored scope. A retired offer with a request returns
+      cta null, retired true and the receipt; without a request it returns 410.
+      Responses are private and non-cacheable. GET never submits a request.
+      Retired accepted receipts remain readable after original-scope authorization;
+      submitting contact data still requires the current CTA/copy/consent versions.
+      When service requests are disabled or their private Slack destination is
+      missing/invalid, service-request offers return 403 SERVICE_REQUESTS_DISABLED,
+      not CTA_RETIRED. The same unavailable response applies to events and submission.
+    security: *session
+    responses:
+      '200':
+        description: Authoritative registered copy, verified scope and optional safe receipt.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cta, dismissed, retired]
+              properties:
+                cta:
+                  oneOf:
+                    - { $ref: '#/schemas/ResolvedConversationCta' }
+                    - { type: 'null' }
+                dismissed: { type: boolean }
+                retired: { type: boolean }
+                request: { $ref: '#/schemas/ServiceRequestReceipt' }
+      '400':
+        description: INVALID_ORGANIZATION or INVALID_OFFER — malformed organization/offer UUID.
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409': *scopeUnavailable
+      '410': &retired
+        description: CTA_RETIRED — definition retired/ineligible and no accepted request exists.
+      '503': *unavailable
+
+events:
+  parameters:
+    - *organization
+    - *offer
+  post:
+    tags: [llmo]
+    operationId: recordConversationCtaEvent
+    summary: Record the first explicit CTA impression, open or dismissal
+    description: |
+      First timestamps are idempotent and scope is reauthorized. No arbitrary
+      metadata, contact data or transcript is accepted. Events never create
+      service requests or notify staff; closing a chat is not dismissal.
+      Impression/open timestamps remain first-event attribution across revival;
+      a new explicit dismissal may be recorded after the prior dismissal is cleared.
+    security: *session
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [event]
+            properties:
+              event: { type: string, enum: [impression, opened, dismissed] }
+    responses:
+      '200':
+        description: Event recorded, or its first timestamp already exists.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ok]
+              properties:
+                ok: { type: boolean, const: true }
+      '400':
+        description: Invalid organization/offer UUID or INVALID_EVENT — only one registered event field is accepted.
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409': *scopeUnavailable
+      '410': *retired
+      '503': *unavailable
+
+requests:
+  parameters:
+    - *organization
+  post:
+    tags: [llmo]
+    operationId: createConsentedServiceRequest
+    summary: Explicitly submit current-version consented contact details for a stored offer
+    description: |
+      SERVICE_REQUESTS_ENABLED also defaults false. Only a caller-owned stored
+      service_request action and current CTA/copy/consent versions are accepted.
+      Missing, false or wrong-version consent is 400 CONSENT_REQUIRED; stale CTA
+      or copy is 409 CTA_CHANGED and requires a freshly loaded form and consent.
+      Required consent.locale records the locale of the displayed versioned consent;
+      it is a bounded ASCII language tag, not proof of legal or translation approval.
+      Disabled submission or a missing/invalid private Slack destination returns
+      403 SERVICE_REQUESTS_DISABLED (CTA_DISABLED when the entire customer CTA
+      surface is disabled), never a retryable 503.
+      Trimmed name is 1–200 characters, email is valid and at most 254 characters,
+      optional brief at most 2000 characters. Same-offer/same-payload replay returns
+      the original receipt without notifying twice. Equivalent offer UUID hexadecimal
+      casing does not change replay identity. Changed payload returns
+      CTA_ACTION_ALREADY_COMPLETED; another open request returns REQUEST_ALREADY_OPEN.
+      Only the winning insert notifies the configured private staff channel with
+      request ID and verified organization/brand context. Notification failure does
+      not roll back the committed request; the protected queue is the recovery path.
+    security: *session
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ctaOfferId, ctaVersion, copyVersion, contact, consent]
+            properties:
+              ctaOfferId: { type: string, format: uuid }
+              ctaVersion: { type: string }
+              copyVersion: { type: string }
+              contact:
+                type: object
+                additionalProperties: false
+                required: [name, email]
+                properties:
+                  name: { type: string, minLength: 1, maxLength: 200 }
+                  email: { type: string, format: email, maxLength: 254 }
+              brief: { type: string, maxLength: 2000 }
+              consent:
+                type: object
+                additionalProperties: false
+                required: [accepted, version, locale]
+                properties:
+                  accepted: { type: boolean, const: true }
+                  version: { type: string }
+                  locale:
+                    type: string
+                    maxLength: 35
+                    pattern: '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$'
+          example:
+            ctaOfferId: 3276dc69-bd2b-4aeb-8e95-2f84135549ab
+            ctaVersion: prompt_strategy_help_v1
+            copyVersion: prompt_strategy_help_v1
+            contact: { name: Example User, email: user@example.test }
+            brief: Help selecting prompt coverage.
+            consent: { accepted: true, version: staff_follow_up_v1, locale: en-US }
+    responses:
+      '201': &receipt
+        description: Durable PII-free receipt; contact data is visible only in the staff queue.
+        content:
+          application/json:
+            schema: { $ref: '#/schemas/ServiceRequestReceipt' }
+            example:
+              requestId: 4bf03c70-8b10-41e6-b772-c22e4919a440
+              serviceId: prompt_strategy_help
+              status: NEW
+              createdAt: '2026-11-04T10:00:00Z'
+      '200':
+        <<: *receipt
+        description: Identical replay of the original accepted request.
+      '400':
+        description: CONSENT_REQUIRED, INVALID_OFFER, INVALID_ACTION or INVALID_REQUEST. Invalid fields include a bounded field identifier so the form can retain and correct its draft.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+                field: { type: string, enum: [contact.name, contact.email, brief, consent.locale] }
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409':
+        description: CTA_CHANGED, SCOPE_UNAVAILABLE, CTA_ACTION_ALREADY_COMPLETED or REQUEST_ALREADY_OPEN.
+      '410': *retired
+      '503': *unavailable
+
+queue:
+  get:
+    tags: [llmo]
+    operationId: listStaffServiceRequests
+    summary: Read the private staff queue
+    description: |
+      INTERNAL_ROUTES; requires a verified IMS/JWT human plus hasAdminAccess.
+      No API-key, S2S or read-only-admin bypass. This and the request-id lookup are the
+      only contact-detail disclosure surfaces. Available independently of rollout flags.
+      Returns at most 100 records in ascending (created_at, id) order. Pass pagination.cursor
+      with the same filters for the next page while pagination.hasMore is true. Cursor
+      pagination does not skip remaining records when staff updates earlier-page statuses.
+    security: *session
+    parameters:
+      - name: status
+        in: query
+        schema: { type: string, enum: [NEW, CONTACTED, CLOSED] }
+      - name: cursor
+        in: query
+        description: Opaque cursor from the preceding response, bound to the same filters.
+        schema: { type: string, minLength: 1, maxLength: 1024 }
+      - name: organizationId
+        in: query
+        schema: { type: string, format: uuid }
+      - name: unnotified
+        in: query
+        description: True limits the result to requests with notified_at IS NULL.
+        schema: { type: boolean, default: false }
+    responses:
+      '200':
+        description: Private contact records with verified stored scope, status and notification state.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requests, pagination]
+              properties:
+                pagination:
+                  type: object
+                  required: [limit, cursor, hasMore]
+                  properties:
+                    limit: { type: integer, enum: [100] }
+                    cursor: { type: [string, 'null'] }
+                    hasMore: { type: boolean }
+                requests:
+                  type: array
+                  items: { $ref: '#/schemas/StaffServiceRequest' }
+      '400':
+        description: INVALID_QUERY — invalid status, filters or cursor (including mismatched filters); offset is unsupported.
+      '401': *unauthorized
+      '403': *forbidden
+      '503': *unavailable
+
+status:
+  parameters:
+    - name: requestId
+      in: path
+      required: true
+      description: Staff queue request UUID.
+      schema: { type: string, format: uuid }
+  get:
+    tags: [llmo]
+    operationId: getStaffServiceRequest
+    summary: Read one private staff request using the id from the notification
+    description: INTERNAL_ROUTES; requires an authenticated IMS/JWT human administrator. Access is audited with a stable salted acting-user hash, never contact data or credentials.
+    security: *session
+    responses:
+      '200':
+        description: One private projected staff request.
+        content:
+          application/json:
+            schema: { $ref: '#/schemas/StaffServiceRequest' }
+      '400':
+        description: INVALID_REQUEST — requestId must be a UUID.
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '503': *unavailable
+  patch:
+    tags: [llmo]
+    operationId: updateStaffServiceRequestStatus
+    summary: Update an accepted staff request status
+    description: INTERNAL_ROUTES; verified IMS/JWT human administrator only. Never notifies or changes consent.
+    security: *session
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [status]
+            properties:
+              status: { type: string, enum: [NEW, CONTACTED, CLOSED] }
+    responses:
+      '200': *receipt
+      '400':
+        description: INVALID_REQUEST — valid request UUID and exactly one registered status are required.
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409':
+        description: REQUEST_ALREADY_OPEN — reopening would violate the single-open-request invariant.
+      '503': *unavailable
+
+schemas:
+  TriggerId:
+    type: string
+    enum: [prompt_selection_uncertain, prompt_strategy_stuck, explicit_staff_follow_up]
+  Presentation:
+    type: object
+    additionalProperties: false
+    required: [titleKey, bodyKey, actionLabelKey, title, body, actionLabel]
+    properties:
+      titleKey: { type: string }
+      bodyKey: { type: string }
+      actionLabelKey: { type: string }
+      title: { type: string }
+      body: { type: string }
+      actionLabel: { type: string }
+  ResolvedConversationCta:
+    type: object
+    additionalProperties: false
+    required: [offerId, ctaId, version, triggerId, source, organizationId, organizationName, presentation, action]
+    properties:
+      offerId: { type: string, format: uuid }
+      ctaId: { type: string }
+      version: { type: string }
+      triggerId: { $ref: '#/schemas/TriggerId' }
+      source: { type: string, enum: [conversation_ui, mcp] }
+      organizationId: { type: string, format: uuid }
+      organizationName: { type: string }
+      brandId: { type: string, format: uuid }
+      brandName: { type: string }
+      siteId: { type: string, format: uuid }
+      presentation: { $ref: '#/schemas/Presentation' }
+      action:
+        oneOf:
+          - type: object
+            additionalProperties: false
+            required: [type, routeId, href]
+            properties:
+              type: { type: string, const: navigate }
+              routeId: { type: string, enum: [prompt-strategy] }
+              href: { type: string, format: uri-reference }
+          - type: object
+            additionalProperties: false
+            required: [type, serviceId, reviewUrl, copyVersion, consentVersion, consentKey, briefLabelKey]
+            properties:
+              type: { type: string, const: service_request }
+              serviceId: { type: string }
+              reviewUrl: { type: string, format: uri-reference }
+              copyVersion: { type: string }
+              consentVersion: { type: string }
+              consentKey: { type: string }
+              briefLabelKey: { type: string }
+  ServiceRequestReceipt:
+    type: object
+    additionalProperties: false
+    required: [requestId, serviceId, status, createdAt]
+    properties:
+      requestId: { type: string, format: uuid }
+      serviceId: { type: string }
+      status: { type: string, enum: [NEW, CONTACTED, CLOSED] }
+      createdAt: { type: string, format: date-time }
+  StaffServiceRequest:
+    type: object
+    additionalProperties: false
+    required: [id, cta_offer_id, organization_id, service_id, contact_name, contact_email, status]
+    properties:
+      id: { type: string, format: uuid }
+      cta_offer_id: { type: string, format: uuid }
+      organization_id: { type: string, format: uuid }
+      service_id: { type: string }
+      brand_id: { type: [string, 'null'], format: uuid }
+      contact_name: { type: string }
+      contact_email: { type: string, format: email }
+      brief: { type: [string, 'null'] }
+      copy_version: { type: string }
+      consent_version: { type: string }
+      consent_locale: { type: string, maxLength: 35 }
+      consented_at: { type: string, format: date-time }
+      status: { type: string, enum: [NEW, CONTACTED, CLOSED] }
+      created_at: { type: string, format: date-time }
+      updated_at: { type: string, format: date-time }
+      notified_at: { type: [string, 'null'], format: date-time }
+      conversation_cta_offers:
+        type: object
+        properties:
+          scope_snapshot:
+            type: [object, 'null']
+            additionalProperties: false
+            properties:
+              organizationId: { type: string, format: uuid }
+              organizationName: { type: string }
+              brandId: { type: string, format: uuid }
+              brandName: { type: string }
+              siteId: { type: string, format: uuid }

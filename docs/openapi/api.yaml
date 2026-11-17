@@ -111,6 +111,18 @@ tags:
       potential, portfolio) for a brand, over Semrush SEO Enterprise.
 
 paths:
+  /organizations/{organizationId}/conversation-ctas/evaluate:
+    $ref: './conversation-ctas-api.yaml#/evaluate'
+  /organizations/{organizationId}/conversation-ctas/{offerId}:
+    $ref: './conversation-ctas-api.yaml#/offer'
+  /organizations/{organizationId}/conversation-ctas/{offerId}/events:
+    $ref: './conversation-ctas-api.yaml#/events'
+  /organizations/{organizationId}/service-requests:
+    $ref: './conversation-ctas-api.yaml#/requests'
+  /service-requests:
+    $ref: './conversation-ctas-api.yaml#/queue'
+  /service-requests/{requestId}:
+    $ref: './conversation-ctas-api.yaml#/status'
   /v2/orgs/{spaceCatId}/serenity/workspaces:
     $ref: './serenity-api.yaml#/v2-serenity-workspaces'
   /v2/orgs/{spaceCatId}/serenity/workspaces/{workspaceId}:

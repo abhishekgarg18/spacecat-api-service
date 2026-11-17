@@ -92,7 +92,7 @@ npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres
 ### Running against a local data-service image
 
 `docker-compose.yml`'s `data-service` image defaults to the pinned ECR tag
-(`682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.206.1`) via
+(`682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.207.0`) via
 `${IT_DATA_SERVICE_IMAGE:-<that tag>}` — unset, nothing changes. Set `IT_DATA_SERVICE_IMAGE`
 to run the suite against a different data-service image instead, e.g. one built locally from a
 reviewed-but-not-yet-released migration in a `mysticat-data-service` checkout:
@@ -517,6 +517,19 @@ aws ecr get-login-password --profile spacecat-dev --region us-east-1 \
 ```
 
 ECR login tokens expire after 12 hours. Re-run the command if you see `pull access denied` errors.
+
+#### CTA companion schema dependency
+
+`conversation-ctas.test.js` requires the owning data-service migration
+`20261104090000_conversation_ctas.sql` (offers, consented requests and constraints).
+[Data-service PR #181](https://github.com/Adobe-AEM-Sites/mysticat-data-service/pull/181)
+merged as `76ef80585d51ccc03f9b4c19a16d18ea3e3fcf9c` and is included in
+[v5.207.0](https://github.com/Adobe-AEM-Sites/mysticat-data-service/releases/tag/v5.207.0),
+published on 2026-11-16. The default Compose pin uses that released image.
+Read-only inspection of the dev ECR registry verified `v5.207.0` at digest
+`sha256:530d25165b6fcc7b0f740de0696624dad4c7fdb962db277ed9b1bc472b1c42bc`.
+Run the unchanged persistence suite against this published schema; do not copy
+the migration into API fixtures or weaken the persistence assertions.
 
 ### Run Tests
 

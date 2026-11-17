@@ -16,7 +16,9 @@ import { expect, use } from 'chai';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
+import nock from 'nock';
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { CONVERSATION_CTA_CATALOG } from '../src/support/conversation-cta-catalog.js';
 import facsExemptRoutes from '../src/routes/facs-exempt-routes.js';
 import routeFacsCapabilities from '../src/routes/facs-capabilities.js';
 import { secondaryResolvers } from '../src/support/facs-secondary-resolvers.js';
@@ -610,6 +612,262 @@ describe('Index Tests', () => {
 
     expect(resp.status).to.equal(200);
     expect(context.dataAccess.Audit.findBySiteIdAndAuditTypeAndAuditedAt).to.have.been.calledOnce;
+  });
+
+  it('returns an empty feature-off evaluation through the real request stack without CTA storage', async () => {
+    const orgId = '11111111-1111-4111-b111-111111111111';
+    const path = `/organizations/${orgId}/conversation-ctas/evaluate`;
+    context.pathInfo.suffix = path;
+    const response = await main(new Request(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'feature-off-conversation',
+        turnId: 'turn',
+        triggerIds: ['explicit_staff_follow_up'],
+        source: 'conversation_ui',
+      }),
+    }), context);
+    expect(response.status).to.equal(200);
+    expect(await response.json()).to.deep.equal({ sessionId: 'feature-off-conversation', ctas: [] });
+  });
+
+  it('rejects contact submission while dark rather than accepting a write or returning a transient error', async () => {
+    const orgId = '11111111-1111-4111-b111-111111111111';
+    const path = `/organizations/${orgId}/service-requests`;
+    context.pathInfo.suffix = path;
+    const response = await main(new Request(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ctaOfferId: '22222222-2222-4222-b222-222222222222' }),
+    }), context);
+    expect(response.status).to.equal(403);
+    expect(await response.json()).to.deep.equal({ code: 'CTA_DISABLED' });
+  });
+
+  it('keeps request-id contact lookup unavailable without private storage', async () => {
+    const path = '/service-requests/22222222-2222-4222-b222-222222222222';
+    context.pathInfo.suffix = path;
+    context.env.ABV_ID_HASH_SALT = 'test-audit-salt';
+    const response = await main(new Request(`${baseUrl}${path}`), context);
+    expect(response.status).to.equal(503);
+    expect(await response.json()).to.deep.equal({ code: 'CTA_UNAVAILABLE' });
+  });
+
+  it('makes a dark offer read unavailable instead of exposing a form', async () => {
+    const path = '/organizations/11111111-1111-4111-b111-111111111111/conversation-ctas/22222222-2222-4222-b222-222222222222';
+    context.pathInfo.suffix = path;
+    const response = await main(new Request(`${baseUrl}${path}`), context);
+    expect(response.status).to.equal(403);
+    expect(await response.json()).to.deep.equal({ code: 'CTA_DISABLED' });
+  });
+
+  it('rejects dismissal events while dark without mutating an offer', async () => {
+    const path = '/organizations/11111111-1111-4111-b111-111111111111/conversation-ctas/22222222-2222-4222-b222-222222222222/events';
+    context.pathInfo.suffix = path;
+    const response = await main(new Request(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ event: 'dismissed' }),
+    }), context);
+    expect(response.status).to.equal(403);
+    expect(await response.json()).to.deep.equal({ code: 'CTA_DISABLED' });
+  });
+
+  it('keeps the staff contact queue unavailable without private storage', async () => {
+    const path = '/service-requests';
+    context.pathInfo.suffix = path;
+    const response = await main(new Request(`${baseUrl}${path}`), context);
+    expect(response.status).to.equal(503);
+    expect(await response.json()).to.deep.equal({ code: 'CTA_UNAVAILABLE' });
+  });
+
+  it('cannot update staff request status without private storage', async () => {
+    const path = '/service-requests/22222222-2222-4222-b222-222222222222';
+    context.pathInfo.suffix = path;
+    const response = await main(new Request(`${baseUrl}${path}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'CONTACTED' }),
+    }), context);
+    expect(response.status).to.equal(503);
+    expect(await response.json()).to.deep.equal({ code: 'CTA_UNAVAILABLE' });
+  });
+
+  it('lists private requests, reads one contact and changes its status through the wrapped HTTP stack', async () => {
+    const requestId = '22222222-2222-4222-b222-222222222222';
+    const row = {
+      id: requestId,
+      service_id: 'prompt_strategy_staff_follow_up',
+      status: 'NEW',
+      created_at: '2026-11-16T10:00:00.000Z',
+      contact_email: 'contact@example.test',
+    };
+    context.env.ABV_ID_HASH_SALT = 'test-audit-salt';
+    context.dataAccess.services = {
+      postgrestClient: {
+        from: sinon.stub().callsFake(() => {
+          let single = false;
+          let changes;
+          const query = {
+            select() { return query; },
+            eq() { return query; },
+            order() { return query; },
+            limit() { return query; },
+            update(value) {
+              changes = value;
+              return query;
+            },
+            maybeSingle() {
+              single = true;
+              return query;
+            },
+            then(resolve, reject) {
+              Object.assign(row, changes);
+              return Promise.resolve({ data: single ? { ...row } : [{ ...row }], error: null })
+                .then(resolve, reject);
+            },
+          };
+          return query;
+        }),
+      },
+    };
+    context.pathInfo.suffix = '/service-requests';
+    const listed = await main(new Request(`${baseUrl}/service-requests`), context);
+    const contact = { ...row, conversation_cta_offers: { scope_snapshot: null } };
+    expect(listed.status).to.equal(200);
+    expect(await listed.json()).to.deep.equal({
+      requests: [contact], pagination: { limit: 100, cursor: null, hasMore: false },
+    });
+    context.pathInfo.suffix = `/service-requests/${requestId}`;
+    const detail = await main(new Request(`${baseUrl}/service-requests/${requestId}`), context);
+    expect(detail.status).to.equal(200);
+    expect(await detail.json()).to.deep.equal(contact);
+    const updated = await main(new Request(`${baseUrl}/service-requests/${requestId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'CONTACTED' }),
+    }), context);
+    expect(updated.status).to.equal(200);
+    expect(await updated.json()).to.deep.equal({
+      requestId,
+      serviceId: row.service_id,
+      status: 'CONTACTED',
+      createdAt: row.created_at,
+    });
+    expect(row.status).to.equal('CONTACTED');
+  });
+
+  it('loads a consent form, records engagement and submits contact through enabled customer HTTP routes', async () => {
+    const sandbox = sinon.createSandbox();
+    const organizationId = '11111111-1111-4111-b111-111111111111';
+    const offerId = '22222222-2222-4222-b222-222222222222';
+    const requestId = '33333333-3333-4333-b333-333333333333';
+    const definition = CONVERSATION_CTA_CATALOG.find((cta) => cta.action.type === 'service_request');
+    const offer = {
+      id: offerId,
+      organization_id: organizationId,
+      actor_hash: crypto.createHmac('sha256', 'test-cta-salt')
+        .update(`conversation_cta:${organizationId}:test-user`).digest('hex'),
+      cta_id: definition.ctaId,
+      cta_version: definition.version,
+      action_type: 'service_request',
+      brand_id: null,
+      site_id: null,
+      source: 'conversation_ui',
+      trigger_id: 'explicit_staff_follow_up',
+      scope_snapshot: { organizationId, organizationName: 'default' },
+    };
+    const receipt = {
+      id: requestId,
+      service_id: definition.action.serviceId,
+      status: 'NEW',
+      created_at: '2026-11-16T10:00:00Z',
+    };
+    Object.assign(context.env, {
+      AWS_ENV: 'test',
+      POSTGREST_URL: 'http://localhost:23398',
+      CONVERSATION_CTAS_ENABLED: 'true',
+      SERVICE_REQUESTS_ENABLED: 'true',
+      ABV_ID_HASH_SALT: 'test-cta-salt',
+      SERVICE_REQUEST_SLACK_CHANNEL_ID: 'GTESTCHANNEL',
+      SLACK_TOKEN_WORKSPACE_INTERNAL: 'test-internal-slack-token',
+      SLACK_OPS_CHANNEL_WORKSPACE_INTERNAL: 'GTESTOPS',
+    });
+    context.dataAccess.services = {
+      postgrestClient: { from: sandbox.stub().throws(new Error('ordinary replica must not be used')) },
+    };
+    const storage = nock('http://localhost:23398')
+      .get('/conversation_cta_offers')
+      .query(true)
+      .times(3)
+      .reply(200, [offer])
+      .get('/feature_flags')
+      .query(true)
+      .times(3)
+      .reply(200, [{ brand_id: null, flag_value: true }])
+      .get('/service_requests')
+      .query(true)
+      .twice()
+      .reply(200, [])
+      .patch('/conversation_cta_offers', (data) => typeof data.impression_at === 'string')
+      .query(true)
+      .reply(204)
+      .post('/service_requests', (data) => data.cta_offer_id === offerId
+        && data.contact_email === 'contact@example.test' && data.consent_locale === 'en-US')
+      .query(true)
+      .reply(201, receipt)
+      .patch('/service_requests', (data) => typeof data.notified_at === 'string')
+      .query(true)
+      .reply(204);
+    const notification = nock('https://slack.com')
+      .matchHeader('authorization', 'Bearer test-internal-slack-token')
+      .post('/api/chat.postMessage', (data) => {
+        const channel = typeof data === 'string'
+          ? new URLSearchParams(data).get('channel') : data.channel;
+        return channel === 'GTESTCHANNEL';
+      })
+      .reply(200, { ok: true, channel: 'GTESTCHANNEL', ts: '1.0' });
+    const basePath = `/organizations/${organizationId}`;
+    try {
+      context.pathInfo.suffix = `${basePath}/conversation-ctas/${offerId}`;
+      const form = await main(new Request(`${baseUrl}${context.pathInfo.suffix}`), context);
+      expect(form.status).to.equal(200);
+      const body = await form.json();
+      expect(body).to.include({ dismissed: false, retired: false });
+      expect(body.cta.offerId).to.equal(offerId);
+      expect(notification.isDone()).to.equal(false);
+      context.pathInfo.suffix = `${basePath}/conversation-ctas/${offerId}/events`;
+      const event = await main(new Request(`${baseUrl}${context.pathInfo.suffix}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ event: 'impression' }),
+      }), context);
+      expect(event.status).to.equal(200);
+      expect(await event.json()).to.deep.equal({ ok: true });
+      expect(notification.isDone()).to.equal(false);
+      context.pathInfo.suffix = `${basePath}/service-requests`;
+      const submitted = await main(new Request(`${baseUrl}${context.pathInfo.suffix}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ctaOfferId: offerId,
+          ctaVersion: body.cta.version,
+          copyVersion: body.cta.action.copyVersion,
+          contact: { name: 'Contact', email: 'contact@example.test' },
+          consent: { accepted: true, version: body.cta.action.consentVersion, locale: 'en-US' },
+        }),
+      }), context);
+      expect(submitted.status).to.equal(201);
+      expect(await submitted.json()).to.deep.equal({
+        requestId, serviceId: definition.action.serviceId, status: 'NEW', createdAt: receipt.created_at,
+      });
+      expect(notification.isDone(), notification.pendingMocks().join(', ')).to.equal(true);
+      expect(storage.isDone(), storage.pendingMocks().join(', ')).to.equal(true);
+    } finally {
+      sandbox.restore();
+      nock.cleanAll();
+    }
   });
 
   it('sets no-store when project configuration is rejected before its controller', async () => {

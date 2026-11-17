@@ -766,6 +766,12 @@ describe('getRouteHandlers', () => {
   });
 
   it('segregates static and dynamic routes', () => {
+    const ctasController = {
+      evaluate: sinon.stub(), getOffer: sinon.stub(), recordEvent: sinon.stub(),
+    };
+    const serviceRequestsController = {
+      create: sinon.stub(), list: sinon.stub(), getById: sinon.stub(), updateStatus: sinon.stub(),
+    };
     const { staticRoutes, dynamicRoutes } = getRouteHandlers(
       mockAuditsController,
       mockConfigurationController,
@@ -842,12 +848,15 @@ describe('getRouteHandlers', () => {
       mockSeoController,
       mockCustomViewsController,
       mockBrandSemanticIndexController,
+      ctasController,
+      serviceRequestsController,
       mockSerenityWorkspacesController,
       mockPromptDeletionsController,
       mockPromptAllowanceController,
     );
 
     expect(staticRoutes).to.have.all.keys(
+      'GET /service-requests',
       'GET /configurations/latest',
       'GET /configurations/versions',
       'PATCH /configurations/latest',
@@ -1066,6 +1075,12 @@ describe('getRouteHandlers', () => {
     expect(staticRoutes['PATCH /trial-users/email-preferences']).to.equal(mockTrialUserController.updateEmailPreferences);
 
     const expectedDynamicRouteKeys = [
+      'POST /organizations/:organizationId/conversation-ctas/evaluate',
+      'GET /organizations/:organizationId/conversation-ctas/:offerId',
+      'POST /organizations/:organizationId/conversation-ctas/:offerId/events',
+      'POST /organizations/:organizationId/service-requests',
+      'GET /service-requests/:requestId',
+      'PATCH /service-requests/:requestId',
       'GET /v2/orgs/:spaceCatId/custom-views',
       'POST /v2/orgs/:spaceCatId/custom-views',
       'POST /v2/orgs/:spaceCatId/custom-views/batch',

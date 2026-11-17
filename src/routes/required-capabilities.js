@@ -46,6 +46,15 @@ import {
  * @type {string[]}
  */
 export const INTERNAL_ROUTES = [
+  // No S2S grants: human customer routes plus the admin-only staff queue.
+  // Controllers additionally reject API-key identities; FACS classification is separate.
+  'POST /organizations/:organizationId/conversation-ctas/evaluate',
+  'GET /organizations/:organizationId/conversation-ctas/:offerId',
+  'POST /organizations/:organizationId/conversation-ctas/:offerId/events',
+  'POST /organizations/:organizationId/service-requests',
+  'GET /service-requests',
+  'GET /service-requests/:requestId',
+  'PATCH /service-requests/:requestId',
   // Personal customer/internal-admin access and controller-owned workspace authority; never S2S.
   'GET /v2/orgs/:spaceCatId/serenity/workspaces',
   'GET /v2/orgs/:spaceCatId/serenity/workspaces/operations/:operationId',

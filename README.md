@@ -980,3 +980,91 @@ variables: it has no paging cursors to sign and no per-family rollout flags. See
 ## Operations & Runbooks
 
 - [Release-caused outage (diagnose → verify → revert)](docs/runbooks/release-caused-outage.md) — what to do when the API starts failing broadly after a deploy, including how to confirm a release is the cause before reverting and the `main is not a function` bundle-failure signature.
+
+## Conversation CTAs and consented staff follow-up
+
+`src/support/conversation-cta-catalog.js` is the static, typed registry. The first
+entry, `prompt_strategy_help`, offers fixed copy on registered prompt-strategy
+intent triggers. Evaluation creates or reuses a caller-owned offer, never a request
+or staff notification. Page IDs filter definitions; they never grant access.
+
+The customer surface is `POST /organizations/:organizationId/conversation-ctas/evaluate`,
+`GET /organizations/:organizationId/conversation-ctas/:offerId`,
+`POST /organizations/:organizationId/conversation-ctas/:offerId/events`, and
+`POST /organizations/:organizationId/service-requests`. Every operation requires a
+human IMS/JWT identity, organization access and current live brand/site scope.
+API keys and S2S principals are denied. UUID spelling is canonicalized before
+org-bound actor hashing. Historical consent is never transferred when a brand moves.
+Enabled customer operations use the existing writer-consistent PostgREST client
+for eligibility, offer identity, engagement and request replay. Balanced reader
+replica lag must not turn a newly created offer into a 404 or a committed retry
+into a conflict. The normal supported writer-routing configuration is required;
+unsupported destinations fail closed.
+
+Only explicit submission of the current form, copy and consent versions stores
+contact details. The required `consent.locale` records the locale of the displayed
+versioned consent copy; no language or legal approval is inferred. Invalid fields
+return `400 INVALID_REQUEST` with a bounded `field` identifier so the form can keep
+its editable draft. The email validator enforces the database's no-whitespace,
+dotted-domain boundary before insertion. Identical replay returns the same PII-free
+receipt; changed payloads (including locale) and a second open request conflict.
+Names and briefs containing NUL (`U+0000`) are rejected before insertion with a
+field-specific `400 INVALID_REQUEST`, not reported as storage unavailability.
+Evaluation `sessionId`, `turnId` and `pageId` also reject NUL with `400
+INVALID_EVALUATION` before offer access, including while the feature is disabled.
+Form opening, canceling, impressions, model utterances and MCP evaluation cannot
+request contact. First-party actions are fixed relative paths and need no UI origin;
+MCP-source offers use the approved absolute HTTPS origin. The SPA executes only its
+registered route map, never returned arbitrary URLs.
+
+Feature-off evaluation returns an authorized `200` with an empty list without offer
+storage. Disabled customer reads/submissions return non-retryable `403` codes.
+Staff offers require the org flag, request submission enabled, a valid private Slack
+destination and no `NEW`/`CONTACTED` request for the actor/service/brand across sessions.
+Reused offers echo this evaluation's trigger/source while stored attribution stays
+immutable. A new explicit staff ask may revive a dismissed unaccepted offer; submitting
+the still-dismissed offer returns `410 CTA_RETIRED` without storing contact or notifying
+staff. Accepted requests remain one-per-offer even after `CLOSED`; version changes retire
+old offers instead of changing their consent, and a new conversation is needed for a new offer.
+
+`GET /service-requests?status=NEW&organizationId=<uuid>&unnotified=true`
+is the private recovery queue (100 rows per page, ascending `created_at` then `id`).
+Continue with the opaque `pagination.cursor` and unchanged filters while
+`pagination.hasMore` is true; the final cursor is null. Offset is not supported.
+Keyset paging preserves remaining results when staff transitions earlier-page requests
+out of the selected status. `GET /service-requests/:requestId`
+looks up the id carried by a staff notification; `PATCH /service-requests/:requestId`
+accepts `NEW`, `CONTACTED` or `CLOSED`. All are internal routes requiring an authenticated
+IMS/JWT human plus `hasAdminAccess()`, not API-key or service access. Staff reads and
+updates log a stable salted acting-user hash, never contact data or credentials.
+An omitted queue `status` lists all statuses; when supplied it must be `NEW`,
+`CONTACTED` or `CLOSED`. An empty `status=` is invalid, not an unfiltered query.
+Only these staff read surfaces disclose contact details. The winning request insert
+sends only request id and verified org/brand context through the internal Slack workspace.
+Failure leaves the request committed and `notified_at` null; safe failure categories,
+SQLSTATE/PostgREST codes and constraint identifiers are logged without row details.
+Customer replay never resends. An unnotified filter is not an implemented retry job
+or alert: accountable queue ownership, recovery/escalation and an approved backlog
+alert or sweeper are required before enabling. No staff dashboard is claimed.
+
+Deploy the data-service migration and disabled API first, then UI, MCP and agent.
+`CONVERSATION_CTAS_ENABLED` and `SERVICE_REQUESTS_ENABLED` default false. The entry
+also requires the org-level LLMO flag `prompt_strategy_staff_follow_up_enabled`.
+Keep these and the agent's `ABV_CONVERSATION_CTAS_ENABLED` off until the nominated
+non-production org proves evaluation, explicit current consent, one durable request
+and one private notification (or intercepted notification plus protected queue).
+Prerequisites: approved HTTPS-only `ABV_CTA_UI_ORIGIN` for MCP links, approved private
+`SERVICE_REQUEST_SLACK_CHANNEL_ID`, accountable staff queue/recovery owner, stable
+`ABV_ID_HASH_SALT`, verified `AZURE_OPENAI_CTA_DEPLOYMENT` and privacy/retention approval.
+Retention/erasure periods, abandoned-offer expiry/cap and cleanup ownership are not
+approved or implemented here; uniqueness and the gateway's egress bucket are not total
+row caps. These are explicit before-enable holds, not implicit approval to retain data
+forever. See Data PR #181's schema retention section. There are no fallback destinations
+or seeded eligibility grants. Configure the same approved MCP origin in consumers;
+never roll back the migration after accepting real requests.
+
+Focused checks: `npm run test:files -- test/controllers/conversation-ctas.test.js`
+and the real-PostgREST `test/it/postgres/conversation-ctas.test.js`. The latter can
+use an owned migrated local test stack with `IT_POSTGREST_PORT` and the standard
+local writer JWT; never target a deployed endpoint. See the OpenAPI contract in
+`docs/openapi/conversation-ctas-api.yaml` for error codes and wire shapes.

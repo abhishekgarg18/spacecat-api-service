@@ -49,7 +49,7 @@ services:
 
   data-service:
     # Use a distinct local build via IT_DATA_SERVICE_IMAGE; see test/it/README.md.
-    image: "${IT_DATA_SERVICE_IMAGE:-682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.206.1}"
+    image: "${IT_DATA_SERVICE_IMAGE:-682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.207.0}"
     container_name: "${IT_CONTAINER_PREFIX:-spacecat-it}-data-service"
     depends_on:
       db:

@@ -138,6 +138,8 @@ import SeoController from './controllers/seo.js';
 import ProxyController from './controllers/proxy.js';
 import MarketDiscoveryController from './controllers/market-discovery.js';
 import BrandSemanticIndexController from './controllers/brand-semantic-index.js';
+import ConversationCtasController from './controllers/conversation-ctas.js';
+import ServiceRequestsController from './controllers/service-requests.js';
 import OnboardingController from './controllers/onboarding.js';
 import GitHubWebhookHmacHandler from './support/github-webhook-hmac-handler.js';
 import { slackSignatureWrapper } from './support/slack/signature-wrapper.js';
@@ -339,6 +341,8 @@ async function run(request, context) {
     const analyticsController = LlmoAnalyticsController(context);
     const customViewsController = LlmoCustomViewsController(context);
     const launchDarklyController = LaunchDarklyController(context);
+    const conversationCtasController = ConversationCtasController();
+    const serviceRequestsController = ServiceRequestsController();
 
     const routeHandlers = getRouteHandlers(
       auditsController,
@@ -416,6 +420,8 @@ async function run(request, context) {
       seoController,
       customViewsController,
       brandSemanticIndexController,
+      conversationCtasController,
+      serviceRequestsController,
       serenityWorkspacesController,
       promptDeletionsController,
       promptAllowanceController,

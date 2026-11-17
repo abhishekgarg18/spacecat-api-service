@@ -112,6 +112,8 @@ function isStaticRoute(routePattern) {
  * @param {Object} launchDarklyController - Admin-only LaunchDarkly flags summary controller.
  * @param {Object} abvOnboardingController - The ABV FREE_TRIAL fact-intake controller.
  * @param {Object} seoController - SEO (organic search) read controller (Semrush SEO elements).
+ * @param {Object} conversationCtasController - Caller-owned conversation CTA offers.
+ * @param {Object} serviceRequestsController - Consented staff follow-up requests.
  * @param {Object} serenityWorkspacesController - Organization workspace management.
  * @param {Object} promptDeletionsController - Prompt deletion events and deleted prompts.
  * @param {Object} promptAllowanceController - Contracted prompt allowance (CLAM + AOS, LLMO-6477).
@@ -193,6 +195,8 @@ export default function getRouteHandlers(
   seoController,
   customViewsController,
   brandSemanticIndexController,
+  conversationCtasController,
+  serviceRequestsController,
   serenityWorkspacesController,
   promptDeletionsController,
   promptAllowanceController,
@@ -201,6 +205,13 @@ export default function getRouteHandlers(
   const dynamicRoutes = {};
 
   const routeDefinitions = {
+    'POST /organizations/:organizationId/conversation-ctas/evaluate': conversationCtasController.evaluate,
+    'GET /organizations/:organizationId/conversation-ctas/:offerId': conversationCtasController.getOffer,
+    'POST /organizations/:organizationId/conversation-ctas/:offerId/events': conversationCtasController.recordEvent,
+    'POST /organizations/:organizationId/service-requests': serviceRequestsController.create,
+    'GET /service-requests': serviceRequestsController.list,
+    'GET /service-requests/:requestId': serviceRequestsController.getById,
+    'PATCH /service-requests/:requestId': serviceRequestsController.updateStatus,
     'GET /v2/orgs/:spaceCatId/custom-views': customViewsController.listViews,
     'POST /v2/orgs/:spaceCatId/custom-views': customViewsController.createView,
     'POST /v2/orgs/:spaceCatId/custom-views/batch': customViewsController.batchViews,
