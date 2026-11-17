@@ -1,3 +1,10 @@
+## [1.967.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.967.0...v1.967.1) (2026-11-17)
+
+
+### Bug Fixes
+
+* **serenity:** match published starter prompts at second precision (LLMO-8700) ([#552](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/552)) ([2bd2134](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2bd21349a25092f0cfb3cae3e81412c02663dcf9)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.967.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.966.2...v1.967.0) (2026-11-17)
 
 
