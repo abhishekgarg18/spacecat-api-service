@@ -25,6 +25,7 @@ import {
 } from './setup.js';
 import serenityTests from '../shared/tests/serenity.js';
 import projectConfigurationIntegrationTests from '../shared/tests/serenity-project-configuration.js';
+import projectCreateWorkspaceIntegrationTests from '../shared/tests/serenity-project-create-workspace.js';
 
 serenityTests(() => ctx.httpClient, resetPostgres, resetSemrushMocks, {
   // Both mock dumps assert activation's persisted vendor state. The quota control remains for
@@ -48,3 +49,5 @@ projectConfigurationIntegrationTests(
   seedSentimentAnalysisProjectFixture,
   () => ctx,
 );
+
+projectCreateWorkspaceIntegrationTests(() => ctx.httpClient, resetPostgres);

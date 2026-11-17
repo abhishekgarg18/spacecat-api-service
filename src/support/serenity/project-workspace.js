@@ -17,6 +17,7 @@ import { ErrorWithStatusCode } from '../utils.js';
 import { mapWithConcurrency } from '../elements/concurrency.js';
 import { safeRequestLogContext } from '../elements/request-log-context.js';
 import { readWorkspaceTree, validateStoredWorkspaceId } from './workspace-tree.js';
+import { canEditWorkspace } from './workspace-permissions.js';
 import { WorkspaceTreeError } from './workspace-tree-error.js';
 import { SerenityTransportError } from './serenity-transport-error.js';
 import { normalizeLanguageCode } from './validation.js';
@@ -206,6 +207,19 @@ export async function resolveBrandReportScope(ctx, {
   };
 }
 
+/** `reason` of the error for a brand whose live projects are in more than one workspace. */
+export const MULTIPLE_PROJECT_WORKSPACES = 'multipleProjectWorkspaces';
+
+/**
+ * @param {unknown} error
+ * @returns {boolean} whether {@link resolveProjectWorkspaceId} refused a brand whose live
+ *   projects are in more than one workspace.
+ */
+export function isMultipleProjectWorkspacesError(error) {
+  return error instanceof ErrorWithStatusCode
+    && /** @type {{reason?: string}} */ (error).reason === MULTIPLE_PROJECT_WORKSPACES;
+}
+
 /**
  * The caller must authorize the brand before querying its live project mappings.
  * Selection is internal; this does not add a public workspace parameter.
@@ -274,7 +288,12 @@ export async function resolveProjectWorkspaceId(ctx, brandId, selection = {}) {
   }
   const ids = new Set(rows.map((row) => row.semrush_workspace_id.toLowerCase()));
   if (ids.size !== 1) {
-    throw new ErrorWithStatusCode('The operation has more than one project workspace', 409);
+    const spread = /** @type {ErrorWithStatusCode & {reason?: string}} */ (
+      new ErrorWithStatusCode('The operation has more than one project workspace', 409)
+    );
+    // Not a response token: the project list (E1) reads it to list each workspace.
+    spread.reason = MULTIPLE_PROJECT_WORKSPACES;
+    throw spread;
   }
   const workspaceId = /** @type {string} */ ([...ids][0]);
   if (selection.workspaceId && selection.workspaceId.toLowerCase() !== workspaceId) {
@@ -288,9 +307,16 @@ export async function resolveProjectWorkspaceId(ctx, brandId, selection = {}) {
  * @param {object} ctx
  * @param {string} brandId
  * @param {string} workspaceId
+ * @param {{allowNone?: boolean}} [options] - `allowNone`: a project create may target a
+ *   workspace that holds no project of the brand yet.
  * @returns {Promise<string[]>}
  */
-export async function resolveBrandProjectIds(ctx, brandId, workspaceId) {
+export async function resolveBrandProjectIds(
+  ctx,
+  brandId,
+  workspaceId,
+  { allowNone = false } = {},
+) {
   const client = ctx?.dataAccess?.services?.postgrestClient;
   if (!client?.from) {
     throw new ErrorWithStatusCode('Project workspace storage is unavailable', 503);
@@ -306,10 +332,10 @@ export async function resolveBrandProjectIds(ctx, brandId, workspaceId) {
     });
     throw new ErrorWithStatusCode('Project workspace storage is unavailable', 503);
   }
-  if (!data?.length || data.some((row) => !hasText(row.semrush_project_id))) {
+  if ((!data?.length && !allowNone) || data?.some((row) => !hasText(row.semrush_project_id))) {
     throw new ErrorWithStatusCode('Brand project identity is unavailable', 409);
   }
-  return [...new Set(data.map((row) => row.semrush_project_id.toLowerCase()))];
+  return [...new Set((data ?? []).map((row) => row.semrush_project_id.toLowerCase()))];
 }
 
 /**
@@ -318,12 +344,18 @@ export async function resolveBrandProjectIds(ctx, brandId, workspaceId) {
  * @param {string} brandId
  * @param {string} workspaceId
  * @param {import('./rest-transport.js').SerenityTransport} transport
- * @returns {Promise<import('./rest-transport.js').SerenityTransport>}
+ * @param {{allowNone?: boolean}} [scope] - see {@link resolveBrandProjectIds}.
+ * @returns {Promise<import('./rest-transport.js').SerenityTransport
+ *   & {admitProjectId: (projectId: string) => void}>} `admitProjectId` adds a project of the
+ *   brand that was created through this transport, so the read after the create lists it.
  */
-export async function scopeBrandProjectTransport(ctx, brandId, workspaceId, transport) {
-  const projectIds = new Set(await resolveBrandProjectIds(ctx, brandId, workspaceId));
+export async function scopeBrandProjectTransport(ctx, brandId, workspaceId, transport, scope) {
+  const projectIds = new Set(await resolveBrandProjectIds(ctx, brandId, workspaceId, scope));
   return {
     ...transport,
+    admitProjectId(projectId) {
+      projectIds.add(String(projectId).toLowerCase());
+    },
     async listProjects(targetWorkspaceId, options = {}) {
       if (targetWorkspaceId.toLowerCase() !== workspaceId.toLowerCase()) {
         throw new ErrorWithStatusCode('Project workspace does not match the authorized target', 409);
@@ -380,4 +412,204 @@ export async function validateProjectWorkspace(organization, workspaceId, transp
   if (!role?.role) {
     throw new ErrorWithStatusCode('Project workspace is not accessible', 403);
   }
+}
+
+const CREATE_WORKSPACE_ERRORS = Object.freeze({
+  workspaceIdRequired: {
+    status: 400,
+    message: 'The brand has no project yet: send workspaceId to choose the workspace of its first project',
+  },
+  rootWorkspaceNotAllowed: {
+    status: 400,
+    message: 'Projects cannot be created in the organization root workspace',
+  },
+  workspaceEditForbidden: {
+    status: 403,
+    message: 'Creating a project in this workspace requires the Admin or Owner role on it',
+  },
+  workspaceNotAvailable: { status: 404, message: 'The selected workspace is not available' },
+  workspaceSelectionRequired: {
+    status: 409,
+    message: 'The brand has projects in more than one workspace: send workspaceId to choose one',
+  },
+  semrushProvisioningIncomplete: {
+    status: 409,
+    message: 'The organization has no Semrush workspace',
+  },
+  workspaceMisconfigured: {
+    status: 409,
+    message: 'The project workspace of the brand is the organization root or outside its tree',
+  },
+  workspaceModelChanged: {
+    status: 409,
+    message: 'The organization workspace model changed; retry the request',
+  },
+  projectIdentityUnavailable: { status: 409, message: 'Live project workspace identity is unavailable' },
+  workspaceScopeUnavailable: { status: 503, message: 'Project workspace scope could not be validated' },
+});
+
+/**
+ * The workspace refusals of a project create (E3, WP 1 W6); `code` is the response token.
+ * @param {keyof typeof CREATE_WORKSPACE_ERRORS} code
+ * @returns {ErrorWithStatusCode & {code: string}}
+ */
+export function createProjectWorkspaceError(code) {
+  const spec = CREATE_WORKSPACE_ERRORS[code];
+  const error = /** @type {ErrorWithStatusCode & {code: string}} */ (
+    new ErrorWithStatusCode(spec.message, spec.status)
+  );
+  error.code = code;
+  return error;
+}
+
+/**
+ * The workspace of a project create for an organization on `serenity_v2` (WP 1 W6, W8): the
+ * caller's selection, else the one workspace that holds the brand's live projects. The brand's
+ * own sub-workspace is never read, and the organization root is never a target.
+ *
+ * A selected workspace must be in the organization's workspace tree, must not be its root, and
+ * the caller must hold Admin or Owner on it (decision W3). Without a selection, a brand with no
+ * live project answers 400 `workspaceIdRequired`, and a brand with projects in several
+ * workspaces 409 `workspaceSelectionRequired`.
+ *
+ * @param {object} ctx
+ * @param {object} options
+ * @param {{getSemrushWorkspaceId: () => string|null|undefined}} options.organization
+ * @param {string} options.brandId - an authorized brand.
+ * @param {string} [options.workspaceId] - the caller's selection, a validated UUID.
+ * @param {SerenityTransport} options.transport - caller-authenticated, not project-scoped.
+ * @returns {Promise<{workspaceId: string, parentWorkspaceId: string, selected: boolean}>}
+ */
+export async function resolveCreateProjectWorkspace(ctx, {
+  organization, brandId, workspaceId, transport,
+}) {
+  const log = ctx?.log;
+  if (workspaceId !== undefined) {
+    const selected = workspaceId.toLowerCase();
+    let tree;
+    try {
+      tree = await readWorkspaceTree(organization, { transport });
+    } catch (error) {
+      if (!(error instanceof WorkspaceTreeError)) {
+        throw error;
+      }
+      if (error.code === 'ORGANIZATION_WORKSPACE_BINDING_MISSING') {
+        throw createProjectWorkspaceError('semrushProvisioningIncomplete');
+      }
+      log?.warn?.('serenity: project create workspace tree unavailable', {
+        brandId, code: error.code, upstreamStatus: error.upstreamStatus,
+      });
+      if (error.upstreamStatus === 401 || error.upstreamStatus === 403) {
+        // The caller's own Semrush authorization failed: answered like any upstream denial.
+        throw new ErrorWithStatusCode('Project workspace could not be validated', error.upstreamStatus);
+      }
+      throw createProjectWorkspaceError('workspaceScopeUnavailable');
+    }
+    try {
+      validateStoredWorkspaceId(tree, selected);
+    } catch (error) {
+      // Only WorkspaceTreeError: the selection is a UUID, so it is the root or not in the tree.
+      throw createProjectWorkspaceError(error.code === 'STORED_WORKSPACE_ID_IS_ROOT'
+        ? 'rootWorkspaceNotAllowed' : 'workspaceNotAvailable');
+    }
+    if (!await canEditWorkspace(transport, selected)) {
+      throw createProjectWorkspaceError('workspaceEditForbidden');
+    }
+    return {
+      workspaceId: selected,
+      parentWorkspaceId: tree.rootWorkspaceId,
+      selected: true,
+    };
+  }
+  const client = ctx?.dataAccess?.services?.postgrestClient;
+  if (!client?.from) {
+    throw createProjectWorkspaceError('workspaceScopeUnavailable');
+  }
+  const { data, error } = await client.from('brand_to_semrush_projects')
+    .select('semrush_workspace_id')
+    .eq('brand_id', brandId)
+    .is('deleted_at', null);
+  if (error) {
+    log?.error?.('serenity: project workspace storage read failed', {
+      operation: 'resolveCreateProjectWorkspace', code: error.code ?? 'unknown',
+    });
+    throw createProjectWorkspaceError('workspaceScopeUnavailable');
+  }
+  const rows = data ?? [];
+  if (rows.length === 0) {
+    throw createProjectWorkspaceError('workspaceIdRequired');
+  }
+  if (rows.some((row) => !isValidUUID(row.semrush_workspace_id))) {
+    log?.warn?.('serenity: project workspace mapping has invalid identity', {
+      operation: 'resolveCreateProjectWorkspace', reason: 'missing_or_invalid_workspace_id',
+    });
+    throw createProjectWorkspaceError('projectIdentityUnavailable');
+  }
+  const ids = new Set(rows.map((row) => row.semrush_workspace_id.toLowerCase()));
+  if (ids.size !== 1) {
+    throw createProjectWorkspaceError('workspaceSelectionRequired');
+  }
+  const [only] = ids;
+  const rootWorkspaceId = organization.getSemrushWorkspaceId?.()?.toLowerCase();
+  if (!rootWorkspaceId) {
+    throw createProjectWorkspaceError('semrushProvisioningIncomplete');
+  }
+  if (only === rootWorkspaceId) {
+    log?.error?.('serenity: project workspace equals the organization root - refusing', { brandId });
+    throw createProjectWorkspaceError('workspaceMisconfigured');
+  }
+  try {
+    await validateProjectWorkspace(organization, only, transport);
+  } catch (validation) {
+    // One route, one vocabulary: a stored workspace that left the tree or an unreadable tree get
+    // the tokens of a selected workspace. Denials (401, 403) keep their own answer.
+    if (validation instanceof ErrorWithStatusCode && validation.status === 503) {
+      throw createProjectWorkspaceError('workspaceScopeUnavailable');
+    }
+    if (validation instanceof ErrorWithStatusCode && validation.status === 409) {
+      throw createProjectWorkspaceError('workspaceMisconfigured');
+    }
+    throw validation;
+  }
+  return { workspaceId: only, parentWorkspaceId: rootWorkspaceId, selected: false };
+}
+
+/**
+ * Records the organization's `serenity_v2` point of no return for a project created in a
+ * chosen workspace (WP 1 delivery §3.12, trigger `workspace_creation`), before the Semrush
+ * create. `wrpc_record_serenity_v2_pnr` arrives with data-service migration M5; until it is
+ * deployed (PostgREST PGRST202) the record is skipped with a warning and the create goes on.
+ *
+ * @param {any} client - a writer PostgREST client.
+ * @param {object} options
+ * @param {string} options.organizationId
+ * @param {string|null} [options.actor]
+ * @param {object} [options.log]
+ * @returns {Promise<boolean>} whether the function ran.
+ */
+export async function recordWorkspaceCreationPnr(client, { organizationId, actor = null, log }) {
+  if (typeof client?.rpc !== 'function') {
+    throw new ErrorWithStatusCode('Point of no return storage is unavailable', 503);
+  }
+  const { error } = await client.rpc('wrpc_record_serenity_v2_pnr', {
+    p_organization_id: organizationId,
+    p_trigger: 'workspace_creation',
+    p_actor: actor,
+  });
+  if (!error) {
+    return true;
+  }
+  if (error.code === 'PGRST202') {
+    log?.warn?.('serenity: wrpc_record_serenity_v2_pnr is not deployed; PNR not recorded', {
+      organizationId, trigger: 'workspace_creation',
+    });
+    return false;
+  }
+  log?.error?.('serenity: point of no return could not be recorded', {
+    organizationId, trigger: 'workspace_creation', code: error.code ?? 'unknown',
+  });
+  if (error.code === 'PT409') {
+    throw createProjectWorkspaceError('workspaceModelChanged');
+  }
+  throw new ErrorWithStatusCode('Point of no return storage is unavailable', 503);
 }

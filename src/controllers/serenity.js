@@ -23,6 +23,7 @@ import { createWriterDataAccess, createWriterPostgrestClient } from '../support/
 
 import { createSerenityTransport, redactUpstreamMessage } from '../support/serenity/rest-transport.js';
 import {
+  isMultipleProjectWorkspacesError, recordWorkspaceCreationPnr, resolveCreateProjectWorkspace,
   resolveProjectWorkspaceId, scopeBrandProjectTransport, validateProjectWorkspace,
 } from '../support/serenity/project-workspace.js';
 import {
@@ -932,6 +933,7 @@ let warnedNonImsAuth = false;
  *   brandName?: string, brandUuid: string, workspaceId: string, serenityV2?: boolean,
  *   defaultMarketLocationId?: number|null, defaultMarketLanguage?: string|null,
  *   job?: any, noProjects?: boolean, parentWorkspaceId?: string|null,
+ *   selectingWorkspace?: boolean, multipleWorkspaces?: boolean,
  * }} ProjectAuth
  */
 
@@ -1044,6 +1046,10 @@ function SerenityController(context, log, env) {
    *   neither form 400 unless `projectAddressOptional`.
    * @param {boolean} [options.projectAddressOptional=false] - The route also answers without
    *   any project (`GET /models`: the workspace catalog).
+   * @param {boolean} [options.selectingProjectWorkspace=false] - The project create (E3): for
+   *   an organization on `serenity_v2` the workspace is not resolved here but by the create,
+   *   from the body's `workspaceId` or the brand's projects (W6, W8), and the result carries
+   *   `selectingWorkspace: true`; any other organization sending `workspaceId` gets 400.
    */
   async function authorize(ctx, {
     requireLlmoWrite = false, workspaceLifecycle = false, bindingWrite = false,
@@ -1058,6 +1064,7 @@ function SerenityController(context, log, env) {
     listingProjects = false,
     addressedBy,
     projectAddressOptional = false,
+    selectingProjectWorkspace = false,
   } = {}) {
     const spaceCatId = ctx?.params?.spaceCatId;
     const brandId = ctx?.params?.brandId;
@@ -1218,6 +1225,31 @@ function SerenityController(context, log, env) {
     if (clearingDefaultMarket) {
       return { organization, brand, brandUuid };
     }
+    if (selectingProjectWorkspace) {
+      if (await isSerenityV2ActiveForOrg(ctx, spaceCatId, log, { bypassCache: true })) {
+        return {
+          organization,
+          brandName: brand.name,
+          brandUuid,
+          siteId: brand.baseSiteId,
+          mode: 'subworkspace',
+          workspaceId: null,
+          parentWorkspaceId: null,
+          serenityV2: true,
+          selectingWorkspace: true,
+          defaultMarketLocationId: brand.defaultMarketLocationId,
+          defaultMarketLanguage: brand.defaultMarketLanguage,
+        };
+      }
+      if (ctx.data?.workspaceId !== undefined) {
+        return {
+          error: fieldErrorResponse(
+            'workspaceId',
+            'workspaceId is accepted only for organizations on serenity_v2',
+          ),
+        };
+      }
+    }
     let projectRow;
     let projectRows = [];
     if (project) {
@@ -1333,6 +1365,19 @@ function SerenityController(context, log, env) {
       }
       if (listingProjects && noWorkspace) {
         return { brandUuid, noProjects: true };
+      }
+      // A brand on serenity_v2 may have projects in several workspaces (W3, W6): the list
+      // reads each one (WP 1 W9) instead of refusing the brand.
+      if (listingProjects && isMultipleProjectWorkspacesError(e)) {
+        return {
+          organization,
+          brandName: brand.name,
+          brandUuid,
+          serenityV2: true,
+          multipleWorkspaces: true,
+          defaultMarketLocationId: brand.defaultMarketLocationId,
+          defaultMarketLanguage: brand.defaultMarketLanguage,
+        };
       }
       if (deletingMarket && e instanceof ErrorWithStatusCode
         && e.code === 'PROJECT_WORKSPACE_NOT_FOUND'
@@ -3583,6 +3628,69 @@ function SerenityController(context, log, env) {
   }
 
   /**
+   * E1 for a `serenity_v2` brand with projects in several workspaces: each workspace is validated
+   * and listed on its own, with the caller's token; a workspace the caller cannot reach is left
+   * out, so the list holds only the projects the caller can view (W9).
+   * @param {any} ctx
+   * @param {ProjectAuth} target
+   * @param {Array<any>} rows - the brand's live project rows, already filtered.
+   * @param {string} imsToken
+   */
+  async function listProjectsAcrossWorkspaces(ctx, target, rows, imsToken) {
+    const transport = createSerenityTransport({ env: ctx.env || env, imsToken });
+    const capabilities = await projectCapabilities(ctx, target);
+    const workspaceOf = (row) => String(row.semrush_workspace_id).toLowerCase();
+    const workspaceIds = [...new Set(rows.map(workspaceOf))];
+    const listings = new Map();
+    for (const workspaceId of workspaceIds) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await validateProjectWorkspace(target.organization, workspaceId, transport);
+      } catch (e) {
+        const status = /** @type {{status?: number}} */ (e)?.status;
+        if (status !== 403 && status !== 404) {
+          throw e;
+        }
+        log.info('serenity projects: workspace not reachable by the caller; its projects omitted', {
+          brandUuid: target.brandUuid, workspaceId, status,
+        });
+        // eslint-disable-next-line no-continue
+        continue;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const scoped = await scopeBrandProjectTransport(
+        ctx,
+        target.brandUuid,
+        workspaceId,
+        transport,
+      );
+      // eslint-disable-next-line no-await-in-loop
+      listings.set(workspaceId, await listWorkspaceProjectsById(scoped, workspaceId));
+    }
+    return rows.flatMap((row) => {
+      const workspaceId = workspaceOf(row);
+      const listed = listings.get(workspaceId);
+      const project = listed?.get(String(row.semrush_project_id).toLowerCase());
+      if (!project) {
+        if (listed) {
+          log.warn('serenity projects: live project row not listed by Semrush; omitted', {
+            brandUuid: target.brandUuid, semrushProjectId: row.semrush_project_id,
+          });
+        }
+        return [];
+      }
+      return [toProjectDto({
+        row,
+        project,
+        brandId: target.brandUuid,
+        isDefault: isDefaultProject(row, target),
+        capabilities,
+        workspaceId,
+      })];
+    });
+  }
+
+  /**
    * E1 GET …/serenity/projects — the brand's live projects, optionally filtered by location
    * and language (both or neither). A brand without a sub-workspace has none.
    */
@@ -3620,6 +3728,11 @@ function SerenityController(context, log, env) {
         && String(row.language).toLowerCase() === languageCode));
       if (rows.length === 0) {
         return createResponse({ items: [] }, 200);
+      }
+      if (target.multipleWorkspaces) {
+        return createResponse({
+          items: await listProjectsAcrossWorkspaces(ctx, target, rows, imsToken),
+        }, 200);
       }
       const transport = await buildTransport(ctx, imsToken);
       const projects = await listWorkspaceProjectsById(transport, target.workspaceId);
@@ -3690,20 +3803,26 @@ function SerenityController(context, log, env) {
    * project exists (201, or 409 `projectMappingReconciliationRequired` when its Site or
    * workspace could not be recorded), or `{ response }` when nothing was created.
    * @param {any} ctx
-   * @param {ProjectAuth} target
-   * @param {Record<string, any>} createBody
+   * @param {ProjectAuth} auth - with `selectingWorkspace` (serenity_v2) the workspace is
+   *   resolved here, from `requestBody.workspaceId` or the brand's projects.
+   * @param {Record<string, any>} requestBody - the body without `operationId`.
    * @param {number} writeDeadline
    * @param {StoredOperation} operation - the reserved receipt, checkpointed once the project
    *   exists.
    * @returns {Promise<{created: Record<string, unknown>, status: number}
    *   | {response: Response}>}
    */
-  async function createProjectOnce(ctx, target, createBody, writeDeadline, operation) {
+  async function createProjectOnce(ctx, auth, requestBody, writeDeadline, operation) {
     const { spaceCatId } = ctx.params;
     const { postgrestClient } = ctx.dataAccess.services;
+    const { workspaceId: selectedWorkspaceId, ...createBody } = requestBody;
     if (createBody.name !== undefined
       && (typeof createBody.name !== 'string' || createBody.name.trim().length === 0)) {
       return { response: fieldErrorResponse('name', 'name must not be blank') };
+    }
+    if (selectedWorkspaceId !== undefined
+      && (typeof selectedWorkspaceId !== 'string' || !isValidUUID(selectedWorkspaceId))) {
+      return { response: fieldErrorResponse('workspaceId', 'workspaceId must be a UUID') };
     }
     // O7: the project's Site must resolve before Semrush is called.
     let siteId;
@@ -3717,7 +3836,7 @@ function SerenityController(context, log, env) {
     } else if (typeof createBody.brandDomain === 'string' && hasText(createBody.brandDomain)) {
       siteId = await ensureMarketSite(ctx, {
         organizationId: spaceCatId,
-        brandId: target.brandUuid,
+        brandId: auth.brandUuid,
         domain: createBody.brandDomain,
         resolveOnly: true,
         log,
@@ -3729,6 +3848,49 @@ function SerenityController(context, log, env) {
       }
     } else {
       return { response: fieldErrorResponse('siteId', 'siteId or brandDomain is required') };
+    }
+    const imsToken = await resolveSemrushImsToken(ctx);
+    let target = auth;
+    let transport;
+    /** @type {(() => Promise<void>) | undefined} */
+    let beforeProjectWrite;
+    if (auth.selectingWorkspace) {
+      // serenity_v2 (W6, W8): the selected workspace, else the one holding the brand's projects;
+      // never the brand's own sub-workspace, never the root.
+      const unscoped = createSerenityTransport({ env: ctx.env || env, imsToken });
+      const selection = await resolveCreateProjectWorkspace(ctx, {
+        organization: auth.organization,
+        brandId: auth.brandUuid,
+        workspaceId: selectedWorkspaceId,
+        transport: unscoped,
+      });
+      target = {
+        ...auth,
+        workspaceId: selection.workspaceId,
+        parentWorkspaceId: selection.parentWorkspaceId,
+      };
+      // The brand may have no project in the selected workspace yet.
+      transport = await scopeBrandProjectTransport(
+        ctx,
+        target.brandUuid,
+        target.workspaceId,
+        unscoped,
+        { allowNone: true },
+      );
+      if (selection.selected) {
+        // A project created in a chosen workspace is the org's point of no return (WP 1 W6). It is
+        // recorded once the request is valid and the location is free, right before the Semrush
+        // write, so a refused request never records it.
+        beforeProjectWrite = async () => {
+          await recordWorkspaceCreationPnr(createWriterPostgrestClient(ctx, log), {
+            organizationId: spaceCatId,
+            actor: resolveJobStarterId(ctx),
+            log,
+          });
+        };
+      }
+    } else {
+      transport = await buildTransport(ctx, imsToken);
     }
     const shared = await workspaceHoldsOtherBrands(
       postgrestClient,
@@ -3747,8 +3909,6 @@ function SerenityController(context, log, env) {
       siteId,
       ...(name === undefined ? {} : { name }),
     };
-    const imsToken = await resolveSemrushImsToken(ctx);
-    const transport = await buildTransport(ctx, imsToken);
     let checkpointed;
     const result = await runCreateMarket({
       ctx: { ...ctx, data: effectiveBody },
@@ -3760,6 +3920,7 @@ function SerenityController(context, log, env) {
       // E3 confirms the project row after the create, so the row write stays strict (written
       // before publish; a just-created project is deleted on refusal) for every org.
       requireCompleteRow: true,
+      ...(beforeProjectWrite ? { beforeProjectWrite } : {}),
       // Recorded as soon as Semrush returns the project, before the rest of the create can
       // fail, so a retry after an interruption never creates a second one.
       onProjectCreated: async (projectId) => {
@@ -3790,6 +3951,8 @@ function SerenityController(context, log, env) {
       });
       return { status: 409, created: projectMappingReconciliationBody(semrushProjectId) };
     }
+    // A project-scoped transport took its project list before the create.
+    transport.admitProjectId?.(semrushProjectId);
     const dto = await readProjectDto(ctx, target, transport, row, {
       fallbackName: name, tolerateListing: true,
     });
@@ -3821,7 +3984,9 @@ function SerenityController(context, log, env) {
     let operation;
     try {
       const writeDeadline = computeWriteDeadline();
-      auth = await authorize(ctx, { requireLlmoWrite: true, creatingMarket: true });
+      auth = await authorize(ctx, {
+        requireLlmoWrite: true, creatingMarket: true, selectingProjectWorkspace: true,
+      });
       if (auth.error) {
         return auth.error;
       }
@@ -3839,10 +4004,13 @@ function SerenityController(context, log, env) {
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return createResponse({ error: ERROR_CODES.INVALID_REQUEST, message: 'Body must be an object' }, 400);
       }
-      const { operationId, ...createBody } = body;
+      const { operationId, ...requestBody } = body;
       if (typeof operationId !== 'string' || !isValidUUID(operationId)) {
         return fieldErrorResponse('operationId', 'operationId must be a UUID');
       }
+      // One workspace UUID in any case is one operation key.
+      const createBody = typeof requestBody.workspaceId === 'string'
+        ? { ...requestBody, workspaceId: requestBody.workspaceId.toLowerCase() } : requestBody;
       const { spaceCatId } = ctx.params;
       const begun = await beginCreateProjectOperation(ctx.dataAccess.IdempotencyKey, {
         organizationId: spaceCatId,

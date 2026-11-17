@@ -16147,13 +16147,35 @@ SerenityProjectDetail:
 
 SerenityCreateProjectRequest:
   description: |
-    The market-create body plus `operationId` (WP 1). `name` is optional, may repeat and is never
-    compared with other names; a blank name is refused.
+    The market-create body plus `operationId` (WP 1) and, for organizations on `serenity_v2`, an
+    optional `workspaceId` (W6). `name` is optional, may repeat and is never compared with other
+    names; a blank name is refused.
   allOf:
     - $ref: '#/SerenityCreateMarketRequest'
     - type: object
       required: [operationId]
       properties:
+        workspaceId:
+          type: string
+          format: uuid
+          description: |
+            The Semrush sub-workspace to create the project in (WP 1 W6, LLMO-9107). Accepted only
+            for organizations on `serenity_v2`; any other organization answers 400
+            `invalidRequest` with `fieldErrors.workspaceId`. It must be a sub-workspace of the
+            organization's workspace tree (404 `workspaceNotAvailable` otherwise), never the
+            organization root (400 `rootWorkspaceNotAllowed`), and the caller needs the Admin or
+            Owner role on it in Semrush (403 `workspaceEditForbidden`), in addition to
+            `llmo/can_configure` on the brand. The brand does not need a project in it yet.
+            Creating a project in a chosen workspace records the organization's `serenity_v2`
+            point of no return once the request is valid, right before the Semrush create.
+            The value is compared without case.
+
+            When omitted, the project is created in the one workspace that holds the brand's
+            live projects. A brand without a live project answers 400 `workspaceIdRequired`, and
+            a brand whose projects are in more than one workspace 409
+            `workspaceSelectionRequired`: the brand's own sub-workspace is never used as a
+            default (W8). Part of the body the `operationId` keys, so a retry must send the same
+            workspace.
         operationId:
           type: string
           format: uuid

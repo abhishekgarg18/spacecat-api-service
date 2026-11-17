@@ -4649,3 +4649,31 @@ SerenityErrorNotOriginalRequester:
   summary: Re-authorization by a user who did not start the job
   value:
     message: Only the original requester may re-authenticate this job
+
+SerenityCreateProjectRequestInWorkspace:
+  summary: Create a project in a chosen workspace (organization on serenity_v2)
+  value:
+    operationId: 7c2d4e6f-1a3b-4c5d-8e7f-9a0b1c2d3e4f
+    workspaceId: 5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b
+    market: DE
+    languageCode: de
+    siteId: 8a1b2c3d-4e5f-4a6b-9c7d-0e1f2a3b4c5d
+    brandNames: [Acme]
+
+SerenityErrorWorkspaceIdRequired:
+  summary: First project of a brand on serenity_v2 without workspaceId
+  value:
+    error: workspaceIdRequired
+    message: 'The brand has no project yet: send workspaceId to choose the workspace of its first project'
+
+SerenityErrorWorkspaceSelectionRequired:
+  summary: The brand's projects are in more than one workspace and no workspaceId was sent
+  value:
+    error: workspaceSelectionRequired
+    message: 'The brand has projects in more than one workspace: send workspaceId to choose one'
+
+SerenityErrorWorkspaceEditForbidden:
+  summary: No Admin or Owner role in Semrush on the selected workspace
+  value:
+    error: workspaceEditForbidden
+    message: Creating a project in this workspace requires the Admin or Owner role on it

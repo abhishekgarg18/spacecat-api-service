@@ -79,6 +79,16 @@ describe('runCreateMarket — project-created hook (WP 1, LLMO-9084)', () => {
       .to.not.have.property('onProjectCreated');
   });
 
+  it('forwards beforeProjectWrite to the create handler only when given', async () => {
+    const beforeProjectWrite = sandbox.stub().resolves();
+    await run(undefined, {}, { beforeProjectWrite });
+    expect(deps.handleCreateMarketSubworkspace.firstCall.args[7].beforeProjectWrite)
+      .to.equal(beforeProjectWrite);
+    await run(undefined);
+    expect(deps.handleCreateMarketSubworkspace.secondCall.args[7])
+      .to.not.have.property('beforeProjectWrite');
+  });
+
   it('asks the handler to refuse incomplete project rows only for serenity_v2 (WP 1 P1b)', async () => {
     await run(undefined, { serenityV2: true });
     expect(deps.handleCreateMarketSubworkspace.firstCall.args[7].serenityV2).to.equal(true);

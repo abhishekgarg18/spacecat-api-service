@@ -606,6 +606,10 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  * @param {boolean} [options.serenityV2=false] - the org has `serenity_v2`: a project row without
  *   its workspace and Site is refused (O7). Otherwise the row is written best-effort after
  *   publish, with whatever resolved, as before WP 1 P1b.
+ * @param {() => Promise<void>} [options.beforeProjectWrite] - awaited once the request is valid
+ *   and the location is free, right before the Semrush project is created or a leftover draft is
+ *   adopted, so a caller can record what must precede that write (WP 1 W6: the point of no
+ *   return of a create in a chosen workspace).
  * @param {(projectId: string) => Promise<void>} [options.onProjectCreated] - awaited once the
  *   Semrush project exists (created or adopted), before anything else can fail, so a caller can
  *   record that a retry must not create another (WP 1 project create, LLMO-9084).
@@ -639,6 +643,7 @@ export async function handleCreateMarketSubworkspace(
     siteId = null,
     resolveSiteId = null,
     serenityV2 = false,
+    beforeProjectWrite = undefined,
     onProjectCreated = undefined,
   } = {},
 ) {
@@ -791,11 +796,17 @@ export async function handleCreateMarketSubworkspace(
       };
     }
     // Leftover draft → adopt and resume (publish-once below).
+    if (beforeProjectWrite) {
+      await beforeProjectWrite();
+    }
     projectId = existing.id;
   } else {
     const languageId = await resolveLanguageId(transport, languageCode, log);
     if (!languageId) {
       return { status: 400, body: { error: 'unknownLanguage', message: `Language '${languageCode}' not found` } };
+    }
+    if (beforeProjectWrite) {
+      await beforeProjectWrite();
     }
     const createResp = await transport.createProject(
       workspaceId,

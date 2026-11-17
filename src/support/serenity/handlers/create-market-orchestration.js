@@ -44,6 +44,8 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
  * @param {any} params.writeDeadline Shared write-budget deadline from request entry.
  * @param {any} params.log Logger.
  * @param {Record<string, any>} params.deps Injected helper functions / constants.
+ * @param {() => Promise<void>} [params.beforeProjectWrite] Awaited right before the Semrush
+ *   project is created or a draft adopted (see `handleCreateMarketSubworkspace`).
  * @param {(projectId: string) => Promise<void>} [params.onProjectCreated] Awaited as soon as the
  *   Semrush project exists (see `handleCreateMarketSubworkspace`).
  * @param {boolean} [params.requireCompleteRow=false] Refuse an incomplete project row for every
@@ -52,7 +54,7 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
  */
 export async function runCreateMarket({
   ctx, auth, transport, promiseToken, writeDeadline, log, deps, onProjectCreated,
-  requireCompleteRow = false,
+  beforeProjectWrite, requireCompleteRow = false,
 }) {
   const {
     resolveSiteIdentity,
@@ -232,6 +234,7 @@ export async function runCreateMarket({
       // Caller identity for the created_* stamp on any generated prompt
       // (LLMO-6289) — from the auth profile, never the upstream bearer.
       callerId: resolveCallerId(ctx),
+      ...(beforeProjectWrite ? { beforeProjectWrite } : {}),
       ...(onProjectCreated ? { onProjectCreated } : {}),
     },
   );

@@ -22,6 +22,8 @@ import addFormats from 'ajv-formats';
 
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
 import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
+import { MULTIPLE_PROJECT_WORKSPACES } from '../../src/support/serenity/project-workspace.js';
+import { SerenityTransportError } from '../../src/support/serenity/serenity-transport-error.js';
 import { loadBundledSpec, operationsForTag } from '../openapi-contract/_lib/openapi-loader.js';
 
 use(chaiAsPromised);
@@ -87,6 +89,7 @@ describe('SerenityController — project routes (WP 1)', function suite() {
   let calls;
   let idempotencyRows;
   let saves;
+  let rpcResult;
 
   const current = (name) => (...args) => stubs[name](...args);
 
@@ -166,6 +169,7 @@ describe('SerenityController — project routes (WP 1)', function suite() {
     calls = [];
     idempotencyRows = new Map();
     saves = 0;
+    rpcResult = { data: [{ recorded: true }], error: null };
     stubs = {
       hasAccess: sandbox.stub().resolves(true),
       hasOrgCapability: sandbox.stub().resolves({ allowed: true, reason: 'jwt', capability: 'llmo/can_configure' }),
@@ -227,6 +231,7 @@ describe('SerenityController — project routes (WP 1)', function suite() {
 
   function postgrestClient() {
     return {
+      rpc: sandbox.stub().callsFake(async () => rpcResult),
       from: sandbox.stub().callsFake((table) => {
         const call = { table, ops: [] };
         calls.push(call);
@@ -388,6 +393,84 @@ describe('SerenityController — project routes (WP 1)', function suite() {
       stubs.resolveBrandWorkspace.rejects(noWorkspace);
       expect((await body(await controllerFor(context).listProjects(context))).items).to.deep.equal([]);
       expect(stubs.createSerenityTransport).to.not.have.been.called;
+    });
+
+    describe('a serenity_v2 brand with projects in several workspaces', () => {
+      const WS_A = 'e1e1e1e1-1111-4111-8111-111111111111';
+      const WS_B = 'e2e2e2e2-2222-4222-8222-222222222222';
+      const WS_C = 'e3e3e3e3-3333-4333-8333-333333333333';
+      const PROJECT_B = '46444444-5555-4666-8777-888888888888';
+      const PROJECT_C = '47444444-5555-4666-8777-888888888888';
+
+      beforeEach(() => {
+        const spread = new ErrorWithStatusCode('The operation has more than one project workspace', 409);
+        spread.reason = MULTIPLE_PROJECT_WORKSPACES;
+        stubs.resolveBrandWorkspace.rejects(spread);
+        stubs.transport.listProjects.callsFake(async (workspaceId) => ({
+          items: {
+            [WS_A]: [semrushProject()],
+            [WS_B]: [semrushProject({ id: PROJECT_B, name: 'DE-de' })],
+            [WS_C]: [semrushProject({ id: PROJECT_C })],
+          }[workspaceId],
+          total: 1,
+        }));
+      });
+
+      const spreadRows = () => queueRows([
+        projectRow({ semrush_workspace_id: WS_A }),
+        projectRow({
+          semrush_project_id: PROJECT_B, semrush_workspace_id: WS_B.toUpperCase(), language: 'de',
+        }),
+        projectRow({ semrush_project_id: PROJECT_C, semrush_workspace_id: WS_C }),
+        projectRow({ semrush_project_id: OTHER_PROJECT, semrush_workspace_id: WS_A }),
+      ]);
+
+      it('lists each reachable workspace with its own scope and omits the others (W9)', async () => {
+        spreadRows();
+        stubs.validateProjectWorkspace.callsFake(async (_org, workspaceId) => {
+          if (workspaceId === WS_C) {
+            throw new ErrorWithStatusCode('Project workspace is not accessible', 403);
+          }
+        });
+        const context = ctx();
+        context.log = {
+          info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
+        };
+        const response = await controllerFor(context).listProjects(context);
+        expect(response.status).to.equal(200);
+        const { items } = await body(response);
+        expect(items.map((item) => [item.semrushProjectId, item.semrushWorkspaceId])).to.deep.equal([
+          [PROJECT, WS_A], [PROJECT_B, WS_B.toUpperCase()],
+        ]);
+        expect(stubs.validateProjectWorkspace.args.map((args) => args[1])).to.deep.equal([WS_A, WS_B, WS_C]);
+        expect(stubs.scopeBrandProjectTransport.args.map((args) => args[2])).to.deep.equal([WS_A, WS_B]);
+        expect(context.log.info).to.have.been.calledWith(sinon.match('not reachable'));
+        // The row Semrush no longer lists in a reachable workspace is omitted with a warning.
+        expect(context.log.warn).to.have.been.calledWith(sinon.match('not listed by Semrush'));
+      });
+
+      it('omits a workspace whose role read is refused, and fails on any other error', async () => {
+        spreadRows();
+        stubs.validateProjectWorkspace.callsFake(async (_org, workspaceId) => {
+          if (workspaceId !== WS_A) {
+            throw new SerenityTransportError(404, 'gone');
+          }
+        });
+        let context = ctx();
+        const { items } = await body(await controllerFor(context).listProjects(context));
+        expect(items.map((item) => item.semrushProjectId)).to.deep.equal([PROJECT]);
+
+        spreadRows();
+        stubs.validateProjectWorkspace.rejects(new ErrorWithStatusCode('Project workspace could not be validated', 503));
+        context = ctx();
+        expect((await controllerFor(context).listProjects(context)).status).to.equal(503);
+      });
+
+      it('rethrows other resolver conflicts', async () => {
+        stubs.resolveBrandWorkspace.rejects(new ErrorWithStatusCode('Project workspace must not be the organization root', 409));
+        const context = ctx();
+        expect((await controllerFor(context).listProjects(context)).status).to.equal(409);
+      });
     });
 
     it('passes authorization errors and maps storage failures', async () => {
@@ -828,6 +911,268 @@ describe('SerenityController — project routes (WP 1)', function suite() {
       const context = ctx({ data: createBody() });
       context.dataAccess.Organization.findById.resolves(null);
       expect((await controllerFor(context).createProject(context)).status).to.equal(404);
+    });
+  });
+
+  describe('E3 POST /projects in a selected workspace (WP 1 W6, LLMO-9107)', () => {
+    const ROOT_WS = 'a1a1a1a1-1111-4111-8111-111111111111';
+    const TEAM_WS = 'b2b2b2b2-2222-4222-8222-222222222222';
+    const OTHER_WS = 'c3c3c3c3-3333-4333-8333-333333333333';
+    const FOREIGN_WS = 'd4d4d4d4-4444-4444-8444-444444444444';
+    const createBody = (overrides = {}) => ({
+      operationId: OPERATION,
+      market: 'US',
+      languageCode: 'en',
+      siteId: SITE,
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      // The real flow runs the point-of-no-return hook right before the Semrush write.
+      stubs.runCreateMarket.callsFake(async ({ beforeProjectWrite }) => {
+        if (beforeProjectWrite) {
+          await beforeProjectWrite();
+        }
+        return {
+          status: 201,
+          body: {
+            brandId: BRAND, geoTargetId: 2840, languageCode: 'en', projectId: PROJECT,
+          },
+        };
+      });
+      Object.assign(stubs.transport, {
+        listWorkspaceFamily: sandbox.stub().resolves([
+          { id: ROOT_WS, title: 'Root', parent_id: null },
+          { id: TEAM_WS, title: 'Team', parent_id: ROOT_WS },
+          { id: OTHER_WS, title: 'Other', parent_id: ROOT_WS },
+        ]),
+        getWorkspaceRole: sandbox.stub().resolves({ role: 'role/workspace/admin' }),
+        admitProjectId: sandbox.stub(),
+      });
+    });
+
+    const v2ctx = (data) => {
+      const context = ctx({ data, organization: { getSemrushWorkspaceId: () => ROOT_WS } });
+      context.writerClient = postgrestClient();
+      return context;
+    };
+
+    /** The mapping reads after the workspace is known: shared check, Site write, row read. */
+    function queueCreateRows(workspaceId) {
+      tables.brand_to_semrush_projects.push(
+        { data: [], error: null },
+        { data: [projectRow({ site_id: null, semrush_workspace_id: workspaceId })], error: null },
+        { data: [projectRow({ semrush_workspace_id: workspaceId })], error: null },
+      );
+    }
+
+    it('creates the project in the selected workspace and records the point of no return first', async () => {
+      queueCreateRows(TEAM_WS);
+      const context = v2ctx(createBody({ workspaceId: TEAM_WS.toUpperCase() }));
+      const response = await controllerFor(context).createProject(context);
+      expect(response.status).to.equal(201);
+      expect((await body(response)).semrushWorkspaceId).to.equal(TEAM_WS);
+
+      const [{ ctx: createCtx, auth }] = stubs.runCreateMarket.firstCall.args;
+      expect(auth).to.include({
+        brandUuid: BRAND, workspaceId: TEAM_WS, parentWorkspaceId: ROOT_WS, serenityV2: true,
+      });
+      expect(createCtx.data).to.not.have.property('workspaceId');
+      // W8: never through the brand.
+      expect(stubs.resolveBrandWorkspace).to.not.have.been.called;
+      expect(stubs.getBrandIdentity).to.have.been.calledOnce;
+      expect(stubs.transport.getWorkspaceRole).to.have.been.calledWith(TEAM_WS);
+      expect(stubs.scopeBrandProjectTransport).to.have.been.calledWith(
+        sinon.match.any,
+        BRAND,
+        TEAM_WS,
+        stubs.transport,
+        { allowNone: true },
+      );
+      // Through the writer only, and only from inside the create, right before the Semrush write.
+      const { rpc } = context.writerClient;
+      expect(rpc).to.have.been.calledOnceWithExactly('wrpc_record_serenity_v2_pnr', {
+        p_organization_id: ORG, p_trigger: 'workspace_creation', p_actor: USER,
+      });
+      expect(context.dataAccess.services.postgrestClient.rpc).to.not.have.been.called;
+      expect(rpc).to.have.been.calledAfter(stubs.runCreateMarket);
+      // The response lists the project the create just made, despite the scope taken before it.
+      expect(stubs.transport.admitProjectId).to.have.been.calledOnceWithExactly(PROJECT);
+      expect(stubs.isSerenityV2ActiveForOrg).to.have.been.calledWith(sinon.match.any, ORG, sinon.match.any, { bypassCache: true });
+    });
+
+    it('builds the Semrush transport from the controller env when the request has none', async () => {
+      queueCreateRows(TEAM_WS);
+      const context = v2ctx(createBody({ workspaceId: TEAM_WS }));
+      delete context.env;
+      expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+      expect(stubs.createSerenityTransport).to.have.been.calledWith({ env: {}, imsToken: 'ims-token' });
+    });
+
+    it('records no point of no return for a create refused before the Semrush write', async () => {
+      tables.brand_to_semrush_projects.push({ data: [], error: null });
+      stubs.runCreateMarket.resolves({ status: 409, body: { error: 'sliceExists', message: 'x' } });
+      const context = v2ctx(createBody({ workspaceId: TEAM_WS }));
+      expect((await controllerFor(context).createProject(context)).status).to.equal(409);
+      expect(context.writerClient.rpc).to.not.have.been.called;
+    });
+
+    it('replays a retry without reading the workspace or recording again', async () => {
+      queueCreateRows(TEAM_WS);
+      const context = v2ctx(createBody({ workspaceId: TEAM_WS }));
+      expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+      const families = stubs.transport.listWorkspaceFamily.callCount;
+      const roles = stubs.transport.getWorkspaceRole.callCount;
+      // A completed create replays even when its workspace can no longer be read.
+      stubs.transport.listWorkspaceFamily.rejects(new Error('tree unavailable'));
+      stubs.transport.getWorkspaceRole.rejects(new Error('role unavailable'));
+      // The same UUID in another case is the same operation.
+      const retry = v2ctx(createBody({ workspaceId: TEAM_WS.toUpperCase() }));
+      retry.dataAccess.IdempotencyKey = context.dataAccess.IdempotencyKey;
+      expect((await controllerFor(retry).createProject(retry)).status).to.equal(201);
+      expect(stubs.runCreateMarket).to.have.been.calledOnce;
+      expect(stubs.transport.listWorkspaceFamily.callCount).to.equal(families);
+      expect(stubs.transport.getWorkspaceRole.callCount).to.equal(roles);
+      expect(retry.writerClient.rpc).to.not.have.been.called;
+    });
+
+    it('keeps the selection in the operationId key', async () => {
+      queueCreateRows(TEAM_WS);
+      const context = v2ctx(createBody({ workspaceId: TEAM_WS }));
+      expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+      const moved = v2ctx(createBody({ workspaceId: OTHER_WS }));
+      moved.dataAccess.IdempotencyKey = context.dataAccess.IdempotencyKey;
+      const response = await controllerFor(moved).createProject(moved);
+      expect(response.status).to.equal(409);
+      expect((await body(response)).error).to.equal('idempotencyConflict');
+      expect(stubs.runCreateMarket).to.have.been.calledOnce;
+    });
+
+    it('creates without workspaceId in the one workspace of the brand projects, with no point of no return', async () => {
+      tables.brand_to_semrush_projects.push({ data: [{ semrush_workspace_id: OTHER_WS }], error: null });
+      queueCreateRows(OTHER_WS);
+      const context = v2ctx(createBody());
+      expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+      expect(stubs.runCreateMarket.firstCall.args[0].auth.workspaceId).to.equal(OTHER_WS);
+      expect(stubs.runCreateMarket.firstCall.args[0]).to.not.have.property('beforeProjectWrite');
+      expect(context.writerClient.rpc).to.not.have.been.called;
+      expect(stubs.resolveBrandWorkspace).to.not.have.been.called;
+    });
+
+    it('asks for workspaceId for the brand first project (400) and for a brand in several workspaces (409)', async () => {
+      tables.brand_to_semrush_projects.push({ data: [], error: null });
+      const first = v2ctx(createBody());
+      const firstResponse = await controllerFor(first).createProject(first);
+      expect(firstResponse.status).to.equal(400);
+      expect((await body(firstResponse)).error).to.equal('workspaceIdRequired');
+
+      tables.brand_to_semrush_projects.push({
+        data: [{ semrush_workspace_id: TEAM_WS }, { semrush_workspace_id: OTHER_WS }], error: null,
+      });
+      const spread = v2ctx(createBody());
+      const spreadResponse = await controllerFor(spread).createProject(spread);
+      expect(spreadResponse.status).to.equal(409);
+      expect((await body(spreadResponse)).error).to.equal('workspaceSelectionRequired');
+
+      expect(stubs.runCreateMarket).to.not.have.been.called;
+      expect(stubs.transport.listWorkspaceFamily).to.not.have.been.called;
+      expect(idempotencyRows.size).to.equal(0);
+    });
+
+    it('refuses the root, a workspace outside the tree and a caller without an edit role, before any write', async () => {
+      const cases = [
+        [ROOT_WS, 400, 'rootWorkspaceNotAllowed'],
+        [FOREIGN_WS, 404, 'workspaceNotAvailable'],
+      ];
+      for (const [workspaceId, status, code] of cases) {
+        const context = v2ctx(createBody({ workspaceId }));
+        // eslint-disable-next-line no-await-in-loop
+        const response = await controllerFor(context).createProject(context);
+        expect(response.status).to.equal(status);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await body(response)).error).to.equal(code);
+      }
+      expect(stubs.transport.getWorkspaceRole).to.not.have.been.called;
+
+      stubs.transport.getWorkspaceRole.resolves({ role: 'role/workspace/viewer' });
+      const viewer = v2ctx(createBody({ workspaceId: TEAM_WS }));
+      const response = await controllerFor(viewer).createProject(viewer);
+      expect(response.status).to.equal(403);
+      expect((await body(response)).error).to.equal('workspaceEditForbidden');
+
+      expect(stubs.runCreateMarket).to.not.have.been.called;
+      expect(calls).to.deep.equal([]);
+      expect(idempotencyRows.size).to.equal(0);
+    });
+
+    it('refuses a malformed workspaceId before any Semrush call', async () => {
+      for (const workspaceId of ['team', 7, null]) {
+        const context = v2ctx(createBody({ workspaceId }));
+        // eslint-disable-next-line no-await-in-loop
+        const response = await controllerFor(context).createProject(context);
+        expect(response.status).to.equal(400);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await body(response)).fieldErrors).to.have.property('workspaceId');
+      }
+      expect(stubs.createSerenityTransport).to.not.have.been.called;
+    });
+
+    it('creates while the point-of-no-return function is not deployed, and refuses when it fails', async () => {
+      queueCreateRows(TEAM_WS);
+      rpcResult = { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } };
+      const context = v2ctx(createBody({ workspaceId: TEAM_WS }));
+      context.log = {
+        info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
+      };
+      expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+      expect(context.log.warn).to.have.been.calledWith(sinon.match('wrpc_record_serenity_v2_pnr is not deployed'));
+
+      rpcResult = { data: null, error: { code: '57014' } };
+      const failing = v2ctx(createBody({ workspaceId: TEAM_WS, operationId: JOB }));
+      expect((await controllerFor(failing).createProject(failing)).status).to.equal(503);
+      // The hook threw inside the create, so the Semrush write never ran; the receipt is released.
+      expect(stubs.runCreateMarket).to.have.been.calledTwice;
+      expect(idempotencyRows.size).to.equal(1);
+    });
+
+    it('refuses workspaceId for an organization without serenity_v2, after the capability check', async () => {
+      stubs.isSerenityV2ActiveForOrg.resolves(false);
+      const context = ctx({ data: createBody({ workspaceId: TEAM_WS }) });
+      const response = await controllerFor(context).createProject(context);
+      expect(response.status).to.equal(400);
+      expect(await body(response)).to.deep.include({
+        error: 'invalidRequest',
+        fieldErrors: { workspaceId: 'workspaceId is accepted only for organizations on serenity_v2' },
+      });
+      expect(context.dataAccess.IdempotencyKey.findActiveKey).to.not.have.been.called;
+      expect(stubs.resolveBrandWorkspace).to.not.have.been.called;
+
+      stubs.hasOrgCapability.resolves({ allowed: false, reason: 'none', capability: 'llmo/can_configure' });
+      const denied = ctx({ data: createBody({ workspaceId: TEAM_WS }) });
+      expect((await controllerFor(denied).createProject(denied)).status).to.equal(403);
+      expect(stubs.isSerenityV2ActiveForOrg).to.have.been.calledOnce;
+    });
+
+    it('keeps the brand workspace for an organization without serenity_v2', async () => {
+      stubs.isSerenityV2ActiveForOrg.resolves(false);
+      tables.brand_to_semrush_projects.push(
+        { data: [], error: null },
+        { data: [projectRow({ site_id: null })], error: null },
+        { data: [projectRow()], error: null },
+      );
+      const context = ctx({ data: createBody() });
+      expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+      expect(stubs.resolveBrandWorkspace).to.have.been.calledOnce;
+      expect(stubs.runCreateMarket.firstCall.args[0].auth.workspaceId).to.equal(WORKSPACE);
+      expect(context.dataAccess.services.postgrestClient.rpc).to.not.have.been.called;
+    });
+
+    it('answers 503 when the flag cannot be read', async () => {
+      stubs.isSerenityV2ActiveForOrg.rejects(new ErrorWithStatusCode('Unable to determine the organization workspace model', 503));
+      const context = v2ctx(createBody({ workspaceId: TEAM_WS }));
+      expect((await controllerFor(context).createProject(context)).status).to.equal(503);
+      expect(stubs.runCreateMarket).to.not.have.been.called;
     });
   });
 
@@ -1292,6 +1637,48 @@ describe('SerenityController — project routes (WP 1)', function suite() {
         await controllerFor(context).getProjectGenerationJobStatus(context),
         404,
       );
+    });
+
+    it('the workspace selection bodies of E3 (W6)', async () => {
+      const ROOT_WS = 'a1a1a1a1-1111-4111-8111-111111111111';
+      const TEAM_WS = 'b2b2b2b2-2222-4222-8222-222222222222';
+      const create = operations.get('createSerenityProject');
+      const v2 = (workspaceId) => ctx({
+        data: {
+          operationId: OPERATION, market: 'US', languageCode: 'en', siteId: SITE, workspaceId,
+        },
+        organization: { getSemrushWorkspaceId: () => ROOT_WS },
+      });
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      Object.assign(stubs.transport, {
+        listWorkspaceFamily: sandbox.stub().resolves([
+          { id: ROOT_WS, title: 'Root', parent_id: null },
+          { id: TEAM_WS, title: 'Team', parent_id: ROOT_WS },
+        ]),
+        getWorkspaceRole: sandbox.stub().resolves({ role: 'role/workspace/viewer' }),
+      });
+
+      tables.brand_to_semrush_projects.push({ data: [], error: null });
+      let context = v2(undefined);
+      await expectConforms(create, await controllerFor(context).createProject(context), 400);
+      context = v2(ROOT_WS);
+      await expectConforms(create, await controllerFor(context).createProject(context), 400);
+      context = v2(TEAM_WS);
+      await expectConforms(create, await controllerFor(context).createProject(context), 403);
+      context = v2('e5e5e5e5-5555-4555-8555-555555555555');
+      await expectConforms(create, await controllerFor(context).createProject(context), 404);
+      tables.brand_to_semrush_projects.push({
+        data: [{ semrush_workspace_id: TEAM_WS }, { semrush_workspace_id: ROOT_WS }], error: null,
+      });
+      context = v2(undefined);
+      await expectConforms(create, await controllerFor(context).createProject(context), 409);
+      tables.brand_to_semrush_projects.push({ data: null, error: { code: '57014' } });
+      context = v2(undefined);
+      await expectConforms(create, await controllerFor(context).createProject(context), 503);
+
+      stubs.isSerenityV2ActiveForOrg.resolves(false);
+      context = v2(TEAM_WS);
+      await expectConforms(create, await controllerFor(context).createProject(context), 400);
     });
 
     it('the 410 of a market route', async () => {

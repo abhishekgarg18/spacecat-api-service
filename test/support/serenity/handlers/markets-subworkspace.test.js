@@ -1881,6 +1881,73 @@ describe('markets-subworkspace handlers', () => {
       expect(onAdopted).to.have.been.calledOnceWith('draft-1');
     });
 
+    it('runs beforeProjectWrite only right before a create or an adoption (WP 1 W6)', async () => {
+      const created = makeTransport();
+      const beforeProjectWrite = sinon.stub().resolves();
+      const options = { beforeProjectWrite };
+      expect((await handleCreateMarketSubworkspace(
+        created,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        options,
+      )).status).to.equal(201);
+      expect(beforeProjectWrite).to.have.been.calledOnce;
+      expect(beforeProjectWrite).to.have.been.calledBefore(created.createProject);
+
+      const adopted = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj({ id: 'draft-1', status: 'draft' })] }),
+      });
+      const adoptArgs = [adopted, makeBrand(), PARENT, createBody, log, null, null, options];
+      await handleCreateMarketSubworkspace(...adoptArgs);
+      expect(beforeProjectWrite).to.have.been.calledTwice;
+      expect(adopted.createProject).to.not.have.been.called;
+
+      const refusals = [
+        [makeTransport(), { market: 'us' }],
+        [makeTransport(), { ...createBody, languageCode: 'fr' }],
+        [
+          makeTransport({ listProjects: sinon.stub().resolves({ items: [proj({ status: 'live' })] }) }),
+          createBody,
+        ],
+      ];
+      for (const [transport, refusedBody] of refusals) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await handleCreateMarketSubworkspace(
+          transport,
+          makeBrand(),
+          PARENT,
+          refusedBody,
+          log,
+          null,
+          null,
+          options,
+        );
+        expect(res.status).to.be.oneOf([400, 409]);
+        expect(transport.createProject).to.not.have.been.called;
+      }
+      expect(beforeProjectWrite).to.have.been.calledTwice;
+    });
+
+    it('creates nothing when beforeProjectWrite fails', async () => {
+      const transport = makeTransport();
+      const refused = new Error('not recorded');
+      await expect(handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        { beforeProjectWrite: sinon.stub().rejects(refused) },
+      )).to.be.rejectedWith(refused);
+      expect(transport.createProject).to.not.have.been.called;
+    });
+
     it('400s on an invalid body', async () => {
       const res = await handleCreateMarketSubworkspace(makeTransport(), makeBrand(), PARENT, { market: 'us' }, log);
       expect(res.status).to.equal(400);

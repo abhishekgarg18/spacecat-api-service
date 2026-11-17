@@ -14,7 +14,8 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import {
   resolveBrandProjectIds, resolveProjectWorkspaceId, scopeBrandProjectTransport,
-  validateProjectWorkspace,
+  validateProjectWorkspace, resolveCreateProjectWorkspace, recordWorkspaceCreationPnr,
+  createProjectWorkspaceError, MULTIPLE_PROJECT_WORKSPACES, isMultipleProjectWorkspacesError,
   parseReportWorkspaceId, reportWorkspaceModelError, resolveBrandReportScope,
 } from '../../../src/support/serenity/project-workspace.js';
 import { resolveBrandWorkspace, clearBrandWorkspaceCache, clearWorkspaceCache } from '../../../src/support/serenity/workspace-resolver.js';
@@ -667,5 +668,205 @@ describe('project workspace resolution', () => {
     transport.getWorkspaceRole.rejects(denied);
     expect(await validateQueuedProjectWorkspace(context, metadata, transport).catch((e) => e))
       .to.equal(denied);
+  });
+
+  describe('project create workspace (WP 1 W6, W8)', () => {
+    const admin = { role: 'role/workspace/admin' };
+    const select = (workspaceId) => resolveCreateProjectWorkspace(context, {
+      organization, brandId: BRAND, workspaceId, transport,
+    });
+    const failure = (promise) => promise.then(() => null, (error) => error);
+
+    it('accepts a selected sub-workspace of the tree for an Admin or Owner, with no mapping read', async () => {
+      transport.getWorkspaceRole.resolves(admin);
+      expect(await select(NESTED.toUpperCase())).to.deep.equal({
+        workspaceId: NESTED, parentWorkspaceId: ROOT, selected: true,
+      });
+      transport.getWorkspaceRole.resolves({ role: 'role/workspace/owner' });
+      expect((await select(CHILD)).workspaceId).to.equal(CHILD);
+      expect(transport.listWorkspaceFamily).to.have.been.calledWith(ROOT);
+      expect(context.dataAccess.services.postgrestClient.from).not.to.have.been.called;
+      expect(context.dataAccess.Brand.findById).not.to.have.been.called;
+    });
+
+    it('refuses the root and a workspace outside the tree before reading the role', async () => {
+      expect(await failure(select(ROOT))).to.include({ status: 400, code: 'rootWorkspaceNotAllowed' });
+      expect(await failure(select(FOREIGN))).to.include({ status: 404, code: 'workspaceNotAvailable' });
+      expect(transport.getWorkspaceRole).not.to.have.been.called;
+    });
+
+    it('refuses a caller without an edit role on the selected workspace', async () => {
+      expect(await failure(select(NESTED))).to.include({ status: 403, code: 'workspaceEditForbidden' });
+      transport.getWorkspaceRole.rejects(new SerenityTransportError(403, 'denied'));
+      expect(await failure(select(NESTED))).to.include({ status: 403, code: 'workspaceEditForbidden' });
+      const outage = new SerenityTransportError(503, 'down');
+      transport.getWorkspaceRole.rejects(outage);
+      expect(await failure(select(NESTED))).to.equal(outage);
+    });
+
+    it('answers workspaceScopeUnavailable when the tree of a selection cannot be read', async () => {
+      transport.listWorkspaceFamily.rejects(new Error('down'));
+      expect(await failure(select(NESTED))).to.include({ status: 503, code: 'workspaceScopeUnavailable' });
+      expect(context.log.warn).to.have.been.calledWith('serenity: project create workspace tree unavailable');
+    });
+
+    [401, 403].forEach((status) => {
+      it(`answers a ${status} tree denial as an upstream denial, without a create token`, async () => {
+        transport.listWorkspaceFamily.rejects(new SerenityTransportError(status, 'denied'));
+        const error = await failure(select(NESTED));
+        expect(error).to.include({ status });
+        expect(error.code).to.equal(undefined);
+      });
+    });
+
+    it('refuses a selection when the organization has no workspace', async () => {
+      organization.getSemrushWorkspaceId = () => null;
+      expect(await failure(select(NESTED))).to.include({ status: 409, code: 'semrushProvisioningIncomplete' });
+      const unexpected = new TypeError('boom');
+      sandbox.stub(organization, 'getSemrushWorkspaceId').throws(unexpected);
+      expect(await failure(select(NESTED))).to.equal(unexpected);
+    });
+
+    it('defaults to the one workspace of the brand projects, never the brand sub-workspace', async () => {
+      rows = [{ semrush_workspace_id: NESTED.toUpperCase() }, { semrush_workspace_id: NESTED }];
+      expect(await select(undefined)).to.deep.equal({
+        workspaceId: NESTED, parentWorkspaceId: ROOT, selected: false,
+      });
+      expect(filters).to.deep.include.members([
+        ['brand_to_semrush_projects', 'brand_id', BRAND],
+        ['brand_to_semrush_projects', 'deleted_at', null],
+      ]);
+      expect(transport.getWorkspaceRole).to.have.been.calledOnceWithExactly(NESTED);
+      expect(context.dataAccess.Brand.findById).not.to.have.been.called;
+    });
+
+    it('asks for workspaceId for the first project and for a brand in several workspaces', async () => {
+      rows = [];
+      expect(await failure(select(undefined))).to.include({ status: 400, code: 'workspaceIdRequired' });
+      rows = null;
+      expect(await failure(select(undefined))).to.include({ status: 400, code: 'workspaceIdRequired' });
+      rows = [{ semrush_workspace_id: NESTED }, { semrush_workspace_id: CHILD }];
+      expect(await failure(select(undefined))).to.include({ status: 409, code: 'workspaceSelectionRequired' });
+      expect(transport.listWorkspaceFamily).not.to.have.been.called;
+    });
+
+    it('refuses invalid mappings, a root mapping, a missing root and unreadable storage', async () => {
+      rows = [{ semrush_workspace_id: 'nope' }];
+      expect(await failure(select(undefined))).to.include({ status: 409, code: 'projectIdentityUnavailable' });
+      rows = [{ semrush_workspace_id: ROOT }];
+      expect(await failure(select(undefined))).to.include({ status: 409, code: 'workspaceMisconfigured' });
+      rows = [{ semrush_workspace_id: NESTED }];
+      organization.getSemrushWorkspaceId = () => undefined;
+      expect(await failure(select(undefined))).to.include({ status: 409, code: 'semrushProvisioningIncomplete' });
+      storageError = { code: '57014' };
+      expect(await failure(select(undefined))).to.include({ status: 503, code: 'workspaceScopeUnavailable' });
+      storageError = {};
+      expect(await failure(select(undefined))).to.include({ status: 503 });
+      delete context.dataAccess.services.postgrestClient;
+      expect(await failure(select(undefined))).to.include({ status: 503, code: 'workspaceScopeUnavailable' });
+      expect(transport.listWorkspaceFamily).not.to.have.been.called;
+    });
+
+    it('gives each create workspace error its documented status', () => {
+      expect(createProjectWorkspaceError('workspaceModelChanged')).to.include({
+        status: 409, code: 'workspaceModelChanged',
+      });
+    });
+
+    it('maps a stored workspace that left the tree or an unreadable tree to the create tokens', async () => {
+      rows = [{ semrush_workspace_id: FOREIGN }];
+      expect(await failure(select(undefined))).to.include({ status: 409, code: 'workspaceMisconfigured' });
+      rows = [{ semrush_workspace_id: NESTED }];
+      transport.listWorkspaceFamily.rejects(new Error('down'));
+      expect(await failure(select(undefined))).to.include({ status: 503, code: 'workspaceScopeUnavailable' });
+    });
+
+    it('keeps a denial on the brand workspace as a denial', async () => {
+      transport.getWorkspaceRole.resolves({});
+      expect(await failure(select(undefined))).to.include({ status: 403 });
+      const denied = new SerenityTransportError(403, 'denied');
+      transport.getWorkspaceRole.rejects(denied);
+      expect(await failure(select(undefined))).to.equal(denied);
+    });
+
+    it('marks a brand spread over several workspaces for the project list', async () => {
+      rows = [{ semrush_workspace_id: NESTED }, { semrush_workspace_id: CHILD }];
+      const error = await failure(resolveProjectWorkspaceId(context, BRAND));
+      expect(error).to.include({ status: 409, reason: MULTIPLE_PROJECT_WORKSPACES });
+      expect(error.code).to.equal(undefined);
+      expect(isMultipleProjectWorkspacesError(error)).to.equal(true);
+      expect(isMultipleProjectWorkspacesError(new ErrorWithStatusCode('other', 409))).to.equal(false);
+      expect(isMultipleProjectWorkspacesError(Object.assign(new Error('x'), {
+        reason: MULTIPLE_PROJECT_WORKSPACES,
+      }))).to.equal(false);
+    });
+
+    it('lets a create reach a workspace with no project of the brand yet', async () => {
+      const allowNone = { allowNone: true };
+      rows = [];
+      expect(await resolveBrandProjectIds(context, BRAND, NESTED, allowNone)).to.deep.equal([]);
+      rows = null;
+      expect(await resolveBrandProjectIds(context, BRAND, NESTED, allowNone)).to.deep.equal([]);
+      rows = [{}];
+      await expect(resolveBrandProjectIds(context, BRAND, NESTED, allowNone))
+        .to.be.rejectedWith('Brand project identity is unavailable');
+      rows = [];
+      transport.listProjects = sandbox.stub().resolves({ items: [{ id: 'other-brand' }], total: 1 });
+      const scoped = await scopeBrandProjectTransport(context, BRAND, NESTED, transport, allowNone);
+      expect((await scoped.listProjects(NESTED)).items).to.deep.equal([]);
+      // The project the create just made is admitted to the scope, and only that one.
+      transport.listProjects.resolves({
+        items: [{ id: 'new-project' }, { id: 'other-brand' }], total: 2,
+      });
+      scoped.admitProjectId('NEW-PROJECT');
+      expect((await scoped.listProjects(NESTED)).items).to.deep.equal([{ id: 'new-project' }]);
+    });
+
+    describe('point of no return', () => {
+      const log = () => ({ warn: sandbox.stub(), error: sandbox.stub() });
+
+      it('records workspace_creation for the organization', async () => {
+        const client = { rpc: sandbox.stub().resolves({ error: null }) };
+        expect(await recordWorkspaceCreationPnr(client, { organizationId: ORG, actor: 'U1' }))
+          .to.equal(true);
+        expect(client.rpc).to.have.been.calledOnceWithExactly('wrpc_record_serenity_v2_pnr', {
+          p_organization_id: ORG, p_trigger: 'workspace_creation', p_actor: 'U1',
+        });
+        await recordWorkspaceCreationPnr(client, { organizationId: ORG });
+        expect(client.rpc.secondCall.args[1].p_actor).to.equal(null);
+      });
+
+      it('skips the record while the function is not deployed (PGRST202)', async () => {
+        const logger = log();
+        const client = { rpc: sandbox.stub().resolves({ error: { code: 'PGRST202' } }) };
+        expect(await recordWorkspaceCreationPnr(client, { organizationId: ORG, log: logger }))
+          .to.equal(false);
+        expect(logger.warn).to.have.been.calledOnce;
+        expect(await recordWorkspaceCreationPnr(client, { organizationId: ORG })).to.equal(false);
+      });
+
+      it('fails closed on any other refusal', async () => {
+        const logger = log();
+        const record = (rpcClient, logs) => failure(recordWorkspaceCreationPnr(rpcClient, {
+          organizationId: ORG, log: logs,
+        }));
+        const client = { rpc: sandbox.stub().resolves({ error: { code: 'PT409' } }) };
+        expect(await record(client, logger))
+          .to.include({ status: 409, code: 'workspaceModelChanged' });
+        client.rpc.resolves({ error: { code: '57014' } });
+        expect(await record(client, logger))
+          .to.include({ status: 503 });
+        client.rpc.resolves({ error: {} });
+        expect(await record(client, logger)).to.include({ status: 503 });
+        expect(await failure(recordWorkspaceCreationPnr(client, { organizationId: ORG })))
+          .to.include({ status: 503 });
+        expect(logger.error).to.have.been.calledThrice;
+        expect(logger.error.thirdCall.args[1]).to.include({ code: 'unknown' });
+        expect(await failure(recordWorkspaceCreationPnr({}, { organizationId: ORG })))
+          .to.include({ status: 503 });
+        expect(await failure(recordWorkspaceCreationPnr(undefined, { organizationId: ORG })))
+          .to.include({ status: 503 });
+      });
+    });
   });
 });

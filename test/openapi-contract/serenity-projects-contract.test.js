@@ -140,6 +140,36 @@ describe('OpenAPI contract — /serenity/projects (WP 1)', () => {
     expect(validate(withoutOperationId)).to.equal(false);
   });
 
+  it('accepts an optional workspaceId UUID on create and documents its refusals (W6)', () => {
+    const body = jsonBody(`${BASE}/projects`, 'post');
+    const validate = ajv.compile(body.schema);
+    const { value } = body.examples.inWorkspace;
+
+    expectExamplesValid(body);
+    expect(value.workspaceId).to.be.a('string');
+    expect(validate({ ...value, workspaceId: undefined })).to.equal(true);
+    expect(validate({ ...value, workspaceId: 'team-workspace' })).to.equal(false);
+    expect(validate({ ...value, workspaceId: null })).to.equal(false);
+
+    const { responses } = ops.get('createSerenityProject').operation;
+    expectExamplesValid(responses['400'].content['application/json']);
+    expectExamplesValid(responses['403'].content['application/json']);
+    expect(responses['400'].content['application/json'].examples.workspaceIdRequired.value.error)
+      .to.equal('workspaceIdRequired');
+    expect(responses['403'].content['application/json'].examples.workspaceEditForbidden.value.error)
+      .to.equal('workspaceEditForbidden');
+    expect(responses['409'].content['application/json'].examples.workspaceSelectionRequired.value.error)
+      .to.equal('workspaceSelectionRequired');
+    ['workspaceIdRequired', 'rootWorkspaceNotAllowed'].forEach((code) => {
+      expect(responses['400'].description).to.include(`\`${code}\``);
+    });
+    expect(responses['404'].description).to.include('`workspaceNotAvailable`');
+    expect(responses['409'].description).to.include('`workspaceSelectionRequired`');
+    expect(responses['409'].description).to.include('`workspaceModelChanged`');
+    expect(ops.get('listSerenityProjects').operation.description).to.include('semrushWorkspaceId');
+    expect(responses['503'].description).to.include('`workspaceScopeUnavailable`');
+  });
+
   it('returns a pollable UUID job ID when create starts prompt generation', () => {
     const response = jsonResponse('createSerenityProject', '201');
     expectExamplesValid(response);

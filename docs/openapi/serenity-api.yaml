@@ -1926,6 +1926,10 @@ v2-serenity-projects:
       projects with the same name add a suffix such as "(1)", "(2)".
       Answers for every Serenity organization, with or without `serenity_v2`.
       A brand without a Semrush sub-workspace returns an empty list. No pagination.
+      A brand of an organization on `serenity_v2` may have projects in several
+      workspaces (W6): the list then holds the projects of every workspace the
+      caller reaches, each with its `semrushWorkspaceId`, and leaves out the
+      projects of a workspace the caller cannot reach.
     operationId: listSerenityProjects
     x-implementation-status: active
     security:
@@ -2001,6 +2005,19 @@ v2-serenity-projects:
       - **Location already used by a live project of the brand.** Orgs without
         `serenity_v2`, and every org until P6: 409 `sliceExists`. Orgs on
         `serenity_v2` after P6: created.
+      - **Workspace (W6, LLMO-9107).** Orgs on `serenity_v2` may send `workspaceId`
+        to create the project in that sub-workspace: it must be in the
+        organization's workspace tree and not its root, and the caller needs the
+        Admin or Owner role on it in Semrush as well as `llmo/can_configure` on the
+        brand. Such a create records the organization's point of no return once
+        the request is valid and the location is free, right before the Semrush
+        create; a refused request does not record it, a Semrush create that then
+        fails keeps it. Without `workspaceId`, the project goes to the one
+        workspace that holds the brand's live projects; the brand's first project
+        answers 400 `workspaceIdRequired`, and a brand with projects in several
+        workspaces 409 `workspaceSelectionRequired`. The brand's own sub-workspace
+        is never the default. Orgs without `serenity_v2` keep the brand's
+        sub-workspace and get 400 `invalidRequest` for a `workspaceId`.
       - **Prompt generation.** When starter-prompt generation starts, the response
         carries `promptGeneration`. Its `jobId` is the random UUID of the generation
         worker job, as for market creation today (decided for P3; it replaces the
@@ -2023,6 +2040,7 @@ v2-serenity-projects:
           schema: { $ref: './schemas.yaml#/SerenityCreateProjectRequest' }
           examples:
             withName: { $ref: './examples.yaml#/SerenityCreateProjectRequestWithName' }
+            inWorkspace: { $ref: './examples.yaml#/SerenityCreateProjectRequestInWorkspace' }
     responses:
       '201':
         description: Project created, or the stored response of an earlier create with the same `operationId`.
@@ -2038,13 +2056,43 @@ v2-serenity-projects:
           `invalidRequest` when the caller's IMS user ID (`user_id`, else `sub`, else `email`)
           cannot be resolved,
           before the `operationId` lookup.
+          `workspaceId`: `invalidRequest` with `fieldErrors.workspaceId` when the organization
+          is not on `serenity_v2` (answered after the organization, brand and capability checks,
+          before the `operationId` lookup), or when it is not a UUID (answered after the
+          lookup, like the other body checks); `rootWorkspaceNotAllowed` for the organization
+          root. `workspaceIdRequired` when an
+          organization on `serenity_v2` creates a brand's first project without `workspaceId`.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+            examples:
+              workspaceIdRequired: { $ref: './examples.yaml#/SerenityErrorWorkspaceIdRequired' }
       '401': { $ref: './responses.yaml#/401' }
-      '403': { $ref: './responses.yaml#/403-llmo-configure-brand' }
+      '403':
+        description: |
+          Forbidden. The caller is not a member of the organization, or holds neither
+          `llmo/can_configure` on the organization nor a state-layer grant of that capability on
+          this brand (body message: "Missing required capability: llmo/can_configure"). Sessions
+          without FACS claims fall back to the LLMO administrator check (LLMO-8877).
+          `workspaceEditForbidden` (orgs on `serenity_v2`): the caller has no Admin or Owner role
+          in Semrush on the selected `workspaceId`. `forbidden`: Semrush refused the caller's
+          read of the workspace tree or of the workspace role.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: './schemas.yaml#/SerenityMessageResponse'
+                - $ref: './schemas.yaml#/SerenityErrorResponse'
+            examples:
+              workspaceEditForbidden: { $ref: './examples.yaml#/SerenityErrorWorkspaceEditForbidden' }
       '404':
-        description: Organization or brand not found, or Serenity is not active for the organization.
+        description: |
+          Organization or brand not found, or Serenity is not active for the organization.
+          `workspaceNotAvailable` (orgs on `serenity_v2`): the selected `workspaceId` is not in
+          the organization's workspace tree.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityMessageResponse' }
@@ -2053,13 +2101,20 @@ v2-serenity-projects:
           `sliceExists` (a live project of the brand already has this location and language,
           for orgs without `serenity_v2` or before P6), `idempotencyConflict` (same
           `operationId`, different body), `quotaExceeded`, or `semrushProvisioningIncomplete`
-          (the brand has no Semrush sub-workspace).
+          (the brand has no Semrush sub-workspace, or the organization has no Semrush workspace).
+          Orgs on `serenity_v2`: `workspaceSelectionRequired` (no `workspaceId`, and the brand's
+          live projects are in more than one workspace), `workspaceMisconfigured` (the project
+          workspace of the brand is the organization root or no longer in its tree),
+          `projectIdentityUnavailable` (a live project row of the brand has no valid
+          workspace), or `workspaceModelChanged` when the organization left `serenity_v2` while
+          the point of no return was being recorded (nothing is created; retry).
           For every organization, with or without `serenity_v2` (WP 1 P1b): the project row could not be written with its Semrush workspace and Site (no Site resolvable, workspace not a valid id, an existing live row for the slice, or the project held by another brand or workspace); a project this request just created is deleted, an adopted draft is kept. `projectMappingReconciliationRequired` when that outcome is uncertain or the cleanup failed. This route confirms the project row after the create, so it does not use the best-effort write that market create uses for orgs without `serenity_v2`.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
             examples:
               sliceExists: { $ref: './examples.yaml#/SerenityErrorSliceExists' }
+              workspaceSelectionRequired: { $ref: './examples.yaml#/SerenityErrorWorkspaceSelectionRequired' }
       '429': { $ref: './responses.yaml#/429-serenity-project-rate-limited' }
       '502':
         description: Semrush failed (`createNoProjectId`, `mainBrandBenchmarkInvariant`, `serenityUpstreamError`).
@@ -2068,9 +2123,14 @@ v2-serenity-projects:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
       '503':
-        $ref: './responses.yaml#/503-authorization-unavailable'
         description: >-
-          For every organization (WP 1 P1b): project mapping storage is unavailable or the project row could not be stored; a project this request just created is deleted. Also when authorization or the organization workspace model cannot be determined.
+          For every organization (WP 1 P1b): project mapping storage is unavailable or the project row could not be stored; a project this request just created is deleted. Also when authorization or the organization workspace model cannot be determined. Orgs on `serenity_v2`: `workspaceScopeUnavailable` when the workspace tree of a selected `workspaceId`, or the brand's project workspaces, cannot be read, and `configurationError` when the point of no return of a create in a chosen workspace cannot be recorded (the Semrush project is then not created). Until data-service migration M5 deploys `wrpc_record_serenity_v2_pnr`, the record is skipped and the create proceeds. When the capability store cannot be read: `authorizationUnavailable` with `retryable: true`.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 v2-serenity-project-by-id:
   parameters:
