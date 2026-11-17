@@ -56,6 +56,7 @@ const CDN_CONFIG = {
   },
   [CDN_TYPES.BYOCDN_IMPERVA]: { adobeManaged: false },
   [CDN_TYPES.BYOCDN_OTHER]: { adobeManaged: false },
+  [CDN_TYPES.BYOCDN_VERCEL]: { adobeManaged: false },
   [CDN_TYPES.AMS_CLOUDFRONT]: { adobeManaged: true, replyAllTeam: CSE_LOOKUP_TEAM },
   [CDN_TYPES.AMS_FRONTDOOR]: { adobeManaged: true, replyAllTeam: CSE_LOOKUP_TEAM },
   [CDN_TYPES.COMMERCE_FASTLY]: { adobeManaged: true, replyAllTeam: 'Adobe Commerce team', commerceManaged: true },

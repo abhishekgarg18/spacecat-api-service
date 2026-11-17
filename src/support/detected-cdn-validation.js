@@ -35,6 +35,7 @@ export const ALLOWED_DETECTED_CDNS = Object.freeze([
   'byocdn-cloudflare',
   'byocdn-imperva',
   'byocdn-other',
+  'byocdn-vercel',
   'ams-cloudfront',
   'ams-frontdoor',
   'other',

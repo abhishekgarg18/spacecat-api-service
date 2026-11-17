@@ -1302,6 +1302,7 @@ llmo-onboard:
                     - byocdn-cloudflare
                     - byocdn-imperva
                     - byocdn-other
+                    - byocdn-vercel
                     - ams-cloudfront
                     - ams-frontdoor
                   description: |
@@ -1311,18 +1312,19 @@ llmo-onboard:
                     `src/controllers/llmo/llmo-utils.js#CDN_TYPES`), so the
                     value can drive the UI auto-select directly.
 
-                    Emitted by the detector today (7 of the 10 tokens):
+                    Emitted by the detector today (8 of the 11 tokens):
                       - `aem-cs-fastly` / `commerce-fastly` — Adobe-managed
                         CDNs identified by the DNS fast-path.
                       - `byocdn-fastly` / `byocdn-akamai` /
-                        `byocdn-cloudflare` / `byocdn-imperva` — direct
+                        `byocdn-cloudflare` / `byocdn-imperva` /
+                        `byocdn-vercel` — direct
                         BYOCDN matches from the multi-signal probe (HTTP
                         headers, CNAME chain, ASN, PTR).
                       - `byocdn-other` — catch-all. Emitted when Phase 1 +
                         Phase 2 both run cleanly and no specific signature
                         matches, OR when the probe identifies a third-party
                         CDN (CloudFront, Azure Front Door / Azure CDN,
-                        Vercel, Netlify, Bunny, Sucuri, Alibaba, etc.) that
+                        Netlify, Bunny, Sucuri, Alibaba, etc.) that
                         LLMO does not model as a first-class BYOCDN.
                         CloudFront and Azure Front Door land here today
                         because the detector cannot disambiguate AMS vs BYO

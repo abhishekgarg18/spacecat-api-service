@@ -229,6 +229,15 @@ describe('cdn-opt-in-notification', () => {
       expect(templateName).to.equal('llmo_cdn_opt_in_notification');
     });
 
+    it('passes Vercel display name with adobeManaged=false and no docLink', async () => {
+      await notifyOptInIfNeeded(mockContext, { ...baseParams, cdnType: 'byocdn-vercel' });
+
+      const { templateData } = sendEmailStub.firstCall.args[1];
+      expect(templateData.docLink).to.equal('');
+      expect(templateData.cdnDisplayName).to.equal('Vercel (BYOCDN)');
+      expect(templateData.adobeManaged).to.be.false;
+    });
+
     it('flags ams-cloudfront as adobe-managed with CSE reply-all team', async () => {
       await notifyOptInIfNeeded(mockContext, { ...baseParams, cdnType: 'ams-cloudfront' });
 

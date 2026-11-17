@@ -6921,6 +6921,7 @@ describe('LLMO Onboarding Functions', () => {
       'byocdn-cloudflare',
       'byocdn-imperva',
       'byocdn-other',
+      'byocdn-vercel',
       // Reserved CDN_TYPES tokens — not emitted today but accepted so
       // a future detector revision with AMS-aware signatures can land
       // without a coupled shared release.

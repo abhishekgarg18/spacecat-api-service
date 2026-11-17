@@ -583,6 +583,24 @@ describe('CheckCdnLogsStatusCommand', () => {
     expect(output).to.include('present: 0/1');
   });
 
+  it('treats BYOCDN Vercel as a daily-only provider family', async () => {
+    const site = makeSite('site-bvc', 'https://byocdn-vercel.com');
+    context.dataAccess.Site.all.resolves([site]);
+    context.dataAccess.Configuration.findLatest.resolves({
+      isHandlerEnabledForSite: sinon.stub().returns(true),
+    });
+
+    readConfigStub.resolves({ config: { cdnBucketConfig: { cdnProvider: 'byocdn-vercel' } } });
+    s3SendStub.resolves({ CommonPrefixes: [] });
+
+    const cmd = CheckCdnLogsStatusCommand(context);
+    await cmd.handleExecution(['2026-04-21'], slackContext);
+
+    const output = slackContext.say.args.flat().join('\n');
+    expect(output).to.include('byocdn-vercel => vercel [daily-only]');
+    expect(output).to.include('present: 0/1');
+  });
+
   it('falls back to site detectedCdn when the S3 LLMO config has no provider', async () => {
     const site = makeSite('site-det', 'https://detected-cdn.com', { detectedCdn: 'byocdn-imperva' });
     context.dataAccess.Site.all.resolves([site]);

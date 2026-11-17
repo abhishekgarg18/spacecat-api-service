@@ -31,7 +31,7 @@ const BATCH_SIZE = 10;
 
 // These CDN families only produce a single daily aggregate (hour 23).
 // All others produce 24 hourly aggregates (hours 00–23).
-const DAILY_ONLY_CDN_FAMILIES = new Set(['cloudflare', 'imperva', 'other']);
+const DAILY_ONLY_CDN_FAMILIES = new Set(['cloudflare', 'imperva', 'other', 'vercel']);
 const SERVICE_PROVIDER_TO_CDN_FAMILY = {
   'aem-cs-fastly': 'fastly',
   'commerce-fastly': 'fastly',
@@ -42,6 +42,7 @@ const SERVICE_PROVIDER_TO_CDN_FAMILY = {
   'byocdn-frontdoor': 'frontdoor',
   'byocdn-imperva': 'imperva',
   'byocdn-other': 'other',
+  'byocdn-vercel': 'vercel',
   'ams-cloudfront': 'cloudfront',
   'ams-frontdoor': 'frontdoor',
 };

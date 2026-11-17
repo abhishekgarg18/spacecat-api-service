@@ -1062,7 +1062,7 @@ describe('cdn-detection', () => {
     // Every CDN whose tenancy can't be cleanly distinguished from an
     // Adobe-managed offering — CloudFront vs AMS-CloudFront, Azure vs
     // AMS-FrontDoor — collapses to 'byocdn-other'. Same for everything
-    // without a dedicated UI radio (Vercel, Netlify, etc.).
+    // without a dedicated UI radio (Netlify, etc.). Vercel has its own token.
     const headerCases = [
       { name: 'Cloudflare (cf-ray)', headers: { 'cf-ray': 'abc' }, token: 'byocdn-cloudflare' },
       { name: 'Akamai (x-akamai-transformed)', headers: { 'x-akamai-transformed': '9' }, token: 'byocdn-akamai' },
@@ -1074,7 +1074,7 @@ describe('cdn-detection', () => {
       { name: 'Azure CDN (x-ec-debug)', headers: { 'x-ec-debug': 'a' }, token: 'byocdn-other' },
       { name: 'Azure Front Door (x-fd-healthprobe)', headers: { 'x-fd-healthprobe': '1' }, token: 'byocdn-other' },
       { name: 'Google Cloud CDN (x-goog-*)', headers: { 'x-goog-foo': '1' }, token: 'byocdn-other' },
-      { name: 'Vercel (x-vercel-id)', headers: { 'x-vercel-id': '1' }, token: 'byocdn-other' },
+      { name: 'Vercel (x-vercel-id)', headers: { 'x-vercel-id': '1' }, token: 'byocdn-vercel' },
       { name: 'Netlify (x-nf-request-id)', headers: { 'x-nf-request-id': '1' }, token: 'byocdn-other' },
       { name: 'KeyCDN (x-edge-location)', headers: { 'x-edge-location': '1' }, token: 'byocdn-other' },
       { name: 'Limelight (x-llid)', headers: { 'x-llid': '1' }, token: 'byocdn-other' },

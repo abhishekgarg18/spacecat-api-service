@@ -406,7 +406,8 @@ const CDN_KEYWORD_SIGNATURES = [
  *     because the detector cannot disambiguate AMS vs BYOCDN tenancy from
  *     network signals alone. Re-enable byocdn-cloudfront / byocdn-frontdoor
  *     once AMS-aware signatures land (LLMO follow-up).
- *   - Every other non-Adobe label (Vercel, Netlify, Bunny, etc.) collapses
+ *   - Vercel maps to 'byocdn-vercel' (log drain into the agentic-traffic collector).
+ *   - Every other non-Adobe label (Netlify, Bunny, etc.) collapses
  *     to 'byocdn-other' since LLMO has no dedicated radio for them.
  *
  * Adobe-managed Fastly / Commerce Fastly are handled in Phase 1 and never
@@ -422,7 +423,7 @@ const LABEL_TO_LLMO_TOKEN = {
   'Azure Front Door': 'byocdn-other',
   'Azure CDN': 'byocdn-other',
   'Google Cloud CDN': 'byocdn-other',
-  Vercel: 'byocdn-other',
+  Vercel: 'byocdn-vercel',
   Netlify: 'byocdn-other',
   KeyCDN: 'byocdn-other',
   Limelight: 'byocdn-other',
