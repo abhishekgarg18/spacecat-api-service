@@ -1,3 +1,10 @@
+## [1.966.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.966.1...v1.966.2) (2026-11-17)
+
+
+### Bug Fixes
+
+* reject malformed Semrush project IDs before lookup (WP 1 P3 §3.5, LLMO-9084) ([#538](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/538)) ([7d3728c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7d3728ce9fb64c97d8a7c5fa6ababa833a5986b2)), closes [#519](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/519) [#519](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/519) [#316](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/316) [#519](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/519) [#503](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/503) [#519](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/519)
+
 ## [1.966.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.966.0...v1.966.1) (2026-11-17)
 
 
