@@ -1,3 +1,10 @@
+# [1.964.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.963.0...v1.964.0) (2026-11-17)
+
+
+### Features
+
+* **ctas:** add caller-owned offers and consented staff requests ([#361](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/361)) ([9321231](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/932123157b734b5cfdb89a613c5bba13bf929ac3)), closes [#181](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/181) [Hi#level](https://github.com/Hi/issues/level) [#181](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/181)
+
 # [1.963.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.962.1...v1.963.0) (2026-11-17)
 
 
