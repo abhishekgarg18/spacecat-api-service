@@ -1,3 +1,10 @@
+## [1.965.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.965.0...v1.965.1) (2026-11-17)
+
+
+### Bug Fixes
+
+* scope the brand competitor re-sync to the brand's projects and keep project selections (LLMO-9107, U10) ([#533](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/533)) ([31b717f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/31b717f06557645993f5f6dfa8e92d02bb122060)), closes [#3101](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3101)
+
 # [1.965.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.964.0...v1.965.0) (2026-11-17)
 
 
