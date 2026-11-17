@@ -18577,6 +18577,9 @@ describe('Suggestions Controller', () => {
         getId: () => SITE_ID,
         getBaseURL: () => 'https://example.com',
         getConfig: () => config,
+        getOrganization: sandbox.stub().resolves({
+          getImsOrgId: () => '000000000000000000000000@AdobeOrg',
+        }),
         setConfig: sandbox.stub(),
         save: sandbox.stub().resolves(),
       };

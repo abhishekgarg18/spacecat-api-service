@@ -11,6 +11,7 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
 import {
   DeleteObjectCommand,
   GetBucketVersioningCommand,
@@ -20,6 +21,9 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
+import { ImsClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
+import TokowakaClient from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
+import { SQS } from '../../../../src/support/sqs.js';
 import { SITE_1_ID, SITE_3_ID } from '../seed-ids.js';
 
 const BUCKET = 'spacecat-it-test';
@@ -29,6 +33,49 @@ const KEY = llmoConfig.llmoConfigPath(SITE_1_ID);
 const PATH = `/sites/${SITE_1_ID}/llmo/config`;
 
 export default function llmoConfigTests(getHttpClient, resetData) {
+  describe('LLMO edge opt-in authorization', () => {
+    let sandbox;
+    let createTokowaka;
+    let prepareNotification;
+    let enqueueJob;
+
+    before(() => resetData());
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      // Observe the actual external boundaries without allowing rejected requests
+      // to reach live services if authorization is accidentally moved later.
+      createTokowaka = sandbox.stub(TokowakaClient, 'createFrom')
+        .throws(new Error('Unauthorized request entered edge configuration processing'));
+      prepareNotification = sandbox.stub(ImsClient.prototype, 'getImsAdminProfile').resolves(null);
+      enqueueJob = sandbox.stub(SQS.prototype, 'sendMessage').resolves();
+    });
+
+    afterEach(() => sandbox.restore());
+
+    it('rejects a foreign-tenant opt-in before notification/job processing', async () => {
+      const response = await getHttpClient().llmoAdmin.post(
+        `/sites/${SITE_3_ID}/llmo/edge-optimize-config`,
+        {},
+      );
+      expect(response.status).to.equal(403);
+      sinon.assert.notCalled(createTokowaka);
+      sinon.assert.notCalled(prepareNotification);
+      sinon.assert.notCalled(enqueueJob);
+    });
+
+    it('rejects an own-org member without the LLMO configuration capability', async () => {
+      const response = await getHttpClient().user.post(
+        `/sites/${SITE_1_ID}/llmo/edge-optimize-config`,
+        {},
+      );
+      expect(response.status).to.equal(403);
+      sinon.assert.notCalled(createTokowaka);
+      sinon.assert.notCalled(prepareNotification);
+      sinon.assert.notCalled(enqueueJob);
+    });
+  });
+
   describe('LLMO configuration repair (LLMO-8533)', () => {
     let client;
     let priorVersioning;

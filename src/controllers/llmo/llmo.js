@@ -116,6 +116,7 @@ import {
 } from './llmo-source.js';
 import { updateModifiedByDetails } from './llmo-config-metadata.js';
 import { notifyOptInIfNeeded } from './cdn-opt-in-notification.js';
+import { isKnownInternalImsOrg } from '../../utils/ims.js';
 import { handleLlmoRationale } from './llmo-rationale.js';
 import {
   handleBrandClaims,
@@ -1980,6 +1981,8 @@ function LlmoController(ctx) {
         return forbidden('User does not own this site');
       }
 
+      const org = await site.getOrganization();
+      const imsOrgId = org.getImsOrgId();
       const baseURL = site.getBaseURL();
       const tokowakaClient = TokowakaClient.createFrom(context);
 
@@ -2021,10 +2024,16 @@ function LlmoController(ctx) {
       const currentConfig = site.getConfig();
       const existingEdgeConfig = currentConfig.getEdgeOptimizeConfig() || {};
       const isNewlyOpted = !existingEdgeConfig.opted;
+      // Classify the site's trusted owner, not an org ID supplied by the caller.
+      const isInternalImsOrg = isKnownInternalImsOrg(imsOrgId);
+
+      if (isNewlyOpted && isInternalImsOrg) {
+        log.info(`[edge-optimize-config] Skipping opt-in Slack/email notifications for site ${siteId}: known internal IMS org ${imsOrgId}`);
+      }
 
       // Kick off IMS + S3 in parallel with saveSiteConfig — all three are independent
       let notificationPrep = null;
-      if (isNewlyOpted) {
+      if (isNewlyOpted && !isInternalImsOrg) {
         const imsUserId = profile?.email;
 
         const imsPromise = imsUserId && context.imsClient
@@ -2045,8 +2054,8 @@ function LlmoController(ctx) {
       await saveSiteConfig(site, currentConfig, log, 'updating edge optimize config');
       log.info(`[edge-optimize-config] Updated edge optimize config for site ${siteId} by ${lastModifiedBy}`);
 
-      // Send Slack notification only when opted field is being added
-      if (isNewlyOpted) {
+      // Only opt-in Slack/email notifications are suppressed for internal orgs.
+      if (isNewlyOpted && !isInternalImsOrg) {
         try {
           const llmoTeamUserIds = env.SLACK_LLMO_EDGE_OPTIMIZE_TEAM;
 
@@ -2145,8 +2154,6 @@ function LlmoController(ctx) {
         }
 
         // Authorization: paid (LLMO product context) or trial (LLMO Admin IMS group)
-        const org = await site.getOrganization();
-        const imsOrgId = org.getImsOrgId();
         try {
           await authorizeEdgeCdnRouting(
             context,
