@@ -1,3 +1,10 @@
+# [1.967.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.966.2...v1.967.0) (2026-11-17)
+
+
+### Features
+
+* create a project in a chosen workspace (LLMO-9107, U5) ([#535](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/535)) ([f52fc48](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f52fc484623e2a46322042e3c4a17a17c9f81696)), closes [#519](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/519) [#519](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/519)
+
 ## [1.966.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.966.1...v1.966.2) (2026-11-17)
 
 
