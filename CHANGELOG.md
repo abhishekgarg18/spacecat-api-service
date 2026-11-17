@@ -1,3 +1,10 @@
+# [1.968.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.967.1...v1.968.0) (2026-11-17)
+
+
+### Features
+
+* **brands:** record and return per-section person edits | LLMO-10011 ([#532](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/532)) ([ea98d42](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ea98d42cc9cfaa6783df8378b03b3649510d311e)), closes [Adobe-AEM-Sites/mysticat-data-service#277](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/277) [Adobe-AEM-Sites/mysticat-data-service#277](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/277)
+
 ## [1.967.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.967.0...v1.967.1) (2026-11-17)
 
 
