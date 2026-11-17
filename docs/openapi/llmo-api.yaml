@@ -621,6 +621,24 @@ llmo-data-row-with-datasource:
       worksheet header row (unknown → 400). `values` column names that do not exist yet
       are created on the fly (appended after the last header column), so the first write
       of e.g. a `status` column the generator never emitted succeeds rather than 400ing.
+
+      For SharePoint-backed writes, row matching first uses exact cell text for every
+      `match` field. Only if no exact row exists, `prompt` is compared in Unicode NFC
+      form (canonical equivalence across scripts). When `match` also includes a non-blank `topic_id`,
+      that prompt comparison additionally ignores U+200C ZERO WIDTH NON-JOINER
+      differences. All other fields, including `topic_id`, remain exact. Multiple
+      fallback candidates return 409; no candidate returns 404, with no batch upload
+      in either case. Comparison never rewrites stored prompts or strips other
+      non-ASCII text: accents, combining marks, emoji joiners (U+200D), variation
+      selectors, case, punctuation and whitespace remain significant.
+
+      Fallback scanning runs only when a `prompt` match has no exact row. The expected
+      prompt is normalized once per entry; all other fields are checked exactly
+      before a stored prompt is normalized. Each uniquely resolved fallback emits
+      one `LLMO_SHEET_WRITE: fallback-match` info log with the worksheet, row number,
+      and comparison mode (`nfc` or topic-scoped `nfc+zwnj`), never the prompt text.
+      Exact matches emit no fallback log. This marker records an in-memory match,
+      not confirmation that the batch was uploaded.
     operationId: patchLlmoDataRow
     requestBody:
       required: true

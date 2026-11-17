@@ -87,22 +87,42 @@ export const cellValueAsString = (value) => {
 };
 
 const findRowMatching = (worksheet, headerMap, match) => {
-  const matchedRows = [];
+  const exactRows = [];
+  const entries = Object.entries(match);
+  // Callers validate that every match column exists in headerMap.
+  const matchesFields = (row, fields) => fields.every(([column, expected]) => (
+    cellValueAsString(row.getCell(headerMap.get(column)).value) === String(expected)
+  ));
   worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-    if (rowNumber === 1) {
-      return; // skip header
-    }
-    // Callers validate that every match column exists in headerMap before reaching here,
-    // so headerMap.get(column) is always defined.
-    const isMatch = Object.entries(match).every(([column, expected]) => {
-      const cell = row.getCell(headerMap.get(column));
-      return cellValueAsString(cell.value) === String(expected);
-    });
-    if (isMatch) {
-      matchedRows.push(rowNumber);
+    if (rowNumber !== 1 && matchesFields(row, entries)) {
+      exactRows.push(rowNumber);
     }
   });
-  return matchedRows;
+  if (exactRows.length > 0 || !Object.hasOwn(match, 'prompt')) {
+    return { rows: exactRows, mode: 'exact' };
+  }
+
+  const hasTopicId = hasText(match.topic_id) && match.topic_id.trim().length > 0;
+  // ZWNJ can be meaningful text. Tolerate its loss only in topic-scoped prompts,
+  // never in identifiers. Keep ZWJ (including emoji sequences) and other marks.
+  const normalizePrompt = (value) => {
+    const text = hasTopicId ? value.replace(/\u200C/g, '') : value;
+    return text.normalize('NFC');
+  };
+  const expectedPrompt = normalizePrompt(String(match.prompt));
+  const otherFields = entries.filter(([column]) => column !== 'prompt');
+  const promptColumn = headerMap.get('prompt');
+  const normalizedRows = [];
+  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (rowNumber === 1 || !matchesFields(row, otherFields)) {
+      return;
+    }
+    const storedPrompt = cellValueAsString(row.getCell(promptColumn).value);
+    if (normalizePrompt(storedPrompt) === expectedPrompt) {
+      normalizedRows.push(rowNumber);
+    }
+  });
+  return { rows: normalizedRows, mode: hasTopicId ? 'nfc+zwnj' : 'nfc' };
 };
 
 const buildHeaderMap = (worksheet) => {
@@ -230,7 +250,7 @@ export const validateSheetRowPatch = (data) => {
 // `entryRef` prefixes batch error messages with `updates[i]: ` so the caller can
 // locate the failing entry. Empty for the single-update case so the wording stays
 // identical to the pre-batch contract.
-const updateWorksheet = (worksheet, entryRef, headerMap, match, values) => {
+const updateWorksheet = (worksheet, entryRef, headerMap, match, values, log) => {
   const prefix = entryRef ? `${entryRef}: ` : '';
 
   // `match` columns must already exist — you cannot identify a row by a column the
@@ -267,7 +287,7 @@ const updateWorksheet = (worksheet, entryRef, headerMap, match, values) => {
     headerRow.commit();
   }
 
-  const matchedRows = findRowMatching(worksheet, headerMap, match);
+  const { rows: matchedRows, mode } = findRowMatching(worksheet, headerMap, match);
   if (matchedRows.length === 0) {
     const err = new Error(`${prefix}No row in worksheet "${worksheet.name}" matches ${JSON.stringify(match)}`);
     err.statusCode = 404;
@@ -280,6 +300,9 @@ const updateWorksheet = (worksheet, entryRef, headerMap, match, values) => {
   }
 
   const [rowNumber] = matchedRows;
+  if (mode !== 'exact') {
+    log.info(`LLMO_SHEET_WRITE: fallback-match sheet=${JSON.stringify(worksheet.name)} rowNumber=${rowNumber} mode=${mode}`);
+  }
   const row = worksheet.getRow(rowNumber);
   Object.entries(values).forEach(([column, value]) => {
     row.getCell(headerMap.get(column)).value = value;
@@ -355,6 +378,7 @@ export const patchSheetRows = async (
       headerMapBySheet.get(sheet),
       match,
       values,
+      log,
     );
     results.push({ sheet, rowNumber, updated: { ...values } });
   }

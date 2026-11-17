@@ -6296,7 +6296,13 @@ LlmoSheetRowUpdate:
       example: 'Semrush'
     match:
       type: object
-      description: Column-value pairs that must all match exactly one row
+      description: |
+        Column-value pairs that must identify exactly one row. For SharePoint-backed
+        writes, exact text matches take priority. If none exist, only `prompt` uses
+        Unicode NFC comparison; with a non-blank `topic_id`, it also ignores U+200C
+        ZERO WIDTH NON-JOINER.
+        Identifiers and all other fields remain exact. Ambiguous fallback matches
+        are rejected with 409. Stored text is not normalized or rewritten.
       additionalProperties:
         type: string
       example:

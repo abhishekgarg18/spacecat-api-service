@@ -235,6 +235,211 @@ describe('llmo-sheet-write', () => {
     });
   });
 
+  describe('Unicode row matching', () => {
+    const sheet = 'shared-Semrush';
+    const telugu = 'తెలుగు టీవీ సీరియళ్లు ఆన్లైన్లో ఎక్కడ చూడాలి?';
+    const teluguWithNonJoiners = 'తెలుగు టీవీ సీరియళ్లు ఆన్\u200Cలైన్\u200Cలో ఎక్కడ చూడాలి?';
+    let document;
+    let sharepointClient;
+    let fetchStub;
+
+    beforeEach(() => {
+      document = {
+        exists: sandbox.stub().resolves(true),
+        getDocumentContent: sandbox.stub(),
+        uploadRawDocument: sandbox.stub().resolves(),
+      };
+      sharepointClient = { getDocument: sandbox.stub().returns(document) };
+      fetchStub = sandbox.stub().resolves({ ok: true, status: 200 });
+    });
+
+    const patch = async (rows, updates) => {
+      const buffer = await buildWorkbookBuffer({
+        [sheet]: { headers: ['topic_id', 'prompt', 'deleted'], rows },
+      });
+      document.getDocumentContent.resolves(Buffer.from(buffer));
+      return patchSheetRows(
+        { sharepointPath: '/test.xlsx', publishPath: 'test.json', updates },
+        { env: {}, log },
+        { sharepointClient, fetch: fetchStub, adminKey: 'test-key' },
+      );
+    };
+
+    const update = (prompt, topicId = 'topic-1') => ({
+      sheet,
+      match: { topic_id: topicId, prompt },
+      values: { deleted: 'ignored' },
+    });
+
+    [
+      ['Telugu with missing ZWNJs', teluguWithNonJoiners, telugu],
+      ['Telugu with added ZWNJs', telugu, teluguWithNonJoiners],
+      ['decomposed accents', 'Caf\u00E9?', 'Cafe\u0301?'],
+      ['combined ZWNJ and composition differences', 'Cafe\u200C\u0301?', 'Caf\u00E9?'],
+      ['decomposed Hangul', '\uAC00?', '\u1100\u1161?'],
+      ['other scripts and emoji', '中文 العربية हिन्दी 👩‍💻 👍🏽', '中文 العربية हिन्दी 👩‍💻 👍🏽'],
+      ['rich text', { richText: [{ text: 'Cafe\u0301?' }] }, 'Caf\u00E9?'],
+      ['formula results', { formula: '"Cafe"', result: 'Cafe\u0301?' }, 'Caf\u00E9?'],
+    ].forEach(([label, stored, requested]) => {
+      it(`matches ${label} without changing stored prompt text or other topics`, async () => {
+        const { results } = await patch([
+          ['topic-2', stored, ''],
+          ['topic-1', stored, ''],
+        ], [update(requested)]);
+
+        expect(results[0].rowNumber).to.equal(3);
+        expect(sharepointClient.getDocument).to.have.been.calledOnceWithExactly('/test.xlsx');
+        expect(document.getDocumentContent).to.have.been.calledOnce;
+        expect(document.uploadRawDocument).to.have.been.calledOnce;
+        expect(fetchStub).to.have.been.calledTwice;
+        const uploaded = new ExcelJS.Workbook();
+        await uploaded.xlsx.load(document.uploadRawDocument.firstCall.args[0]);
+        const worksheet = uploaded.getWorksheet(sheet);
+        expect(cellValueAsString(worksheet.getRow(2).getCell(3).value)).to.equal('');
+        expect(worksheet.getRow(3).getCell(3).value).to.equal('ignored');
+        expect(cellValueAsString(worksheet.getRow(3).getCell(2).value))
+          .to.equal(cellValueAsString(stored));
+      });
+    });
+
+    it('logs one prompt-free marker for a topic-scoped Telugu fallback', async () => {
+      const result = await patch([['topic-1', teluguWithNonJoiners, '']], [update(telugu)]);
+
+      expect(result).to.deep.equal({
+        results: [{ sheet, rowNumber: 2, updated: { deleted: 'ignored' } }],
+      });
+      expect(log.info.args.filter(([message]) => message.includes('fallback-match')))
+        .to.deep.equal([[
+          'LLMO_SHEET_WRITE: fallback-match sheet="shared-Semrush" rowNumber=2 mode=nfc+zwnj',
+        ]]);
+      log.info.args.forEach(([message]) => {
+        expect(message).to.not.include(telugu);
+        expect(message).to.not.include(teluguWithNonJoiners);
+      });
+    });
+
+    it('prefers an exact row even when several other prompts match the fallback', async () => {
+      const normalizeSpy = sandbox.spy(String.prototype, 'normalize');
+      const { results } = await patch([
+        ['topic-1', teluguWithNonJoiners, ''],
+        ['topic-1', telugu, ''],
+        ['topic-1', teluguWithNonJoiners, ''],
+      ], [update(telugu)]);
+      expect(results[0].rowNumber).to.equal(3);
+      expect(normalizeSpy).to.not.have.been.called;
+      expect(log.info.args.filter(([message]) => message.includes('fallback-match'))).to.be.empty;
+    });
+
+    it('normalizes the expected prompt once and excludes other topics before normalization', async () => {
+      const stored = 'Cafe\u0301?';
+      const requested = 'Caf\u00E9?';
+      const normalizeSpy = sandbox.spy(String.prototype, 'normalize');
+      const entry = update(requested);
+      entry.match = { prompt: requested, topic_id: 'topic-1' };
+
+      const { results } = await patch([
+        ['topic-2', 'unrelated prompt', ''],
+        ['topic-3', 'another unrelated prompt', ''],
+        ['topic-1', stored, ''],
+      ], [entry]);
+
+      expect(results[0].rowNumber).to.equal(4);
+      expect(normalizeSpy.getCalls().map((call) => String(call.thisValue)))
+        .to.deep.equal([requested, stored]);
+      expect(document.uploadRawDocument).to.have.been.calledOnce;
+    });
+
+    it('allows canonical equivalence without a topic identifier', async () => {
+      const entry = update('Cafe\u0301?');
+      delete entry.match.topic_id;
+      const { results } = await patch([['topic-1', 'Caf\u00E9?', '']], [entry]);
+      expect(results[0].rowNumber).to.equal(2);
+      expect(document.uploadRawDocument).to.have.been.calledOnce;
+      expect(log.info).to.have.been.calledWithExactly(
+        'LLMO_SHEET_WRITE: fallback-match sheet="shared-Semrush" rowNumber=2 mode=nfc',
+      );
+    });
+
+    [
+      ['different scripts', '中文', '日本語'],
+      ['accents', 'café', 'cafe'],
+      ['Indic combining marks', 'की', 'कि'],
+      ['emoji joiners', '👩‍💻', '👩💻'],
+      ['emoji skin tones', '👍🏽', '👍'],
+      ['variation selectors', '\u2764\uFE0F', '\u2764'],
+      ['compatibility characters', 'Ａ', 'A'],
+      ['zero-width spaces', 'a\u200Bb', 'ab'],
+      ['direction marks', 'a\u200Fb', 'ab'],
+      ['case', 'Prompt', 'prompt'],
+      ['spacing', 'a  b', 'a b'],
+      ['punctuation', 'prompt?', 'prompt'],
+    ].forEach(([label, stored, requested]) => {
+      it(`does not fold distinct ${label}`, async () => {
+        await expect(patch([['topic-1', stored, '']], [update(requested)]))
+          .to.be.rejected.and.eventually.have.property('statusCode', 404);
+        expect(document.uploadRawDocument).to.not.have.been.called;
+        expect(fetchStub).to.not.have.been.called;
+      });
+    });
+
+    [
+      ['topic\u200C1', 'topic1'],
+      ['caf\u00E9', 'cafe\u0301'],
+      ['topic-2', 'topic-1'],
+    ].forEach(([storedId, requestedId]) => {
+      it(`keeps topic identifiers exact: ${JSON.stringify(storedId)}`, async () => {
+        await expect(patch(
+          [[storedId, teluguWithNonJoiners, '']],
+          [update(telugu, requestedId)],
+        )).to.be.rejected.and.eventually.have.property('statusCode', 404);
+        expect(document.uploadRawDocument).to.not.have.been.called;
+        expect(fetchStub).to.not.have.been.called;
+      });
+    });
+
+    [undefined, '', ' '].forEach((topicId) => {
+      it(`does not ignore ZWNJ without a non-blank topic scope: ${JSON.stringify(topicId)}`, async () => {
+        const entry = update(telugu);
+        if (topicId === undefined) {
+          delete entry.match.topic_id;
+        } else {
+          entry.match.topic_id = topicId;
+        }
+        await expect(patch([[topicId ?? '', teluguWithNonJoiners, '']], [entry]))
+          .to.be.rejected.and.eventually.have.property('statusCode', 404);
+        expect(document.uploadRawDocument).to.not.have.been.called;
+        expect(fetchStub).to.not.have.been.called;
+      });
+    });
+
+    [
+      ['ZWNJ', teluguWithNonJoiners, teluguWithNonJoiners.replace('\u200C', ''), telugu],
+      ['canonical Unicode', '\u1EA1\u0301', '\u00E1\u0323', 'a\u0301\u0323'],
+    ].forEach(([label, stored, otherStored, requested]) => {
+      it(`rejects ambiguous ${label} fallback matches without uploading earlier batch edits`, async () => {
+        await expect(patch([
+          ['topic-1', 'first prompt', ''],
+          ['topic-1', otherStored, ''],
+          ['topic-1', stored, ''],
+        ], [update('first prompt'), update(requested)]))
+          .to.be.rejectedWith(/updates\[1\]: Match criteria are ambiguous/)
+          .and.eventually.have.property('statusCode', 409);
+        expect(document.uploadRawDocument).to.not.have.been.called;
+        expect(fetchStub).to.not.have.been.called;
+      });
+    });
+
+    it('does not upload a normalized match when a later batch entry has no match', async () => {
+      await expect(patch(
+        [['topic-1', teluguWithNonJoiners, '']],
+        [update(telugu), update('missing prompt')],
+      )).to.be.rejectedWith(/updates\[1\]: No row/)
+        .and.eventually.have.property('statusCode', 404);
+      expect(document.uploadRawDocument).to.not.have.been.called;
+      expect(fetchStub).to.not.have.been.called;
+    });
+  });
+
   describe('isSafePathSegment', () => {
     it('accepts alphanumerics, hyphen, and underscore', () => {
       expect(isSafePathSegment('strategic-recommendations-template')).to.equal(true);
