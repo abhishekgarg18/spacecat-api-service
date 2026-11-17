@@ -1348,6 +1348,56 @@ describe('brands-storage', () => {
       expect(await getBrandById(ORG_ID, '', { from: () => {} })).to.be.null;
     });
 
+    describe('section edits', () => {
+      const EMBED = 'section_edits:brand_section_edits(section, updated_at, updated_by)';
+      const readWith = async (embed, options) => {
+        const selects = [];
+        const query = {
+          select: (columns) => {
+            selects.push(columns);
+            return query;
+          },
+          eq: () => query,
+          maybeSingle: async () => ({ data: makeBrandRow({ section_edits: embed }), error: null }),
+        };
+        const brand = await getBrandById(ORG_ID, BRAND_ID, { from: () => query }, options);
+        return { brand, select: selects[0] };
+      };
+
+      it('embeds and maps the rows to a section-keyed map only for an includeSectionEdits read', async () => {
+        const rows = [
+          { section: 'name', updated_at: '2026-11-16T10:00:00Z', updated_by: 'a@example.com' },
+          { section: 'details.profile', updated_at: '2026-11-15T09:00:00Z', updated_by: 'b@example.com' },
+        ];
+        const { brand, select } = await readWith(rows, {
+          includeSectionEdits: true, includeProfile: true,
+        });
+
+        expect(select).to.include(EMBED);
+        expect(brand.sectionEdits).to.deep.equal({
+          name: { updatedAt: '2026-11-16T10:00:00Z', updatedBy: 'a@example.com' },
+          'details.profile': { updatedAt: '2026-11-15T09:00:00Z', updatedBy: 'b@example.com' },
+        });
+
+        const withoutProfile = await readWith(rows, { includeSectionEdits: true });
+        expect(withoutProfile.brand.sectionEdits).to.deep.equal({
+          name: { updatedAt: '2026-11-16T10:00:00Z', updatedBy: 'a@example.com' },
+        });
+
+        const plain = await readWith(rows, {});
+        expect(plain.select).to.not.include('brand_section_edits');
+        expect(plain.brand).to.not.have.property('sectionEdits');
+      });
+
+      it('maps an empty or missing embed to {}', async () => {
+        for (const embed of [[], null, undefined]) {
+          // eslint-disable-next-line no-await-in-loop
+          const { brand } = await readWith(embed, { includeSectionEdits: true });
+          expect(brand.sectionEdits).to.deep.equal({});
+        }
+      });
+    });
+
     describe('brand-profile fields', () => {
       const EMPTY = {
         keyProducts: { value: [], source: null },
@@ -5294,14 +5344,17 @@ describe('brands-storage', () => {
           { data: makeBrandRow({ semrush_sub_workspace_id: 'concurrent-workspace' }), error: null },
         ],
       });
+      const onParentWritten = sinon.spy();
       const error = await upsertBrand({
         organizationId: ORG_ID,
         brand: { name: 'Test', brandAliases: [{ name: 'Alias' }] },
         forceBrandId: BRAND_ID,
         semrushSubWorkspaceId: 'first-workspace',
         postgrestClient: client,
+        onParentWritten,
       }).catch((err) => err);
       expect(error).to.include({ status: 409, code: 'brand_stale_write' });
+      expect(onParentWritten).not.to.have.been.called;
       expect(client.capturedCalls.rpc).to.have.lengthOf(1);
       expect(client.capturedCalls.not).to.be.empty;
       expect(client.capturedCalls.insert).to.be.empty;
@@ -7493,6 +7546,43 @@ describe('brands-storage', () => {
       })).to.be.rejectedWith('Failed to sync brand_aliases: insert failed');
     });
 
+    it('settles the other child syncs before rethrowing a child sync failure', async () => {
+      let releaseSocial;
+      const social = new Promise((resolve) => {
+        releaseSocial = resolve;
+      });
+      const postgrestClient = createTableMockClient({
+        brands: { data: { id: BRAND_ID, name: 'Test' }, error: null },
+        brand_aliases: [
+          { data: null, error: null },
+          { data: null, error: { message: 'insert failed' } },
+        ],
+        brand_social_accounts: social,
+      });
+      const onParentWritten = sinon.spy();
+      let settled = false;
+      const result = upsertBrand({
+        organizationId: ORG_ID,
+        brand: {
+          name: 'Test',
+          brandAliases: [{ name: 'TB' }],
+          socialAccounts: [{ url: 'https://social.example/test' }],
+        },
+        postgrestClient,
+        onParentWritten,
+      }).catch((error) => {
+        settled = true;
+        return error;
+      });
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(settled).to.equal(false);
+      releaseSocial({ data: null, error: null });
+      expect((await result).message).to.equal('Failed to sync brand_aliases: insert failed');
+      expect(onParentWritten).to.have.been.calledOnce;
+    });
+
     it('throws when the brand_sites upsert fails', async () => {
       // brand_sites is touched three times in order: protected-row select, delete,
       // then the upsert. Only the final upsert errors, exercising the throw at the
@@ -9230,6 +9320,7 @@ describe('brands-storage', () => {
           ],
           brand_aliases: aliases,
         });
+        const onParentWritten = sinon.spy();
         let settled = false;
         const result = updateBrand({
           organizationId: ORG_ID,
@@ -9239,6 +9330,7 @@ describe('brands-storage', () => {
             brandAliases: [],
           },
           postgrestClient: client,
+          onParentWritten,
         }).catch((error) => {
           settled = true;
           return error;
@@ -9250,6 +9342,7 @@ describe('brands-storage', () => {
         releaseAliases({ data: [], error: null });
         const error = await result;
         expect(error).to.include({ status: 409, code: 'brand_stale_write' });
+        expect(onParentWritten).to.have.been.calledOnce;
         expect(error.competitorRecovery.previousCompetitors)
           .to.deep.equal(original.map(({ id: _, ...entry }) => entry));
         expect(client.capturedCalls.update.filter((entry) => entry.table === 'brands'))
@@ -10476,15 +10569,18 @@ describe('brands-storage', () => {
         ],
       });
 
+      const onParentWritten = sinon.spy();
       const err = await updateBrand({
         organizationId: ORG_ID,
         brandId: BRAND_ID,
         updates: { name: 'Renamed', expectedUpdatedAt: '2026-01-02T00:00:00.000Z' },
         postgrestClient,
+        onParentWritten,
       }).catch((e) => e);
 
       expect(err.status).to.equal(409);
       expect(err.code).to.equal('brand_stale_write');
+      expect(onParentWritten).not.to.have.been.called;
     });
 
     it('updateBrand rejects (fails closed) rather than skips when expectedUpdatedAt is not a valid date', async () => {

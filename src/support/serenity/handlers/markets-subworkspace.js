@@ -613,6 +613,10 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  * @param {(projectId: string) => Promise<void>} [options.onProjectCreated] - awaited once the
  *   Semrush project exists (created or adopted), before anything else can fail, so a caller can
  *   record that a retry must not create another (WP 1 project create, LLMO-9084).
+ * @param {() => Promise<void>} [options.onMappingWritten] - awaited once the project can no
+ *   longer be rolled back: after its strict mapping row is written, or right after
+ *   `onProjectCreated` when the row is not strict (no row, or the best-effort row written after
+ *   publish). A later failure still leaves the market in place.
  */
 export async function handleCreateMarketSubworkspace(
   transport,
@@ -645,6 +649,7 @@ export async function handleCreateMarketSubworkspace(
     serenityV2 = false,
     beforeProjectWrite = undefined,
     onProjectCreated = undefined,
+    onMappingWritten = undefined,
   } = {},
 ) {
   const invalid = createMarketBodyError(body);
@@ -821,6 +826,10 @@ export async function handleCreateMarketSubworkspace(
     await onProjectCreated(projectId);
   }
 
+  if (!requiresCompleteRow && onMappingWritten) {
+    await onMappingWritten();
+  }
+
   if (requiresCompleteRow) {
     try {
       // A Site that must be created is created only now that the project exists, so a request
@@ -881,6 +890,10 @@ export async function handleCreateMarketSubworkspace(
       );
       held.code = 'projectMappingReconciliationRequired';
       throw held;
+    }
+    // Outside the try: the mapping is committed, so nothing below deletes the project.
+    if (onMappingWritten) {
+      await onMappingWritten();
     }
   }
 
@@ -1241,12 +1254,14 @@ export async function deleteProjectFromWorkspace(
   // (LLMO-6405 R12) in one read, so the controller can reference-count and unlink
   // an orphaned brand_sites row. Best-effort — never fails a successful delete.
   let deletedSiteId = null;
+  let tombstoned = false;
   if (dataAccess) {
-    const tombstoned = await tombstoneMappingRow(dataAccess, projectId, log);
-    deletedSiteId = tombstoned?.siteId ?? null;
+    const result = await tombstoneMappingRow(dataAccess, projectId, log);
+    deletedSiteId = result?.siteId ?? null;
+    tombstoned = result?.tombstoned === true;
   }
   return {
-    status: 204, deletedSiteId, semrushProjectId: projectId, promptCount, alreadyGone,
+    status: 204, deletedSiteId, semrushProjectId: projectId, promptCount, alreadyGone, tombstoned,
   };
 }
 
@@ -1311,6 +1326,7 @@ export async function handleDeleteMarketSubworkspace(
       semrushProjectId: null,
       promptCount: null,
       alreadyGone: true,
+      tombstoned: false,
     };
   }
   // Reaching here means `resolveProject` matched a project from `listProjects(workspaceId)`,

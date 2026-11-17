@@ -405,14 +405,21 @@ describe('serenity mapping-rows', () => {
     it('returns the tombstoned row siteId (LLMO-6405 R12); null when unmatched', async () => {
       const row = fakeRow({ siteId: 'site-42' });
       const found = { BrandSemrushProject: { findBySemrushProjectId: sinon.stub().resolves(row) } };
-      expect(await tombstoneMappingRow(found, 'proj-1', log)).to.deep.equal({ siteId: 'site-42' });
+      expect(await tombstoneMappingRow(found, 'proj-1', log)).to.deep.equal({ siteId: 'site-42', tombstoned: true });
 
       const notFound = sinon.stub().resolves(null);
       const missing = { BrandSemrushProject: { findBySemrushProjectId: notFound } };
-      expect(await tombstoneMappingRow(missing, 'proj-1', log)).to.deep.equal({ siteId: null });
+      expect(await tombstoneMappingRow(missing, 'proj-1', log))
+        .to.deep.equal({ siteId: null, tombstoned: false });
 
-      // A no-data-access / bad-input call also returns the { siteId: null } shape.
-      expect(await tombstoneMappingRow({}, 'proj-1', log)).to.deep.equal({ siteId: null });
+      expect(await tombstoneMappingRow({}, 'proj-1', log))
+        .to.deep.equal({ siteId: null, tombstoned: false });
+
+      const gone = fakeRow({ siteId: 'site-42', deletedAt: '2026-01-01T00:00:00.000Z' });
+      const findGone = sinon.stub().resolves(gone);
+      const again = { BrandSemrushProject: { findBySemrushProjectId: findGone } };
+      expect(await tombstoneMappingRow(again, 'proj-1', log))
+        .to.deep.equal({ siteId: 'site-42', tombstoned: false });
     });
 
     it('logs the alarmed token and swallows a save failure', async () => {

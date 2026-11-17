@@ -872,6 +872,85 @@ describe('markets-subworkspace handlers', () => {
       }));
     });
 
+    it('reports the committed mapping to onMappingWritten even when publishing then fails', async () => {
+      const query = mappingQuery();
+      const transport = makeTransport({
+        publishProject: sinon.stub().rejects(new SerenityTransportError(500, 'boom')),
+      });
+      const onMappingWritten = sinon.stub().resolves();
+      await expect(handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        UUID_WS,
+        null,
+        {
+          serenityV2: true, dataAccess: mappingDataAccess(query), siteId: SITE_ID, onMappingWritten,
+        },
+      )).to.be.rejectedWith(/boom/);
+      expect(onMappingWritten).to.have.been.calledOnceWithExactly();
+      sinon.assert.callOrder(query.single, onMappingWritten, transport.publishProject);
+    });
+
+    it('does not report a mapping write that was rejected and rolled back', async () => {
+      const query = mappingQuery({ data: null, error: { code: '23503', message: 'fk' } });
+      const transport = makeTransport();
+      const onMappingWritten = sinon.stub().resolves();
+      await expect(handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        UUID_WS,
+        null,
+        {
+          serenityV2: true, dataAccess: mappingDataAccess(query), siteId: SITE_ID, onMappingWritten,
+        },
+      )).to.be.rejectedWith(/could not be persisted/);
+      expect(transport.deleteProject).to.have.been.calledOnceWithExactly(UUID_WS, 'new-proj');
+      expect(onMappingWritten).not.to.have.been.called;
+    });
+
+    it('reports onMappingWritten once the project exists when no mapping row is kept', async () => {
+      const transport = makeTransport();
+      const onProjectCreated = sinon.stub().resolves();
+      const onMappingWritten = sinon.stub().resolves();
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        { onProjectCreated, onMappingWritten },
+      );
+      expect(res.status).to.equal(201);
+      expect(onMappingWritten).to.have.been.calledOnceWithExactly();
+      sinon.assert.callOrder(onProjectCreated, onMappingWritten, transport.publishProject);
+    });
+
+    it('reports onMappingWritten before publish when the mapping row is best-effort', async () => {
+      const transport = makeTransport();
+      const onMappingWritten = sinon.stub().resolves();
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        UUID_WS,
+        null,
+        { dataAccess: mappingDataAccess(), siteId: SITE_ID, onMappingWritten },
+      );
+      expect(res.status).to.equal(201);
+      expect(onMappingWritten).to.have.been.calledOnceWithExactly();
+      sinon.assert.callOrder(onMappingWritten, transport.publishProject);
+    });
+
     it('refuses the create before Semrush when no Site was resolved (O7)', async () => {
       for (const siteId of [undefined, null, 'not-a-uuid']) {
         const transport = makeTransport();
@@ -2113,6 +2192,7 @@ describe('markets-subworkspace handlers', () => {
         semrushProjectId: null,
         promptCount: null,
         alreadyGone: true,
+        tombstoned: false,
       });
       expect(transport.deleteProject).to.not.have.been.called;
       expect(transport.listPromptsByTags).to.not.have.been.called;
@@ -2167,6 +2247,7 @@ describe('markets-subworkspace handlers', () => {
         semrushProjectId: 'project-1',
         promptCount: 23,
         alreadyGone: false,
+        tombstoned: true,
       });
       expect(transport.listPromptsByTags).to.have.been.calledOnceWithExactly(
         WS,
@@ -2199,6 +2280,7 @@ describe('markets-subworkspace handlers', () => {
           semrushProjectId: 'project-1',
           promptCount: null,
           alreadyGone: false,
+          tombstoned: false,
         });
         expect(transport.deleteProject).to.have.been.calledOnceWithExactly(WS, 'project-1');
         expect(error.firstCall.args[0]).to.match(/^Serenity prompt deletion count failed /);
@@ -2254,6 +2336,7 @@ describe('markets-subworkspace handlers', () => {
         semrushProjectId: 'project-1',
         promptCount: null,
         alreadyGone: true,
+        tombstoned: true,
       });
       expect(row.setDeletedAt).to.have.been.calledOnce;
     });
@@ -2267,6 +2350,7 @@ describe('markets-subworkspace handlers', () => {
         semrushProjectId: null,
         promptCount: null,
         alreadyGone: true,
+        tombstoned: false,
       });
       expect(transport.listPromptsByTags).to.not.have.been.called;
       expect(transport.deleteProject).to.not.have.been.called;

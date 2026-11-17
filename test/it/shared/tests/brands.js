@@ -347,6 +347,52 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
     });
   });
 
+  describe('Brands v2 section edits', () => {
+    before(() => resetData());
+
+    it('returns the person edit time per section only with ?include=sectionEdits', async () => {
+      const http = getHttpClient();
+      const editor = http.llmoAdmin;
+      // The IT token carries the IMS user id on `sub` (and `email`).
+      const editorImsId = 'test-llmo-admin@example.com';
+
+      const createRes = await http.admin.post(
+        `/v2/orgs/${ORG_1_ID}/brands`,
+        { name: 'Section Edits Brand', region: ['US'], status: 'pending' },
+      );
+      expect(createRes.status).to.equal(201);
+      const url = `/v2/orgs/${ORG_1_ID}/brands/${createRes.body.id}`;
+
+      const patch = await editor.patch(url, { description: 'Edited by a person' });
+      expect(patch.status, JSON.stringify(patch.body)).to.equal(200);
+      expect(patch.body).to.not.have.property('sectionEdits');
+
+      const withEdits = await editor.get(`${url}?include=sectionEdits`);
+      expect(withEdits.status).to.equal(200);
+      const { description } = withEdits.body.sectionEdits;
+      expect(description.updatedBy).to.equal(editorImsId);
+      expect(description.updatedAt).to.match(/^\d{4}-\d{2}-\d{2}T/);
+      expect(Number.isNaN(Date.parse(description.updatedAt))).to.equal(false);
+      expect(withEdits.body.sectionEdits).to.not.have.property('name');
+
+      const plain = await editor.get(url);
+      expect(plain.status).to.equal(200);
+      expect(plain.body).to.not.have.property('sectionEdits');
+
+      const again = await editor.patch(url, { description: 'Edited by a person' });
+      expect(again.status, JSON.stringify(again.body)).to.equal(200);
+      const afterAgain = await editor.get(`${url}?include=sectionEdits`);
+      expect(afterAgain.body.sectionEdits.description).to.deep.equal(description);
+
+      const changed = await editor.patch(url, { description: 'Edited again' });
+      expect(changed.status, JSON.stringify(changed.body)).to.equal(200);
+      const afterChange = await editor.get(`${url}?include=sectionEdits`);
+      const next = afterChange.body.sectionEdits.description;
+      expect(next.updatedBy).to.equal(editorImsId);
+      expect(Date.parse(next.updatedAt)).to.be.greaterThan(Date.parse(description.updatedAt));
+    });
+  });
+
   describe('Brands v2 claims guidance', () => {
     before(() => resetData());
 

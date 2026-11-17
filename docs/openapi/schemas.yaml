@@ -9731,6 +9731,29 @@ V2Brand:
         - string
         - 'null'
       description: Email of the user who last modified the brand
+    sectionEdits:
+      type: object
+      readOnly: true
+      description: >-
+        When a person last edited each brand section, keyed by API section key
+        (for example `name`, `brandAliases`, `details.profile`,
+        `serenity.markets`). Present only on the single-brand GET with
+        `include=sectionEdits`; never on list, create or update responses. A
+        section with no person edit since this was released has no key.
+      additionalProperties:
+        type: object
+        properties:
+          updatedAt:
+            type: string
+            format: date-time
+          updatedBy:
+            type: string
+            description: >-
+              IMS user id of the person who last edited the section; resolve it
+              to a name with `POST /organizations/{organizationId}/userDetails`
+        required:
+          - updatedAt
+          - updatedBy
   required:
     - id
     - name

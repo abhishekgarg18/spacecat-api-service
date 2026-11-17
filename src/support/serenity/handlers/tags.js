@@ -597,7 +597,10 @@ function marketNotFound() {
  * @param {object} body - request body ({ type, name, geoTargetId, languageCode, parentId? }).
  * @param {object} log - logger.
  * @param {boolean} [allowUnboundedTagAuthoring=false]
- * @param {{acceptPublishPending?: boolean}} [options] - opt in to 2xx `publishPending: true`.
+ * @param {object} [options]
+ * @param {boolean} [options.acceptPublishPending] - opt in to 2xx `publishPending: true`.
+ * @param {(dimension: string) => Promise<void>} [options.onWritten] - called with the tag's
+ *   dimension once the upstream create of a plain tag commits, before verify/publish.
  * @returns {Promise<{status: number, body: object}>}
  */
 export async function handleCreateTagSubworkspace(
@@ -606,7 +609,7 @@ export async function handleCreateTagSubworkspace(
   body,
   log,
   allowUnboundedTagAuthoring = false,
-  { acceptPublishPending = false } = {},
+  { acceptPublishPending = false, onWritten } = {},
 ) {
   const {
     type, name, geoTargetId, languageCode, parentId, isServerOwned,
@@ -690,6 +693,9 @@ export async function handleCreateTagSubworkspace(
   );
   const id = byName.get(name);
   const wasCreated = createdNames.includes(name);
+  if (wasCreated) {
+    await onWritten?.(type);
+  }
   log?.info?.('handleCreateTagSubworkspace: registered tag', {
     geoTargetId,
     languageCode,
@@ -1012,6 +1018,8 @@ function buildUpdatePayload(parsed, target, tagId) {
  * @param {object} body - request body ({ name, parentId?, geoTargetId, languageCode }).
  * @param {object} log - logger.
  * @param {boolean} [allowUnboundedTagAuthoring=false]
+ * @param {(dimension: string) => Promise<void>} [onWritten] - called with the tag's dimension
+ *   once the upstream update commits, before verify/publish; skipped when nothing changed.
  * @returns {Promise<{status: number, body: object}>}
  */
 export async function handleUpdateTagSubworkspace(
@@ -1021,6 +1029,7 @@ export async function handleUpdateTagSubworkspace(
   body,
   log,
   allowUnboundedTagAuthoring = false,
+  onWritten = undefined,
 ) {
   const id = requireTagId(tagId);
   const parsed = parseUpdateTagBody(body);
@@ -1090,6 +1099,9 @@ export async function handleUpdateTagSubworkspace(
     { name, parentId: parentIdToSend },
   );
   invalidateTagCacheForProject(workspaceId, projectId);
+  if (!identityUnchanged) {
+    await onWritten?.(/** @type {string} */ (target.rootName));
+  }
   const persisted = await verifyPersistedTag(
     transport,
     workspaceId,
@@ -1283,6 +1295,8 @@ export async function buildTagImpact(transport, semrushWorkspaceId, projectId, t
  * @param {string} tagId - the delete target's id.
  * @param {object} [log] - logger.
  * @param {string} [ifMatch] - expected tag-impact revision.
+ * @param {(dimension: string) => Promise<void>} [onWritten] - called with the tag's dimension
+ *   once the upstream delete commits, before publish; not called on a publish-only retry.
  * @returns {Promise<{ deletedIds: string[] }>}
  */
 async function deleteResolvedTag(
@@ -1292,6 +1306,7 @@ async function deleteResolvedTag(
   tagId,
   log,
   ifMatch,
+  onWritten,
 ) {
   // Two reads, not one redundant one: findTagsInTree resolves THIS id's own
   // position/kind (root? server-owned? unknown?), while collectSubtreeIds below
@@ -1348,6 +1363,7 @@ async function deleteResolvedTag(
   }
   await transport.deleteProjectTags(semrushWorkspaceId, projectId, deletedIds);
   invalidateTagCacheForProject(semrushWorkspaceId, projectId);
+  await onWritten?.(/** @type {string} */ (target.rootName));
   await publishTagMutation(transport, semrushWorkspaceId, projectId, log);
   return { deletedIds };
 }
@@ -1362,6 +1378,8 @@ async function deleteResolvedTag(
  * @param {string} tagId - upstream tag id to delete.
  * @param {object} query - query params ({ geoTargetId, languageCode }).
  * @param {object} log - logger.
+ * @param {string} [ifMatch] - expected tag-impact revision.
+ * @param {(dimension: string) => Promise<void>} [onWritten] - see deleteResolvedTag.
  * @returns {Promise<{status: number, deletedIds: string[]}>} deletedIds is unread by
  *   the controller (which always returns 204 with no body) — kept for the log line above
  *   and for test introspection, not a consumed contract.
@@ -1373,6 +1391,7 @@ export async function handleDeleteTagSubworkspace(
   query,
   log,
   ifMatch,
+  onWritten,
 ) {
   const id = requireTagId(tagId);
   const { geoTargetId, languageCode } = requireSliceQuery(query);
@@ -1395,6 +1414,7 @@ export async function handleDeleteTagSubworkspace(
     id,
     log,
     ifMatch,
+    onWritten,
   );
   log?.info?.('handleDeleteTagSubworkspace: deleted tag subtree', {
     geoTargetId, languageCode, tagId: id, deletedIds,

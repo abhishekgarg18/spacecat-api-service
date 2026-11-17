@@ -6,7 +6,7 @@ Tests run against **PostgreSQL** via PostgREST (Docker Compose), using `@adobe-a
 
 ## Primary-site admission (LLMO-8301)
 
-The ordinary Compose stack pins `mysticat-data-service:v5.191.0`, which supplies
+The ordinary Compose stack pins `mysticat-data-service:v5.214.0`, which supplies
 `wrpc_admit_brand_primary_binding` and `wrpc_write_brand_primary_binding`.
 The sites/brands suites cover rollout-disabled `409 shared_sites_not_enabled`,
 unqualified `503 shared_site_qualification_unavailable`, accepted qualified
@@ -92,7 +92,7 @@ npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres
 ### Running against a local data-service image
 
 `docker-compose.yml`'s `data-service` image defaults to the pinned ECR tag
-(`682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.207.0`) via
+(`682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.214.0`) via
 `${IT_DATA_SERVICE_IMAGE:-<that tag>}` — unset, nothing changes. Set `IT_DATA_SERVICE_IMAGE`
 to run the suite against a different data-service image instead, e.g. one built locally from a
 reviewed-but-not-yet-released migration in a `mysticat-data-service` checkout:
@@ -525,7 +525,7 @@ ECR login tokens expire after 12 hours. Re-run the command if you see `pull acce
 [Data-service PR #181](https://github.com/Adobe-AEM-Sites/mysticat-data-service/pull/181)
 merged as `76ef80585d51ccc03f9b4c19a16d18ea3e3fcf9c` and is included in
 [v5.207.0](https://github.com/Adobe-AEM-Sites/mysticat-data-service/releases/tag/v5.207.0),
-published on 2026-11-16. The default Compose pin uses that released image.
+published on 2026-11-16. The default Compose pin (v5.214.0) includes it.
 Read-only inspection of the dev ECR registry verified `v5.207.0` at digest
 `sha256:530d25165b6fcc7b0f740de0696624dad4c7fdb962db277ed9b1bc472b1c42bc`.
 Run the unchanged persistence suite against this published schema; do not copy

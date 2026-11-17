@@ -52,6 +52,7 @@ import { SerenityTransportError as RealSerenityTransportError } from '../../src/
 import { StateLayerUnavailableError } from '../../src/support/state-layer-unavailable-error.js';
 import { assertCreatePromptTagLimits } from '../../src/support/serenity/handlers/prompts.js';
 import { handleDeleteMarketSubworkspace as realHandleDeleteMarket } from '../../src/support/serenity/handlers/markets-subworkspace.js';
+import { stampSectionEdits as realStampSectionEdits } from '../../src/support/brand-section-edits.js';
 import { claimClientCsvImportAlert } from '../../src/support/serenity/csv-import-alert-claim.js';
 import { createAlertStore } from '../support/serenity/csv-import-alert-store.js';
 
@@ -272,6 +273,11 @@ describe('SerenityController', () => {
       createWriterDataAccess: (ctx) => ctx.writerDataAccess ?? ctx.dataAccess,
       createWriterPostgrestClient: (ctx) => ctx.writerClient
         ?? ctx.dataAccess.services.postgrestClient,
+    },
+    '../../src/support/brand-section-edits.js': {
+      stampSectionEdits: (ctx, params) => realStampSectionEdits(ctx, {
+        ...params, postgrestClient: ctx.sectionEditsClient,
+      }),
     },
     '../../src/support/serenity/rest-transport.js': {
       createSerenityTransport: callCurrent(() => createTransportStub),
@@ -3747,17 +3753,17 @@ describe('SerenityController', () => {
       const optionsFor = async (value) => {
         handlers.handleCreateTagSubworkspace.resetHistory();
         await controller.createTag(fakeContext({ data: { acceptPublishPending: value } }));
-        return handlers.handleCreateTagSubworkspace.firstCall.args[5];
+        return handlers.handleCreateTagSubworkspace.firstCall.args[5].acceptPublishPending;
       };
-      expect(await optionsFor('true')).to.deep.equal({ acceptPublishPending: true });
-      expect(await optionsFor('false')).to.deep.equal({ acceptPublishPending: false });
-      expect(await optionsFor('TRUE')).to.deep.equal({ acceptPublishPending: false });
-      expect(await optionsFor('1')).to.deep.equal({ acceptPublishPending: false });
-      expect(await optionsFor(true)).to.deep.equal({ acceptPublishPending: false });
+      expect(await optionsFor('true')).to.equal(true);
+      expect(await optionsFor('false')).to.equal(false);
+      expect(await optionsFor('TRUE')).to.equal(false);
+      expect(await optionsFor('1')).to.equal(false);
+      expect(await optionsFor(true)).to.equal(false);
       handlers.handleCreateTagSubworkspace.resetHistory();
       await controller.createTag(fakeContext());
-      expect(handlers.handleCreateTagSubworkspace.firstCall.args[5])
-        .to.deep.equal({ acceptPublishPending: false });
+      expect(handlers.handleCreateTagSubworkspace.firstCall.args[5].acceptPublishPending)
+        .to.equal(false);
     });
 
     it('createTag counts a newly created customer-authored tag exactly once without sensitive data', async () => {
@@ -4142,6 +4148,278 @@ describe('SerenityController', () => {
       expect(controller.listProjectTags).to.be.undefined;
       expect(controller.listProjectModels).to.be.undefined;
       expect(controller.listWorkspaceProjects).to.be.undefined;
+    });
+  });
+
+  describe('section edit stamps (brand_section_edits)', () => {
+    const EDITOR = 'editor@example.com';
+    let sandbox;
+    let upsert;
+    let rpc;
+    let log;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      upsert = sandbox.stub().resolves({ error: null });
+      rpc = sandbox.stub().resolves({ data: [{ matched: true, changed: false }], error: null });
+      log = fakeLog();
+    });
+
+    afterEach(() => sandbox.restore());
+
+    function stampContext({ s2s = false, ...options } = {}) {
+      const ctx = fakeContext(options);
+      ctx.attributes.authInfo.getProfile = () => ({ email: EDITOR });
+      ctx.attributes.authInfo.isS2SConsumer = () => s2s;
+      ctx.sectionEditsClient = { from: sandbox.stub().returns({ upsert }) };
+      ctx.log = log;
+      ctx.dataAccess.services.postgrestClient.rpc = rpc;
+      ctx.request = { url: 'https://x?geoTargetId=2840&languageCode=en' };
+      return ctx;
+    }
+
+    const stampedRow = (section) => [[{
+      organization_id: ORG, brand_id: BRAND, section, updated_by: EDITOR,
+    }], { onConflict: 'brand_id,section' }];
+
+    const marketParams = { geoTargetId: '2840', languageCode: 'en' };
+    const markets = 'serenity.markets';
+    const resolveClear = (changed) => rpc.resolves({
+      data: [{ matched: true, changed }], error: null,
+    });
+    const deleteResult = (fields) => ({
+      status: 204, deletedSiteId: null, semrushProjectId: 'project-1', promptCount: null, ...fields,
+    });
+    // The tag handlers report a committed upstream write through their trailing onWritten callback.
+    const writesTag = (handler, dimension, outcome) => handler.callsFake(async (...args) => {
+      await args.at(-1)(dimension);
+      return outcome();
+    });
+    // The create-market handler reports a committed mapping through options.onMappingWritten.
+    const writesMapping = (outcome) => handlers.handleCreateMarketSubworkspace.callsFake(
+      async (...args) => {
+        await args[7].onMappingWritten();
+        return outcome();
+      },
+    );
+    const updatedTag = () => ({ status: 200, body: { tagId: 'tag-1' } });
+    const deletedTag = () => ({ status: 204, deletedIds: ['tag-1'] });
+
+    const scenarios = [
+      {
+        name: 'setDefaultMarket',
+        options: { data: { geoTargetId: null, languageCode: null } },
+        run: (controller, ctx) => controller.setDefaultMarket(ctx),
+        status: 200,
+        section: markets,
+        effective: () => resolveClear(true),
+        noop: () => resolveClear(false),
+      },
+      {
+        name: 'createMarket',
+        options: { data: { market: 'us', languageCode: 'en', brandDomain: 'x.com' } },
+        run: (controller, ctx) => controller.createMarket(ctx),
+        status: 201,
+        section: markets,
+        effective: () => writesMapping(async () => ({
+          status: 201, body: { brandId: BRAND, projectId: 'project-1' },
+        })),
+        noop: () => handlers.handleCreateMarketSubworkspace.resolves({
+          status: 409, body: { error: 'sliceExists' },
+        }),
+        noopStatus: 409,
+      },
+      {
+        name: 'createMarket (publish fails after the mapping write)',
+        options: { data: { market: 'us', languageCode: 'en', brandDomain: 'x.com' } },
+        run: (controller, ctx) => controller.createMarket(ctx),
+        status: 502,
+        section: markets,
+        effective: () => writesMapping(async () => {
+          throw new RealSerenityTransportError(500, 'publish failed');
+        }),
+      },
+      {
+        name: 'createMarket (mapping needs reconciliation)',
+        options: { data: { market: 'us', languageCode: 'en', brandDomain: 'x.com' } },
+        run: (controller, ctx) => controller.createMarket(ctx),
+        status: 409,
+        section: markets,
+        effective: () => handlers.handleCreateMarketSubworkspace.rejects(Object.assign(
+          new ErrorWithStatusCode('Project mapping requires reconciliation', 409),
+          { code: 'projectMappingReconciliationRequired' },
+        )),
+      },
+      {
+        name: 'deleteMarket (upstream delete)',
+        options: { params: marketParams },
+        run: (controller, ctx) => controller.deleteMarket(ctx),
+        status: 204,
+        section: markets,
+        effective: () => handlers.handleDeleteMarketSubworkspace.resolves(
+          deleteResult({ alreadyGone: false }),
+        ),
+        noop: () => handlers.handleDeleteMarketSubworkspace.resolves(
+          deleteResult({ alreadyGone: true, tombstoned: false }),
+        ),
+      },
+      {
+        name: 'deleteMarket (already gone, local tombstone)',
+        options: { params: marketParams },
+        run: (controller, ctx) => controller.deleteMarket(ctx),
+        status: 204,
+        section: markets,
+        effective: () => handlers.handleDeleteMarketSubworkspace.resolves(
+          deleteResult({ alreadyGone: true, tombstoned: true }),
+        ),
+      },
+      {
+        name: 'deleteMarket (already gone, default cleared)',
+        options: { params: marketParams },
+        run: (controller, ctx) => controller.deleteMarket(ctx),
+        status: 204,
+        section: markets,
+        effective: () => {
+          handlers.handleDeleteMarketSubworkspace.resolves(deleteResult({ alreadyGone: true }));
+          resolveClear(true);
+        },
+      },
+      {
+        name: 'createTag (category)',
+        options: { params: {}, data: {} },
+        run: (controller, ctx) => controller.createTag(ctx),
+        status: 201,
+        section: 'serenity.categories',
+        effective: () => handlers.handleCreateTagSubworkspace.callsFake(async (...args) => {
+          await args[5].onWritten('category');
+          return { status: 201, body: { created: true, type: 'category' } };
+        }),
+        noop: () => handlers.handleCreateTagSubworkspace.resolves({
+          status: 200, body: { created: false, type: 'category' },
+        }),
+        noopStatus: 200,
+      },
+      {
+        name: 'createTag (other dimension)',
+        options: { params: {}, data: {} },
+        run: (controller, ctx) => controller.createTag(ctx),
+        status: 201,
+        section: 'serenity.tags',
+        effective: () => handlers.handleCreateTagSubworkspace.callsFake(async (...args) => {
+          await args[5].onWritten('tag');
+          return { status: 201, body: { created: true, type: 'tag' } };
+        }),
+      },
+      {
+        name: 'updateTag (category)',
+        options: { params: { tagId: 'tag-1' }, data: {} },
+        run: (controller, ctx) => controller.updateTag(ctx),
+        status: 200,
+        section: 'serenity.categories',
+        effective: () => writesTag(handlers.handleUpdateTagSubworkspace, 'category', updatedTag),
+        noop: () => handlers.handleUpdateTagSubworkspace.resolves(updatedTag()),
+      },
+      {
+        name: 'updateTag (other dimension)',
+        options: { params: { tagId: 'tag-1' }, data: {} },
+        run: (controller, ctx) => controller.updateTag(ctx),
+        status: 200,
+        section: 'serenity.tags',
+        effective: () => writesTag(handlers.handleUpdateTagSubworkspace, 'tag', updatedTag),
+      },
+      {
+        name: 'deleteTag (category)',
+        options: { params: { tagId: 'tag-1' } },
+        run: (controller, ctx) => controller.deleteTag(ctx),
+        status: 204,
+        section: 'serenity.categories',
+        effective: () => writesTag(handlers.handleDeleteTagSubworkspace, 'category', deletedTag),
+        noop: () => handlers.handleDeleteTagSubworkspace.resolves({
+          status: 204, deletedIds: [],
+        }),
+      },
+      {
+        name: 'deleteTag (other dimension)',
+        options: { params: { tagId: 'tag-1' } },
+        run: (controller, ctx) => controller.deleteTag(ctx),
+        status: 204,
+        section: 'serenity.tags',
+        effective: () => writesTag(handlers.handleDeleteTagSubworkspace, 'tag', deletedTag),
+      },
+    ];
+
+    scenarios.forEach(({
+      name, options, run, status, section, effective, noop, noopStatus = status,
+    }) => {
+      it(`${name} stamps ${section} for a person after an effective write`, async () => {
+        effective();
+        const ctx = stampContext(options);
+        const response = await run(SerenityController(ctx, log, {}), ctx);
+
+        expect(response.status).to.equal(status);
+        expect(ctx.sectionEditsClient.from).to.have.been.calledOnceWithExactly('brand_section_edits');
+        expect(upsert).to.have.been.calledOnceWithExactly(...stampedRow(section));
+      });
+
+      it(`${name} does not stamp a service principal`, async () => {
+        effective();
+        const ctx = stampContext({ ...options, s2s: true });
+        const response = await run(SerenityController(ctx, log, {}), ctx);
+
+        expect(response.status).to.equal(status);
+        expect(upsert).to.not.have.been.called;
+      });
+
+      if (noop) {
+        it(`${name} does not stamp a no-op write`, async () => {
+          noop();
+          const ctx = stampContext(options);
+          const response = await run(SerenityController(ctx, log, {}), ctx);
+
+          expect(response.status).to.equal(noopStatus);
+          expect(upsert).to.not.have.been.called;
+        });
+      }
+    });
+
+    [
+      ['updateTag', 'handleUpdateTagSubworkspace', 'category', 'serenity.categories'],
+      ['updateTag', 'handleUpdateTagSubworkspace', 'tag', 'serenity.tags'],
+      ['deleteTag', 'handleDeleteTagSubworkspace', 'category', 'serenity.categories'],
+      ['deleteTag', 'handleDeleteTagSubworkspace', 'tag', 'serenity.tags'],
+    ].forEach(([method, handlerName, dimension, section]) => {
+      it(`${method} keeps the ${section} stamp when publish fails after the upstream write`, async () => {
+        writesTag(handlers[handlerName], dimension, () => {
+          throw new ErrorWithStatusCode('Semrush publish failed', 502);
+        });
+        const ctx = stampContext({ params: { tagId: 'tag-1' }, data: {} });
+        const response = await SerenityController(ctx, log, {})[method](ctx);
+
+        expect(response.status).to.equal(502);
+        expect(upsert).to.have.been.calledOnceWithExactly(...stampedRow(section));
+      });
+    });
+
+    it('createTag keeps the stamp when publish fails after the upstream create', async () => {
+      handlers.handleCreateTagSubworkspace.callsFake(async (...args) => {
+        await args[5].onWritten('category');
+        throw new ErrorWithStatusCode('Semrush publish failed', 502);
+      });
+      const ctx = stampContext({ params: {}, data: {} });
+      const response = await SerenityController(ctx, log, {}).createTag(ctx);
+
+      expect(response.status).to.equal(502);
+      expect(upsert).to.have.been.calledOnceWithExactly(...stampedRow('serenity.categories'));
+    });
+
+    it('keeps the response of an effective write when the stamp fails', async () => {
+      upsert.resolves({ error: { message: 'boom' } });
+      writesTag(handlers.handleDeleteTagSubworkspace, 'tag', deletedTag);
+      const ctx = stampContext({ params: { tagId: 'tag-1' } });
+      const response = await SerenityController(ctx, log, {}).deleteTag(ctx);
+
+      expect(response.status).to.equal(204);
+      expect(log.warn).to.have.been.calledWithMatch('brand-section-edits: section edits not stamped', { phase: 'stamp' });
     });
   });
 
@@ -5097,11 +5375,13 @@ describe('SerenityController', () => {
       // writeDeadline is a request-scoped epoch-ms deadline (dynamic) — asserted
       // as a number, then dropped before the deep-equal.
       const {
-        writeDeadline, brandCollection, resolveSiteId, ...marketOptions
+        writeDeadline, brandCollection, resolveSiteId, onMappingWritten, ...marketOptions
       } = handlers.handleCreateMarketSubworkspace.firstCall.args[7];
       expect(writeDeadline).to.be.a('number');
       // P1b: the Site is resolved by the handler once the project exists.
       expect(resolveSiteId).to.be.a('function');
+      // Stamps serenity.markets once the project mapping is committed.
+      expect(onMappingWritten).to.be.a('function');
       // Threaded so ensureSubworkspace's claim filter can tell this brand's own
       // interrupted create from a same-named sibling brand's sub-workspace.
       expect(brandCollection).to.equal(ctx.dataAccess.Brand);

@@ -82,7 +82,8 @@ import {
 } from '../support/serenity/prompt-deletion-details.js';
 import { claimJobForReauth } from '../support/serenity/job-lease.js';
 import { collectAliasNames } from '../support/serenity/brand-aliases.js';
-import { ORIGIN_VALUE } from '../support/serenity/prompt-tags.js';
+import { DIMENSION, ORIGIN_VALUE } from '../support/serenity/prompt-tags.js';
+import { SERENITY_SECTION_KEYS, stampSectionEdits } from '../support/brand-section-edits.js';
 import { readFeatureFlag } from '../support/feature-flags-storage.js';
 import {
   isServerOwnedCsvImportOutcome, logCsvImportStatus, reportCsvImport, resolveCsvImportEnrichment,
@@ -663,6 +664,21 @@ function reqCtxOf(ctx, auth) {
     workspaceId: auth?.workspaceId,
   };
 }
+
+/**
+ * @param {any} ctx
+ * @param {string|null|undefined} brandId
+ * @param {string} key
+ */
+const stampSerenitySection = (ctx, brandId, key) => stampSectionEdits(ctx, {
+  organizationId: ctx?.params?.spaceCatId,
+  brandId: /** @type {string} */ (brandId),
+  keys: [key],
+});
+
+const tagSectionKey = (dimension) => (dimension === DIMENSION.CATEGORY
+  ? SERENITY_SECTION_KEYS.categories
+  : SERENITY_SECTION_KEYS.tags);
 
 function mapError(e, log, reqCtx = {}) {
   if (e instanceof ErrorWithStatusCode || isPrimarySiteAdmissionError(e)) {
@@ -2175,6 +2191,9 @@ function SerenityController(context, log, env) {
       if (!result.matched) {
         return notFound('Brand not found for organization');
       }
+      if (result.changed) {
+        await stampSerenitySection(ctx, auth.brandUuid, SERENITY_SECTION_KEYS.markets);
+      }
       return createResponse({ geoTargetId, languageCode }, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -2334,9 +2353,18 @@ function SerenityController(context, log, env) {
         writeDeadline,
         log,
         deps: createMarketDeps,
+        // Stamped once the market can no longer be rolled back, so a later failure keeps it.
+        onMappingWritten: () => stampSerenitySection(
+          ctx,
+          auth.brandUuid,
+          SERENITY_SECTION_KEYS.markets,
+        ),
       });
       return createResponse(result.body, result.status);
     } catch (e) {
+      if (e?.code === ERROR_CODES.PROJECT_MAPPING_RECONCILIATION_REQUIRED) {
+        await stampSerenitySection(ctx, auth?.brandUuid, SERENITY_SECTION_KEYS.markets);
+      }
       return mapError(e, log, reqCtxOf(ctx, auth));
     }
   };
@@ -2384,7 +2412,11 @@ function SerenityController(context, log, env) {
       let deleteResult;
       if (auth.missingMarket) {
         deleteResult = {
-          alreadyGone: true, deletedSiteId: null, semrushProjectId: null, promptCount: null,
+          alreadyGone: true,
+          tombstoned: false,
+          deletedSiteId: null,
+          semrushProjectId: null,
+          promptCount: null,
         };
       } else {
         const imsToken = await resolveSemrushImsToken(ctx);
@@ -2403,6 +2435,7 @@ function SerenityController(context, log, env) {
         );
       }
 
+      let defaultCleared = false;
       try {
         const result = await clearBrandDefaultMarketIfMatches({
           organizationId,
@@ -2414,12 +2447,17 @@ function SerenityController(context, log, env) {
         if (!result.matched) {
           throw new Error('Brand not found for organization');
         }
+        defaultCleared = result.changed === true;
       } catch (e) {
         log.warn('serenity deleteMarket: clearing default market failed (non-fatal)', {
           brandId: auth.brandUuid, error: e?.message,
         });
       }
       const { semrushProjectId, promptCount, alreadyGone } = deleteResult;
+      // A call that found the market already gone and changed nothing locally is not an edit.
+      if (alreadyGone === false || deleteResult.tombstoned === true || defaultCleared) {
+        await stampSerenitySection(ctx, auth.brandUuid, SERENITY_SECTION_KEYS.markets);
+      }
       if (alreadyGone === false && promptCount !== null) {
         await recordMarketDeletion(semrushProjectId, promptCount);
       }
@@ -2571,7 +2609,14 @@ function SerenityController(context, log, env) {
         /** @type {string} */ (auth.brandUuid),
         log,
       );
-      const tagOptions = { acceptPublishPending: ctx.data?.acceptPublishPending === 'true' };
+      const tagOptions = {
+        acceptPublishPending: ctx.data?.acceptPublishPending === 'true',
+        onWritten: (dimension) => stampSerenitySection(
+          ctx,
+          auth.brandUuid,
+          tagSectionKey(dimension),
+        ),
+      };
       // authorize() guarantees brandUuid (404s a missing brand) and, in flat
       // mode, a non-null workspaceId (404s 'no semrush_workspace_id'); assert
       // the invariant for the typed handler, mirroring activate().
@@ -2637,6 +2682,8 @@ function SerenityController(context, log, env) {
         withProjectLocation(ctx.data || {}, auth.projectRows),
         log,
         unboundedTagAuthoring,
+        // Stamped once the upstream write commits, so a later publish failure keeps the stamp.
+        (dimension) => stampSerenitySection(ctx, auth.brandUuid, tagSectionKey(dimension)),
       );
       return createResponse(result.body, result.status);
     } catch (e) {
@@ -2672,6 +2719,7 @@ function SerenityController(context, log, env) {
         withProjectLocation(parsedQuery(ctx), auth.projectRows),
         log,
         ifMatch,
+        (dimension) => stampSerenitySection(ctx, auth.brandUuid, tagSectionKey(dimension)),
       );
 
       return noContent();
@@ -3927,6 +3975,12 @@ function SerenityController(context, log, env) {
         checkpointed = String(projectId);
         await checkpointCreateProjectOperation(operation, checkpointed, log);
       },
+      // Stamped once the project can no longer be rolled back, so a later failure keeps it.
+      onMappingWritten: () => stampSerenitySection(
+        ctx,
+        target.brandUuid,
+        SERENITY_SECTION_KEYS.markets,
+      ),
     });
     if (result.status !== 201) {
       return { response: createResponse(result.body, result.status) };
@@ -4036,6 +4090,9 @@ function SerenityController(context, log, env) {
       await releaseCreateProjectOperation(operation, log);
       return outcome.response;
     } catch (e) {
+      if (e?.code === ERROR_CODES.PROJECT_MAPPING_RECONCILIATION_REQUIRED) {
+        await stampSerenitySection(ctx, auth?.brandUuid, SERENITY_SECTION_KEYS.markets);
+      }
       if (operation) {
         await releaseCreateProjectOperation(operation, log);
       }
@@ -4075,6 +4132,7 @@ function SerenityController(context, log, env) {
       const moveSite = site && site.getId() !== row.site_id;
       if (parsed.name !== undefined) {
         await transport.updateProject(target.workspaceId, projectId, { type: 'ai', name: parsed.name });
+        await stampSerenitySection(ctx, target.brandUuid, SERENITY_SECTION_KEYS.markets);
       }
       if (moveSite) {
         // Re-points the tracked URL and the own-brand benchmark, then republishes.
@@ -4093,6 +4151,9 @@ function SerenityController(context, log, env) {
           rows: [{ getSemrushProjectId: () => projectId }],
         });
         row = await updateProjectSite(postgrestClient, row, site.getId());
+        if (parsed.name === undefined) {
+          await stampSerenitySection(ctx, target.brandUuid, SERENITY_SECTION_KEYS.markets);
+        }
       } else if (parsed.name !== undefined) {
         await republish(transport, target.workspaceId, projectId, log);
       }
@@ -4134,6 +4195,7 @@ function SerenityController(context, log, env) {
       );
       const geoTargetId = Number(row.semrush_location_id);
       const languageCode = String(row.language).toLowerCase();
+      let defaultCleared = false;
       try {
         const siblings = (await listLiveProjectRows(postgrestClient, target.brandUuid, log))
           .filter((other) => String(other.semrush_project_id).toLowerCase()
@@ -4141,18 +4203,23 @@ function SerenityController(context, log, env) {
             && Number(other.semrush_location_id) === geoTargetId
             && String(other.language).toLowerCase() === languageCode);
         if (siblings.length === 0) {
-          await clearBrandDefaultMarketIfMatches({
+          const cleared = await clearBrandDefaultMarketIfMatches({
             organizationId,
             brandId: target.brandUuid,
             geoTargetId,
             languageCode,
             postgrestClient,
           });
+          defaultCleared = cleared?.changed === true;
         }
       } catch (e) {
         log.warn('serenity deleteProject: clearing the default failed (non-fatal)', {
           brandId: target.brandUuid, error: e?.message,
         });
+      }
+      // A call that found the project already gone and changed nothing locally is not an edit.
+      if (deleted.alreadyGone === false || deleted.tombstoned === true || defaultCleared) {
+        await stampSerenitySection(ctx, target.brandUuid, SERENITY_SECTION_KEYS.markets);
       }
       if (deleted.alreadyGone === false && deleted.promptCount !== null) {
         const callerId = resolveCallerId(ctx);

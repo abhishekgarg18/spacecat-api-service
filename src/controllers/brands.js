@@ -64,6 +64,13 @@ import {
   saveBrandContextText,
   validateSuggestionFingerprint,
 } from '../support/brand-context-text.js';
+import {
+  legacyProfileSelectors,
+  sectionKeysForBody,
+  trackBrandContextEdits,
+  trackReviewStatusEdit,
+  trackSectionEdits,
+} from '../support/brand-section-edits.js';
 import { requireOrgCapability } from '../support/org-capability-gate.js';
 import {
   listPrompts,
@@ -592,6 +599,16 @@ function BrandsController(ctx, log, env) {
   }
 
   /**
+   * @param {object} context
+   * @param {string} value
+   * @returns {boolean}
+   */
+  function wantsInclude(context, value) {
+    const { include } = getQueryParams(context);
+    return hasText(include) && include.split(',').map((v) => v.trim()).includes(value);
+  }
+
+  /**
    * `?include=candidates` (comma-separated `include` list) asks a brand read to also list
    * unreviewed ('pending') discovered/AI-generated entries — the Brands Management review
    * UI. Every other consumer gets the operational brand (accepted entries only).
@@ -599,8 +616,21 @@ function BrandsController(ctx, log, env) {
    * @returns {boolean}
    */
   function wantsReviewCandidates(context) {
-    const { include } = getQueryParams(context);
-    return hasText(include) && include.split(',').map((v) => v.trim()).includes('candidates');
+    return wantsInclude(context, 'candidates');
+  }
+
+  /**
+   * @param {object} context
+   * @param {object} fallback
+   * @param {string} what
+   */
+  function writerClientOr(context, fallback, what) {
+    try {
+      return createWriterPostgrestClient(context, log);
+    } catch (error) {
+      log.warn(`brands: writer-consistent read unavailable, reading ${what} from the primary client`, errorDiagnosticFields(error));
+      return fallback;
+    }
   }
 
   function resolveBrandReadClient(context) {
@@ -1859,6 +1889,7 @@ function BrandsController(ctx, log, env) {
       const brand = await getBrandById(spaceCatId, brandUuid, postgrestClient, {
         includeCandidates: wantsReviewCandidates(context),
         includeProfile: await canReadBrandProfile(context, organization),
+        includeSectionEdits: wantsInclude(context, 'sectionEdits'),
       });
       if (!brand) {
         return notFound(`Brand not found: ${brandId}`);
@@ -1889,9 +1920,10 @@ function BrandsController(ctx, log, env) {
    * @param {string} spec.logLabel - entry label for the error log.
    * @param {Function} spec.setStatus - storage setter `(brandUuid, key, status, client, by)`.
    * @param {string} spec.route - `METHOD /path` label for capability-denial logs.
+   * @param {string} spec.section - section key stamped when a person changes the status.
    */
   const reviewCandidateStatusHandler = ({
-    keyField, missingKeyMessage, entity, logLabel, setStatus, route,
+    keyField, missingKeyMessage, entity, logLabel, setStatus, route, section,
   }) => async (context) => {
     const { spaceCatId, brandId } = context.params || {};
     const { [keyField]: key, status } = context.data || {};
@@ -1947,10 +1979,19 @@ function BrandsController(ctx, log, env) {
         return denied;
       }
 
+      const statusEdit = await trackReviewStatusEdit(context, {
+        organizationId: spaceCatId,
+        brandId: brandUuid,
+        section,
+        value: key,
+        postgrestClient: writerClientOr(context, postgrestClient, 'the review status'),
+      });
+
       const updated = await setStatus(brandUuid, key, status, postgrestClient, updatedBy);
       if (!updated) {
         return notFound(`${entity} candidate not found for brand: ${brandId}`);
       }
+      await statusEdit.commit(updated);
 
       // createResponse(body, 200) rather than ok(body) -- ok()'s declared type is
       // string-only, same known tsc-strict issue as buildBrandMarketsResponse below.
@@ -1972,6 +2013,7 @@ function BrandsController(ctx, log, env) {
     entity: 'Social account',
     logLabel: 'social',
     setStatus: setBrandSocialStatus,
+    section: 'socialAccounts',
   });
 
   /**
@@ -1986,6 +2028,7 @@ function BrandsController(ctx, log, env) {
     entity: 'URL',
     logLabel: 'url',
     setStatus: setBrandUrlStatus,
+    section: 'urls',
   });
 
   /**
@@ -2000,6 +2043,7 @@ function BrandsController(ctx, log, env) {
     entity: 'Competitor',
     logLabel: 'competitor',
     setStatus: setBrandCompetitorStatus,
+    section: 'competitors',
   });
 
   /**
@@ -2014,6 +2058,7 @@ function BrandsController(ctx, log, env) {
     entity: 'Associated brand',
     logLabel: 'associated brand',
     setStatus: setBrandAssociatedBrandStatus,
+    section: 'relatedBrands',
   });
 
   /**
@@ -2152,6 +2197,15 @@ function BrandsController(ctx, log, env) {
         return denied;
       }
 
+      // The RPC commits on the writer; a lagging reader could show old fields or a false 404.
+      const writerClient = writerClientOr(context, postgrestClient, 'brand context');
+      const sectionEdits = await trackBrandContextEdits(context, {
+        organizationId: spaceCatId,
+        brandId: brand.id,
+        postgrestClient: writerClient,
+        ...legacyProfileSelectors(fields),
+      });
+
       await setBrandProfile({
         organizationId: spaceCatId,
         brandId: brand.id,
@@ -2160,15 +2214,9 @@ function BrandsController(ctx, log, env) {
         postgrestClient,
         log,
       });
+      await sectionEdits.commit();
 
-      // The RPC commits on the writer; a lagging reader could show old fields or a false 404.
-      let readClient = postgrestClient;
-      try {
-        readClient = createWriterPostgrestClient(context, log);
-      } catch (error) {
-        log.warn('brands: writer-consistent read unavailable, reading brand context from the primary client', errorDiagnosticFields(error));
-      }
-      const brandContext = await getBrandContext(spaceCatId, brand.id, readClient);
+      const brandContext = await getBrandContext(spaceCatId, brand.id, writerClient);
       if (!brandContext) {
         return notFound(`No active brand context for brand: ${brandId}`);
       }
@@ -2284,6 +2332,20 @@ function BrandsController(ctx, log, env) {
         return denied;
       }
 
+      // The RPC commits on the writer; a lagging reader could show the old values.
+      const readClient = writerClientOr(context, postgrestClient, 'brand context details');
+      const { fields = [], items = [], add = [] } = context.data;
+      const sectionEdits = await trackBrandContextEdits(context, {
+        organizationId: spaceCatId,
+        brandId: brand.id,
+        postgrestClient: readClient,
+        fields: fields.map(({ section, field }) => ({ section, field })),
+        items: [
+          ...items.map(({ section, id }) => ({ section, id })),
+          ...add.map(({ section }) => ({ section })),
+        ],
+      });
+
       const changed = await editBrandContext({
         organizationId: spaceCatId,
         brandId: brand.id,
@@ -2291,14 +2353,8 @@ function BrandsController(ctx, log, env) {
         updatedBy: context.attributes?.authInfo?.profile?.email || 'system',
         postgrestClient,
       });
+      await sectionEdits.commit(changed.items);
 
-      // The RPC commits on the writer; a lagging reader could show the old values.
-      let readClient = postgrestClient;
-      try {
-        readClient = createWriterPostgrestClient(context, log);
-      } catch (error) {
-        log.warn('brands: writer-consistent read unavailable, reading brand context details from the primary client', errorDiagnosticFields(error));
-      }
       // The edit is committed: a failed read-back must not turn it into a 500 that invites a
       // retry (a retried add or rename would apply twice). Return the changes without sections.
       let details;
@@ -2323,14 +2379,8 @@ function BrandsController(ctx, log, env) {
    * Reads the Brand Context text back after a write. The RPC commits on the writer; a lagging
    * reader could return the old text.
    */
-  const readBrandContextTextBack = async (context, brandUuid, postgrestClient) => {
+  const readBrandContextTextBack = async (context, brandUuid, readClient) => {
     const { spaceCatId, brandId } = context.params;
-    let readClient = postgrestClient;
-    try {
-      readClient = createWriterPostgrestClient(context, log);
-    } catch (error) {
-      log.warn('brands: writer-consistent read unavailable, reading brand context text from the primary client', errorDiagnosticFields(error));
-    }
     const text = await getBrandContextText(spaceCatId, brandUuid, readClient);
     return text ? ok(text) : notFound(`Brand not found: ${brandId}`);
   };
@@ -2433,6 +2483,14 @@ function BrandsController(ctx, log, env) {
         return denied;
       }
 
+      const writerClient = writerClientOr(context, postgrestClient, 'brand context text');
+      const sectionEdits = await trackSectionEdits(context, {
+        organizationId: spaceCatId,
+        brandId: brand.id,
+        keys: ['brandContextText'],
+        postgrestClient: writerClient,
+      });
+
       const { outcome, approvedAt } = await saveBrandContextText({
         organizationId: spaceCatId,
         brandId: brand.id,
@@ -2453,10 +2511,11 @@ function BrandsController(ctx, log, env) {
       if (outcome !== 'saved') {
         throw new Error(`Unexpected brand context save outcome: ${outcome}`);
       }
+      await sectionEdits.commit();
       // The save is committed: a failed read-back must not turn it into a 500 that invites a
       // retry (which would get a 409 against its own save). Return what the save wrote.
       try {
-        return await readBrandContextTextBack(context, brand.id, postgrestClient);
+        return await readBrandContextTextBack(context, brand.id, writerClient);
       } catch (readError) {
         log.warn(`brands: brand context text ${brand.id} saved, but the read-back failed`, errorDiagnosticFields(readError));
         return createResponse({
@@ -2531,6 +2590,14 @@ function BrandsController(ctx, log, env) {
         return denied;
       }
 
+      const writerClient = writerClientOr(context, postgrestClient, 'brand context text');
+      const sectionEdits = await trackSectionEdits(context, {
+        organizationId: spaceCatId,
+        brandId: brand.id,
+        keys: ['brandContextText'],
+        postgrestClient: writerClient,
+      });
+
       const { matched } = await markBrandContextSuggestionReviewed({
         organizationId: spaceCatId,
         brandId: brand.id,
@@ -2540,7 +2607,8 @@ function BrandsController(ctx, log, env) {
       if (!matched) {
         return notFound(`Brand not found: ${brandId}`);
       }
-      return await readBrandContextTextBack(context, brand.id, postgrestClient);
+      await sectionEdits.commit();
+      return await readBrandContextTextBack(context, brand.id, writerClient);
     } catch (error) {
       const clientError = error?.status >= 400 && error.status < 500;
       log[clientError ? 'warn' : 'error'](`Error dismissing brand context suggestion ${brandId} for organization ${spaceCatId}`, errorDiagnosticFields(error));
@@ -3985,32 +4053,55 @@ function BrandsController(ctx, log, env) {
         return provisioningPausedResponse(log, 'brand-create');
       }
 
-      const created = await upsertBrand({
-        organizationId: spaceCatId,
-        // DEC-1: a row awaiting its workspace is written `pending` and promoted by the worker
-        // when it binds; it is never promoted to `active` without a pointer. An already-active
-        // brand with no pointer keeps its status (it cannot be demoted).
-        brand: provisioningSentinel && existing?.status !== 'active'
-          ? { ...brandData, status: 'pending' }
-          : brandData,
-        postgrestClient,
-        updatedBy,
-        log,
-        admission: preparedBinding.admission,
-        environment: context.env?.AWS_ENV,
-        provisioningStage: !!provisioningSentinel && existing?.status !== 'active',
-        ...(alreadyProvisioned && idempotentReplay ? {} : {
-          forceBrandId: idempotencyKey && isPendingBrand && !preparedBinding.admission
-            ? null : preparedBinding.candidateId,
-        }),
-        ...(alreadyProvisioned ? {} : {
-          semrushSubWorkspaceId: provisionedWorkspaceId,
-          ...(provisionedWorkspaceId !== null && hasText(provisionedWorkspaceId) ? {
-            expectedSemrushSubWorkspaceId: existing?.semrush_sub_workspace_id ?? null,
-          } : {}),
-        }),
-      });
+      // upsertBrand writes description, vertical and regions even when the body omits them.
+      const sectionEdits = existing?.id
+        ? await trackSectionEdits(context, {
+          organizationId: spaceCatId,
+          brandId: existing.id,
+          keys: [...sectionKeysForBody(brandData), 'description', 'vertical', 'region'],
+          postgrestClient,
+        })
+        : null;
+
+      let created;
+      let brandWritten = false;
+      try {
+        created = await upsertBrand({
+          organizationId: spaceCatId,
+          // DEC-1: a row awaiting its workspace is written `pending` and promoted by the worker
+          // when it binds; it is never promoted to `active` without a pointer. An already-active
+          // brand with no pointer keeps its status (it cannot be demoted).
+          brand: provisioningSentinel && existing?.status !== 'active'
+            ? { ...brandData, status: 'pending' }
+            : brandData,
+          postgrestClient,
+          updatedBy,
+          log,
+          admission: preparedBinding.admission,
+          environment: context.env?.AWS_ENV,
+          provisioningStage: !!provisioningSentinel && existing?.status !== 'active',
+          ...(alreadyProvisioned && idempotentReplay ? {} : {
+            forceBrandId: idempotencyKey && isPendingBrand && !preparedBinding.admission
+              ? null : preparedBinding.candidateId,
+          }),
+          ...(alreadyProvisioned ? {} : {
+            semrushSubWorkspaceId: provisionedWorkspaceId,
+            ...(provisionedWorkspaceId !== null && hasText(provisionedWorkspaceId) ? {
+              expectedSemrushSubWorkspaceId: existing?.semrush_sub_workspace_id ?? null,
+            } : {}),
+          }),
+          onParentWritten: () => { brandWritten = true; },
+        });
+      } catch (error) {
+        // upsertBrand is not transactional; stamp what it stored before failing. A rejection
+        // before the brand row was stored wrote nothing, so a concurrent edit keeps its stamp.
+        if (brandWritten) {
+          await sectionEdits?.commit();
+        }
+        throw error;
+      }
       brandPersisted = true;
+      await sectionEdits?.commit();
 
       if (skipReason && (hasSemrushMarket || generatePrompts)) {
         log.info('[llmo-8295] brand upsert skips create-only market provisioning', {
@@ -4648,16 +4739,37 @@ function BrandsController(ctx, log, env) {
         }
       }
 
-      const updatedRow = await updateBrand({
+      const sectionEdits = await trackSectionEdits(context, {
         organizationId: spaceCatId,
         brandId: brandUuid,
-        updates,
+        keys: sectionKeysForBody(updates),
         postgrestClient,
-        updatedBy,
-        log,
-        admission: bindingAdmission,
-        environment: context.env?.AWS_ENV,
       });
+
+      let updatedRow;
+      let brandWritten = false;
+      try {
+        updatedRow = await updateBrand({
+          organizationId: spaceCatId,
+          brandId: brandUuid,
+          updates,
+          postgrestClient,
+          updatedBy,
+          log,
+          admission: bindingAdmission,
+          environment: context.env?.AWS_ENV,
+          onParentWritten: () => { brandWritten = true; },
+        });
+      } catch (error) {
+        // updateBrand is not transactional (e.g. a competitor conflict after other
+        // collections saved); commit stamps only sections whose stored content changed.
+        // A rejection before the brand row was stored (a stale write) wrote nothing, so
+        // a concurrent edit keeps its stamp.
+        if (brandWritten) {
+          await sectionEdits.commit();
+        }
+        throw error;
+      }
 
       if (!updatedRow) {
         if (bindingPreparation) {
@@ -4667,6 +4779,8 @@ function BrandsController(ctx, log, env) {
         }
         return notFound(`Brand not found: ${brandId}`);
       }
+      // Before the checks and the Semrush re-sync below, so their responses still stamp.
+      await sectionEdits.commit();
       if (repointRows) {
         await relinkSiteForRows(context.dataAccess, repointRows, updates.baseSiteId, log);
       }

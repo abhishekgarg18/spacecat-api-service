@@ -25,6 +25,7 @@ import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-r
 import { MULTIPLE_PROJECT_WORKSPACES } from '../../src/support/serenity/project-workspace.js';
 import { SerenityTransportError } from '../../src/support/serenity/serenity-transport-error.js';
 import { loadBundledSpec, operationsForTag } from '../openapi-contract/_lib/openapi-loader.js';
+import { stampSectionEdits as realStampSectionEdits } from '../../src/support/brand-section-edits.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -99,6 +100,11 @@ describe('SerenityController — project routes (WP 1)', function suite() {
         createWriterDataAccess: (context) => context.dataAccess,
         createWriterPostgrestClient: (context) => context.writerClient
           ?? context.dataAccess.services.postgrestClient,
+      },
+      '../../src/support/brand-section-edits.js': {
+        stampSectionEdits: (context, params) => realStampSectionEdits(context, {
+          ...params, postgrestClient: context.sectionEditsClient,
+        }),
       },
       '../../src/support/access-control-util.js': {
         default: {
@@ -1356,6 +1362,191 @@ describe('SerenityController — project routes (WP 1)', function suite() {
       const context = ctx();
       expect((await controllerFor(context).deleteProject(context)).status).to.equal(502);
       expect(stubs.clearBrandDefaultMarketIfMatches).to.not.have.been.called;
+    });
+  });
+
+  describe('section edit stamps (brand_section_edits)', () => {
+    const EDITOR = 'editor@example.com';
+    let upsert;
+
+    beforeEach(() => {
+      upsert = sandbox.stub().resolves({ error: null });
+    });
+
+    function person(context, { s2s = false } = {}) {
+      context.attributes.authInfo.getProfile = () => ({ email: EDITOR });
+      context.attributes.authInfo.isS2SConsumer = () => s2s;
+      context.sectionEditsClient = { from: sandbox.stub().returns({ upsert }) };
+      return context;
+    }
+
+    const expectMarketsStamp = (context) => {
+      expect(context.sectionEditsClient.from).to.have.been.calledOnceWithExactly('brand_section_edits');
+      expect(upsert).to.have.been.calledOnceWithExactly([{
+        organization_id: ORG, brand_id: BRAND, section: 'serenity.markets', updated_by: EDITOR,
+      }], { onConflict: 'brand_id,section' });
+    };
+
+    const createBody = {
+      operationId: OPERATION, market: 'US', languageCode: 'en', brandNames: ['Acme'], siteId: SITE,
+    };
+    const queueCreateRows = () => tables.brand_to_semrush_projects.push(
+      { data: [], error: null },
+      { data: [projectRow({ site_id: null })], error: null },
+      { data: [projectRow()], error: null },
+    );
+    const goneResult = (fields) => ({
+      status: 204, deletedSiteId: null, semrushProjectId: PROJECT, promptCount: null, alreadyGone: true, ...fields,
+    });
+
+    describe('createProject', () => {
+      // The create flow reports its committed project mapping through onMappingWritten.
+      const writesMapping = (outcome) => {
+        const created = stubs.runCreateMarket;
+        stubs.runCreateMarket = sandbox.stub().callsFake(async (args) => {
+          await args.onMappingWritten();
+          return outcome ? outcome() : created(args);
+        });
+      };
+
+      it('stamps markets once for a fresh create, and not for its replay', async () => {
+        queueCreateRows();
+        writesMapping();
+        const context = person(ctx({ data: createBody }));
+        expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+        expectMarketsStamp(context);
+
+        const retry = person(ctx({ data: createBody }));
+        retry.dataAccess.IdempotencyKey = context.dataAccess.IdempotencyKey;
+        expect((await controllerFor(retry).createProject(retry)).status).to.equal(201);
+        expect(upsert).to.have.been.calledOnce;
+      });
+
+      it('stamps markets when Semrush created the project but its mapping needs reconciliation (409)', async () => {
+        tables.brand_to_semrush_projects.push({ data: [], error: null }, { data: null, error: { code: '57014' } });
+        writesMapping();
+        const context = person(ctx({ data: createBody }));
+        expect((await controllerFor(context).createProject(context)).status).to.equal(409);
+        expectMarketsStamp(context);
+      });
+
+      it('stamps markets when publishing fails after the mapping was written', async () => {
+        tables.brand_to_semrush_projects.push({ data: [], error: null });
+        writesMapping(() => {
+          throw new ErrorWithStatusCode('publish failed', 502);
+        });
+        const context = person(ctx({ data: createBody }));
+        expect((await controllerFor(context).createProject(context)).status).to.equal(502);
+        expectMarketsStamp(context);
+      });
+
+      it('stamps markets when the create flow holds the project for mapping reconciliation (409)', async () => {
+        tables.brand_to_semrush_projects.push({ data: [], error: null });
+        stubs.runCreateMarket.rejects(Object.assign(
+          new ErrorWithStatusCode('Project mapping requires reconciliation', 409),
+          { code: 'projectMappingReconciliationRequired' },
+        ));
+        const context = person(ctx({ data: createBody }));
+        expect((await controllerFor(context).createProject(context)).status).to.equal(409);
+        expectMarketsStamp(context);
+      });
+
+      it('does not stamp a refused create', async () => {
+        tables.brand_to_semrush_projects.push({ data: [], error: null });
+        stubs.runCreateMarket.resolves({ status: 409, body: { error: 'sliceExists', message: 'x' } });
+        const context = person(ctx({ data: createBody }));
+        expect((await controllerFor(context).createProject(context)).status).to.equal(409);
+        expect(upsert).to.not.have.been.called;
+      });
+
+      it('does not stamp a service principal', async () => {
+        queueCreateRows();
+        writesMapping();
+        const context = person(ctx({ data: createBody }), { s2s: true });
+        expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+        expect(upsert).to.not.have.been.called;
+      });
+    });
+
+    describe('updateProject', () => {
+      const newSite = { getId: () => NEW_SITE, getOrganizationId: () => ORG, getBaseURL: () => 'https://new.example.com' };
+
+      it('stamps markets for a rename', async () => {
+        queueRows([projectRow()]);
+        const context = person(ctx({ data: { name: 'Spring launch' } }));
+        expect((await controllerFor(context).updateProject(context)).status).to.equal(200);
+        expectMarketsStamp(context);
+      });
+
+      it('stamps markets for a committed rename whose republish fails', async () => {
+        queueRows([projectRow()]);
+        stubs.republish.rejects(new Error('publish failed'));
+        const context = person(ctx({ data: { name: 'Spring launch' } }));
+        expect((await controllerFor(context).updateProject(context)).status).to.be.at.least(500);
+        expectMarketsStamp(context);
+      });
+
+      it('stamps markets once for a rename with a Site move', async () => {
+        queueRows([projectRow()], [projectRow({ site_id: NEW_SITE })]);
+        tables.brand_sites.push({ data: [{ site_id: NEW_SITE }], error: null });
+        const context = person(ctx({ data: { name: 'Spring launch', siteId: NEW_SITE }, site: newSite }));
+        expect((await controllerFor(context).updateProject(context)).status).to.equal(200);
+        expectMarketsStamp(context);
+      });
+
+      it('stamps markets for a Site move', async () => {
+        queueRows([projectRow()], [projectRow({ site_id: NEW_SITE })]);
+        tables.brand_sites.push({ data: [{ site_id: NEW_SITE }], error: null });
+        const context = person(ctx({ data: { siteId: NEW_SITE }, site: newSite }));
+        expect((await controllerFor(context).updateProject(context)).status).to.equal(200);
+        expectMarketsStamp(context);
+      });
+
+      it('does not stamp the Site it already tracks, or a service principal', async () => {
+        queueRows([projectRow()]);
+        tables.brand_sites.push({ data: [{ site_id: SITE }], error: null });
+        const unchanged = person(ctx({ data: { siteId: SITE } }));
+        expect((await controllerFor(unchanged).updateProject(unchanged)).status).to.equal(200);
+
+        queueRows([projectRow()]);
+        const service = person(ctx({ data: { name: 'Spring launch' } }), { s2s: true });
+        expect((await controllerFor(service).updateProject(service)).status).to.equal(200);
+        expect(upsert).to.not.have.been.called;
+      });
+    });
+
+    describe('deleteProject', () => {
+      const run = async ({ result, cleared = false, s2s = false }) => {
+        queueRows([projectRow()], [projectRow()]);
+        stubs.deleteProjectFromWorkspace.resolves(result);
+        stubs.clearBrandDefaultMarketIfMatches.resolves({ matched: true, changed: cleared });
+        const context = person(ctx(), { s2s });
+        const response = await controllerFor(context).deleteProject(context);
+        expect(response.status).to.equal(204);
+        return context;
+      };
+
+      it('stamps markets for an upstream delete', async () => {
+        expectMarketsStamp(await run({ result: goneResult({ alreadyGone: false, promptCount: 3 }) }));
+      });
+
+      it('stamps markets for an already-gone project whose mapping row was tombstoned', async () => {
+        expectMarketsStamp(await run({ result: goneResult({ tombstoned: true }) }));
+      });
+
+      it('stamps markets for an already-gone project whose default was cleared', async () => {
+        expectMarketsStamp(await run({ result: goneResult(), cleared: true }));
+      });
+
+      it('does not stamp an already-gone project with nothing changed locally', async () => {
+        await run({ result: goneResult({ tombstoned: false }) });
+        expect(upsert).to.not.have.been.called;
+      });
+
+      it('does not stamp a service principal', async () => {
+        await run({ result: goneResult({ alreadyGone: false }), s2s: true });
+        expect(upsert).to.not.have.been.called;
+      });
     });
   });
 

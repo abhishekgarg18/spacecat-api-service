@@ -48,13 +48,15 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
  *   project is created or a draft adopted (see `handleCreateMarketSubworkspace`).
  * @param {(projectId: string) => Promise<void>} [params.onProjectCreated] Awaited as soon as the
  *   Semrush project exists (see `handleCreateMarketSubworkspace`).
+ * @param {() => Promise<void>} [params.onMappingWritten] Awaited once the project can no longer
+ *   be rolled back (see `handleCreateMarketSubworkspace`).
  * @param {boolean} [params.requireCompleteRow=false] Refuse an incomplete project row for every
  *   org, not only `serenity_v2` orgs (WP 1 P1b; used by the project create, E3).
  * @returns {Promise<{ status: number, body: any }>}
  */
 export async function runCreateMarket({
   ctx, auth, transport, promiseToken, writeDeadline, log, deps, onProjectCreated,
-  beforeProjectWrite, requireCompleteRow = false,
+  onMappingWritten, beforeProjectWrite, requireCompleteRow = false,
 }) {
   const {
     resolveSiteIdentity,
@@ -236,6 +238,7 @@ export async function runCreateMarket({
       callerId: resolveCallerId(ctx),
       ...(beforeProjectWrite ? { beforeProjectWrite } : {}),
       ...(onProjectCreated ? { onProjectCreated } : {}),
+      ...(onMappingWritten ? { onMappingWritten } : {}),
     },
   );
   // Mirror this market as a SpaceCat Site (+ brand_sites link), once its

@@ -424,9 +424,11 @@ v2-brand-for-org:
           candidates (discovered / AI-generated URLs, social accounts,
           competitors and associated brands awaiting approve/reject). Omit it
           for the operational brand: customer-configured plus approved entries.
+          `sectionEdits` adds `sectionEdits`, when a person last edited each
+          brand section. Combine them as `include=candidates,sectionEdits`.
         schema:
           type: string
-          example: 'candidates'
+          example: 'candidates,sectionEdits'
       - name: consistency
         in: query
         required: false
@@ -446,7 +448,8 @@ v2-brand-for-org:
         description: >-
           Brand retrieved successfully. The brand-profile fields (`keyProducts`, `brandTagline`,
           ...) are included only for callers with LLMO access (`x-product: LLMO`, admin or S2S)
-          and are omitted otherwise.
+          and are omitted otherwise. `sectionEdits` is included only with
+          `include=sectionEdits`.
         content:
           application/json:
             schema:

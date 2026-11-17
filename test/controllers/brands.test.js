@@ -43,6 +43,12 @@ const esmock = (path, mocks, ...args) => realEsmock(path, {
 }, ...args);
 const { default: BrandsController } = await esmock('../../src/controllers/brands.js', {});
 
+// A person caller; section-edit stamps read the IMS user id through getProfile(), like AuthInfo.
+const imsPersonAuthInfo = () => {
+  const profile = { email: 'user@test.com' };
+  return { getType: () => 'ims', profile, getProfile: () => profile };
+};
+
 describe('Brands Controller', () => {
   const sandbox = sinon.createSandbox();
 
@@ -175,6 +181,19 @@ describe('Brands Controller', () => {
     });
     return { ...client, rpc };
   }
+
+  const personAuthInfo = () => new AuthInfo()
+    .withType('jwt')
+    .withScopes([{ name: 'admin' }])
+    .withProfile({ is_admin: true, email: 'editor@example.com' })
+    .withAuthenticated(true);
+  const sectionEditRows = (upsert) => upsert.getCalls()
+    .flatMap(({ args: [rows] }) => rows.map(({ section, updated_by: by }) => [section, by]));
+  const withSectionEdits = (client, upsert) => ({
+    ...client,
+    from: sandbox.stub().callsFake((table) => (table === 'brand_section_edits'
+      ? { upsert } : client.from(table))),
+  });
 
   beforeEach(() => {
     Object.values(loggerStub).forEach((logger) => logger.resetHistory());
@@ -5418,6 +5437,70 @@ describe('Brands Controller', () => {
       expect((await patch({ brandTagline: 'x' })).status).to.equal(500);
       expect(rpc).to.not.have.been.called;
     });
+
+    describe('section edit stamps', () => {
+      let upsert;
+      let written;
+
+      const clientWith = (before, after) => withSectionEdits({
+        rpc: sandbox.stub().callsFake(async () => {
+          written = true;
+          return { data: { created: false }, error: null };
+        }),
+        from: (table) => {
+          let columns = '';
+          const query = {
+            select: (value) => {
+              columns = value;
+              return query;
+            },
+            eq: () => query,
+            not: () => query,
+            maybeSingle: async () => {
+              if (table === 'brand_context') {
+                return { data: { brand_id: BRAND_UUID, identity: {}, status: 'active' }, error: null };
+              }
+              if (columns.startsWith('id,status,')) {
+                return { data: written ? after : before, error: null };
+              }
+              return { data: { id: BRAND_UUID, status: 'active' }, error: null };
+            },
+          };
+          return query;
+        },
+      }, upsert);
+      const profileRow = (tagline) => ({
+        id: BRAND_UUID, status: 'active', profile: [{ id: 'p1', brand_tagline: tagline }],
+      });
+      const patchAsPerson = () => brandsController.updateBrandContextForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { brandTagline: 'Designed for Life' },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: personAuthInfo() },
+      });
+
+      beforeEach(() => {
+        written = false;
+        upsert = sandbox.stub().resolves({ error: null });
+      });
+
+      it('stamps details.profile when the edit changes a profile field', async () => {
+        mockDataAccess.services.postgrestClient = clientWith(profileRow('Old'), profileRow('Designed for Life'));
+
+        expect((await patchAsPerson()).status).to.equal(200);
+        expect(sectionEditRows(upsert)).to.deep.equal([['details.profile', 'editor@example.com']]);
+      });
+
+      it('does not stamp an edit that leaves the field unchanged', async () => {
+        const row = profileRow('Designed for Life');
+        mockDataAccess.services.postgrestClient = clientWith(row, row);
+
+        expect((await patchAsPerson()).status).to.equal(200);
+        expect(written).to.equal(true);
+        expect(upsert).not.to.have.been.called;
+      });
+    });
   });
 
   describe('updateBrandContextForOrg read-after-write', () => {
@@ -5540,6 +5623,18 @@ describe('Brands Controller', () => {
         ...context, params, data, dataAccess: mockDataAccess,
       })
     );
+    const clientEditing = ({ before = DETAILS_ROW, after, upsert }) => {
+      let written = false;
+      const beforeClient = postgrestWith({ details: before });
+      const afterClient = postgrestWith({ details: after });
+      return withSectionEdits({
+        rpc: sandbox.stub().callsFake(async (...args) => {
+          written = true;
+          return rpc(...args);
+        }),
+        from: (table) => (written ? afterClient : beforeClient).from(table),
+      }, upsert);
+    };
 
     beforeEach(() => {
       selects = [];
@@ -5729,6 +5824,60 @@ describe('Brands Controller', () => {
         expect(response.status).to.equal(503);
         expect((await response.json()).code).to.equal('brand_context_edit_busy');
         expect(loggerStub.error).to.have.been.calledWithMatch('Error updating brand context details', { providerCode: '55P03' });
+      });
+    });
+
+    describe('updateBrandContextDetailsForOrg section edit stamps', () => {
+      const body = { items: [{ section: 'aliases', id: ITEM_ID, values: { alias: 'Lovesac' } }] };
+      const renamed = { ...DETAILS_ROW, aliases: [{ ...DETAILS_ROW.aliases[0], alias: 'Lovesac' }] };
+      let upsert;
+      const patchAsPerson = () => brandsController.updateBrandContextDetailsForOrg({
+        ...context,
+        params: DEFAULT_PARAMS,
+        data: body,
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: personAuthInfo() },
+        log: loggerStub,
+      });
+
+      beforeEach(() => {
+        upsert = sandbox.stub().resolves({ error: null });
+      });
+
+      it('stamps the edited section for a person', async () => {
+        mockDataAccess.services.postgrestClient = clientEditing({ after: renamed, upsert });
+
+        const response = await patchAsPerson();
+
+        expect(response.status).to.equal(200);
+        expect(sectionEditRows(upsert)).to.deep.equal([['details.aliases', 'editor@example.com']]);
+      });
+
+      it('does not stamp when the edit is rejected', async () => {
+        mockDataAccess.services.postgrestClient = clientEditing({ after: renamed, upsert });
+        rpc.resolves({ data: null, error: { code: '22023', message: 'Unknown aliases item' } });
+
+        const response = await patchAsPerson();
+
+        expect(response.status).to.equal(400);
+        expect(upsert).not.to.have.been.called;
+      });
+
+      it('returns the unchanged response when the stamp fails', async () => {
+        mockDataAccess.services.postgrestClient = clientEditing({ after: renamed, upsert });
+        const baseline = await call('updateBrandContextDetailsForOrg', { data: body });
+        expect(upsert).not.to.have.been.called;
+        mockDataAccess.services.postgrestClient = clientEditing({ after: renamed, upsert });
+        upsert.resolves({ error: { message: 'permission denied' } });
+
+        const response = await patchAsPerson();
+
+        expect(response.status).to.equal(200);
+        expect(upsert).to.have.been.calledOnce;
+        expect(await response.json()).to.deep.equal(await baseline.json());
+        expect(loggerStub.warn).to.have.been.calledWithMatch('brand-section-edits: section edits not stamped', {
+          phase: 'commit', keys: ['details.aliases'], error: 'Failed to stamp section edits: permission denied',
+        });
       });
     });
 
@@ -5935,6 +6084,47 @@ describe('Brands Controller', () => {
         expect((await call('getBrandContextTextForOrg')).status).to.equal(503);
         expect((await call('saveBrandContextTextForOrg', { data: save })).status).to.equal(503);
         expect((await call('dismissBrandContextSuggestionForOrg', { data: dismiss })).status).to.equal(503);
+      });
+
+      describe('section edit stamps', () => {
+        let upsert;
+        const callAsPerson = (handler, data) => brandsController[handler]({
+          ...context,
+          params: DEFAULT_PARAMS,
+          data,
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: personAuthInfo() },
+        });
+
+        beforeEach(() => {
+          upsert = sandbox.stub().resolves({ error: null });
+          mockDataAccess.services.postgrestClient = clientEditing({
+            before: TEXT_ROW, after: SAVED_ROW, upsert,
+          });
+        });
+
+        it('stamps brandContextText when a person saves the text', async () => {
+          expect((await callAsPerson('saveBrandContextTextForOrg', save)).status).to.equal(200);
+          expect(sectionEditRows(upsert)).to.deep.equal([['brandContextText', 'editor@example.com']]);
+        });
+
+        it('does not stamp a stale save', async () => {
+          rpc.resolves(savedWith('conflict'));
+          expect((await callAsPerson('saveBrandContextTextForOrg', save)).status).to.equal(409);
+          expect(upsert).not.to.have.been.called;
+        });
+
+        it('stamps brandContextText when a person dismisses the suggestion', async () => {
+          rpc.resolves({ data: [{ matched: true, changed: true, reviewed_at: 'r' }], error: null });
+          expect((await callAsPerson('dismissBrandContextSuggestionForOrg', dismiss)).status).to.equal(200);
+          expect(sectionEditRows(upsert)).to.deep.equal([['brandContextText', 'editor@example.com']]);
+        });
+
+        it('does not stamp a dismissal that matched no brand', async () => {
+          rpc.resolves({ data: [], error: null });
+          expect((await callAsPerson('dismissBrandContextSuggestionForOrg', dismiss)).status).to.equal(404);
+          expect(upsert).not.to.have.been.called;
+        });
       });
 
       describe('read-back client', () => {
@@ -6422,6 +6612,7 @@ describe('Brands Controller', () => {
     const CASES = [
       {
         handler: 'setBrandSocialStatusForOrg',
+        section: 'socialAccounts',
         table: 'brand_social_accounts',
         body: { url: 'https://x.com/lovesac' },
         row: {
@@ -6433,6 +6624,7 @@ describe('Brands Controller', () => {
       },
       {
         handler: 'setBrandUrlStatusForOrg',
+        section: 'urls',
         table: 'brand_urls',
         body: { url: 'https://sactionals.com/' },
         row: { url: 'https://sactionals.com/', source: 'discovered', status: 'ignored' },
@@ -6440,6 +6632,7 @@ describe('Brands Controller', () => {
       },
       {
         handler: 'setBrandCompetitorStatusForOrg',
+        section: 'competitors',
         table: 'competitors',
         body: { name: 'La-Z-Boy' },
         row: {
@@ -6451,6 +6644,7 @@ describe('Brands Controller', () => {
       },
       {
         handler: 'setBrandAssociatedBrandStatusForOrg',
+        section: 'relatedBrands',
         table: 'brand_associated_brands',
         body: { name: 'StealthTech' },
         row: {
@@ -6510,7 +6704,7 @@ describe('Brands Controller', () => {
     });
 
     CASES.forEach(({
-      handler, table, body, row, expected,
+      handler, section, table, body, row, expected,
     }) => {
       describe(handler, () => {
         const call = (overrides = {}) => brandsController[handler]({
@@ -6540,6 +6734,25 @@ describe('Brands Controller', () => {
           expect(calls.neq).to.deep.include(['source', 'customer']);
           // Soft-deleted / expired rows are never revived by a review decision.
           expect(calls.in).to.deep.include(['status', ['pending', 'active', 'ignored']]);
+        });
+
+        [
+          ['stamps', 'pending', [[section, 'editor@example.com']]],
+          ['does not stamp', 'active', []],
+        ].forEach(([verb, before, stamped]) => {
+          it(`${verb} ${section} when a person approves a ${before} candidate`, async () => {
+            const upsert = sandbox.stub().resolves({ error: null });
+            mockDataAccess.services.postgrestClient = withSectionEdits(clientFor({
+              table,
+              candidate: { data: { ...row, status: before }, error: null },
+              candidateUpdate: { data: { ...row, status: 'active' }, error: null },
+            }), upsert);
+            brandsController = BrandsController(context, loggerStub, mockEnv);
+
+            const response = await call({ attributes: { authInfo: personAuthInfo() } });
+            expect(response.status).to.equal(200);
+            expect(sectionEditRows(upsert)).to.deep.equal(stamped);
+          });
         });
 
         it('returns 404 when the entry is not a review candidate on the brand', async () => {
@@ -7210,6 +7423,41 @@ describe('Brands Controller', () => {
       expect(await read('include=other')).to.deep.equal(['Mine']);
       expect(await read('include=candidates')).to.deep.equal(['Mine', 'Found']);
       expect(await read('include=other%2C%20candidates')).to.deep.equal(['Mine', 'Found']);
+    });
+
+    it('asks storage for section edits only with ?include=sectionEdits', async () => {
+      const getBrandByIdStub = sinon.stub().resolves({ id: BRAND_UUID, name: 'Test Brand' });
+      const Mocked = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/brands-storage.js': { getBrandById: getBrandByIdStub },
+      });
+      const controller = Mocked(context, loggerStub, mockEnv);
+      const read = async (rawQueryString) => {
+        const response = await controller.getBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          invocation: { event: { rawQueryString } },
+          dataAccess: mockDataAccess,
+        });
+        expect(response.status).to.equal(200);
+        return getBrandByIdStub.lastCall.args[3];
+      };
+
+      expect(await read(undefined)).to.include({
+        includeSectionEdits: false,
+        includeCandidates: false,
+      });
+      expect(await read('include=candidates')).to.include({
+        includeSectionEdits: false,
+        includeCandidates: true,
+      });
+      expect(await read('include=sectionEdits')).to.include({
+        includeSectionEdits: true,
+        includeCandidates: false,
+      });
+      expect(await read('include=candidates,sectionEdits')).to.include({
+        includeSectionEdits: true,
+        includeCandidates: true,
+      });
     });
 
     it('returns 400 when params is undefined', async () => {
@@ -10300,6 +10548,175 @@ describe('Brands Controller', () => {
         .to.deep.equal([{ name: 'Mine', url: 'https://mine.example.com' }]);
     });
 
+    describe('section edit stamps', () => {
+      let written;
+      let sectionUpsert;
+      let upsertBrand;
+      let BrandsControllerFactory;
+
+      before(async () => {
+        BrandsControllerFactory = (await esmock('../../src/controllers/brands.js', {
+          '../../src/support/brands-storage.js': {
+            // Resolve the current test's stub when called, not when the module loads.
+            upsertBrand: (...args) => upsertBrand(...args),
+          },
+        })).default;
+      });
+
+      const clientWith = (existing, afterWrite) => {
+        const baseFrom = mockDataAccess.services.postgrestClient.from;
+        return {
+          ...mockDataAccess.services.postgrestClient,
+          from: sandbox.stub().callsFake((table) => {
+            if (table === 'brand_section_edits') {
+              return { upsert: sectionUpsert };
+            }
+            const query = baseFrom(table);
+            if (table === 'brands') {
+              query.maybeSingle = sandbox.stub().callsFake(async () => ({
+                data: written ? afterWrite : existing, error: null,
+              }));
+            }
+            return query;
+          }),
+        };
+      };
+
+      const create = (client, data = { name: 'New Brand', description: 'Fresh', vertical: 'Retail' }) => BrandsControllerFactory(context, loggerStub, mockEnv).createBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID },
+        data,
+        dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+        attributes: { authInfo: imsPersonAuthInfo() },
+      });
+
+      beforeEach(() => {
+        written = false;
+        sectionUpsert = sandbox.stub().resolves({ error: null });
+        upsertBrand = sandbox.stub().callsFake(async ({ onParentWritten }) => {
+          written = true;
+          onParentWritten();
+          return { id: BRAND_UUID, name: 'New Brand' };
+        });
+      });
+
+      it('stamps the changed sections when the POST updates an existing brand', async () => {
+        const existing = {
+          id: BRAND_UUID,
+          organization_id: ORGANIZATION_ID,
+          name: 'New Brand',
+          status: 'pending',
+          description: 'Old',
+          vertical: 'Retail',
+          updated_at: '2026-01-01T00:00:00Z',
+        };
+        const client = clientWith(existing, { ...existing, description: 'Fresh' });
+
+        const response = await create(client);
+
+        expect(response.status).to.equal(201);
+        expect(upsertBrand).to.have.been.calledOnce;
+        expect(client.from).to.have.been.calledWith('brand_section_edits');
+        expect(sectionUpsert).to.have.been.calledOnceWith([{
+          organization_id: ORGANIZATION_ID,
+          brand_id: BRAND_UUID,
+          section: 'description',
+          updated_by: 'user@test.com',
+        }], { onConflict: 'brand_id,section' });
+      });
+
+      it('stamps a description the POST clears by omitting it', async () => {
+        const existing = {
+          id: BRAND_UUID,
+          organization_id: ORGANIZATION_ID,
+          name: 'New Brand',
+          status: 'pending',
+          description: 'Old',
+          vertical: 'Retail',
+          updated_at: '2026-01-01T00:00:00Z',
+        };
+        const client = clientWith(existing, { ...existing, description: null });
+
+        const response = await create(client, { name: 'New Brand', vertical: 'Retail' });
+
+        expect(response.status).to.equal(201);
+        expect(sectionUpsert).to.have.been.calledOnceWith([{
+          organization_id: ORGANIZATION_ID,
+          brand_id: BRAND_UUID,
+          section: 'description',
+          updated_by: 'user@test.com',
+        }], { onConflict: 'brand_id,section' });
+      });
+
+      it('stamps what a partial POST save committed before its competitor conflict', async () => {
+        const existing = {
+          id: BRAND_UUID,
+          organization_id: ORGANIZATION_ID,
+          name: 'New Brand',
+          status: 'pending',
+          description: 'Old',
+          vertical: 'Retail',
+          updated_at: '2026-01-01T00:00:00Z',
+        };
+        const client = clientWith(existing, { ...existing, description: 'Fresh' });
+        upsertBrand = sandbox.stub().callsFake(async ({ onParentWritten }) => {
+          written = true;
+          onParentWritten();
+          throw Object.assign(new Error('Competitors changed since they were loaded'), {
+            status: 409,
+            code: 'brand_stale_write',
+          });
+        });
+
+        const response = await create(client);
+
+        expect(response.status).to.equal(409);
+        expect(sectionUpsert).to.have.been.calledOnceWith([{
+          organization_id: ORGANIZATION_ID,
+          brand_id: BRAND_UUID,
+          section: 'description',
+          updated_by: 'user@test.com',
+        }], { onConflict: 'brand_id,section' });
+      });
+
+      it('keeps a concurrent stamp when the POST is rejected before writing', async () => {
+        const existing = {
+          id: BRAND_UUID,
+          organization_id: ORGANIZATION_ID,
+          name: 'New Brand',
+          status: 'pending',
+          description: 'Old',
+          vertical: 'Retail',
+          updated_at: '2026-01-01T00:00:00Z',
+        };
+        // Another writer stored 'Fresh' after this request's snapshot.
+        const client = clientWith(existing, { ...existing, description: 'Fresh' });
+        upsertBrand = sandbox.stub().callsFake(async () => {
+          written = true;
+          throw Object.assign(new Error('The brand changed during creation'), {
+            status: 409,
+            code: 'brand_stale_write',
+          });
+        });
+
+        const response = await create(client);
+
+        expect(response.status).to.equal(409);
+        expect(sectionUpsert).not.to.have.been.called;
+      });
+
+      it('does not touch brand_section_edits when the POST creates a new brand', async () => {
+        const client = clientWith(null, null);
+
+        const response = await create(client);
+
+        expect(response.status).to.equal(201);
+        expect(upsertBrand).to.have.been.calledOnce;
+        expect(client.from).not.to.have.been.calledWith('brand_section_edits');
+        expect(sectionUpsert).not.to.have.been.called;
+      });
+    });
+
     [
       ['not an array', { name: 'Mine', url: 'https://mine.example.com' }, 'relatedBrands must be an array'],
       ['an entry without a url', [{ name: 'Mine' }], 'relatedBrands[0] requires a name and an absolute http(s) url'],
@@ -11108,14 +11525,14 @@ describe('Brands Controller', () => {
               baseSiteId: sameAnchor ? originalSite : 'c3333333-3333-4333-b333-333333333333',
             },
             dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
-            attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+            attributes: { authInfo: imsPersonAuthInfo() },
           });
           expect(response.status).to.equal(201);
           expect(await response.json()).to.include({ baseSiteId: originalSite, status: 'pending' });
           expect(upsert).to.have.been.calledOnce;
           expect(provision).to.not.have.been.called;
           expect(provisionBare).to.not.have.been.called;
-          expect(client.from.withArgs('brands')).to.have.been.calledOnce;
+          expect(client.from.withArgs('brands')).to.have.been.calledThrice;
           expect(client.from).to.not.have.been.calledWith('sites');
         });
       });
@@ -14435,6 +14852,156 @@ describe('Brands Controller', () => {
       expect(updateBrand).to.not.have.been.called;
     });
 
+    describe('section edit stamps', () => {
+      const person = { authInfo: imsPersonAuthInfo() };
+      let written;
+      let sectionUpsert;
+      let client;
+
+      const brandRow = (overrides = {}) => ({
+        id: BRAND_UUID,
+        organization_id: ORGANIZATION_ID,
+        name: 'Old Name',
+        status: 'active',
+        description: 'Same',
+        updated_at: '2026-01-02T00:00:00Z',
+        ...overrides,
+      });
+
+      beforeEach(() => {
+        written = false;
+        sectionUpsert = sandbox.stub().resolves({ error: null });
+        const baseFrom = mockDataAccess.services.postgrestClient.from;
+        client = {
+          from: sandbox.stub().callsFake((table) => {
+            if (table === 'brand_section_edits') {
+              return { upsert: sectionUpsert };
+            }
+            const query = baseFrom(table);
+            if (table === 'brands') {
+              query.maybeSingle = sandbox.stub().callsFake(async () => ({
+                data: brandRow(written ? { name: 'New Name' } : {}), error: null,
+              }));
+            }
+            return query;
+          }),
+        };
+      });
+
+      const patch = async (attributes, { failAfterWrite, rejectBeforeWrite } = {}) => {
+        const updateBrand = sandbox.stub().callsFake(async ({ onParentWritten }) => {
+          // `written` flips the after-read; a rejection leaves another writer's change there.
+          written = true;
+          if (rejectBeforeWrite) {
+            throw rejectBeforeWrite;
+          }
+          onParentWritten();
+          if (failAfterWrite) {
+            throw failAfterWrite;
+          }
+          return { id: BRAND_UUID, name: 'New Name', status: 'active' };
+        });
+        const controller = await buildUpdateController({
+          updateBrand,
+          readSerenityFlagScopes: sandbox.stub().resolves({ orgRow: null, brandRows: new Map() }),
+        });
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { name: 'New Name', description: 'Same' },
+          dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+          attributes,
+          log: loggerStub,
+        });
+        return { response, updateBrand };
+      };
+
+      it('stamps exactly the changed section for a person', async () => {
+        const { response, updateBrand } = await patch(person);
+
+        expect(response.status).to.equal(200);
+        expect(updateBrand).to.have.been.calledOnce;
+        expect(client.from).to.have.been.calledWith('brand_section_edits');
+        expect(sectionUpsert).to.have.been.calledOnceWith([{
+          organization_id: ORGANIZATION_ID,
+          brand_id: BRAND_UUID,
+          section: 'name',
+          updated_by: 'user@test.com',
+        }], { onConflict: 'brand_id,section' });
+      });
+
+      it('returns the unchanged 200 response when the stamp fails', async () => {
+        const { response: baseline } = await patch(context.attributes);
+        expect(client.from).not.to.have.been.calledWith('brand_section_edits');
+        written = false;
+        sectionUpsert.resolves({ error: { message: 'permission denied' } });
+
+        const { response } = await patch(person);
+
+        expect(response.status).to.equal(200);
+        expect(sectionUpsert).to.have.been.calledOnce;
+        expect(await response.json()).to.deep.equal(await baseline.json());
+        expect(loggerStub.warn).to.have.been.calledWithMatch('brand-section-edits: section edits not stamped', {
+          phase: 'commit',
+          organizationId: ORGANIZATION_ID,
+          brandId: BRAND_UUID,
+          keys: ['name', 'description'],
+          error: 'Failed to stamp section edits: permission denied',
+        });
+      });
+
+      it('stamps what a partial save committed before its competitor conflict', async () => {
+        const conflict = Object.assign(new Error('Competitors changed since they were loaded'), {
+          status: 409,
+          code: 'brand_stale_write',
+          competitorRecovery: { brandId: BRAND_UUID, previousCompetitors: [] },
+        });
+
+        const { response } = await patch(person, { failAfterWrite: conflict });
+
+        expect(response.status).to.equal(409);
+        expect(await response.json()).to.include({ partialSave: true, code: 'brand_stale_write' });
+        expect(sectionUpsert).to.have.been.calledOnceWith([{
+          organization_id: ORGANIZATION_ID,
+          brand_id: BRAND_UUID,
+          section: 'name',
+          updated_by: 'user@test.com',
+        }], { onConflict: 'brand_id,section' });
+      });
+
+      it('keeps a concurrent stamp when the save is rejected before writing', async () => {
+        const stale = Object.assign(new Error('This brand was changed since it was loaded'), {
+          status: 409,
+          code: 'brand_stale_write',
+        });
+
+        const { response } = await patch(person, { rejectBeforeWrite: stale });
+
+        expect(response.status).to.equal(409);
+        expect(client.from).not.to.have.been.calledWith('brand_section_edits');
+      });
+
+      it('does not stamp when the write finds no brand', async () => {
+        const updateBrand = sandbox.stub().resolves(null);
+        const controller = await buildUpdateController({
+          updateBrand,
+          readSerenityFlagScopes: sandbox.stub().resolves({ orgRow: null, brandRows: new Map() }),
+        });
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { name: 'New Name' },
+          dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+          attributes: person,
+        });
+
+        expect(response.status).to.equal(404);
+        expect(updateBrand).to.have.been.calledOnce;
+        expect(client.from.withArgs('brands')).to.have.been.calledOnce;
+        expect(client.from).not.to.have.been.calledWith('brand_section_edits');
+      });
+    });
+
     describe('promptPreferences (job-owned field)', () => {
       // AccessControlUtil is fully overridden so hasAdminAccess is deterministic (the
       // shared top-level context is an admin). Storage is stubbed so each test asserts
@@ -16810,7 +17377,8 @@ describe('Brands Controller', () => {
         feature_flags: [{ brand_id: null, flag_value: true, updated_at: '2026-01-01T00:00:00Z' }],
       };
       const latest = { ...row, competitors: [], updated_at: '2026-01-03T00:00:00Z' };
-      const snapshots = [row, row, null, latest, latest, latest, latest, latest, latest];
+      // One extra latest: the failed save's section-edit stamp reads the brand again.
+      const snapshots = [row, row, row, null, ...Array(7).fill(latest)];
       let deletionCommitted = false;
       const originalFrom = mockDataAccess.services.postgrestClient.from;
       const client = {
@@ -16863,7 +17431,7 @@ describe('Brands Controller', () => {
           ...mockDataAccess,
           services: { ...mockDataAccess.services, postgrestClient: client },
         },
-        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        attributes: { authInfo: imsPersonAuthInfo() },
       };
       const conflicted = await controller.updateBrandForOrg(request);
       expect(conflicted.status).to.equal(409);
@@ -17299,7 +17867,7 @@ describe('Brands Controller', () => {
           data: { urls: [{ value: 'https://acme.com' }] },
           dataAccess: mockDataAccess,
           pathInfo: { headers: { authorization: 'Bearer tok' } },
-          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+          attributes: { authInfo: imsPersonAuthInfo() },
         };
       }
 
@@ -17333,6 +17901,60 @@ describe('Brands Controller', () => {
         // The gateway URL stays out of the response on this path too.
         expect(JSON.stringify(body)).to.not.contain('gw.internal');
         expect(response.headers.get('x-error') || '').to.not.contain('gw.internal');
+      });
+
+      it('stamps the committed edit even when the post-commit re-sync failure is reported', async () => {
+        let written = false;
+        const sectionUpsert = sinon.stub().resolves({ error: null });
+        const baseFrom = mockDataAccess.services.postgrestClient.from;
+        const client = {
+          from: sinon.stub().callsFake((table) => {
+            if (table === 'brand_section_edits') {
+              return { upsert: sectionUpsert };
+            }
+            const query = baseFrom(table);
+            if (table === 'brands') {
+              query.maybeSingle = sinon.stub().callsFake(async () => ({
+                data: {
+                  id: BRAND_UUID,
+                  organization_id: ORGANIZATION_ID,
+                  name: written ? 'New Name' : 'Old Name',
+                  status: 'active',
+                  updated_at: '2026-01-02T00:00:00Z',
+                },
+                error: null,
+              }));
+            }
+            return query;
+          }),
+        };
+        const controller = await buildUpdateController({
+          updateBrand: sinon.stub().callsFake(async () => {
+            written = true;
+            return SUB_WORKSPACE_BRAND;
+          }),
+          syncBrandUrlsAcrossMarkets: sinon.stub().rejects(
+            new SerenityTransportError(403, 'Semrush PUT failed: 403', {}),
+          ),
+          createSerenityTransport: sinon.stub().returns({
+            name: 't', listProjects: sinon.stub().resolves({ items: [] }),
+          }),
+          isSerenityUiActiveForOrg: sinon.stub().resolves(true),
+        });
+
+        const response = await controller.updateBrandForOrg({
+          ...urlEditRequest(),
+          data: { name: 'New Name', urls: [{ value: 'https://acme.com' }] },
+          dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+        });
+
+        expect(response.status).to.equal(403);
+        expect(sectionUpsert).to.have.been.calledOnceWith([{
+          organization_id: ORGANIZATION_ID,
+          brand_id: BRAND_UUID,
+          section: 'name',
+          updated_by: 'user@test.com',
+        }], { onConflict: 'brand_id,section' });
       });
 
       it('runs alias synchronization after URL publication conflicts, then reports pending', async () => {

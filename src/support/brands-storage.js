@@ -214,14 +214,21 @@ const BRAND_PROFILE_EMBED = `brand_profile:brand_context(status, organization_id
   BRAND_PROFILE_KEYS.map((k) => `${k}:identity->${k}, ${k}_label:field_provenance->>${k}`).join(', ')
 })`;
 
+const BRAND_SECTION_EDITS_EMBED = 'section_edits:brand_section_edits(section, updated_at, updated_by)';
+
 /**
  * Select string and embed filters for a brand read: with `includeProfile`, the brand-profile
- * embed limited to the active record of the brand's organization (the mapper checks both again).
+ * embed limited to the active record of the brand's organization (the mapper checks both again);
+ * with `includeSectionEdits`, the section-edits embed.
  */
-function brandReadQuery(postgrestClient, organizationId, includeProfile) {
+function brandReadQuery(postgrestClient, organizationId, includeProfile, includeSectionEdits) {
   const query = postgrestClient
     .from('brands')
-    .select(includeProfile ? `${BRAND_SELECT}, ${BRAND_PROFILE_EMBED}` : BRAND_SELECT);
+    .select([
+      BRAND_SELECT,
+      ...(includeProfile ? [BRAND_PROFILE_EMBED] : []),
+      ...(includeSectionEdits ? [BRAND_SECTION_EDITS_EMBED] : []),
+    ].join(', '));
   return includeProfile
     ? query
       .eq('brand_profile.status', 'active')
@@ -653,6 +660,19 @@ function mapBrandProfileToV2(embed, organizationId) {
 }
 
 /**
+ * @param {object[]} rows - the row's {@link BRAND_SECTION_EDITS_EMBED}.
+ * @param {boolean} includeProfile - keep the `details.*` sections, which edit the brand profile.
+ */
+function mapSectionEditsToV2(rows, includeProfile) {
+  return Object.fromEntries((Array.isArray(rows) ? rows : [])
+    .filter((r) => includeProfile || !r.section.startsWith('details.'))
+    .map((r) => [
+      r.section,
+      { updatedAt: r.updated_at, updatedBy: r.updated_by },
+    ]));
+}
+
+/**
  * Maps a DB brand row (with all joined child tables) to the V2 config shape
  * the UI expects.
  *
@@ -675,9 +695,15 @@ function mapBrandProfileToV2(embed, organizationId) {
  * @param {boolean} [options.includeCandidates=false] - also list pending candidates.
  * @param {boolean} [options.includeProfile=false] - add the brand-profile fields from the
  *   row's {@link BRAND_PROFILE_EMBED}; only for an authorized GET read.
+ * @param {boolean} [options.includeSectionEdits=false] - add `sectionEdits` (section key →
+ *   `{ updatedAt, updatedBy }`) from the row's {@link BRAND_SECTION_EDITS_EMBED}; `{}` when none.
  * @returns {object} Brand in V2 config shape.
  */
-function mapDbBrandToV2(row, { includeCandidates = false, includeProfile = false } = {}) {
+function mapDbBrandToV2(row, {
+  includeCandidates = false,
+  includeProfile = false,
+  includeSectionEdits = false,
+} = {}) {
   const { urls, siteIds } = mapBrandUrlsToV2(row.brand_urls, row.brand_sites, includeCandidates);
   const isLive = row.status !== 'deleted' && row.status !== 'ignored';
   return {
@@ -737,6 +763,9 @@ function mapDbBrandToV2(row, { includeCandidates = false, includeProfile = false
     siteIds,
     // Only an authorized GET read (`includeProfile`) carries the profile.
     ...(includeProfile ? mapBrandProfileToV2(row.brand_profile, row.organization_id) : {}),
+    ...(includeSectionEdits
+      ? { sectionEdits: mapSectionEditsToV2(row.section_edits, includeProfile) }
+      : {}),
     createdAt: row.created_at,
     createdBy: row.created_by,
     updatedAt: row.updated_at,
@@ -1422,7 +1451,15 @@ async function syncSocialAccounts(brandId, organizationId, socialAccounts, postg
 // 'deleted' (soft-removed) and 'expired' (superseded by a newer generation run) rows are
 // hidden by the read layer (isListedEntry), so a review decision must never revive them --
 // the same rule setBrandStatus applies to brands with `.neq('status', 'deleted')`.
-const REVIEWABLE_STATUSES = ['pending', 'active', 'ignored'];
+export const REVIEWABLE_STATUSES = ['pending', 'active', 'ignored'];
+
+// Table and natural key of each reviewable brand section's candidates.
+export const REVIEW_CANDIDATE_SOURCES = Object.freeze({
+  socialAccounts: { table: 'brand_social_accounts', keyColumn: 'url' },
+  urls: { table: 'brand_urls', keyColumn: 'url' },
+  competitors: { table: 'competitors', keyColumn: 'name' },
+  relatedBrands: { table: 'brand_associated_brands', keyColumn: 'name' },
+});
 
 /**
  * Shared write for the four per-item review setters below: sets `status` on one
@@ -1471,8 +1508,7 @@ async function setReviewCandidateStatus({
  */
 export async function setBrandSocialStatus(brandId, url, status, postgrestClient, updatedBy) {
   const data = await setReviewCandidateStatus({
-    table: 'brand_social_accounts',
-    keyColumn: 'url',
+    ...REVIEW_CANDIDATE_SOURCES.socialAccounts,
     key: url,
     columns: 'url, regions, source, status',
     label: 'social',
@@ -1496,8 +1532,7 @@ export async function setBrandSocialStatus(brandId, url, status, postgrestClient
  */
 export async function setBrandUrlStatus(brandId, url, status, postgrestClient, updatedBy) {
   const data = await setReviewCandidateStatus({
-    table: 'brand_urls',
-    keyColumn: 'url',
+    ...REVIEW_CANDIDATE_SOURCES.urls,
     key: url,
     columns: 'url, source, status',
     label: 'url',
@@ -1545,8 +1580,7 @@ export async function setBrandCompetitorStatus(brandId, name, status, postgrestC
     candidate = data;
   }
   const data = await setReviewCandidateStatus({
-    table: 'competitors',
-    keyColumn: 'name',
+    ...REVIEW_CANDIDATE_SOURCES.competitors,
     key: name,
     columns: 'name, url, aliases, regions, source, status',
     label: 'competitor',
@@ -1578,8 +1612,7 @@ export async function setBrandCompetitorStatus(brandId, name, status, postgrestC
 // eslint-disable-next-line max-len
 export async function setBrandAssociatedBrandStatus(brandId, name, status, postgrestClient, updatedBy) {
   const data = await setReviewCandidateStatus({
-    table: 'brand_associated_brands',
-    keyColumn: 'name',
+    ...REVIEW_CANDIDATE_SOURCES.relatedBrands,
     key: name,
     columns: 'name, url, regions, source, status',
     label: 'associated brand',
@@ -1924,6 +1957,8 @@ export async function getBrandPrimarySiteId(brandId, postgrestClient) {
  *   (see {@link mapDbBrandToV2}).
  * @param {boolean} [options.includeProfile=false] - add the brand-profile fields. Only for
  *   callers that checked view access (GET brand).
+ * @param {boolean} [options.includeSectionEdits=false] - add `sectionEdits` (see
+ *   {@link mapDbBrandToV2}); only the GET brand read asks for it.
  * @returns {Promise<object|null>} Brand in V2 config shape or null
  */
 export async function getBrandById(organizationId, brandId, postgrestClient, options = {}) {
@@ -1935,6 +1970,7 @@ export async function getBrandById(organizationId, brandId, postgrestClient, opt
     postgrestClient,
     organizationId,
     options.includeProfile === true,
+    options.includeSectionEdits === true,
   )
     .eq('organization_id', organizationId)
     .eq('id', brandId)
@@ -1950,6 +1986,7 @@ export async function getBrandById(organizationId, brandId, postgrestClient, opt
   return mapDbBrandToV2(data, {
     includeCandidates: options.includeCandidates === true,
     includeProfile: options.includeProfile === true,
+    includeSectionEdits: options.includeSectionEdits === true,
   });
 }
 
@@ -3367,6 +3404,8 @@ export async function assertNoDuplicateActiveBrandName({
  * @param {string} [params.environment] - Trusted backend environment.
  * @param {object} [params.admission] - Authoritative pre-vendor snapshot.
  * @param {boolean} [params.provisioningStage=false] - Pending/no-pointer async sentinel staging.
+ * @param {Function} [params.onParentWritten] - Called once the brand row is stored, so a
+ *   caller can tell a later failure (child sync, conflict) from one that stored nothing.
  * @returns {Promise<object>} Created/updated brand in V2 config shape
  */
 export async function upsertBrand({
@@ -3389,6 +3428,7 @@ export async function upsertBrand({
   environment,
   admission,
   provisioningStage = false,
+  onParentWritten,
 }) {
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
@@ -3687,17 +3727,23 @@ export async function upsertBrand({
     err.code = 'brand_stale_write';
     throw err;
   }
+  onParentWritten?.();
 
   const brandId = upserted.id;
   const keys = CONFIGURATION_COLLECTIONS;
-  const synced = await Promise.all([
+  const childWrites = [
     syncAliases(brandId, organizationId, brand.brandAliases, postgrestClient, updatedBy),
     // eslint-disable-next-line max-len
     syncCompetitors(brandId, organizationId, brand.competitors, postgrestClient, updatedBy, upserted.competitors),
     syncAssociatedBrands(brandId, organizationId, brand.relatedBrands, postgrestClient, updatedBy),
     syncSocialAccounts(brandId, organizationId, brand.socialAccounts, postgrestClient, updatedBy),
     syncEarnedSources(brandId, organizationId, brand.earnedContent, postgrestClient, updatedBy),
-  ]);
+  ];
+  // Settle the other syncs before rethrowing, so the caller sees everything that was stored.
+  const synced = await Promise.all(childWrites).catch(async (syncError) => {
+    await Promise.allSettled(childWrites);
+    throw syncError;
+  });
 
   const writerRow = mapDbBrandToV2(upserted);
   const result = { ...writerRow };
@@ -3751,6 +3797,7 @@ export async function upsertBrand({
  * @param {object} [params.log] - Logger (defaults to console).
  * @param {string} [params.environment] - Trusted backend environment.
  * @param {object} [params.admission] - Authoritative pre-vendor snapshot.
+ * @param {Function} [params.onParentWritten] - Called once the brand row is stored.
  * @returns {Promise<object|null>} Updated brand or null if not found
  */
 export async function updateBrand({
@@ -3762,6 +3809,7 @@ export async function updateBrand({
   log = console,
   environment,
   admission,
+  onParentWritten,
 }) {
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
@@ -4079,6 +4127,7 @@ export async function updateBrand({
     }
     return null;
   }
+  onParentWritten?.();
 
   // Nullable collections skip themselves when omitted or explicitly null
   // (LLMO-6591), so call them unconditionally and let each helper decide
@@ -4114,9 +4163,8 @@ export async function updateBrand({
     socialAccounts,
     earnedContent,
   ] = await Promise.all(childWrites).catch(async (syncError) => {
-    if (syncError.competitorRecovery) {
-      await Promise.allSettled(childWrites);
-    }
+    // Competitor recovery and section-edit stamps both read what the other syncs stored.
+    await Promise.allSettled(childWrites);
     throw syncError;
   });
 

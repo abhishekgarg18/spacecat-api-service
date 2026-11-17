@@ -349,34 +349,37 @@ export async function upsertMappingRow(dataAccess, slice, log, { requireComplete
  * Returns the tombstoned row's linked `siteId` (captured BEFORE the tombstone),
  * so the caller can reference-count and clean up an orphaned `brand_sites` link
  * (LLMO-6405 R12) without a second read. `null` when no row matched, the row had
- * no linked site, or the write failed.
+ * no linked site, or the write failed. `tombstoned` is true only when this call turned a live
+ * row into a tombstone, so a repeated delete of an already-tombstoned row reports false.
  *
  * @param {any} dataAccess
  * @param {string|null|undefined} semrushProjectId
  * @param {any} [log]
- * @returns {Promise<{ siteId: string|null }>} the deleted row's linked site id (or null).
+ * @returns {Promise<{ siteId: string|null, tombstoned: boolean }>} the deleted row's linked
+ *   site id (or null) and whether a live row was tombstoned.
  */
 export async function tombstoneMappingRow(dataAccess, semrushProjectId, log) {
   const BrandSemrushProject = dataAccess?.BrandSemrushProject;
   if (!BrandSemrushProject || !semrushProjectId || !hasText(semrushProjectId)) {
-    return { siteId: null };
+    return { siteId: null, tombstoned: false };
   }
   try {
     const row = await BrandSemrushProject.findBySemrushProjectId(semrushProjectId);
     if (!row) {
-      return { siteId: null };
+      return { siteId: null, tombstoned: false };
     }
+    const wasLive = !row.getDeletedAt?.();
     // Capture the linked Site BEFORE tombstoning (the row survives, but this
     // spares the caller a second read for the R12 orphan-link cleanup).
     const siteId = row.getSiteId?.() ?? null;
     row.setDeletedAt(new Date().toISOString());
     await row.save();
-    return { siteId };
+    return { siteId, tombstoned: wasLive };
   } catch (e) {
     log?.error?.(`serenity mapping row: ${WRITE_FAILED_TOKEN} — tombstone failed`, {
       semrushProjectId, op: 'tombstone', error: e?.message,
     });
-    return { siteId: null };
+    return { siteId: null, tombstoned: false };
   }
 }
 

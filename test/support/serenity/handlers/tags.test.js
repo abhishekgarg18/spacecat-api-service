@@ -333,6 +333,31 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(strict).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
     });
 
+    it('calls onWritten once at the upstream create, even when publish then fails', async () => {
+      const transport = makeTransport({
+        getPublishStatus: runningStatus(),
+        listProjectTags: makeLayeredTagTree(),
+      });
+      const onWritten = sinon.stub().resolves();
+      // The publish poll waits on real timers; tags.js does not thread the poll's `sleep`.
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
+      const settle = async (promise) => {
+        await clock.runAllAsync();
+        return promise;
+      };
+      const first = await settle(create(transport, validBody, { onWritten }).catch((e) => e));
+      expect(first).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      expect(onWritten).to.have.been.calledOnceWithExactly('category');
+      expect(onWritten).to.have.been.calledAfter(transport.createProjectTags);
+      expect(onWritten).to.have.been.calledBefore(transport.publishProject);
+
+      const retry = await settle(
+        create(transport, validBody, { acceptPublishPending: true, onWritten }),
+      );
+      expect(retry.body).to.include({ created: false });
+      expect(onWritten).to.have.been.calledOnce;
+    });
+
     it('applies the flag on the server-owned branch', async () => {
       const transport = makeTransport({
         getPublishStatus: runningStatus(),
@@ -689,6 +714,22 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       });
     }
 
+    let onWrittenHandler;
+    let currentResolveProject;
+
+    before(async () => {
+      onWrittenHandler = await esmock('../../../../src/support/serenity/handlers/tags.js', {
+        '../../../../src/support/serenity/subworkspace-projects.js': {
+          // Resolve the current test's stub when called, not when the module loads.
+          resolveProject: (...args) => currentResolveProject(...args),
+        },
+      });
+    });
+
+    beforeEach(() => {
+      currentResolveProject = sinon.stub().resolves({ id: 'proj-sub-1' });
+    });
+
     it('resolves the project live and updates the tag (200)', async () => {
       const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
       const transport = makeTransport();
@@ -711,6 +752,56 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       const update = log.info.getCalls()
         .find((call) => call.args[0] === 'handleUpdateTagSubworkspace: updated tag');
       expect(update.args[1]).to.not.have.property('name');
+    });
+
+    it('calls onWritten with the dimension after the upstream write, before publish', async () => {
+      const transport = makeTransport();
+      const onWritten = sinon.stub().resolves();
+      await onWrittenHandler.handleUpdateTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TARGET,
+        updateBody,
+        fakeLog(),
+        false,
+        onWritten,
+      );
+      expect(onWritten).to.have.been.calledOnceWithExactly('category');
+      expect(onWritten).to.have.been.calledAfter(transport.updateProjectTag);
+      expect(onWritten).to.have.been.calledBefore(transport.publishProject);
+    });
+
+    it('keeps the onWritten call when publish fails after the upstream write', async () => {
+      const transport = makeTransport({ getPublishStatus: acceptedPublishStatus('failed') });
+      const onWritten = sinon.stub().resolves();
+      const err = await onWrittenHandler.handleUpdateTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TARGET,
+        updateBody,
+        fakeLog(),
+        false,
+        onWritten,
+      ).then(() => null, (e) => e);
+      expect(err).to.include({ status: 502, code: ERROR_CODES.SERENITY_UPSTREAM_ERROR });
+      expect(onWritten).to.have.been.calledOnceWithExactly('category');
+    });
+
+    it('does not call onWritten when the PATCH keeps the tag name and parent', async () => {
+      const transport = makeTransport();
+      const onWritten = sinon.stub().resolves();
+      const res = await onWrittenHandler.handleUpdateTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TARGET,
+        { ...updateBody, name: 'Running Shoes' },
+        fakeLog(),
+        false,
+        onWritten,
+      );
+      expect(res.status).to.equal(200);
+      expect(transport.updateProjectTag).to.have.been.calledOnce;
+      expect(onWritten).to.not.have.been.called;
     });
 
     it('502s when the upstream persists a different canonical name', async () => {
@@ -1128,6 +1219,22 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       });
     }
 
+    let onWrittenHandler;
+    let currentResolveProject;
+
+    before(async () => {
+      onWrittenHandler = await esmock('../../../../src/support/serenity/handlers/tags.js', {
+        '../../../../src/support/serenity/subworkspace-projects.js': {
+          // Resolve the current test's stub when called, not when the module loads.
+          resolveProject: (...args) => currentResolveProject(...args),
+        },
+      });
+    });
+
+    beforeEach(() => {
+      currentResolveProject = sinon.stub().resolves({ id: 'proj-sub-1' });
+    });
+
     it('resolves the project live and deletes the tag (204)', async () => {
       const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
       const transport = makeTransport();
@@ -1141,6 +1248,60 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(res.status).to.equal(204);
       expect(transport.deleteProjectTags)
         .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-sub-1', [TAG_IDS.subCategoryHuman]);
+    });
+
+    it('calls onWritten with the dimension after the upstream delete, before publish', async () => {
+      const transport = makeTransport();
+      const onWritten = sinon.stub().resolves();
+      await onWrittenHandler.handleDeleteTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+        undefined,
+        onWritten,
+      );
+      expect(onWritten).to.have.been.calledOnceWithExactly('category');
+      expect(onWritten).to.have.been.calledAfter(transport.deleteProjectTags);
+      expect(onWritten).to.have.been.calledBefore(transport.publishProject);
+    });
+
+    it('keeps the onWritten call when publish fails after the upstream delete', async () => {
+      const transport = makeTransport({ getPublishStatus: acceptedPublishStatus('failed') });
+      const onWritten = sinon.stub().resolves();
+      const err = await onWrittenHandler.handleDeleteTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+        undefined,
+        onWritten,
+      ).then(() => null, (e) => e);
+      expect(err).to.include({ status: 502, code: ERROR_CODES.SERENITY_UPSTREAM_ERROR });
+      expect(onWritten).to.have.been.calledOnceWithExactly('category');
+    });
+
+    it('does not call onWritten on a publish-only retry of a staged removal', async () => {
+      const draft = dimensionTreeLevels();
+      draft[TAG_IDS.categoryRunningShoes] = draft[TAG_IDS.categoryRunningShoes]
+        .filter((item) => item.id !== TAG_IDS.subCategoryHuman);
+      const transport = makeTransport({ listProjectTags: makeLayeredTagTree(draft) });
+      const onWritten = sinon.stub().resolves();
+      const res = await onWrittenHandler.handleDeleteTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+        undefined,
+        onWritten,
+      );
+      expect(res.deletedIds).to.deep.equal([]);
+      expect(transport.deleteProjectTags).to.not.have.been.called;
+      expect(transport.publishProject).to.have.been.calledOnce;
+      expect(onWritten).to.not.have.been.called;
     });
 
     it('400s a delete targeting a dimension root', async () => {
