@@ -592,7 +592,9 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
       const matches = published.filter((prompt) => (
         prompt.name === candidate.name
         && prompt.metadata?.created_by === candidate.metadata.created_by
-        && prompt.metadata?.created_at === candidate.metadata.created_at
+        // Semrush truncates created_at to whole seconds; an unparseable value (NaN) never matches.
+        && Math.floor(Date.parse(prompt.metadata?.created_at) / 1000)
+          === Math.floor(Date.parse(candidate.metadata.created_at) / 1000)
       ));
       if (matches.length > 1) {
         throw new DrsGenerationTerminalError('Starter write attribution is ambiguous', {

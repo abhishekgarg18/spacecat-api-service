@@ -52,7 +52,8 @@ reconciliation is still required for existing `STARTER_WRITE_UNCERTAIN` operatio
 Publication applies to the whole verified target project, including pending and
 concurrent edits. Verification reads the complete unfiltered project inventory,
 then attributes each starter candidate by its exact unique name, creator and creation
-timestamp. Unrelated prompts do not contribute to the starter count. Missing or
+timestamp, compared to the second because Semrush stores whole seconds. Unrelated
+prompts do not contribute to the starter count. Missing or
 ambiguous candidate identity holds the operation with `STARTER_WRITE_UNCERTAIN`.
 An acknowledged write can complete with a nonempty confirmed subset and its actual
 count. Without a write acknowledgement, every candidate needs a distinct published
@@ -995,7 +996,8 @@ without changing its token or identity. Lost conditional-write acknowledgement
 never grants ownership.
 
 Recovery never repeats an uncertain prompt write. Candidate attribution requires
-exact name, creator and creation time, with no duplicate published matches.
+exact name, creator and creation time (to the second, because Semrush stores whole
+seconds), with no duplicate published matches.
 After an acknowledged write, a nonempty confirmed subset completes with its actual
 count; an empty readback remains retryable. Without a write acknowledgement,
 missing matches remain `STARTER_WRITE_UNCERTAIN` until every candidate is confirmed.

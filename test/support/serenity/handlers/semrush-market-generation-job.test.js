@@ -349,7 +349,9 @@ describe('semrush-market-generation-job — producer', () => {
 });
 
 describe('semrush-market-generation-job — worker handler', () => {
-  const createdAt = '2026-09-17T10:00:00.000Z';
+  // What the worker stamps (milliseconds) vs what Semrush returns (whole seconds).
+  const createdAt = '2026-09-17T10:00:00.729Z';
+  const listedAt = '2026-09-17T10:00:00Z';
   let sandbox;
   let exchangeStub;
   let provisionStub;
@@ -379,7 +381,9 @@ describe('semrush-market-generation-job — worker handler', () => {
     fakeTransport = { createPromptsWithMetadata: sandbox.stub().resolves() };
     listPublishedStub = sandbox.stub().callsFake(async () => {
       const written = fakeTransport.createPromptsWithMetadata.firstCall?.args[2];
-      return written ?? [{ name: 'p1', metadata: { created_by: 'user-1', created_at: createdAt } }];
+      const listed = (metadata) => ({ ...metadata, created_at: listedAt });
+      return written?.map((item) => ({ ...item, metadata: listed(item.metadata) }))
+        ?? [{ name: 'p1', metadata: listed({ created_by: 'user-1' }) }];
     });
     invokeDrsStub = sandbox.stub().resolves({
       prompts: [{ prompt: 'p1' }, { prompt: 'p2' }, { prompt: 'p1' }],
@@ -682,8 +686,9 @@ describe('semrush-market-generation-job — worker handler', () => {
 
   it('attributes only its candidates from unfiltered inventory with unrelated manual prompts', async () => {
     const stamp = { created_by: 'user-1', created_at: createdAt };
-    const candidate = { id: 'starter', name: 'p1', metadata: stamp };
-    const manual = { id: 'manual', name: 'p1', metadata: { ...stamp, created_by: 'other-user' } };
+    const listedStamp = { ...stamp, created_at: listedAt };
+    const candidate = { id: 'starter', name: 'p1', metadata: listedStamp };
+    const manual = { id: 'manual', name: 'p1', metadata: { ...listedStamp, created_by: 'other-user' } };
     fakeTransport.listPromptsByTags = sandbox.stub().callsFake(async (_ws, _project, options) => ({
       items: options.tag_ids.length ? [candidate] : [candidate, manual],
       total: 2,
@@ -715,8 +720,8 @@ describe('semrush-market-generation-job — worker handler', () => {
       writeTagIds: ['source-id', 'origin-id'],
     }));
     listPublishedStub.resolves([
-      { id: 'one', name: 'p1', metadata: stamp },
-      { id: 'two', name: 'p1', metadata: stamp },
+      { id: 'one', name: 'p1', metadata: { ...stamp, created_at: listedAt } },
+      { id: 'two', name: 'p1', metadata: { ...stamp, created_at: listedAt } },
     ]);
 
     await expect(semrushMarketGenerationHandler(runCtx(), job, null, deps()))
@@ -727,20 +732,31 @@ describe('semrush-market-generation-job — worker handler', () => {
     expect(job.getMetadata().promptsWritten).to.not.equal(true);
   });
 
-  it('holds an old write checkpoint without a timestamp rather than matching absent metadata', async () => {
-    const job = makeJob(baseMeta({
-      generatedBatch: { prompts: [{ prompt: 'p1' }] },
-      projectId: 'project-9',
-      writeAttempted: true,
-      writeCandidates: [{ name: 'p1', metadata: { created_by: 'user-1' } }],
-    }));
-    listPublishedStub.resolves([{ name: 'p1', metadata: { created_by: 'user-1' } }]);
+  [
+    ['without a timestamp', undefined, undefined, 'Starter write attribution is ambiguous'],
+    ['with an unparseable timestamp', 'not-a-timestamp', 'not-a-timestamp', 'Starter write outcome is uncertain'],
+    ['when the published copy is a second later', createdAt, '2026-09-17T10:00:01Z', 'Starter write outcome is uncertain'],
+    ['when the published copy is a second earlier', createdAt, '2026-09-17T09:59:59Z', 'Starter write outcome is uncertain'],
+  ].forEach(([label, stamp, listed, message]) => {
+    it(`holds an old write checkpoint ${label}`, async () => {
+      const metadata = { created_by: 'user-1', ...(stamp && { created_at: stamp }) };
+      const job = makeJob(baseMeta({
+        generatedBatch: { prompts: [{ prompt: 'p1' }] },
+        projectId: 'project-9',
+        writeAttempted: true,
+        writeCandidates: [{ name: 'p1', metadata }],
+      }));
+      listPublishedStub.resolves([{
+        name: 'p1',
+        metadata: { created_by: 'user-1', ...(listed && { created_at: listed }) },
+      }]);
 
-    await expect(semrushMarketGenerationHandler(runCtx(), job, null, deps()))
-      .to.be.rejectedWith('Starter write attribution is ambiguous');
+      await expect(semrushMarketGenerationHandler(runCtx(), job, null, deps()))
+        .to.be.rejectedWith(message);
 
-    expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
-    expect(confirmPublishedStub).to.not.have.been.called;
+      expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(confirmPublishedStub).to.not.have.been.called;
+    });
   });
 
   it('throws TERMINAL (EMPTY) and never publishes when DRS ships zero prompts', async () => {
@@ -796,7 +812,7 @@ describe('semrush-market-generation-job — worker handler', () => {
   });
 
   it('reports the confirmed published subset rather than the generated batch size', async () => {
-    listPublishedStub.resolves([{ name: 'p2', metadata: { created_by: 'user-1', created_at: createdAt } }]);
+    listPublishedStub.resolves([{ name: 'p2', metadata: { created_by: 'user-1', created_at: listedAt } }]);
     const result = await semrushMarketGenerationHandler(
       runCtx(),
       makeJob(baseMeta()),
