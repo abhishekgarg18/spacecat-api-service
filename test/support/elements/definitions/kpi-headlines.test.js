@@ -532,6 +532,72 @@ describe('kpi-headlines definitions', () => {
         .to.deep.equal({ value: 0.3726, comparisonValue: null });
     });
 
+    it('reads the comparison from a single secondaryValue entry with no period (LLMO-9909)', () => {
+      // Live prod shape, 2026-11-16: no `period` tags at all. 0.2509… is the comparison
+      // window's own mainValue when that window is queried directly.
+      const raw = {
+        type: 'kpiLineChart',
+        blocks: {
+          lineData: [{ x: '2026-10-29T00:00:00Z', y: 0.25513767299174456 }],
+          mainValue: [{ mainValue: 0.2554046084857148 }],
+          secondaryValue: [{ secondaryValue: 0.2509180449078014 }],
+        },
+      };
+      expect(transformKpiHeadlineResponse(raw)).to.deep.equal({
+        value: 0.2554046084857148,
+        comparisonValue: 0.2509180449078014,
+      });
+      expect(transformKpiHeadlineResponse(raw, { granularity: 'day' }))
+        .to.include({ value: 0.2554046084857148, comparisonValue: 0.2509180449078014 });
+    });
+
+    it('keeps a real 0 from an untagged secondaryValue entry', () => {
+      const raw = {
+        blocks: {
+          mainValue: [{ mainValue: 0.12 }],
+          secondaryValue: [{ period: null, secondaryValue: 0 }],
+        },
+      };
+      expect(transformKpiHeadlineResponse(raw)).to.deep.equal({ value: 0.12, comparisonValue: 0 });
+    });
+
+    it('returns comparisonValue: null for an untagged secondaryValue entry without a number', () => {
+      const raw = {
+        blocks: { mainValue: [{ mainValue: 0.3726 }], secondaryValue: [{ secondaryValue: null }] },
+      };
+      expect(transformKpiHeadlineResponse(raw))
+        .to.deep.equal({ value: 0.3726, comparisonValue: null });
+    });
+
+    it('returns comparisonValue: null when several untagged secondaryValue entries are ambiguous', () => {
+      const raw = {
+        blocks: {
+          mainValue: [{ mainValue: 0.3726 }],
+          secondaryValue: [{ secondaryValue: 0.31 }, { secondaryValue: 0.29 }],
+        },
+      };
+      expect(transformKpiHeadlineResponse(raw))
+        .to.deep.equal({ value: 0.3726, comparisonValue: null });
+    });
+
+    it('prefers the "previous" entry over an untagged one', () => {
+      const raw = {
+        blocks: {
+          mainValue: [{ mainValue: 0.3726 }],
+          secondaryValue: [{ secondaryValue: 0.31 }, { period: 'previous', secondaryValue: 0.29 }],
+        },
+      };
+      expect(transformKpiHeadlineResponse(raw).comparisonValue).to.equal(0.29);
+    });
+
+    it('returns comparisonValue: null when secondaryValue is not an array', () => {
+      const raw = {
+        blocks: { mainValue: [{ mainValue: 0.3726 }], secondaryValue: { secondaryValue: 0.3 } },
+      };
+      expect(transformKpiHeadlineResponse(raw))
+        .to.deep.equal({ value: 0.3726, comparisonValue: null });
+    });
+
     it('returns comparisonValue: null when secondaryValue has no "previous" entry (find() miss)', () => {
       const raw = {
         blocks: {

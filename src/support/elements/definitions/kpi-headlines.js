@@ -210,12 +210,37 @@ export function buildSourceVisibilityPayload({
 export const MAX_KPI_SERIES_POINTS = MAX_TREND_POINTS;
 
 /**
+ * Picks the comparison-period entry of a `kpiLineChart` response's `blocks.secondaryValue`.
+ * Semrush has answered the same `union` payload in two shapes, both verified live:
+ *  - period-tagged entries (`[{ period: 'current', … }, { period: 'previous', … }]`): the
+ *    `previous` entry is the comparison, matched by `period` rather than positionally — a
+ *    positional `[0]` read would return the wrong figure if the array is ever reordered;
+ *  - a single entry with no `period` field (`[{ secondaryValue }]`, LLMO-9909): its value
+ *    equals the `mainValue` of the comparison window queried on its own.
+ * Anything else (an entry tagged only `current`, several untagged entries) is ambiguous and
+ * yields no comparison rather than a guess.
+ *
+ * @param {unknown} secondaryValues - `blocks.secondaryValue` of the raw response.
+ * @returns {object | undefined}
+ */
+function comparisonEntryOf(secondaryValues) {
+  if (!Array.isArray(secondaryValues)) {
+    return undefined;
+  }
+  const previous = secondaryValues.find((s) => s?.period === 'previous');
+  if (previous) {
+    return previous;
+  }
+  const [only] = secondaryValues;
+  const untagged = secondaryValues.length === 1
+    && (only?.period === undefined || only?.period === null);
+  return untagged ? only : undefined;
+}
+
+/**
  * Extracts `{ value, comparisonValue }` from a `kpiLineChart` element response:
- * `blocks.mainValue[0].mainValue` (current period) and the `secondaryValue`
- * entry whose `period` is `"previous"` (comparison period). Both `current`/
- * `previous` entries were verified identical live, but matched by `period`
- * rather than positionally — a positional `[0]` read would silently return the
- * wrong figure if the two ever diverge or the array is ever reordered upstream.
+ * `blocks.mainValue[0].mainValue` (current period) and the comparison-period
+ * `secondaryValue` entry (see {@link comparisonEntryOf}).
  * `value` defaults to 0 when missing; `comparisonValue` is `null` (not 0) when Semrush has
  * no numeric data for the comparison period, so callers can distinguish "no data" from a
  * real 0% and show e.g. "N/A" instead of computing a fake delta against a 0 baseline.
@@ -239,9 +264,7 @@ export const MAX_KPI_SERIES_POINTS = MAX_TREND_POINTS;
  */
 export function transformKpiHeadlineResponse(raw, options = {}) {
   const value = raw?.blocks?.mainValue?.[0]?.mainValue;
-  const secondaryValues = raw?.blocks?.secondaryValue ?? [];
-  const previous = secondaryValues.find((s) => s?.period === 'previous');
-  const comparisonValue = previous?.secondaryValue;
+  const comparisonValue = comparisonEntryOf(raw?.blocks?.secondaryValue)?.secondaryValue;
   const headline = {
     value: typeof value === 'number' ? value : 0,
     comparisonValue: typeof comparisonValue === 'number' ? comparisonValue : null,
