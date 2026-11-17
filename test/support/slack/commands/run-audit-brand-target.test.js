@@ -159,9 +159,13 @@ describe('run audit offsite-brand-presence target admission', () => {
         slackContext: { channelId: 'C1', threadTs: 'T1' },
         origin: 'api-service',
         brandId: A,
-        messageData: { brandId: A, domainScope: 'reddit', output: 'v1' },
+        messageData: {
+          brandId: A, domainScope: 'reddit', output: 'v2', maxRecommendations: 5, maxBriefsPerRecommendation: 8,
+        },
       },
-      data: JSON.stringify({ brandId: A, domainScope: 'reddit', output: 'v1' }),
+      data: JSON.stringify({
+        brandId: A, domainScope: 'reddit', output: 'v2', maxRecommendations: 5, maxBriefsPerRecommendation: 8,
+      }),
     });
   });
 
@@ -169,7 +173,9 @@ describe('run audit offsite-brand-presence target admission', () => {
     await execute();
     const payload = context.sqs.sendMessage.firstCall.args[1];
     expect(payload.auditContext.brandId).to.equal(A);
-    expect(JSON.parse(payload.data)).to.deep.equal({ brandId: A, output: 'v1' });
+    expect(JSON.parse(payload.data)).to.deep.equal({
+      brandId: A, output: 'v2', maxRecommendations: 5, maxBriefsPerRecommendation: 8,
+    });
   });
 
   it('normalizes v2 after admission and preserves canonical brand scope in both envelopes', async () => {
@@ -180,7 +186,7 @@ describe('run audit offsite-brand-presence target admission', () => {
       brandId: A,
       output: 'v2',
       maxRecommendations: 2,
-      maxBriefsPerRecommendation: 3,
+      maxBriefsPerRecommendation: 8,
       playbooks: ['produce-text', 'produce-video'],
     });
     expect(payload.auditContext.messageData).to.deep.equal(data);

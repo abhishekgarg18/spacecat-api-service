@@ -105,7 +105,7 @@ describe('RunAuditCommand', () => {
       const command = RunAuditCommand(context);
       expect(command.id).to.equal('run-audit');
       expect(command.name).to.equal('Run Audit');
-      expect(command.description).to.equal('Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary. For cited/reddit/youtube and offsite-brand-presence: output:v1 (default) or output:v2 (briefs); see help for v2 ceilings and playbooks.');
+      expect(command.description).to.equal('Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary. For cited/reddit/youtube and offsite-brand-presence: output:v2 (default, briefs) or output:v1 (strategic recommendations); see help for v2 ceilings and playbooks.');
     });
   });
 
@@ -952,12 +952,14 @@ describe('RunAuditCommand', () => {
     afterEach(() => sandbox.restore());
 
     audits.forEach((auditType) => {
-      it(`defaults ${auditType} to v1 and reports only queue admission`, async () => {
+      it(`defaults ${auditType} to v2 and reports only queue admission`, async () => {
         await RunAuditCommand(context).handleExecution(['site.com', `audit:${auditType}`], slackContext);
         const [, message] = sqsStub.sendMessage.firstCall.args;
-        expect(JSON.parse(message.data).output).to.equal('v1');
+        const data = JSON.parse(message.data);
+        expect(data).to.deep.include({ output: 'v2', maxRecommendations: 5, maxBriefsPerRecommendation: 8 });
+        expect(data).not.to.have.any.keys('playbooks');
         expect(message.auditContext.slackContext).to.deep.equal({ channelId: 'C1', threadTs: 'T1' });
-        expect(slackContext.say.lastCall.args[0]).to.include('output:v1 (strategic recommendations)');
+        expect(slackContext.say.lastCall.args[0]).to.include('output:v2 (actionable briefs requested); maxRecommendations:5; maxBriefsPerRecommendation:8');
       });
 
       it(`normalizes keyword v2 for ${auditType} without changing existing fields`, async () => {
@@ -995,7 +997,7 @@ describe('RunAuditCommand', () => {
     it('forwards unfiltered v2 without an implicit text-only list', async () => {
       await RunAuditCommand(context).execute('run audit site.com audit:reddit-analysis output:v2', slackContext);
       expect(JSON.parse(sqsStub.sendMessage.firstCall.args[1].data)).to.deep.equal({
-        output: 'v2', maxRecommendations: 3, maxBriefsPerRecommendation: 3,
+        output: 'v2', maxRecommendations: 5, maxBriefsPerRecommendation: 8,
       });
     });
 
@@ -1003,8 +1005,8 @@ describe('RunAuditCommand', () => {
       await RunAuditCommand(context).execute('run audit site.com youtube-analysis {"output": "v2", "playbooks": ["produce-video", "produce-text"]}', slackContext);
       expect(JSON.parse(sqsStub.sendMessage.firstCall.args[1].data)).to.deep.equal({
         output: 'v2',
-        maxRecommendations: 3,
-        maxBriefsPerRecommendation: 3,
+        maxRecommendations: 5,
+        maxBriefsPerRecommendation: 8,
         playbooks: ['produce-video', 'produce-text'],
       });
     });
@@ -1072,8 +1074,8 @@ describe('RunAuditCommand', () => {
         expect(payload.type).to.equal('reddit-analysis');
         expect(JSON.parse(payload.data)).to.deep.equal({
           output: 'v2',
-          maxRecommendations: 3,
-          maxBriefsPerRecommendation: 3,
+          maxRecommendations: 5,
+          maxBriefsPerRecommendation: 8,
           playbooks: ['produce-video'],
         });
       });
@@ -1172,7 +1174,8 @@ describe('RunAuditCommand', () => {
 
     it('shows defaults, ceilings and non-text examples in help', () => {
       const help = RunAuditCommand(context).usage();
-      expect(help).to.include('output:v1 (default');
+      expect(help).to.include('output:v2 (default');
+      expect(help).to.include('audit:cited-analysis output:v1');
       expect(help).to.include('V1 ignores these controls');
       expect(help).to.include('ceilings are not quotas');
       expect(help).to.include('produce-text,produce-video');

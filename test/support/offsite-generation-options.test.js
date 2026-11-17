@@ -38,10 +38,14 @@ describe('Offsite generation option admission', () => {
     expect(Object.isFrozen(OFFSITE_PLAYBOOKS)).to.equal(true);
   });
 
-  [undefined, {}, { output: 'v1' }].forEach((input) => {
-    it(`defaults to isolated M1 v1 for ${JSON.stringify(input)}`, () => {
-      expect(normalize(input)).to.deep.equal({ output: 'v1' });
+  [undefined, {}].forEach((input) => {
+    it(`defaults to v2 with 5 recommendations and 8 briefs for ${JSON.stringify(input)}`, () => {
+      expect(normalize(input)).to.deep.equal({ output: 'v2', maxRecommendations: 5, maxBriefsPerRecommendation: 8 });
     });
+  });
+
+  it('keeps an explicit v1 isolated', () => {
+    expect(normalize({ output: 'v1' })).to.deep.equal({ output: 'v1' });
   });
 
   it('strips malformed v2-only controls and aliases before v1 validation', () => {
@@ -67,7 +71,20 @@ describe('Offsite generation option admission', () => {
     expect(normalize('{"output":"v2","maxRecommendations":" 10 ","maxBriefsPerRecommendation":"8"}'))
       .to.deep.equal({ output: 'v2', maxRecommendations: 10, maxBriefsPerRecommendation: 8 });
     expect(normalize({ output: 'v2' }))
-      .to.deep.equal({ output: 'v2', maxRecommendations: 3, maxBriefsPerRecommendation: 3 });
+      .to.deep.equal({ output: 'v2', maxRecommendations: 5, maxBriefsPerRecommendation: 8 });
+  });
+
+  it('rejects malformed v2 controls when output is omitted', () => {
+    expect(() => normalize({ maxRecommendations: 'bad' })).to.throw(OffsiteGenerationOptionsError, 'between 1 and 10');
+    expect(() => normalize({ max_recommendations: 3 })).to.throw(OffsiteGenerationOptionsError, 'Use maxRecommendations');
+    expect(() => normalize({ playbooks: 'unknown' })).to.throw(OffsiteGenerationOptionsError, 'nonempty list');
+  });
+
+  it('falls back to the default for the limit that is not supplied', () => {
+    expect(normalize({ output: 'v2', maxRecommendations: 2 }))
+      .to.deep.equal({ output: 'v2', maxRecommendations: 2, maxBriefsPerRecommendation: 8 });
+    expect(normalize({ maxBriefsPerRecommendation: 1 }))
+      .to.deep.equal({ output: 'v2', maxRecommendations: 5, maxBriefsPerRecommendation: 1 });
   });
 
   [null, [], false, 3, '', 'not-json', 'null', '[]', '"text"'].forEach((input) => {
@@ -136,11 +153,11 @@ describe('Offsite generation option admission', () => {
   });
 
   it('describes queued mode and effective controls without promising completion', () => {
-    expect(offsiteGenerationQueuedMessage('cited-analysis', 'https://example.com', normalize()))
+    expect(offsiteGenerationQueuedMessage('cited-analysis', 'https://example.com', normalize({ output: 'v1' })))
       .to.equal(':white_check_mark: Queued cited-analysis audit for https://example.com; output:v1 (strategic recommendations).');
     const message = offsiteGenerationQueuedMessage('reddit-analysis', 'https://example.com', normalize({ output: 'v2' }));
     expect(message).to.include('actionable briefs requested');
-    expect(message).to.include('maxRecommendations:3; maxBriefsPerRecommendation:3; playbooks:all eligible');
+    expect(message).to.include('maxRecommendations:5; maxBriefsPerRecommendation:8; playbooks:all eligible');
     expect(offsiteGenerationQueuedMessage('youtube-analysis', 'https://example.com', normalize({ output: 'v2', playbooks: ['produce-video'] })))
       .to.include('playbooks:produce-video');
   });

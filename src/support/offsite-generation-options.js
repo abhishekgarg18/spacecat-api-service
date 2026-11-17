@@ -21,6 +21,12 @@ export const OFFSITE_PLAYBOOKS = Object.freeze([
   'engage-community', 'update-knowledge', 'update-pdp',
 ]);
 
+// Defaults for Slack runs that do not request otherwise. Scheduled runs get their defaults
+// from the audit worker (spacecat-audit-worker PR 161 applies the same values).
+export const DEFAULT_OUTPUT = 'v2';
+export const DEFAULT_MAX_RECOMMENDATIONS = 5;
+export const DEFAULT_MAX_BRIEFS_PER_RECOMMENDATION = 8;
+
 export class OffsiteGenerationOptionsError extends Error {}
 
 function integerOption(value, name, maximum) {
@@ -54,7 +60,7 @@ export function normalizeOffsiteGenerationData(auditType, rawData) {
     return { ...data };
   }
   const {
-    output = 'v1', maxRecommendations, maxBriefsPerRecommendation, playbooks,
+    output = DEFAULT_OUTPUT, maxRecommendations, maxBriefsPerRecommendation, playbooks,
     max_recommendations: snakeRecommendations,
     max_briefs_per_recommendation: snakeBriefs,
     ...otherData
@@ -71,8 +77,8 @@ export function normalizeOffsiteGenerationData(auditType, rawData) {
   const normalized = {
     ...otherData,
     output,
-    maxRecommendations: integerOption(maxRecommendations === undefined ? 3 : maxRecommendations, 'maxRecommendations', 10),
-    maxBriefsPerRecommendation: integerOption(maxBriefsPerRecommendation === undefined ? 3 : maxBriefsPerRecommendation, 'maxBriefsPerRecommendation', 8),
+    maxRecommendations: integerOption(maxRecommendations === undefined ? DEFAULT_MAX_RECOMMENDATIONS : maxRecommendations, 'maxRecommendations', 10),
+    maxBriefsPerRecommendation: integerOption(maxBriefsPerRecommendation === undefined ? DEFAULT_MAX_BRIEFS_PER_RECOMMENDATION : maxBriefsPerRecommendation, 'maxBriefsPerRecommendation', 8),
   };
   if (playbooks !== undefined) {
     const labels = typeof playbooks === 'string' ? playbooks.split(',') : playbooks;

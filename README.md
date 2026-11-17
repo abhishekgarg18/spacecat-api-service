@@ -752,10 +752,14 @@ $ npm test
 
 ### Offsite recommendation output
 
-The Slack `run audit` command accepts `output:v1` (the default strategic output)
-or `output:v2` (actionable briefs) for cited, Reddit, YouTube and
-`offsite-brand-presence`. In v2, `maxRecommendations` (1-10) and
-`maxBriefsPerRecommendation` (1-8) are ceilings, both defaulting to 3.
+The Slack `run audit` command accepts `output:v2` (the default, actionable briefs)
+or `output:v1` (strategic recommendations) for cited, Reddit, YouTube and
+`offsite-brand-presence`, including CSV runs. Scheduled runs get the same default
+from the audit worker once
+[spacecat-audit-worker PR 161](https://github.com/Adobe-AEM-Sites/spacecat-audit-worker/pull/161)
+is deployed; until then they stay on v1. In v2, `maxRecommendations` (1-10, default 5)
+and `maxBriefsPerRecommendation` (1-8, default 8) are ceilings. With `output` omitted,
+malformed v2 controls are rejected; add `output:v1` to keep the strategic output.
 An omitted `playbooks` considers all supported evidence-eligible work; an explicit
 comma-separated list narrows it, for example `playbooks:produce-text,produce-video`.
 V1 ignores quantity/playbook controls. Send `help` to Spacecat in Slack and read
