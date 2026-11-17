@@ -224,3 +224,73 @@ describe('runActivateMarkets: unresolved workspace gate (LLMO-8443 C1)', () => {
     });
   });
 });
+
+describe('runActivateMarkets: project-row completeness (WP 1 P1b)', () => {
+  let deps;
+  let ctx;
+
+  beforeEach(() => {
+    ctx = {
+      env: {},
+      params: { spaceCatId: ORG },
+      data: { brandDomain: 'acme.com', brandNames: ['Acme'], markets: [{ market: 'US', languageCode: 'en' }] },
+      dataAccess: { Brand: {}, BrandSemrushProject: {}, services: { postgrestClient: {} } },
+    };
+    const brand = {
+      getStatus: () => 'active',
+      getName: () => 'Acme',
+      getSemrushSubWorkspaceId: () => 'ws-1',
+      setStatus: sinon.stub(),
+      save: sinon.stub().resolves(),
+    };
+    deps = {
+      createWriterPostgrestClient: sinon.stub().returns(ctx.dataAccess.services.postgrestClient),
+      assertPrimarySiteAvailable: sinon.stub().resolves({ admission: null }),
+      updateBrand: sinon.stub().resolves({ status: 'active' }),
+      loadBrand: sinon.stub().resolves(brand),
+      brandPointerReloader: sinon.stub().returns(sinon.stub()),
+      getBrandBaseSiteId: sinon.stub().resolves('site-1'),
+      getBrandIdentity: sinon.stub().resolves({ createdBy: 'someone', baseSiteId: 'site-1' }),
+      getBrandAliases: sinon.stub().resolves([]),
+      getBrandUrlSources: sinon.stub().resolves(null),
+      getBrandCompetitors: sinon.stub().resolves([]),
+      isAsyncPromptGenEnabled: sinon.stub().returns(false),
+      normalizeLanguageCode: (v) => v,
+      ensureSubworkspace: sinon.stub().resolves('ws-1'),
+      persistSemrushBrandBinding: sinon.stub().resolves(),
+      resolveDefaultModelIds: sinon.stub().resolves([]),
+      resolveCallerId: sinon.stub().returns('U1'),
+      handleCreateMarketSubworkspace: sinon.stub().resolves({ status: 201, body: { publishStatus: 'done', projectId: 'p-1' } }),
+      ensureMarketSite: sinon.stub().resolves('site-1'),
+      linkSiteToLiveRows: sinon.stub().resolves(),
+      maybeEnqueueMarketGeneration: sinon.stub().resolves(null),
+      resolveBrandName: sinon.stub().returns('Acme'),
+      collectAliasNames: sinon.stub().returns([]),
+      reqCtxOf: sinon.stub().returns({}),
+      logUpstreamError: sinon.stub(),
+      logMarketCreated: sinon.stub(),
+      maxMarkets: 10,
+      maxTopicsOnCreate: 0,
+      slackOnboardingCreatedBy: SLACK,
+      findFailedProvisioningPointer: sinon.stub().resolves(null),
+    };
+  });
+
+  [true, false].forEach((serenityV2) => {
+    it(`forwards serenityV2=${serenityV2} to every market create`, async () => {
+      await runActivateMarkets({
+        ctx,
+        auth: {
+          brandUuid: BRAND, workspaceId: 'ws-1', parentWorkspaceId: 'parent-ws', serenityV2,
+        },
+        transport: {},
+        writeDeadline: 0,
+        log: { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() },
+        deps,
+        postgrestClient: ctx.dataAccess.services.postgrestClient,
+      });
+      expect(deps.handleCreateMarketSubworkspace).to.have.been.calledOnce;
+      expect(deps.handleCreateMarketSubworkspace.firstCall.args[7]).to.include({ serenityV2 });
+    });
+  });
+});

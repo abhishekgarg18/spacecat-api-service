@@ -1673,7 +1673,8 @@ v2-serenity-markets:
       '404':
         description: Organization has no workspace, or serenity is not active for the organization.
       '409':
-        description: A market already exists for this (brandId, geoTargetId, languageCode) slice. Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
+        description: >-
+          A market already exists for this (brandId, geoTargetId, languageCode) slice. Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet. Only for orgs with `serenity_v2` (WP 1 P1b): the project row could not be written with its Semrush workspace and Site (no Site resolvable, workspace not a valid id, an existing live row for the slice, or the project held by another brand or workspace); a project this request just created is deleted, an adopted draft is kept. `projectMappingReconciliationRequired` when that outcome is uncertain or the cleanup failed. Orgs without `serenity_v2` are not refused for these: the market is created and the row is written with what resolved.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1683,7 +1684,10 @@ v2-serenity-markets:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
-      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
+      '503':
+        $ref: './responses.yaml#/503-authorization-unavailable'
+        description: >-
+          Only for orgs with `serenity_v2` (WP 1 P1b): project mapping storage is unavailable or the project row could not be stored; a project this request just created is deleted. Also when authorization or the organization workspace model cannot be determined.
 
 v2-serenity-market-default:
   parameters:
@@ -2050,6 +2054,7 @@ v2-serenity-projects:
           for orgs without `serenity_v2` or before P6), `idempotencyConflict` (same
           `operationId`, different body), `quotaExceeded`, or `semrushProvisioningIncomplete`
           (the brand has no Semrush sub-workspace).
+          For every organization, with or without `serenity_v2` (WP 1 P1b): the project row could not be written with its Semrush workspace and Site (no Site resolvable, workspace not a valid id, an existing live row for the slice, or the project held by another brand or workspace); a project this request just created is deleted, an adopted draft is kept. `projectMappingReconciliationRequired` when that outcome is uncertain or the cleanup failed. This route confirms the project row after the create, so it does not use the best-effort write that market create uses for orgs without `serenity_v2`.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2062,7 +2067,10 @@ v2-serenity-projects:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
-      '503': { $ref: './responses.yaml#/503-authorization-unavailable' }
+      '503':
+        $ref: './responses.yaml#/503-authorization-unavailable'
+        description: >-
+          For every organization (WP 1 P1b): project mapping storage is unavailable or the project row could not be stored; a project this request just created is deleted. Also when authorization or the organization workspace model cannot be determined.
 
 v2-serenity-project-by-id:
   parameters:

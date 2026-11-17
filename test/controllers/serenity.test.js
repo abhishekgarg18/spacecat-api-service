@@ -5129,6 +5129,7 @@ describe('SerenityController', () => {
           callerId: 'unknown',
           // No siteId supplied: the handler resolves it through resolveSiteId.
           siteId: null,
+          serenityV2: false,
         });
       // The org parent is threaded POSITIONALLY (arg index 2), not in the options bag —
       // the same id given to ensureSubworkspace.
@@ -6890,6 +6891,7 @@ describe('SerenityController', () => {
         callerId: 'unknown',
         // P1b: every row of the batch carries the activation Site.
         siteId: 'site-uuid-1',
+        serenityV2: false,
       };
       const { firstCall, secondCall } = handlers.handleCreateMarketSubworkspace;
       // writeDeadline is computed ONCE at activate entry, so every market in the

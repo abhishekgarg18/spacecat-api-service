@@ -286,6 +286,12 @@ v2-brands-for-org:
           `x-promise-token` also requires `x-promise-audience: semrush`: the promise
           is exchanged once and its rotated token backs that market's generation
           worker. This is rejected before anything is provisioned or saved.
+          Only for orgs with `serenity_v2` (WP 1 P1b): a create that provisions its
+          first market answers `error: siteUnresolved` when the market's tracked url can
+          never become a Site of the organization (not public, no site identity, or a Site
+          of another organization). Refused before any Semrush write and before the
+          `x-promise-token` is exchanged, so the promise is not consumed. Other orgs are
+          not refused for this.
       '401':
         description: |
           Upstream authorization failed for a Semrush-mode create: the request
@@ -341,6 +347,10 @@ v2-brands-for-org:
           - An on-request repair of a brand whose bound sub-workspace failed provisioning found
             the pointer changed or the attempt superseded before it could be disconnected
             (`code: semrushProvisioningRepairConflict`). Nothing was enqueued; retry shortly.
+          - Only for orgs with `serenity_v2` (WP 1 P1b): the first market's project row
+            could not be written with its Semrush workspace and Site, or the project is
+            held by another brand or workspace. Other orgs get the brand created and the
+            row written with what resolved.
             $ref: './headers.yaml#/xError'
       '500':
         $ref: './responses.yaml#/500'
@@ -359,6 +369,10 @@ v2-brands-for-org:
           response is returned before any write. An `Idempotency-Key` replay whose
           provisioning job id is not persisted yet also answers 503
           (`error: provisioning_job_not_ready`, `Retry-After: 2`); retry the same key.
+          Only for orgs with `serenity_v2` (WP 1 P1b): the first market's Site could not be
+          resolved after provisioning (a transient failure). The body carries
+          `provisioningPending: true` and a `recovery` object; the brand row is not written
+          and the workspace is kept. Also when its project row could not be stored.
         headers:
           Retry-After:
             description: Seconds to wait before retrying (paused and job-not-ready responses).

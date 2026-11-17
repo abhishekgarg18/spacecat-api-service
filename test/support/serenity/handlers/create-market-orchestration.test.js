@@ -50,19 +50,22 @@ describe('runCreateMarket — project-created hook (WP 1, LLMO-9084)', () => {
 
   afterEach(() => sandbox.restore());
 
-  const run = (onProjectCreated) => runCreateMarket({
+  const run = (onProjectCreated, authExtra = {}, extra = {}) => runCreateMarket({
     ctx: {
       data: { market: 'US', languageCode: 'en', brandDomain: 'example.com' },
       params: { spaceCatId: 'org-1' },
       env: {},
       dataAccess: { services: { postgrestClient: {} }, BrandSemrushProject: {}, Brand: {} },
     },
-    auth: { brandUuid: BRAND, workspaceId: 'ws-1', parentWorkspaceId: 'parent' },
+    auth: {
+      brandUuid: BRAND, workspaceId: 'ws-1', parentWorkspaceId: 'parent', ...authExtra,
+    },
     transport: {},
     writeDeadline: 0,
     log: { warn: sandbox.stub() },
     deps,
     onProjectCreated,
+    ...extra,
   });
 
   it('forwards onProjectCreated to the create handler only when given', async () => {
@@ -74,5 +77,20 @@ describe('runCreateMarket — project-created hook (WP 1, LLMO-9084)', () => {
     await run(undefined);
     expect(deps.handleCreateMarketSubworkspace.secondCall.args[7])
       .to.not.have.property('onProjectCreated');
+  });
+
+  it('asks the handler to refuse incomplete project rows only for serenity_v2 (WP 1 P1b)', async () => {
+    await run(undefined, { serenityV2: true });
+    expect(deps.handleCreateMarketSubworkspace.firstCall.args[7].serenityV2).to.equal(true);
+    await run(undefined);
+    expect(deps.handleCreateMarketSubworkspace.secondCall.args[7].serenityV2).to.equal(false);
+  });
+
+  it('keeps the row strict for every org when the caller requires a complete row (E3)', async () => {
+    await run(undefined, {}, { requireCompleteRow: true });
+    const [, , , , , workspaceArg, , options] = deps.handleCreateMarketSubworkspace.firstCall.args;
+    expect(options.serenityV2).to.equal(true);
+    // The workspace model is still the org's (non-v2 here), not forced by the row option.
+    expect(workspaceArg).to.equal(null);
   });
 });

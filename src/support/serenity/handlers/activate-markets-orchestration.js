@@ -554,6 +554,10 @@ export async function runActivateMarkets({
   // ONCE for the whole activate batch (LLMO-6289) — from the auth profile,
   // never the forwarded upstream bearer.
   const callerId = resolveCallerId(ctx);
+  // WP 1 P1b: only an org with serenity_v2 refuses a project row without its Site/workspace.
+  // The request path reads the flag while resolving the workspace; the chained job reads it
+  // before it runs this (an unreadable flag counts as off there: warned, never refused).
+  const rowsRequireComplete = auth.serenityV2 === true;
   const results = [];
   for (const m of markets) {
     const createBody = {
@@ -611,6 +615,7 @@ export async function runActivateMarkets({
           },
           // WP 1 P1b: every row of this batch is written with the activation Site.
           siteId: activationSiteId,
+          serenityV2: rowsRequireComplete,
           // serenity-docs#72 §5: feeds the quota-rejection Slack alert (opt-in via
           // SERENITY_QUOTA_ALERTS_ENABLED) — never required, a no-op when unset.
           orgId: ctx?.params?.spaceCatId,

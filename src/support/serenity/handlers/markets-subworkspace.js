@@ -573,7 +573,8 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   requires a fresh `done`, rather than treating an accepted 202 as live.
  * @param {any} [options.dataAccess] - when supplied, upserts the
  *   `brand_to_semrush_projects` mapping row for this project with its workspace and
- *   `options.siteId`; a refused write fails the create (O7). Omit for a `brand` that
+ *   `options.siteId`; with `options.serenityV2` a refused write fails the create (O7). Omit
+ *   for a `brand` that
  *   is not yet a persisted row — see `mapping-rows.js` `upsertMappingRow` doc.
  * @param {object} [options.brandCollection] - the data-access Brand collection, threaded to
  *   `ensureSubworkspace` on the single-market POST path so its claim filter can tell this
@@ -601,7 +602,10 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  * @param {string|null} [options.siteId] - the project's Site, when already known.
  * @param {(() => Promise<string|null>)|null} [options.resolveSiteId] - resolves (and may create)
  *   the project's Site once the Semrush project exists. One of `siteId` or `resolveSiteId` is
- *   required with `options.dataAccess`.
+ *   required with `options.dataAccess` when `options.serenityV2` is set.
+ * @param {boolean} [options.serenityV2=false] - the org has `serenity_v2`: a project row without
+ *   its workspace and Site is refused (O7). Otherwise the row is written best-effort after
+ *   publish, with whatever resolved, as before WP 1 P1b.
  * @param {(projectId: string) => Promise<void>} [options.onProjectCreated] - awaited once the
  *   Semrush project exists (created or adopted), before anything else can fail, so a caller can
  *   record that a retry must not create another (WP 1 project create, LLMO-9084).
@@ -634,6 +638,7 @@ export async function handleCreateMarketSubworkspace(
     callerId = 'unknown',
     siteId = null,
     resolveSiteId = null,
+    serenityV2 = false,
     onProjectCreated = undefined,
   } = {},
 ) {
@@ -643,12 +648,15 @@ export async function handleCreateMarketSubworkspace(
   }
   // Callers that persist this brand's project rows hand over the project model.
   const writesMapping = !!dataAccess?.BrandSemrushProject;
-  if (writesMapping && !dataAccess.services?.postgrestClient?.from) {
+  // WP 1 P1b: only orgs with serenity_v2 refuse a project row without its workspace and Site;
+  // every other org keeps the pre-P1b best-effort write after publish, with a warning.
+  const requiresCompleteRow = writesMapping && serenityV2 === true;
+  if (requiresCompleteRow && !dataAccess.services?.postgrestClient?.from) {
     throw new ErrorWithStatusCode('Project mapping storage is unavailable', 503);
   }
   // O7: a project row is never written without its Site, so a create with no way to resolve
   // one is refused before any Semrush write.
-  if (writesMapping && typeof resolveSiteId !== 'function'
+  if (requiresCompleteRow && typeof resolveSiteId !== 'function'
     && !(typeof siteId === 'string' && isValidUUID(siteId))) {
     throw new ErrorWithStatusCode('Project Site could not be resolved', 409);
   }
@@ -741,7 +749,7 @@ export async function handleCreateMarketSubworkspace(
       },
     );
 
-  if (writesMapping && !isValidUUID(workspaceId)) {
+  if (requiresCompleteRow && !isValidUUID(workspaceId)) {
     throw new ErrorWithStatusCode('Project workspace could not be resolved', 409);
   }
 
@@ -802,7 +810,7 @@ export async function handleCreateMarketSubworkspace(
     await onProjectCreated(projectId);
   }
 
-  if (writesMapping) {
+  if (requiresCompleteRow) {
     try {
       // A Site that must be created is created only now that the project exists, so a request
       // that fails earlier never claims a domain. One that cannot be resolved is a rejected
@@ -828,6 +836,7 @@ export async function handleCreateMarketSubworkspace(
         languageCode,
         workspaceId,
         siteId: projectSiteId,
+        organizationId: organizationId ?? orgId,
       }, log);
     } catch (error) {
       if (existing) {
@@ -1136,6 +1145,28 @@ export async function handleCreateMarketSubworkspace(
       }
       throw e;
     }
+  }
+
+  if (writesMapping && !requiresCompleteRow) {
+    let projectSiteId = typeof siteId === 'string' && isValidUUID(siteId) ? siteId : null;
+    if (!projectSiteId && typeof resolveSiteId === 'function') {
+      try {
+        projectSiteId = await resolveSiteId();
+      } catch (siteError) {
+        log?.warn?.('handleCreateMarketSubworkspace: project Site resolution failed', {
+          brandId: brand.getId(), projectId, error: siteError?.message,
+        });
+      }
+    }
+    await upsertMappingRow(dataAccess, {
+      brandId: brand.getId(),
+      semrushProjectId: projectId,
+      geoTargetId: location.geoTargetId,
+      languageCode,
+      workspaceId,
+      siteId: projectSiteId,
+      organizationId: organizationId ?? orgId,
+    }, log, { requireComplete: false });
   }
 
   return {

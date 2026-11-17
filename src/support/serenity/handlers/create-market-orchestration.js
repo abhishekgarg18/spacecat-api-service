@@ -46,10 +46,13 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
  * @param {Record<string, any>} params.deps Injected helper functions / constants.
  * @param {(projectId: string) => Promise<void>} [params.onProjectCreated] Awaited as soon as the
  *   Semrush project exists (see `handleCreateMarketSubworkspace`).
+ * @param {boolean} [params.requireCompleteRow=false] Refuse an incomplete project row for every
+ *   org, not only `serenity_v2` orgs (WP 1 P1b; used by the project create, E3).
  * @returns {Promise<{ status: number, body: any }>}
  */
 export async function runCreateMarket({
   ctx, auth, transport, promiseToken, writeDeadline, log, deps, onProjectCreated,
+  requireCompleteRow = false,
 }) {
   const {
     resolveSiteIdentity,
@@ -181,6 +184,13 @@ export async function runCreateMarket({
     auth.brandUuid,
     log,
   );
+  // WP 1 P1b: only an org with serenity_v2 refuses a project row without its Site/workspace.
+  // The request path reads the flag while resolving the workspace; the chained job reads it
+  // before it runs this (an unreadable flag counts as off there: warned, never refused).
+  // `requireCompleteRow` keeps a caller strict for every org: the project create (E3) confirms
+  // the row after the create, so it cannot accept a best-effort write. Only the row write is
+  // affected; `auth.serenityV2` alone still picks the workspace model below.
+  const serenityV2 = auth.serenityV2 === true || requireCompleteRow === true;
   const result = await handleCreateMarketSubworkspace(
     transport,
     brand,
@@ -193,6 +203,7 @@ export async function runCreateMarket({
       modelIds: newMarketModelIds,
       siteId: projectSiteId,
       resolveSiteId: resolveProjectSiteId,
+      serenityV2,
       generateTopics: syncGenMarketTopics,
       topicCap: syncGenMarketTopics ? maxTopicsOnCreate : 0,
       brandAliases,

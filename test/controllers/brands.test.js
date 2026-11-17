@@ -10392,6 +10392,9 @@ describe('Brands Controller', () => {
           '../../src/support/serenity/mapping-rows.js': {
             upsertMappingRow: (...args) => provisioningFakes.upsertMappingRow(...args),
             linkSiteToLiveRows: (...args) => provisioningFakes.linkSiteToLiveRows(...args),
+            requiresCompleteProjectRows: (...args) => (
+              provisioningFakes.requiresCompleteProjectRows(...args)
+            ),
           },
         });
       });
@@ -10405,6 +10408,8 @@ describe('Brands Controller', () => {
           provisionBrandSubworkspaceBare: provisioningSandbox.stub().resolves(bareSentinel),
           ensureMarketSite: provisioningSandbox.stub().resolves('5175e000-0000-4000-8000-00000000000a'),
           isSerenityActiveForOrg: provisioningSandbox.stub().resolves(true),
+          // serenity_v2 on by default: the P1b refusals below apply only to v2 orgs.
+          requiresCompleteProjectRows: provisioningSandbox.stub().resolves(true),
           emptyProvisionedWorkspace: realProvisioning.emptyProvisionedWorkspace,
           upsertBrand: realBrandStorage.upsertBrand,
           upsertMappingRow: realMappingRows.upsertMappingRow,
@@ -10425,8 +10430,12 @@ describe('Brands Controller', () => {
         // Serenity active by default (org-wide LLMO/serenity flag ON) so the
         // Semrush-mode create reaches provisioning. The inactive case overrides this.
         isSerenityActiveForOrg,
+        requiresCompleteProjectRows,
       }) {
         provisioningFakes.provisionBrandSubworkspace = provisionBrandSubworkspace;
+        if (requiresCompleteProjectRows) {
+          provisioningFakes.requiresCompleteProjectRows = requiresCompleteProjectRows;
+        }
         provisioningFakes.provisionBrandSubworkspaceBare = provisionBrandSubworkspaceBare
           || provisioningFakes.provisionBrandSubworkspaceBare;
         provisioningFakes.ensureMarketSite = ensureMarketSite || provisioningFakes.ensureMarketSite;
@@ -12434,7 +12443,9 @@ describe('Brands Controller', () => {
           languageCode: 'en',
           workspaceId: 'ws-1',
           siteId: '5175e000-0000-4000-8000-00000000000a',
+          organizationId: ORGANIZATION_ID,
         });
+        expect(upsertMappingRowStub.firstCall.args[3]).to.deep.equal({ requireComplete: true });
       });
 
       it('does NOT write a mapping row when provisioning returns no initial project id', async () => {
@@ -12584,6 +12595,26 @@ describe('Brands Controller', () => {
           data: { ...semrushData, generatePrompts: true, ...data },
           dataAccess: mockDataAccess,
           ...overrides,
+        });
+
+        it('refuses an unresolvable Site for a serenity_v2 org without consuming the promise token', async () => {
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            upsertMappingRow: provisioningSandbox.stub().resolves(),
+            upsertBrand: upsert,
+            maybeEnqueueMarketGeneration: enqueue,
+          });
+          const findByBaseURL = sinon.stub().resolves({ getOrganizationId: () => 'another-org' });
+
+          const response = await controller.createBrandForOrg(createRequest({
+            headers: PROMISE_HEADERS,
+            dataAccess: { ...mockDataAccess, Site: { ...mockDataAccess.Site, findByBaseURL } },
+          }));
+
+          expect(response.status).to.equal(400);
+          expect(await response.json()).to.include({ error: 'siteUnresolved' });
+          expect(exchangeToken).not.to.have.been.called;
+          expect(provision).not.to.have.been.called;
         });
 
         [
@@ -12949,6 +12980,67 @@ describe('Brands Controller', () => {
         expect(provisionStub).not.to.have.been.called;
         expect(ensureSiteStub).not.to.have.been.called;
         expect(upsertStub).not.to.have.been.called;
+      });
+
+      describe('orgs without serenity_v2 (WP 1 P1b gate)', () => {
+        const provisioned = {
+          semrushSubWorkspaceId: 'ws-1', projectId: 'proj-initial', geoTargetId: 2840, languageCode: 'en',
+        };
+
+        it('does not refuse a Site of another org and writes the row best-effort', async () => {
+          const provisionStub = sinon.stub().resolves(provisioned);
+          const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
+          const ensureSiteStub = sinon.stub().resolves(null);
+          const upsertMappingRowStub = sinon.stub().resolves();
+          const controller = await buildController({
+            provisionBrandSubworkspace: provisionStub,
+            upsertBrand: upsertStub,
+            ensureMarketSite: ensureSiteStub,
+            upsertMappingRow: upsertMappingRowStub,
+            requiresCompleteProjectRows: sinon.stub().resolves(false),
+          });
+          const findByBaseURL = sinon.stub().resolves({ getOrganizationId: () => 'another-org' });
+
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: { ...semrushData },
+            dataAccess: { ...mockDataAccess, Site: { ...mockDataAccess.Site, findByBaseURL } },
+            attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+          });
+
+          expect(response.status).to.equal(201);
+          expect(findByBaseURL).not.to.have.been.called;
+          expect(provisionStub).to.have.been.calledOnce;
+          // The Site is resolved after the brand row, as before P1b, and never fails the create.
+          expect(ensureSiteStub.firstCall.args[1]).to.include({ resolveOnly: true });
+          expect(ensureSiteStub.firstCall.calledAfter(upsertStub.firstCall)).to.equal(true);
+          expect(upsertMappingRowStub.firstCall.args[1]).to.include({ workspaceId: 'ws-1', siteId: null });
+          expect(upsertMappingRowStub.firstCall.args[3]).to.deep.equal({ requireComplete: false });
+        });
+
+        it('writes the resolved Site on the row', async () => {
+          const upsertMappingRowStub = sinon.stub().resolves();
+          const controller = await buildController({
+            provisionBrandSubworkspace: sinon.stub().resolves(provisioned),
+            upsertBrand: sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' }),
+            upsertMappingRow: upsertMappingRowStub,
+            requiresCompleteProjectRows: sinon.stub().resolves(false),
+          });
+
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: { ...semrushData },
+            dataAccess: mockDataAccess,
+            attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+          });
+
+          expect(response.status).to.equal(201);
+          expect(upsertMappingRowStub.firstCall.args[1]).to.include({
+            siteId: '5175e000-0000-4000-8000-00000000000a',
+          });
+        });
       });
 
       it('refuses a tracked url that is public only before `www.` is stripped, before any Semrush write (LLMO-8164)', async () => {

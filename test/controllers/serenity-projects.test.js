@@ -535,7 +535,9 @@ describe('SerenityController — project routes (WP 1)', function suite() {
       expect(created).to.include({ semrushProjectId: PROJECT, siteId: SITE, publishPending: true });
       expect(created.promptGeneration).to.deep.equal({ jobId: JOB, status: 'provisioning', reused: false });
 
-      const [{ ctx: createCtx, auth }] = stubs.runCreateMarket.firstCall.args;
+      const [{ ctx: createCtx, auth, requireCompleteRow }] = stubs.runCreateMarket.firstCall.args;
+      // WP 1 P1b: E3 confirms the row after the create, so its row write is strict for every org.
+      expect(requireCompleteRow).to.equal(true);
       expect(createCtx.data).to.deep.equal({
         market: 'US', languageCode: 'en', brandNames: ['Acme'], siteId: SITE, generatePrompts: true, name: 'US-en',
       });

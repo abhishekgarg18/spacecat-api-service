@@ -3605,6 +3605,9 @@ function SerenityController(context, log, env) {
       writeDeadline,
       log,
       deps: createMarketDeps,
+      // E3 confirms the project row after the create, so the row write stays strict (written
+      // before publish; a just-created project is deleted on refusal) for every org.
+      requireCompleteRow: true,
       // Recorded as soon as Semrush returns the project, before the rest of the create can
       // fail, so a retry after an interruption never creates a second one.
       onProjectCreated: async (projectId) => {

@@ -158,7 +158,7 @@ import { readPromptDeletionSummary } from '../support/serenity/prompt-deletion-r
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
 import { ensureMarketSite, isMarketSiteRefused } from '../support/serenity/site-linkage.js';
 import {
-  upsertMappingRow, projectsForSite, relinkSiteForRows,
+  upsertMappingRow, projectsForSite, relinkSiteForRows, requiresCompleteProjectRows,
 } from '../support/serenity/mapping-rows.js';
 import { propagateSiteUrlToSemrush } from '../support/serenity/site-url-propagation.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
@@ -3594,6 +3594,7 @@ function BrandsController(ctx, log, env) {
       // runs before it does, see brand-provisioning.js's return doc).
       let provisionedInitialMarket = null;
       let provisionedMarketSiteId = null;
+      let projectRowsRequireComplete = false;
       // Set when the bare (no-market) create hands workspace creation to the worker.
       let provisioningSentinel = null;
       // A pending (draft) brand defers ALL Semrush provisioning: no
@@ -3731,6 +3732,24 @@ function BrandsController(ctx, log, env) {
             earnedContent: brandData.earnedContent,
           };
           provisionedBrandId = preparedBinding.candidateId;
+          // WP 1 P1b: only an org with serenity_v2 refuses an initial project row without its
+          // Site; every other org keeps the pre-P1b best-effort write, with a warning. An
+          // unreadable flag counts as off here (warned, never refused).
+          projectRowsRequireComplete = await requiresCompleteProjectRows(context, spaceCatId, log);
+          // A tracked url that can never become a Site of this org (not public, no identity,
+          // or a Site of another org) is refused before any Semrush write and before the
+          // one-time promise token is exchanged, so the refusal (O7) leaves nothing behind
+          // and the caller keeps its token. Lookup only: no Site is created here.
+          if (projectRowsRequireComplete && await isMarketSiteRefused(context, {
+            organizationId: spaceCatId,
+            domain: provisionedBrandPrimaryUrl ?? provisionedBrandDomain,
+            log,
+          })) {
+            return createResponse({
+              error: 'siteUnresolved',
+              message: 'The initial market could not be resolved to a Site',
+            }, 400);
+          }
           // Async generation gives the initial market's worker its own promise token. The
           // incoming promise is consumed by its first exchange, so exchange it ONCE here: the
           // access token serves provisioning and the seed read, the rotation backs the worker.
@@ -3760,20 +3779,6 @@ function BrandsController(ctx, log, env) {
               expires_in: exchanged.promise_token_expires_in,
               ...(exchanged.token_type ? { token_type: exchanged.token_type } : {}),
             };
-          }
-          // WP 1 P1b: a tracked url that can never become a Site of this org (not public,
-          // no identity, or a Site of another org) is refused after the request's own checks
-          // and before any Semrush write, so the refusal (O7) leaves nothing behind. Lookup
-          // only: no Site is created here.
-          if (await isMarketSiteRefused(context, {
-            organizationId: spaceCatId,
-            domain: provisionedBrandPrimaryUrl ?? provisionedBrandDomain,
-            log,
-          })) {
-            return createResponse({
-              error: 'siteUnresolved',
-              message: 'The initial market could not be resolved to a Site',
-            }, 400);
           }
           const provisioned = await provisionBrandSubworkspace(context, {
             spaceCatId,
@@ -3808,17 +3813,20 @@ function BrandsController(ctx, log, env) {
           // request that fails earlier never claims a domain, and before the brand row is
           // written, so a refusal (O7) returns the recovery envelope below rather than
           // leaving a live brand without its project row.
-          provisionedMarketSiteId = await ensureMarketSite(context, {
-            organizationId: spaceCatId,
-            brandId: provisionedBrandId ?? undefined,
-            domain: provisionedBrandPrimaryUrl ?? provisionedBrandDomain ?? undefined,
-            resolveOnly: true,
-            updatedBy,
-            log,
-          });
-          if (!provisionedMarketSiteId || !isValidUUID(provisionedMarketSiteId)) {
-            // Only transient failures reach this point after the lookup above.
-            throw new ErrorWithStatusCode('The initial market could not be resolved to a Site', 503);
+          // Orgs without serenity_v2 resolve it after the brand row instead, as before P1b.
+          if (projectRowsRequireComplete) {
+            provisionedMarketSiteId = await ensureMarketSite(context, {
+              organizationId: spaceCatId,
+              brandId: provisionedBrandId ?? undefined,
+              domain: provisionedBrandPrimaryUrl ?? provisionedBrandDomain ?? undefined,
+              resolveOnly: true,
+              updatedBy,
+              log,
+            });
+            if (!provisionedMarketSiteId || !isValidUUID(provisionedMarketSiteId)) {
+              // Only transient failures reach this point after the lookup above.
+              throw new ErrorWithStatusCode('The initial market could not be resolved to a Site', 503);
+            }
           }
           brandPublishPending = provisioned.publishPending === true;
           // Async prompt generation: prepare the DRS-backed producer for the
@@ -3986,9 +3994,21 @@ function BrandsController(ctx, log, env) {
       // (its brand_id FK requires a persisted row — provisionBrandSubworkspace ran
       // before this, against a throwaway id, so it could not write it itself; see
       // brand-provisioning.js's return doc). WP 1 P1b: the row carries the
-      // sub-workspace that holds the project and the market's Site; a row with
-      // neither resolvable is refused (O7), not written.
+      // sub-workspace that holds the project and the market's Site. For an org with
+      // serenity_v2 a row with neither resolvable is refused (O7); any other org gets the
+      // best-effort write with whatever resolved and a warning for what did not.
       if (provisionedInitialMarket && hasText(provisionedInitialMarket.projectId)) {
+        if (!projectRowsRequireComplete) {
+          // Best-effort by contract (never throws), like the Site link below.
+          provisionedMarketSiteId = await ensureMarketSite(context, {
+            organizationId: spaceCatId,
+            brandId: provisionedBrandId ?? undefined,
+            domain: provisionedBrandPrimaryUrl ?? provisionedBrandDomain ?? undefined,
+            resolveOnly: true,
+            updatedBy,
+            log,
+          });
+        }
         await upsertMappingRow(context.dataAccess, {
           brandId: provisionedBrandId,
           semrushProjectId: provisionedInitialMarket.projectId,
@@ -3996,7 +4016,8 @@ function BrandsController(ctx, log, env) {
           languageCode: provisionedInitialMarket.languageCode,
           workspaceId: provisionedWorkspaceId,
           siteId: provisionedMarketSiteId,
-        }, log);
+          organizationId: spaceCatId,
+        }, log, { requireComplete: projectRowsRequireComplete });
       }
 
       // Async prompt generation for the initial market, now that the brand row and its
@@ -4041,7 +4062,8 @@ function BrandsController(ctx, log, env) {
           // its host when the payload's spelling yielded no identity — the same
           // value the create handler then tracked.
           domain: provisionedBrandPrimaryUrl ?? provisionedBrandDomain ?? undefined,
-          // Links the Site resolved before provisioning, which the row records.
+          // Links the Site the project row records: resolved after provisioning for a
+          // serenity_v2 org, after the brand row for any other org.
           ...(provisionedMarketSiteId ? { siteId: provisionedMarketSiteId } : {}),
           updatedBy,
           log,

@@ -13,6 +13,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { rejects } from 'node:assert/strict';
+import esmock from 'esmock';
 
 import {
   upsertMappingRow, tombstoneMappingRow, tombstoneAllForBrand, linkSiteToLiveRows,
@@ -213,6 +214,168 @@ describe('serenity mapping-rows', () => {
         expect(e.writeRejected).to.equal(false);
         return true;
       });
+    });
+  });
+
+  describe('upsertMappingRow without serenity_v2 (requireComplete: false)', () => {
+    const workspaceId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const siteId = '22222222-3333-4444-8555-666666666666';
+    const LENIENT = { requireComplete: false };
+    let query;
+    let dataAccess;
+
+    beforeEach(() => {
+      query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: null }),
+        upsert: sinon.stub().resolves({ error: null }),
+      };
+      dataAccess = {
+        BrandSemrushProject: { create: sinon.stub().resolves() },
+        services: { postgrestClient: { from: sinon.stub().returns(query) } },
+      };
+    });
+
+    it('writes workspace and Site when both resolved, without a warning', async () => {
+      await upsertMappingRow(dataAccess, {
+        ...SLICE, workspaceId: workspaceId.toUpperCase(), siteId, organizationId: 'org-1',
+      }, log, LENIENT);
+      expect(query.upsert).to.have.been.calledOnceWithExactly({
+        brand_id: BRAND,
+        semrush_project_id: 'proj-1',
+        semrush_location_id: 2840,
+        language: 'en',
+        semrush_workspace_id: workspaceId,
+        site_id: siteId,
+        deleted_at: null,
+      }, { onConflict: 'semrush_project_id', ignoreDuplicates: false });
+      expect(log.warn).not.to.have.been.called;
+    });
+
+    it('writes what resolved and warns with the missing columns', async () => {
+      for (const [slice, missing] of [
+        [{ workspaceId, siteId: null }, ['site_id']],
+        [{ workspaceId: 'nope', siteId }, ['semrush_workspace_id']],
+        [{}, ['semrush_workspace_id', 'site_id']],
+      ]) {
+        log.warn.resetHistory();
+        query.upsert.resetHistory();
+        // eslint-disable-next-line no-await-in-loop
+        await upsertMappingRow(dataAccess, { ...SLICE, ...slice, organizationId: 'org-1' }, log, LENIENT);
+        expect(query.upsert).to.have.been.calledOnce;
+        expect(log.warn).to.have.been.calledOnceWithExactly('serenity.mappingRow.missingColumns', {
+          organizationId: 'org-1', brandId: BRAND, semrushProjectId: 'proj-1', missing,
+        });
+      }
+    });
+
+    it('keeps an existing Site link and workspace', async () => {
+      const otherWs = 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      query.maybeSingle.resolves({
+        data: { brand_id: BRAND, site_id: 'kept-site', semrush_workspace_id: otherWs.toUpperCase() },
+        error: null,
+      });
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      const row = query.upsert.firstCall.args[0];
+      expect(row).not.to.have.property('site_id');
+      expect(row).not.to.have.property('semrush_workspace_id');
+      expect(query.upsert.firstCall.args[1]).to.deep.equal({ onConflict: 'semrush_project_id', ignoreDuplicates: false });
+      expect(log.warn).to.have.been.calledWith('serenity.mappingRow.ownershipConflict', sinon.match({ conflict: 'workspace' }));
+      expect(log.warn).not.to.have.been.calledWith('serenity.mappingRow.missingColumns');
+    });
+
+    it('never moves a row held by another brand, and warns', async () => {
+      query.maybeSingle.resolves({ data: { brand_id: 'other', site_id: null, semrush_workspace_id: null }, error: null });
+      await upsertMappingRow(dataAccess, {
+        ...SLICE, workspaceId, siteId, organizationId: 'org-1',
+      }, log, LENIENT);
+      expect(query.upsert).not.to.have.been.called;
+      expect(log.warn).to.have.been.calledOnceWithExactly('serenity.mappingRow.ownershipConflict', {
+        organizationId: 'org-1', brandId: BRAND, semrushProjectId: 'proj-1', conflict: 'brand',
+      });
+    });
+
+    it('only inserts an absent row when the existing row cannot be read', async () => {
+      query.maybeSingle.resolves({ data: null, error: { message: 'down' } });
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      expect(query.upsert).to.have.been.calledOnceWithExactly({
+        brand_id: BRAND,
+        semrush_project_id: 'proj-1',
+        semrush_location_id: 2840,
+        language: 'en',
+        deleted_at: null,
+        semrush_workspace_id: workspaceId,
+        site_id: siteId,
+      }, { onConflict: 'semrush_project_id', ignoreDuplicates: true });
+      expect(log.warn).not.to.have.been.calledWith('serenity.mappingRow.missingColumns');
+      expect(log.warn).to.have.been.calledWithMatch(/existing row unreadable/);
+    });
+
+    it('skips an incomplete slice and no data access without throwing', async () => {
+      await upsertMappingRow(dataAccess, { ...SLICE, geoTargetId: 0 }, log, LENIENT);
+      await upsertMappingRow(null, { ...SLICE }, log, LENIENT);
+      await upsertMappingRow(dataAccess, { ...SLICE, geoTargetId: 0 }, undefined, LENIENT);
+      expect(query.upsert).not.to.have.been.called;
+      expect(log.warn).to.have.been.calledWith('serenity mapping row: upsert skipped — incomplete slice');
+    });
+
+    it('writes through PostgREST without the model', async () => {
+      delete dataAccess.BrandSemrushProject;
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      expect(query.upsert).to.have.been.calledOnce;
+    });
+
+    it('writes nothing without a PostgREST client, since ownership cannot be read', async () => {
+      delete dataAccess.services;
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      expect(dataAccess.BrandSemrushProject.create).not.to.have.been.called;
+      expect(log.warn).to.have.been.calledWith('serenity.mappingRow.missingColumns', sinon.match({
+        missing: ['semrush_workspace_id', 'site_id'], written: false,
+      }));
+    });
+
+    it('swallows a duplicate-slice race and a write failure', async () => {
+      query.upsert.resolves({ error: slicePartialUniqueError().cause });
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      expect(log.warn).to.have.been.calledWithMatch(/SERENITY_MAPPING_DUPLICATE_SLICE_SKIPPED/);
+      query.upsert.resolves({ error: { code: '42501', message: 'denied' } });
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      expect(log.error).to.have.been.calledWithMatch(/SERENITY_MAPPING_ROW_WRITE_FAILED/);
+      query.upsert.rejects(new Error('network'));
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, undefined, LENIENT);
+    });
+  });
+
+  describe('requiresCompleteProjectRows', () => {
+    async function load(flag) {
+      return esmock('../../../src/support/serenity/mapping-rows.js', {
+        '../../../src/support/serenity/serenity-active.js': { isSerenityV2ActiveForOrg: flag },
+      });
+    }
+
+    it('is true only for an org with serenity_v2', async () => {
+      const on = await load(sinon.stub().resolves(true));
+      expect(await on.requiresCompleteProjectRows({}, 'org-1', log)).to.equal(true);
+      const off = await load(sinon.stub().resolves(false));
+      expect(await off.requiresCompleteProjectRows({}, 'org-1', log)).to.equal(false);
+    });
+
+    it('treats an unreadable flag as off and warns', async () => {
+      const mod = await load(sinon.stub().rejects(new Error('flag down')));
+      expect(await mod.requiresCompleteProjectRows({}, 'org-1', log)).to.equal(false);
+      expect(log.warn).to.have.been.calledWith('serenity.mappingRow.flagUnreadable', {
+        organizationId: 'org-1', error: 'flag down',
+      });
+      expect(await mod.requiresCompleteProjectRows({}, 'org-1')).to.equal(false);
+    });
+
+    it('is false without an org', async () => {
+      const flag = sinon.stub().resolves(true);
+      const mod = await load(flag);
+      expect(await mod.requiresCompleteProjectRows({}, null, log)).to.equal(false);
+      expect(await mod.requiresCompleteProjectRows({}, '', log)).to.equal(false);
+      expect(flag).not.to.have.been.called;
     });
   });
 

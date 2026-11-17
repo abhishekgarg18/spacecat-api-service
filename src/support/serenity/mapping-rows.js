@@ -14,6 +14,7 @@
 
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ErrorWithStatusCode } from '../utils.js';
+import { isSerenityV2ActiveForOrg } from './serenity-active.js';
 
 /**
  * Mapping maintenance for project workspaces. Inserts and restores require the
@@ -43,6 +44,45 @@ const DUPLICATE_SLICE_SKIPPED_TOKEN = 'SERENITY_MAPPING_DUPLICATE_SLICE_SKIPPED'
 // was just created.
 const LIVE_SLICE_INDEX = 'uq_brand_to_semrush_slice_live';
 
+/**
+ * Stable message key of the warning logged when a project row of an org without
+ * `serenity_v2` is written without its workspace or Site (WP 1 P1b, LLMO-9130). Monitored
+ * so the remaining gaps can be driven to zero before the columns become mandatory.
+ */
+export const MISSING_COLUMNS_WARNING = 'serenity.mappingRow.missingColumns';
+
+/**
+ * Stable message key of the warning logged when a project row of an org without
+ * `serenity_v2` is written although the row is held by another brand or workspace.
+ */
+export const OWNERSHIP_CONFLICT_WARNING = 'serenity.mappingRow.ownershipConflict';
+
+/**
+ * Whether project-row writes for this org refuse a row without its workspace and Site
+ * (WP 1 P1b). Only orgs with `serenity_v2` refuse; every other org keeps its pre-P1b
+ * behaviour. A flag that cannot be read counts as off on these write paths: the write is
+ * kept and warned about rather than refused, so an unreadable flag never adds a failure
+ * for an org that is not on v2.
+ *
+ * @param {any} ctx
+ * @param {string|null|undefined} organizationId
+ * @param {any} [log]
+ * @returns {Promise<boolean>}
+ */
+export async function requiresCompleteProjectRows(ctx, organizationId, log) {
+  if (!organizationId || !hasText(organizationId)) {
+    return false;
+  }
+  try {
+    return await isSerenityV2ActiveForOrg(ctx, organizationId, log) === true;
+  } catch (e) {
+    log?.warn?.('serenity.mappingRow.flagUnreadable', {
+      organizationId, error: e?.message,
+    });
+    return false;
+  }
+}
+
 export class ProjectMappingWriteError extends ErrorWithStatusCode {
   constructor(message, status, writeRejected) {
     super(message, status);
@@ -69,8 +109,116 @@ function classifyUpsertError(error) {
 }
 
 /**
+ * Writes the mapping row of a project for an org without `serenity_v2`, with the pre-P1b
+ * behaviour: best-effort, never throws. The workspace and Site are written whenever they
+ * resolved; a missing one is logged under {@link MISSING_COLUMNS_WARNING}. An existing Site
+ * link and an existing workspace are kept. A row held by another brand is not written (brand
+ * moves go only through `wrpc_reassign_semrush_project`), and a row whose current state cannot
+ * be read is inserted only when absent.
+ *
+ * @param {any} dataAccess
+ * @param {any} slice
+ * @param {any} [log]
+ */
+async function upsertMappingRowLenient(dataAccess, {
+  brandId, semrushProjectId, geoTargetId, languageCode, workspaceId, siteId, organizationId,
+}, log) {
+  const client = dataAccess?.services?.postgrestClient;
+  if (!dataAccess?.BrandSemrushProject && !client?.from) {
+    return;
+  }
+  if (!brandId || !hasText(brandId) || !semrushProjectId || !hasText(semrushProjectId)
+      || !languageCode || !hasText(languageCode) || !geoTargetId || geoTargetId <= 0) {
+    log?.warn?.('serenity mapping row: upsert skipped — incomplete slice', {
+      brandId, semrushProjectId, geoTargetId, languageCode,
+    });
+    return;
+  }
+  const validWorkspace = typeof workspaceId === 'string' && isValidUUID(workspaceId)
+    ? workspaceId.toLowerCase() : null;
+  const validSite = typeof siteId === 'string' && isValidUUID(siteId) ? siteId : null;
+  try {
+    if (!client?.from) {
+      // Ownership cannot be read without PostgREST, and a blind upsert could move the project
+      // to another brand, so nothing is written.
+      log?.warn?.(MISSING_COLUMNS_WARNING, {
+        organizationId, brandId, semrushProjectId, missing: ['semrush_workspace_id', 'site_id'], written: false,
+      });
+      return;
+    }
+    const existing = await client.from('brand_to_semrush_projects')
+      .select('brand_id,site_id,semrush_workspace_id')
+      .eq('semrush_project_id', semrushProjectId)
+      .maybeSingle();
+    // An unreadable row is only inserted when absent (below), so nothing recorded is overwritten.
+    const known = !existing.error;
+    const current = known ? existing.data : null;
+    if (current && current.brand_id !== brandId) {
+      // Brand moves go only through wrpc_reassign_semrush_project: the row is left as it is.
+      log?.warn?.(OWNERSHIP_CONFLICT_WARNING, {
+        organizationId, brandId, semrushProjectId, conflict: 'brand',
+      });
+      return;
+    }
+    const currentWorkspace = current && hasText(current.semrush_workspace_id ?? '')
+      ? String(current.semrush_workspace_id).toLowerCase() : null;
+    if (currentWorkspace && validWorkspace && currentWorkspace !== validWorkspace) {
+      log?.warn?.(OWNERSHIP_CONFLICT_WARNING, {
+        organizationId, brandId, semrushProjectId, conflict: 'workspace',
+      });
+    }
+    const row = {
+      brand_id: brandId,
+      semrush_project_id: semrushProjectId,
+      semrush_location_id: geoTargetId,
+      language: languageCode,
+      deleted_at: null,
+    };
+    if (!currentWorkspace && validWorkspace) {
+      row.semrush_workspace_id = validWorkspace;
+    }
+    if (!current?.site_id && validSite) {
+      row.site_id = validSite;
+    }
+    const missing = [];
+    if (!(currentWorkspace || row.semrush_workspace_id)) {
+      missing.push('semrush_workspace_id');
+    }
+    if (!(current?.site_id || row.site_id)) {
+      missing.push('site_id');
+    }
+    if (missing.length > 0) {
+      log?.warn?.(MISSING_COLUMNS_WARNING, {
+        organizationId, brandId, semrushProjectId, missing,
+      });
+    }
+    if (!known) {
+      log?.warn?.('serenity mapping row: existing row unreadable; inserting only when absent', {
+        organizationId, brandId, semrushProjectId, error: existing.error?.message,
+      });
+    }
+    const { error } = await client.from('brand_to_semrush_projects')
+      .upsert(row, { onConflict: 'semrush_project_id', ignoreDuplicates: !known });
+    if (error) {
+      throw new Error('Project mapping was not persisted', { cause: error });
+    }
+  } catch (e) {
+    if (classifyUpsertError(e) === 'duplicate-slice') {
+      log?.warn?.(`serenity mapping row: ${DUPLICATE_SLICE_SKIPPED_TOKEN} — another live row already owns this slice; not written`, {
+        brandId, semrushProjectId, geoTargetId, languageCode, op: 'upsert',
+      });
+      return;
+    }
+    log?.error?.(`serenity mapping row: ${WRITE_FAILED_TOKEN} — upsert failed`, {
+      brandId, semrushProjectId, geoTargetId, languageCode, op: 'upsert', error: e?.message,
+    });
+  }
+}
+
+/**
  * Writes the mapping row of a project that was just created or adopted, or restores its
- * tombstone. Every insert or restore carries the project's Semrush workspace (the workspace that
+ * tombstone. With `options.requireComplete` (orgs with `serenity_v2`, the default), every
+ * insert or restore carries the project's Semrush workspace (the workspace that
  * holds the project, never the org root) and its Site (WP 1 P1b). A write without either is
  * refused before anything is written (O7), and a write never moves a project to another brand:
  * brand changes go only through `wrpc_reassign_semrush_project`. An existing Site link is kept;
@@ -89,12 +237,20 @@ function classifyUpsertError(error) {
  *   languageCode: string|null|undefined,
  *   workspaceId: string|null|undefined,
  *   siteId: string|null|undefined,
+ *   organizationId?: string|null,
  * }} slice
  * @param {any} [log]
+ * @param {{ requireComplete?: boolean }} [options] - false for orgs without `serenity_v2`:
+ *   the pre-P1b best-effort write that never throws (see `upsertMappingRowLenient`).
  */
-export async function upsertMappingRow(dataAccess, {
-  brandId, semrushProjectId, geoTargetId, languageCode, workspaceId, siteId,
-}, log) {
+export async function upsertMappingRow(dataAccess, slice, log, { requireComplete = true } = {}) {
+  if (!requireComplete) {
+    await upsertMappingRowLenient(dataAccess, slice, log);
+    return;
+  }
+  const {
+    brandId, semrushProjectId, geoTargetId, languageCode, workspaceId, siteId,
+  } = slice;
   const client = dataAccess?.services?.postgrestClient;
   if (!workspaceId || !isValidUUID(workspaceId)) {
     log?.warn?.('serenity mapping row: write refused — no resolvable workspace', {

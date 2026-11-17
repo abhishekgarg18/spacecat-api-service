@@ -38,6 +38,7 @@ JOBS.forEach((spec) => {
   describe(`handlers/${spec.file}`, () => {
     let mod;
     let runStub;
+    let flagStub;
     let guardStub;
     let transportStub;
     let enqueueStub;
@@ -59,6 +60,7 @@ JOBS.forEach((spec) => {
 
     before(async () => {
       runStub = sinon.stub();
+      flagStub = sinon.stub();
       guardStub = sinon.stub();
       transportStub = sinon.stub();
       enqueueStub = sinon.stub();
@@ -75,6 +77,9 @@ JOBS.forEach((spec) => {
         [`${SRC}/${spec.orchestration}`]: { [spec.runName]: (...a) => runStub(...a) },
         [`${SRC}/chained-job-guard.js`]: { assertChainedJobStillApplies: (...a) => guardStub(...a) },
         [`${SRC}/chained-market-job-support.js`]: support,
+        [`${SRC}/../mapping-rows.js`]: {
+          requiresCompleteProjectRows: (...a) => flagStub(...a),
+        },
       });
     });
 
@@ -84,6 +89,8 @@ JOBS.forEach((spec) => {
       transportStub.returns(transport);
       guardStub.reset();
       guardStub.resolves({ ok: true });
+      flagStub.reset();
+      flagStub.resolves(false);
       runStub.reset();
       runStub.resolves({ status: 201, body: { geoTargetId: 2840 } });
       enqueueStub.reset();
@@ -97,6 +104,20 @@ JOBS.forEach((spec) => {
 
     it(`exports the ${spec.type} job type`, () => {
       expect(mod[spec.typeName]).to.equal(spec.type);
+    });
+
+    it('uses the serenity_v2 flag the runner stamped on the job (WP 1 P1b gate)', async () => {
+      flagStub.resolves(false);
+      await call({ ...makeMetadata(), serenityV2: true });
+      expect(flagStub).not.to.have.been.called;
+      expect(runStub.firstCall.args[0].auth.serenityV2).to.equal(true);
+    });
+
+    it('marks the run serenity_v2 from the org flag (WP 1 P1b gate)', async () => {
+      flagStub.resolves(true);
+      await call(makeMetadata());
+      expect(flagStub.firstCall.args[1]).to.equal('org-1');
+      expect(runStub.firstCall.args[0].auth.serenityV2).to.equal(true);
     });
 
     it('runs the orchestration with a synthesized ctx against the pre-resolved workspace', async () => {
@@ -113,7 +134,7 @@ JOBS.forEach((spec) => {
       const args = runStub.firstCall.args[0];
       expect(args.transport).to.equal(transport);
       expect(args.auth).to.deep.equal({
-        mode: 'subworkspace', brandUuid: 'brand-1', workspaceId: 'ws-1', parentWorkspaceId: 'parent-1',
+        mode: 'subworkspace', brandUuid: 'brand-1', workspaceId: 'ws-1', parentWorkspaceId: 'parent-1', serenityV2: false,
       });
       expect(args.ctx.params.spaceCatId).to.equal('org-1');
       expect(args.ctx.data).to.deep.equal({ market: 'us', languageCode: 'en' });

@@ -45,9 +45,11 @@ V1 project operations use brand-exclusive child workspaces. V2 workspaces may
 contain several brands; each brand's live project mappings define its project
 allowlist, including queued CSV imports and locale-based writes. Organization
 roots remain hierarchy and administration context, never project-execution targets.
-Every mapping write persists project, workspace and Site identity atomically; a write
-without a resolvable workspace or Site is refused. Market creates write it before
-publication; a brand create writes its initial market's row after provisioning.
+Every mapping write persists project, workspace and Site identity whenever they resolve.
+For orgs with `serenity_v2`, a write without a resolvable workspace or Site is refused;
+market creates write it before publication and a brand create writes its initial market's
+row after provisioning. Other orgs keep the best-effort write (after publication for market
+creates) and log `serenity.mappingRow.missingColumns` for a missing workspace or Site.
 
 Elements uses report-specific scoping: Brands and Content Types use project
 contexts, Markets excludes unmapped projects, and Weeks, Topics and Prompts use

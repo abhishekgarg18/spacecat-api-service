@@ -390,7 +390,9 @@ export async function isSerenityUiActiveForOrg(ctx, spaceCatId, log) {
  * An unreadable flag never selects an implementation: it throws a 503
  * `ErrorWithStatusCode` for reads and writes alike, because an org on
  * `serenity_v2` gets no fallback to the v1 behaviour. A failed read is not
- * cached.
+ * cached. One deliberate exception: `requiresCompleteProjectRows` (mapping-rows.js)
+ * treats an unreadable flag as off for the WP 1 P1b project-row refusals only, so a flag
+ * outage never refuses a create of an org that is not on v2 (decision of 16 Nov 2026).
  *
  * @param {object} ctx - Request context (uses
  *   `ctx.dataAccess.services.postgrestClient`).

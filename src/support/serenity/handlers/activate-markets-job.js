@@ -12,6 +12,7 @@
 
 // @ts-check
 
+import { requiresCompleteProjectRows } from '../mapping-rows.js';
 import { computeWriteDeadline } from '../intent-classification.js';
 import { createWriterDataAccess } from '../../data-access.js';
 import { createSerenityTransport } from '../rest-transport.js';
@@ -74,7 +75,16 @@ export async function activateMarketsJobHandler(context, job, accessToken) {
   }
 
   const transport = createSerenityTransport({ env, imsToken: accessToken });
-  const { ctx, auth } = buildChainedMarketInputs(writerContext, metadata);
+  const { ctx, auth: chainedAuth } = buildChainedMarketInputs(writerContext, metadata);
+  // WP 1 P1b: project rows are refused when incomplete only for an org with serenity_v2. The
+  // runner stamps the flag on the job when it enqueues it (a fail-closed read); a job without
+  // that stamp reads it here, where an unreadable flag counts as off (warned, never refused).
+  const auth = {
+    ...chainedAuth,
+    serenityV2: typeof metadata.serenityV2 === 'boolean'
+      ? metadata.serenityV2
+      : await requiresCompleteProjectRows(writerContext, metadata.orgId, log),
+  };
   const handoff = createTokenHandoff(metadata);
   const deps = buildChainedMarketDeps({
     workspaceId, callerId, enqueueGeneration: handoff.enqueue,
