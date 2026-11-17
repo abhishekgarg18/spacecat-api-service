@@ -215,9 +215,10 @@ AiVisibilityUnscopedQueryError:
   description: |
     Invalid request (`SerenityErrorResponse`). Besides the route's own validation errors
     (`invalidRequest`), WP 1 (P3, LLMO-9084): an item that sends both `semrushProjectId` and the
-    location pair, or items that use different forms, get `invalidRequest`; more than 50 distinct
-    `semrushProjectId` values get `tooManyTargetProjects`, checked before any project lookup or
-    Semrush call.
+    location pair, items that use different forms, or a `semrushProjectId` that is not 1 to 256
+    ASCII letters, digits, hyphens or underscores, get `invalidRequest`; more than 50 distinct
+    `semrushProjectId` values get `tooManyTargetProjects`. Both are checked before any project
+    lookup or Semrush call.
   headers:
     X-Error:
       $ref: './headers.yaml#/xError'

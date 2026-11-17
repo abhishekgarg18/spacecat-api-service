@@ -46,8 +46,23 @@ import { resolveLocation } from '../locations.js';
 /** The replacement named by the deprecation error of the location-addressed routes. */
 export const PROJECTS_ROUTE = '/v2/orgs/{spaceCatId}/brands/{brandId}/serenity/projects';
 
-/** Upper bound of `serenityProjectId`, as in the contract. */
+/** Upper bound of `serenityProjectId` and of an addressed `semrushProjectId` (the contract). */
 export const MAX_PROJECT_ID_LENGTH = 256;
+
+/**
+ * The characters a `semrushProjectId` may use (Semrush project IDs are UUIDs). An allowlist,
+ * so a value can never carry PostgREST filter syntax (`"`, `,`, `(`, `)`, `\`) into the
+ * `.in()` filter of `findLiveProjectRows`.
+ */
+export const SEMRUSH_PROJECT_ID_PATTERN = new RegExp(`^[A-Za-z0-9_-]{1,${MAX_PROJECT_ID_LENGTH}}$`);
+
+/**
+ * @param {unknown} value
+ * @returns {value is string}
+ */
+export function isSemrushProjectId(value) {
+  return typeof value === 'string' && SEMRUSH_PROJECT_ID_PATTERN.test(value);
+}
 
 /** `idempotency_keys.endpoint` of a project create. */
 export const CREATE_PROJECT_OPERATION_ENDPOINT = 'serenity-create-project';
@@ -132,8 +147,8 @@ function sends(source, field) {
  * pair `geoTargetId` + `languageCode`. Each source is one addressed object: the query, the
  * body, or one item of `prompts[]` / `slices[]`; a source with neither form counts as the
  * location form once another source sends it. A source that sends both forms, a request
- * that mixes `semrushProjectId` with the other form or with neither, and a malformed
- * `semrushProjectId` give `{ error }`.
+ * that mixes `semrushProjectId` with the other form or with neither, and a `semrushProjectId`
+ * outside `SEMRUSH_PROJECT_ID_PATTERN` give `{ error }`, before any lookup.
  * `ids` are the distinct project IDs, lowercased as the mapping table stores them.
  * @param {Array<unknown>} sources
  * @returns {ProjectAddressing}
@@ -149,11 +164,10 @@ export function readProjectAddressing(sources) {
     }
     if (project) {
       const value = /** @type {any} */ (source).semrushProjectId;
-      if (typeof value !== 'string' || !value.trim() || value.trim() !== value
-        || value.length > MAX_PROJECT_ID_LENGTH) {
+      if (!isSemrushProjectId(value)) {
         return {
-          error: `semrushProjectId must be a string of 1 to ${MAX_PROJECT_ID_LENGTH} characters`
-            + ' without surrounding whitespace',
+          error: `semrushProjectId must be a string of 1 to ${MAX_PROJECT_ID_LENGTH} ASCII`
+            + ' letters, digits, hyphens or underscores',
         };
       }
       ids.add(value.toLowerCase());

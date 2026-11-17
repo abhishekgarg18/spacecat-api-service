@@ -26,6 +26,7 @@ const OTHER_WORKSPACE = '23222222-3333-4444-5555-666666666666';
 const SITE = '33333333-4444-5555-6666-777777777777';
 const PROJECT = 'abcdef44-5555-6666-7777-888888888888';
 const OTHER_PROJECT = 'fedcba44-5555-6666-7777-888888888888';
+const ID_MESSAGE = 'semrushProjectId must be a string of 1 to 256 ASCII letters, digits, hyphens or underscores';
 const USER = 'U1@AdobeID';
 
 function projectRow(overrides = {}) {
@@ -466,12 +467,72 @@ describe('SerenityController — routes addressed by semrushProjectId (WP 1 §3.
       const response = await controllerFor(context).updateModels(context);
       expect(response.status, String(value)).to.equal(400);
       // eslint-disable-next-line no-await-in-loop
-      expect((await body(response)).message).to.match(/semrushProjectId must be a string of 1 to 256 characters without surrounding whitespace/);
+      expect((await body(response)).message).to.equal(ID_MESSAGE);
       expect(projectReads()).to.have.length(0);
     }
     queueRows([projectRow({ semrush_project_id: 'p'.repeat(256) })]);
     const context = ctx({ data: { semrushProjectId: 'P'.repeat(256), modelIds: ['m1'] } });
     expect((await controllerFor(context).updateModels(context)).status).to.equal(200);
+  });
+
+  describe('a semrushProjectId outside the allowlist', () => {
+    const FORBIDDEN = ['"', ',', ')', '(', '\\', '.', ':', '*', ' ', '%'];
+
+    const expectRefusedBeforeLookup = async (response, character) => {
+      expect(response.status, character).to.equal(400);
+      expect(await body(response), character).to.deep.equal({
+        error: 'invalidRequest', message: ID_MESSAGE,
+      });
+      expect(projectReads(), character).to.have.length(0);
+      expect(stubs.createSerenityTransport, character).to.not.have.been.called;
+      noHandlerCalled();
+    };
+
+    it('gets 400 invalidRequest with no lookup on a query-addressed route', async () => {
+      for (const character of FORBIDDEN) {
+        calls = [];
+        const context = ctx({ query: { semrushProjectId: `${PROJECT}${character}` } });
+        // eslint-disable-next-line no-await-in-loop
+        await expectRefusedBeforeLookup(await controllerFor(context).listTags(context), character);
+      }
+    });
+
+    it('gets 400 invalidRequest with no lookup on a body-addressed route', async () => {
+      for (const character of FORBIDDEN) {
+        calls = [];
+        const context = ctx({ data: { semrushProjectId: `${PROJECT}${character}`, modelIds: ['m1'] } });
+        // eslint-disable-next-line no-await-in-loop
+        await expectRefusedBeforeLookup(await controllerFor(context).updateModels(context), character);
+      }
+    });
+
+    it('gets 400 invalidRequest with no lookup when one item of a multi-project write has it', async () => {
+      for (const character of FORBIDDEN) {
+        calls = [];
+        const context = ctx({
+          data: {
+            prompts: [
+              { semrushPromptId: 'p1', semrushProjectId: PROJECT },
+              { semrushPromptId: 'p2', semrushProjectId: `${OTHER_PROJECT}${character}` },
+            ],
+          },
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await expectRefusedBeforeLookup(await controllerFor(context).bulkDeletePrompts(context), character);
+      }
+    });
+
+    it('gets 400 invalidRequest with no lookup for a value shaped like a PostgREST filter', async () => {
+      const value = `${OTHER_PROJECT}"),semrush_project_id.neq.("x`;
+      const context = ctx({ data: { slices: [{ semrushProjectId: PROJECT }, { semrushProjectId: value }] } });
+      await expectRefusedBeforeLookup(await controllerFor(context).finalizePrompts(context), value);
+    });
+
+    it('gets 400 invalidRequest with no lookup in the CSV form field', async () => {
+      const context = ctx({ multipartFormData: { file: 'prompt\nhello\n', semrushProjectId: `${PROJECT},x` } });
+      await expectRefusedBeforeLookup(await controllerFor(context).createPrompts(context), 'csv');
+      expect(stubs.acceptPromptImport).to.not.have.been.called;
+    });
   });
 
   it('a serenity_v2 caller without access to the organization gets 403 before the deprecation error', async () => {
@@ -564,6 +625,23 @@ describe('SerenityController — routes addressed by semrushProjectId (WP 1 §3.
       expect(projectReads()).to.have.length(0);
       expect(stubs.createSerenityTransport).to.not.have.been.called;
       noHandlerCalled();
+    });
+
+    it('reads valid IDs of several projects in one .in() query', async () => {
+      queueRows([projectRow(), projectRow({ semrush_project_id: OTHER_PROJECT })]);
+      const context = ctx({
+        data: {
+          prompts: [
+            { semrushPromptId: 'p1', semrushProjectId: PROJECT.toUpperCase() },
+            { semrushPromptId: 'p2', semrushProjectId: OTHER_PROJECT },
+          ],
+        },
+      });
+      const response = await controllerFor(context).bulkDeletePrompts(context);
+      expect(response.status).to.equal(200);
+      expect(projectReads()).to.have.length(1);
+      expect(projectReads()[0].ops).to.deep.include(['in', 'semrush_project_id', [PROJECT, OTHER_PROJECT]]);
+      expect(stubs.handleBulkDeletePromptsSubworkspace).to.have.been.calledOnce;
     });
 
     it('counts distinct projects: the same ID on many items is one target', async () => {

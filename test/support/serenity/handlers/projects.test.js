@@ -26,6 +26,8 @@ import {
   findLiveProjectRow,
   isDefaultProject,
   isProjectIdParam,
+  isSemrushProjectId,
+  SEMRUSH_PROJECT_ID_PATTERN,
   isSiteLinkedToBrand,
   listLiveProjectRows,
   listWorkspaceProjectsById,
@@ -774,6 +776,34 @@ describe('serenity project routes support (WP 1, LLMO-9084)', () => {
       });
       expect(readProjectAddressing([{ semrushProjectId: 'x'.repeat(256) }]))
         .to.have.property('form', 'project');
+    });
+
+    it('refuses a semrushProjectId with any character outside the allowlist', () => {
+      ['"', ',', ')', '(', '\\', '.', '/', ':', '*', ' ', '\n', '\u0000', '%', 'é']
+        .forEach((character) => {
+          [`${PROJECT}${character}x`, `${PROJECT}${character}`, `${character}${PROJECT}`]
+            .forEach((value) => {
+              expect(isSemrushProjectId(value), JSON.stringify(value)).to.equal(false);
+              expect(readProjectAddressing([{ semrushProjectId: value }]), JSON.stringify(value))
+                .to.deep.equal({
+                  error: 'semrushProjectId must be a string of 1 to 256 ASCII letters, digits,'
+                    + ' hyphens or underscores',
+                });
+            });
+        });
+      // A trailing line break must not pass, so the pattern must never gain the `m` flag.
+      [`${PROJECT}\n`, `${PROJECT}\r\n`, `\n${PROJECT}`].forEach((value) => {
+        expect(isSemrushProjectId(value), JSON.stringify(value)).to.equal(false);
+      });
+    });
+
+    it('accepts UUIDs and other IDs of letters, digits, hyphens and underscores', () => {
+      [PROJECT, PROJECT.toUpperCase(), 'proj_us-en', 'x'.repeat(256)].forEach((value) => {
+        expect(isSemrushProjectId(value), value).to.equal(true);
+      });
+      expect(SEMRUSH_PROJECT_ID_PATTERN.flags).to.equal('');
+      expect(readProjectAddressing([{ semrushProjectId: PROJECT.toUpperCase() }]))
+        .to.deep.equal({ form: 'project', ids: [PROJECT] });
     });
 
     it('caps target projects at 50', () => {

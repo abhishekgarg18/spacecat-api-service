@@ -15049,6 +15049,7 @@ SerenityPromptInput:
       type: string
       minLength: 1
       maxLength: 256
+      pattern: '^[A-Za-z0-9_-]+$'
       description: >-
         WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Each item sends exactly one of the two forms; an item with both, or items that use different forms, get 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     text:
@@ -15127,6 +15128,7 @@ SerenityPromptCsvImportRequest:
       type: string
       minLength: 1
       maxLength: 256
+      pattern: '^[A-Za-z0-9_-]+$'
       description: >-
         WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     file:
@@ -15324,6 +15326,7 @@ SerenityFinalizePromptsRequest:
             type: string
             minLength: 1
             maxLength: 256
+            pattern: '^[A-Za-z0-9_-]+$'
             description: >-
               WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Each item sends exactly one of the two forms; an item with both, or items that use different forms, get 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write. A request targets at most 50 distinct projects; more get 400 `tooManyTargetProjects`.
           geoTargetId: { type: integer, minimum: 1 }
@@ -15659,6 +15662,7 @@ SerenityUpdatePromptRequest:
       type: string
       minLength: 1
       maxLength: 256
+      pattern: '^[A-Za-z0-9_-]+$'
       description: >-
         WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     geoTargetId:
@@ -15699,6 +15703,7 @@ SerenityBulkDeletePromptsRequest:
             type: string
             minLength: 1
             maxLength: 256
+            pattern: '^[A-Za-z0-9_-]+$'
             description: >-
               WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Each item sends exactly one of the two forms; an item with both, or items that use different forms, get 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write. A request targets at most 50 distinct projects; more get 400 `tooManyTargetProjects`.
           semrushPromptId: { type: string }
@@ -15762,6 +15767,7 @@ SerenityBulkTagsRequest:
       type: string
       minLength: 1
       maxLength: 256
+      pattern: '^[A-Za-z0-9_-]+$'
       description: >-
         WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     geoTargetId: { type: integer, minimum: 1 }
@@ -17218,6 +17224,7 @@ SerenityUpdateModelsRequest:
       type: string
       minLength: 1
       maxLength: 256
+      pattern: '^[A-Za-z0-9_-]+$'
       description: >-
         WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
     geoTargetId:

@@ -23,9 +23,16 @@ import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 
 import { loadBundledSpec, operationsForTag } from './_lib/openapi-loader.js';
+import { isSemrushProjectId } from '../../src/support/serenity/handlers/projects.js';
 
 const BASE = '/v2/orgs/{spaceCatId}/brands/{brandId}/serenity';
 const PROJECT = '6b0f3c2e-8d1a-4c7e-9a52-3f1d2e4c5b60';
+const SEMRUSH_PROJECT_ID_PATTERN = '^[A-Za-z0-9_-]+$';
+// Accepted and refused alike by the documented schema and by readProjectAddressing.
+const PROJECT_ID_SAMPLES = [
+  PROJECT, PROJECT.toUpperCase(), 'proj_us-en', 'x'.repeat(256), 'x'.repeat(257), '',
+  `${PROJECT}"`, `${PROJECT},x`, `${PROJECT})`, `${PROJECT}\n`, ` ${PROJECT}`, `${PROJECT}.x`, 'é',
+];
 const ORG = '2f9d1c3b-6a4e-4b7d-8c1f-0e2d3c4b5a69';
 const CALLER = 'A1B2C3D4E5F6@AdobeID';
 const OPERATION = '3f6a2b1c-9d8e-4f7a-b6c5-d4e3f2a1b0c9';
@@ -218,6 +225,13 @@ describe('OpenAPI contract — /serenity/projects (WP 1)', () => {
       expect(validate({ geoTargetId: 2840 }), where).to.equal(false);
       expect(validate({}), where).to.equal(false);
       expect(schema.properties.semrushProjectId.maxLength, where).to.equal(256);
+      expect(schema.properties.semrushProjectId.pattern, where)
+        .to.equal(SEMRUSH_PROJECT_ID_PATTERN);
+      const id = ajv.compile(schema.properties.semrushProjectId);
+      PROJECT_ID_SAMPLES.forEach((sample) => {
+        expect(id(sample), `${where} ${JSON.stringify(sample)}`)
+          .to.equal(isSemrushProjectId(sample));
+      });
     });
   });
 
@@ -246,7 +260,14 @@ describe('OpenAPI contract — /serenity/projects (WP 1)', () => {
     ]);
     withQuery.forEach(({ method, path, operation }) => {
       const param = operation.parameters.find((p) => p.name === 'semrushProjectId');
-      expect(param.schema, `${method} ${path}`).to.include({ minLength: 1, maxLength: 256 });
+      expect(param.schema, `${method} ${path}`).to.include({
+        minLength: 1, maxLength: 256, pattern: SEMRUSH_PROJECT_ID_PATTERN,
+      });
+      const id = ajv.compile(param.schema);
+      PROJECT_ID_SAMPLES.forEach((sample) => {
+        expect(id(sample), `${method} ${path} ${JSON.stringify(sample)}`)
+          .to.equal(isSemrushProjectId(sample));
+      });
     });
   });
 

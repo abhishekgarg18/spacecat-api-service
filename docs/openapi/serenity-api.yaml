@@ -572,7 +572,7 @@ v2-serenity-prompts:
         required: false
         description: >-
           WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
-        schema: { type: string, minLength: 1, maxLength: 256 }
+        schema: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_-]+$' }
       - name: geoTargetId
         in: query
         required: false
@@ -2407,7 +2407,7 @@ v2-serenity-tags:
         required: false
         description: >-
           WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
-        schema: { type: string, minLength: 1, maxLength: 256 }
+        schema: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_-]+$' }
       - name: geoTargetId
         in: query
         required: false
@@ -2562,6 +2562,7 @@ v2-serenity-tags:
                 type: string
                 minLength: 1
                 maxLength: 256
+                pattern: '^[A-Za-z0-9_-]+$'
                 description: >-
                   WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
               type:
@@ -2752,7 +2753,7 @@ v2-serenity-tag-search:
         required: false
         description: >-
           WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
-        schema: { type: string, minLength: 1, maxLength: 256 }
+        schema: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_-]+$' }
       - name: geoTargetId
         in: query
         required: false
@@ -2906,6 +2907,7 @@ v2-serenity-tag-by-id:
                 type: string
                 minLength: 1
                 maxLength: 256
+                pattern: '^[A-Za-z0-9_-]+$'
                 description: >-
                   WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
               name:
@@ -3050,7 +3052,7 @@ v2-serenity-tag-by-id:
         required: false
         description: >-
           WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
-        schema: { type: string, minLength: 1, maxLength: 256 }
+        schema: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_-]+$' }
       - name: geoTargetId
         in: query
         required: false
@@ -3130,7 +3132,7 @@ v2-serenity-tag-impact:
         required: false
         description: >-
           WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Required for organizations on `serenity_v2`, which get 410 `locationRouteDeprecated` for the location pair. Send exactly one of the two forms; a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
-        schema: { type: string, minLength: 1, maxLength: 256 }
+        schema: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_-]+$' }
       - name: geoTargetId
         in: query
         required: false
@@ -3472,7 +3474,7 @@ v2-serenity-models:
         required: false
         description: >-
           WP 1 (P3, LLMO-9084). The project, by Semrush project ID, instead of `geoTargetId` + `languageCode`. Organizations on `serenity_v2` name a project only this way and get 410 `locationRouteDeprecated` for the location pair; without either form every organization gets the workspace catalog. Optional; send at most one of the two forms, a request with both gets 400 `invalidRequest`. A value that is not a live project of the path brand (a project of another organization or brand, a deleted or an unknown project) gets the same 404 `projectNotFound`, without a Semrush call or a write.
-        schema: { type: string, minLength: 1, maxLength: 256 }
+        schema: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_-]+$' }
       - name: geoTargetId
         in: query
         required: false
