@@ -75,3 +75,34 @@ describe('Geo experiment publishing authority', () => {
     });
   });
 });
+
+describe('Geo experiment deployment requester', () => {
+  const path = `/sites/${MARKET_SITE_1_ID}/geo-experiments/${GEO_EXP_PUBLISHING_SCOPE_ID}`;
+  const deploymentRequestedBy = 'requester@example.com';
+
+  before(async () => {
+    await resetPostgres();
+    await seedGeoExperimentPublishingScopeFixture(BRAND_1_ID, { deploymentRequestedBy });
+  });
+  after(resetPostgres);
+
+  it('retains the authenticated requester across a metadata replacement and reload', async () => {
+    const response = await ctx.httpClient.user.patch(path, { metadata: { note: 'updated' } });
+    expect(response.status).to.equal(200);
+    expect(response.body.metadata).to.deep.equal({ note: 'updated', deploymentRequestedBy });
+    const stored = await ctx.httpClient.user.get(path);
+    expect(stored.status).to.equal(200);
+    expect(stored.body.metadata).to.deep.equal(response.body.metadata);
+  });
+
+  it('rejects requester impersonation without persisting other changes', async () => {
+    const before = await ctx.httpClient.user.get(path);
+    const response = await ctx.httpClient.user.patch(path, {
+      name: 'Must not change',
+      metadata: { deploymentRequestedBy: 'spoofed@example.com' },
+    });
+    expect(response.status).to.equal(400);
+    const stored = await ctx.httpClient.user.get(path);
+    expect(stored.body).to.deep.equal(before.body);
+  });
+});

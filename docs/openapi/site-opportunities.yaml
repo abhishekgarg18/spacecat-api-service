@@ -682,6 +682,9 @@ site-opportunity-suggestions-edge-deploy:
       uploads prompts to S3, submits a pre-analysis schedule to DRS, creates an
       AsyncJob for tracking, and returns a 207 Multi-Status with experiment details.
       The experiment proceeds through: pre-analysis -> edge deploy -> post-analysis.
+      The authenticated requester's email is retained in server-managed experiment metadata
+      `deploymentRequestedBy` for S3 deployment attribution. Without an email, this metadata
+      field is omitted. Later metadata patches cannot change this identity.
 
       Async mode evaluates ChatGPT Paid eligibility before creating the experiment.
       When eligibility requires caller workspace proof for a v2 Semrush brand, supply
@@ -961,7 +964,9 @@ site-geo-experiments:
                 description: The suggestions being published (required); their pages are tracked.
               metadata:
                 type: object
-                description: Optional free-form metadata attached to the experiment.
+                description: |
+                  Optional free-form metadata attached to the experiment. `deploymentRequestedBy`
+                  is assigned by the server from the authenticated identity, not caller metadata.
                 additionalProperties: true
     responses:
       '201':

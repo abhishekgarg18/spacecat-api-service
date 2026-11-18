@@ -10849,11 +10849,16 @@ describe('Suggestions Controller', () => {
       await suggestionsController.deploySuggestionToEdge({
         ...context,
         params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
-        data: { suggestionIds: [SUGGESTION_IDS[0]] },
+        data: {
+          suggestionIds: [SUGGESTION_IDS[0]],
+          metadata: { deploymentRequestedBy: 'spoofed@example.com' },
+        },
         env: asyncExperimentEnv,
       });
 
       expect(edgeSuggestions[0].setUpdatedBy.calledWith('owner@example.com')).to.equal(true);
+      const created = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
+      expect(created.metadata.deploymentRequestedBy).to.equal('owner@example.com');
     });
 
     it('uses fallback updatedBy in async deploy flow when profile email is missing', async () => {
@@ -10867,6 +10872,8 @@ describe('Suggestions Controller', () => {
       });
 
       expect(edgeSuggestions[0].setUpdatedBy.calledWith('geo-experiment')).to.equal(true);
+      const created = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
+      expect(created.metadata).not.to.have.property('deploymentRequestedBy');
     });
 
     it('includes failedSuggestions in response when some are invalid', async () => {
@@ -12743,12 +12750,15 @@ describe('Suggestions Controller', () => {
               extension: { enabled: true },
               scheduleConfig: { post: { providerIds: ['openai_web_search'] } },
               isDemo: false,
+              deploymentRequestedBy: 'spoofed@example.com',
             },
           },
         );
         expect(response.status).to.equal(201);
         const args = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
         expect(args.metadata.issues).to.deep.equal(['x']);
+        expect(args.metadata.deploymentRequestedBy)
+          .to.equal(context.attributes.authInfo.profile.email);
         ['urls', 'highImpactSuggestionIds', 'oaeValidationJobs', 'chatgptPaidEligibility', 'extension', 'scheduleConfig']
           .forEach((key) => expect(args.metadata).to.not.have.property(key));
         // deployedUrls is the engine's own key: re-derived from the suggestions, never the caller's.
@@ -12756,6 +12766,24 @@ describe('Suggestions Controller', () => {
         expect(args.metadata.isDemo).to.be.true;
         expect(args.type).to.equal(OAS_TYPE);
       });
+
+      for (const profile of [null, {}, { email: '' }]) {
+        it(`omits the deployment requester without an email (${JSON.stringify(profile)})`, async () => {
+          context.attributes.authInfo.profile = profile;
+          const response = await runOas(
+            { s3Client: { send: putStub }, s3Bucket: 'b', PutObjectCommand: StubPutObjectCommand },
+            {
+              type: OAS_TYPE,
+              opportunityId: OPPORTUNITY_ID,
+              suggestionIds: [SUGGESTION_IDS[0]],
+              metadata: { deploymentRequestedBy: 'spoofed@example.com' },
+            },
+          );
+          expect(response.status).to.equal(201);
+          const args = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
+          expect(args.metadata).not.to.have.property('deploymentRequestedBy');
+        });
+      }
 
       it('returns 500 when creation yields no id', async () => {
         mockSuggestionDataAccess.GeoExperiment.create = sandbox.stub().resolves({});
@@ -14424,6 +14452,69 @@ describe('Suggestions Controller', () => {
       expect(mockGeoExperiment.save.calledOnce).to.be.true;
     });
 
+    it('preserves the deployment requester when replacing other metadata', async () => {
+      mockGeoExperiment.getMetadata = () => ({
+        deploymentRequestedBy: 'owner@example.com',
+        oldKey: true,
+      });
+      const metadata = { key: 'value' };
+      const response = await suggestionsController.patchGeoExperiment({
+        ...context,
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+        data: { metadata },
+      });
+      expect(response.status).to.equal(200);
+      expect(mockGeoExperiment.setMetadata).to.have.been.calledWithExactly({
+        key: 'value', deploymentRequestedBy: 'owner@example.com',
+      });
+      expect(metadata).to.deep.equal({ key: 'value' });
+      expect(mockGeoExperiment.save).to.have.been.calledOnce;
+    });
+
+    it('accepts unchanged server-managed identity in a full metadata patch', async () => {
+      const metadata = { deploymentRequestedBy: 'owner@example.com', key: 'value' };
+      mockGeoExperiment.getMetadata = () => ({ deploymentRequestedBy: 'owner@example.com' });
+      const response = await suggestionsController.patchGeoExperiment({
+        ...context,
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+        data: { metadata },
+      });
+      expect(response.status).to.equal(200);
+      expect(mockGeoExperiment.setMetadata).to.have.been.calledWithExactly(metadata);
+      expect(mockGeoExperiment.save).to.have.been.calledOnce;
+    });
+
+    for (const existing of [null, { deploymentRequestedBy: 'owner@example.com' }]) {
+      it(`rejects a spoofed deployment requester with existing metadata ${JSON.stringify(existing)}`, async () => {
+        mockGeoExperiment.getMetadata = () => existing;
+        const response = await suggestionsController.patchGeoExperiment({
+          ...context,
+          params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+          data: {
+            name: 'Must not change',
+            metadata: { deploymentRequestedBy: 'spoofed@example.com' },
+          },
+        });
+        expect(response.status).to.equal(400);
+        expect(mockGeoExperiment.setName).not.to.have.been.called;
+        expect(mockGeoExperiment.setMetadata).not.to.have.been.called;
+        expect(mockGeoExperiment.save).not.to.have.been.called;
+      });
+    }
+
+    for (const metadata of [null, 'invalid', []]) {
+      it(`rejects invalid metadata ${JSON.stringify(metadata)} before changing fields`, async () => {
+        const response = await suggestionsController.patchGeoExperiment({
+          ...context,
+          params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+          data: { name: 'Must not change', metadata },
+        });
+        expect(response.status).to.equal(400);
+        expect(mockGeoExperiment.setName).not.to.have.been.called;
+        expect(mockGeoExperiment.save).not.to.have.been.called;
+      });
+    }
+
     it('patches insightsLocation and saves', async () => {
       const insightsLocation = `geo-experiments/${GEO_EXP_ID}/insights.json`;
       const response = await suggestionsController.patchGeoExperiment({
@@ -15292,6 +15383,7 @@ describe('Suggestions Controller', () => {
       const [, , rollbackSuggestionsArg, rollbackOptionsArg] = rollbackStub.firstCall.args;
       expect(rollbackSuggestionsArg).to.deep.equal([secondCallSuggestion]);
       expect(rollbackOptionsArg.allSuggestions).to.deep.equal([secondCallSuggestion]);
+      expect(rollbackOptionsArg.updatedBy).to.equal(context.attributes.authInfo.profile.email);
       expect(disableScheduleStub).to.have.been.calledWith(SITE_ID, 'post-sched-1');
       expect(disableScheduleStub).to.have.been.calledWith(SITE_ID, 'pre-sched-1');
       const body = await response.json();

@@ -305,6 +305,7 @@ const ENGINE_OWNED_METADATA_KEYS = [
   OAS_DEPLOYED_URLS_KEY, OAS_SNAPSHOTS_LOCATION_KEY, 'publishCheck', 'postWindow', 'isDemo',
   // Edge-deploy / engine state the engine reads (`urls` is also fetched by the cache-warming cron).
   'urls', 'highImpactSuggestionIds', 'oaeValidationJobs', 'extension', 'delayed',
+  'deploymentRequestedBy',
   CHATGPT_PAID_ELIGIBILITY_METADATA_KEY,
   // Schedule config is DRS/edge-deploy state (platforms, providers); never accepted from a caller.
   GeoExperimentModel.METADATA_KEYS.SCHEDULE_CONFIG,
@@ -3029,7 +3030,9 @@ function SuggestionsController(ctx, sqs, env) {
           ...domainWideSuggestions.map(({ suggestion }) => suggestion),
           ...pathSuggestions.map(({ suggestion }) => suggestion),
         ];
-        const metadataBase = {};
+        const metadataBase = {
+          ...(profile?.email ? { deploymentRequestedBy: profile.email } : {}),
+        };
 
         const highImpactIds = context.data?.metadata?.highImpactSuggestionIds;
         const hasHighImpactIds = Array.isArray(highImpactIds) && highImpactIds.length > 0;
@@ -3522,7 +3525,10 @@ function SuggestionsController(ctx, sqs, env) {
 
     const profile = context.attributes?.authInfo?.profile;
     const geoExperimentId = crypto.randomUUID();
-    const experimentMetadata = { ...callerMetadata };
+    const experimentMetadata = {
+      ...callerMetadata,
+      ...(profile?.email ? { deploymentRequestedBy: profile.email } : {}),
+    };
 
     // Demo sites (IME_DEMO_SITES) have no real GSC/Semrush data; flag the experiment so the engine
     // fills in sample metrics. Driven only by the env allow-list, never by the caller (the key is
@@ -4031,6 +4037,17 @@ function SuggestionsController(ctx, sqs, env) {
       return notFound('GeoExperiment not found');
     }
 
+    const deploymentRequestedBy = geoExperiment.getMetadata()?.deploymentRequestedBy;
+    if (requestBody.metadata !== undefined) {
+      if (!isObject(requestBody.metadata)) {
+        return badRequest('metadata must be an object');
+      }
+      if (Object.hasOwn(requestBody.metadata, 'deploymentRequestedBy')
+        && requestBody.metadata.deploymentRequestedBy !== deploymentRequestedBy) {
+        return badRequest('deploymentRequestedBy is managed by the server');
+      }
+    }
+
     const PATCHABLE_FIELDS = [
       { key: 'name', setter: 'setName' },
       { key: 'status', setter: 'setStatus' },
@@ -4053,7 +4070,10 @@ function SuggestionsController(ctx, sqs, env) {
     let updates = false;
     for (const { key, setter } of PATCHABLE_FIELDS) {
       if (requestBody[key] !== undefined) {
-        geoExperiment[setter](requestBody[key]);
+        const value = key === 'metadata' && deploymentRequestedBy !== undefined
+          ? { ...requestBody[key], deploymentRequestedBy }
+          : requestBody[key];
+        geoExperiment[setter](value);
         updates = true;
       }
     }

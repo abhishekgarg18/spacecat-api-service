@@ -499,7 +499,7 @@ export async function seedGeoExperimentFixture() {
   await insertRows('geo_experiments', geoExperiments);
 }
 
-export async function seedGeoExperimentPublishingScopeFixture(brandId = BRAND_1_ID) {
+export async function seedGeoExperimentPublishingScopeFixture(brandId = BRAND_1_ID, metadata = {}) {
   await insertRows('geo_experiments', [{
     ...geoExperiments[0],
     id: GEO_EXP_PUBLISHING_SCOPE_ID,
@@ -508,7 +508,7 @@ export async function seedGeoExperimentPublishingScopeFixture(brandId = BRAND_1_
     prompts_location: null,
     insights_location: null,
     insights_list: [],
-    metadata: { brandId },
+    metadata: { ...metadata, brandId },
   }]);
 }
 
