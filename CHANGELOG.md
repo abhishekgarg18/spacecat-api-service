@@ -1,3 +1,10 @@
+## [1.968.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.3...v1.968.4) (2026-11-18)
+
+
+### Bug Fixes
+
+* **market-discovery:** correct event evidence and sentiment (LLMO-9888) ([#551](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/551)) ([ff9945f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ff9945f78d4bd378b27bcfa0b8045e6cb2b0f085)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 ## [1.968.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.2...v1.968.3) (2026-11-18)
 
 
