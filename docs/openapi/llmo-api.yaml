@@ -7018,7 +7018,7 @@ llmo-referral-traffic-has-data:
       `availableSources` lists sources with data from 35 days before today's UTC
       date through today first, followed by sources with only older data within
       the 420-day window. Within each tier, sources follow resolution priority
-      (`adobe_analytics` > `cja` > `ga4` > `cdn` > `optel`). `activeSource`
+      (`adobe_analytics` > `cja` > `ga4` > `optel` > `cdn`). `activeSource`
       is the first entry, or null when no source has data. The 35-day window
       covers the four complete local ISO weeks shown by the UI across timezones
       and week rollovers, including the timezone boundary, as well as default

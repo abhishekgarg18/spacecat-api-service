@@ -19028,17 +19028,17 @@ ReferralTrafficHasData:
         today (UTC, inclusive) are listed first, followed by sources with only
         older data within 420 days of today. Future-dated rows are excluded.
         Within each tier, sources follow resolution-priority order
-        (`adobe_analytics` > `cja` > `ga4` > `cdn` > `optel`). Configured rotated
+        (`adobe_analytics` > `cja` > `ga4` > `optel` > `cdn`). Configured rotated
         demo sites use an unbounded existence check and resolution-priority order.
         The ARRAY order — not the `enum` order, which is an unordered set — is
         the contract.
       items:
         type: string
-        enum: [adobe_analytics, cja, ga4, cdn, optel]
+        enum: [adobe_analytics, cja, ga4, optel, cdn]
       example: ['adobe_analytics', 'cdn']
     activeSource:
       type: [string, 'null']
-      enum: [adobe_analytics, cja, ga4, cdn, optel, null]
+      enum: [adobe_analytics, cja, ga4, optel, cdn, null]
       description: The first entry in `availableSources` (recent sources before historical-only sources, ordered by priority within each tier), or null when none.
       example: adobe_analytics
   required:
