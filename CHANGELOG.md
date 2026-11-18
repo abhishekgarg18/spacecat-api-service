@@ -1,3 +1,15 @@
+# [1.969.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.4...v1.969.0) (2026-11-18)
+
+
+### Bug Fixes
+
+* **brands:** don't stamp a section edit when a person dismisses a suggestion | LLMO-10011 ([#559](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/559)) ([24b4721](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/24b4721bd21bab3759e9bf63b18262fe63763e03))
+
+
+### Features
+
+* **geo-experiments:** performance report read model and URL results (LLMO-9751) ([#530](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/530)) ([25321e3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/25321e347d3b05feae2426ee912b5816078b863c)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.968.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.3...v1.968.4) (2026-11-18)
 
 
