@@ -123,6 +123,7 @@ describe('LlmoController', () => {
   let callCdnRoutingApiStub;
   let getImsTokenFromPromiseTokenStub;
   let edgeRoutingAuthReal;
+  let callMystiqueFactStatusStub;
   let detectCdnForDomainStub;
   let authorizeEdgeCdnRoutingStub;
 
@@ -315,6 +316,9 @@ describe('LlmoController', () => {
       '../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
+      '../../../src/controllers/llmo/mystique-fact-status-client.js': {
+        callMystiqueFactStatus: (...args) => callMystiqueFactStatusStub(...args),
+      },
       '../../../src/support/opportunity-workspace-notifications.js': {
         notifyStrategyChanges: (...args) => notifyStrategyChangesStub(...args),
       },
@@ -420,6 +424,9 @@ describe('LlmoController', () => {
       '../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
+      '../../../src/controllers/llmo/mystique-fact-status-client.js': {
+        callMystiqueFactStatus: (...args) => callMystiqueFactStatusStub(...args),
+      },
       '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: {
           createFrom: () => mockTokowakaClient,
@@ -468,6 +475,9 @@ describe('LlmoController', () => {
       '../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
+      '../../../src/controllers/llmo/mystique-fact-status-client.js': {
+        callMystiqueFactStatus: (...args) => callMystiqueFactStatusStub(...args),
+      },
       '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: {
           createFrom: () => mockTokowakaClient,
@@ -512,6 +522,9 @@ describe('LlmoController', () => {
       '../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
+      '../../../src/controllers/llmo/mystique-fact-status-client.js': {
+        callMystiqueFactStatus: (...args) => callMystiqueFactStatusStub(...args),
+      },
       '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: {
           createFrom: () => mockTokowakaClient,
@@ -540,6 +553,7 @@ describe('LlmoController', () => {
     updateModifiedByDetailsStub.resetHistory();
     postLlmoAlertStub.resetHistory();
     postSlackMessageStub.resetHistory();
+    callMystiqueFactStatusStub = sinon.stub().resolves({ status: 'ready', lastComputedAt: '2026-11-17T00:00:00Z' });
     updateModifiedByDetailsStub.callsFake((config) => ({
       newConfig: config,
       stats: {
@@ -5003,6 +5017,9 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/real-cutover-decision-relay.js': {
           callMystiqueRealCutoverDecision: relayStub,
         },
+        '../../../src/controllers/llmo/mystique-fact-status-client.js': {
+          callMystiqueFactStatus: (...args) => callMystiqueFactStatusStub(...args),
+        },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
         ...getCommonMocks(),
       });
@@ -5468,6 +5485,63 @@ describe('LlmoController', () => {
         expect(result.status).to.equal(200);
         const callArg = stub.firstCall.args[0];
         expect(callArg.sharepointPath).to.include('/strategic-recommendations/strategic-recommendations-template.xlsx');
+      });
+
+      it('rejects a semrush dismiss with a retryable 503 (neither DRS nor relay) when Mystique fact status is unavailable', async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        wireFrom();
+        callMystiqueFactStatusStub.rejects(new Error('Mystique fact-status check failed with status 503'));
+        const { subjectController, stub, relayStub } = await buildControllerWithSheetWriteStub(
+          async () => { throw new Error('patchSheetRows must not be called'); },
+          async () => { throw new Error('the Mystique relay must not be called'); },
+        );
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: {
+            brandId: TEST_BRAND_ID,
+            sheet: 'shared-Semrush',
+            match: { topic_id: '111', market_key: 'us' },
+            values: { deleted: 'ignored' },
+          },
+        });
+        expect(result.status).to.equal(503);
+        expect((await result.json()).message).to.match(/semrush fact status is temporarily unavailable/);
+        expect(stub).to.not.have.been.called;
+        expect(relayStub).to.not.have.been.called;
+      });
+
+      [
+        ['no_fact_computed', /semrush data has not been computed for this brand yet/],
+        ['stale_fact', /semrush data for this brand is stale/],
+      ].forEach(([factStatus, messagePattern]) => {
+        it(`rejects a semrush dismiss with 409 (neither DRS nor relay) when the Mystique fact is ${factStatus}`, async () => {
+          featureFlagRows = [{
+            id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+          }];
+          wireFrom();
+          callMystiqueFactStatusStub.resolves({ status: factStatus, lastComputedAt: null });
+          const { subjectController, stub, relayStub } = await buildControllerWithSheetWriteStub(
+            async () => { throw new Error('patchSheetRows must not be called'); },
+            async () => { throw new Error('the Mystique relay must not be called'); },
+          );
+          const result = await subjectController.patchLlmoDataRow({
+            ...mockContext,
+            params: baseParams,
+            data: {
+              brandId: TEST_BRAND_ID,
+              sheet: 'shared-Semrush',
+              match: { topic_id: '111', market_key: 'us' },
+              values: { deleted: 'ignored' },
+            },
+          });
+          expect(result.status).to.equal(409);
+          expect((await result.json()).message).to.match(messagePattern);
+          expect(stub).to.not.have.been.called;
+          expect(relayStub).to.not.have.been.called;
+        });
       });
 
       it('relays a citation_attempt dismiss to its own Mystique locked decision-write endpoint when ready', async () => {
@@ -11389,6 +11463,61 @@ describe('LlmoController', () => {
       const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
 
       expect(await result.json()).to.deep.equal({ dataSource: 'mystique', readiness: { status: 'ready' } });
+      expect(callMystiqueFactStatusStub).to.have.been.calledWith(mockContext, TEST_SITE_ID, 'semrush', TEST_BRAND_ID);
+    });
+
+    it('is not ready with reason no_fact_computed when the flag is on and the brand resolves but no fact exists yet', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      wireFrom();
+      callMystiqueFactStatusStub.resolves({ status: 'no_fact_computed', lastComputedAt: null });
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({
+        dataSource: 'mystique',
+        readiness: { status: 'not_ready', reason: 'no_fact_computed' },
+      });
+    });
+
+    it('is not ready with reason stale_fact when a fact exists but is older than the staleness window', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      wireFrom();
+      callMystiqueFactStatusStub.resolves({ status: 'stale_fact', lastComputedAt: '2026-01-01T00:00:00Z' });
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({
+        dataSource: 'mystique',
+        readiness: { status: 'not_ready', reason: 'stale_fact' },
+      });
+    });
+
+    it('reports mystique/not_ready/fact_status_unavailable (not drs) when the Mystique fact-status check itself throws', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_semrush_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      wireFrom();
+      callMystiqueFactStatusStub.rejects(new Error('Mystique fact-status check failed with status 503'));
+
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(await result.json()).to.deep.equal({
+        dataSource: 'mystique',
+        readiness: { status: 'not_ready', reason: 'fact_status_unavailable' },
+      });
+      expect(mockLog.error).to.have.been.calledWithMatch(/\[fact-status\].*503/);
+    });
+
+    it('does not call the Mystique fact-status check on the unaffected drs path (flag off)', async () => {
+      const result = await controller.getSemrushMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+      expect(callMystiqueFactStatusStub).to.not.have.been.called;
     });
 
     it('respects a brand-level override of the org-level flag', async () => {

@@ -135,6 +135,7 @@ import {
   handleGscAdminRefreshStatus,
 } from './gsc-admin-refresh.js';
 import { callMystiqueRealCutoverDecision } from './real-cutover-decision-relay.js';
+import { callMystiqueFactStatus } from './mystique-fact-status-client.js';
 import {
   handleBrandClaimsDismissalAction,
   handleBrandClaimsDismissals,
@@ -3166,8 +3167,8 @@ function LlmoController(ctx) {
   // `listSiteIdsForBrands` resolution applies unchanged. `missing_data_folder`
   // is not reachable here for the same reason as GSC: `getSiteAndValidateLlmo`
   // already requires `llmoConfig.dataFolder` before this handler runs.
-  // `no_fact_computed` / `stale_fact` are not implemented here either, same
-  // follow-up gap as GSC.
+  // Unlike GSC, `no_fact_computed` / `stale_fact` ARE implemented here, via
+  // Mystique's fact-status endpoint (see callMystiqueFactStatus below).
   const getSemrushMystiqueDataSourceStatus = async (context) => {
     const { log } = context;
     const { siteId } = context.params;
@@ -3230,6 +3231,24 @@ function LlmoController(ctx) {
       }
       if (siteIdsForBrand.size > 1) {
         return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      }
+
+      // Flag + brand resolution alone is NOT evidence a real fact exists -- a brand can be
+      // cold-provisioned (flag on, brand resolves) with zero facts if its first scan never
+      // ran or returned skipped_no_goals (found 2026-11-18, a live false-"ready" incident).
+      // A fact-status failure (network, IMS, timeout, non-200) is NOT evidence the brand
+      // is on DRS: the brand is cut over, so reporting `drs` would send its dismiss/approve
+      // writes to a DRS workbook nothing reads. Report it as unavailable instead, which
+      // resolveSheetWriteTarget turns into a retryable rejection.
+      let factStatus;
+      try {
+        factStatus = await callMystiqueFactStatus(context, siteId, 'semrush', brandId);
+      } catch (error) {
+        log.error(`[fact-status] semrush fact-status unavailable for site ${siteId}, brand ${brandId}: ${error.message}`);
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'fact_status_unavailable' } });
+      }
+      if (factStatus.status !== 'ready') {
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: factStatus.status } });
       }
 
       return ok({ dataSource: 'mystique', readiness: { status: 'ready' } });
@@ -3377,6 +3396,15 @@ function LlmoController(ctx) {
     },
   };
 
+  // Readiness reasons under which a cut-over brand's dismiss/approve write must be
+  // rejected rather than routed to DRS: the brand's active data source is Mystique,
+  // so a DRS write would be acknowledged and then never read.
+  const FACT_STATUS_WRITE_REJECTIONS = {
+    fact_status_unavailable: { status: 503, message: 'fact status is temporarily unavailable; retry the write later' },
+    no_fact_computed: { status: 409, message: 'data has not been computed for this brand yet; the write cannot be applied' },
+    stale_fact: { status: 409, message: 'data for this brand is stale; the write cannot be applied until it is refreshed' },
+  };
+
   // Resolves where a PATCH /row write should actually land: the caller-requested
   // DRS path, unless every entry in `updates` targets a single sheet owned by a
   // pipeline that is confirmed cut over to Mystique for this site -- in which case
@@ -3425,6 +3453,20 @@ function LlmoController(ctx) {
       // dismiss/approve write is lost or misdirected.
       writeContext.log.error(`Error resolving Mystique cutover status for ${mystiqueTarget.pipeline} write-back, site ${writeContext.params.siteId}: ${error.message}`);
       return drsTarget;
+    }
+    const factStatusRejection = status.dataSource === 'mystique'
+      ? FACT_STATUS_WRITE_REJECTIONS[status.readiness?.reason]
+      : undefined;
+    if (factStatusRejection) {
+      // Cut over to Mystique, but its prompt fact is unreadable, missing, or stale.
+      // Routing to DRS would acknowledge a write that never reaches the active data
+      // source, so reject instead of changing the persistence destination.
+      return {
+        error: createResponse(
+          { message: `Mystique ${mystiqueTarget.pipeline} ${factStatusRejection.message}` },
+          factStatusRejection.status,
+        ),
+      };
     }
     if (status.dataSource !== 'mystique' || status.readiness?.status !== 'ready') {
       return drsTarget;

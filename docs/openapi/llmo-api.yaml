@@ -9058,14 +9058,20 @@ llmo-semrush-data-source-status:
       Resolves whether this site's brand has been cut over from DRS to Mystique for the
       semrush strategic-recommendations prompt-generation pipeline (mysticat-architecture
       products/llmo/mystique-drs-ui-source-cutover.md). Fails closed to
-      `{dataSource: 'drs', readiness: null}` on any error -- a status-check failure must
-      never be the reason the real Prompt Strategy page goes blank. Mirrors the GSC
-      endpoint's contract exactly, under its own independent flag
-      (`mystique_semrush_data_source_enabled`).
+      `{dataSource: 'drs', readiness: null}` on errors resolving the flag, brand, or
+      brand sites -- a status-check failure must never be the reason the real Prompt
+      Strategy page goes blank. Unlike the GSC endpoint, a cut-over brand is only
+      reported `ready` once Mystique's fact-status endpoint confirms a fresh prompt
+      fact: a missing or stale fact is reported `not_ready` with reason
+      `no_fact_computed` / `stale_fact`, and a failed fact-status check is reported
+      `not_ready` with reason `fact_status_unavailable` (not DRS). In those three
+      states the brand's semrush dismiss/approve writes are rejected (409, or a
+      retryable 503 for `fact_status_unavailable`) instead of being routed to DRS.
+      Gated by its own independent flag (`mystique_semrush_data_source_enabled`).
     operationId: getSemrushMystiqueDataSourceStatus
     responses:
       '200':
-        description: Data-source status resolved (fails closed to drs on any internal error; never a 5xx for that reason).
+        description: Data-source status resolved (fails closed to drs or reports not_ready on an internal error; never a 5xx for that reason).
         content:
           application/json:
             schema:
