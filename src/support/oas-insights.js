@@ -12,7 +12,7 @@
 
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { GeoExperiment } from '@adobe-aem-sites/spacecat-shared-data-access';
-import { getInsightsEntries } from './geo-experiment-helper.js';
+import { getInsightsEntries, isKeyUnderPrefix } from './geo-experiment-helper.js';
 
 /*
  * Optimize-at-source (OAS) insights.
@@ -184,24 +184,27 @@ export function isImeDemoSite(env, siteId) {
 }
 
 /**
- * Every insights document of an OAS experiment (the baseline, then each post day), ordered by day,
- * so a reader can take the latest by `day`. Documents that cannot be read are skipped.
+ * Every insights document of an OAS experiment, with whether any read failed. The documents are
+ * in window order (`getInsightsEntries` sorts the entries), so the baseline comes first and then
+ * each post day. A missing document is not a failure (a snapshot may not be written yet); any
+ * other read or parse error is.
  *
  * @param {object} context - request context (s3, log)
  * @param {object} geoExperiment
- * @returns {Promise<object[]>}
+ * @returns {Promise<{ docs: object[], failed: boolean }>}
  */
-export async function loadOasInsights(context, geoExperiment) {
+export async function readOasInsights(context, geoExperiment) {
   const { s3, log } = context;
   const bucket = s3?.s3Bucket;
   if (!s3?.s3Client || !s3?.GetObjectCommand || !hasText(bucket)) {
-    return [];
+    return { docs: [], failed: true };
   }
   // Read only this site's own folder: `insightsList` is stored data, so never follow a location
   // outside the site's prefix into the shared bucket.
   const sitePrefix = `geo-experiments/${geoExperiment.getSiteId()}/`;
   const entries = getInsightsEntries(geoExperiment)
-    .filter((entry) => typeof entry.location === 'string' && entry.location.startsWith(sitePrefix));
+    .filter((entry) => isKeyUnderPrefix(entry.location, [sitePrefix]));
+  let failed = false;
   const docs = await Promise.all(entries.map(async (entry) => {
     try {
       const response = await s3.s3Client.send(
@@ -209,9 +212,26 @@ export async function loadOasInsights(context, geoExperiment) {
       );
       return JSON.parse(await response.Body.transformToString());
     } catch (e) {
-      log.info(`[geo-experiment] Could not read insights ${entry.location}: ${e.message}`);
+      if (['NoSuchKey', 'NotFound'].includes(e?.name)) {
+        log.info(`[geo-experiment] Insights ${entry.location} not written yet: ${e.message}`);
+      } else {
+        failed = true;
+        log.warn(`[geo-experiment] Could not read insights ${entry.location}: ${e.message}`);
+      }
       return null;
     }
   }));
-  return docs.filter(Boolean);
+  return { docs: docs.filter(Boolean), failed };
+}
+
+/**
+ * Every insights document of an OAS experiment, in window order (`getInsightsEntries` sorts the
+ * entries): the baseline, then each post day. Documents that cannot be read are skipped.
+ *
+ * @param {object} context - request context (s3, log)
+ * @param {object} geoExperiment
+ * @returns {Promise<object[]>}
+ */
+export async function loadOasInsights(context, geoExperiment) {
+  return (await readOasInsights(context, geoExperiment)).docs;
 }

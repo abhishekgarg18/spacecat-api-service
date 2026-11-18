@@ -30453,3 +30453,333 @@ MystiqueDataSourceStatus:
                 a client must treat an unrecognized reason the same as multi_site_brand
                 (not ready, no further detail).
         - type: 'null'
+
+GeoExperimentUrlResults:
+  type: object
+  description: Per-URL results of a geo experiment (`GET .../results/urls`).
+  required:
+    - geoExperimentId
+    - status
+    - phase
+    - window
+    - type
+    - source
+    - dataSource
+    - platform
+    - counts
+    - total
+    - offset
+    - limit
+    - rows
+  properties:
+    geoExperimentId:
+      type: string
+      format: uuid
+    status:
+      type: string
+      description: High-level experiment state at the time of the read (not the row filter)
+    phase:
+      type: string
+      description: Detailed lifecycle phase at the time of the read
+    window:
+      type: [integer, 'null']
+      description: The `insightsList` window of the rows. Null for `dataSource=brand_presence`.
+    type:
+      type: string
+      pattern: '^(baseline|post_analysis|post_extension_[1-9][0-9]*)$'
+    source:
+      type: string
+      enum: [overall, brand_presence_combined]
+    dataSource:
+      type: string
+      enum: [insights, brand_presence]
+    platform:
+      type: [string, 'null']
+      description: The requested platform filter, or null.
+    counts:
+      type: [object, 'null']
+      description: |
+        The headline counts of the `url_presence` analysis summary. Null when there is no
+        analysis, and for `dataSource=brand_presence`.
+      properties:
+        totalTargetUrls:
+          type: [integer, 'null']
+        improvedUrlCount:
+          type: [integer, 'null']
+        byPlatform:
+          type: array
+          items:
+            type: object
+            properties:
+              platform:
+                type: string
+              maintained:
+                type: [integer, 'null']
+              gained:
+                type: [integer, 'null']
+              lost:
+                type: [integer, 'null']
+              absent:
+                type: [integer, 'null']
+    total:
+      type: integer
+      description: The number of rows that match the filters, before paging.
+    offset:
+      type: integer
+    limit:
+      type: integer
+    rows:
+      type: array
+      items:
+        $ref: '#/GeoExperimentUrlResultRow'
+    unavailable:
+      type: object
+      description: Present only when there are no rows to read.
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          description: |
+            Why there are no rows: `no_analyses`, `no_url_presence`, `no_table`,
+            `source_not_measured`, `source_unavailable`, `table_location_rejected`,
+            `table_missing`, `table_too_large`, `table_unreadable`, `no_data`, or the reason the
+            measurement stored for the source.
+        detail:
+          type: string
+          description: |
+            With `dataSource=brand_presence`: `not_authorized` when the caller may not read
+            Brand Presence.
+
+GeoExperimentUrlResultRow:
+  type: object
+  required: [url, platform, preRuns, postRuns, change, status]
+  properties:
+    url:
+      type: string
+      description: The target URL as the table stores it (host and path, no scheme; the report's
+        `topUrlPerformers` shows the same URL as a full `https://` URL), or the
+        deployed URL for `dataSource=brand_presence`.
+    platform:
+      type: [string, 'null']
+      description: The platform of the row. Null for `improved` rows summed over platforms.
+    preRuns:
+      type: [number, 'null']
+      description: Citing rows before the deployment. Null when the stored row has no count.
+    postRuns:
+      type: [number, 'null']
+      description: Citing rows after the deployment. Null when the stored row has no count.
+    change:
+      type: [number, 'null']
+      description: '`postRuns - preRuns`; null when either count is null.'
+    status:
+      type: [string, 'null']
+      enum: [improved, gained, maintained, lost, null]
+
+GeoExperimentReport:
+  type: object
+  description: The performance report of a geo experiment (`GET .../report`).
+  required:
+    - geoExperimentId
+    - experimentType
+    - opportunityType
+    - status
+    - phase
+    - type
+    - window
+    - source
+    - dataSource
+    - sections
+  properties:
+    geoExperimentId:
+      type: string
+      format: uuid
+    experimentType:
+      type: string
+      description: The experiment type (for example `onsite_opportunity_deployment`, `optimize_at_source`, `page_impact`).
+    opportunityType:
+      type: [string, 'null']
+      description: The type of the experiment's opportunity (for example `prerender`, `toc`, `summarization`).
+    status:
+      type: string
+    phase:
+      type: string
+    type:
+      type: string
+      pattern: '^(post_analysis|post_extension_[1-9][0-9]*)$'
+      description: The requested measurement window.
+    window:
+      type: [integer, 'null']
+      description: The `insightsList` window read, or null when no insights were read.
+    source:
+      type: string
+      enum: [overall, brand_presence_combined]
+    dataSource:
+      type: string
+      enum: [insights, brand_presence, snapshots]
+      description: |
+        The data-source rule that applied: `insights` (with a per-field Brand Presence fallback),
+        `brand_presence`, or `snapshots` for `optimize_at_source` and `page_impact` experiments.
+    flagsUnavailable:
+      type: array
+      items:
+        type: string
+      description: |
+        Present only when LaunchDarkly returned no value for some UI flags: LaunchDarkly was
+        unreachable, or the flag is not defined in LaunchDarkly (for example a UI placeholder
+        key). Both cases read as off, as in the UI. While LaunchDarkly is unreachable, the
+        data-source rule and the gated sections may differ from what the tenant's UI shows.
+    sections:
+      type: object
+      description: One envelope per requested section, in the requested order.
+      properties:
+        header:
+          $ref: '#/GeoExperimentReportSection'
+        summary:
+          $ref: '#/GeoExperimentReportSection'
+        tocKeyOutcomes:
+          $ref: '#/GeoExperimentReportSection'
+        contentVisibility:
+          $ref: '#/GeoExperimentReportSection'
+        trend:
+          $ref: '#/GeoExperimentReportSection'
+        promptPerformance:
+          $ref: '#/GeoExperimentReportSection'
+        topUrlPerformers:
+          $ref: '#/GeoExperimentReportSection'
+        newUrlsCited:
+          $ref: '#/GeoExperimentReportSection'
+        marketLift:
+          $ref: '#/GeoExperimentReportSection'
+        claimCoverage:
+          $ref: '#/GeoExperimentReportSection'
+        oasResults:
+          $ref: '#/GeoExperimentReportSection'
+
+GeoExperimentReportSection:
+  description: |
+    One report section. `data` depends on the section:
+    - `header`: `startTime`, `endTime`, `platforms` (ids), `isDomainWide` and `urls`
+      (`count`, `measuredCount`, `entries` of `{url, measured, routingOutcome,
+      routingOriginStatus, contentVisibilityBaseline}` capped at 500, `truncated`). When the
+      suggestion URLs cannot be read, `count`, `entries` and `truncated` are null and
+      `urlsUnavailableReason` says why (`urlsUnavailableDetail` is `not_authorized` on an access
+      denial), so a failed read never reads as zero URLs.
+    - `summary`: citation rate `baseline`, `after`, `change` (percent) and `earlyState`.
+    - `tocKeyOutcomes` (TOC and Summarization): `improvedUrlCount`, `deployedUrlCount`. Without
+      an insights total, `deployedUrlCount` is the header URL count, so it is null when the
+      header URLs are unavailable. UI-parity exception: before any post-deployment run,
+      `improvedUrlCount` is 0, not null, because the UI tile shows 0 then. Read
+      `summary.earlyState` to tell this from a measured zero. It is
+      `not_applicable` with reason `feature_disabled` while the GA flag of the type is on
+      (FT_LLMO-7133, FT_LLMO-7079), because the UI then hides the "Improved citations" tile.
+    - `feature_disabled` always means "the UI does not show this section for the tenant's flags".
+      The flag direction differs per section: `tocKeyOutcomes` is hidden while the GA flag of its
+      type is on, `claimCoverage` while it is off.
+    - `contentVisibility` (prerender): `baseline`, `after`, `change`.
+    - `trend`: `comparisonPoints` (`{label, timestamp, pre?, preDate?, post?, postDate?}`),
+      `deployedTimestamp`, `completedTimestamp` (ms). The UI shows the TOC and Summarization
+      trend only when the citation rate improved; that display rule stays in each client.
+    - `promptPerformance`: `tested`, `improvedCount`, `noChange`, `platformCount`, `runCount`
+      and `improved` (`{items, total, table}`; first 25 rows). As in the UI report, `improved`
+      keeps the first row per prompt text; with `dataSource=brand_presence` the table lists one
+      row per prompt and region, so its total can be higher. When the insights table is
+      missing or unreadable and no BP fallback applies, `improved` is empty and
+      `improvedUnavailableReason` says why (for example `table_unreadable`).
+    - `topUrlPerformers`: `rows` (top 10 `{url, baseline, after, change}`; `url` is the full URL
+      from either data source, as in the UI, which formats the visible label), `total`, `table`.
+    - `newUrlsCited`: `rows` of `{platform, count, urls (first 25), urlsTotal, table}`.
+    - Each `table` is a `GeoExperimentReportTableLink`: the route and query that return every
+      row of the capped list.
+    - `marketLift`: the stored `market_lift` summary, limited to the fields of the UI
+      `MarketLiftInsightSummary` (including `causalEventStudy`, which the UI section shows).
+    - `claimCoverage`: `metrics`, `presenceMetric`, `examples`, `topFacts`.
+    - `oasResults`: `state`, `latest` (with `reason` when an unavailable snapshot explains
+      itself), `metricKeys`, `metrics`, `trends`, `pages`, `docCount`.
+  oneOf:
+    - type: object
+      required: [status, source, data]
+      properties:
+        status:
+          type: string
+          enum: [available]
+        source:
+          type: string
+          enum: [insights, brand_presence, mixed, experiment, prerender, snapshots]
+          description: |
+            Where the data comes from. `mixed` when the fields of the section come from
+            different sources; `fieldSources` then names each.
+        fieldSources:
+          type: object
+          additionalProperties:
+            type: string
+        data:
+          type: object
+          additionalProperties: true
+          properties:
+            table:
+              $ref: '#/GeoExperimentReportTableLink'
+    - type: object
+      required: [status, reason]
+      properties:
+        status:
+          type: string
+          enum: [unavailable]
+        reason:
+          type: string
+          enum:
+            - insights_absent
+            - analysis_absent
+            - source_not_measured
+            - source_unavailable
+            - no_data
+            - no_table
+            - table_location_rejected
+            - table_missing
+            - table_unreadable
+            - table_too_large
+            - upstream_error
+        detail:
+          type: string
+          description: |
+            The upstream reason, when there is one (for example `not_configured`). It is
+            `not_authorized` when the caller may not read the source (Brand Presence or content
+            visibility); the report still returns 200.
+    - type: object
+      required: [status, reason]
+      properties:
+        status:
+          type: string
+          enum: [not_applicable]
+        reason:
+          type: string
+          enum: [experiment_type, opportunity_type, window, feature_disabled]
+
+GeoExperimentReportTableLink:
+  type: object
+  description: |
+    The table route that holds every row of a capped report list. Call
+    `GET /sites/{siteId}/geo-experiments/{geoExperimentId}/{route}` with the other fields as query
+    parameters.
+  required: [route, type, source, status, dataSource]
+  properties:
+    route:
+      type: string
+      enum: [results/prompts, results/urls]
+    type:
+      type: string
+      pattern: '^(post_analysis|post_extension_[1-9][0-9]*)$'
+      description: The window of the report.
+    source:
+      type: string
+      enum: [overall, brand_presence_combined]
+      description: The prompt source of the report.
+    status:
+      type: string
+      enum: [improved, gained]
+    dataSource:
+      type: string
+      enum: [insights, brand_presence]
+      description: The data source the inline rows came from.
+    platform:
+      type: string
+      description: Only for the `newUrlsCited` rows, the platform of the row.

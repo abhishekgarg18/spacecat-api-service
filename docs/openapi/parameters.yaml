@@ -652,3 +652,16 @@ brandClaimsBrandId:
     type: string
     format: uuid
     example: '1b4e28ba-2fa1-11d2-883f-0016d3cca427'
+geoExperimentResultsDataSource:
+  name: dataSource
+  in: query
+  required: false
+  description: |
+    Where the rows come from: `insights` (default), the stored impact-measurement table of the
+    window, or `brand_presence`, the LLMO UI's Brand Presence fallback for the initial
+    post-analysis window (computed from the site's published Brand Presence experiment sheets).
+    `brand_presence` requires `type=post_analysis` and `source=overall`.
+  schema:
+    type: string
+    enum: [insights, brand_presence]
+    default: insights

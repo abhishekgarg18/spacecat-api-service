@@ -16,6 +16,7 @@ import {
   buildPageImpactPages,
   isImeDemoSite,
   loadOasInsights,
+  readOasInsights,
   resolveOasDeployedUrls,
   suggestionPageUrl,
 } from '../../src/support/oas-insights.js';
@@ -217,7 +218,7 @@ describe('oas-insights', () => {
     it('skips documents that cannot be read', async () => {
       sendStub.callsFake(async ({ input }) => {
         if (input.Key.endsWith('/1.json')) {
-          throw new Error('NoSuchKey');
+          throw Object.assign(new Error('gone'), { name: 'NoSuchKey' });
         }
         return respond(docFor(0));
       });
@@ -225,6 +226,30 @@ describe('oas-insights', () => {
       expect(docs).to.have.length(1);
       expect(log.info.calledOnce).to.be.true;
       expect(log.info.firstCall.args[0]).to.include('/1.json');
+      expect(log.warn.called).to.be.false;
+    });
+
+    it('tells a missing document apart from a failed read', async () => {
+      sendStub.callsFake(async ({ input }) => {
+        if (input.Key.endsWith('/1.json')) {
+          throw Object.assign(new Error('gone'), { name: 'NoSuchKey' });
+        }
+        return respond(docFor(0));
+      });
+      expect(await readOasInsights(context, experimentWith([entry(0), entry(1)])))
+        .to.deep.equal({ docs: [docFor(0)], failed: false });
+      sendStub.callsFake(async ({ input }) => {
+        if (input.Key.endsWith('/1.json')) {
+          throw Object.assign(new Error('throttled'), { name: 'SlowDown' });
+        }
+        return respond(docFor(0));
+      });
+      expect(await readOasInsights(context, experimentWith([entry(0), entry(1)])))
+        .to.deep.equal({ docs: [docFor(0)], failed: true });
+      expect(log.warn.calledWithMatch(/Could not read insights .*\/1\.json: throttled/)).to.be.true;
+      context.s3 = {};
+      expect(await readOasInsights(context, experimentWith([entry(0)])))
+        .to.deep.equal({ docs: [], failed: true });
     });
 
     it('never reads a location outside the site\'s own prefix (or a missing one)', async () => {

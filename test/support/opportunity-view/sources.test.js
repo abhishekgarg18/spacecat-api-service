@@ -413,6 +413,23 @@ describe('lean Opportunity view native sources', () => {
     expect(context.dataAccess.Suggestion.all.calledOnce).to.equal(true);
   });
 
+  it('merges the sources of www and non-www aliases of one page', async () => {
+    asType('prerender', 'aso');
+    llmo = {};
+    context.dataAccess.Opportunity.allBySiteId.resolves([
+      opportunity('h', 'headings'), opportunity('m', 'meta-tags'),
+    ]);
+    context.dataAccess.Suggestion.all.resolves([
+      suggestion('h', { url: 'https://example.com/a', edgeDeployed: true }),
+      suggestion('m', { url: 'https://www.example.com/a', edgeDeployed: true }),
+    ]);
+    input.suggestions = [{ id: 'v-a', data: { url: 'https://example.com/a' } }];
+    const result = await loadViewSources(context, input);
+    expect([...result.values.edgeDeployedUrls]).to.deep.equal([
+      ['https://example.com/a', { sources: ['headings', 'meta-tags'] }],
+    ]);
+  });
+
   /* ---- Pre-started edge-deployed scan ------------------------------------------------------- */
 
   describe('a pre-started edge-deployed scan', () => {

@@ -397,6 +397,7 @@ export default function geoExperimentTests(getHttpClient, resetData) {
           window: 1,
           type: 'post_analysis',
           source: 'overall',
+          dataSource: 'insights',
           counts: SUMMARY,
           total: 2,
           offset: 0,
@@ -493,6 +494,173 @@ export default function geoExperimentTests(getHttpClient, resetData) {
 
       it('rejects an experiment belonging to another site', async () => {
         const response = await getHttpClient().user.get(PROMPTS_PATH(SITE_2_ID));
+        expect(response.status).to.equal(404);
+      });
+    });
+
+    describe('per-URL results', () => {
+      const URLS_PATH = (siteId = SITE_1_ID, id = GEO_EXP_1_ID) => `${PATH(siteId, id)}/results/urls`;
+      const URL_TABLE_KEY = `${PREFIX}/insights/post_analysis/url_presence.json`;
+      const URL_SUMMARY = {
+        totalTargetUrls: 3,
+        improvedUrlCount: 1,
+        byPlatform: [{
+          platform: 'chatgpt_free', maintained: 1, gained: 1, lost: 1, absent: 0,
+        }],
+      };
+      const urlTable = {
+        executedAt: '2026-02-01T00:00:00Z',
+        platforms: {
+          chatgpt_free: [
+            {
+              url: 'site1.example.com/a', preRuns: 0, postRuns: 4, status: 'gained',
+            },
+            {
+              url: 'site1.example.com/b', preRuns: 2, postRuns: 2, status: 'maintained',
+            },
+            {
+              url: 'site1.example.com/c', preRuns: 1, postRuns: 0, status: 'lost',
+            },
+          ],
+          perplexity: [
+            {
+              url: 'site1.example.com/d', preRuns: 2, postRuns: 0, status: 'lost',
+            },
+          ],
+        },
+      };
+      const withUrlPresence = () => {
+        const original = document();
+        original.analyses.find((item) => item.kind === 'url_presence').summary = URL_SUMMARY;
+        return original;
+      };
+
+      it('returns the improved URLs with counts and no storage links', async () => {
+        await put(URL_TABLE_KEY, urlTable);
+        await put(POST_KEY, withUrlPresence());
+        const response = await getHttpClient().user.get(URLS_PATH());
+        expect(response.status).to.equal(200);
+        expect(response.body).to.deep.equal({
+          geoExperimentId: GEO_EXP_1_ID,
+          status: 'COMPLETED',
+          phase: 'impact_measurement_done',
+          window: 1,
+          type: 'post_analysis',
+          source: 'overall',
+          dataSource: 'insights',
+          platform: null,
+          counts: URL_SUMMARY,
+          total: 1,
+          offset: 0,
+          limit: 100,
+          rows: [{
+            url: 'site1.example.com/a',
+            platform: null,
+            preRuns: 0,
+            postRuns: 4,
+            change: 4,
+            status: 'improved',
+          }],
+        });
+        const text = JSON.stringify(response.body);
+        expect(text).not.to.include('s3://');
+        expect(text).not.to.include(BUCKET);
+      });
+
+      it('filters the platform rows by status and platform', async () => {
+        await put(URL_TABLE_KEY, urlTable);
+        await put(POST_KEY, withUrlPresence());
+        const response = await getHttpClient().user.get(`${URLS_PATH()}?status=lost&platform=chatgpt_free`);
+        expect(response.status).to.equal(200);
+        expect(response.body.rows).to.deep.equal([{
+          url: 'site1.example.com/c',
+          platform: 'chatgpt_free',
+          preRuns: 1,
+          postRuns: 0,
+          change: -1,
+          status: 'lost',
+        }]);
+      });
+
+      it('returns no rows and a reason when the table is outside the experiment', async () => {
+        const foreignKey = `geo-experiments/${GEO_EXP_3_ID}/insights/post_analysis/url_presence.json`;
+        await put(foreignKey, urlTable);
+        const original = withUrlPresence();
+        original.analyses.find((item) => item.kind === 'url_presence')
+          .rawDataUrl = `s3://${BUCKET}/${foreignKey}`;
+        await put(POST_KEY, original);
+        const response = await getHttpClient().user.get(URLS_PATH());
+        expect(response.body).to.deep.include({
+          total: 0, rows: [], unavailable: { reason: 'table_location_rejected' },
+        });
+      });
+
+      it('returns no Brand Presence rows for an experiment without a schedule', async () => {
+        const response = await getHttpClient().user.get(`${URLS_PATH()}?dataSource=brand_presence&status=gained`);
+        expect(response.status).to.equal(200);
+        expect(response.body).to.deep.include({
+          dataSource: 'brand_presence', window: null, total: 0, unavailable: { reason: 'no_data' },
+        });
+      });
+
+      for (const query of ['status=bad', 'platform=Bad', 'dataSource=other', 'dataSource=brand_presence&status=lost']) {
+        it(`rejects ${query}`, async () => {
+          const response = await getHttpClient().user.get(`${URLS_PATH()}?${query}`);
+          expect(response.status).to.equal(400);
+        });
+      }
+
+      it('denies access to another tenant', async () => {
+        const response = await getHttpClient().user.get(URLS_PATH(SITE_3_ID, GEO_EXP_3_ID));
+        expect(response.status).to.equal(403);
+      });
+    });
+
+    describe('performance report', () => {
+      const REPORT_PATH = (siteId = SITE_1_ID, id = GEO_EXP_1_ID) => `${PATH(siteId, id)}/report`;
+
+      it('returns one envelope per requested section and no storage links', async () => {
+        await put(POST_KEY, document());
+        const response = await getHttpClient().user.get(
+          `${REPORT_PATH()}?sections=header,summary,marketLift,oasResults`,
+        );
+        expect(response.status).to.equal(200);
+        expect(response.body).to.include({
+          geoExperimentId: GEO_EXP_1_ID,
+          experimentType: 'onsite_opportunity_deployment',
+          type: 'post_analysis',
+          source: 'overall',
+          // The test environment has no LaunchDarkly key, so every UI flag reads as off.
+          dataSource: 'brand_presence',
+        });
+        expect(Object.keys(response.body.sections)).to.deep.equal(['header', 'summary', 'marketLift', 'oasResults']);
+        expect(response.body.sections.header.status).to.equal('available');
+        expect(response.body.sections.summary).to.deep.equal({ status: 'unavailable', reason: 'no_data' });
+        expect(response.body.sections.marketLift).to.deep.equal({
+          status: 'not_applicable', reason: 'feature_disabled',
+        });
+        expect(response.body.sections.oasResults).to.deep.equal({
+          status: 'not_applicable', reason: 'experiment_type',
+        });
+        const text = JSON.stringify(response.body);
+        expect(text).not.to.include('s3://');
+        expect(text).not.to.include(BUCKET);
+      });
+
+      for (const query of ['type=baseline', 'sections=nope', 'source=all']) {
+        it(`rejects ${query}`, async () => {
+          const response = await getHttpClient().user.get(`${REPORT_PATH()}?${query}`);
+          expect(response.status).to.equal(400);
+        });
+      }
+
+      it('denies access to another tenant', async () => {
+        const response = await getHttpClient().user.get(REPORT_PATH(SITE_3_ID, GEO_EXP_3_ID));
+        expect(response.status).to.equal(403);
+      });
+
+      it('rejects an experiment belonging to another site', async () => {
+        const response = await getHttpClient().user.get(REPORT_PATH(SITE_2_ID));
         expect(response.status).to.equal(404);
       });
     });

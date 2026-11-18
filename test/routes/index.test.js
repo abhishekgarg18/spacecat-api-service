@@ -1368,6 +1368,8 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/geo-experiments/:geoExperimentId',
       'GET /sites/:siteId/geo-experiments/:geoExperimentId/results',
       'GET /sites/:siteId/geo-experiments/:geoExperimentId/results/prompts',
+      'GET /sites/:siteId/geo-experiments/:geoExperimentId/results/urls',
+      'GET /sites/:siteId/geo-experiments/:geoExperimentId/report',
       'PATCH /sites/:siteId/geo-experiments/:geoExperimentId',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/enable',
       'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/disable',

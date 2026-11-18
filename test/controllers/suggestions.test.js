@@ -32,6 +32,7 @@ import TokowakaClient from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import SuggestionsController from '../../src/controllers/suggestions.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
+import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -181,6 +182,8 @@ describe('Suggestions Controller', () => {
     'getGeoExperiment',
     'getGeoExperimentResults',
     'getGeoExperimentPromptResults',
+    'getGeoExperimentUrlResults',
+    'getGeoExperimentReport',
     'patchGeoExperiment',
     'enableGeoExperimentAutoExtend',
     'disableGeoExperimentAutoExtend',
@@ -14045,6 +14048,7 @@ describe('Suggestions Controller', () => {
         window: 1,
         type: 'post_analysis',
         source: 'overall',
+        dataSource: 'insights',
         counts: COUNTS,
         total: 2,
         offset: 0,
@@ -14175,6 +14179,7 @@ describe('Suggestions Controller', () => {
         window: 1,
         type: 'post_analysis',
         source: 'brand_presence_combined',
+        dataSource: 'insights',
         counts: null,
         total: 0,
         offset: 0,
@@ -14287,6 +14292,302 @@ describe('Suggestions Controller', () => {
       const body = await (await call()).json();
       expect(body.unavailable).to.deep.equal({ reason: 'table_unreadable' });
       expect(context.log.warn.calledWithMatch(/has no prompts or promptRates list/)).to.equal(true);
+    });
+  });
+
+  describe('geo experiment URL results and report', () => {
+    const GEO_EXP_ID = 'b1b2c3d4-e5f6-7890-abcd-ef1234567890';
+    const MYSTIQUE_BUCKET = 'test-mystique-bucket';
+    const PREFIX = `geo-experiments/${GEO_EXP_ID}`;
+    const POST_ANALYSIS_KEY = `${PREFIX}/insights-1.json`;
+    const TABLE_URL = `s3://${MYSTIQUE_BUCKET}/${PREFIX}/url_presence.json`;
+    const URL_SUMMARY = {
+      totalTargetUrls: 3,
+      improvedUrlCount: 1,
+      byPlatform: [{
+        platform: 'chatgpt_free', maintained: 1, gained: 1, lost: 0, absent: 1,
+      }],
+    };
+    const URL_TABLE = {
+      platforms: {
+        chatgpt_free: [
+          {
+            url: 'example.com/a', preRuns: 0, postRuns: 2, status: 'gained',
+          },
+          {
+            url: 'example.com/b', preRuns: 3, postRuns: 1, status: 'maintained',
+          },
+        ],
+      },
+    };
+    const urlPresence = (rawDataUrl = TABLE_URL) => ({
+      kind: 'url_presence', summary: URL_SUMMARY, ...(rawDataUrl ? { rawDataUrl } : {}),
+    });
+
+    let mockGeoExperiment;
+    let send;
+    let variation;
+
+    const s3Reply = (value) => ({
+      Body: { transformToString: sandbox.stub().resolves(JSON.stringify(value)) },
+    });
+    const respondWith = (...documents) => {
+      documents.forEach((document, index) => {
+        send.onCall(index).resolves(s3Reply(document));
+      });
+    };
+    const callUrls = (data = {}, params = {}) => suggestionsController.getGeoExperimentUrlResults({
+      ...context,
+      data,
+      params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID, ...params },
+    });
+    const callPrompts = (data = {}) => suggestionsController.getGeoExperimentPromptResults({
+      ...context,
+      data,
+      params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+    });
+    const callReport = (data = {}, params = {}) => suggestionsController.getGeoExperimentReport({
+      ...context,
+      data,
+      params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID, ...params },
+    });
+    const errorOf = (response) => response.headers.get('x-error');
+
+    beforeEach(() => {
+      class StubGetObjectCommand {
+        constructor(input) {
+          Object.assign(this, input);
+        }
+      }
+      send = sandbox.stub();
+      context.s3 = {
+        s3Client: { send },
+        s3Bucket: 'test-bucket',
+        GetObjectCommand: StubGetObjectCommand,
+      };
+      context.env = { S3_MYSTIQUE_BUCKET: MYSTIQUE_BUCKET, AWS_ENV: 'test' };
+      sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(true);
+      variation = sandbox.stub().resolves(false);
+      sandbox.stub(LaunchDarklyClient, 'createFrom').returns({ variation });
+      mockSuggestionDataAccess.Organization = { findById: sandbox.stub().resolves(null) };
+      mockGeoExperiment = {
+        getId: () => GEO_EXP_ID,
+        getSiteId: () => SITE_ID,
+        getType: () => 'onsite_opportunity_deployment',
+        getStatus: () => 'COMPLETED',
+        getPhase: () => 'impact_measurement_done',
+        getOpportunityId: () => undefined,
+        getSuggestionIds: () => [],
+        getMetadata: () => ({}),
+        getStartTime: () => null,
+        getEndTime: () => null,
+        getPreScheduleId: () => undefined,
+        getPostScheduleId: () => undefined,
+        getInsightsLocation: () => undefined,
+        getInsightsList: () => [{ window: 1, type: 'post_analysis', location: POST_ANALYSIS_KEY }],
+      };
+      mockSuggestionDataAccess.GeoExperiment.findById.resolves(mockGeoExperiment);
+    });
+
+    describe('getGeoExperimentUrlResults', () => {
+      it('returns badRequest for invalid ids and selectors before any data access', async () => {
+        expect(errorOf(await callUrls({}, { siteId: 'x' }))).to.equal('Site ID required');
+        expect(errorOf(await callUrls({}, { geoExperimentId: 'x' }))).to.equal('GeoExperiment ID required');
+        expect(errorOf(await callUrls({ status: 'better' })))
+          .to.equal('status must be one of: improved, gained, maintained, lost, all');
+        sinon.assert.notCalled(mockSuggestionDataAccess.GeoExperiment.findById);
+      });
+
+      it('returns 404, 403 and 404 for a missing site, a denied site and a foreign experiment', async () => {
+        expect((await callUrls({}, { siteId: SITE_ID_NOT_FOUND })).status).to.equal(404);
+        AccessControlUtil.prototype.hasAccess.resolves(false);
+        expect((await callUrls()).status).to.equal(403);
+        AccessControlUtil.prototype.hasAccess.resolves(true);
+        mockGeoExperiment.getSiteId = () => 'another-site';
+        expect(errorOf(await callUrls())).to.equal('GeoExperiment not found');
+        sinon.assert.notCalled(send);
+      });
+
+      it('returns 404 when the window has no results', async () => {
+        const response = await callUrls({ type: 'post_extension_1' });
+        expect(response.status).to.equal(404);
+        expect(errorOf(response)).to.match(/^No results available for GeoExperiment/);
+        send.rejects(Object.assign(new Error('gone'), { name: 'NoSuchKey' }));
+        expect((await callUrls()).status).to.equal(404);
+      });
+
+      it('returns the improved URLs by default, then the maintained URLs of a platform', async () => {
+        respondWith({ analyses: [urlPresence()] }, URL_TABLE);
+        const body = await (await callUrls()).json();
+        expect(body).to.deep.equal({
+          geoExperimentId: GEO_EXP_ID,
+          status: 'COMPLETED',
+          phase: 'impact_measurement_done',
+          window: 1,
+          type: 'post_analysis',
+          source: 'overall',
+          dataSource: 'insights',
+          platform: null,
+          counts: {
+            totalTargetUrls: 3,
+            improvedUrlCount: 1,
+            byPlatform: [{
+              platform: 'chatgpt_free', maintained: 1, gained: 1, lost: 0, absent: 1,
+            }],
+          },
+          total: 1,
+          offset: 0,
+          limit: 100,
+          rows: [{
+            url: 'example.com/a', platform: null, preRuns: 0, postRuns: 2, change: 2, status: 'improved',
+          }],
+        });
+        expect(send.secondCall.args[0]).to.include({ Bucket: MYSTIQUE_BUCKET, Key: `${PREFIX}/url_presence.json` });
+        send.resetHistory();
+        send.onCall(0).resolves(s3Reply({ analyses: [urlPresence()] }));
+        send.onCall(1).resolves(s3Reply(URL_TABLE));
+        const gained = await (await callUrls({ status: 'maintained', platform: 'chatgpt_free' })).json();
+        expect(gained.rows).to.deep.equal([{
+          url: 'example.com/b', platform: 'chatgpt_free', preRuns: 3, postRuns: 1, change: -2, status: 'maintained',
+        }]);
+      });
+
+      it('pages the rows', async () => {
+        const table = {
+          platforms: {
+            chatgpt_free: [
+              {
+                url: 'example.com/a', preRuns: 0, postRuns: 3, status: 'gained',
+              },
+              {
+                url: 'example.com/b', preRuns: 0, postRuns: 1, status: 'gained',
+              },
+            ],
+          },
+        };
+        respondWith({ analyses: [urlPresence()] }, table);
+        const first = await (await callUrls({ status: 'gained', limit: '1' })).json();
+        expect(first).to.include({ total: 2, offset: 0, limit: 1 });
+        expect(first.rows.map((row) => row.url)).to.deep.equal(['example.com/a']);
+        send.reset();
+        respondWith({ analyses: [urlPresence()] }, table);
+        const past = await (await callUrls({ status: 'gained', offset: '5' })).json();
+        expect(past).to.include({ total: 2, offset: 5 });
+        expect(past.rows).to.deep.equal([]);
+      });
+
+      it('returns no rows and a reason when the analysis or its table is unusable', async () => {
+        respondWith({ analyses: [] });
+        expect((await (await callUrls()).json()).unavailable).to.deep.equal({ reason: 'no_url_presence' });
+        send.reset();
+        respondWith({ analyses: [urlPresence(null)] });
+        const noTable = await (await callUrls()).json();
+        expect(noTable).to.include({ total: 0 });
+        expect(noTable.unavailable).to.deep.equal({ reason: 'no_table' });
+        send.reset();
+        respondWith({ analyses: [urlPresence()] }, { platforms: [] });
+        expect((await (await callUrls()).json()).unavailable).to.deep.equal({ reason: 'table_unreadable' });
+      });
+
+      it('returns 500 when a read fails for another reason than a missing object', async () => {
+        send.rejects(new Error('throttled'));
+        expect(errorOf(await callUrls())).to.equal('Failed to read the geo experiment results');
+        send.reset();
+        send.onCall(0).resolves(s3Reply({ analyses: [urlPresence()] }));
+        send.onCall(1).rejects(new Error('throttled'));
+        expect(errorOf(await callUrls())).to.equal('Failed to read the geo experiment URL table');
+      });
+
+      it('returns the Brand Presence fallback rows on request', async () => {
+        expect(errorOf(await callUrls({ dataSource: 'brand_presence', status: 'lost' })))
+          .to.equal('status must be one of: improved, gained with dataSource brand_presence');
+        expect(errorOf(await callUrls({ dataSource: 'brand_presence', platform: 'perplexity' })))
+          .to.equal('platform is not supported for improved URLs with dataSource brand_presence');
+        const body = await (await callUrls({ dataSource: 'brand_presence', status: 'gained' })).json();
+        expect(body).to.include({
+          dataSource: 'brand_presence', window: null, platform: null, total: 0,
+        });
+        expect(body.unavailable).to.deep.equal({ reason: 'no_data' });
+        sinon.assert.notCalled(send);
+      });
+    });
+
+    describe('getGeoExperimentPromptResults with dataSource', () => {
+      it('rejects Brand Presence outside the overall post-analysis prompts', async () => {
+        expect(errorOf(await callPrompts({ dataSource: 'brand_presence', type: 'post_extension_1' })))
+          .to.equal('dataSource brand_presence requires type post_analysis and source overall');
+        expect(errorOf(await callPrompts({ dataSource: 'other' })))
+          .to.equal('dataSource must be one of: insights, brand_presence');
+      });
+
+      it('returns no Brand Presence rows when the sheets cannot be read', async () => {
+        const disabled = await (await callPrompts({ dataSource: 'brand_presence', includeTrend: 'true' })).json();
+        expect(disabled).to.include({ dataSource: 'brand_presence', total: 0, trend: null });
+        expect(disabled.unavailable).to.deep.equal({ reason: 'no_data' });
+        mockGeoExperiment.getPreScheduleId = () => 'pre-schedule';
+        const failed = await (await callPrompts({ dataSource: 'brand_presence' })).json();
+        expect(failed).to.not.have.property('trend');
+        expect(failed.unavailable).to.deep.equal({ reason: 'source_unavailable' });
+      });
+    });
+
+    describe('getGeoExperimentReport', () => {
+      it('returns badRequest for invalid ids and selectors', async () => {
+        expect(errorOf(await callReport({}, { siteId: 'x' }))).to.equal('Site ID required');
+        expect(errorOf(await callReport({}, { geoExperimentId: 'x' }))).to.equal('GeoExperiment ID required');
+        expect(errorOf(await callReport({ type: 'baseline' })))
+          .to.equal('type must be one of: post_analysis, post_extension_<n>');
+      });
+
+      it('returns 404, 403 and 404 for a missing site, a denied site and a foreign experiment', async () => {
+        expect((await callReport({}, { siteId: SITE_ID_NOT_FOUND })).status).to.equal(404);
+        AccessControlUtil.prototype.hasAccess.resolves(false);
+        expect((await callReport()).status).to.equal(403);
+        AccessControlUtil.prototype.hasAccess.resolves(true);
+        mockGeoExperiment.getSiteId = () => 'another-site';
+        expect(errorOf(await callReport())).to.equal('GeoExperiment not found');
+        sinon.assert.notCalled(send);
+        sinon.assert.notCalled(LaunchDarklyClient.createFrom);
+      });
+
+      it('returns the report sections', async () => {
+        const response = await callReport({ sections: 'marketLift,oasResults' });
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          geoExperimentId: GEO_EXP_ID,
+          experimentType: 'onsite_opportunity_deployment',
+          opportunityType: null,
+          status: 'COMPLETED',
+          phase: 'impact_measurement_done',
+          type: 'post_analysis',
+          window: null,
+          source: 'overall',
+          dataSource: 'brand_presence',
+          sections: {
+            marketLift: { status: 'not_applicable', reason: 'feature_disabled' },
+            oasResults: { status: 'not_applicable', reason: 'experiment_type' },
+          },
+        });
+      });
+
+      it('returns 404 when an extension window has no results', async () => {
+        variation.withArgs('FT_LLMO-6686').resolves(true);
+        const response = await callReport({ type: 'post_extension_1', sections: 'summary' });
+        expect(response.status).to.equal(404);
+        expect(errorOf(response)).to.match(/^No results available for GeoExperiment/);
+      });
+
+      it('returns 500 when the report cannot be built', async () => {
+        const opportunityId = 'c0ffee00-0000-4000-8000-000000000000';
+        mockGeoExperiment.getOpportunityId = () => opportunityId;
+        context.dataAccess = {
+          ...context.dataAccess,
+          Opportunity: { findById: sandbox.stub().rejects(new Error('db down')) },
+        };
+        const response = await callReport();
+        expect(response.status).to.equal(500);
+        expect(errorOf(response)).to.equal('Failed to build the geo experiment report');
+      });
     });
   });
 

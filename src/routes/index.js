@@ -627,6 +627,8 @@ export default function getRouteHandlers(
     'GET /sites/:siteId/geo-experiments/:geoExperimentId': suggestionsController.getGeoExperiment,
     'GET /sites/:siteId/geo-experiments/:geoExperimentId/results': suggestionsController.getGeoExperimentResults,
     'GET /sites/:siteId/geo-experiments/:geoExperimentId/results/prompts': suggestionsController.getGeoExperimentPromptResults,
+    'GET /sites/:siteId/geo-experiments/:geoExperimentId/results/urls': suggestionsController.getGeoExperimentUrlResults,
+    'GET /sites/:siteId/geo-experiments/:geoExperimentId/report': suggestionsController.getGeoExperimentReport,
     'PATCH /sites/:siteId/geo-experiments/:geoExperimentId': suggestionsController.patchGeoExperiment,
     'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/enable': suggestionsController.enableGeoExperimentAutoExtend,
     'POST /sites/:siteId/geo-experiments/:geoExperimentId/auto-extend/disable': suggestionsController.disableGeoExperimentAutoExtend,

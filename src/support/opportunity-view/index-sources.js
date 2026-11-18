@@ -10,10 +10,10 @@
  * governing permissions and limitations under the License.
  */
 
-import { normalizeImsOrgId } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { getBrandById } from '../brands-storage.js';
+import { buildLlmoUiFlagContext } from '../llmo-ui-flags.js';
 import { resolveViewableSiteIds } from '../facs-site-visibility.js';
 import { filterSitesForProductCode } from '../utils.js';
 import { isLlmoOpportunity } from '../../controllers/llmo/opportunities/llmo-opportunities-controller.js';
@@ -675,18 +675,13 @@ export async function evaluateCardFlags(context, { organization, brand, site = n
     siteContext = { key: brand.baseSiteId, name: brand.baseUrl, baseUrl: brand.baseUrl };
   }
   const viewerImsOrgId = readViewerImsOrgId(context.attributes?.authInfo);
-  const ldContext = {
-    kind: 'multi',
-    environment: { key: environment, name: environment },
-    organization: {
-      key: orgId,
-      name: orgId,
-      // Normalized as `summarizationGA` does: the targeting values are `<id>@AdobeOrg`.
-      ...(hasText(imsOrgId) && { identityProviderId: normalizeImsOrgId(imsOrgId) }),
-    },
-    ...(siteContext && { site: siteContext }),
-    ...(viewerImsOrgId && { viewer: { key: viewerImsOrgId, identityProviderId: viewerImsOrgId } }),
-  };
+  const ldContext = buildLlmoUiFlagContext({
+    environment,
+    organizationId: orgId,
+    imsOrgId,
+    site: siteContext,
+    viewerImsOrgId,
+  });
   const keys = Object.keys(CARD_FLAGS);
   let values;
   // Why each rejected flag failed (a timeout reads differently from an SDK init failure).

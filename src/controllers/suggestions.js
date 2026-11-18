@@ -85,16 +85,17 @@ import {
   parseAutoExtendOptions,
   updateAutoExtend,
   loadInsightsDocument,
-  readS3Json,
-  S3ObjectTooLargeError,
-  isS3NotFoundError,
-  isKeyUnderPrefix,
-  PROMPT_TABLE_MAX_BYTES,
   parsePromptResultsQuery,
   selectPromptPerformanceAnalysis,
   buildPromptCounts,
   buildPromptResultRows,
   buildPromptTrend,
+  parseS3Uri,
+  parseUrlResultsQuery,
+  selectAnalysis,
+  URL_PRESENCE_KIND,
+  buildUrlCounts,
+  buildUrlResultRows,
   isImpactMeasurementEligible,
 } from '../support/geo-experiment-helper.js';
 import {
@@ -109,6 +110,13 @@ import {
   loadOasInsights,
   isImeDemoSite,
 } from '../support/oas-insights.js';
+import { readAnalysisTable, readWindowInsights } from '../support/geo-experiment-report/tables.js';
+import {
+  buildBrandPresenceResults,
+  buildGeoExperimentReport,
+  parseReportQuery,
+  ReportNotReadyError,
+} from '../support/geo-experiment-report/index.js';
 import { FixDto } from '../dto/fix.js';
 import { GeoExperimentDto } from '../dto/geo-experiment.js';
 import {
@@ -242,30 +250,6 @@ const GADS_GUIDANCE_CSV_TTL_SECONDS = 60 * 60;
 // site's prefix, so a tampered `uri` cannot read another tenant's object within
 // the shared mystique-assets bucket.
 const GADS_GUIDANCE_CSV_KEY_ROOT = 'gads-placement-exclusions/csv';
-
-/**
- * Parses an `s3://bucket/key` URI into its bucket and key parts.
- * @param {string} uri - The S3 URI to parse.
- * @returns {{ bucket: string, key: string }|null} Parsed parts, or null when the
- *   input is not a well-formed `s3://bucket/key` URI.
- */
-const parseS3Uri = (uri) => {
-  if (!hasText(uri) || !uri.startsWith('s3://')) {
-    return null;
-  }
-  const withoutScheme = uri.slice('s3://'.length);
-  const slashIndex = withoutScheme.indexOf('/');
-  if (slashIndex <= 0) {
-    return null;
-  }
-  const bucket = withoutScheme.slice(0, slashIndex);
-  const key = withoutScheme.slice(slashIndex + 1);
-  // `slashIndex > 0` guarantees a non-empty bucket segment; only the key can be empty.
-  if (!hasText(key)) {
-    return null;
-  }
-  return { bucket, key };
-};
 
 // Allowed state_transition values on a backoffice review (SITES-43974). Validated
 // so the Learning Agent corpus never receives arbitrary free-text transitions.
@@ -3851,6 +3835,14 @@ function SuggestionsController(ctx, sqs, env) {
   };
 
   /**
+   * The Brand Presence fallback rows of `/results/prompts` or `/results/urls`
+   * (`dataSource=brand_presence`); see `buildBrandPresenceResults`.
+   */
+  const brandPresenceResults = async (context, input) => ok(
+    await buildBrandPresenceResults(context, input),
+  );
+
+  /**
    * Returns the per-prompt before/after rows of a geo experiment's prompt_performance analysis
    * (the LLMO UI "Citation improved" table), so clients do not download the raw table. Pages
    * with `limit` (default PROMPT_RESULTS_DEFAULT_LIMIT) and `offset`.
@@ -3865,7 +3857,199 @@ function SuggestionsController(ctx, sqs, env) {
    * rows and `unavailable.reason`. Returns 404 when the experiment has no insights for that
    * window yet, and 500 when an S3 read fails for another reason than a missing object.
    */
+  /**
+   * The checks every `/results/*` table route runs before it reads data: ids, query, site
+   * access and the experiment's site. Returns `{ response }` when one fails.
+   */
+  const resolveResultsRequest = async (context, parseQuery) => {
+    const { siteId, geoExperimentId } = context.params;
+    if (!isValidUUID(siteId)) {
+      return { response: badRequest('Site ID required') };
+    }
+    if (!isValidUUID(geoExperimentId)) {
+      return { response: badRequest('GeoExperiment ID required') };
+    }
+    const { query, error: queryError } = parseQuery(context.data);
+    if (queryError) {
+      return { response: badRequest(queryError) };
+    }
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return { response: notFound('Site not found') };
+    }
+    if (!await accessControlUtil.hasAccess(site)) {
+      return { response: forbidden('User does not have access to this site') };
+    }
+    const geoExperiment = await GeoExperiment.findById(geoExperimentId);
+    if (!geoExperiment || geoExperiment.getSiteId() !== siteId) {
+      return { response: notFound('GeoExperiment not found') };
+    }
+    return { site, geoExperiment, query };
+  };
+
+  /**
+   * The insights document of the requested window for a `/results/*` table route. Returns
+   * `{ response }` (404 not ready, 500 read error) when it cannot be read.
+   */
+  const readResultsWindow = async (context, geoExperiment, query) => {
+    const siteId = geoExperiment.getSiteId();
+    const geoExperimentId = geoExperiment.getId();
+    const notReadyMessage = `No results available for GeoExperiment ${geoExperimentId} yet `
+      + `(phase '${geoExperiment.getPhase()}', status '${geoExperiment.getStatus()}'). `
+      + 'Impact measurement has not produced insights.';
+    const resultsEntry = getLatestEntryOfType(getInsightsEntries(geoExperiment), query.type);
+    if (!resultsEntry || !context.env.S3_MYSTIQUE_BUCKET) {
+      return { response: notFound(notReadyMessage) };
+    }
+    const read = await readWindowInsights(context, {
+      siteId, geoExperimentId, entry: resultsEntry,
+    });
+    if (read.status === 'not_found') {
+      return { response: notFound(notReadyMessage) };
+    }
+    if (read.status === 'error') {
+      return { response: internalServerError('Failed to read the geo experiment results') };
+    }
+    return { resultsEntry, insights: read.insights };
+  };
+
+  /**
+   * Builds the paged and the unavailable bodies of a `/results/*` table route.
+   */
+  const resultsPage = (geoExperiment, resultsEntry, query, extra = {}) => {
+    const { offset, limit } = query;
+    const base = {
+      geoExperimentId: geoExperiment.getId(),
+      status: geoExperiment.getStatus(),
+      phase: geoExperiment.getPhase(),
+      window: resultsEntry.window,
+      type: getInsightsEntryType(resultsEntry),
+      source: query.source,
+      dataSource: query.dataSource,
+      ...extra.base,
+    };
+    return {
+      rows: (counts, rows, more = {}) => ok({
+        ...base,
+        counts,
+        total: rows.length,
+        offset,
+        limit,
+        rows: rows.slice(offset, offset + limit),
+        ...more,
+      }),
+      unavailable: (reason, counts) => ok({
+        ...base,
+        counts,
+        total: 0,
+        offset,
+        limit,
+        rows: [],
+        ...extra.unavailable,
+        unavailable: { reason },
+      }),
+    };
+  };
+
   const getGeoExperimentPromptResults = async (context) => {
+    const request = await resolveResultsRequest(context, parsePromptResultsQuery);
+    if (request.response) {
+      return request.response;
+    }
+    const { site, geoExperiment, query } = request;
+    if (query.dataSource === 'brand_presence') {
+      return brandPresenceResults(context, {
+        site, geoExperiment, query, kind: 'prompts',
+      });
+    }
+    const windowRead = await readResultsWindow(context, geoExperiment, query);
+    if (windowRead.response) {
+      return windowRead.response;
+    }
+    const { resultsEntry, insights } = windowRead;
+    const geoExperimentId = geoExperiment.getId();
+    const { includeTrend } = query;
+    const page = resultsPage(geoExperiment, resultsEntry, query, {
+      unavailable: includeTrend ? { trend: null } : {},
+    });
+
+    const { analysis, reason } = selectPromptPerformanceAnalysis(insights, query.source);
+    if (!analysis) {
+      return page.unavailable(reason, null);
+    }
+    const counts = buildPromptCounts(analysis.summary);
+    const tableRead = await readAnalysisTable(context, { geoExperimentId, analysis, label: 'prompt table' });
+    if (tableRead.error) {
+      return internalServerError('Failed to read the geo experiment prompt table');
+    }
+    if (tableRead.reason) {
+      return page.unavailable(tableRead.reason, counts);
+    }
+    const { table } = tableRead;
+    const rows = buildPromptResultRows(table, query.status);
+    if (!rows) {
+      context.log.warn(`[geo-experiment] The prompt table of ${geoExperimentId} has no prompts or promptRates list`);
+      return page.unavailable('table_unreadable', counts);
+    }
+    return page.rows(counts, rows, includeTrend ? { trend: buildPromptTrend(table) } : {});
+  };
+
+  /**
+   * Returns the per-URL rows of a geo experiment's url_presence analysis (the LLMO UI "Top URL
+   * performers" and "New URLs cited" tables), so clients do not download the raw table. Same
+   * selectors, paging, storage rules and unavailable states as `/results/prompts`; `status` is
+   * `improved` (default: runs summed over the platforms, only URLs with a gain), `gained`,
+   * `maintained`, `lost` or `all`, and `platform` narrows the rows to one platform.
+   */
+  const getGeoExperimentUrlResults = async (context) => {
+    const request = await resolveResultsRequest(context, parseUrlResultsQuery);
+    if (request.response) {
+      return request.response;
+    }
+    const { site, geoExperiment, query } = request;
+    if (query.dataSource === 'brand_presence') {
+      return brandPresenceResults(context, {
+        site, geoExperiment, query, kind: 'urls',
+      });
+    }
+    const windowRead = await readResultsWindow(context, geoExperiment, query);
+    if (windowRead.response) {
+      return windowRead.response;
+    }
+    const { resultsEntry, insights } = windowRead;
+    const geoExperimentId = geoExperiment.getId();
+    const page = resultsPage(geoExperiment, resultsEntry, query, {
+      base: { platform: query.platform },
+    });
+
+    const { analysis, reason } = selectAnalysis(insights, query.source, URL_PRESENCE_KIND);
+    if (!analysis) {
+      return page.unavailable(reason, null);
+    }
+    const counts = buildUrlCounts(analysis.summary);
+    const tableRead = await readAnalysisTable(context, { geoExperimentId, analysis, label: 'URL table' });
+    if (tableRead.error) {
+      return internalServerError('Failed to read the geo experiment URL table');
+    }
+    if (tableRead.reason) {
+      return page.unavailable(tableRead.reason, counts);
+    }
+    const rows = buildUrlResultRows(tableRead.table, query);
+    if (!rows) {
+      context.log.warn(`[geo-experiment] The URL table of ${geoExperimentId} has no platforms map`);
+      return page.unavailable('table_unreadable', counts);
+    }
+    return page.rows(counts, rows);
+  };
+
+  /**
+   * Returns the performance report of a geo experiment: every section of the LLMO UI strategy
+   * performance report (or the OAS results panel), computed on the server (see
+   * `src/support/geo-experiment-report/index.js`). Each section carries its own status, so a
+   * missing source degrades one section, not the report. Returns 404 when an extension window has
+   * no results yet.
+   */
+  const getGeoExperimentReport = async (context) => {
     const { siteId, geoExperimentId } = context.params;
 
     if (!isValidUUID(siteId)) {
@@ -3874,7 +4058,7 @@ function SuggestionsController(ctx, sqs, env) {
     if (!isValidUUID(geoExperimentId)) {
       return badRequest('GeoExperiment ID required');
     }
-    const { query, error: queryError } = parsePromptResultsQuery(context.data);
+    const { query, error: queryError } = parseReportQuery(context.data);
     if (queryError) {
       return badRequest(queryError);
     }
@@ -3893,114 +4077,17 @@ function SuggestionsController(ctx, sqs, env) {
       return notFound('GeoExperiment not found');
     }
 
-    const notReadyMessage = `No results available for GeoExperiment ${geoExperimentId} yet `
-      + `(phase '${geoExperiment.getPhase()}', status '${geoExperiment.getStatus()}'). `
-      + 'Impact measurement has not produced insights.';
-
-    const resultsEntry = getLatestEntryOfType(getInsightsEntries(geoExperiment), query.type);
-    const { S3_MYSTIQUE_BUCKET: mystiqueBucket } = context.env;
-    if (!resultsEntry || !mystiqueBucket) {
-      return notFound(notReadyMessage);
-    }
-
-    // Insights and table locations come from stored data; read them only from this
-    // experiment's prefixes in the pinned Mystique bucket.
-    const experimentPrefix = `geo-experiments/${geoExperimentId}/`;
-    const insightsPrefixes = [
-      experimentPrefix,
-      `geo-experiments/${siteId}/${geoExperimentId}-insights/`,
-    ];
-    if (!isKeyUnderPrefix(resultsEntry.location, insightsPrefixes)) {
-      context.log.warn(`[geo-experiment] Refusing to read the insights of ${geoExperimentId}: its location is outside ${insightsPrefixes.join(' and ')}`);
-      return notFound(notReadyMessage);
-    }
-
-    let insights;
     try {
-      insights = await readS3Json(resultsEntry.location, mystiqueBucket, context.s3);
-    } catch (s3Error) {
-      if (isS3NotFoundError(s3Error)) {
-        context.log.info(`[geo-experiment] Could not fetch results for ${geoExperimentId}: ${s3Error.message}`);
-        return notFound(notReadyMessage);
+      return ok(await buildGeoExperimentReport(context, { site, geoExperiment, query }));
+    } catch (error) {
+      if (error instanceof ReportNotReadyError) {
+        return notFound(`No results available for GeoExperiment ${geoExperimentId} yet `
+          + `(phase '${geoExperiment.getPhase()}', status '${geoExperiment.getStatus()}'). `
+          + 'Impact measurement has not produced insights.');
       }
-      context.log.error(`[geo-experiment] Failed to read the insights of ${geoExperimentId}: ${s3Error.message}`);
-      return internalServerError('Failed to read the geo experiment results');
+      context.log.error(`[geo-experiment-report] Failed to build the report of ${geoExperimentId}: ${error.message}`);
+      return internalServerError('Failed to build the geo experiment report');
     }
-
-    const { offset, limit, includeTrend } = query;
-    const base = {
-      geoExperimentId,
-      status: geoExperiment.getStatus(),
-      phase: geoExperiment.getPhase(),
-      window: resultsEntry.window,
-      type: getInsightsEntryType(resultsEntry),
-      source: query.source,
-    };
-    const unavailableResponse = (reason, counts) => ok({
-      ...base,
-      counts,
-      total: 0,
-      offset,
-      limit,
-      rows: [],
-      ...(includeTrend ? { trend: null } : {}),
-      unavailable: { reason },
-    });
-
-    const { analysis, reason } = selectPromptPerformanceAnalysis(insights, query.source);
-    if (!analysis) {
-      return unavailableResponse(reason, null);
-    }
-    const counts = buildPromptCounts(analysis.summary);
-    if (!hasText(analysis.rawDataUrl)) {
-      return unavailableResponse('no_table', counts);
-    }
-    const tableLocation = parseS3Uri(analysis.rawDataUrl);
-    if (!tableLocation || tableLocation.bucket !== mystiqueBucket
-      || !isKeyUnderPrefix(tableLocation.key, [experimentPrefix])) {
-      context.log.warn(`[geo-experiment] Refusing to read the prompt table of ${geoExperimentId}: its location is outside ${experimentPrefix} in the Mystique bucket`);
-      return unavailableResponse('table_location_rejected', counts);
-    }
-
-    let table;
-    try {
-      table = await readS3Json(
-        tableLocation.key,
-        mystiqueBucket,
-        context.s3,
-        { maxBytes: PROMPT_TABLE_MAX_BYTES },
-      );
-    } catch (tableError) {
-      if (isS3NotFoundError(tableError)) {
-        context.log.warn(`[geo-experiment] The prompt table of ${geoExperimentId} is missing: ${tableError.message}`);
-        return unavailableResponse('table_missing', counts);
-      }
-      if (tableError instanceof S3ObjectTooLargeError) {
-        context.log.warn(`[geo-experiment] The prompt table of ${geoExperimentId} is too large: ${tableError.message}`);
-        return unavailableResponse('table_too_large', counts);
-      }
-      if (tableError instanceof SyntaxError) {
-        context.log.warn(`[geo-experiment] Could not parse the prompt table of ${geoExperimentId}: ${tableError.message}`);
-        return unavailableResponse('table_unreadable', counts);
-      }
-      context.log.error(`[geo-experiment] Failed to read the prompt table of ${geoExperimentId}: ${tableError.message}`);
-      return internalServerError('Failed to read the geo experiment prompt table');
-    }
-    const rows = buildPromptResultRows(table, query.status);
-    if (!rows) {
-      context.log.warn(`[geo-experiment] The prompt table of ${geoExperimentId} has no prompts or promptRates list`);
-      return unavailableResponse('table_unreadable', counts);
-    }
-
-    return ok({
-      ...base,
-      counts,
-      total: rows.length,
-      offset,
-      limit,
-      rows: rows.slice(offset, offset + limit),
-      ...(includeTrend ? { trend: buildPromptTrend(table) } : {}),
-    });
   };
 
   /**
@@ -5340,6 +5427,8 @@ function SuggestionsController(ctx, sqs, env) {
     getGeoExperiment,
     getGeoExperimentResults,
     getGeoExperimentPromptResults,
+    getGeoExperimentUrlResults,
+    getGeoExperimentReport,
     patchGeoExperiment,
     enableGeoExperimentAutoExtend,
     disableGeoExperimentAutoExtend,

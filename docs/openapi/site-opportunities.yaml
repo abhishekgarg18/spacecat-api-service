@@ -1300,8 +1300,15 @@ site-geo-experiment-prompt-results:
 
       Storage links are never returned or presigned. When the analysis or its table is missing,
       unreadable, too large or not measured for the source, returns 200 with no rows and
-      `unavailable.reason`. Returns 404 when the site or experiment does not exist, or when the
-      experiment has no insights of the requested type yet.
+      `unavailable.reason`. Returns 404 when the site or experiment does not exist, or, with
+      `dataSource=insights`, when the experiment has no insights of the requested type yet.
+
+      With `dataSource=brand_presence`, the rows are the LLMO UI's Brand Presence fallback for the
+      initial post-analysis window: one row per prompt and region, computed from the site's
+      published Brand Presence experiment sheets. A row is `improved` as in the UI table,
+      `no_impact` when it has post-deployment data and did not improve, and has no verdict
+      otherwise. `window` is null; when the fallback cannot be computed, returns 200 with no rows
+      and `unavailable.reason` (`no_data` or `source_unavailable`).
     tags:
       - geo-experiments
     parameters:
@@ -1358,6 +1365,7 @@ site-geo-experiment-prompt-results:
           type: boolean
           default: false
         description: Add the citation-rate trend before and after the deployment.
+      - $ref: './parameters.yaml#/geoExperimentResultsDataSource'
     responses:
       '200':
         description: Per-prompt results of the geo experiment
@@ -1365,7 +1373,7 @@ site-geo-experiment-prompt-results:
           application/json:
             schema:
               type: object
-              required: [geoExperimentId, status, phase, window, type, source, counts, total, offset, limit, rows]
+              required: [geoExperimentId, status, phase, window, type, source, dataSource, counts, total, offset, limit, rows]
               properties:
                 geoExperimentId:
                   type: string
@@ -1377,8 +1385,10 @@ site-geo-experiment-prompt-results:
                   type: string
                   description: Detailed lifecycle phase at the time of the read
                 window:
-                  type: integer
-                  description: The `insightsList` window the rows belong to
+                  type: [integer, 'null']
+                  description: |
+                    The `insightsList` window the rows belong to. Null for
+                    `dataSource=brand_presence`.
                 type:
                   type: string
                   pattern: '^(baseline|post_analysis|post_extension_[1-9][0-9]*)$'
@@ -1386,6 +1396,9 @@ site-geo-experiment-prompt-results:
                 source:
                   type: string
                   enum: [overall, brand_presence_combined]
+                dataSource:
+                  type: string
+                  enum: [insights, brand_presence]
                 counts:
                   type: [object, 'null']
                   description: |
@@ -1419,6 +1432,9 @@ site-geo-experiment-prompt-results:
                         description: Short prompt ID from the stored table, when present
                       prompt:
                         type: string
+                      region:
+                        type: [string, 'null']
+                        description: The prompt region. Only with `dataSource=brand_presence`.
                       status:
                         type: [string, 'null']
                         enum: [improved, no_impact, null]
@@ -1433,7 +1449,10 @@ site-geo-experiment-prompt-results:
                         description: Citation rate after the deployment, in percent
                       change:
                         type: [number, 'null']
-                        description: Relative change from baseline to after, in percent
+                        description: |
+                          Relative change from baseline to after, in percent. With
+                          `dataSource=brand_presence` and a zero baseline, it is `after - baseline`
+                          in percentage points, as in the LLMO UI.
                 trend:
                   type: [object, 'null']
                   description: |
@@ -1471,7 +1490,13 @@ site-geo-experiment-prompt-results:
                         Why there are no rows: `no_analyses`, `no_prompt_performance`, `no_table`,
                         `source_not_measured`, `source_unavailable`, `table_location_rejected`,
                         `table_missing`, `table_too_large`, `table_unreadable`, or the reason the
-                        measurement stored for the source (for example `not_selected`).
+                        measurement stored for the source (for example `not_selected`). With
+                        `dataSource=brand_presence`: `no_data` or `source_unavailable`.
+                    detail:
+                      type: string
+                      description: |
+                        With `dataSource=brand_presence`: `not_authorized` when the caller may
+                        not read Brand Presence.
       '400':
         $ref: './responses.yaml#/400'
       '401':
@@ -1480,8 +1505,216 @@ site-geo-experiment-prompt-results:
         $ref: './responses.yaml#/403'
       '404':
         description: |
-          Not found. The site or the geo experiment does not exist, or the experiment has no
-          insights of the requested type yet (results not ready).
+          Not found. The site or the geo experiment does not exist, or, with
+          `dataSource=insights`, the experiment has no insights of the requested type yet
+          (results not ready).
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - ims_key: [ ]
+
+site-geo-experiment-url-results:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+    - name: geoExperimentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: The GeoExperiment ID
+  get:
+    operationId: getGeoExperimentUrlResults
+    summary: Get the per-URL before/after results of a geo experiment
+    description: |
+      Returns the rows of the stored `url_presence` table of the requested insights window (the
+      LLMO UI "Top URL performers" and "New URLs cited" tables), so clients do not download the
+      raw table. The table holds one row per platform and target URL that was cited before or
+      after the deployment: `preRuns` and `postRuns` count the citing rows of each phase, and
+      `status` is `maintained` (cited in both), `gained` (only after) or `lost` (only before).
+      URLs never cited (`absent`) are only counted in `counts`.
+
+      `status=improved` (default) follows the UI "Top URL performers" rule: one row per URL with
+      its runs summed over the platforms (or over `platform` only), only URLs whose runs rose,
+      highest gain first, without the UI's top-10 cap; a missing run count adds 0, as in the UI.
+      The other statuses return the platform rows of that status in table order; `all` returns
+      every platform row. A platform row keeps a missing run count as null, and its `change` is
+      then null.
+
+      Same window, source, paging, storage and error rules as `.../results/prompts`.
+    tags:
+      - geo-experiments
+    parameters:
+      - name: type
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: '^(baseline|post_analysis|post_extension_[1-9][0-9]*)$'
+          default: post_analysis
+        description: The `insightsList` entry type to read. Defaults to `post_analysis`.
+      - name: source
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [overall, brand_presence_combined]
+          default: overall
+        description: |
+          The report to read: `overall` (the measured prompts) or `brand_presence_combined`
+          (the customer's Brand Presence prompts).
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [improved, gained, maintained, lost, all]
+          default: improved
+        description: |
+          The rows to return. With `dataSource=brand_presence`, only `improved` and `gained`.
+      - name: platform
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-z0-9_-]{1,64}$'
+        description: |
+          Only the rows of this platform (for example `chatgpt_free`). Not supported for
+          `status=improved` with `dataSource=brand_presence`.
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+        description: The maximum number of rows to return.
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+        description: The number of rows to skip.
+      - $ref: './parameters.yaml#/geoExperimentResultsDataSource'
+    responses:
+      '200':
+        description: Per-URL results of the geo experiment
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/GeoExperimentUrlResults'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: |
+          Not found. The site or the geo experiment does not exist, or, with
+          `dataSource=insights`, the experiment has no insights of the requested type yet
+          (results not ready).
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - ims_key: [ ]
+
+site-geo-experiment-report:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+    - name: geoExperimentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: The GeoExperiment ID
+  get:
+    operationId: getGeoExperimentReport
+    summary: Get the performance report of a geo experiment
+    description: |
+      Returns what the LLMO UI strategy performance report shows for this experiment (or, for
+      `optimize_at_source` and `page_impact` experiments, what its OAS results panel shows),
+      computed on the server so every client reads the same numbers. Labels, dates and CSV
+      files stay in each client.
+
+      Data source: the report reads the impact-measurement insights, with a per-field Brand
+      Presence fallback, when the LLMO UI would: flag `FT_LLMO-6686` on, or a TOC or
+      Summarization experiment with the GA flag of its type on (`FT_LLMO-7133`, `FT_LLMO-7079`).
+      Otherwise it uses Brand Presence, computed from the site's published Brand Presence
+      experiment sheets. The flags are evaluated for the experiment's organization and site as
+      the UI evaluates them; a flag that cannot be evaluated reads as off. Extension windows
+      read the insights only. Top-level `dataSource` names the rule that applied.
+
+      Each section is one envelope: `{status: available, source, data}`,
+      `{status: unavailable, reason, detail?}` or `{status: not_applicable, reason}`. A missing
+      value is null, never 0, with one UI-parity exception: in `topUrlPerformers` and
+      `newUrlsCited`, a missing run count of a stored URL row counts as 0, as in the UI (the
+      linked `/results/urls` platform rows keep it null). Inline lists are capped; each capped list carries its total and
+      the table route that holds every row. The exception is `header.urls`: it is capped at 500
+      entries and has no table route, so entries past the cap are not returned. Storage links
+      are never returned. A source the caller may not read degrades its sections, not the
+      report: they are `unavailable` with reason `source_unavailable` and detail
+      `not_authorized`, and the report returns 200.
+    tags:
+      - geo-experiments
+    parameters:
+      - name: type
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: '^(post_analysis|post_extension_[1-9][0-9]*)$'
+          default: post_analysis
+        description: The measurement window. Defaults to `post_analysis`, the window the UI opens.
+      - name: source
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [overall, brand_presence_combined]
+          default: overall
+        description: |
+          The prompt set: `overall` (Measurement prompts) or `brand_presence_combined` (Your
+          prompts; insights only, `post_analysis` only, behind flag `FT_LLMO-7921`).
+      - name: sections
+        in: query
+        required: false
+        schema:
+          type: string
+        description: |
+          A comma-separated list of sections to return. Defaults to every section: `header`,
+          `summary`, `tocKeyOutcomes`, `contentVisibility`, `trend`, `promptPerformance`,
+          `topUrlPerformers`, `newUrlsCited`, `marketLift`, `claimCoverage`, `oasResults`.
+          Only the sources the requested sections need are read.
+    responses:
+      '200':
+        description: The performance report of the geo experiment
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/GeoExperimentReport'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: |
+          Not found. The site or the geo experiment does not exist, or an extension window has
+          no insights yet (results not ready) while the tenant reads the insights. When the
+          tenant does not read the insights, an extension window answers 200 with every section
+          `not_applicable` and reason `feature_disabled`.
         headers:
           X-Error:
             $ref: './headers.yaml#/xError'

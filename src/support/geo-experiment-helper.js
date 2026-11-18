@@ -448,7 +448,8 @@ export const EXTENSION_MAX_WINDOWS = 4;
 export const EXTENSION_DEFAULT_WINDOW_SIZE = 14;
 const EXTENSION_MAX_WINDOW_SIZE = 100;
 
-const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+export const isPlainObject = (value) => typeof value === 'object' && value !== null
+  && !Array.isArray(value);
 
 /**
  * Parses the EXPERIMENT_EXTENSION_CONFIG env var (same shape as EXPERIMENT_SCHEDULE_CONFIG:
@@ -944,6 +945,30 @@ export async function presignInsightsRawData(insights, s3Ctx, log) {
   };
 }
 
+/**
+ * Parses an `s3://bucket/key` URI into its bucket and key parts.
+ * @param {string} uri - The S3 URI to parse.
+ * @returns {{ bucket: string, key: string }|null} Parsed parts, or null when the
+ *   input is not a well-formed `s3://bucket/key` URI.
+ */
+export const parseS3Uri = (uri) => {
+  if (!hasText(uri) || !uri.startsWith('s3://')) {
+    return null;
+  }
+  const withoutScheme = uri.slice('s3://'.length);
+  const slashIndex = withoutScheme.indexOf('/');
+  if (slashIndex <= 0) {
+    return null;
+  }
+  const bucket = withoutScheme.slice(0, slashIndex);
+  const key = withoutScheme.slice(slashIndex + 1);
+  // `slashIndex > 0` guarantees a non-empty bucket segment; only the key can be empty.
+  if (!hasText(key)) {
+    return null;
+  }
+  return { bucket, key };
+};
+
 /** Thrown by readS3Json when an object is larger than its maxBytes cap. */
 export class S3ObjectTooLargeError extends Error {
   constructor(key, size, maxBytes) {
@@ -1037,6 +1062,9 @@ export const PROMPT_TABLE_MAX_BYTES = 10 * 1024 * 1024;
 const PROMPT_STATUS_IMPROVED = 'improved';
 const PROMPT_STATUS_NO_IMPACT = 'no_impact';
 const UNAVAILABLE_REASON_PATTERN = /^[a-z0-9_]{1,64}$/;
+// `dataSource` of the per-prompt and per-URL routes: the insights tables (default) or the
+// UI-computed Brand Presence fallback.
+export const RESULTS_DATA_SOURCES = ['insights', 'brand_presence'];
 
 const finiteOrNull = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 
@@ -1055,6 +1083,22 @@ const parseBoolean = (value) => {
   }
   return value === false || value === 'false' ? false : undefined;
 };
+
+/**
+ * Validates `dataSource` of the per-prompt and per-URL routes. Brand Presence covers the overall
+ * prompts of the initial post-analysis window only.
+ *
+ * @returns {string|undefined} the error, if any.
+ */
+function validateDataSource(dataSource, type, source) {
+  if (!RESULTS_DATA_SOURCES.includes(dataSource)) {
+    return `dataSource must be one of: ${RESULTS_DATA_SOURCES.join(', ')}`;
+  }
+  if (dataSource === 'brand_presence' && (type !== INSIGHTS_TYPES.POST_ANALYSIS || source !== 'overall')) {
+    return 'dataSource brand_presence requires type post_analysis and source overall';
+  }
+  return undefined;
+}
 
 /**
  * Validates the query of the per-prompt results route and applies its defaults.
@@ -1091,23 +1135,30 @@ export function parsePromptResultsQuery(data) {
   if (includeTrend === undefined) {
     return { error: 'includeTrend must be true or false' };
   }
+  const dataSource = isAbsent(params.dataSource) ? 'insights' : params.dataSource;
+  const dataSourceError = validateDataSource(dataSource, type, source);
+  if (dataSourceError) {
+    return { error: dataSourceError };
+  }
   return {
     query: {
-      type, source, status, limit, offset, includeTrend,
+      type, source, status, limit, offset, includeTrend, dataSource,
     },
   };
 }
 
 /**
- * Finds the prompt_performance analysis of a source in an (unsigned) insights document.
+ * Finds the analysis of a kind for a source in an (unsigned) insights document.
  * `overall` reads `analyses`; any other source reads `sourceAnalyses[source].analyses`, only when
  * that source's status is `available`.
  *
  * @param {object} insights - ExperimentInsights document.
  * @param {string} source - one of PROMPT_RESULTS_SOURCES.
- * @returns {{ analysis: object } | { reason: string }}
+ * @param {string} kind - the analysis kind (e.g. `prompt_performance`).
+ * @returns {{ analysis: object } | { reason: string }} `reason` is `no_<kind>` when the source
+ *   has no analysis of that kind.
  */
-export function selectPromptPerformanceAnalysis(insights, source) {
+export function selectAnalysis(insights, source, kind) {
   let analyses;
   if (source === 'overall') {
     analyses = insights?.analyses;
@@ -1132,9 +1183,20 @@ export function selectPromptPerformanceAnalysis(insights, source) {
     return { reason: 'no_analyses' };
   }
   const analysis = analyses.find(
-    (item) => isPlainObject(item) && item.kind === PROMPT_PERFORMANCE_KIND,
+    (item) => isPlainObject(item) && item.kind === kind,
   );
-  return analysis ? { analysis } : { reason: 'no_prompt_performance' };
+  return analysis ? { analysis } : { reason: `no_${kind}` };
+}
+
+/**
+ * Finds the prompt_performance analysis of a source (see selectAnalysis).
+ *
+ * @param {object} insights - ExperimentInsights document.
+ * @param {string} source - one of PROMPT_RESULTS_SOURCES.
+ * @returns {{ analysis: object } | { reason: string }}
+ */
+export function selectPromptPerformanceAnalysis(insights, source) {
+  return selectAnalysis(insights, source, PROMPT_PERFORMANCE_KIND);
 }
 
 /**
@@ -1227,4 +1289,161 @@ export function buildPromptTrend(table) {
     return null;
   }
   return { pre: toTrendPoints(trend.pre), post: toTrendPoints(trend.post) };
+}
+
+// Per-URL results (GET .../results/urls): rows from the url_presence table that Mystique stores in
+// S3 (`{ executedAt, platforms: { <platform>: [{ url, preRuns, postRuns, status }] } }`, status
+// `maintained`, `gained` or `lost`; `absent` URLs are only counted). The `improved` rows follow the
+// LLMO UI's "Top URL performers" rule (project-elmo-ui useTopUrlPerformersFromInsights.ts).
+export const URL_PRESENCE_KIND = 'url_presence';
+export const URL_RESULTS_STATUSES = ['improved', 'gained', 'maintained', 'lost', 'all'];
+const URL_ROW_STATUSES = ['gained', 'maintained', 'lost'];
+// Brand Presence computes the improved and the newly cited URLs only.
+const BRAND_PRESENCE_URL_STATUSES = ['improved', 'gained'];
+const PLATFORM_PATTERN = /^[a-z0-9_-]{1,64}$/;
+
+/**
+ * Validates the query of the per-URL results route and applies its defaults.
+ *
+ * @param {object} [data] - context.data.
+ * @returns {{ query: { type: string, source: string, status: string, platform: string|null,
+ *   limit: number, offset: number, dataSource: string } } | { error: string }}
+ */
+export function parseUrlResultsQuery(data) {
+  const params = isPlainObject(data) ? data : {};
+  const { query: base, error } = parsePromptResultsQuery({
+    type: params.type,
+    source: params.source,
+    limit: params.limit,
+    offset: params.offset,
+    dataSource: params.dataSource,
+  });
+  if (error) {
+    return { error };
+  }
+  const status = isAbsent(params.status) ? 'improved' : params.status;
+  if (!URL_RESULTS_STATUSES.includes(status)) {
+    return { error: `status must be one of: ${URL_RESULTS_STATUSES.join(', ')}` };
+  }
+  const platform = isAbsent(params.platform) ? null : params.platform;
+  if (platform !== null && !(typeof platform === 'string' && PLATFORM_PATTERN.test(platform))) {
+    return { error: 'platform must be a platform id (lowercase letters, digits, _ or -)' };
+  }
+  if (base.dataSource === 'brand_presence' && !BRAND_PRESENCE_URL_STATUSES.includes(status)) {
+    return { error: `status must be one of: ${BRAND_PRESENCE_URL_STATUSES.join(', ')} with dataSource brand_presence` };
+  }
+  if (base.dataSource === 'brand_presence' && status === 'improved' && platform !== null) {
+    return { error: 'platform is not supported for improved URLs with dataSource brand_presence' };
+  }
+  const {
+    type, source, limit, offset, dataSource,
+  } = base;
+  return {
+    query: {
+      type, source, status, platform, limit, offset, dataSource,
+    },
+  };
+}
+
+const nonNegativeCount = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+
+/**
+ * The headline counts of a url_presence analysis summary, or null when there is no summary.
+ *
+ * @param {object} summary - the analysis summary.
+ * @returns {{ totalTargetUrls: number|null, improvedUrlCount: number|null,
+ *   byPlatform: Array<{ platform: string, maintained: number|null, gained: number|null,
+ *   lost: number|null, absent: number|null }> }|null}
+ */
+export function buildUrlCounts(summary) {
+  if (!isPlainObject(summary)) {
+    return null;
+  }
+  return {
+    totalTargetUrls: nonNegativeCount(summary.totalTargetUrls),
+    improvedUrlCount: nonNegativeCount(summary.improvedUrlCount),
+    byPlatform: Array.isArray(summary.byPlatform)
+      ? summary.byPlatform
+        .filter((entry) => isPlainObject(entry) && hasText(entry.platform))
+        .map((entry) => ({
+          platform: entry.platform,
+          maintained: nonNegativeCount(entry.maintained),
+          gained: nonNegativeCount(entry.gained),
+          lost: nonNegativeCount(entry.lost),
+          absent: nonNegativeCount(entry.absent),
+        }))
+      : [],
+  };
+}
+
+const runCount = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+
+/**
+ * The per-platform rows of a stored url_presence table, or null when it is malformed. A missing
+ * run count is null; the UI aggregations that read it as 0 apply that rule themselves.
+ *
+ * @param {object} table - the stored url_presence table.
+ * @returns {Array<{ platform: string, url: string, preRuns: number|null,
+ *   postRuns: number|null, status: string|null }>|null}
+ */
+export function readUrlPresenceRows(table) {
+  if (!isPlainObject(table) || !isPlainObject(table.platforms)) {
+    return null;
+  }
+  return Object.entries(table.platforms).flatMap(([platform, rows]) => (Array.isArray(rows)
+    ? rows.filter((row) => isPlainObject(row) && hasText(row.url)).map((row) => ({
+      platform,
+      url: row.url,
+      preRuns: runCount(row.preRuns),
+      postRuns: runCount(row.postRuns),
+      status: URL_ROW_STATUSES.includes(row.status) ? row.status : null,
+    }))
+    : []));
+}
+
+/**
+ * Builds the per-URL rows of a stored url_presence table:
+ * - `improved`: one row per URL, its runs summed over the platforms (or over `platform` only),
+ *   `change = postRuns - preRuns`, only rows with `change > 0`, highest change first. This is the
+ *   "Top URL performers" rule of the UI, without its top-10 cap.
+ *   A missing run count adds 0, as in the UI (`row.preRuns ?? 0`).
+ * - `gained`, `maintained`, `lost`: the platform rows with that status, in table order.
+ * - `all`: every platform row, in table order.
+ * Platform rows keep a missing run count as null, and their `change` is then null.
+ *
+ * @param {object} table - the stored url_presence table.
+ * @param {{ status: string, platform: string|null }} filter
+ * @returns {Array<{ url: string, platform: string|null, preRuns: number|null,
+ *   postRuns: number|null, change: number|null, status: string|null }>|null} the rows, or null
+ *   when the table is malformed.
+ */
+export function buildUrlResultRows(table, { status, platform }) {
+  const platformRows = readUrlPresenceRows(table);
+  if (!platformRows) {
+    return null;
+  }
+  const scoped = platform === null
+    ? platformRows
+    : platformRows.filter((row) => row.platform === platform);
+  if (status !== 'improved') {
+    return scoped
+      .filter((row) => status === 'all' || row.status === status)
+      .map((row) => ({
+        ...row,
+        change: row.preRuns === null || row.postRuns === null ? null : row.postRuns - row.preRuns,
+      }));
+  }
+  const byUrl = new Map();
+  scoped.forEach((row) => {
+    const total = byUrl.get(row.url) ?? { preRuns: 0, postRuns: 0 };
+    total.preRuns += row.preRuns ?? 0;
+    total.postRuns += row.postRuns ?? 0;
+    byUrl.set(row.url, total);
+  });
+  return [...byUrl.entries()]
+    .map(([url, { preRuns, postRuns }]) => ({
+      url, platform, preRuns, postRuns, change: postRuns - preRuns, status: 'improved',
+    }))
+    .filter((row) => row.change > 0)
+    .sort((a, b) => b.change - a.change);
 }

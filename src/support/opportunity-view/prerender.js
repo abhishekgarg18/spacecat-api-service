@@ -157,7 +157,7 @@ function trafficPath(url) {
   return path === '/' ? path : path.replace(/\/$/, '');
 }
 
-function scorePath(url) {
+export function scorePath(url) {
   try {
     return new URL(url).pathname.replace(/\/$/, '').toLowerCase() || '/';
   } catch {

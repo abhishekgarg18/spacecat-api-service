@@ -373,22 +373,23 @@ async function scanEdgeDeployedUrls(context, { siteEntity, site }) {
   if (!Array.isArray(suggestions)) {
     throw sourceError(SOURCE_STATES.UNAVAILABLE, 'Malformed suggestions');
   }
-  const raw = new Map();
+  const byUrl = new Map();
   suggestions.forEach((suggestion) => {
     const data = suggestion.getData() ?? {};
     const type = types.get(suggestion.getOpportunityId());
     if (!type || !data.edgeDeployed || !hasText(data.url)) {
       return;
     }
-    if (!raw.has(data.url)) {
-      raw.set(data.url, { sources: [] });
+    // Merge per normalized URL, as the UI does, so www/non-www aliases keep every source.
+    const key = normalizeSourceUrl(data.url);
+    if (!byUrl.has(key)) {
+      byUrl.set(key, { sources: [] });
     }
-    if (!raw.get(data.url).sources.includes(type)) {
-      raw.get(data.url).sources.push(type);
+    if (!byUrl.get(key).sources.includes(type)) {
+      byUrl.get(key).sources.push(type);
     }
   });
-  // Normalize the external overlay keys; the adapter owns the join to the visible rows.
-  return new Map([...raw].map(([url, entry]) => [normalizeSourceUrl(url), entry]));
+  return byUrl;
 }
 
 /**
@@ -445,7 +446,7 @@ function safeRelativePath(value) {
   return relative;
 }
 
-async function sheetContext(context, { siteEntity, site }) {
+export async function sheetContext(context, { siteEntity, site }) {
   await assertSiteAccess(context, siteEntity, 'LLMO');
   // A site with no config at all has no sheet, which is "nothing to read" and not an outage.
   // Reaching through an absent config would throw and degrade the source to `unavailable`,
@@ -510,7 +511,7 @@ async function readSheet(context, source, filePath, query = {}) {
  * what selects the file the handler fetches. The map lives as long as the reader, so no decision
  * outlives the request that made it.
  */
-function createSheetReader(context, source) {
+export function createSheetReader(context, source) {
   const decisions = new Map();
   return {
     async read(filePath, query = {}) {

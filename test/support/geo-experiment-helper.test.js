@@ -53,6 +53,11 @@ import {
   isPostExtensionPhase,
   isAutoExtendChangeable,
   EXTENSION_CONFIG_ENV_VAR,
+  parseUrlResultsQuery,
+  buildUrlCounts,
+  readUrlPresenceRows,
+  buildUrlResultRows,
+  selectAnalysis,
 } from '../../src/support/geo-experiment-helper.js';
 
 const {
@@ -60,6 +65,198 @@ const {
 } = GeoExperiment;
 const ONSITE = TYPES.ONSITE_OPPORTUNITY_DEPLOYMENT;
 const OPP_TYPE = 'recover-content-visibility';
+
+describe('geo experiment URL results', () => {
+  describe('results data source validation', () => {
+    it('rejects unknown data sources and Brand Presence outside initial overall results', () => {
+      expect(parsePromptResultsQuery({ dataSource: 'unknown' }).error).to.include('dataSource must be one of');
+      expect(parsePromptResultsQuery({ dataSource: 'brand_presence', type: 'baseline' }).error)
+        .to.equal('dataSource brand_presence requires type post_analysis and source overall');
+      expect(parsePromptResultsQuery({ dataSource: 'brand_presence', source: 'brand_presence_combined' }).error)
+        .to.equal('dataSource brand_presence requires type post_analysis and source overall');
+      expect(parsePromptResultsQuery({ dataSource: 'brand_presence' }).query.dataSource).to.equal('brand_presence');
+    });
+  });
+
+  describe('parseUrlResultsQuery', () => {
+    it('applies defaults, parses pagination and accepts each insights status', () => {
+      for (const data of [undefined, null, [], {}]) {
+        expect(parseUrlResultsQuery(data)).to.deep.equal({
+          query: {
+            type: 'post_analysis', source: 'overall', status: 'improved', platform: null, limit: 100, offset: 0, dataSource: 'insights',
+          },
+        });
+      }
+      for (const status of ['improved', 'gained', 'maintained', 'lost', 'all']) {
+        expect(parseUrlResultsQuery({
+          status, type: 'post_extension_1', source: 'brand_presence_combined', platform: 'chatgpt-paid_2', limit: '2', offset: '3',
+        }).query).to.include({
+          status, type: 'post_extension_1', source: 'brand_presence_combined', platform: 'chatgpt-paid_2', limit: 2, offset: 3,
+        });
+      }
+    });
+
+    it('rejects inherited validation errors, invalid statuses and invalid platform ids', () => {
+      expect(parseUrlResultsQuery({ limit: 0 }).error).to.include('limit');
+      expect(parseUrlResultsQuery({ status: 'no_impact' }).error).to.include('status must be one of');
+      for (const platform of [0, '', 'UPPER', 'a/b', 'a'.repeat(65)]) {
+        expect(parseUrlResultsQuery({ platform }).error).to.include('platform must be a platform id');
+      }
+    });
+
+    it('allows only improved or gained BP results and only gained can select a platform', () => {
+      for (const status of ['all', 'maintained', 'lost']) {
+        expect(parseUrlResultsQuery({ dataSource: 'brand_presence', status }).error)
+          .to.include('with dataSource brand_presence');
+      }
+      expect(parseUrlResultsQuery({ dataSource: 'brand_presence', platform: 'chatgpt' }).error)
+        .to.include('platform is not supported');
+      expect(parseUrlResultsQuery({ dataSource: 'brand_presence' }).query.status).to.equal('improved');
+      expect(parseUrlResultsQuery({ dataSource: 'brand_presence', status: 'gained', platform: 'chatgpt' }).query)
+        .to.include({ status: 'gained', platform: 'chatgpt', dataSource: 'brand_presence' });
+    });
+  });
+
+  describe('buildUrlCounts', () => {
+    it('requires an object and sanitizes counts and malformed platform entries', () => {
+      for (const summary of [null, [], 1]) {
+        expect(buildUrlCounts(summary)).to.equal(null);
+      }
+      expect(buildUrlCounts({})).to.deep.equal({
+        totalTargetUrls: null, improvedUrlCount: null, byPlatform: [],
+      });
+      expect(buildUrlCounts({
+        totalTargetUrls: 2,
+        improvedUrlCount: -1,
+        byPlatform: [null, [], {}, { platform: '' }, {
+          platform: 'chatgpt', maintained: 0, gained: 2, lost: 1.5, absent: Number.MAX_SAFE_INTEGER + 1,
+        }],
+      })).to.deep.equal({
+        totalTargetUrls: 2,
+        improvedUrlCount: null,
+        byPlatform: [{
+          platform: 'chatgpt', maintained: 0, gained: 2, lost: null, absent: null,
+        }],
+      });
+    });
+  });
+
+  describe('URL table rows', () => {
+    it('rejects malformed tables and skips malformed platforms and rows', () => {
+      for (const table of [null, [], {}, { platforms: [] }]) {
+        expect(readUrlPresenceRows(table)).to.equal(null);
+        expect(buildUrlResultRows(table, { status: 'all', platform: null })).to.equal(null);
+      }
+      expect(readUrlPresenceRows({
+        platforms: {
+          bad: {},
+          a: [null, [], {}, { url: '' }, {
+            url: '/a', preRuns: NaN, postRuns: '1', status: 'absent',
+          }],
+        },
+      })).to.deep.equal([{
+        platform: 'a', url: '/a', preRuns: null, postRuns: null, status: null,
+      }]);
+    });
+
+    it('keeps a missing run count null on platform rows and adds it as 0 when aggregating', () => {
+      const table = {
+        platforms: {
+          a: [
+            { url: '/x', postRuns: 3, status: 'gained' },
+            { url: '/y', preRuns: 1, status: 'lost' },
+          ],
+          b: [
+            {
+              url: '/x', preRuns: 1, postRuns: 2, status: 'maintained',
+            },
+            { url: '/y', preRuns: 0, status: 'maintained' },
+            { url: '/z', postRuns: 2, status: 'gained' },
+          ],
+        },
+      };
+      expect(buildUrlResultRows(table, { status: 'gained', platform: 'a' })).to.deep.equal([{
+        platform: 'a', url: '/x', preRuns: null, postRuns: 3, status: 'gained', change: null,
+      }]);
+      expect(buildUrlResultRows(table, { status: 'lost', platform: null })).to.deep.equal([{
+        platform: 'a', url: '/y', preRuns: 1, postRuns: null, status: 'lost', change: null,
+      }]);
+      expect(buildUrlResultRows(table, { status: 'improved', platform: null })).to.deep.equal([
+        {
+          url: '/x', platform: null, preRuns: 1, postRuns: 5, change: 4, status: 'improved',
+        },
+        {
+          url: '/z', platform: null, preRuns: 0, postRuns: 2, change: 2, status: 'improved',
+        },
+      ]);
+    });
+
+    it('filters by platform and status while retaining storage order for nonaggregated results', () => {
+      const table = {
+        platforms: {
+          a: [
+            {
+              url: '/gained', preRuns: 0, postRuns: 2, status: 'gained',
+            },
+            {
+              url: '/lost', preRuns: 3, postRuns: 0, status: 'lost',
+            },
+            {
+              url: '/maintained', preRuns: 1, postRuns: 1, status: 'maintained',
+            },
+          ],
+          b: [{
+            url: '/gained', preRuns: 0, postRuns: 5, status: 'gained',
+          }],
+        },
+      };
+      expect(buildUrlResultRows(table, { status: 'all', platform: null })
+        .map(({ platform, url }) => `${platform}${url}`))
+        .to.deep.equal(['a/gained', 'a/lost', 'a/maintained', 'b/gained']);
+      expect(buildUrlResultRows(table, { status: 'gained', platform: 'a' })).to.deep.equal([{
+        platform: 'a', url: '/gained', preRuns: 0, postRuns: 2, status: 'gained', change: 2,
+      }]);
+      expect(buildUrlResultRows(table, { status: 'lost', platform: null })[0].change).to.equal(-3);
+      expect(buildUrlResultRows(table, { status: 'maintained', platform: null })[0].change).to.equal(0);
+      expect(buildUrlResultRows(table, { status: 'improved', platform: 'missing' })).to.deep.equal([]);
+    });
+
+    it('aggregates across platforms, filters nonpositive gains and sorts descending', () => {
+      const table = {
+        platforms: {
+          a: [
+            { url: '/a', preRuns: 1, postRuns: 3 },
+            { url: '/b', preRuns: 0, postRuns: 3 },
+            { url: '/c', preRuns: 2, postRuns: 0 },
+          ],
+          b: [{ url: '/a', preRuns: 2, postRuns: 5 }],
+        },
+      };
+      expect(buildUrlResultRows(table, { status: 'improved', platform: null })).to.deep.equal([
+        {
+          url: '/a', platform: null, preRuns: 3, postRuns: 8, change: 5, status: 'improved',
+        },
+        {
+          url: '/b', platform: null, preRuns: 0, postRuns: 3, change: 3, status: 'improved',
+        },
+      ]);
+      expect(buildUrlResultRows(table, { status: 'improved', platform: 'a' }).map((row) => row.url))
+        .to.deep.equal(['/b', '/a']);
+    });
+  });
+
+  describe('selectAnalysis for nonprompt kinds', () => {
+    it('selects the requested kind for overall or an available source and names missing kinds', () => {
+      const analysis = { kind: 'url_presence' };
+      expect(selectAnalysis({ analyses: [null, { kind: 'prompt_performance' }, analysis] }, 'overall', 'url_presence'))
+        .to.deep.equal({ analysis });
+      expect(selectAnalysis({ sourceAnalyses: { bp: { status: 'available', analyses: [analysis] } } }, 'bp', 'url_presence'))
+        .to.deep.equal({ analysis });
+      expect(selectAnalysis({ analyses: [] }, 'overall', 'url_presence'))
+        .to.deep.equal({ reason: 'no_url_presence' });
+    });
+  });
+});
 
 describe('geo-experiment-helper', () => {
   const sandbox = sinon.createSandbox();
@@ -1836,6 +2033,7 @@ describe('geo-experiment-helper', () => {
       limit: 100,
       offset: 0,
       includeTrend: false,
+      dataSource: 'insights',
     };
 
     it('defaults the limit to PROMPT_RESULTS_DEFAULT_LIMIT', () => {
@@ -1867,6 +2065,7 @@ describe('geo-experiment-helper', () => {
           limit: 500,
           offset: 20,
           includeTrend: true,
+          dataSource: 'insights',
         },
       });
       expect(parsePromptResultsQuery({ includeTrend: 'false', status: 'no_impact' }).query)
