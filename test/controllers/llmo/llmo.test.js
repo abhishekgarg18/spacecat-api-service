@@ -20,6 +20,7 @@ import { llmoConfig, schemas } from '@adobe-aem-sites/spacecat-shared-utils';
 import { updateModifiedByDetails } from '../../../src/controllers/llmo/llmo-config-metadata.js';
 import { CDN_TYPES as LOG_SOURCES } from '../../../src/controllers/llmo/llmo-utils.js';
 import { handleLlmoRationale } from '../../../src/controllers/llmo/llmo-rationale.js';
+import { UNSAFE_FILE_PATH_MESSAGE } from '../../../src/controllers/llmo/llmo-query-handler.js';
 import {
   EMPTY_SHEET_PAYLOAD,
   NOT_PROVISIONED_HEADER,
@@ -821,6 +822,21 @@ describe('LlmoController', () => {
       }));
     });
 
+    [
+      { dataSource: '..' },
+      { sheetType: '%2e%2e', dataSource: 'x' },
+      { sheetType: 'x', week: '.%2e', dataSource: 'y' },
+      { sheetType: '..', week: 'other', dataSource: 'y' },
+    ].forEach((params) => {
+      it(`should return 400 without fetching when path params escape the data folder: ${JSON.stringify(params)}`, async () => {
+        mockContext.params = { siteId: mockContext.params.siteId, ...params };
+        const result = await controller.getLlmoSheetData(mockContext);
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.equal(UNSAFE_FILE_PATH_MESSAGE);
+        expect(tracingFetchStub).to.not.have.been.called;
+      });
+    });
+
     ['limit', 'offset', 'sheet'].forEach((param) => {
       it(`should add ${param} query parameter to URL when provided`, async () => {
         const mockResponse = createMockResponse({ data: 'test-data' });
@@ -1222,6 +1238,21 @@ describe('LlmoController', () => {
       const responseBody = await result.json();
       expect(responseBody).to.deep.equal({ data: 'test-data' });
       expect(tracingFetchStub).to.have.been.calledWith(testUrl, sinon.match.object);
+    });
+
+    [
+      { dataSource: '..' },
+      { sheetType: '%2e%2e', dataSource: 'x' },
+      { sheetType: 'x', week: '.%2e', dataSource: 'y' },
+      { sheetType: '..', week: 'other', dataSource: 'y' },
+    ].forEach((params) => {
+      it(`should return 400 without fetching when path params escape the data folder: ${JSON.stringify(params)}`, async () => {
+        mockContext.params = { siteId: mockContext.params.siteId, ...params };
+        const result = await controller.queryLlmoSheetData(mockContext);
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.equal(UNSAFE_FILE_PATH_MESSAGE);
+        expect(tracingFetchStub).to.not.have.been.called;
+      });
     });
 
     describe('HLX PG migration blocking (brand-presence)', () => {
@@ -4543,6 +4574,19 @@ describe('LlmoController', () => {
       expect(responseBody).to.deep.equal(mockSingleSheetData);
       expect(stub).to.have.been.calledOnce;
       expect(stub).to.have.been.calledWith(mockContext, mockLlmoConfig);
+    });
+
+    it('should return 400 without fetching when the file param escapes the data folder', async () => {
+      // Real query handler: only tracingFetch is stubbed, so the path guard runs for real
+      const { siteId } = mockContext.params;
+      mockContext.params = { siteId };
+      mockContext.data = { file: '../other-site/x.json' };
+
+      const result = await controller.queryFiles(mockContext);
+
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal(UNSAFE_FILE_PATH_MESSAGE);
+      expect(tracingFetchStub).to.not.have.been.called;
     });
 
     it('should handle errors and return bad request', async () => {

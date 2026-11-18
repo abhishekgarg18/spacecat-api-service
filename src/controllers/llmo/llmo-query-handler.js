@@ -17,6 +17,17 @@ import {
   LLMO_SHEETDATA_SOURCE_URL,
 } from './llmo-utils.js';
 import { fetchLlmoSource } from './llmo-source.js';
+import { isSafeRelativeFilePath } from './llmo-onboarding.js';
+
+export const UNSAFE_FILE_PATH_MESSAGE = "File path must be relative to the site's data folder: one or more '/'-separated segments, each starting with a letter, digit or '_' and containing only letters, digits, '_', '-' and '.'";
+
+// Every file path is appended to the site's dataFolder in the source URL, which the URL
+// parser normalizes, so a '..' segment would read another site's dataFolder.
+const assertSafeFilePath = (filePath) => {
+  if (!isSafeRelativeFilePath(filePath)) {
+    throw new Error(UNSAFE_FILE_PATH_MESSAGE);
+  }
+};
 
 const processData = (data, queryParams) => {
   let processedData = data;
@@ -189,6 +200,7 @@ export const queryLlmoFiles = async (context, llmoConfig) => {
     } else {
       filePath = dataSource;
     }
+    assertSafeFilePath(filePath);
 
     log.info(`Fetching and processing single file for siteId: ${siteId}, path: ${filePath}`);
     return fetchAndProcessSingleFile(
@@ -202,6 +214,7 @@ export const queryLlmoFiles = async (context, llmoConfig) => {
   // Multi-file mode: fallback to 'file' query param if no path parameters
   if (file) {
     const files = Array.isArray(file) ? file : [file];
+    files.forEach(assertSafeFilePath);
     log.info(`Fetching and processing multiple files for siteId: ${siteId}, files: ${files.join(', ')}`);
 
     const results = await fetchAndProcessMultipleFiles(

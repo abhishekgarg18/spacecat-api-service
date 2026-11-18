@@ -15,6 +15,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import chaiAsPromised from 'chai-as-promised';
 import esmock from 'esmock';
+import { UNSAFE_FILE_PATH_MESSAGE } from '../../../src/controllers/llmo/llmo-query-handler.js';
 
 use(sinonChai);
 use(chaiAsPromised);
@@ -154,6 +155,21 @@ describe('llmo-query-handler', () => {
       await queryLlmoFiles(mockContext, mockLlmoConfig);
 
       expect(getFetchUrl()).to.include('weekly/2025-W01/test-data-source');
+    });
+
+    it('should accept a dotted dataSource with sheetType and week', async () => {
+      setupFetchTest(createSheetData([]));
+
+      mockContext.params = {
+        ...mockContext.params,
+        sheetType: 'brand-presence',
+        week: 'w46',
+        dataSource: 'x.v2',
+      };
+
+      await queryLlmoFiles(mockContext, mockLlmoConfig);
+
+      expect(getFetchUrl()).to.include(`/${TEST_DATA_FOLDER}/brand-presence/w46/x.v2`);
     });
 
     it('should construct correct URL with sheetType only', async () => {
@@ -664,6 +680,20 @@ describe('llmo-query-handler', () => {
       expect(result.data[0].path).to.equal('file1.json');
     });
 
+    it('fetches files whose names contain dots, hyphens, and underscores under the dataFolder', async () => {
+      tracingFetchStub.resolves(createMockResponse(createSheetData([])));
+      mockContext.params = { siteId: TEST_SITE_ID };
+      mockContext.data = { file: ['brand-presence/w46/x.json', 'Brand-Presence_2025.v2.json'] };
+
+      const result = await queryLlmoFiles(mockContext, mockLlmoConfig);
+
+      expect(result.data.map((f) => f.status)).to.deep.equal(['success', 'success']);
+      const fetchedUrls = tracingFetchStub.getCalls().map((call) => call.args[0]);
+      expect(fetchedUrls).to.have.length(2);
+      expect(fetchedUrls[0]).to.include(`/${TEST_DATA_FOLDER}/brand-presence/w46/x.json`);
+      expect(fetchedUrls[1]).to.include(`/${TEST_DATA_FOLDER}/Brand-Presence_2025.v2.json`);
+    });
+
     it('should handle file fetch errors in multi-file mode', async () => {
       const file1Data = createSheetData([{ id: 1, name: 'File 1' }]);
 
@@ -743,6 +773,43 @@ describe('llmo-query-handler', () => {
       await expect(
         queryLlmoFiles(mockContext, mockLlmoConfig),
       ).to.be.rejectedWith('Either dataSource path parameter or file query parameter must be provided');
+    });
+
+    [
+      '../other-site/gsc/ai-prompts-gsc.json',
+      ['ok.json', 'a/../../other-site/x.json'],
+      '/other-site/x.json',
+      './x.json',
+      '%2e%2e/other-site/x.json',
+      'analytics/.report.json',
+      '-report.json',
+      'a//b.json',
+      'a/b/',
+      'a b.json',
+    ].forEach((file) => {
+      it(`rejects file query param ${JSON.stringify(file)} without fetching`, async () => {
+        mockContext.params = { siteId: TEST_SITE_ID };
+        mockContext.data = { file };
+
+        await expect(queryLlmoFiles(mockContext, mockLlmoConfig))
+          .to.be.rejectedWith(UNSAFE_FILE_PATH_MESSAGE);
+        expect(tracingFetchStub).to.not.have.been.called;
+      });
+    });
+
+    [
+      { dataSource: '..' },
+      { sheetType: '..', dataSource: 'other-site.json' },
+      { sheetType: 'x', week: '..', dataSource: 'y.json' },
+      { dataSource: '../other-site/x.json' },
+    ].forEach((params) => {
+      it(`rejects path params ${JSON.stringify(params)} without fetching`, async () => {
+        mockContext.params = { siteId: TEST_SITE_ID, ...params };
+
+        await expect(queryLlmoFiles(mockContext, mockLlmoConfig))
+          .to.be.rejectedWith(UNSAFE_FILE_PATH_MESSAGE);
+        expect(tracingFetchStub).to.not.have.been.called;
+      });
     });
   });
 });

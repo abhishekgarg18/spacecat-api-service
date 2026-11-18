@@ -4,7 +4,7 @@ llmo-sheet-data:
     - name: dataSource
       in: path
       required: true
-      description: The data source identifier to fetch from the external endpoint
+      description: The data source identifier to fetch from the external endpoint. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'questions'
@@ -87,14 +87,14 @@ llmo-sheet-data-with-type:
     - name: sheetType
       in: path
       required: true
-      description: The sheet type identifier to fetch from the external endpoint
+      description: The sheet type identifier to fetch from the external endpoint. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'analytics'
     - name: dataSource
       in: path
       required: true
-      description: The data source identifier to fetch from the external endpoint
+      description: The data source identifier to fetch from the external endpoint. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'questions'
@@ -179,14 +179,14 @@ llmo-sheet-data-with-type-and-week:
     - name: sheetType
       in: path
       required: true
-      description: The sheet type identifier to fetch from the external endpoint
+      description: The sheet type identifier to fetch from the external endpoint. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'analytics'
     - name: week
       in: path
       required: true
-      description: The week identifier (e.g., w01, w02) to fetch time-series data
+      description: The week identifier (e.g., w01, w02) to fetch time-series data. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         pattern: '^w\d{2}$'
@@ -194,7 +194,7 @@ llmo-sheet-data-with-type-and-week:
     - name: dataSource
       in: path
       required: true
-      description: The data source identifier to fetch from the external endpoint
+      description: The data source identifier to fetch from the external endpoint. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'questions'
@@ -281,10 +281,14 @@ llmo-data:
     - name: file
       in: query
       required: false
-      description: One or more file paths to fetch (comma-separated or multiple query params). Used for multi-file mode when no path parameters are provided.
+      description: One or more file paths to fetch (repeat the query param for several files). Used for multi-file mode when no path parameters are provided. Each path is relative to the site's data folder and made of one or more '/'-separated segments, each starting with a letter, digit or '_' and containing only letters, digits, '_', '-' and '.'. Any other path (a leading '/', or an empty, '.' or '..' segment included) is rejected with 400.
+      style: form
+      explode: true
       schema:
-        type: string
-        example: 'analytics/questions.json,analytics/answers.json'
+        type: array
+        items:
+          type: string
+        example: ['analytics/questions.json']
     - name: filter.*
       in: query
       required: false
@@ -404,7 +408,7 @@ llmo-data-with-datasource:
     - name: dataSource
       in: path
       required: true
-      description: The data source identifier to fetch from the external endpoint
+      description: The data source identifier to fetch from the external endpoint. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'questions.json'
@@ -494,14 +498,14 @@ llmo-data-with-type:
     - name: sheetType
       in: path
       required: true
-      description: The sheet type identifier
+      description: The sheet type identifier. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'analytics'
     - name: dataSource
       in: path
       required: true
-      description: The data source identifier to fetch from the external endpoint
+      description: The data source identifier to fetch from the external endpoint. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'questions.json'
@@ -854,14 +858,14 @@ llmo-data-with-type-and-week:
     - name: sheetType
       in: path
       required: true
-      description: The sheet type identifier
+      description: The sheet type identifier. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'analytics'
     - name: week
       in: path
       required: true
-      description: The week identifier (e.g., w01, w02)
+      description: The week identifier (e.g., w01, w02). Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         pattern: '^w\d{2}$'
@@ -869,7 +873,7 @@ llmo-data-with-type-and-week:
     - name: dataSource
       in: path
       required: true
-      description: The data source identifier
+      description: The data source identifier. Must start with a letter, digit or '_' and contain only letters, digits, '_', '-' and '.'; any other value is rejected with 400.
       schema:
         type: string
         example: 'questions.json'

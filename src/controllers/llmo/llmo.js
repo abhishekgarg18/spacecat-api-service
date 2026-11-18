@@ -97,7 +97,7 @@ import {
   LLMO_ONBOARDING_DENIAL_REASONS,
   LLMO_ONBOARDING_UNAUTHORIZED,
 } from './llmo-onboarding.js';
-import { queryLlmoFiles } from './llmo-query-handler.js';
+import { queryLlmoFiles, UNSAFE_FILE_PATH_MESSAGE } from './llmo-query-handler.js';
 import { emitMetric, resolveEnvironment } from '../../support/metrics-emf.js';
 import {
   patchSheetRows,
@@ -308,6 +308,16 @@ function LlmoController(ctx) {
     return isHlxSheetDataBlocked(siteId, sheetType);
   };
 
+  const isSheetDataPathSafe = ({ sheetType, week, dataSource }) => {
+    let relativePath = dataSource;
+    if (sheetType && week) {
+      relativePath = `${sheetType}/${week}/${dataSource}`;
+    } else if (sheetType) {
+      relativePath = `${sheetType}/${dataSource}`;
+    }
+    return isSafeRelativeFilePath(relativePath);
+  };
+
   // Handles requests to the LLMO sheet data endpoint
   const getLlmoSheetData = async (context) => {
     const { log } = context;
@@ -322,6 +332,9 @@ function LlmoController(ctx) {
       const { llmoConfig } = siteValidation;
       if (isHlxSheetDataAccessBlocked(context)) {
         return forbidden(HLX_SHEET_DATA_PG_MIGRATION_FORBIDDEN_MESSAGE);
+      }
+      if (!isSheetDataPathSafe(context.params)) {
+        return badRequest(UNSAFE_FILE_PATH_MESSAGE);
       }
 
       // Construct the sheet URL based on which parameters are provided
@@ -414,6 +427,9 @@ function LlmoController(ctx) {
       }
       if (isHlxSheetDataAccessBlocked(context)) {
         return forbidden(HLX_SHEET_DATA_PG_MIGRATION_FORBIDDEN_MESSAGE);
+      }
+      if (!isSheetDataPathSafe(context.params)) {
+        return badRequest(UNSAFE_FILE_PATH_MESSAGE);
       }
       const { llmoConfig } = siteValidation;
       // Construct the sheet URL based on which parameters are provided
