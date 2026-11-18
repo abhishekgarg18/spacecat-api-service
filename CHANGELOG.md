@@ -1,3 +1,10 @@
+## [1.973.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.973.0...v1.973.1) (2026-11-18)
+
+
+### Bug Fixes
+
+* **llmo:** default referral has-data source to optel, cdn as fallback ([#489](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/489)) ([caaa239](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/caaa2395b020964f8b10bb45605bd114c75282c2)), closes [#336](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/336)
+
 # [1.973.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.972.1...v1.973.0) (2026-11-18)
 
 
