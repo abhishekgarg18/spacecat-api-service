@@ -1,3 +1,10 @@
+## [1.968.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.2...v1.968.3) (2026-11-18)
+
+
+### Bug Fixes
+
+* **market-signals:** parse Brand24 project ID from response data array (LLMO-9890) ([#556](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/556)) ([2e9307b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2e9307b1c40711f785fb16689250e71f700e2cf8))
+
 ## [1.968.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.1...v1.968.2) (2026-11-18)
 
 
