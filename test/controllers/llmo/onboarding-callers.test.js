@@ -145,6 +145,9 @@ describe('LLMO onboarding entry points (LLMO-8854)', () => {
       'src/controllers/llmo/llmo.js': 2, // CUSTOMER_ROUTES
       'src/support/abv-onboarding/executor.js': 1, // OPERATOR: S2S-only fact intake
       'src/support/slack/actions/onboard-llmo-modal.js': 1, // OPERATOR: internal Slack tool
+      // PAID_ONLY, as onboard-site: wizard publish step 5 (U12), no HTTP route of its own;
+      // pinned by test/support/serenity/new-domain.test.js.
+      'src/support/serenity/new-domain.js': 1,
     };
     const found = {};
     // An alias (`import { performLlmoOnboarding as run }`) or a re-export would hide

@@ -30,6 +30,37 @@ export function readIdempotencyKey(context) {
 }
 
 /**
+ * Preimage prefixes of {@link stableUuidFromPreimage}, one per kind of derived row id. A new
+ * caller takes a new prefix, so that no two derivations can produce the same id.
+ */
+export const IDEMPOTENT_BRAND_ID_PREFIX = 'brand:';
+/** Brands the project-creation wizard creates for a new domain (`deriveDraftBrandId`). */
+export const DRAFT_BRAND_ID_PREFIX = 'project-draft-brand:';
+
+/**
+ * The UUID-shaped SHA-256 digest behind {@link deriveIdempotentBrandId}, for other callers that
+ * need a stable row id. Each caller must use its own preimage prefix, so that no two derivations
+ * can produce the same id.
+ *
+ * @param {string} preimage
+ * @returns {string} a deterministic UUID
+ */
+export function stableUuidFromPreimage(preimage) {
+  const digest = createHash('sha256').update(preimage).digest('hex');
+  const version = `5${digest.slice(13, 16)}`;
+  // Variant nibble must be one of 8/9/a/b.
+  const variantNibble = ['8', '9', 'a', 'b'][parseInt(digest[16], 16) % 4];
+  const variant = `${variantNibble}${digest.slice(17, 20)}`;
+  return [
+    digest.slice(0, 8),
+    digest.slice(8, 12),
+    version,
+    variant,
+    digest.slice(20, 32),
+  ].join('-');
+}
+
+/**
  * Derives a STABLE brand id from the organization and the caller's `Idempotency-Key`, so a
  * retried Create Brand resolves to the row the first attempt wrote. No schema change and no
  * second source of truth: the same key always lands on the same row, and a genuinely concurrent
@@ -53,18 +84,7 @@ export function readIdempotencyKey(context) {
  * @returns {string} a deterministic UUID
  */
 export function deriveIdempotentBrandId(organizationId, idempotencyKey) {
-  const digest = createHash('sha256')
-    .update(`brand:${organizationId.toLowerCase()}:${idempotencyKey}`)
-    .digest('hex');
-  const version = `5${digest.slice(13, 16)}`;
-  // Variant nibble must be one of 8/9/a/b.
-  const variantNibble = ['8', '9', 'a', 'b'][parseInt(digest[16], 16) % 4];
-  const variant = `${variantNibble}${digest.slice(17, 20)}`;
-  return [
-    digest.slice(0, 8),
-    digest.slice(8, 12),
-    version,
-    variant,
-    digest.slice(20, 32),
-  ].join('-');
+  return stableUuidFromPreimage(
+    `${IDEMPOTENT_BRAND_ID_PREFIX}${organizationId.toLowerCase()}:${idempotencyKey}`,
+  );
 }
