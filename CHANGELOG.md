@@ -1,3 +1,10 @@
+## [1.974.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.974.0...v1.974.1) (2026-11-18)
+
+
+### Bug Fixes
+
+* **llmo:** check real fact existence/freshness for semrush data-source status ([#567](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/567)) ([e7d7076](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e7d7076dfce339896e9b2d1a03d1936865769f55)), closes [Hi#level](https://github.com/Hi/issues/level) [#2628](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/2628) [mystique#2628](https://github.com/mystique/issues/2628) [#2628](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/2628)
+
 # [1.974.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.973.1...v1.974.0) (2026-11-18)
 
 
