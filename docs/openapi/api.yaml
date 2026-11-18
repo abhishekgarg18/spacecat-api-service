@@ -932,20 +932,22 @@ paths:
     $ref: './fanout-report-api.yaml#/fanout-report'
   /org/{spaceCatId}/brands/{brandId}/opportunity-views:
     $ref: './opportunity-view-api.yaml#/org-opportunity-index'
-  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/mentions:
-    $ref: './market-discovery-api.yaml#/market-discovery-mentions'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/domains:
     $ref: './market-discovery-api.yaml#/market-discovery-domains'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/sources:
     $ref: './market-discovery-api.yaml#/market-discovery-sources'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/event-domains:
+    $ref: './market-discovery-api.yaml#/market-discovery-event-domains'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/event-sources:
+    $ref: './market-discovery-api.yaml#/market-discovery-event-sources'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/top-domains:
     $ref: './market-discovery-api.yaml#/market-discovery-top-domains'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/daily-metrics:
     $ref: './market-discovery-api.yaml#/market-discovery-daily-metrics'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/project-events:
     $ref: './market-discovery-api.yaml#/market-discovery-project-events'
-  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/event-sentiment:
-    $ref: './market-discovery-api.yaml#/market-discovery-event-sentiment'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/event-details:
+    $ref: './market-discovery-api.yaml#/market-discovery-event-details'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/ai-summary:
     $ref: './market-discovery-api.yaml#/market-discovery-ai-summary'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/ai-insights:

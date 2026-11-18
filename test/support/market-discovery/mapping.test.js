@@ -162,6 +162,57 @@ describe('Market Discovery mapping', () => {
     });
   });
 
+  describe('event-sources', () => {
+    it('keeps missing and unknown sentiment unavailable without changing known codes', () => {
+      const { sources } = normalizeMarketDiscoveryData('event-sources', {
+        results: [0, 1, 2, null, undefined, 99].map((sentiment) => ({ sentiment })),
+      });
+
+      expect(sources.map((source) => source.sentiment))
+        .to.deep.equal(['neutral', 'positive', 'negative', null, null, null]);
+    });
+
+    it('resolves a text Twitter post id to the same link as a period source without rounding it', () => {
+      const postId = '1980246417592475904';
+      const source = `Tweet-ID: ${postId}`;
+      const [periodMention] = normalizeMarketDiscoveryData('mentions', {
+        results: [{
+          source, host: 'twitter.com', title: '', category: 'x',
+        }],
+      }).mentions;
+      const [eventSource] = normalizeMarketDiscoveryData('event-sources', {
+        results: [{
+          url: source, host: 'twitter.com', title: '', category: 1,
+        }],
+      }).sources;
+
+      expect(eventSource.url).to.equal(`https://x.com/i/web/status/${postId}`);
+      expect(eventSource.url).to.equal(periodMention.url);
+      expect(eventSource.category).to.equal(periodMention.category);
+    });
+
+    it('maps all twelve numeric category ids to the existing category tokens', () => {
+      const categories = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+      const { sources } = normalizeMarketDiscoveryData('event-sources', {
+        results: categories.map((category) => ({ category })),
+      });
+
+      expect(sources.map((source) => source.category)).to.deep.equal([
+        'x', 'instagram', 'blogs', 'videos', 'facebook', 'other_socials',
+        'news', 'web', 'podcasts', 'newsletter', 'tiktok', 'linkedin',
+      ]);
+    });
+
+    it('preserves string categories and keeps unknown ids or malformed values unavailable', () => {
+      const categories = ['news', 99, null, undefined, {}];
+      const { sources } = normalizeMarketDiscoveryData('event-sources', {
+        results: categories.map((category) => ({ category })),
+      });
+
+      expect(sources.map((source) => source.category)).to.deep.equal(['news', null, null, null, null]);
+    });
+  });
+
   describe('daily-metrics', () => {
     it('maps each day to the published shape', () => {
       const result = normalizeMarketDiscoveryData('daily-metrics', {

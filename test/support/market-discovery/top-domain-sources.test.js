@@ -17,9 +17,12 @@ import {
   CACHE_TTL_MS,
   SOURCES_BUDGET_MS,
   clearTopDomainSourcesCache,
-  loadDomainRows,
+  loadDomainPage,
+  loadEventSources,
+  loadProjectEventSentiments,
   loadRanking,
   queryDomainRows,
+  queryEventSources,
   readSources,
   sourceSegments,
 } from '../../../src/support/market-discovery/top-domain-sources.js';
@@ -191,7 +194,9 @@ describe('Market Discovery top domain sources', () => {
     });
   });
 
-  describe('loadDomainRows', () => {
+  describe('loadDomainPage', () => {
+    const readDomains = (options) => loadDomainPage(options, {}, { offset: 0, limit: 500 });
+
     it('reuses completed category and metrics calls after a cold load exceeds its deadline', async () => {
       const clock = sandbox.useFakeTimers({
         now: 0, toFake: ['Date', 'setTimeout', 'clearTimeout'],
@@ -221,7 +226,7 @@ describe('Market Discovery top domain sources', () => {
         return vendor(url);
       });
 
-      const first = loadDomainRows({ ...scope, deadline: SOURCES_BUDGET_MS });
+      const first = readDomains({ ...scope, deadline: SOURCES_BUDGET_MS });
       await clock.tickAsync(SOURCES_BUDGET_MS);
       expect(await first).to.deep.include({ ok: false, status: 503 });
       const completedBeforeRetry = [...completed];
@@ -231,7 +236,7 @@ describe('Market Discovery top domain sources', () => {
 
       const retryStartedAt = Date.now();
       let retryCompletedAt;
-      const retry = loadDomainRows({ ...scope, deadline: retryStartedAt + SOURCES_BUDGET_MS })
+      const retry = readDomains({ ...scope, deadline: retryStartedAt + SOURCES_BUDGET_MS })
         .then((result) => {
           retryCompletedAt = Date.now();
           return result;
@@ -245,7 +250,7 @@ describe('Market Discovery top domain sources', () => {
       for (const url of completedBeforeRetry) {
         expect(fetchStub.getCalls().filter((call) => call.args[0] === url)).to.have.length(1);
       }
-      expect(await loadDomainRows(scope)).to.equal(result);
+      expect(await readDomains(scope)).to.deep.equal(result);
       expect(fetchStub.callCount).to.equal(callCount + 10);
     });
 
@@ -265,10 +270,10 @@ describe('Market Discovery top domain sources', () => {
           return vendor(url);
         });
 
-        expect(await loadDomainRows(scope)).to.deep.include({ ok: false, status: 503 });
+        expect(await readDomains(scope)).to.deep.include({ ok: false, status: 503 });
         const { callCount } = fetchStub;
         expect(callCount).to.equal(13);
-        expect(await loadDomainRows(scope)).to.deep.include({ ok: true });
+        expect(await readDomains(scope)).to.deep.include({ ok: true });
         expect(fetchStub.callCount).to.equal(callCount + 1);
       });
     });
@@ -276,18 +281,18 @@ describe('Market Discovery top domain sources', () => {
     it('expires successful aggregate parts along with the aggregate', async () => {
       const clock = sandbox.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
       fetchStub = sandbox.stub(globalThis, 'fetch').callsFake(fakeVendor());
-      await loadDomainRows(scope);
+      await readDomains(scope);
       expect(fetchStub.callCount).to.equal(13);
       clock.tick(CACHE_TTL_MS + 1);
-      await loadDomainRows(scope);
+      await readDomains(scope);
       expect(fetchStub.callCount).to.equal(26);
     });
 
     it('keeps category and metrics caches scoped to the project and range', async () => {
       fetchStub = sandbox.stub(globalThis, 'fetch').callsFake(fakeVendor());
-      await loadDomainRows(scope);
-      await loadDomainRows({ ...scope, range: dayRange(1) });
-      await loadDomainRows({ ...scope, projectId: '7654321' });
+      await readDomains(scope);
+      await readDomains({ ...scope, range: dayRange(1) });
+      await readDomains({ ...scope, projectId: '7654321' });
       expect(fetchStub.callCount).to.equal(39);
     });
 
@@ -300,7 +305,7 @@ describe('Market Discovery top domain sources', () => {
         },
       }));
 
-      expect(await loadDomainRows(scope)).to.deep.equal({
+      expect(await readDomains(scope)).to.deep.equal({
         ok: true,
         domains: [
           {
@@ -314,6 +319,8 @@ describe('Market Discovery top domain sources', () => {
           },
         ],
         totalDomains: 7,
+        total: 3,
+        totalSources: 1203,
       });
       const categories = fetchStub.getCalls()
         .map((call) => new URL(call.args[0]).searchParams.get('category'))
@@ -322,13 +329,13 @@ describe('Market Discovery top domain sources', () => {
         'news', 'blogs', 'web', 'videos', 'podcasts', 'x', 'facebook', 'instagram', 'tiktok', 'other_socials',
       ]);
       const { callCount } = fetchStub;
-      await loadDomainRows(scope);
+      await readDomains(scope);
       expect(fetchStub.callCount).to.equal(callCount);
     });
 
     it('returns the ranking failure', async () => {
       sandbox.stub(globalThis, 'fetch').resolves(new Response(JSON.stringify({ status: 'error' }), { status: 401 }));
-      expect(await loadDomainRows(scope)).to.deep.include({ ok: false });
+      expect(await readDomains(scope)).to.deep.include({ ok: false });
     });
 
     it('returns a category ranking or domain metrics failure', async () => {
@@ -340,7 +347,7 @@ describe('Market Discovery top domain sources', () => {
           ? Promise.resolve(new Response(JSON.stringify({ status: 'error' }), { status: 500 }))
           : vendor(url)));
         // eslint-disable-next-line no-await-in-loop
-        expect(await loadDomainRows(scope), failing).to.deep.include({ ok: false, status: 502 });
+        expect(await readDomains(scope), failing).to.deep.include({ ok: false, status: 502 });
       }
     });
   });
@@ -365,6 +372,196 @@ describe('Market Discovery top domain sources', () => {
 
     it('filters by a case-insensitive search', () => {
       expect(domainsOf({ search: ' .COM ' })).to.deep.equal(['a.com', 'b.com']);
+    });
+  });
+
+  describe('loadEventSources', () => {
+    beforeEach(() => {
+      scope.eventDate = '2026-01-14';
+    });
+
+    it('resumes after a mid-snapshot budget expiry without dropping or duplicating sources', async () => {
+      const clock = sandbox.useFakeTimers({ now: 1000, toFake: ['Date'] });
+      fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url) => {
+        const cursor = new URL(url).searchParams.get('after_mention_id') ?? '';
+        const page = { '': 0, page1: 1, page2: 2 }[cursor];
+        if (page === 1) {
+          clock.tick(SOURCES_BUDGET_MS + 1);
+        }
+        return Promise.resolve(success({
+          results: Array.from({ length: 10 }, (_, index) => mention('event.example', page * 10 + index)),
+          has_more_mentions: page < 2,
+          after_id_str: `page${page + 1}`,
+        }));
+      });
+
+      const expired = await loadEventSources({
+        ...scope, deadline: Date.now() + SOURCES_BUDGET_MS,
+      });
+      expect(expired).to.include({ ok: false, status: 503 });
+      expect(expired).not.to.have.property('sources');
+      expect(fetchStub).to.have.been.calledTwice;
+
+      const retryScope = { ...scope, deadline: Date.now() + SOURCES_BUDGET_MS };
+      const [retry, shared] = await Promise.all([
+        loadEventSources(retryScope), loadEventSources(retryScope),
+      ]);
+      expect(retry.ok).to.equal(true);
+      expect(shared).to.equal(retry);
+      expect(retry.sources.map((source) => source.title))
+        .to.deep.equal(Array.from({ length: 30 }, (_, index) => `event.example ${index}`));
+      expect(retry.domains[0]).to.include({ domain: 'event.example', sourcesCount: 30 });
+      expect(fetchStub.getCalls().map((call) => new URL(call.args[0]).searchParams.get('after_mention_id')))
+        .to.deep.equal([null, 'page1', 'page2']);
+      expect(await loadEventSources(scope)).to.equal(retry);
+      expect(fetchStub).to.have.been.calledThrice;
+    });
+
+    it('retries a failed page from its last successful cursor', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch')
+        .onFirstCall().resolves(success({
+          results: [mention('event.example', 0)], has_more_mentions: true, after_id_str: 'next',
+        }))
+        .onSecondCall()
+        .rejects(new Error('network down'))
+        .onThirdCall()
+        .resolves(success({
+          results: [mention('event.example', 1)], has_more_mentions: false,
+        }));
+
+      expect(await loadEventSources(scope)).to.include({ ok: false, status: 502 });
+      const retry = await loadEventSources(scope);
+      expect(retry.sources.map((source) => source.title))
+        .to.deep.equal(['event.example 0', 'event.example 1']);
+      expect(fetchStub.getCalls().map((call) => new URL(call.args[0]).searchParams.get('after_mention_id')))
+        .to.deep.equal([null, 'next', 'next']);
+    });
+
+    it('bounds the source total across pages, accepting exactly 10,000 and rejecting 10,001', async () => {
+      const pagesFor = (secondPageSize) => (url) => {
+        const next = new URL(url).searchParams.has('after_mention_id');
+        return Promise.resolve(success({
+          results: Array.from({ length: next ? secondPageSize : 6000 }, (_, i) => mention('event.example', i)),
+          has_more_mentions: !next,
+          after_id_str: 'next',
+        }));
+      };
+
+      fetchStub = sandbox.stub(globalThis, 'fetch').callsFake(pagesFor(4000));
+      const atLimit = await loadEventSources(scope);
+      expect(atLimit.ok).to.equal(true);
+      expect(atLimit.sources).to.have.lengthOf(10_000);
+
+      fetchStub.resetHistory();
+      fetchStub.callsFake(pagesFor(4001));
+      const overLimit = await loadEventSources({ ...scope, eventDate: '2026-01-15' });
+      expect(overLimit).to.deep.equal({
+        ok: false, status: 503, message: 'Too many event sources to read in one request.',
+      });
+      expect(fetchStub).to.have.been.calledTwice;
+      expect(scope.log.warn).to.have.been.calledWithMatch(/event source limit exceeded.*date=2026-01-15/);
+    });
+
+    it('expires partial progress and isolates it by project and event date', async () => {
+      const clock = sandbox.useFakeTimers({ now: 1000, toFake: ['Date'] });
+      fetchStub = sandbox.stub(globalThis, 'fetch').callsFake(() => {
+        clock.tick(SOURCES_BUDGET_MS);
+        return Promise.resolve(success({
+          results: [mention('event.example', 0)], has_more_mentions: true, after_id_str: 'next',
+        }));
+      });
+      const loadUntilDeadline = (options) => loadEventSources({
+        ...options, deadline: Date.now() + SOURCES_BUDGET_MS,
+      });
+      await loadUntilDeadline(scope);
+      await loadUntilDeadline({ ...scope, projectId: 'other-project' });
+      await loadUntilDeadline({ ...scope, eventDate: '2026-01-15' });
+      clock.tick(CACHE_TTL_MS + 1);
+      await loadUntilDeadline(scope);
+      expect(fetchStub).to.have.callCount(4);
+      expect(fetchStub.getCalls().every((call) => !new URL(call.args[0]).searchParams.has('after_mention_id')))
+        .to.equal(true);
+    });
+
+    it('evicts old partial snapshots within the same ten-entry cache as completed snapshots', async () => {
+      const clock = sandbox.useFakeTimers({ now: 1000, toFake: ['Date'] });
+      fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url) => {
+        const partial = new URL(url).pathname.includes('/1234567/');
+        if (partial) {
+          clock.tick(SOURCES_BUDGET_MS);
+        }
+        return Promise.resolve(success({
+          results: [mention('event.example', 0)], has_more_mentions: partial, after_id_str: 'next',
+        }));
+      });
+      await loadEventSources({ ...scope, deadline: Date.now() + SOURCES_BUDGET_MS });
+      for (let index = 0; index < 10; index += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await loadEventSources({ ...scope, projectId: `other-${index}` });
+      }
+      await loadEventSources({ ...scope, deadline: Date.now() + SOURCES_BUDGET_MS });
+      expect(fetchStub).to.have.callCount(12);
+      expect(new URL(fetchStub.lastCall.args[0]).searchParams.has('after_mention_id')).to.equal(false);
+    });
+  });
+
+  describe('queryEventSources', () => {
+    it('keeps unavailable sentiments last in both directions without mutating provider order', () => {
+      const rows = [
+        { sentiment: null }, { sentiment: 'negative' }, { sentiment: 'positive' },
+        { sentiment: 'unexpected' }, { sentiment: 'neutral' },
+      ];
+      const sentiments = (order) => queryEventSources(rows, { sort: 'sentiment', order })
+        .map((source) => source.sentiment);
+      expect(sentiments('asc')).to.deep.equal(['positive', 'neutral', 'negative', null, 'unexpected']);
+      expect(sentiments('desc')).to.deep.equal(['negative', 'neutral', 'positive', null, 'unexpected']);
+      expect(queryEventSources(rows)).to.equal(rows);
+      expect(rows[0].sentiment).to.equal(null);
+    });
+  });
+
+  describe('loadProjectEventSentiments', () => {
+    it('skips invalid dates without vendor I/O or a sentiment error', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      const events = [{ date: null }, { date: 'not-a-date' }];
+      expect(await loadProjectEventSentiments(events, scope)).to.deep.equal(events.map((event) => ({
+        ...event, sentiment: null, mentionsAnalyzed: null, sentimentError: false,
+      })));
+      expect(fetchStub).not.to.have.been.called;
+      expect(scope.log.warn).to.have.been.calledWithMatch(/skipped invalid dates.*count=2/);
+    });
+
+    it('logs one diagnostic per failed date including unexpected response dates', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch').resolves(success({
+        event_date: '2026-01-15', events: [],
+      }));
+      const result = await loadProjectEventSentiments([
+        { date: '2026-01-14', description: 'First' },
+        { date: '2026-01-14', description: 'Second' },
+      ], scope);
+      expect(result.every((event) => event.sentimentError)).to.equal(true);
+      expect(fetchStub).to.have.been.calledOnce;
+      expect(scope.log.warn).to.have.been.calledOnceWithExactly(
+        '[market-discovery] event sentiment failed project=1234567 date=2026-01-14 status=502',
+      );
+    });
+
+    it('counts unmatched descriptions per date without logging event content', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch').resolves(success({
+        event_date: '2026-01-14',
+        events: [{ description: 'Matched', mentions_analyzed: 10, sentiment: { positive: 100 } }],
+      }));
+      const result = await loadProjectEventSentiments([
+        { date: '2026-01-14', description: 'Matched' },
+        { date: '2026-01-14', description: 'Unmatched content' },
+        { date: '2026-01-14', description: 'Other unmatched content' },
+      ], scope);
+      expect(result[0].mentionsAnalyzed).to.equal(10);
+      expect(result[1]).to.include({ sentiment: null, sentimentError: false });
+      expect(fetchStub).to.have.been.calledOnce;
+      expect(scope.log.warn).to.have.been.calledOnceWithExactly(
+        '[market-discovery] event sentiment unmatched project=1234567 date=2026-01-14 count=2',
+      );
     });
   });
 
@@ -446,7 +643,7 @@ describe('Market Discovery top domain sources', () => {
       const first = await readSources(scope, { segments, offset: 0, limit: 2 });
       expect(titles(first)).to.deep.equal(['a.com 0', 'a.com 1']);
       expect(mentionCursors()).to.deep.equal(['a.com:']);
-      expect(new URL(fetchStub.firstCall.args[0]).searchParams.get('limit')).to.equal('500');
+      expect(new URL(fetchStub.firstCall.args[0]).searchParams.get('limit')).to.equal('2');
 
       const boundary = await readSources(scope, { segments, offset: 1199, limit: 3 });
       expect(titles(boundary)).to.deep.equal(['a.com 1199', 'b.com 0', 'b.com 1']);
@@ -454,8 +651,60 @@ describe('Market Discovery top domain sources', () => {
       expect(mentionCursors()).to.have.members(['a.com:', 'a.com:a1', 'a.com:a2', 'b.com:']);
 
       // Every chunk read is cached, so going back costs nothing.
-      await readSources(scope, { segments, offset: 498, limit: 4 });
+      await readSources(scope, { segments, offset: 0, limit: 2 });
+      await readSources(scope, { segments, offset: 1199, limit: 3 });
       expect(fetchStub.callCount).to.equal(4);
+    });
+
+    it('keeps consecutive pages, page-size changes and exports complete without duplicates', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url) => {
+        const { searchParams } = new URL(url);
+        const domain = searchParams.get('domains');
+        const start = Number(searchParams.get('cursor') ?? 0);
+        const end = Math.min(start + Number(searchParams.get('limit')), domain === 'a.com' ? 1200 : 2);
+        const results = Array.from(
+          { length: end - start },
+          (_, index) => mention(domain, start + index),
+        );
+        return Promise.resolve(success({
+          results,
+          has_more_mentions: end < (domain === 'a.com' ? 1200 : 2),
+          cursor: String(end),
+        }));
+      });
+
+      const first = await readSources(scope, { segments, offset: 0, limit: 10 });
+      const second = await readSources(scope, { segments, offset: 10, limit: 10 });
+      expect(titles(first)).to.deep.equal(Array.from({ length: 10 }, (_, index) => `a.com ${index}`));
+      expect(titles(second)).to.deep.equal(Array.from({ length: 10 }, (_, index) => `a.com ${10 + index}`));
+      const requestedLimits = () => fetchStub.getCalls()
+        .map((call) => new URL(call.args[0]).searchParams.get('limit'));
+      expect(requestedLimits()).to.deep.equal(['10', '10']);
+
+      const [next, exportFirst] = await Promise.all([
+        readSources(scope, { segments, offset: 20, limit: 10 }),
+        readSources(scope, { segments, offset: 0, limit: 500 }),
+      ]);
+      expect(titles(next)).to.deep.equal(Array.from({ length: 10 }, (_, index) => `a.com ${20 + index}`));
+      expect(mentionCursors().filter((cursor) => cursor === 'a.com:20')).to.have.length(1);
+
+      const exported = titles(exportFirst);
+      for (const offset of [500, 1000]) {
+        // eslint-disable-next-line no-await-in-loop
+        const page = await readSources(scope, { segments, offset, limit: 500 });
+        exported.push(...titles(page));
+      }
+      expect(exported).to.deep.equal([
+        ...Array.from({ length: 1200 }, (_, index) => `a.com ${index}`), 'b.com 0', 'b.com 1',
+      ]);
+      expect(requestedLimits()).to.include('500');
+
+      const boundary = await readSources(scope, { segments, offset: 1199, limit: 3 });
+      expect(titles(boundary)).to.deep.equal(['a.com 1199', 'b.com 0', 'b.com 1']);
+      const { callCount } = fetchStub;
+      const revisited = await readSources(scope, { segments, offset: 0, limit: 10 });
+      expect(titles(revisited)).to.deep.equal(titles(first));
+      expect(fetchStub.callCount).to.equal(callCount);
     });
 
     it('resumes from the last known cursor once a chunk has left the cache', async () => {
@@ -560,7 +809,7 @@ describe('Market Discovery top domain sources', () => {
       expect(await readSources(scope, { segments, offset: 1100, limit: 1 })).to.deep.equal({
         ok: false, status: 503, message: 'Market Discovery request took too long. Try again.',
       });
-      expect(scope.log.warn).to.have.been.calledWithMatch(/budget ran out at chunk 2 domain=a.com/);
+      expect(scope.log.warn).to.have.been.calledWithMatch(/budget ran out at offset 1000 domain=a.com/);
       expect(mentionCursors()).to.deep.equal(['a.com:', 'a.com:a1']);
 
       expect(titles(await readSources(scope, { segments, offset: 1100, limit: 1 }))).to.deep.equal(['a.com 1100']);

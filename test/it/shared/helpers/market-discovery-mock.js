@@ -152,6 +152,20 @@ export const MOCK_TOPICS = {
 
 const BODY_BY_TAIL = {
   mentions: MOCK_MENTIONS,
+  'mentions/fetch': {
+    results: [{
+      created_date: '2026-01-14T09:12:44+00:00',
+      url: 'https://example-review.com/hands-on',
+      host: 'example-review.com',
+      category: 7,
+      sentiment: 1,
+    }, {
+      id_str: '362770122143756288',
+      host: 'twitter.com',
+      created_date: '2026-01-15T01:16:55+00:00',
+      api_mention_status: 'limited',
+    }],
+  },
   'daily-metrics': MOCK_DAILY_METRICS,
   project_events: MOCK_PROJECT_EVENTS,
   'event-sentiment': MOCK_EVENT_SENTIMENT,
@@ -204,9 +218,8 @@ export async function startBrand24Mock(port, { projectId, apiKey } = {}) {
     }
 
     // `/api-data/v1/project/{id}/{tail}` — the only shape the service ever requests.
-    const segments = url.pathname.split('/').filter(Boolean);
-    const tail = segments.pop();
-    const requestedProject = segments.pop();
+    const [, , , requestedProject, ...tailSegments] = url.pathname.split('/').filter(Boolean);
+    const tail = tailSegments.join('/');
     if (projectId && requestedProject !== String(projectId)) {
       send(404, { status: 'error', message: `unknown project ${requestedProject}` });
       return;
@@ -215,6 +228,24 @@ export async function startBrand24Mock(port, { projectId, apiKey } = {}) {
     const body = BODY_BY_TAIL[tail];
     if (!body) {
       send(404, { status: 'error', message: `unexpected path ${url.pathname}` });
+      return;
+    }
+    if (tail === 'mentions/fetch') {
+      const afterId = url.searchParams.get('after_mention_id');
+      if (url.searchParams.get('event_date') !== '2026-01-14'
+        || url.searchParams.has('date_from') || url.searchParams.has('date_to')
+        || (afterId && afterId !== '362660031201595392')) {
+        send(400, { status: 'fail', message: 'Invalid event selection' });
+        return;
+      }
+      send(200, {
+        status: 'success',
+        message: {
+          results: afterId ? body.results.slice(1) : body.results.slice(0, 1),
+          has_more_mentions: !afterId,
+          after_id_str: '362660031201595392',
+        },
+      });
       return;
     }
     if (tail === 'mentions' && url.searchParams.has('domains')) {

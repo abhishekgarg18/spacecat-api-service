@@ -83,86 +83,14 @@ x-md-error-responses: &errorResponses
 
 # ── path definitions ─────────────────────────────────────────────────────
 
-market-discovery-mentions:
-  parameters:
-    - *spaceCatIdParam
-    - *brandIdParam
-    - *startDateParam
-    - *endDateParam
-    - name: limit
-      in: query
-      required: false
-      description: >-
-        Maximum number of mentions to return in this page. Values outside the
-        permitted range, or non-integer values, are rejected with a 400 without
-        a call to the provider.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 500
-        example: 50
-    - name: cursor
-      in: query
-      required: false
-      description: >-
-        Opaque pagination cursor from a previous response's `cursor` field.
-        Echo it back to fetch the next page; an empty string means there are no
-        further pages.
-      schema:
-        type: string
-    - name: sentiment
-      in: query
-      required: false
-      description: >-
-        Comma-separated sentiment filter, applied by the provider rather than
-        within an already-fetched page.
-      schema:
-        type: string
-        example: 'positive,neutral'
-    - name: category
-      in: query
-      required: false
-      description: Comma-separated source-category filter.
-      schema:
-        type: string
-        example: 'facebook,instagram,tiktok'
-  get:
-    tags:
-      - market-discovery
-    summary: List a brand's mentions
-    description: >-
-      Returns the brand's mentions for the requested window, which is capped at
-      **366 days**.
-
-
-      Every mention the provider returns is included, so a full page holds
-      `limit` mentions and counts match the provider's. A mention whose link is
-      missing or is not an `http(s)` URL (some networks return an internal post
-      id in its place) has a null `url`, and one with no resolvable host has a
-      null `host`; every other field is kept. Paginate on `hasMore` and
-      `cursor`.
-    operationId: getMarketDiscoveryMentions
-    responses:
-      '200':
-        description: A page of mentions.
-        content:
-          application/json:
-            schema:
-              $ref: './schemas.yaml#/MarketDiscoveryMentions'
-            examples:
-              mentions:
-                $ref: './examples.yaml#/market-discovery-mentions'
-      <<: *errorResponses
-    security:
-      - session_token: []
-
 market-discovery-domains:
   parameters:
     - *spaceCatIdParam
     - *brandIdParam
     - *startDateParam
     - *endDateParam
-    - name: page
+    - &domainsPageParam
+      name: page
       in: query
       required: false
       description: Page number, 1-based. A page past the last one returns no domains.
@@ -170,7 +98,8 @@ market-discovery-domains:
         type: integer
         minimum: 1
         default: 1
-    - name: limit
+    - &domainsLimitParam
+      name: limit
       in: query
       required: false
       description: >-
@@ -181,7 +110,8 @@ market-discovery-domains:
         minimum: 1
         maximum: 500
         default: 10
-    - name: sort
+    - &domainsSortParam
+      name: sort
       in: query
       required: false
       description: >-
@@ -191,14 +121,16 @@ market-discovery-domains:
         type: string
         enum: [sources, domain, category]
         default: sources
-    - name: order
+    - &domainsOrderParam
+      name: order
       in: query
       required: false
       description: Sort direction. Defaults to `desc` for `sources`, `asc` otherwise.
       schema:
         type: string
         enum: [asc, desc]
-    - name: search
+    - &domainsSearchParam
+      name: search
       in: query
       required: false
       description: Only domains whose name contains this text, case-insensitively.
@@ -212,16 +144,18 @@ market-discovery-domains:
       Returns one page of the provider's top 50 domains of the window by
       sources count, each with its sources count, category and sentiment
       breakdown, plus `totalDomains`, the number of domains in the whole
-      window. The window is capped at **31 days**.
+      window. The window is capped at **31 days**. `eventDate` is rejected
+      with `400`; use `event-domains` for event evidence.
 
 
-      The first request for a window makes several provider calls and can take
-      a few seconds; the domains are then reused for a few minutes, so further
-      pages, sorts and searches are fast. Ranking and aggregate calls share a
-      12-second request budget; exhausting it returns `503`. Successful category
-      rankings and per-domain metrics are cached separately for five minutes,
-      allowing a retry on the same warm service instance to reuse completed
-      calls even when the full aggregate did not finish.
+      Search and sorting are applied before pagination, and sentiment is fetched
+      only for domains on the returned page. Category sorting first resolves
+      categories across all matching domains. A cold page makes several provider
+      calls and can take a few seconds. Ranking and aggregate calls share a
+      12-second request budget; exhausting it returns `503`. Successful rankings,
+      category rankings and per-domain metrics are cached separately for five
+      minutes, so later requests on the same warm service instance reuse
+      completed lookups, including after a request exhausts its time budget.
     operationId: getMarketDiscoveryDomains
     responses:
       '200':
@@ -243,7 +177,8 @@ market-discovery-sources:
     - *brandIdParam
     - *startDateParam
     - *endDateParam
-    - name: page
+    - &sourcesPageParam
+      name: page
       in: query
       required: false
       description: Page number, 1-based. A page past the last one returns no sources.
@@ -251,7 +186,8 @@ market-discovery-sources:
         type: integer
         minimum: 1
         default: 1
-    - name: limit
+    - &sourcesLimitParam
+      name: limit
       in: query
       required: false
       description: >-
@@ -262,7 +198,8 @@ market-discovery-sources:
         minimum: 1
         maximum: 500
         default: 10
-    - name: domain
+    - &sourcesDomainParam
+      name: domain
       in: query
       required: false
       description: >-
@@ -270,7 +207,8 @@ market-discovery-sources:
         domains. Any other domain returns no sources.
       schema:
         type: string
-    - name: sort
+    - &sourcesSortParam
+      name: sort
       in: query
       required: false
       description: >-
@@ -281,7 +219,8 @@ market-discovery-sources:
       schema:
         type: string
         enum: [sentiment]
-    - name: order
+    - &sourcesOrderParam
+      name: order
       in: query
       required: false
       schema:
@@ -295,18 +234,23 @@ market-discovery-sources:
     description: >-
       Returns one page of the sources from the domains endpoint's domains, or
       of one of them, in ranking order or sorted by sentiment. The
-      window is capped at **31 days**. The first `sentiment`-sorted request
-      for a window waits for the domains endpoint's data.
+      window is capped at **31 days**. A `sentiment`-sorted request waits for
+      per-domain sentiment counts, shared with the domains endpoint. With a
+      domain filter, only that domain's metrics are read; otherwise all ranked
+      domains' counts are needed for global sorting. Source reads do not load
+      category rankings. `eventDate` is
+      rejected with `400`; use `event-sources` for event evidence.
 
 
-      A page reads only the provider pages it covers, which are then reused
-      for a few minutes. Moving page by page stays fast; a page far ahead of
-      the last one read can exceed the request's time budget and returns
-      `503`. Ranking, aggregate and source calls share the same 12-second
+      Each uncached provider read requests only up to the requested page's
+      end, at most 500 sources per call. Provider pages are reused across table
+      page sizes and exports. A page far ahead of the last known cursor must
+      traverse preceding provider pages and can exceed the request's time budget,
+      returning `503`. Ranking, sentiment and source calls share the same 12-second
       request budget, including calls already in flight. Source reads run at
       most five provider calls concurrently. Retrying can reuse cached chunks
-      and cursors, as well as completed category rankings and per-domain metrics
-      from an unfinished sentiment aggregate, when it reaches the same warm
+      and cursors, as well as completed per-domain metrics from an unfinished
+      sentiment aggregate, when it reaches the same warm
       service instance.
     operationId: getMarketDiscoverySources
     responses:
@@ -319,6 +263,102 @@ market-discovery-sources:
             examples:
               sources:
                 $ref: './examples.yaml#/market-discovery-sources'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
+market-discovery-event-sources:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - &eventDateParam
+      name: eventDate
+      in: query
+      required: true
+      description: >-
+        Date of an event from `project-events`, `YYYY-MM-DD`. Required and
+        cannot be combined with `startDate` or `endDate` (`400`).
+      schema:
+        type: string
+        format: date
+        example: '2026-09-27'
+    - *sourcesPageParam
+    - *sourcesLimitParam
+    - <<: *sourcesDomainParam
+      description: >-
+        Only sources from this host among the event's attached sources.
+        Any other domain returns no sources.
+    - <<: *sourcesSortParam
+      description: >-
+        Sort key. `sentiment` lists positive, neutral, then negative sources
+        (reversed for `desc`). Sources with unavailable sentiment sort last
+        in either direction. Without a sort, retains provider order.
+    - *sourcesOrderParam
+  get:
+    tags:
+      - market-discovery
+    summary: List the sources attached to a brand's event
+    description: >-
+      Reads only sources attached to the event by the provider, without
+      consulting the domain ranking or filtering by publication day.
+      Restricted records are kept with unavailable text and links set to null.
+      All event-source pages are read before applying domain filtering,
+      sorting and pagination, so counts describe the complete event.
+      `total` counts matching sources; `totalSources` counts all attached
+      sources, including those with no usable host.
+      Unscored source sentiment is null, not neutral. Sampled event sentiment
+      is separate and comes from `project-events`.
+
+
+      Event sources and event domains share a five-minute, per-instance cache. Reads share
+      a 12-second request budget; exceeding it or the 10,000-source bound
+      returns `503` rather than partial counts. Completed pages are retained
+      in the bounded cache so a retry on the same instance resumes from the
+      last successful cursor. Progress expires after five minutes without a
+      successful page and may be evicted. Source-limit failures are cached for
+      five minutes rather than re-reading the same oversized event on every retry.
+    operationId: getMarketDiscoveryEventSources
+    responses:
+      '200':
+        description: One page of the event's attached sources.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoverySources'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
+market-discovery-event-domains:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *eventDateParam
+    - *domainsPageParam
+    - *domainsLimitParam
+    - *domainsSortParam
+    - *domainsOrderParam
+    - *domainsSearchParam
+  get:
+    tags:
+      - market-discovery
+    summary: List every domain of a brand's event-attached sources
+    description: >-
+      Groups the same attached sources as `event-sources` by usable host,
+      with source counts, category and sentiment. Lists every event domain,
+      not only the top 50. `total` counts domains matching search;
+      `totalDomains` counts all event domains; `totalSources` counts all
+      attached sources, including those with no usable host.
+      Shares the event-source cache, 12-second request budget and
+      10,000-source bound with `event-sources` (`503` on exhaustion).
+    operationId: getMarketDiscoveryEventDomains
+    responses:
+      '200':
+        description: One page of the event's domains.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoveryDomains'
       <<: *errorResponses
     security:
       - session_token: []
@@ -429,6 +469,23 @@ market-discovery-project-events:
       `filteredCount` reports how many were removed. Events are returned
       unfiltered (`filteredCount: 0`) when that pass is unavailable or
       fails, or when the window holds more than 100 events.
+
+
+      Returned events also include their sentiment percentages and
+      `mentionsAnalyzed` from the provider's sample (up to 200 mentions).
+      Sentiment matches by date and markup-stripped description. Only returned
+      events are enriched, with one lookup per distinct date, at most five
+      concurrent lookups, and the remaining shared 12-second request budget.
+      Successful lookups are cached for five minutes per instance. No attached
+      sources are read to render the list; use `event-details` for complete
+      evidence counts and leading domains.
+
+
+      An unavailable sentiment lookup does not fail the list: the affected
+      events have `sentiment: null`, `mentionsAnalyzed: null` and
+      `sentimentError: true`. Such responses use `private, no-store` so a retry
+      can recover immediately. A successful lookup with no matching analysis
+      has null sentiment and `sentimentError: false`; it is not neutral.
     operationId: getMarketDiscoveryProjectEvents
     responses:
       '200':
@@ -444,49 +501,43 @@ market-discovery-project-events:
     security:
       - session_token: []
 
-market-discovery-event-sentiment:
+market-discovery-event-details:
   parameters:
     - *spaceCatIdParam
     - *brandIdParam
-    - name: eventDate
-      in: query
-      required: true
-      description: >-
-        Day of the event, `YYYY-MM-DD` — the `date` of an event returned by
-        `project-events`. Required, and cannot be combined with `startDate` or
-        `endDate` (`400`). A day with no event for the brand is rejected by the
-        provider with `400`.
-      schema:
-        type: string
-        format: date
-        example: '2026-01-14'
+    - *eventDateParam
   get:
     tags:
       - market-discovery
-    summary: Retrieve the sentiment breakdown of a brand's events on one day
+    summary: Retrieve a brand event's evidence counts and leading domains
     description: >-
-      Returns one entry per event detected on `eventDate`, each with the
-      sentiment of the mentions that make up the event (the provider analyzes up
-      to 200 mentions per event). Match an entry to its event from
-      `project-events` by `description`; both have provider markup stripped the
-      same way. Each day is a separate event, also when several consecutive days
-      describe the same story.
+      Combines complete attached-source and domain counts,
+      and the three domains with the most attached sources in one response.
+      Does not return source rows. Use `event-sources` and `event-domains`
+      for on-demand filtering, sorting and pagination.
 
 
-      Entries are not run through the `project-events` brand relevance filter,
-      so a day can carry an entry for an event `project-events` removed; it
-      simply has no event to match.
-    operationId: getMarketDiscoveryEventSentiment
+      Sentiment and category flags are already included in `project-events`;
+      this endpoint does not fetch sentiment. Attached sources and domains
+      are selected by `eventDate`, so events on the same
+      date share those counts and domains. Sources with no usable host still
+      count in `totalSources`.
+
+
+      Reuses the detail endpoints' five-minute, per-instance evidence cache.
+      All reads share a 12-second request budget and a 10,000-source bound;
+      returns an error rather than incomplete counts when an evidence read fails.
+    operationId: getMarketDiscoveryEventDetails
     responses:
       '200':
-        description: Sentiment of each event on the day.
+        description: Complete event evidence counts and leading domains.
         content:
           application/json:
             schema:
-              $ref: './schemas.yaml#/MarketDiscoveryEventSentiments'
+              $ref: './schemas.yaml#/MarketDiscoveryEventDetails'
             examples:
-              eventSentiment:
-                $ref: './examples.yaml#/market-discovery-event-sentiment'
+              eventDetails:
+                $ref: './examples.yaml#/market-discovery-event-details'
       <<: *errorResponses
     security:
       - session_token: []

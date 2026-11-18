@@ -2429,32 +2429,6 @@ OverviewRecommendationDismissalsResponse:
       brand_claim: [perception_4801]
       opportunity: []
 
-market-discovery-mentions:
-  summary: A page of brand mentions
-  value:
-    mentions:
-      - date: '2026-01-14'
-        time: '09:12:44'
-        title: Hands-on with the new lineup
-        content: The new lineup is comfortable and surprisingly easy to reconfigure.
-        url: https://example-review.com/hands-on-new-lineup
-        host: example-review.com
-        category: news
-        tags:
-          - review
-        sentiment: positive
-      - date: '2026-01-13'
-        time: '17:40:02'
-        title: Anyone else tried these?
-        content: Ordered last week, delivery took three days.
-        url: https://forum.example.net/threads/anyone-else
-        host: forum.example.net
-        category: forum
-        tags: []
-        sentiment: neutral
-    hasMore: true
-    cursor: eyJvZmZzZXQiOjUwfQ
-
 market-discovery-daily-metrics:
   summary: Two days of metrics
   value:
@@ -2542,6 +2516,12 @@ market-discovery-project-events:
         description: Mention volume rose sharply following coverage on a major news site.
         peakMentions: 57
         peakReach: 201750
+        mentionsAnalyzed: 57
+        sentimentError: false
+        sentiment:
+          positive: 42.1
+          neutral: 50.9
+          negative: 7.0
         isHashtagAnomaly: false
         isUserDiscussionAnomaly: false
         isEmotionalAnomaly: false
@@ -2551,17 +2531,20 @@ market-discovery-project-events:
     total: 1
     filteredCount: 0
 
-market-discovery-event-sentiment:
-  summary: The sentiment of one event
+market-discovery-event-details:
+  summary: Lazy evidence counts and leading domains of one event
   value:
     eventDate: '2026-01-14'
-    events:
-      - description: Mention volume rose sharply following coverage on a major news site.
-        mentionsAnalyzed: 57
+    totalSources: 57
+    totalDomains: 1
+    domains:
+      - domain: example.com
+        sourcesCount: 57
+        category: news
         sentiment:
-          positive: 42.1
-          neutral: 50.9
-          negative: 7.0
+          positive: 24
+          neutral: 29
+          negative: 4
 
 market-discovery-ai-summary:
   summary: A generated summary

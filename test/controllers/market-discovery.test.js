@@ -16,7 +16,7 @@ import esmock from 'esmock';
 
 import MarketDiscoveryController from '../../src/controllers/market-discovery.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
-import { clearTopDomainSourcesCache } from '../../src/support/market-discovery/top-domain-sources.js';
+import { CACHE_TTL_MS, clearTopDomainSourcesCache } from '../../src/support/market-discovery/top-domain-sources.js';
 import { clearSerenityFlagCache } from '../../src/support/serenity/serenity-active.js';
 import { serenityRow as orgSerenityRow } from '../fixtures/brand24-postgrest.js';
 
@@ -131,18 +131,18 @@ describe('Market Discovery Controller', () => {
 
   describe('brand resolution and access control', () => {
     it('returns 400 when the organization id is not a UUID', async () => {
-      const response = await controller.getMentions({
+      const response = await controller.getTopics({
         ...reqCtx,
-        request: { url: `${BASE_PATH}/mentions` },
+        request: { url: `${BASE_PATH}/topics` },
         params: { spaceCatId: 'not-a-uuid', brandId: BRAND_ID },
       });
       expect(response.status).to.equal(400);
     });
 
     it('returns 400 when the brand id is missing', async () => {
-      const response = await controller.getMentions({
+      const response = await controller.getTopics({
         ...reqCtx,
-        request: { url: `${BASE_PATH}/mentions` },
+        request: { url: `${BASE_PATH}/topics` },
         params: { spaceCatId: ORG_ID },
       });
       expect(response.status).to.equal(400);
@@ -152,9 +152,9 @@ describe('Market Discovery Controller', () => {
       fetchStub = sandbox.stub(globalThis, 'fetch');
       for (const brandId of ['all', 'Test Brand']) {
         // eslint-disable-next-line no-await-in-loop
-        const response = await controller.getMentions({
+        const response = await controller.getTopics({
           ...reqCtx,
-          request: { url: `${BASE_PATH}/mentions` },
+          request: { url: `${BASE_PATH}/topics` },
           params: { spaceCatId: ORG_ID, brandId },
         });
         expect(response.status, brandId).to.equal(400);
@@ -164,25 +164,25 @@ describe('Market Discovery Controller', () => {
 
     it('returns 404 when the organization does not exist', async () => {
       reqCtx.dataAccess.Organization.findById.resolves(null);
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(404);
     });
 
     it('returns 403 when the caller has no access to the organization', async () => {
       mockHasAccess.resolves(false);
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(403);
     });
 
     it('returns 503 when PostgREST is unavailable', async () => {
       reqCtx.dataAccess.services.postgrestClient = {};
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(503);
     });
 
     it('returns 404 when the brand does not belong to the organization', async () => {
       reqCtx.dataAccess.services.postgrestClient = postgrestFor({ brandRow: null });
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(404);
     });
 
@@ -191,7 +191,7 @@ describe('Market Discovery Controller', () => {
       reqCtx.dataAccess.services.postgrestClient = postgrestFor({
         brandRow: { id: BRAND_ID, brand24_project_id: null, brand24_entitlements: ENTITLED },
       });
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(404);
       expect(fetchStub).to.not.have.been.called;
     });
@@ -201,7 +201,7 @@ describe('Market Discovery Controller', () => {
       reqCtx.dataAccess.services.postgrestClient = postgrestFor({
         brandRow: { id: BRAND_ID, brand24_project_id: PROJECT_ID, brand24_entitlements: null },
       });
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(403);
       expect(log.info).to.have.been.calledWithExactly(
         `[market-discovery] Brand24 entitlement missing for brand=${BRAND_ID} org=${ORG_ID} reason=brand24_entitlement`,
@@ -215,7 +215,7 @@ describe('Market Discovery Controller', () => {
         brandRow: { id: BRAND_ID, brand24_project_id: PROJECT_ID, brand24_entitlements: ENTITLED },
         flagRows: [serenityRow(false)],
       });
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(403);
       expect(await response.json()).to.deep.equal({ message: 'Market Signals is not enabled for this brand' });
       expect(log.info).to.have.been.calledWithExactly(
@@ -230,7 +230,7 @@ describe('Market Discovery Controller', () => {
         brandRow: { id: BRAND_ID, brand24_project_id: PROJECT_ID, brand24_entitlements: ENTITLED },
         flagError: new Error('private DB details'),
       });
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(500);
       expect(await response.json()).to.deep.equal({ message: 'Failed to read Market Discovery data' });
       expect(log.error).to.have.been.calledWithExactly(
@@ -246,7 +246,7 @@ describe('Market Discovery Controller', () => {
       reqCtx.dataAccess.services.postgrestClient = postgrestFor({
         error: new Error('private DB details'),
       });
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(500);
       expect(JSON.stringify(await response.json())).not.to.include('private DB details');
       expect(fetchStub).to.not.have.been.called;
@@ -255,7 +255,7 @@ describe('Market Discovery Controller', () => {
     it('returns 500 with Market Discovery context when the data layer throws', async () => {
       reqCtx.dataAccess.Organization.findById.rejects(new Error('postgrest exploded'));
 
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(500);
       // The raw error stays in the log; the client gets no internal detail.
       expect(await response.json()).to.deep.equal({ message: 'Failed to read Market Discovery data' });
@@ -263,54 +263,335 @@ describe('Market Discovery Controller', () => {
     });
   });
 
-  describe('upstream call and response mapping (shared by all six actions)', () => {
+  describe('upstream call and response mapping (shared read handlers)', () => {
     it('returns 500 when Brand24 credentials are not configured', async () => {
       // The brand is mapped, so this gets past project resolution and fails on the credentials.
       const unconfigured = MarketDiscoveryController(baseCtx, log, {});
-      const response = await unconfigured.getMentions(requestFor('mentions'));
+      const response = await unconfigured.getTopics(requestFor('topics'));
       expect(response.status).to.equal(500);
     });
 
-    it('maps the brand to its configured project, maps the response, and returns the camelCase Market Discovery shape', async () => {
-      stubUpstream({
-        status: 'success',
-        data: {
-          results: [
-            {
-              date: '2026-01-01', time: '12:00:00', title: 't', content: 'c', source: 'https://example.com/a', host: 'example.com', category: 'news', tags: [], sentiment: 1,
+    describe('event sources', () => {
+      [
+        ['Brand24', null, true],
+        ['Semrush', ENTITLED, false],
+      ].forEach(([entitlement, brand24Entitlement, serenityEnabled]) => {
+        it(`denies event details without the ${entitlement} entitlement before vendor I/O`, async () => {
+          fetchStub = sandbox.stub(globalThis, 'fetch');
+          reqCtx.dataAccess.services.postgrestClient = postgrestFor({
+            brandRow: {
+              id: BRAND_ID,
+              brand24_project_id: PROJECT_ID,
+              brand24_entitlements: brand24Entitlement,
             },
-          ],
-          has_more_mentions: true,
-          cursor: 'abc123',
-        },
+            flagRows: [serenityRow(serenityEnabled)],
+          });
+          const response = await controller.getEventDetails(requestFor('event-details', '?eventDate=2026-01-14'));
+          expect(response.status).to.equal(403);
+          const events = await controller.getProjectEvents(requestFor('project-events'));
+          expect(events.status).to.equal(403);
+          expect(fetchStub).not.to.have.been.called;
+        });
       });
 
-      const response = await controller.getMentions(
-        requestFor('mentions', '?startDate=2026-01-01&endDate=2026-01-02'),
-      );
-      expect(response.status).to.equal(200);
-      const body = await response.json();
-      expect(body.hasMore).to.equal(true);
-      expect(body.cursor).to.equal('abc123');
-      expect(body.mentions).to.have.lengthOf(1);
-      expect(body.mentions[0].sentiment).to.equal('positive');
+      it('loads complete event counts and three leading domains, sharing evidence with the detail tables', async () => {
+        fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url) => {
+          const { pathname, searchParams } = new URL(url);
+          expect(Object.fromEntries(searchParams)).to.deep.equal(searchParams.has('after_mention_id')
+            ? { event_date: '2026-01-14', after_mention_id: '362660031201595392' }
+            : { event_date: '2026-01-14' });
+          expect(pathname).to.equal(`/api-data/v1/project/${PROJECT_ID}/mentions/fetch`);
+          const nextPage = searchParams.has('after_mention_id');
+          return Promise.resolve(jsonResponse({
+            status: 'success',
+            message: {
+              results: nextPage
+                ? [{ host: 'domain-0.example', sentiment: 1 }, { host: 'domain-0.example', sentiment: 1 }, { host: null }]
+                : Array.from({ length: 12 }, (_, index) => ({ host: `domain-${index}.example`, sentiment: 1 })),
+              has_more_mentions: !nextPage,
+              after_id_str: '362660031201595392',
+            },
+          }));
+        });
+        const response = await controller.getEventDetails(requestFor('event-details', '?eventDate=2026-01-14&startDate=&endDate='));
+        expect(response.status).to.equal(200);
+        expect(response.headers.get('cache-control')).to.equal('private, max-age=300');
+        const body = await response.json();
+        expect(body).to.deep.include({
+          eventDate: '2026-01-14',
+          totalSources: 15,
+          totalDomains: 12,
+        });
+        expect(body.domains).to.have.lengthOf(3);
+        expect(body.domains[0]).to.include({ domain: 'domain-0.example', sourcesCount: 3 });
+        expect(body).not.to.have.property('sources');
+        expect(body).not.to.have.property('events');
 
-      // The brand's configured project id addresses the upstream call, and never appears in the
-      // request URL the client sent us.
-      const [upstreamUrl, requestInit] = fetchStub.firstCall.args;
-      expect(upstreamUrl).to.include(`/api-data/v1/project/${PROJECT_ID}/mentions`);
-      expect(upstreamUrl).to.include('date_from=2026-01-01');
-      expect(upstreamUrl).to.include('date_to=2026-01-02');
-      expect(requestInit.headers['X-Api-Key']).to.equal('test-api-key');
-    });
+        const sources = await controller.getEventSources(requestFor('event-sources', '?eventDate=2026-01-14'));
+        const domains = await controller.getEventDomains(requestFor('event-domains', '?eventDate=2026-01-14'));
+        expect((await sources.json()).totalSources).to.equal(body.totalSources);
+        expect((await domains.json()).totalDomains).to.equal(body.totalDomains);
+        expect(fetchStub).to.have.been.calledTwice;
+      });
 
-    it('normalizes a "no more pages" mentions response to an empty-string cursor, never null/omitted', async () => {
-      stubUpstream({ status: 'success', data: { results: [], has_more_mentions: false } });
+      it('does not return misleading event details when source evidence fails', async () => {
+        stubUpstream({ status: 'error', message: 'Unavailable' }, 503);
+        const response = await controller.getEventDetails(requestFor('event-details', '?eventDate=2026-01-14'));
+        expect(response.status).to.equal(502);
+        expect(await response.json()).not.to.have.property('totalSources');
+      });
 
-      const response = await controller.getMentions(requestFor('mentions'));
-      const body = await response.json();
-      expect(body.hasMore).to.equal(false);
-      expect(body.cursor).to.equal('');
+      it('groups every event host into domains, shares the read with sources and ignores unusable hosts', async () => {
+        stubUpstream({
+          status: 'success',
+          message: {
+            results: [
+              { host: 'a.example', category: 'news', sentiment: 1 },
+              { host: 'a.example', category: 'blogs', sentiment: 2 },
+              { host: 'a.example', category: 'news', sentiment: 0 },
+              { host: 'b.example', category: 7, sentiment: 1 },
+              { host: 'not a host', sentiment: 1 },
+            ],
+            has_more_mentions: false,
+          },
+        });
+
+        const response = await controller.getEventDomains(requestFor(
+          'event-domains',
+          '?eventDate=2026-01-14&startDate=&endDate=',
+        ));
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          domains: [
+            {
+              domain: 'a.example', sourcesCount: 3, category: 'news', sentiment: { positive: 1, neutral: 1, negative: 1 },
+            },
+            {
+              domain: 'b.example', sourcesCount: 1, category: 'news', sentiment: { positive: 1, neutral: 0, negative: 0 },
+            },
+          ],
+          total: 2,
+          totalDomains: 2,
+          totalSources: 5,
+          page: 1,
+          limit: 10,
+        });
+
+        const filtered = await controller.getEventDomains(requestFor(
+          'event-domains',
+          '?eventDate=2026-01-14&search=example&sort=domain&order=desc&page=2&limit=1',
+        ));
+        expect(await filtered.json()).to.deep.include({
+          domains: [{
+            domain: 'a.example', sourcesCount: 3, category: 'news', sentiment: { positive: 1, neutral: 1, negative: 1 },
+          }],
+          total: 2,
+          totalDomains: 2,
+          totalSources: 5,
+          page: 2,
+          limit: 1,
+        });
+
+        const sources = await controller.getEventSources(requestFor('event-sources', '?eventDate=2026-01-14'));
+        const sourcesBody = await sources.json();
+        expect(sourcesBody.totalSources).to.equal(5);
+        // `mentions/fetch` sends a numeric category id and 2 for negative.
+        expect(sourcesBody.sources.map((source) => source.category)).to.deep.equal(['news', 'blogs', 'news', 'news', null]);
+        expect(sourcesBody.sources.map((source) => source.sentiment))
+          .to.deep.equal(['positive', 'negative', 'neutral', 'positive', 'positive']);
+        expect(fetchStub).to.have.been.calledOnce;
+        expect(Object.fromEntries(new URL(fetchStub.firstCall.args[0]).searchParams))
+          .to.deep.equal({ event_date: '2026-01-14' });
+      });
+
+      it('returns only attached sources, following string cursors and retaining restricted next-day records', async () => {
+        fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url) => {
+          const { pathname, searchParams } = new URL(url);
+          expect(pathname).to.equal(`/api-data/v1/project/${PROJECT_ID}/mentions/fetch`);
+          const nextPage = searchParams.has('after_mention_id');
+          return Promise.resolve(jsonResponse({
+            status: 'success',
+            message: {
+              results: nextPage ? [{
+                id_str: '362770122143756288',
+                host: 'twitter.com',
+                created_date: '2026-01-15T01:16:55+00:00',
+                api_mention_status: 'limited',
+              }] : [{
+                date: '2026-01-14',
+                title: 'Event <b>coverage</b>',
+                content: 'Attached to this event',
+                url: 'https://event.example/story',
+                host: 'event.example',
+                sentiment: 1,
+              }],
+              has_more_mentions: !nextPage,
+              after_id_str: '362660031201595392',
+            },
+          }));
+        });
+
+        const response = await controller.getEventSources(requestFor(
+          'event-sources',
+          '?eventDate=2026-01-14&startDate=&endDate=',
+        ));
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        expect(body).to.deep.include({
+          total: 2, totalSources: 2, page: 1, limit: 10,
+        });
+        expect(body.sources).to.have.lengthOf(2);
+        expect(body.sources[0]).to.include({ title: 'Event coverage', url: 'https://event.example/story' });
+        expect(body.sources[1]).to.deep.equal({
+          date: '2026-01-15',
+          time: '01:16:55',
+          title: null,
+          content: null,
+          url: null,
+          host: 'twitter.com',
+          category: null,
+          tags: [],
+          sentiment: null,
+        });
+        expect(fetchStub).to.have.been.calledTwice;
+        expect(Object.fromEntries(new URL(fetchStub.firstCall.args[0]).searchParams))
+          .to.deep.equal({ event_date: '2026-01-14' });
+        expect(Object.fromEntries(new URL(fetchStub.secondCall.args[0]).searchParams))
+          .to.deep.equal({ event_date: '2026-01-14', after_mention_id: '362660031201595392' });
+      });
+
+      it('filters, sorts and pages event sources without changing the attachment query', async () => {
+        stubUpstream({
+          status: 'success',
+          message: {
+            results: [
+              { host: 'event.example', title: 'Positive', sentiment: 1 },
+              { host: 'other.example', title: 'Other', sentiment: 0 },
+              { host: 'event.example', title: 'Negative', sentiment: 2 },
+            ],
+            has_more_mentions: false,
+          },
+        });
+
+        const response = await controller.getEventSources(requestFor(
+          'event-sources',
+          '?eventDate=2026-01-14&domain=event.example&sort=sentiment&order=desc&page=2&limit=1&after_mention_id=untrusted&event_date=invalid',
+        ));
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        expect(body).to.deep.include({
+          total: 2, totalSources: 3, page: 2, limit: 1,
+        });
+        expect(body.sources.map((source) => source.title)).to.deep.equal(['Positive']);
+        expect(fetchStub).to.have.been.calledOnce;
+        expect(Object.fromEntries(new URL(fetchStub.firstCall.args[0]).searchParams))
+          .to.deep.equal({ event_date: '2026-01-14' });
+      });
+
+      [
+        '',
+        '?eventDate=',
+        '?event_date=2026-01-14',
+        '?eventDate=2026-02-30',
+        '?eventDate=27-09-2026',
+        '?eventDate=2026-01-14&startDate=2026-01-14',
+        '?eventDate=2026-01-14&endDate=2026-01-14',
+        '?eventDate=2026-01-14&startDate=2026-01-14&endDate=2026-01-14',
+      ].forEach((query) => {
+        it(`rejects invalid event selection without vendor I/O: ${query}`, async () => {
+          fetchStub = sandbox.stub(globalThis, 'fetch');
+          for (const [endpoint, handler] of [
+            ['event-sources', controller.getEventSources],
+            ['event-domains', controller.getEventDomains],
+            ['event-details', controller.getEventDetails],
+          ]) {
+            // eslint-disable-next-line no-await-in-loop
+            const response = await handler(requestFor(endpoint, query));
+            expect(response.status, endpoint).to.equal(400);
+          }
+          expect(fetchStub).to.not.have.been.called;
+        });
+      });
+
+      it('denies foreign-tenant event evidence before any vendor call', async () => {
+        mockHasAccess.resolves(false);
+        fetchStub = sandbox.stub(globalThis, 'fetch');
+        for (const [endpoint, handler] of [
+          ['event-sources', controller.getEventSources],
+          ['event-domains', controller.getEventDomains],
+          ['event-details', controller.getEventDetails],
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          const response = await handler(requestFor(endpoint, '?eventDate=2026-01-14'));
+          expect(response.status, endpoint).to.equal(403);
+        }
+        expect(fetchStub).to.not.have.been.called;
+      });
+
+      ['362660031201595392', undefined].forEach((cursor) => {
+        it(`rejects ${cursor ? 'repeated' : 'missing'} string cursors instead of returning partial sources`, async () => {
+          stubUpstream({
+            status: 'success',
+            message: {
+              results: [{ host: 'event.example' }],
+              has_more_mentions: true,
+              after_id_str: cursor,
+              after_id: 362660031201595400,
+            },
+          });
+          const response = await controller.getEventSources(requestFor('event-sources', '?eventDate=2026-01-14'));
+          expect(response.status).to.equal(502);
+          expect(fetchStub.callCount).to.equal(cursor ? 2 : 1);
+          expect((await response.json()).sources).to.equal(undefined);
+        });
+      });
+
+      it('returns an empty event source page when nothing is attached', async () => {
+        stubUpstream({ status: 'success', message: { results: [], has_more_mentions: false } });
+        const response = await controller.getEventSources(requestFor('event-sources', '?eventDate=2026-01-14'));
+        expect(await response.json()).to.deep.equal({
+          sources: [], total: 0, totalSources: 0, page: 1, limit: 10,
+        });
+      });
+
+      it('keeps event source accumulation bounded', async () => {
+        const clock = sandbox.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        stubUpstream({
+          status: 'success',
+          message: { results: Array.from({ length: 10_001 }, () => ({ host: 'event.example' })) },
+        });
+        const response = await controller.getEventSources(requestFor('event-sources', '?eventDate=2026-01-14'));
+        expect(response.status).to.equal(503);
+        const retry = await controller.getEventDetails(requestFor('event-details', '?eventDate=2026-01-14'));
+        expect(retry.status).to.equal(503);
+        expect(fetchStub).to.have.been.calledOnce;
+        expect(log.warn).to.have.been.calledWithMatch(/event source limit exceeded.*limit=10000/);
+        clock.tick(CACHE_TTL_MS + 1);
+        const expired = await controller.getEventDomains(requestFor('event-domains', '?eventDate=2026-01-14'));
+        expect(expired.status).to.equal(503);
+        expect(fetchStub).to.have.been.calledTwice;
+      });
+
+      it('stops event pagination when the shared request budget expires', async () => {
+        const clock = sandbox.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        fetchStub = sandbox.stub(globalThis, 'fetch').callsFake(() => {
+          clock.tick(12_001);
+          return Promise.resolve(jsonResponse({
+            status: 'success',
+            message: { results: [], has_more_mentions: true, after_id_str: '362660031201595392' },
+          }));
+        });
+        const response = await controller.getEventSources(requestFor('event-sources', '?eventDate=2026-01-14'));
+        expect(response.status).to.equal(503);
+        expect(fetchStub).to.have.been.calledOnce;
+      });
+
+      it('does not expose vendor errors from internally constructed event requests', async () => {
+        stubUpstream({ status: 'fail', message: 'Internal vendor details' }, 400);
+        const response = await controller.getEventSources(requestFor('event-sources', '?eventDate=2026-01-14'));
+        expect(response.status).to.equal(502);
+        expect(JSON.stringify(await response.json())).to.not.include('Internal vendor details');
+      });
     });
 
     describe('domains and sources', () => {
@@ -319,11 +600,27 @@ describe('Market Discovery Controller', () => {
         date: '2026-01-14', time: '10:00:00', title: `${host} ${index}`, content: 'c', source: `https://${host}/${index}`, host, category: 'news', tags: [], sentiment: 0,
       });
 
+      it('rejects event selectors on range endpoints without vendor I/O', async () => {
+        fetchStub = sandbox.stub(globalThis, 'fetch');
+        for (const [endpoint, handler] of [
+          ['sources', controller.getSources],
+          ['domains', controller.getDomains],
+          ['top-domains', controller.getTopDomains],
+        ]) {
+          for (const selector of ['eventDate', 'event_date']) {
+            // eslint-disable-next-line no-await-in-loop
+            const response = await handler(requestFor(endpoint, `?${selector}=2026-01-14`));
+            expect(response.status, `${endpoint}:${selector}`).to.equal(400);
+          }
+        }
+        expect(fetchStub).to.not.have.been.called;
+      });
+
       /**
        * The vendor's ranking (`a.com` 3 sources, `b.com` 2), its per-category rankings, each
        * domain's metrics, and each domain's mentions in one chunk.
        */
-      function stubVendor(onCall = () => {}) {
+      function stubVendor(onCall = () => {}, categories = { 'a.com': 'news', 'b.com': 'news' }) {
         fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url, init) => {
           onCall(url, init);
           const { pathname, searchParams } = new URL(url);
@@ -332,9 +629,8 @@ describe('Market Discovery Controller', () => {
           if (pathname.endsWith('/domains/')) {
             const category = searchParams.get('category');
             data = {
-              domains: category === 'news' || !category
-                ? [{ domain: 'a.com', mentions_count: 3 }, { domain: 'b.com', mentions_count: 2 }]
-                : [],
+              domains: [{ domain: 'a.com', mentions_count: 3 }, { domain: 'b.com', mentions_count: 2 }]
+                .filter((row) => !category || categories[row.domain] === category),
               total_domains: 9,
             };
           } else if (pathname.endsWith('/daily-metrics')) {
@@ -353,6 +649,17 @@ describe('Market Discovery Controller', () => {
       it('serves the top domains with their category and sentiment, searched, sorted and paged', async () => {
         stubVendor();
 
+        const firstPage = await controller.getDomains(requestFor('domains', `${QUERY}&limit=1`));
+        expect(firstPage.status).to.equal(200);
+        expect(await firstPage.json()).to.deep.include({
+          total: 2, totalDomains: 9, totalSources: 5, page: 1, limit: 1,
+        });
+        const metricDomains = () => fetchStub.getCalls()
+          .map((call) => new URL(call.args[0]))
+          .filter((url) => url.pathname.endsWith('/daily-metrics'))
+          .map((url) => url.searchParams.get('domains'));
+        expect(metricDomains()).to.deep.equal(['a.com']);
+
         const response = await controller.getDomains(requestFor('domains', QUERY));
         expect(response.status).to.equal(200);
         expect(await response.json()).to.deep.equal({
@@ -370,15 +677,73 @@ describe('Market Discovery Controller', () => {
           page: 1,
           limit: 10,
         });
+        expect(metricDomains()).to.deep.equal(['a.com', 'b.com']);
         const { callCount } = fetchStub;
 
         const domainsOf = async (query) => (await (await controller.getDomains(requestFor('domains', `${QUERY}${query}`))).json())
           .domains.map((row) => row.domain);
         expect(await domainsOf('&sort=domain&order=desc')).to.deep.equal(['b.com', 'a.com']);
+        expect(await domainsOf('&sort=&order=')).to.deep.equal(['a.com', 'b.com']);
         expect(await domainsOf('&search=B.C')).to.deep.equal(['b.com']);
         expect(await domainsOf('&page=2&limit=1')).to.deep.equal(['b.com']);
-        // Served from the cached domains.
+        // Reuses the cached ranking, categories and per-domain metrics.
         expect(fetchStub.callCount).to.equal(callCount);
+      });
+
+      it('sorts categories before paging without loading other domains\' sentiment', async () => {
+        stubVendor(() => {}, { 'a.com': 'news', 'b.com': 'blogs' });
+
+        const response = await controller.getDomains(requestFor('domains', `${QUERY}&sort=category&limit=1`));
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        expect(body.domains).to.deep.equal([{
+          domain: 'b.com', sourcesCount: 2, category: 'blogs', sentiment: { positive: 0, neutral: 2, negative: 0 },
+        }]);
+        expect(body).to.deep.include({ total: 2, totalDomains: 9, totalSources: 5 });
+        const metricDomains = () => fetchStub.getCalls()
+          .map((call) => new URL(call.args[0]))
+          .filter((url) => url.pathname.endsWith('/daily-metrics'))
+          .map((url) => url.searchParams.get('domains'));
+        expect(metricDomains()).to.deep.equal(['b.com']);
+
+        const descending = await controller.getDomains(requestFor('domains', `${QUERY}&sort=category&order=desc&limit=1`));
+        expect((await descending.json()).domains[0]).to.deep.include({ domain: 'a.com', category: 'news' });
+        expect(metricDomains()).to.deep.equal(['b.com', 'a.com']);
+      });
+
+      it('skips empty-page enrichment and fetches metrics only for matching domains', async () => {
+        stubVendor();
+
+        const unmatched = await controller.getDomains(requestFor('domains', `${QUERY}&search=missing`));
+        expect(unmatched.status).to.equal(200);
+        expect(await unmatched.json()).to.deep.include({
+          domains: [], total: 0, totalDomains: 9, totalSources: 5,
+        });
+        expect(fetchStub).to.have.been.calledOnce;
+
+        const pastEnd = await controller.getDomains(requestFor('domains', `${QUERY}&page=3&limit=1&sort=category`));
+        expect((await pastEnd.json()).domains).to.deep.equal([]);
+        expect(fetchStub).to.have.been.calledOnce;
+
+        const filtered = await controller.getDomains(requestFor('domains', `${QUERY}&search=B.C`));
+        const body = await filtered.json();
+        expect(body.domains.map((row) => row.domain)).to.deep.equal(['b.com']);
+        expect(body).to.deep.include({ total: 1, totalDomains: 9, totalSources: 5 });
+        const metricDomains = fetchStub.getCalls()
+          .map((call) => new URL(call.args[0]))
+          .filter((url) => url.pathname.endsWith('/daily-metrics'))
+          .map((url) => url.searchParams.get('domains'));
+        expect(metricDomains).to.deep.equal(['b.com']);
+      });
+
+      it('returns a category lookup failure without requesting sentiment', async () => {
+        stubVendor();
+        fetchStub.onSecondCall().resolves(jsonResponse({ status: 'error', message: 'rate limit exceeded' }, 429));
+
+        const response = await controller.getDomains(requestFor('domains', `${QUERY}&sort=category&limit=1`));
+
+        expect(response.status).to.equal(503);
+        expect(fetchStub.getCalls().some((call) => new URL(call.args[0]).pathname.endsWith('/daily-metrics'))).to.equal(false);
       });
 
       it('pages the top domains\' sources in ranking order, or one domain\'s', async () => {
@@ -403,16 +768,54 @@ describe('Market Discovery Controller', () => {
       it('sorts the sources by sentiment from each domain\'s sentiment counts', async () => {
         stubVendor();
         const sourcesOf = async (query) => (await controller.getSources(requestFor('sources', `${QUERY}${query}`))).json();
+        const metricDomains = () => fetchStub.getCalls()
+          .map((call) => new URL(call.args[0]))
+          .filter((url) => url.pathname.endsWith('/daily-metrics'))
+          .map((url) => url.searchParams.get('domains'));
+
+        const unmatched = await sourcesOf('&sort=sentiment&domain=missing.com');
+        expect(unmatched).to.deep.include({ sources: [], total: 0, totalSources: 5 });
+        expect(fetchStub).to.have.been.calledOnce;
+        const filtered = await sourcesOf('&sort=sentiment&domain=b.com');
+        expect(filtered.sources.map((source) => source.title)).to.deep.equal(['b.com 0', 'b.com 1']);
+        expect(filtered).to.deep.include({ total: 2, totalSources: 5 });
+        expect(metricDomains()).to.deep.equal(['b.com']);
+        expect(fetchStub.getCalls().some((call) => new URL(call.args[0]).searchParams.has('category'))).to.equal(false);
 
         // a.com is all positive, b.com all neutral: descending lists b.com's neutral ones first.
         const bySentiment = await sourcesOf('&sort=sentiment&order=desc&limit=3');
         expect(bySentiment.sources.map((source) => source.title)).to.deep.equal(['b.com 0', 'b.com 1', 'a.com 0']);
         expect(bySentiment).to.deep.include({ total: 5, totalSources: 5 });
+        expect(metricDomains()).to.deep.equal(['b.com', 'a.com']);
         const mentionFilters = fetchStub.getCalls()
           .map((call) => new URL(call.args[0]))
           .filter((url) => url.pathname.endsWith('/mentions') && url.searchParams.has('sentiment'))
           .map((url) => `${url.searchParams.get('domains')}:${url.searchParams.get('sentiment')}`);
         expect(mentionFilters).to.deep.equal(['b.com:neutral', 'a.com:positive']);
+
+        const domains = await controller.getDomains(requestFor('domains', `${QUERY}&search=b.com`));
+        expect(domains.status).to.equal(200);
+        expect((await domains.json()).domains[0].sentiment).to.deep.equal({
+          positive: 0, neutral: 2, negative: 0,
+        });
+        expect(metricDomains()).to.deep.equal(['b.com', 'a.com']);
+      });
+
+      it('retries a failed source sentiment lookup without reading categories or other domains', async () => {
+        stubVendor();
+        fetchStub.onSecondCall().resolves(jsonResponse({ status: 'error' }, 429));
+        const query = `${QUERY}&sort=sentiment&domain=b.com`;
+
+        const failed = await controller.getSources(requestFor('sources', query));
+        expect(failed.status).to.equal(503);
+        const retry = await controller.getSources(requestFor('sources', query));
+        expect(retry.status).to.equal(200);
+        expect((await retry.json()).sources.map((source) => source.title))
+          .to.deep.equal(['b.com 0', 'b.com 1']);
+        const calls = fetchStub.getCalls().map((call) => new URL(call.args[0]));
+        expect(calls.some((url) => url.searchParams.has('category'))).to.equal(false);
+        expect(calls.filter((url) => url.pathname.endsWith('/daily-metrics'))
+          .map((url) => url.searchParams.get('domains'))).to.deep.equal(['b.com', 'b.com']);
       });
 
       it('returns a failure reading the domains for a sentiment sort', async () => {
@@ -553,14 +956,14 @@ describe('Market Discovery Controller', () => {
     it('returns 400 when Brand24 reports a non-success status', async () => {
       stubUpstream({ status: 'error', message: 'invalid project' });
 
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(400);
     });
 
     it('returns 502 (not 500, not 400) when Brand24 is unreachable', async () => {
       fetchStub = sandbox.stub(globalThis, 'fetch').rejects(new Error('network down'));
 
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(502);
       expect(log.error).to.have.been.called;
     });
@@ -568,7 +971,7 @@ describe('Market Discovery Controller', () => {
     it('returns 502 when Brand24 rejects our API key, rather than blaming the caller with a 400', async () => {
       stubUpstream({ status: 'error', message: 'invalid api key' }, 401);
 
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(502);
       // The upstream message describes our credentials, so it stays in the log, and the
       // client-facing text never names the provider.
@@ -592,7 +995,7 @@ describe('Market Discovery Controller', () => {
     it('returns 503 when Brand24 rate-limits us', async () => {
       stubUpstream({ status: 'error', message: 'rate limit exceeded' }, 429);
 
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(503);
     });
 
@@ -605,7 +1008,7 @@ describe('Market Discovery Controller', () => {
       const injected = `${'x'.repeat(600)}\r\nX-Injected: evil`;
       stubUpstream({ status: 'error', message: injected });
 
-      const response = await controller.getMentions(requestFor('mentions'));
+      const response = await controller.getTopics(requestFor('topics'));
       expect(response.status).to.equal(400);
 
       const xError = response.headers.get('x-error');
@@ -745,6 +1148,94 @@ describe('Market Discovery Controller', () => {
   });
 
   describe('getAiSummary/getAiInsights/getProjectEvents', () => {
+    it('includes event sentiment, shares same-date lookups and caches them without reading sources', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url) => {
+        const { pathname, searchParams } = new URL(url);
+        if (pathname.endsWith('/project_events')) {
+          return Promise.resolve(jsonResponse({
+            status: 'success',
+            data: {
+              anomalies: [
+                { anomaly_date: '2026-01-14', description: 'First <b>event</b>' },
+                { anomaly_date: '2026-01-14', description: 'Second event' },
+              ],
+            },
+          }));
+        }
+        expect(pathname).to.equal(`/api-data/v1/project/${PROJECT_ID}/event-sentiment`);
+        expect(Object.fromEntries(searchParams)).to.deep.equal({ event_date: '2026-01-14' });
+        return Promise.resolve(jsonResponse({
+          status: 'success',
+          data: {
+            event_date: '2026-01-14',
+            events: [
+              { description: 'Second event', mentions_analyzed: 20, sentiment: { positive: 10, neutral: 20, negative: 70 } },
+              { description: 'First <b>event</b>', mentions_analyzed: 15, sentiment: { positive: 60, neutral: 30, negative: 10 } },
+            ],
+          },
+        }));
+      });
+      const response = await controller.getProjectEvents(requestFor('project-events'));
+      expect(response.status).to.equal(200);
+      const { events } = await response.json();
+      expect(events[0]).to.deep.include({
+        description: 'First event',
+        mentionsAnalyzed: 15,
+        sentimentError: false,
+        sentiment: { positive: 60, neutral: 30, negative: 10 },
+      });
+      expect(events[1]).to.deep.include({
+        description: 'Second event',
+        mentionsAnalyzed: 20,
+        sentimentError: false,
+        sentiment: { positive: 10, neutral: 20, negative: 70 },
+      });
+      expect(events[0]).not.to.have.property('sources');
+      await controller.getProjectEvents(requestFor('project-events'));
+      expect(fetchStub).to.have.been.calledThrice;
+    });
+
+    it('keeps events available when sentiment fails and does not cache the failed lookup', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url) => {
+        const { pathname, searchParams } = new URL(url);
+        if (pathname.endsWith('/project_events')) {
+          return Promise.resolve(jsonResponse({
+            status: 'success',
+            data: {
+              anomalies: [
+                { anomaly_date: '2026-01-14', description: 'Event' },
+                { anomaly_date: '2026-01-15', description: 'Healthy event' },
+              ],
+            },
+          }));
+        }
+        return Promise.resolve(searchParams.get('event_date') === '2026-01-14'
+          ? jsonResponse({ status: 'error', message: 'Unavailable' }, 503)
+          : jsonResponse({
+            status: 'success',
+            data: {
+              event_date: '2026-01-15',
+              events: [{ description: 'Healthy event', mentions_analyzed: 10, sentiment: { positive: 80, neutral: 10, negative: 10 } }],
+            },
+          }));
+      });
+      const response = await controller.getProjectEvents(requestFor('project-events'));
+      expect(response.status).to.equal(200);
+      expect(response.headers.get('cache-control')).to.equal('private, no-store');
+      const body = await response.json();
+      expect(body.events).to.have.lengthOf(2);
+      expect(body.events[0]).to.include({
+        description: 'Event', sentiment: null, mentionsAnalyzed: null, sentimentError: true,
+      });
+      expect(body.events[1]).to.deep.include({
+        description: 'Healthy event',
+        sentimentError: false,
+        sentiment: { positive: 80, neutral: 10, negative: 10 },
+      });
+      await controller.getProjectEvents(requestFor('project-events'));
+      expect(fetchStub).to.have.callCount(5);
+    });
+
     it('each dispatches to its own Brand24 endpoint path and maps its own response', async () => {
       stubUpstream({ status: 'success', data: {} });
 
@@ -766,77 +1257,18 @@ describe('Market Discovery Controller', () => {
       expect(fetchStub.getCall(2).args[0]).to.include(`/project/${PROJECT_ID}/project_events`);
     });
   });
-  describe('getEventSentiment', () => {
-    it('reads the event day from eventDate and maps the response', async () => {
-      stubUpstream({
-        status: 'success',
-        data: {
-          project_id: Number(PROJECT_ID),
-          event_date: '2026-01-14',
-          events: [{
-            description: 'Mention volume rose after <b>major</b> coverage.',
-            mentions_analyzed: 57,
-            sentiment: { positive: 42.1, neutral: 50.9, negative: 7 },
-          }],
-        },
-      });
-
-      const response = await controller.getEventSentiment(requestFor('event-sentiment', '?eventDate=2026-01-14'));
-      expect(response.status).to.equal(200);
-      expect(response.headers.get('cache-control')).to.equal('private, max-age=300');
-      expect(await response.json()).to.deep.equal({
-        eventDate: '2026-01-14',
-        events: [{
-          description: 'Mention volume rose after major coverage.',
-          mentionsAnalyzed: 57,
-          sentiment: { positive: 42.1, neutral: 50.9, negative: 7 },
-        }],
-      });
-      const [upstreamUrl] = fetchStub.firstCall.args;
-      expect(upstreamUrl).to.equal(`${ENV.BRAND24_BASE_URL}/api-data/v1/project/${PROJECT_ID}/event-sentiment?event_date=2026-01-14`);
-    });
-
-    [
-      ['', 'eventDate is required.'],
-      ['?eventDate=', 'eventDate is required.'],
-      // A raw vendor param must not bypass the date check.
-      ['?event_date=2026-01-14', 'eventDate is required.'],
-      ['?eventDate=14-01-2026', 'eventDate must be a valid date in YYYY-MM-DD format.'],
-      ['?eventDate=2026-02-30', 'eventDate must be a valid date in YYYY-MM-DD format.'],
-      ['?eventDate=2026-01-14&startDate=2026-01-01', 'eventDate cannot be combined with startDate or endDate.'],
-      ['?eventDate=2026-01-14&endDate=2026-01-31', 'eventDate cannot be combined with startDate or endDate.'],
-    ].forEach(([query, message]) => {
-      it(`returns 400 without calling upstream for "${query}"`, async () => {
-        fetchStub = sandbox.stub(globalThis, 'fetch');
-
-        const response = await controller.getEventSentiment(requestFor('event-sentiment', query));
-        expect(response.status).to.equal(400);
-        expect((await response.json()).message).to.equal(message);
-        expect(fetchStub).to.not.have.been.called;
-      });
-    });
-
-    it('ignores an empty startDate/endDate, the way a UI serializes an unset filter', async () => {
-      stubUpstream({ status: 'success', data: { event_date: '2026-01-14', events: [] } });
-
-      const response = await controller.getEventSentiment(
-        requestFor('event-sentiment', '?eventDate=2026-01-14&startDate=&endDate='),
-      );
-      expect(response.status).to.equal(200);
-    });
-
-    it('passes the vendor 400 for a day with no event through as a 400', async () => {
+  describe('getEventDetails failures', () => {
+    it('returns 502 when the provider rejects the service-built evidence query', async () => {
       stubUpstream({ status: 'fail', message: 'No event for this date.', code: 400 }, 400);
 
-      const response = await controller.getEventSentiment(requestFor('event-sentiment', '?eventDate=2026-01-15'));
-      expect(response.status).to.equal(400);
-      expect((await response.json()).message).to.equal('No event for this date.');
+      const response = await controller.getEventDetails(requestFor('event-details', '?eventDate=2026-01-15'));
+      expect(response.status).to.equal(502);
     });
 
-    it('returns 502 when the provider sends a non-array events', async () => {
-      stubUpstream({ status: 'success', data: { events: 'oops' } });
+    it('returns 502 when the provider sends non-array source results', async () => {
+      stubUpstream({ status: 'success', data: { results: 'oops' } });
 
-      const response = await controller.getEventSentiment(requestFor('event-sentiment', '?eventDate=2026-01-14'));
+      const response = await controller.getEventDetails(requestFor('event-details', '?eventDate=2026-01-14'));
       expect(response.status).to.equal(502);
     });
   });

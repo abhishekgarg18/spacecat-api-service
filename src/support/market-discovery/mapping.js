@@ -57,6 +57,46 @@ function normalizeMention(raw) {
   };
 }
 
+// `mentions/fetch` codes differ from `mentions`: 2 is negative (there is no -1).
+const EVENT_SOURCE_SENTIMENT_BY_CODE = {
+  0: 'neutral',
+  1: 'positive',
+  2: 'negative',
+};
+
+const EVENT_SOURCE_CATEGORY_BY_CODE = {
+  1: 'x',
+  2: 'instagram',
+  3: 'blogs',
+  4: 'videos',
+  5: 'facebook',
+  6: 'other_socials',
+  7: 'news',
+  8: 'web',
+  9: 'podcasts',
+  10: 'newsletter',
+  11: 'tiktok',
+  12: 'linkedin',
+};
+
+function normalizeEventSource(raw) {
+  const category = typeof raw.category === 'number'
+    ? EVENT_SOURCE_CATEGORY_BY_CODE[raw.category] ?? null
+    : raw.category;
+  const timestamp = typeof raw.created_date === 'string' ? Date.parse(raw.created_date) : NaN;
+  const created = Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
+  return {
+    ...normalizeMention({
+      ...raw,
+      source: raw.url ?? raw.source,
+      date: raw.date ?? created?.slice(0, 10),
+      time: raw.time ?? created?.slice(11, 19),
+      category: typeof category === 'string' ? category : null,
+    }),
+    sentiment: EVENT_SOURCE_SENTIMENT_BY_CODE[raw.sentiment] ?? null,
+  };
+}
+
 /** Maps a raw Brand24 daily-metrics day to the Market Discovery `DailyMetricDay` shape. */
 function normalizeDailyMetricDay(raw) {
   return {
@@ -159,6 +199,7 @@ function normalizeEventSentiment(raw) {
  */
 const COLLECTION_FIELD_BY_ENDPOINT = {
   mentions: 'results',
+  'event-sources': 'results',
   topics: 'topics',
   'daily-metrics': 'days',
   'domain-metrics': 'days',
@@ -211,6 +252,14 @@ export function normalizeMarketDiscoveryData(endpointKey, data) {
         // re-request the first page forever.
         hasMore: Boolean(data?.has_more_mentions && data?.cursor),
         cursor: data?.cursor ?? '',
+      };
+    case 'event-sources':
+      return {
+        sources: (Array.isArray(data?.results) ? data.results : [])
+          .filter((raw) => raw !== null && typeof raw === 'object')
+          .map(normalizeEventSource),
+        hasMore: Boolean(data?.has_more_mentions),
+        cursor: typeof data?.after_id_str === 'string' ? data.after_id_str : '',
       };
     case 'daily-metrics':
       return (data?.days ?? []).map(normalizeDailyMetricDay);

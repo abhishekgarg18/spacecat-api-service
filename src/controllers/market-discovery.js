@@ -25,7 +25,7 @@
  * flag-gated per product and bypassed entirely for orgs not yet enrolled.
  *
  * Not a pass-through — Brand24-specific details are resolved here, so clients only see the
- * camelCase Market Discovery contract and a uniform `startDate`/`endDate`:
+ * camelCase Market Discovery contract with `startDate`/`endDate` or an event's `eventDate`:
  *   - field names, numeric sentiment codes and HTML-tagged text are mapped in
  *     `support/market-discovery/mapping.js`;
  *   - the per-endpoint `date_from`/`date_to` vs `from`/`to` split is translated from
@@ -37,14 +37,12 @@
  *     pass when Azure OpenAI is configured — best-effort, never fails the read (see
  *     `support/market-discovery/events-relevance-filter.js`).
  *
- * `event-sentiment` reads one event day (`eventDate`), not a window, and is not run through the
- * relevance filter: the consumer matches its rows to the already-filtered `project-events` by
- * description, so a dropped event simply has no row to match.
+ * `project-events` includes sampled event sentiment matched by date and description, independently
+ * of the attachment reads. `event-details` loads complete counts and leading domains on demand.
  *
- * Every action but `getTopDomains`, `getDomains` and `getSources` is a thin wrapper over
- * `fetchEndpoint`, each fixing the Brand24 endpoint key the registry in
- * `support/market-discovery/endpoints.js` dispatches on; those three serve the range's top
- * domains and their sources, cached (`support/market-discovery/top-domain-sources.js`).
+ * Evidence actions use the cache in `support/market-discovery/top-domain-sources.js`:
+ * range actions read the top domains and their sources; event actions read attached sources.
+ * Other actions wrap `fetchEndpoint`, fixing the registry's Brand24 endpoint key.
  * Wired in src/index.js + src/routes/index.js.
  *
  * `topics` reads either the uniform range or, from the public `eventDate`, one project event's
@@ -67,8 +65,9 @@ import { getBrandIdentity } from '../support/brands-storage.js';
 import { getBrand24Endpoint } from '../support/market-discovery/endpoints.js';
 import { validateDateRange, validateEnum, validateLimit } from '../support/market-discovery/validation.js';
 import {
-  DOMAIN_SORTS, SOURCE_SORTS, loadDomainRows, loadRanking, queryDomainRows, readSources,
-  sourceSegments, SOURCES_BUDGET_MS,
+  DOMAIN_SORTS, SOURCE_SORTS, loadDomainPage, loadDomainSentiments, loadEventSources,
+  loadProjectEventSentiments, loadRanking,
+  queryDomainRows, queryEventSources, readSources, sourceSegments, SOURCES_BUDGET_MS,
 } from '../support/market-discovery/top-domain-sources.js';
 import { createEventsRelevanceFilter } from '../support/market-discovery/events-relevance-filter.js';
 import { isYmdDate } from '../utils/date-utils.js';
@@ -78,11 +77,11 @@ import { isYmdDate } from '../utils/date-utils.js';
 // user's own browser only, never a shared cache — the same helper the Brand Presence reads use.
 const CACHE_CONTROL = 'private, max-age=300';
 
-// `domains` and `sources` read the aggregate endpoints, so they use their 31-day cap. The default
-// page size matches the smallest page size the UI tables offer.
+// Range evidence uses the aggregate endpoints' 31-day cap; event evidence takes one date.
+// Both use the smallest UI table page size by default.
 const RANGE_MAX_DAYS = 31;
-const RANGE_PAGE_DEFAULT_LIMIT = 10;
-const RANGE_PAGE_MAX_LIMIT = 500;
+const EVIDENCE_PAGE_DEFAULT_LIMIT = 10;
+const EVIDENCE_PAGE_MAX_LIMIT = 500;
 
 // `x-error` is a header, so vendor-influenced text must be cleaned before it reaches one: a CR/LF
 // in the value makes the helper throw and turns a 400 into an opaque 500. Same guard as
@@ -254,20 +253,24 @@ function MarketDiscoveryController(context, log, env) {
   };
 
   /**
-   * Drops events the LLM judges are not about the brand, then applies the caller's `limit`.
+   * Drops unrelated events, applies the caller's `limit`, then enriches the returned events.
    * `total` and `filteredCount` describe the whole window: `total` is the number of events in it
    * after filtering, `filteredCount` how many the filter removed from it.
    */
-  const filterProjectEvents = async (body, { prefetched, query }) => {
+  const filterProjectEvents = async (body, { prefetched, query, scope }) => {
     const limit = query.limit ? Number(query.limit) : undefined;
     const page = (events) => (limit ? events.slice(0, limit) : events);
     const filter = getEventsFilter();
     const brand = await prefetched;
-    if (!filter || !brand || body.events.length === 0) {
-      return { events: page(body.events), total: body.total, filteredCount: 0 };
-    }
-    const { events, droppedCount } = await filter(body.events, brand);
-    return { events: page(events), total: events.length, filteredCount: droppedCount };
+    const filtered = filter && brand && body.events.length > 0
+      ? await filter(body.events, brand)
+      : null;
+    const events = filtered?.events ?? body.events;
+    return {
+      events: await loadProjectEventSentiments(page(events), scope),
+      total: filtered ? events.length : body.total,
+      filteredCount: filtered?.droppedCount ?? 0,
+    };
   };
 
   /**
@@ -277,7 +280,7 @@ function MarketDiscoveryController(context, log, env) {
    *   with `{ error }` (a 400);
    * - `prefetch(reqContext, brandUuid)` is started alongside the Brand24 call and must never
    *   reject;
-   * - `transform(body, { prefetched, query })` is applied to the mapped body before it is
+    * - `transform(body, { prefetched, query, scope })` is applied to the mapped body before it is
    *   returned, with `prefetched` the promise `prefetch` returned and `query` the caller's own.
    */
   const fetchEndpoint = async (
@@ -285,6 +288,8 @@ function MarketDiscoveryController(context, log, env) {
     reqContext,
     { prepareQuery, prefetch, transform } = {},
   ) => {
+    const deadline = endpointKey === 'project-events'
+      ? Date.now() + SOURCES_BUDGET_MS : undefined;
     try {
       const { projectId, brandUuid, response } = await resolveBrandProject(reqContext);
       if (response) {
@@ -301,6 +306,7 @@ function MarketDiscoveryController(context, log, env) {
       const result = await callMarketDiscoveryEndpoint({
         endpointKey,
         projectId,
+        deadline,
         // The client forwards only this endpoint's own `allowedQuery` keys, so passing the whole
         // query string here cannot smuggle an unexpected param upstream.
         query: prepared.query,
@@ -319,10 +325,17 @@ function MarketDiscoveryController(context, log, env) {
         log.info(`[market-discovery] endpoint=${endpointKey} brand=${brandUuid} project=${projectId} status=${result.status}`);
         return toErrorResponse(result);
       }
-      return cachedOk(
-        transform ? await transform(result.data, { prefetched, query: callerQuery }) : result.data,
-        { 'Cache-Control': CACHE_CONTROL },
-      );
+      const body = transform ? await transform(result.data, {
+        prefetched,
+        query: callerQuery,
+        scope: {
+          projectId, env, log, deadline,
+        },
+      }) : result.data;
+      const cacheControl = endpointKey === 'project-events'
+        && body.events.some((event) => event.sentimentError)
+        ? 'private, no-store' : CACHE_CONTROL;
+      return cachedOk(body, { 'Cache-Control': cacheControl });
     } catch (error) {
       // Anything unexpected from the data layer would otherwise reach the generic handler, which
       // returns the raw message with no Market Discovery context.
@@ -341,12 +354,12 @@ function MarketDiscoveryController(context, log, env) {
   });
 
   /**
-   * `event-sentiment` takes one required day, the `date` of an event from `project-events`,
+   * Event reads take one required day, the `date` of an event from `project-events`,
    * instead of the uniform range: a range here would be silently dropped upstream, so it is
    * rejected rather than ignored. Builds the upstream query from scratch so a raw `event_date`
    * in the caller's query cannot bypass the date check.
    */
-  const prepareEventSentimentQuery = (query) => {
+  const prepareEventQuery = (query) => {
     if (hasText(query.startDate) || hasText(query.endDate)) {
       return { error: 'eventDate cannot be combined with startDate or endDate.' };
     }
@@ -358,17 +371,13 @@ function MarketDiscoveryController(context, log, env) {
     }
     return { query: { event_date: query.eventDate } };
   };
-  const getEventSentiment = (reqContext) => fetchEndpoint('event-sentiment', reqContext, {
-    prepareQuery: prepareEventSentimentQuery,
-  });
-  const getMentions = (reqContext) => fetchEndpoint('mentions', reqContext);
 
   /**
-   * Shared by `getTopDomains`, `getDomains` and `getSources`: validates the range, then returns
+   * Shared by the range and event evidence actions: validates the selector, then returns
    * what `build(scope, query)` reads through the cache in
    * `support/market-discovery/top-domain-sources.js`; an `{ ok: false }` result maps to its status.
    */
-  const serveRange = async (endpointKey, reqContext, build) => {
+  const serveEvidence = async (endpointKey, reqContext, build, prepareQuery) => {
     const deadline = Date.now() + SOURCES_BUDGET_MS;
     try {
       const { projectId, brandUuid, response } = await resolveBrandProject(reqContext);
@@ -376,14 +385,24 @@ function MarketDiscoveryController(context, log, env) {
         return response;
       }
       const params = new URL(reqContext.request.url).searchParams;
+      const query = Object.fromEntries(params);
+      const prepared = prepareQuery ? prepareQuery(query) : {
+        query,
+        error: hasText(query.eventDate) || hasText(query.event_date)
+          ? 'Use event-sources or event-domains with eventDate for event evidence.'
+          : null,
+      };
+      if (prepared.error) {
+        return badRequest(safeError(prepared.error));
+      }
       const range = { from: params.get('startDate') || null, to: params.get('endDate') || null };
       const rangeError = validateDateRange(range.from, range.to, RANGE_MAX_DAYS);
       if (rangeError) {
         return badRequest(safeError(rangeError));
       }
       const { ok, ...body } = await build({
-        projectId, range, env, log, deadline,
-      }, Object.fromEntries(params));
+        projectId, range, env, log, deadline, eventDate: prepared.query.event_date,
+      }, query);
       if (Date.now() >= deadline) {
         return toErrorResponse(requestBudgetExceeded(log));
       }
@@ -399,17 +418,17 @@ function MarketDiscoveryController(context, log, env) {
   };
 
   /**
-   * `serveRange` for the page `toPage(scope, query, { offset, limit })` builds, with its paging
+   * `serveEvidence` for the page `toPage(scope, query, { offset, limit })` builds, with its paging
    * and sort validated.
    */
-  const serveRangePage = (endpointKey, reqContext, sorts, toPage) => serveRange(
+  const serveEvidencePage = (endpointKey, reqContext, sorts, toPage, prepareQuery) => serveEvidence(
     endpointKey,
     reqContext,
     async (scope, query) => {
       const pageError = hasText(query.page) && !/^[1-9]\d*$/.test(query.page)
         ? 'page must be a positive integer.'
         : null;
-      const error = validateLimit(query.limit, RANGE_PAGE_MAX_LIMIT)
+      const error = validateLimit(query.limit, EVIDENCE_PAGE_MAX_LIMIT)
         || pageError
         || validateEnum(query.sort, sorts, 'sort')
         || validateEnum(query.order, ['asc', 'desc'], 'order');
@@ -417,10 +436,11 @@ function MarketDiscoveryController(context, log, env) {
         return { ok: false, status: 400, message: error };
       }
       const page = hasText(query.page) ? Number(query.page) : 1;
-      const limit = query.limit ? Number(query.limit) : RANGE_PAGE_DEFAULT_LIMIT;
+      const limit = query.limit ? Number(query.limit) : EVIDENCE_PAGE_DEFAULT_LIMIT;
       const result = await toPage(scope, query, { offset: (page - 1) * limit, limit });
       return result.ok ? { ...result, page, limit } : result;
     },
+    prepareQuery,
   );
 
   /**
@@ -449,7 +469,7 @@ function MarketDiscoveryController(context, log, env) {
   });
 
   /** The range's ranking: the vendor's top domains (at most 50) and how many it has in all. */
-  const getTopDomains = (reqContext) => serveRange('top-domains', reqContext, loadRanking);
+  const getTopDomains = (reqContext) => serveEvidence('top-domains', reqContext, loadRanking);
 
   const sumSources = (rows) => rows.reduce((sum, row) => sum + row.sourcesCount, 0);
 
@@ -458,39 +478,30 @@ function MarketDiscoveryController(context, log, env) {
    * sentiment. `total` counts the rows matching `search`, `totalDomains` every domain of the
    * range and `totalSources` the top domains' sources.
    */
-  const getDomains = (reqContext) => serveRangePage('domains', reqContext, DOMAIN_SORTS, async (scope, query, { offset, limit }) => {
-    const result = await loadDomainRows(scope);
-    if (!result.ok) {
-      return result;
-    }
-    const rows = queryDomainRows(result.domains, {
-      search: query.search, sort: query.sort || undefined, order: query.order || undefined,
-    });
-    return {
-      ok: true,
-      domains: rows.slice(offset, offset + limit),
-      total: rows.length,
-      totalDomains: result.totalDomains,
-      totalSources: sumSources(result.domains),
-    };
-  });
+  const getDomains = (reqContext) => serveEvidencePage('domains', reqContext, DOMAIN_SORTS, loadDomainPage);
 
   /**
    * The sources of the range's top domains, or of one of them (`domain`): in ranking order, or
    * sorted by sentiment. `total` counts the matching sources and `totalSources` every top
    * domain's.
    */
-  const getSources = (reqContext) => serveRangePage('sources', reqContext, SOURCE_SORTS, async (scope, query, { offset, limit }) => {
+  const getSources = (reqContext) => serveEvidencePage('sources', reqContext, SOURCE_SORTS, async (scope, query, { offset, limit }) => {
     const sort = query.sort || undefined;
     // Only the sentiment sort needs each domain's sentiment counts; the others order the ranking.
-    const result = sort === 'sentiment' ? await loadDomainRows(scope) : await loadRanking(scope);
+    const result = await loadRanking(scope);
     if (!result.ok) {
       return result;
     }
     const rows = query.domain
       ? result.domains.filter((row) => row.domain === query.domain)
       : result.domains;
-    const segments = sourceSegments(rows, { sort, order: query.order || undefined });
+    const matching = sort === 'sentiment'
+      ? await loadDomainSentiments(scope, rows)
+      : { ok: true, domains: rows };
+    if (!matching.ok) {
+      return matching;
+    }
+    const segments = sourceSegments(matching.domains, { sort, order: query.order || undefined });
     const total = sumSources(segments);
     const page = offset < total
       ? await readSources(scope, { segments, offset, limit })
@@ -502,15 +513,62 @@ function MarketDiscoveryController(context, log, env) {
       : page;
   });
 
+  const getEventDomains = (reqContext) => serveEvidencePage('event-domains', reqContext, DOMAIN_SORTS, async (scope, query, { offset, limit }) => {
+    const result = await loadEventSources(scope);
+    if (!result.ok) {
+      return result;
+    }
+    const { domains } = result;
+    const rows = queryDomainRows(domains, {
+      search: query.search, sort: query.sort || undefined, order: query.order || undefined,
+    });
+    return {
+      ok: true,
+      domains: rows.slice(offset, offset + limit),
+      total: rows.length,
+      totalDomains: domains.length,
+      totalSources: result.sources.length,
+    };
+  }, prepareEventQuery);
+
+  const getEventSources = (reqContext) => serveEvidencePage('event-sources', reqContext, SOURCE_SORTS, async (scope, query, { offset, limit }) => {
+    const result = await loadEventSources(scope);
+    if (!result.ok) {
+      return result;
+    }
+    const rows = queryEventSources(result.sources, query);
+    return {
+      ok: true,
+      sources: rows.slice(offset, offset + limit),
+      total: rows.length,
+      totalSources: result.sources.length,
+    };
+  }, prepareEventQuery);
+
+  const getEventDetails = (reqContext) => serveEvidence('event-details', reqContext, async (scope) => {
+    const evidence = await loadEventSources(scope);
+    if (!evidence.ok) {
+      return evidence;
+    }
+    return {
+      ok: true,
+      eventDate: scope.eventDate,
+      totalSources: evidence.sources.length,
+      totalDomains: evidence.domains.length,
+      domains: queryDomainRows(evidence.domains).slice(0, 3),
+    };
+  }, prepareEventQuery);
+
   return {
     getAiSummary,
     getAiInsights,
     getDailyMetrics,
     getProjectEvents,
-    getEventSentiment,
-    getMentions,
     getDomains,
     getSources,
+    getEventDomains,
+    getEventSources,
+    getEventDetails,
     getTopDomains,
     getTopics,
   };

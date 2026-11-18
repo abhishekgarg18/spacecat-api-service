@@ -1011,10 +1011,11 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': 'llmo/can_view',
-      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sentiment': 'llmo/can_view',
-      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-details': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/sources': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-domains': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sources': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/top-domains': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/topics': 'llmo/can_view',
       // Brand semantic index search: POST-for-read over the brand's indexed topics and claims.

@@ -678,8 +678,9 @@ describe('getRouteHandlers', () => {
     getAiInsights: sinon.stub(),
     getDailyMetrics: sinon.stub(),
     getProjectEvents: sinon.stub(),
-    getEventSentiment: sinon.stub(),
-    getMentions: sinon.stub(),
+    getEventDetails: sinon.stub(),
+    getEventDomains: sinon.stub(),
+    getEventSources: sinon.stub(),
     getDomains: sinon.stub(),
     getSources: sinon.stub(),
     getTopDomains: sinon.stub(),
@@ -1187,10 +1188,11 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events',
-      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sentiment',
-      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-details',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/sources',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-domains',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sources',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/top-domains',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/topics',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search',
@@ -2093,10 +2095,15 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events'].handler).to.equal(mockMarketDiscoveryController.getProjectEvents);
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
-    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sentiment'].handler).to.equal(mockMarketDiscoveryController.getEventSentiment);
-    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sentiment'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
-    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions'].handler).to.equal(mockMarketDiscoveryController.getMentions);
-    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    for (const [endpoint, action] of [
+      ['event-details', 'getEventDetails'],
+      ['event-domains', 'getEventDomains'],
+      ['event-sources', 'getEventSources'],
+    ]) {
+      const route = dynamicRoutes[`GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/${endpoint}`];
+      expect(route.handler).to.equal(mockMarketDiscoveryController[action]);
+      expect(route.paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    }
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains'].handler).to.equal(mockMarketDiscoveryController.getDomains);
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/sources'].handler).to.equal(mockMarketDiscoveryController.getSources);

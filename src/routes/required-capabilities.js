@@ -233,10 +233,11 @@ export const INTERNAL_ROUTES = [
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events',
-  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sentiment',
-  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-details',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/sources',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-domains',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sources',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/top-domains',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/topics',
   // Insights orchestration - admin-only via hasAdminAccess(); not for S2S consumers

@@ -24779,39 +24779,22 @@ MarketDiscoveryMention:
       items:
         type: string
     sentiment:
-      type: string
+      type:
+        - string
+        - 'null'
       enum:
         - positive
         - neutral
         - negative
-      description: Sentiment of the mention. Defaults to `neutral` when unscored.
-
-MarketDiscoveryMentions:
-  type: object
-  description: A page of brand mentions.
-  readOnly: true
-  required:
-    - mentions
-    - hasMore
-    - cursor
-  properties:
-    mentions:
-      type: array
-      items:
-        $ref: '#/MarketDiscoveryMention'
-    hasMore:
-      type: boolean
-      description: Whether further pages exist.
-    cursor:
-      type: string
-      description: |
-        Cursor for the next page, or an empty string when there are none.
-        Always present, never null. `hasMore` is only true when a cursor was
-        issued, so the two can be trusted together.
+        - null
+      description: >-
+        Sentiment of the mention. Event sources return null when sentiment is
+        missing or unrecognised. Range sources retain the neutral fallback for
+        unscored mentions.
 
 MarketDiscoveryDomain:
   type: object
-  description: One of the provider's top domains of the window.
+  description: One of the provider's top domains of the window, or any event-attached domain.
   readOnly: true
   required:
     - domain
@@ -24825,16 +24808,19 @@ MarketDiscoveryDomain:
     sourcesCount:
       type: integer
       minimum: 0
-      description: Mentions from this domain in the window.
+      description: Mentions from this domain in the window or event.
     category:
       type:
         - string
         - 'null'
       description: >-
         The source category with the most of the domain's mentions, or null
-        when the provider ranks the domain under none.
+        when no category name is available.
     sentiment:
       type: object
+      description: >-
+        Event domains count only scored sources, so the sum may be below
+        `sourcesCount`. All zeros mean no scored sources.
       required:
         - positive
         - neutral
@@ -24852,7 +24838,7 @@ MarketDiscoveryDomain:
 
 MarketDiscoveryDomains:
   type: object
-  description: One page of the brand's top domains in the requested window.
+  description: One page of the brand's top domains in the requested window, or every domain of an event's sources.
   readOnly: true
   required:
     - domains
@@ -24869,15 +24855,18 @@ MarketDiscoveryDomains:
     total:
       type: integer
       minimum: 0
-      description: Top domains matching `search`; what the pages cover.
+      description: Range top domains or event domains matching `search`; what the pages cover.
     totalDomains:
       type: integer
       minimum: 0
-      description: Distinct domains in the whole window, not only the top ones.
+      description: Distinct domains in the whole window or event, not only the top ones.
     totalSources:
       type: integer
       minimum: 0
-      description: Mentions from the top domains, ignoring `search`; the sources endpoint's `totalSources`.
+      description: >-
+        Range top-domain sources or all event-attached sources, including
+        those without a usable host, ignoring `search`. Matches the
+        corresponding sources endpoint's `totalSources`.
     page:
       type: integer
       minimum: 1
@@ -24890,7 +24879,7 @@ MarketDiscoveryDomains:
 
 MarketDiscoverySources:
   type: object
-  description: One page of the sources from the brand's top domains in the requested window.
+  description: One page of the brand's top-domain sources or sources attached to an event.
   readOnly: true
   required:
     - sources
@@ -24910,7 +24899,7 @@ MarketDiscoverySources:
     totalSources:
       type: integer
       minimum: 0
-      description: Sources from every top domain, ignoring `domain`.
+      description: Sources from every top domain, or all event-attached sources, ignoring `domain`.
     page:
       type: integer
       minimum: 1
@@ -25026,6 +25015,9 @@ MarketDiscoveryEvent:
     - description
     - peakMentions
     - peakReach
+    - mentionsAnalyzed
+    - sentiment
+    - sentimentError
     - isHashtagAnomaly
     - isUserDiscussionAnomaly
     - isEmotionalAnomaly
@@ -25052,6 +25044,31 @@ MarketDiscoveryEvent:
       type:
         - integer
         - 'null'
+    mentionsAnalyzed:
+      type: [integer, 'null']
+      description: Number of sampled mentions analyzed for event sentiment, up to 200.
+    sentiment:
+      type: [object, 'null']
+      description: >-
+        Sample sentiment percentages, matched by event date and stripped description.
+        Null when unavailable or no matching analysis exists; never implies neutral.
+      required: [positive, neutral, negative]
+      properties:
+        positive:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+        neutral:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+        negative:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+    sentimentError:
+      type: boolean
+      description: True when the date's sentiment lookup failed; retry project-events.
     isHashtagAnomaly:
       type: boolean
     isUserDiscussionAnomaly:
@@ -25091,59 +25108,15 @@ MarketDiscoveryEvents:
         Number of anomalies in the window removed by the brand relevance
         filter. `0` when nothing was removed or the filter did not run.
 
-MarketDiscoveryEventSentiment:
+MarketDiscoveryEventDetails:
   type: object
-  description: |
-    The sentiment of one event, computed from the mentions that make up the
-    event. Matches its `MarketDiscoveryEvent` by `description`.
-  readOnly: true
-  required:
-    - description
-    - mentionsAnalyzed
-    - sentiment
-  properties:
-    description:
-      type:
-        - string
-        - 'null'
-      description: >-
-        The event's description, with provider markup stripped — identical to
-        `description` of the same event from `project-events`.
-    mentionsAnalyzed:
-      type:
-        - integer
-        - 'null'
-      description: Number of the event's mentions the sentiment was computed from.
-    sentiment:
-      type: object
-      description: >-
-        Percentage (0-100) of analyzed mentions per sentiment. Each value is
-        null when no mention of the event was analyzed.
-      required:
-        - positive
-        - neutral
-        - negative
-      properties:
-        positive:
-          type:
-            - number
-            - 'null'
-        neutral:
-          type:
-            - number
-            - 'null'
-        negative:
-          type:
-            - number
-            - 'null'
-
-MarketDiscoveryEventSentiments:
-  type: object
-  description: The sentiment of each of the brand's events on one day.
+  description: Lazy complete event evidence counts and leading domains, without source rows.
   readOnly: true
   required:
     - eventDate
-    - events
+    - totalSources
+    - totalDomains
+    - domains
   properties:
     eventDate:
       type:
@@ -25151,11 +25124,20 @@ MarketDiscoveryEventSentiments:
         - 'null'
       format: date
       description: The requested event day.
-    events:
+    totalSources:
+      type: integer
+      minimum: 0
+      description: All event-attached sources, including those with no usable host.
+    totalDomains:
+      type: integer
+      minimum: 0
+      description: All usable hosts among the event's attached sources.
+    domains:
       type: array
-      description: One entry per event on the day.
+      maxItems: 3
+      description: The three domains with the most attached sources, or fewer if fewer exist.
       items:
-        $ref: '#/MarketDiscoveryEventSentiment'
+        $ref: '#/MarketDiscoveryDomain'
 
 MarketDiscoveryAiSummary:
   type: object

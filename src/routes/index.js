@@ -348,13 +348,15 @@ export default function getRouteHandlers(
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': marketDiscoveryController.getProjectEvents,
     // eslint-disable-next-line max-len
-    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sentiment': marketDiscoveryController.getEventSentiment,
-    // eslint-disable-next-line max-len
-    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': marketDiscoveryController.getMentions,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-details': marketDiscoveryController.getEventDetails,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains': marketDiscoveryController.getDomains,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/sources': marketDiscoveryController.getSources,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-domains':
+      marketDiscoveryController.getEventDomains,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/event-sources':
+      marketDiscoveryController.getEventSources,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/top-domains': marketDiscoveryController.getTopDomains,
     // eslint-disable-next-line max-len

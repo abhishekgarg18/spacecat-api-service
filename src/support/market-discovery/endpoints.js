@@ -15,9 +15,9 @@
  * params a caller may pass through, and the names that endpoint actually uses for its date
  * range. Read through `getBrand24Endpoint` by `client.js`, the only module that talks to Brand24.
  *
- * Covers exactly what Market Discovery serves: ai-summary, ai-insights, daily-metrics,
- * domain-metrics, project-events, event-sentiment, mentions, top-domains, topics. Every entry is
- * project-scoped and read-only — the project id comes from configuration
+ * Backs Market Discovery's public routes and internal enrichment, including event attachments
+ * and sampled sentiment. Every entry is project-scoped and read-only — the project id comes
+ * from configuration
  * (`project-resolver.js`), so no account-level or discovery call is needed.
  */
 
@@ -56,6 +56,13 @@ const BRAND24_ENDPOINTS = {
     maxRangeDays: 366,
     maxLimit: 500,
   }),
+  'event-sources': {
+    key: 'event-sources',
+    pathTemplate: '/api-data/v1/project/{project_id}/mentions/fetch',
+    allowedQuery: ['event_date', 'after_mention_id'],
+    rangeParamNames: [],
+    maxRangeDays: null,
+  },
   // The AI endpoints legitimately answer with a bare `message` string instead of a `data` object
   // when the vendor has generated nothing for the window; the collection endpoints do not, so a
   // scalar payload there is a signal worth logging rather than an empty page.
@@ -108,11 +115,9 @@ const BRAND24_ENDPOINTS = {
     }),
     enumQuery: { sort_order: ['asc', 'desc'] },
   },
-  // The sentiment of each event on one day, computed by the vendor from the mentions behind the
-  // event. NOT a range read: it takes a single, required `event_date` (an event's `anomaly_date`
-  // from `project_events`), so it declares no range params. The controller validates that date
-  // and translates it from the public `eventDate`, so a missing or malformed one is a 400 here
-  // rather than a spent upstream call.
+  // Internal only, never a route: sampled sentiment for the retained project events. List
+  // enrichment groups dates from `project_events` and matches each event's description.
+  // Takes a single `event_date`, not a range; event evidence uses `event-sources` instead.
   'event-sentiment': {
     key: 'event-sentiment',
     pathTemplate: '/api-data/v1/project/{project_id}/event-sentiment',
