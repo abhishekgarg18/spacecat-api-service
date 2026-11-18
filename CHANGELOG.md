@@ -1,3 +1,10 @@
+# [1.972.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.971.1...v1.972.0) (2026-11-18)
+
+
+### Features
+
+* configurable project create orchestration for the wizard (LLMO-9107, U6) ([#550](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/550)) ([3b5fcac](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3b5fcacb10df9c4a791bf276c3809126d2ca265c)), closes [#273](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/273) [#503](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/503)
+
 ## [1.971.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.971.0...v1.971.1) (2026-11-18)
 
 
