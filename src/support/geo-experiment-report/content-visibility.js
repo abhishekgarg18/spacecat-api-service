@@ -18,6 +18,7 @@
  * Do not substitute OV's canonical rows: its id tie-break differs from the UI's first-wins tie.
  */
 
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   assertSuggestionFeedScope,
   DENIAL_ERROR_NAMES,
@@ -59,7 +60,7 @@ function canonicalRows(suggestions) {
       updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : undefined,
       createdAt: typeof s.createdAt === 'string' ? s.createdAt : undefined,
     };
-    if (!row.url) {
+    if (!hasText(row.url)) {
       return;
     }
     let bucket = row.pathType ? 'path' : 'url';
@@ -161,8 +162,10 @@ export function computeContentVisibility({
   const rows = domainDeployed
     ? enriched.filter((row) => !row.pathType || row.isDeployed) : enriched;
   const pages = prerenderStatus?.pages ?? [];
+  // `scorePath` throws on a URL that is not a string: such a page is skipped.
   const atEdge = new Set(pages
-    .filter((p) => p.isDeployedAtEdge === true && p.needsPrerender === true)
+    .filter((p) => p.isDeployedAtEdge === true && p.needsPrerender === true
+      && typeof p.url === 'string')
     .map((p) => scorePath(p.url)));
   const baselineByUrlPath = new Map();
   const scores = new Map();
@@ -183,11 +186,12 @@ export function computeContentVisibility({
   });
   pages.filter((p) => p.needsPrerender === false && p.scrapingStatus === 'success')
     .forEach((p) => {
-      if (p.url) {
+      if (hasText(p.url)) {
         scores.set(scorePath(p.url), 100);
       }
     });
-  const paths = new Set(measuredUrls.map(scorePath));
+  // A defense copy of the canonical filter, `measuredUrlsOf` (index.js): keep the two the same.
+  const paths = new Set(measuredUrls.filter((url) => typeof url === 'string').map(scorePath));
   const baseline = filteredScore(baselineByUrlPath, paths);
   const after = filteredScore(scores, paths);
   return {

@@ -569,6 +569,32 @@ describe('geo experiment report', () => {
       expect(sections.contentVisibility).to.deep.equal({ status: 'not_applicable', reason: 'opportunity_type' });
       sinon.assert.notCalled(deps.loadContentVisibilityInputs);
     });
+
+    it('skips measured URLs that are not strings', async () => {
+      experiment.getMetadata = () => ({ urls: ['https://example.com/a', 42, null] });
+      const { sections } = await build({ sections: 'header,contentVisibility' });
+      expect(sections.contentVisibility.data).to.deep.equal({ baseline: 50, after: 50, change: 0 });
+      expect(sections.header.data.urls.measuredCount).to.equal(1);
+    });
+
+    it('degrades only content visibility when its computation fails', async () => {
+      const baselinesOf = (sections) => sections.header.data.urls.entries
+        .map((entry) => entry.contentVisibilityBaseline);
+      // The default rows give `/a` a baseline, so a null below comes from the failure.
+      expect(baselinesOf((await build({ sections: 'header' })).sections)).to.deep.equal([50, null]);
+      const { inputs } = await deps.loadContentVisibilityInputs.firstCall.returnValue;
+      deps.loadContentVisibilityInputs.resolves({
+        state: 'ok', inputs: { ...inputs, prerenderStatus: { pages: [null] } },
+      });
+      const { sections } = await build({ sections: 'header,contentVisibility,summary' });
+      expect(sections.contentVisibility).to.deep.equal({ status: 'unavailable', reason: 'upstream_error' });
+      expect(baselinesOf(sections)).to.deep.equal([null, null]);
+      expect(sections.summary.status).to.equal('available');
+      expect(context.log.error.calledWithMatch(
+        new RegExp(`Content visibility of ${EXP_ID} \\(site ${SITE_ID}\\) failed`),
+        sinon.match.instanceOf(TypeError),
+      )).to.equal(true);
+    });
   });
 
   describe('insights path (TOC with the TOC GA flag)', () => {
@@ -729,6 +755,110 @@ describe('geo experiment report', () => {
       const { sections } = await build({ sections: 'summary' });
       expect(sections.summary.data).to.deep.equal({
         baseline: 0, after: 6, change: 6, earlyState: false,
+      });
+    });
+
+    it('derives the summary change from the returned rates, as the UI card does', async () => {
+      flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
+      const [pp, up, ...rest] = analyses({ upRaw: false });
+      pp.summary.citationRate = { baseline: 0, after: 6, change: null };
+      insightsDoc = { analyses: [pp, up, ...rest] };
+      deps.loadBrandPresencePerformance.resolves({
+        status: 'ok', performance: { ...BP_PERFORMANCE, isEarlyState: true },
+      });
+      expect((await build({ sections: 'summary' })).sections.summary.data).to.deep.equal({
+        baseline: 0, after: 6, change: 6, earlyState: false,
+      });
+      pp.summary.citationRate = { after: 6, change: null };
+      delete up.summary.improvedUrlCount;
+      deps.loadBrandPresencePerformance.resolves({ status: 'disabled' });
+      expect((await build({ sections: 'summary' })).sections.summary.data).to.deep.equal({
+        baseline: null, after: 6, change: null, earlyState: false,
+      });
+    });
+
+    it('returns a summary rate that is not a finite number as null', async () => {
+      flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
+      const [pp, ...rest] = analyses();
+      insightsDoc = { analyses: [pp, ...rest] };
+      const summaryOf = async (citationRate) => {
+        pp.summary.citationRate = citationRate;
+        const { baseline, after, change } = (await build({ sections: 'summary' })).sections.summary.data;
+        return { baseline, after, change };
+      };
+      expect(await summaryOf({ baseline: '4', after: 6 }))
+        .to.deep.equal({ baseline: null, after: 6, change: null });
+      expect(await summaryOf({ baseline: Number.NaN, after: 6 }))
+        .to.deep.equal({ baseline: null, after: 6, change: null });
+      expect(await summaryOf({ baseline: 4, after: Infinity }))
+        .to.deep.equal({ baseline: 4, after: null, change: null });
+      expect(await summaryOf({ baseline: 4, after: 6, change: '50' }))
+        .to.deep.equal({ baseline: 4, after: 6, change: 50 });
+    });
+
+    it('pairs a Brand Presence baseline with an insights after, as the UI dialog adapter does', async () => {
+      // useStrategyPerformanceForDialog.ts merges each field; the card formats the merged pair.
+      flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
+      const [pp, ...rest] = analyses({ upRaw: false });
+      pp.summary.citationRate = { after: 6 };
+      insightsDoc = { analyses: [pp, ...rest] };
+      expect((await build({ sections: 'summary' })).sections.summary).to.deep.equal({
+        status: 'available',
+        source: 'insights',
+        data: {
+          baseline: 10, after: 6, change: -40, earlyState: false,
+        },
+      });
+    });
+
+    it('reads an analysis without a citation rate as no data', async () => {
+      flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
+      const [pp, ...rest] = analyses();
+      delete pp.summary.citationRate;
+      insightsDoc = { analyses: [pp, ...rest] };
+      const { sections } = await build({ sections: 'summary' });
+      expect(sections.summary).to.deep.equal({ status: 'unavailable', reason: 'no_data' });
+      sinon.assert.notCalled(deps.loadBrandPresencePerformance);
+    });
+
+    it('names the insights reason when the Brand Presence fallback has no runs', async () => {
+      flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
+      deps.loadBrandPresencePerformance.resolves({
+        status: 'ok', performance: { ...BP_PERFORMANCE, hasData: false },
+      });
+      const summaryOf = async () => (await build({ sections: 'summary' })).sections.summary;
+      deps.readWindowInsights.resolves({ status: 'error' });
+      expect(await summaryOf()).to.deep.equal({ status: 'unavailable', reason: 'upstream_error' });
+      deps.readWindowInsights.resolves({ status: 'not_found' });
+      expect(await summaryOf()).to.deep.equal({ status: 'unavailable', reason: 'insights_absent' });
+      deps.readWindowInsights.resolves({ status: 'ok', insights: { analyses: [] } });
+      expect(await summaryOf()).to.deep.equal({ status: 'unavailable', reason: 'analysis_absent' });
+    });
+
+    it('names the fallback failure when an analysis has no citation rate', async () => {
+      flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
+      const [pp, ...rest] = analyses({ upRaw: false });
+      delete pp.summary.citationRate;
+      insightsDoc = { analyses: [pp, ...rest] };
+      deps.loadBrandPresencePerformance.resolves({ status: 'error', reason: 'source_unavailable' });
+      const { sections } = await build({ sections: 'summary' });
+      expect(sections.summary).to.deep.equal({ status: 'unavailable', reason: 'source_unavailable' });
+      sinon.assert.called(deps.loadBrandPresencePerformance);
+    });
+
+    it('names a failed table read when the fallback fails too', async () => {
+      flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
+      const [pp, up, ...rest] = analyses();
+      delete up.summary;
+      insightsDoc = { analyses: [pp, up, ...rest] };
+      tables = {
+        [TABLE_URL('prompt_performance')]: { error: true },
+        [TABLE_URL('url_presence')]: { error: true },
+      };
+      deps.loadBrandPresencePerformance.resolves({ status: 'error', reason: 'source_unavailable' });
+      const { sections } = await build({ sections: 'trend,topUrlPerformers' });
+      ['trend', 'topUrlPerformers'].forEach((name) => {
+        expect(sections[name], name).to.deep.equal({ status: 'unavailable', reason: 'upstream_error' });
       });
     });
 
@@ -990,6 +1120,41 @@ describe('geo experiment report', () => {
       expect(sections.summary).to.deep.equal({ status: 'unavailable', reason: 'source_not_measured' });
     });
 
+    it('keeps an upstream source reason that starts with no_ as its detail', async () => {
+      insightsDoc = {
+        analyses: analyses(),
+        sourceAnalyses: {
+          brand_presence_combined: { status: 'unavailable', reason: 'no_usable_executions' },
+        },
+      };
+      const { sections } = await build({ source: 'brand_presence_combined', sections: 'summary,claimCoverage' });
+      const expected = {
+        status: 'unavailable', reason: 'source_unavailable', detail: 'no_usable_executions',
+      };
+      expect(sections.summary).to.deep.equal(expected);
+      expect(sections.claimCoverage).to.deep.equal(expected);
+    });
+
+    it('derives a missing source change from the source rates', async () => {
+      insightsDoc = scopedAnalyses();
+      const [scopedPp] = insightsDoc.sourceAnalyses.brand_presence_combined.analyses;
+      scopedPp.summary.citationRate = { baseline: 0, after: 2, change: null };
+      const summaryData = async () => (
+        await build({ source: 'brand_presence_combined', sections: 'summary' })
+      ).sections.summary.data;
+      expect(await summaryData()).to.deep.equal({
+        baseline: 0, after: 2, change: 2, earlyState: false,
+      });
+      delete scopedPp.summary.citationRate;
+      expect(await summaryData()).to.deep.equal({
+        baseline: null, after: null, change: null, earlyState: false,
+      });
+      scopedPp.summary.citationRate = { baseline: '0', after: 2, change: Number.NaN };
+      expect(await summaryData()).to.deep.equal({
+        baseline: null, after: 2, change: null, earlyState: false,
+      });
+    });
+
     it('is disabled without the prompt source flag', async () => {
       flags = { [REPORT_FLAGS.SUMMARIZATION_GA]: true };
       const { sections } = await build({ source: 'brand_presence_combined', sections: 'summary' });
@@ -1157,6 +1322,13 @@ describe('geo experiment report', () => {
     it('uses the prompts it is given', async () => {
       await load({ prompts: [{ prompt: 'x' }] });
       sinon.assert.notCalled(bpDeps.loadExperimentPrompts);
+    });
+
+    it('skips measured URLs that are not strings', async () => {
+      experiment.getMetadata = () => ({ urls: ['https://example.com/a', 42, null] });
+      const result = await load();
+      expect(result.status).to.equal('ok');
+      expect(result.performance.deployedUrlCount).to.equal(1);
     });
 
     it('maps a failure to a reason', async () => {

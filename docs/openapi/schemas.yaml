@@ -30699,7 +30699,12 @@ GeoExperimentReportSection:
       suggestion URLs cannot be read, `count`, `entries` and `truncated` are null and
       `urlsUnavailableReason` says why (`urlsUnavailableDetail` is `not_authorized` on an access
       denial), so a failed read never reads as zero URLs.
-    - `summary`: citation rate `baseline`, `after`, `change` (percent) and `earlyState`.
+    - `summary`: citation rate `baseline`, `after`, `change` (percent) and `earlyState`. Each rate
+      is a finite number or null: a stored rate that is not a finite number is returned as null.
+      When no stored change exists, `change` is computed from the returned `baseline` and `after`,
+      as the UI card does; it is null when either value is null. UI-parity exception: a Brand
+      Presence `baseline` with an insights `after` has `source` `insights`, not `mixed`, because
+      the UI dialog adapter merges the two fields.
     - `tocKeyOutcomes` (TOC and Summarization): `improvedUrlCount`, `deployedUrlCount`. Without
       an insights total, `deployedUrlCount` is the header URL count, so it is null when the
       header URLs are unavailable. UI-parity exception: before any post-deployment run,

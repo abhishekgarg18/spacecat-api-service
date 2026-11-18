@@ -184,15 +184,39 @@ export function parseReportQuery(data) {
   return { query: { type, source, sections } };
 }
 
-/** Maps a `selectAnalysis` reason to a section reason (and its upstream detail). */
-function analysisReason(reason) {
+/**
+ * Maps a `selectAnalysis` reason to a section reason (and its upstream detail). Only a missing
+ * analysis is `analysis_absent`; an upstream source reason such as `no_usable_executions` keeps
+ * its detail, as `/results/*` does.
+ */
+function analysisReason(reason, kind) {
   if (reason === 'source_not_measured') {
     return { reason };
   }
-  if (reason === 'no_analyses' || reason.startsWith('no_')) {
+  if (reason === 'no_analyses' || reason === `no_${kind}`) {
     return { reason: 'analysis_absent' };
   }
   return { reason: 'source_unavailable', detail: reason };
+}
+
+/** The change the UI card shows for a rate pair (PerformanceReport.tsx formatChangeValue). */
+function rateChange(baseline, after) {
+  return Number.isFinite(baseline) && Number.isFinite(after)
+    ? calculateCitationRateChange(baseline, after) : null;
+}
+
+/** A summary rate as the report returns it: a finite number, or null when missing or malformed. */
+function finiteRate(value) {
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * The experiment's measured URLs. An element that is not a string is malformed: it is skipped.
+ * This is the canonical filter; `computeContentVisibility` repeats it as a defense.
+ */
+function measuredUrlsOf(metadata) {
+  return Array.isArray(metadata.urls)
+    ? metadata.urls.filter((url) => typeof url === 'string') : [];
 }
 
 /**
@@ -274,7 +298,7 @@ export async function loadBrandPresencePerformance(context, {
       return { status: 'error', reason: 'source_unavailable' };
     }
     const performance = computeExperimentPerformance({
-      deployedUrls: Array.isArray(metadata.urls) ? metadata.urls : [],
+      deployedUrls: measuredUrlsOf(metadata),
       prompts: filterPromptsByMeasurementSources(
         experimentPrompts,
         extractMeasurementSources(metadata),
@@ -629,7 +653,7 @@ export async function buildGeoExperimentReport(context, {
         summary: isPlainObject(selected.analysis.summary) ? selected.analysis.summary : undefined,
       };
     }
-    return analysisReason(selected.reason);
+    return analysisReason(selected.reason, kind);
   };
   const promptSource = scoped ? 'brand_presence_combined' : 'overall';
   const overall = {
@@ -686,13 +710,10 @@ export async function buildGeoExperimentReport(context, {
     ? overall.pp.summary.citationRate : undefined;
   const hasSummaryInsights = Boolean(cr)
     && (!isCitationCount || overall.up.summary?.improvedUrlCount != null);
-  const insightsChange = cr
-    ? cr.change ?? calculateCitationRateChange(cr.baseline, cr.after) : undefined;
   const perf = {
     hasData: hasSummaryInsights || bp.hasData,
     baseline: cr?.baseline ?? bp.baseline,
     after: cr?.after ?? bp.after,
-    change: insightsChange ?? bp.change,
     isEarlyState: bp.isEarlyState,
     preRunCount: overall.pp.summary?.runs ?? bp.preRunCount,
     improvedUrlCount: overall.up.summary?.improvedUrlCount ?? bp.improvedUrlCount,
@@ -700,8 +721,8 @@ export async function buildGeoExperimentReport(context, {
   const bpReason = () => (bpFailed ? bpState.reason : 'no_data');
   // Why a section that has neither insights nor Brand Presence data is unavailable.
   const missingReason = (picked) => {
-    // A failed insights read is the primary failure, even when the fallback failed too.
-    if (!scoped && insightsReason === 'upstream_error') {
+    // A failed insights or table read is the primary failure, even when the fallback failed too.
+    if (picked.reason === 'upstream_error') {
       return unavailable('upstream_error');
     }
     if (!scoped && (!readInsights || bpFailed)) {
@@ -721,11 +742,18 @@ export async function buildGeoExperimentReport(context, {
       ? deps.loadContentVisibilityInputs(context, { siteEntity: site, site: { id: siteId } })
       : null,
   ]);
-  const measuredUrls = Array.isArray(metadata.urls) ? metadata.urls : [];
+  const measuredUrls = measuredUrlsOf(metadata);
   // The suggestion URLs could not be read: the URL list and its count are unknown, not empty.
   const urlsUnavailable = headerInputs?.urlsUnavailable ?? null;
-  const contentVisibility = cvLoad?.state === 'ok'
-    ? computeContentVisibility({ ...cvLoad.inputs, measuredUrls, flags }) : null;
+  // A content visibility failure degrades only that section and the header baselines.
+  let contentVisibility = null;
+  if (cvLoad?.state === 'ok') {
+    try {
+      contentVisibility = computeContentVisibility({ ...cvLoad.inputs, measuredUrls, flags });
+    } catch (error) {
+      log.error(`[geo-experiment-report] Content visibility of ${geoExperimentId} (site ${siteId}) failed: ${error.message}`, error);
+    }
+  }
   const isDomainWide = isDomainWideExperiment(metadata);
   let entries = headerInputs ? buildDeployedUrlEntries({
     measuredUrls,
@@ -788,21 +816,29 @@ export async function buildGeoExperimentReport(context, {
         if (!current.pp.analysis) {
           return unavailable(current.pp.reason, current.pp.detail);
         }
+        const baseline = finiteRate(scopedCr?.baseline);
+        const after = finiteRate(scopedCr?.after);
         return available('insights', {
-          baseline: scopedCr?.baseline ?? null,
-          after: scopedCr?.after ?? null,
-          change: scopedCr?.change ?? null,
+          baseline,
+          after,
+          change: finiteRate(scopedCr?.change) ?? rateChange(baseline, after),
           earlyState: false,
         });
       }
       if (!cr && (bpFailed || !perf.hasData)) {
-        return bpState.status === 'ok' ? unavailable('no_data') : missingReason(overall.pp);
+        // `no_data` when a read source holds no rate, unless the fallback failed: then its reason.
+        const analysisWithoutRate = Boolean(overall.pp.analysis);
+        const unexplainedEmptyFallback = bpState.status === 'ok' && !readInsights;
+        return !bpFailed && (analysisWithoutRate || unexplainedEmptyFallback)
+          ? unavailable('no_data') : missingReason(overall.pp);
       }
       const ready = perf.hasData && !perf.isEarlyState;
+      const baseline = finiteRate(cr?.baseline ?? (perf.hasData ? perf.baseline : null));
+      const after = finiteRate(cr?.after ?? (ready ? perf.after : null));
       return available(cr ? 'insights' : 'brand_presence', {
-        baseline: cr?.baseline ?? (perf.hasData ? perf.baseline : null),
-        after: cr?.after ?? (ready ? perf.after : null),
-        change: cr?.change ?? (ready ? perf.change : null),
+        baseline,
+        after,
+        change: finiteRate(cr?.change) ?? rateChange(baseline, after),
         earlyState: !cr && perf.isEarlyState,
       });
     },
@@ -848,6 +884,9 @@ export async function buildGeoExperimentReport(context, {
         return notApplicable('window');
       }
       if (!contentVisibility) {
+        if (cvLoad.state === 'ok') {
+          return unavailable('upstream_error');
+        }
         return cvLoad.state === 'no_opportunity'
           ? unavailable('no_data') : unavailable('source_unavailable', cvLoad.state);
       }

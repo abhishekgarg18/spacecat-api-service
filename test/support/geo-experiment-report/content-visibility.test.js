@@ -455,6 +455,22 @@ describe('geo experiment report content visibility', () => {
     expect(onlyStatus.change).to.equal(null);
   });
 
+  it('skips URLs that are not strings instead of throwing', () => {
+    const result = computeContentVisibility({
+      suggestions: [suggestion(), suggestion(42)],
+      prerenderStatus: {
+        pages: [
+          { isDeployedAtEdge: true, needsPrerender: true },
+          { url: 7, needsPrerender: false, scrapingStatus: 'success' },
+        ],
+      },
+      measuredUrls: [URL_A, null, { href: URL_B }],
+    });
+    expect(result).to.deep.equal({
+      baseline: 33, after: 33, change: 0, baselineByUrlPath: new Map([['/a', 33]]),
+    });
+  });
+
   it('rejects non-finite count scores but includes valid-after rows in the effective denominator', () => {
     const result = computeContentVisibility({
       suggestions: [
