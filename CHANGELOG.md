@@ -1,3 +1,10 @@
+# [1.971.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.970.0...v1.971.0) (2026-11-18)
+
+
+### Features
+
+* **serenity:** make project reads workspace-aware ([#537](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/537)) ([a6f2c0b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a6f2c0b4bf861813d81054ab6d5c377e6097ba58)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.970.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.969.0...v1.970.0) (2026-11-18)
 
 
