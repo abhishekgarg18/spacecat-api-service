@@ -1,3 +1,16 @@
+# [1.970.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.969.0...v1.970.0) (2026-11-18)
+
+
+### Bug Fixes
+
+* let read-only admins read edge optimize config without apiKeys ([#560](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/560)) ([f4e76fc](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f4e76fc16048e14d09178ab0e9a95e016fea126a)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* copy Prompt Library prompts into a new project (LLMO-9107, U9) ([#553](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/553)) ([23c6416](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/23c6416bc2b434e4e42d273fb350fbdd8d0cfd8c)), closes [#550](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/550) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534)
+* new-domain path for the project-creation wizard (LLMO-9107, U12) ([#554](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/554)) ([98909e3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/98909e35ecf00251af3344ba30eac2dad8c7f774)), closes [mysticat-architecture#273](https://github.com/mysticat-architecture/issues/273) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534) [#273](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/273) [#549](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/549) [#549](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/549) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534) [#534](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/534)
+
 # [1.969.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.4...v1.969.0) (2026-11-18)
 
 
