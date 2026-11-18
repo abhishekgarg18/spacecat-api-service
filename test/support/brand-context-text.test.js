@@ -35,6 +35,7 @@ const TEMPLATE = {
   approved_text: 'Acme sells furniture.',
   approved_at: '2026-11-01T00:00:00.123456+00:00',
   approved_by: 'a@example.com',
+  approved_source: 'customer',
   reviewed_fingerprint: 'fp-1',
   reviewed_at: '2026-11-01T00:00:00Z',
 };
@@ -56,15 +57,34 @@ describe('brand-context-text', () => {
       expect(parseBrandContextTextInput({
         text: ' Acme\u200B sells sofas. ', expectedApprovedAt: TEMPLATE.approved_at, fingerprint: 'fp-2',
       })).to.deep.equal({
-        input: { text: 'Acme sells sofas.', expectedApprovedAt: TEMPLATE.approved_at, fingerprint: 'fp-2' },
+        input: {
+          text: 'Acme sells sofas.', expectedApprovedAt: TEMPLATE.approved_at, fingerprint: 'fp-2', source: 'customer',
+        },
       });
       expect(parseBrandContextTextInput({ text: '  ', expectedApprovedAt: null }).input)
-        .to.deep.equal({ text: null, expectedApprovedAt: null, fingerprint: null });
+        .to.deep.equal({
+          text: null, expectedApprovedAt: null, fingerprint: null, source: 'customer',
+        });
       expect(parseBrandContextTextInput({
         text: null, expectedApprovedAt: '2026-11-01T00:00:00Z', fingerprint: null,
-      }).input).to.deep.equal({ text: null, expectedApprovedAt: '2026-11-01T00:00:00Z', fingerprint: null });
+      }).input).to.deep.equal({
+        text: null, expectedApprovedAt: '2026-11-01T00:00:00Z', fingerprint: null, source: 'customer',
+      });
       expect(parseBrandContextTextInput({ text: '😀'.repeat(4000), expectedApprovedAt: null }).error)
         .to.equal(undefined);
+    });
+
+    it('accepts source ai_generated with a fingerprint and text', () => {
+      expect(parseBrandContextTextInput({
+        text: ' Acme sells sofas. ', expectedApprovedAt: null, fingerprint: 'fp-2', source: 'ai_generated',
+      })).to.deep.equal({
+        input: {
+          text: 'Acme sells sofas.', expectedApprovedAt: null, fingerprint: 'fp-2', source: 'ai_generated',
+        },
+      });
+      expect(parseBrandContextTextInput({
+        text: 'x', expectedApprovedAt: null, source: 'customer',
+      }).input.source).to.equal('customer');
     });
 
     [
@@ -78,6 +98,18 @@ describe('brand-context-text', () => {
       [{ text: 'x', expectedApprovedAt: 'yesterday' }, 'expectedApprovedAt must be an ISO 8601 timestamp or null'],
       [{ text: 'x', expectedApprovedAt: '2026-13-45T00:00:00Z' }, 'expectedApprovedAt must be an ISO 8601 timestamp or null'],
       [{ text: 'x', expectedApprovedAt: null, fingerprint: ' ' }, 'fingerprint is required'],
+      [{ text: 'x', expectedApprovedAt: null, source: 'robot' }, 'source must be customer or ai_generated'],
+      [{ text: 'x', expectedApprovedAt: null, source: null }, 'source must be customer or ai_generated'],
+      [{ text: 'x', expectedApprovedAt: null, source: 'ai_generated' }, 'source ai_generated requires a valid fingerprint: fingerprint is required'],
+      [{
+        text: 'x', expectedApprovedAt: null, fingerprint: null, source: 'ai_generated',
+      }, 'source ai_generated requires a valid fingerprint: fingerprint is required'],
+      [{
+        text: ' \u200B ', expectedApprovedAt: null, fingerprint: 'fp-2', source: 'ai_generated',
+      }, 'source ai_generated requires non-empty text'],
+      [{
+        text: null, expectedApprovedAt: null, fingerprint: 'fp-2', source: 'ai_generated',
+      }, 'source ai_generated requires non-empty text'],
     ].forEach(([body, message]) => {
       it(`rejects ${JSON.stringify(body).slice(0, 80)}`, () => {
         expect(parseBrandContextTextInput(body)).to.deep.equal({ error: message });
@@ -92,6 +124,7 @@ describe('brand-context-text', () => {
           text: 'Acme sells furniture.',
           approvedAt: '2026-11-01T00:00:00.123456+00:00',
           approvedBy: 'a@example.com',
+          source: 'customer',
         },
         suggestion: { text: 'Acme makes sofas.', fingerprint: 'fp-2', generatedAt: '2026-11-10T00:00:00Z' },
         showSuggestion: true,
@@ -129,7 +162,9 @@ describe('brand-context-text', () => {
     it('returns the approved text alone for a row saved before any run', () => {
       expect(mapBrandContextText({ approved_text: 'Mine', approved_at: 't', approved_by: 'u' }))
         .to.deep.equal({
-          approved: { text: 'Mine', approvedAt: 't', approvedBy: 'u' },
+          approved: {
+            text: 'Mine', approvedAt: 't', approvedBy: 'u', source: null,
+          },
           suggestion: null,
           showSuggestion: false,
           reviewedFingerprint: null,
@@ -137,9 +172,18 @@ describe('brand-context-text', () => {
         });
     });
 
+    it('maps the approved source from the row only when there is approved text', () => {
+      expect(mapBrandContextText({ ...TEMPLATE, approved_source: 'ai_generated' }).approved.source)
+        .to.equal('ai_generated');
+      expect(mapBrandContextText({ ...TEMPLATE, approved_text: null, approved_source: 'ai_generated' }).approved.source)
+        .to.equal(null);
+    });
+
     it('returns nulls when there is no template row', () => {
       expect(mapBrandContextText(null)).to.deep.equal({
-        approved: { text: null, approvedAt: null, approvedBy: null },
+        approved: {
+          text: null, approvedAt: null, approvedBy: null, source: null,
+        },
         suggestion: null,
         showSuggestion: false,
         reviewedFingerprint: null,
@@ -163,7 +207,7 @@ describe('brand-context-text', () => {
 
       expect((await getBrandContextText(ORG, BRAND, client)).showSuggestion).to.equal(true);
       expect(client.from).to.have.been.calledWith('brands');
-      expect(client.query.select.firstCall.args[0]).to.match(/^id,status,template:brand_context_generated_template\(.*approved_text,approved_at,approved_by,reviewed_fingerprint,reviewed_at\)$/);
+      expect(client.query.select.firstCall.args[0]).to.match(/^id,status,template:brand_context_generated_template\(.*approved_text,approved_at,approved_by,approved_source,reviewed_fingerprint,reviewed_at\)$/);
       expect(client.query.eq).to.have.been.calledWith('organization_id', ORG);
       expect(client.query.eq).to.have.been.calledWith('id', BRAND);
 
@@ -193,14 +237,19 @@ describe('brand-context-text', () => {
       text: 'Mine',
       expectedApprovedAt: null,
       fingerprint: 'fp-2',
+      source: 'ai_generated',
       updatedBy: 'a@example.com',
       postgrestClient: { rpc },
     });
 
     it('calls the RPC and returns its outcome', async () => {
-      const rpc = sinon.stub().resolves({ data: [{ outcome: 'saved', approved_at: 't' }], error: null });
+      const rpc = sinon.stub().resolves({
+        data: [{ outcome: 'saved', approved_at: 't', approved_source: 'ai_generated' }], error: null,
+      });
 
-      expect(await saveBrandContextText(args(rpc))).to.deep.equal({ outcome: 'saved', approvedAt: 't' });
+      expect(await saveBrandContextText(args(rpc))).to.deep.equal({
+        outcome: 'saved', approvedAt: 't', approvedSource: 'ai_generated',
+      });
       expect(rpc).to.have.been.calledOnceWith('wrpc_save_brand_context_text', {
         p_organization_id: ORG,
         p_brand_id: BRAND,
@@ -208,13 +257,15 @@ describe('brand-context-text', () => {
         p_expected_approved_at: null,
         p_fingerprint: 'fp-2',
         p_updated_by: 'a@example.com',
+        p_source: 'ai_generated',
       });
 
       rpc.resolves({ data: { outcome: 'conflict' }, error: null });
-      expect(await saveBrandContextText(args(rpc))).to.deep.equal({ outcome: 'conflict', approvedAt: null });
+      expect(await saveBrandContextText(args(rpc)))
+        .to.deep.equal({ outcome: 'conflict', approvedAt: null, approvedSource: null });
       rpc.resolves({ data: null, error: null });
       expect(await saveBrandContextText(args(rpc)))
-        .to.deep.equal({ outcome: null, approvedAt: null });
+        .to.deep.equal({ outcome: null, approvedAt: null, approvedSource: null });
     });
 
     it('throws a 400 for an RPC input rejection and an error otherwise', async () => {

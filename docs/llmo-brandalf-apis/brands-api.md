@@ -13,6 +13,8 @@ CRUD management for brands within an organization. Brands group one or more site
 | POST | `/v2/orgs/:spaceCatId/brands` | Create a new brand |
 | PATCH | `/v2/orgs/:spaceCatId/brands/:brandId` | Update a brand (partial) |
 | PATCH | `/v2/orgs/:spaceCatId/brands/:brandId/brand-context` | Edit the brand-profile fields (`keyProducts`, `brandVoiceAttributes`, `certifications`, `supportChannels`, `brandTagline`, `missionStatement`, `sustainabilityPosture`, and `buyerPersonas` per persona) |
+| GET | `/v2/orgs/:spaceCatId/brands/:brandId/brand-context/text` | Read the approved Brand Context text (with its `source`) and the latest AI suggestion |
+| PUT | `/v2/orgs/:spaceCatId/brands/:brandId/brand-context/text` | Save the approved Brand Context text; optional `source` (`customer` or `ai_generated`) |
 | PUT | `/v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences` | Replace the brand's job-owned `promptPreferences` (admin or S2S `brand:write`) |
 | POST | `/v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill` | Write a generated `brandContext` while it is blank or a `pending` draft (admin or S2S `brand:write`) |
 | DELETE | `/v2/orgs/:spaceCatId/brands/:brandId` | Soft-delete a brand |
@@ -489,6 +491,18 @@ Customer edit of the brand-profile fields. Access is that of `PATCH /v2/orgs/:sp
 - `buyerPersonas` is a per-persona change, not the whole list: `{ "upsert": [{ "name", "description", "primaryProductLines", "topicPriorities" }], "remove": ["name"] }`. Names match trimmed and case-insensitively; remove runs before upsert; an upserted persona replaces the stored one in place, a new one is appended. Send at least one entry; at most 20 upserts, 20 removes and 20 stored personas (a list stored above 20 can still be reduced). `name` ≤ 200 characters, `description` ≤ 2000, each persona list ≤ 20 items of ≤ 200 characters; `null` for a description or list means omitted. The first edit labels the whole field `customer`, so Mystique stops refreshing the personas (including when emptied). Needs mysticat-data-service with persona support; until it is deployed the edit is `400`.
 - Creates the Brand Context record when the brand has none; a brand without a website gets `400`.
 - **Response:** `200` with the updated Brand Context (`GET .../brand-context` shape), read back from the writer so replica lag cannot show stale values. After a `buyerPersonas` edit, the merged list is in `identity.buyerPersonas` (its source in `fieldProvenance.buyer_personas`), so no further read is needed. `400` invalid input or a database rejection (fixed message, detail logged); `403` no access; `404` unknown or deleted organization or brand, or the edit is stored but the record is not active; `500` lookup or write failure (nothing is written when the lookup fails); `503` with `code: brand_profile_unavailable` while the database function is not deployed.
+
+---
+
+## GET / PUT /v2/orgs/:spaceCatId/brands/:brandId/brand-context/text
+
+`GET` returns `{ approved: { text, approvedAt, approvedBy, source }, suggestion, showSuggestion, reviewedFingerprint, reviewedAt }`. `approved.source` is `customer` (written or edited by the customer) or `ai_generated` (the customer accepted the AI suggestion and saved it unedited, so the UI can show a "Generated" badge); it is `null` when there is no approved text.
+
+`PUT` body: `{ "text", "expectedApprovedAt", "fingerprint"?, "source"? }`.
+
+- `source` is `customer` (default) or `ai_generated`; any other value, including `null`, is `400`. `ai_generated` requires a valid `fingerprint` and non-empty text, otherwise `400`. The API does not compare the text with the suggestion; the caller sets `ai_generated` only for an unedited accept.
+- The source is stored with the text and cleared when the text is cleared.
+- **Response:** `200` with the `GET` shape, read back. If the read-back fails after the save committed, `approved` carries the saved `text`, `approvedAt` and `source` (`approvedBy` is `null`). `409` stale `expectedApprovedAt`.
 
 ---
 

@@ -114,7 +114,9 @@ describe('Brands v2 competitor URL validation boundaries', () => {
       .not.to.include('Invalid active competitor URL');
   });
 
-  it('rejects approval of URL-less historical candidates but still permits rejection', async () => {
+  // The data service requires a non-blank URL (llmo8429_competitors_url_present), so historical
+  // candidates carry a stored URL that fails the API's URL policy instead of none at all.
+  it('rejects approval of historical candidates with invalid URLs but still permits rejection', async () => {
     const path = `/v2/orgs/${ORG_1_ID}/brands`;
     const created = await ctx.httpClient.admin.post(path, {
       name: 'Historical competitor URL review', status: 'pending',
@@ -123,8 +125,8 @@ describe('Brands v2 competitor URL validation boundaries', () => {
     const brandId = created.body.id;
     const writer = client();
     const candidates = [
-      { name: 'Null URL Rival', url: null },
-      { name: 'Blank URL Rival', url: '' },
+      { name: 'Credential URL Rival', url: 'https://user:password@rival.example' },
+      { name: 'Schemeless URL Rival', url: 'rival.example' },
     ];
     const { error } = await writer.from('competitors').insert(candidates.map((candidate) => ({
       ...candidate,

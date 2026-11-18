@@ -2433,7 +2433,9 @@ function BrandsController(ctx, log, env) {
   /**
    * PUT /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context/text — saves the approved Brand
    * Context through wrpc_save_brand_context_text (LLMO-9750). `expectedApprovedAt` is the
-   * optimistic lock; `fingerprint` also marks that suggestion as reviewed.
+   * optimistic lock; `fingerprint` also marks that suggestion as reviewed; `source` is
+   * 'customer' (default) or 'ai_generated' (the unedited suggestion was accepted; requires
+   * `fingerprint` and non-empty text).
    *
    * @returns {Promise<Response>} the Brand Context text, read back; 409 on a stale write.
    */
@@ -2494,7 +2496,7 @@ function BrandsController(ctx, log, env) {
         postgrestClient: writerClient,
       });
 
-      const { outcome, approvedAt } = await saveBrandContextText({
+      const { outcome, approvedAt, approvedSource } = await saveBrandContextText({
         organizationId: spaceCatId,
         brandId: brand.id,
         ...input,
@@ -2522,7 +2524,9 @@ function BrandsController(ctx, log, env) {
       } catch (readError) {
         log.warn(`brands: brand context text ${brand.id} saved, but the read-back failed`, errorDiagnosticFields(readError));
         return createResponse({
-          approved: { text: input.text, approvedAt, approvedBy: null },
+          approved: {
+            text: input.text, approvedAt, approvedBy: null, source: approvedSource,
+          },
           suggestion: null,
           showSuggestion: false,
           reviewedFingerprint: null,

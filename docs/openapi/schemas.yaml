@@ -10618,6 +10618,13 @@ BrandContextText:
         approvedBy:
           type: [string, 'null']
           description: Who saved the text.
+        source:
+          type: [string, 'null']
+          enum: [customer, ai_generated, null]
+          description: >-
+            Provenance of the approved text. `ai_generated` means the customer accepted the AI
+            suggestion and saved it unedited; `customer` means they wrote or edited it. Null when
+            there is no approved text.
     suggestion:
       type: [object, 'null']
       description: The latest generated suggestion, or null when there is none.
@@ -10650,6 +10657,7 @@ BrandContextText:
       text: "Example Brand is a B2B analytics platform."
       approvedAt: '2026-05-04T10:15:30.123+00:00'
       approvedBy: 'jane@example.com'
+      source: 'customer'
     suggestion:
       text: "Example Brand is a B2B analytics platform for retail teams."
       fingerprint: 'sha256:4f2a9c'
@@ -10682,6 +10690,13 @@ BrandContextTextInput:
       description: >-
         `suggestion.fingerprint` when this save accepts or edits the shown suggestion; marks it
         reviewed. Omit for a plain edit.
+    source:
+      type: string
+      enum: [customer, ai_generated]
+      default: customer
+      description: >-
+        Provenance stored with the text. Send `ai_generated` only when accepting the shown
+        suggestion unedited; it requires `fingerprint` and non-empty text. Null is rejected.
 BrandContextSuggestionDismissInput:
   type: object
   required:

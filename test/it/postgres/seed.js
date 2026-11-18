@@ -788,7 +788,7 @@ export async function seedBrandBoundConfigurationFixture(brandId) {
     {
       ...base,
       name: 'Rejected discovery',
-      url: null,
+      url: 'https://rejected-discovery.example',
       regions: ['US'],
       source: 'discovered',
       status: 'ignored',

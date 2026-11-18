@@ -5896,6 +5896,7 @@ describe('Brands Controller', () => {
         approved_text: 'Old text',
         approved_at: '2026-11-01T00:00:00.123+00:00',
         approved_by: 'a@example.com',
+        approved_source: 'customer',
         reviewed_fingerprint: null,
         reviewed_at: null,
       };
@@ -5908,7 +5909,9 @@ describe('Brands Controller', () => {
       };
       const save = { text: ' New text ', expectedApprovedAt: TEMPLATE.approved_at, fingerprint: 'fp-1' };
       const dismiss = { fingerprint: 'fp-1' };
-      const savedWith = (outcome) => ({ data: [{ outcome, approved_at: 's' }], error: null });
+      const savedWith = (outcome, approvedSource = 'customer') => ({
+        data: [{ outcome, approved_at: 's', approved_source: approvedSource }], error: null,
+      });
 
       beforeEach(() => {
         rpc.resolves(savedWith('saved'));
@@ -5921,7 +5924,9 @@ describe('Brands Controller', () => {
 
         expect(response.status).to.equal(200);
         expect(await response.json()).to.deep.equal({
-          approved: { text: 'Old text', approvedAt: TEMPLATE.approved_at, approvedBy: 'a@example.com' },
+          approved: {
+            text: 'Old text', approvedAt: TEMPLATE.approved_at, approvedBy: 'a@example.com', source: 'customer',
+          },
           suggestion: { text: 'New text', fingerprint: 'fp-1', generatedAt: 'g' },
           showSuggestion: true,
           reviewedFingerprint: null,
@@ -5953,7 +5958,32 @@ describe('Brands Controller', () => {
           p_expected_approved_at: TEMPLATE.approved_at,
           p_fingerprint: 'fp-1',
           p_updated_by: 'editor@example.com',
+          p_source: 'customer',
         });
+      });
+
+      it('forwards source ai_generated to the RPC and returns it in the read-back fallback', async () => {
+        rpc.resolves(savedWith('saved', 'ai_generated'));
+        mockDataAccess.services.postgrestClient = postgrestWith({ readError: { message: 'boom' } });
+
+        const response = await call('saveBrandContextTextForOrg', { data: { ...save, source: 'ai_generated' } });
+
+        expect(response.status).to.equal(200);
+        expect((await response.json()).approved).to.deep.equal({
+          text: 'New text', approvedAt: 's', approvedBy: null, source: 'ai_generated',
+        });
+        expect(rpc).to.have.been.calledOnceWith('wrpc_save_brand_context_text', sinon.match({
+          p_text: 'New text', p_fingerprint: 'fp-1', p_source: 'ai_generated',
+        }));
+      });
+
+      it('rejects source ai_generated without a fingerprint before calling the RPC', async () => {
+        const response = await call('saveBrandContextTextForOrg', {
+          data: { text: 'x', expectedApprovedAt: null, source: 'ai_generated' },
+        });
+
+        expect(response.status).to.equal(400);
+        expect(rpc).to.not.have.been.called;
       });
 
       it('returns the saved text with a 200 when the save committed but the read-back fails', async () => {
@@ -5963,7 +5993,9 @@ describe('Brands Controller', () => {
 
         expect(response.status).to.equal(200);
         expect(await response.json()).to.deep.equal({
-          approved: { text: 'New text', approvedAt: 's', approvedBy: null },
+          approved: {
+            text: 'New text', approvedAt: 's', approvedBy: null, source: 'customer',
+          },
           suggestion: null,
           showSuggestion: false,
           reviewedFingerprint: null,
@@ -5980,7 +6012,7 @@ describe('Brands Controller', () => {
 
         expect(response.status).to.equal(200);
         expect(rpc).to.have.been.calledOnceWith('wrpc_save_brand_context_text', sinon.match({
-          p_text: null, p_expected_approved_at: null, p_fingerprint: null, p_updated_by: 'system',
+          p_text: null, p_expected_approved_at: null, p_fingerprint: null, p_updated_by: 'system', p_source: 'customer',
         }));
       });
 

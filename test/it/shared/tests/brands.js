@@ -1445,7 +1445,9 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
     );
     const brandUrl = (id) => `/v2/orgs/${ORG_1_ID}/brands/${id}`;
     const emptyText = {
-      approved: { text: null, approvedAt: null, approvedBy: null },
+      approved: {
+        text: null, approvedAt: null, approvedBy: null, source: null,
+      },
       suggestion: null,
       showSuggestion: false,
       reviewedFingerprint: null,
@@ -1496,6 +1498,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(saved.body.approved.text).to.equal('Customer approved context');
       expect(saved.body.approved.approvedAt).to.be.a('string');
       expect(saved.body.approved.approvedBy).to.be.a('string').and.not.to.equal('');
+      expect(saved.body.approved.source).to.equal('customer');
       expect(saved.body.suggestion).to.equal(null);
       expect(saved.body.showSuggestion).to.equal(false);
 
@@ -1505,6 +1508,30 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(brand.status).to.equal(200);
       expect(brand.body.brandContext).to.equal('Customer approved context');
       expect(brand.body.brandContextStatus).to.equal('active');
+    });
+
+    it('stores the declared ai_generated source, requires a fingerprint for it and resets it on an edit', async () => {
+      const http = getHttpClient();
+      const brandId = await createBrand('Text Source Brand');
+
+      const unsigned = await http.admin.put(textUrl(brandId), {
+        text: 'Accepted AI text', expectedApprovedAt: null, source: 'ai_generated',
+      });
+      expect(unsigned.status, JSON.stringify(unsigned.body)).to.equal(400);
+      expect(await readText(brandId)).to.deep.equal(emptyText);
+
+      const accepted = await http.admin.put(textUrl(brandId), {
+        text: 'Accepted AI text', expectedApprovedAt: null, fingerprint: 'fp-any-run', source: 'ai_generated',
+      });
+      expect(accepted.status, JSON.stringify(accepted.body)).to.equal(200);
+      expect(accepted.body.approved.source).to.equal('ai_generated');
+      expect(await readText(brandId)).to.deep.equal(accepted.body);
+
+      const edited = await http.admin.put(textUrl(brandId), {
+        text: 'Accepted AI text, edited', expectedApprovedAt: accepted.body.approved.approvedAt,
+      });
+      expect(edited.status, JSON.stringify(edited.body)).to.equal(200);
+      expect(edited.body.approved.source).to.equal('customer');
     });
 
     it('rejects a stale write by a few milliseconds and accepts sub-millisecond differences', async () => {

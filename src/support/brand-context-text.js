@@ -31,10 +31,12 @@ const TEXT_SELECT = [
   'id',
   'status',
   'template:brand_context_generated_template(template_status,input_fingerprint,text,'
-    + 'generated_at,approved_text,approved_at,approved_by,reviewed_fingerprint,reviewed_at)',
+    + 'generated_at,approved_text,approved_at,approved_by,approved_source,reviewed_fingerprint,reviewed_at)',
 ].join(',');
 // The ISO 8601 form PostgREST returns for timestamptz (up to microseconds, with an offset).
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
+
+const TEXT_SOURCES = ['customer', 'ai_generated'];
 
 const textOrNull = (value) => (typeof value === 'string' && value.trim() ? value : null);
 const one = (value) => (Array.isArray(value) ? value[0] ?? null : value ?? null);
@@ -54,13 +56,17 @@ export function validateSuggestionFingerprint(fingerprint) {
 /**
  * Validates a PUT body. `text` is sanitized and trimmed like the brand guidance fields; blank
  * clears it. `expectedApprovedAt` must be present (null when there was no approved text).
+ * `source` defaults to 'customer'; 'ai_generated' (the unedited AI suggestion was accepted)
+ * requires a valid `fingerprint` and non-empty text.
  * @returns {{ input?: object, error?: string }}
  */
 export function parseBrandContextTextInput(body) {
   if (!isPlainObject(body)) {
     return { error: 'Request body must be an object' };
   }
-  const { text, expectedApprovedAt, fingerprint } = body;
+  const {
+    text, expectedApprovedAt, fingerprint, source = 'customer',
+  } = body;
   if (text !== null && typeof text !== 'string') {
     return { error: 'text must be a string or null' };
   }
@@ -80,8 +86,25 @@ export function parseBrandContextTextInput(body) {
   if (invalid) {
     return { error: invalid };
   }
+  if (!TEXT_SOURCES.includes(source)) {
+    return { error: 'source must be customer or ai_generated' };
+  }
+  if (source === 'ai_generated') {
+    const missing = validateSuggestionFingerprint(fingerprint);
+    if (missing) {
+      return { error: `source ai_generated requires a valid fingerprint: ${missing}` };
+    }
+    if (!trimmed) {
+      return { error: 'source ai_generated requires non-empty text' };
+    }
+  }
   return {
-    input: { text: trimmed || null, expectedApprovedAt, fingerprint: fingerprint ?? null },
+    input: {
+      text: trimmed || null,
+      expectedApprovedAt,
+      fingerprint: fingerprint ?? null,
+      source,
+    },
   };
 }
 
@@ -103,6 +126,7 @@ export function mapBrandContextText(template) {
       text: approvedText,
       approvedAt: row.approved_at ?? null,
       approvedBy: row.approved_by ?? null,
+      source: approvedText ? row.approved_source ?? null : null,
     },
     suggestion,
     showSuggestion: row.template_status === 'generated'
@@ -149,12 +173,22 @@ function rpcError(error, action) {
 
 /**
  * Saves the approved text through `wrpc_save_brand_context_text`. With a fingerprint it also
- * records that suggestion as reviewed.
- * @returns {Promise<{outcome: string|null, approvedAt: string|null}>} outcome is 'saved',
- *   'conflict' (approved_at moved) or 'not_found' (brand not in the organization).
+ * records that suggestion as reviewed. `source` ('customer' | 'ai_generated') is stored with the
+ * text and cleared with it.
+ * @returns {Promise<{outcome: string|null, approvedAt: string|null,
+ *   approvedSource: string|null}>} outcome is 'saved', 'conflict' (approved_at moved) or
+ *   'not_found' (brand not in the organization). `approvedSource` is the stored source after
+ *   the save (the current one on a conflict).
  */
 export async function saveBrandContextText({
-  organizationId, brandId, text, expectedApprovedAt, fingerprint, updatedBy, postgrestClient,
+  organizationId,
+  brandId,
+  text,
+  expectedApprovedAt,
+  fingerprint,
+  source,
+  updatedBy,
+  postgrestClient,
 }) {
   if (!postgrestClient?.rpc) {
     throw new Error('PostgREST client is required');
@@ -166,12 +200,17 @@ export async function saveBrandContextText({
     p_expected_approved_at: expectedApprovedAt,
     p_fingerprint: fingerprint,
     p_updated_by: updatedBy,
+    p_source: source,
   });
   if (error) {
     throw rpcError(error, 'save brand context text');
   }
   const row = one(data);
-  return { outcome: row?.outcome ?? null, approvedAt: row?.approved_at ?? null };
+  return {
+    outcome: row?.outcome ?? null,
+    approvedAt: row?.approved_at ?? null,
+    approvedSource: row?.approved_source ?? null,
+  };
 }
 
 /**

@@ -53,6 +53,7 @@ const ROW = {
     approved_text: 'Acme sells furniture.',
     approved_at: '2026-11-10T00:00:00Z',
     approved_by: 'a@example.com',
+    approved_source: 'customer',
     reviewed_fingerprint: 'fp-1',
     reviewed_at: '2026-11-10T00:00:00Z',
   }],
@@ -181,7 +182,7 @@ describe('brand-context-details', () => {
       const row = {
         id: 'x',
         generated_template: [{
-          id: 't1', ...KEYS, text: null, aliases: [], approved_text: 'Mine', approved_at: '2026-11-10T00:00:00Z',
+          id: 't1', ...KEYS, text: null, aliases: [], approved_text: 'Mine', approved_at: '2026-11-10T00:00:00Z', approved_source: 'ai_generated',
         }],
       };
       expect(mapBrandContextDetails(row, ['generatedTemplate']).generatedTemplate).to.equal(null);

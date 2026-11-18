@@ -93,8 +93,8 @@ const SECTIONS = {
     metadata: ['template_status', 'is_regulated', 'is_estimated', 'input_fingerprint',
       'web_text_omitted', 'generated_at'],
     // The approved Brand Context and its review state belong to .../brand-context/text.
-    exclude: ['id', 'approved_text', 'approved_at', 'approved_by', 'reviewed_fingerprint',
-      'reviewed_at'],
+    exclude: ['id', 'approved_text', 'approved_at', 'approved_by', 'approved_source',
+      'reviewed_fingerprint', 'reviewed_at'],
     // A row that only holds the approved text has no generated template yet.
     nullWhenEmpty: true,
   },
