@@ -3170,3 +3170,473 @@ describe('markets-subworkspace — defensive branch coverage', () => {
     expect(transport.createPromptsWithMetadata).to.have.not.been.called;
   });
 });
+
+describe('handleCreateMarketSubworkspace — configured create options (LLMO-9107 U6)', () => {
+  // Every Semrush call in order, as [method, args], so two runs can be compared call for call.
+  const semrushCalls = (transport) => Object.entries(transport)
+    .flatMap(([name, stub]) => stub.getCalls()
+      .map((call) => ({ id: call.callId, name, args: call.args })))
+    .sort((a, b) => a.id - b.id)
+    .map(({ name, args }) => [name, args]);
+
+  const strict = (query, extra = {}) => ({
+    serenityV2: true, dataAccess: mappingDataAccess(query), siteId: SITE_ID, ...extra,
+  });
+
+  it('makes the same Semrush calls with the new options at their defaults or an observer only', async () => {
+    const runs = [
+      undefined,
+      { adoptByLocation: true, resumeProjectId: null, exactCompetitors: false },
+      {
+        stepObserver: {
+          start: sinon.stub().resolves(), done: sinon.stub(), warn: sinon.stub(),
+        },
+      },
+    ];
+    const recorded = [];
+    for (const extra of runs) {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj({ id: 'draft-1', status: 'draft', geo: 2840 })] }),
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        UUID_WS,
+        null,
+        strict(mappingQuery(), { competitors: [{ name: 'Rival', url: 'rival.example' }], ...extra }),
+      );
+      expect(res.status).to.equal(201);
+      expect(res.body.projectId).to.equal('draft-1');
+      recorded.push(semrushCalls(transport));
+    }
+    expect(recorded[1]).to.deep.equal(recorded[0]);
+    expect(recorded[2]).to.deep.equal(recorded[0]);
+  });
+
+  it('makes the same Semrush calls with the new options at their defaults for an org without serenity_v2', async () => {
+    const recorded = [];
+    for (const extra of [
+      {},
+      { adoptByLocation: true, resumeProjectId: null, exactCompetitors: false },
+    ]) {
+      const transport = makeTransport();
+      // eslint-disable-next-line no-await-in-loop
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        { competitors: [{ name: 'Rival', url: 'rival.example' }], modelIds: ['m1'], ...extra },
+      );
+      expect(res.status).to.equal(201);
+      recorded.push(semrushCalls(transport));
+    }
+    expect(recorded[1]).to.deep.equal(recorded[0]);
+  });
+
+  it('creates a new project without a location lookup, even beside a live project on the location', async () => {
+    const transport = makeTransport({
+      // Another brand's live project on the same location and language.
+      listProjects: sinon.stub().resolves({ items: [proj({ id: 'other-brand', status: 'live' })] }),
+      getProject: sinon.stub(),
+    });
+    const res = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), { adoptByLocation: false }),
+    );
+    expect(res.status).to.equal(201);
+    expect(res.body.projectId).to.equal('new-proj');
+    expect(transport.createProject).to.have.been.calledOnce;
+    expect(transport.getProject).not.to.have.been.called;
+  });
+
+  it('resumes the recorded project and never adopts another project on the same location', async () => {
+    const query = mappingQuery();
+    const onProjectCreated = sinon.stub().resolves();
+    const beforeProjectWrite = sinon.stub().resolves();
+    const transport = makeTransport({
+      listProjects: sinon.stub().resolves({
+        items: [proj({ id: 'other-brand', status: 'draft' }), proj({ id: 'recorded', status: 'live' })],
+      }),
+      getProject: sinon.stub().resolves({ id: 'recorded' }),
+    });
+    const res = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(query, {
+        adoptByLocation: false, resumeProjectId: 'recorded', onProjectCreated, beforeProjectWrite,
+      }),
+    );
+    expect(res.status).to.equal(201);
+    expect(res.body.projectId).to.equal('recorded');
+    expect(transport.getProject).to.have.been.calledOnceWithExactly(UUID_WS, 'recorded');
+    expect(transport.createProject).not.to.have.been.called;
+    expect(beforeProjectWrite).to.have.been.calledOnce;
+    expect(onProjectCreated).to.have.been.calledOnceWithExactly('recorded');
+    expect(query.upsert.firstCall.args[0]).to.include({ semrush_project_id: 'recorded' });
+    expect(transport.updateProject).to.have.been.calledWith(UUID_WS, 'recorded');
+    expect(transport.publishProject).to.have.been.calledOnceWithExactly(UUID_WS, 'recorded');
+  });
+
+  it('keeps a resumed project when its mapping row is refused', async () => {
+    const query = mappingQuery({ data: null, error: { code: '23503', message: 'fk' } });
+    const transport = makeTransport({ getProject: sinon.stub().resolves({ id: 'recorded' }) });
+    const error = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(query, { adoptByLocation: false, resumeProjectId: 'recorded' }),
+    ).catch((e) => e);
+    expect(query.upsert.firstCall.args[0]).to.include({ semrush_project_id: 'recorded' });
+    expect(error).to.include({ status: 503, writeRejected: true });
+    expect(error.message).to.equal('Project workspace mapping could not be persisted');
+    expect(transport.deleteProject).not.to.have.been.called;
+  });
+
+  it('fails without creating when Semrush answers 404 for the recorded project', async () => {
+    const transport = makeTransport({
+      getProject: sinon.stub().rejects(new SerenityTransportError(404, 'gone')),
+    });
+    const error = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), { adoptByLocation: false, resumeProjectId: 'recorded' }),
+    ).catch((e) => e);
+    expect(error).to.include({ status: 503, code: 'recordedProjectGone' });
+    expect(transport.createProject).not.to.have.been.called;
+  });
+
+  it('fails without creating when the recorded project cannot be read', async () => {
+    const transport = makeTransport({
+      getProject: sinon.stub().rejects(new SerenityTransportError(503, 'unavailable')),
+    });
+    await expect(handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), { adoptByLocation: false, resumeProjectId: 'recorded' }),
+    )).to.be.rejectedWith('unavailable');
+    expect(transport.createProject).not.to.have.been.called;
+  });
+
+  it('stages prompts after the models and before the own-brand benchmark and the one publish', async () => {
+    const transport = makeTransport({
+      listAiModels: sinon.stub().resolves({ items: [] }),
+    });
+    const stagePrompts = sinon.stub().resolves({ created: 2 });
+    const done = sinon.stub();
+    await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), {
+        modelIds: ['m1'],
+        stagePrompts,
+        stepObserver: { start: sinon.stub().resolves(), done, warn: sinon.stub() },
+      }),
+    );
+    expect(stagePrompts).to.have.been.calledOnceWithExactly({ workspaceId: UUID_WS, projectId: 'new-proj' });
+    sinon.assert.callOrder(
+      transport.addAiModel,
+      stagePrompts,
+      transport.listBenchmarks,
+      transport.publishProject,
+    );
+    expect(transport.publishProject).to.have.been.calledOnce;
+    expect(done).to.have.been.calledWith('prompts', { staged: { created: 2 } });
+  });
+
+  it('fails the create on a failed competitor sync only when the sync is required', async () => {
+    const failing = () => makeTransport({
+      createBenchmarks: sinon.stub().rejects(new SerenityTransportError(500, 'benchmarks down')),
+    });
+    const competitors = [{ name: 'Rival', url: 'rival.example' }];
+    const lenient = failing();
+    const res = await handleCreateMarketSubworkspace(
+      lenient,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), { competitors }),
+    );
+    expect(res.status).to.equal(201);
+
+    const required = failing();
+    await expect(handleCreateMarketSubworkspace(
+      required,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), { competitors, exactCompetitors: true }),
+    )).to.be.rejectedWith('benchmarks down');
+    expect(required.publishProject).not.to.have.been.called;
+  });
+
+  it('removes the unselected competitor benchmarks with exact competitors', async () => {
+    const transport = makeTransport({
+      listBenchmarks: sinon.stub().resolves({
+        aio_benchmarks: [
+          { id: 'bench-1', main_brand: true, brand_name: 'B' },
+          { id: 'bm-old', brand_name: 'Old' },
+          { id: 'bm-rival', brand_name: 'Rival', domain: 'rival.example' },
+        ],
+      }),
+    });
+    const res = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), {
+        adoptByLocation: false,
+        competitors: [{ name: 'Rival', url: 'rival.example' }],
+        exactCompetitors: true,
+      }),
+    );
+    expect(res.status).to.equal(201);
+    expect(transport.deleteBenchmarks).to.have.been.calledOnceWith(UUID_WS, 'new-proj', ['bm-old']);
+  });
+
+  it('refuses exact competitors that the project does not list afterwards', async () => {
+    const transport = makeTransport({
+      listBenchmarks: sinon.stub().callsFake(async (ws, pid, opts) => (opts?.draft === true
+        && transport.createBenchmarks.called ? {} : { aio_benchmarks: [{ id: 'bench-1', main_brand: true }] })),
+    });
+    const error = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), {
+        adoptByLocation: false,
+        competitors: [{ name: 'Rival', url: 'rival.example' }],
+        exactCompetitors: true,
+      }),
+    ).catch((e) => e);
+    expect(error).to.include({ status: 409, code: 'competitorsNotTracked' });
+    expect(error.details).to.deep.equal({ competitors: ['Rival'] });
+    expect(transport.publishProject).not.to.have.been.called;
+  });
+
+  it('reads an unreadable benchmark list as no competitor to remove', async () => {
+    const transport = makeTransport({
+      listBenchmarks: sinon.stub().resolves({
+        aio_benchmarks: [{ id: 'bench-1', main_brand: true }, { id: 'bm-old', brand_name: 'Old' }],
+      }),
+    });
+    // The third read is the one that lists the competitors to delete.
+    transport.listBenchmarks.onCall(2).resolves({});
+    const res = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), { adoptByLocation: false, competitors: [], exactCompetitors: true }),
+    );
+    expect(res.status).to.equal(201);
+    expect(transport.listBenchmarks.thirdCall.args).to.deep.equal([UUID_WS, 'new-proj', { draft: true }]);
+    expect(transport.deleteBenchmarks).not.to.have.been.called;
+  });
+
+  it('keys exact competitors without a name on their domain', async () => {
+    const transport = makeTransport({
+      listBenchmarks: sinon.stub().resolves({
+        aio_benchmarks: [
+          { id: 'bench-1', main_brand: true },
+          { id: 'bm-kept', domain: 'kept.example' },
+          { id: 'bm-gone', domain: 'gone.example' },
+          { id: 'bm-blank' },
+        ],
+      }),
+    });
+    const res = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), {
+        adoptByLocation: false,
+        competitors: [{ url: 'https://kept.example' }],
+        exactCompetitors: true,
+      }),
+    );
+    expect(res.status).to.equal(201);
+    expect(transport.deleteBenchmarks).to.have.been.calledOnceWith(UUID_WS, 'new-proj', ['bm-gone', 'bm-blank']);
+    expect(transport.createBenchmarks).not.to.have.been.called;
+  });
+
+  it('fails the create when the sync fails after the unselected competitors were deleted', async () => {
+    const transport = makeTransport({
+      listBenchmarks: sinon.stub().resolves({
+        aio_benchmarks: [{ id: 'bench-1', main_brand: true }, { id: 'bm-old', brand_name: 'Old' }],
+      }),
+      createBenchmarks: sinon.stub().rejects(new SerenityTransportError(500, 'bench down')),
+    });
+    const error = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), {
+        adoptByLocation: false,
+        competitors: [{ name: 'Rival', url: 'rival.example' }],
+        exactCompetitors: true,
+      }),
+    ).catch((e) => e);
+    expect(error).to.include({ status: 500 });
+    sinon.assert.callOrder(transport.deleteBenchmarks, transport.createBenchmarks);
+    expect(transport.publishProject).not.to.have.been.called;
+  });
+
+  it('tells the observer the models as a list also when none are given', async () => {
+    const done = sinon.stub();
+    await handleCreateMarketSubworkspace(
+      makeTransport(),
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), {
+        modelIds: null,
+        stepObserver: { start: sinon.stub().resolves(), done, warn: sinon.stub() },
+      }),
+    );
+    expect(done).to.have.been.calledWith('models', { modelIds: [] });
+  });
+
+  it('tells the observer what the generated prompts were', async () => {
+    const done = sinon.stub();
+    await handleCreateMarketSubworkspace(
+      makeTransport({ getBrandTopics: sinon.stub().resolves([]) }),
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), {
+        generateTopics: true,
+        stepObserver: { start: sinon.stub().resolves(), done, warn: sinon.stub() },
+      }),
+    );
+    expect(done).to.have.been.calledWith('prompts', { generated: { topicCount: 0, promptCount: 0 } });
+  });
+
+  it('tells the observer each step in order and which best-effort step failed', async () => {
+    const started = [];
+    const warn = sinon.stub();
+    const done = sinon.stub();
+    const transport = makeTransport({
+      updateProject: sinon.stub().rejects(new Error('patch refused')),
+      createBrandUrls: sinon.stub().rejects(new Error('urls down')),
+    });
+    await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), {
+        adoptByLocation: false,
+        brandUrlSources: { urls: [{ value: 'https://example.com/blog', type: 'url' }] },
+        stepObserver: { start: async (step) => { started.push(step); }, done, warn },
+      }),
+    );
+    expect(started).to.deep.equal([
+      'createProject', 'mappingRow', 'primaryUrl', 'taxonomy', 'models', 'prompts',
+      'ownBrandBenchmark', 'urls', 'competitors', 'publish',
+    ]);
+    expect(warn).to.have.been.calledWith('primaryUrl', sinon.match.instanceOf(Error));
+    expect(warn).to.have.been.calledWith('urls', sinon.match.instanceOf(Error));
+    expect(done).to.have.been.calledWith('createProject', { projectId: 'new-proj', resumed: false });
+    expect(done).to.have.been.calledWith('ownBrandBenchmark', { benchmarkId: 'bench-1' });
+    expect(done).to.have.been.calledWith('publish', { published: false, publishPending: true, publishStatus: null });
+  });
+
+  it('polls a confirmed publish as long as publishPoll says', async () => {
+    const getPublishStatus = sinon.stub();
+    getPublishStatus.onFirstCall().rejects(new SerenityTransportError(404, 'no attempt'));
+    getPublishStatus.onSecondCall().resolves({ status: 'running', started_at: '2026-11-17T10:00:00Z' });
+    getPublishStatus.onThirdCall().resolves({ status: 'running', started_at: '2026-11-17T10:00:00Z' });
+    getPublishStatus.resolves({ status: 'done', started_at: '2026-11-17T10:00:00Z', finished_at: '2026-11-17T10:01:00Z' });
+    const sleep = sinon.stub().resolves();
+    const transport = makeTransport({ getPublishStatus });
+    const res = await handleCreateMarketSubworkspace(
+      transport,
+      makeBrand(),
+      PARENT,
+      createBody,
+      log,
+      UUID_WS,
+      null,
+      strict(mappingQuery(), {
+        adoptByLocation: false,
+        confirmPublish: true,
+        publishPoll: { attempts: 5, intervalMs: 1000, sleep },
+      }),
+    );
+    expect(res.body).to.include({ published: true, publishStatus: 'done' });
+    expect(sleep).to.have.been.calledTwice;
+    expect(sleep).to.have.been.calledWith(1000);
+  });
+});

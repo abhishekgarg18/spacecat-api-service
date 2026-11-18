@@ -54,12 +54,15 @@ import {
   attachBrandUrlsToProject,
   ensureOwnBrandBenchmark,
   assertMainBrandBenchmark,
+  normalizeBenchmarkDomain,
   primaryDomainSet,
   primaryIdentitySet,
 } from '../brand-urls.js';
 import { resolveProjects } from '../resolve-projects.js';
 import {
   buildReservedIdentities,
+  collectCompetitorBenchmarks,
+  competitorKey,
   syncCompetitorBenchmarksForProject,
 } from '../competitor-benchmarks.js';
 import { collectAliasNames } from '../brand-aliases.js';
@@ -511,6 +514,128 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
 }
 
 /**
+ * What the configured create (LLMO-9107 U6) is told about each step of
+ * {@link handleCreateMarketSubworkspace}: `start` is awaited before the step, so a caller can
+ * record it; `done` carries what the step produced; `warn` names a best-effort step that failed
+ * without failing the create.
+ *
+ * @typedef {{
+ *   start: (step: string) => (Promise<void>|void),
+ *   done: (step: string, result?: any) => void,
+ *   warn: (step: string, error: any) => void,
+ * }} StepObserver
+ */
+
+/**
+ * The keys a competitor sync tracks the given competitors under: the name, or the domain for a
+ * competitor without one (the sync's own fallback).
+ * @param {Array<{ name?: string, url?: string }>} competitors
+ * @returns {Set<string>}
+ */
+function trackedKeysOf(competitors) {
+  return new Set(collectCompetitorBenchmarks(competitors).map((c) => c.key));
+}
+
+/**
+ * The key a benchmark is matched on, as for a competitor: its name, else its domain.
+ * @param {any} benchmark
+ * @returns {string}
+ */
+function benchmarkKey(benchmark) {
+  return competitorKey(hasText(benchmark?.brand_name)
+    ? benchmark.brand_name
+    : (normalizeBenchmarkDomain(benchmark?.domain) ?? ''));
+}
+
+/**
+ * Deletes the project's competitor benchmarks that are not among `competitors` (never the
+ * own-brand one). Deleted before the sync, so a benchmark that goes cannot hold a name or alias
+ * that a selected competitor needs.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {Array<{ name?: string, url?: string }>} competitors
+ * @returns {Promise<string[]>} the IDs of the deleted benchmarks.
+ */
+async function deleteUnselectedCompetitorBenchmarks(
+  transport,
+  workspaceId,
+  projectId,
+  competitors,
+) {
+  const resp = await transport.listBenchmarks(workspaceId, projectId, { draft: true });
+  const selected = trackedKeysOf(competitors);
+  const ids = (Array.isArray(resp?.aio_benchmarks) ? resp.aio_benchmarks : [])
+    .filter((b) => b?.main_brand !== true && hasText(b?.id)
+      && !selected.has(benchmarkKey(b)))
+    .map((b) => String(b.id));
+  if (ids.length > 0) {
+    await transport.deleteBenchmarks(workspaceId, projectId, ids);
+  }
+  return ids;
+}
+
+/**
+ * Refuses a sync that skipped a given competitor without an error (for example a name another
+ * benchmark of the project already holds as an alias): each must have a benchmark of its name.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {Array<{ name?: string, url?: string }>} competitors
+ */
+async function assertCompetitorsTracked(transport, workspaceId, projectId, competitors) {
+  const resp = await transport.listBenchmarks(workspaceId, projectId, { draft: true });
+  const tracked = new Set((Array.isArray(resp?.aio_benchmarks) ? resp.aio_benchmarks : [])
+    .filter((b) => b?.main_brand !== true)
+    .map(benchmarkKey));
+  const missing = collectCompetitorBenchmarks(competitors)
+    .filter((c) => !tracked.has(c.key))
+    .map((c) => c.name);
+  if (missing.length > 0) {
+    throw Object.assign(new ErrorWithStatusCode(
+      `Competitors could not be tracked in the project: ${missing.join(', ')}`,
+      409,
+    ), { code: 'competitorsNotTracked', details: { competitors: missing } });
+  }
+}
+
+/**
+ * The project a previous attempt recorded, as `{ id }`, or null when no ID was recorded. The
+ * caller has confirmed the project exists; one Semrush no longer has (404) now fails the create
+ * with a retryable 503 `recordedProjectGone` instead of creating a second project while its row
+ * may still be live: the caller's next attempt reconciles the row first. Any other read failure
+ * propagates.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string|null} recordedProjectId
+ * @param {object} log
+ * @returns {Promise<{ id: string } | null>}
+ */
+async function readRecordedProject(transport, workspaceId, recordedProjectId, log) {
+  if (typeof recordedProjectId !== 'string' || !hasText(recordedProjectId)) {
+    return null;
+  }
+  try {
+    await transport.getProject(workspaceId, recordedProjectId);
+  } catch (e) {
+    if (isUpstreamGone(e)) {
+      log?.warn?.('handleCreateMarketSubworkspace: recorded project no longer exists', {
+        workspaceId, projectId: recordedProjectId,
+      });
+      throw Object.assign(
+        new ErrorWithStatusCode('The recorded project no longer exists', 503),
+        { code: 'recordedProjectGone' },
+      );
+    }
+    throw e;
+  }
+  return { id: recordedProjectId };
+}
+
+/**
  * POST /serenity/markets (subworkspace, design flow 3) — ensure the subworkspace
  * (lazy-create / re-grant), then create-or-adopt the slice's draft, publish
  * once, and confirm. No rollback: a leftover draft is a resumable state, not
@@ -569,7 +694,8 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   `assertMainBrandBenchmark` immediately before that publish, since project
  *   state can drift between the two calls; this function does not, and
  *   cannot, guarantee the invariant still holds at a publish it never makes.
- * @param {boolean} [options.confirmPublish=false] - activation only: bounded confirmation
+ * @param {boolean} [options.confirmPublish=false] - activation and the configured create of the
+ *   project wizard: bounded confirmation
  *   requires a fresh `done`, rather than treating an accepted 202 as live.
  * @param {any} [options.dataAccess] - when supplied, upserts the
  *   `brand_to_semrush_projects` mapping row for this project with its workspace and
@@ -613,6 +739,25 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  * @param {(projectId: string) => Promise<void>} [options.onProjectCreated] - awaited once the
  *   Semrush project exists (created or adopted), before anything else can fail, so a caller can
  *   record that a retry must not create another (WP 1 project create, LLMO-9084).
+ * @param {boolean} [options.adoptByLocation=true] - look up a project of the workspace on this
+ *   location and language: a live one answers 409 `sliceExists`, a draft one is adopted. Off
+ *   (the configured create of the project wizard, LLMO-9107 U6), no project is looked up by
+ *   location: `resumeProjectId` is resumed when given, else a new project is created.
+ * @param {string|null} [options.resumeProjectId=null] - with `adoptByLocation` off, the project a
+ *   previous attempt recorded, which the caller has confirmed exists; null creates a new one. A
+ *   recorded project Semrush answers 404 for fails with a retryable 503 `recordedProjectGone`.
+ * @param {(target: { workspaceId: string, projectId: string }) => Promise<any>}
+ *   [options.stagePrompts] - awaited where generated prompts are attached, after the models and
+ *   before the own-brand benchmark, to stage the caller's prompts in the project (unpublished).
+ * @param {boolean} [options.exactCompetitors=false] - the competitors are the user's explicit
+ *   choice: the project's other competitor benchmarks are deleted first (a resumed project keeps
+ *   no earlier selection), every given competitor must be tracked afterwards, and a failed sync
+ *   fails the create instead of being logged.
+ * @param {StepObserver} [options.stepObserver] - told when each step starts, what it produced and
+ *   which best-effort step failed (the configured create's per-step results).
+ * @param {{ attempts?: number, intervalMs?: number, sleep?: (ms: number) => Promise<void> }}
+ *   [options.publishPoll] - with `confirmPublish`, how long to poll the publish (default 2
+ *   reads, no delay).
  * @param {() => Promise<void>} [options.onMappingWritten] - awaited once the project can no
  *   longer be rolled back: after its strict mapping row is written, or right after
  *   `onProjectCreated` when the row is not strict (no row, or the best-effort row written after
@@ -649,6 +794,12 @@ export async function handleCreateMarketSubworkspace(
     serenityV2 = false,
     beforeProjectWrite = undefined,
     onProjectCreated = undefined,
+    adoptByLocation = true,
+    resumeProjectId = null,
+    stagePrompts = undefined,
+    exactCompetitors = false,
+    stepObserver = undefined,
+    publishPoll = undefined,
     onMappingWritten = undefined,
   } = {},
 ) {
@@ -763,16 +914,18 @@ export async function handleCreateMarketSubworkspace(
     throw new ErrorWithStatusCode('Project workspace could not be resolved', 409);
   }
 
-  const existing = await resolveProject(
-    transport,
-    workspaceId,
-    location.geoTargetId,
-    languageCode,
-    log,
-  );
+  const existing = adoptByLocation
+    ? await resolveProject(
+      transport,
+      workspaceId,
+      location.geoTargetId,
+      languageCode,
+      log,
+    )
+    : await readRecordedProject(transport, workspaceId, resumeProjectId, log);
   let projectId;
   if (existing) {
-    if (LIVE_STATES.has(mapPublishStatus(existing.publish_status))
+    if (adoptByLocation && LIVE_STATES.has(mapPublishStatus(existing.publish_status))
       && !(confirmPublish && mapPublishStatus(existing.publish_status) === 'live_with_unpublished_updates')) {
       let publishStatus = null;
       let alreadyLive = false;
@@ -800,12 +953,15 @@ export async function handleCreateMarketSubworkspace(
         },
       };
     }
-    // Leftover draft → adopt and resume (publish-once below).
+    // Leftover draft, or the project a previous attempt recorded → adopt and resume
+    // (publish-once below).
+    await stepObserver?.start('createProject');
     if (beforeProjectWrite) {
       await beforeProjectWrite();
     }
     projectId = existing.id;
   } else {
+    await stepObserver?.start('createProject');
     const languageId = await resolveLanguageId(transport, languageCode, log);
     if (!languageId) {
       return { status: 400, body: { error: 'unknownLanguage', message: `Language '${languageCode}' not found` } };
@@ -825,12 +981,14 @@ export async function handleCreateMarketSubworkspace(
   if (onProjectCreated) {
     await onProjectCreated(projectId);
   }
+  stepObserver?.done('createProject', { projectId, resumed: !!existing });
 
   if (!requiresCompleteRow && onMappingWritten) {
     await onMappingWritten();
   }
 
   if (requiresCompleteRow) {
+    await stepObserver?.start('mappingRow');
     try {
       // A Site that must be created is created only now that the project exists, so a request
       // that fails earlier never claims a domain. One that cannot be resolved is a rejected
@@ -895,6 +1053,7 @@ export async function handleCreateMarketSubworkspace(
     if (onMappingWritten) {
       await onMappingWritten();
     }
+    stepObserver?.done('mappingRow');
   }
 
   // The url the project TRACKS. Create IGNORES `primary_url` — whatever spelling
@@ -914,6 +1073,7 @@ export async function handleCreateMarketSubworkspace(
   const primaryUrl = siteIdentityFromUrlString(
     hasText(body?.primaryUrl) ? body.primaryUrl : body?.brandDomain,
   );
+  await stepObserver?.start('primaryUrl');
   // Truthy check (not hasText) so tsc narrows `string | null` -> `string`;
   // siteIdentityFromUrlString only ever returns a real host string or null.
   if (primaryUrl) {
@@ -927,19 +1087,24 @@ export async function handleCreateMarketSubworkspace(
       log?.warn?.('handleCreateMarketSubworkspace: SERENITY_MARKET_PRIMARY_URL_DIVERGENCE — could not set primary_url (non-fatal); market tracks its apex domain', {
         workspaceId, projectId, primaryUrl, error: e?.message,
       });
+      stepObserver?.warn('primaryUrl', e);
     }
   }
+  stepObserver?.done('primaryUrl', { primaryUrl });
 
   // Provision the dimension-root taxonomy on the project (independent of prompts),
   // so classification can later apply intent/origin/type values per prompt and the
   // Categories surface has a `category` root to hang customer categories under.
   // Idempotent (resolve-before-create), and unconditional: every project carries
   // exactly the six dimension roots, whether or not it has prompts yet.
+  await stepObserver?.start('taxonomy');
   const provisioned = await provisionDimensionTree(transport, workspaceId, projectId, log);
+  stepObserver?.done('taxonomy');
 
   // Attach the selected AI models before populating/publishing. Stage only (`publish: false`):
   // the single async AIO publish below commits models and prompts together, and its contractual
   // 429 limit response is handled at that one publish boundary.
+  await stepObserver?.start('models');
   if (Array.isArray(modelIds) && modelIds.length > 0) {
     await syncModelsForProject(
       transport,
@@ -951,11 +1116,13 @@ export async function handleCreateMarketSubworkspace(
       { publish: false },
     );
   }
+  stepObserver?.done('models', { modelIds: Array.isArray(modelIds) ? [...modelIds] : [] });
 
   // Generate topics+prompts from the brand domain + market and attach them. The
   // topic seeds the prompt TEXT only and is not attached as a tag: the AI-SEO
   // service returns topics with no category to hang them under, so the generated
   // prompts arrive uncategorized, carrying only the standard tag set.
+  await stepObserver?.start('prompts');
   let generated = { topicCount: 0, promptCount: 0 };
   if (generateTopics) {
     generated = await generateAndAttachPrompts(
@@ -980,6 +1147,14 @@ export async function handleCreateMarketSubworkspace(
       callerId,
     );
   }
+  let staged;
+  if (stagePrompts) {
+    staged = await stagePrompts({ workspaceId, projectId });
+  }
+  stepObserver?.done('prompts', {
+    ...(generateTopics ? { generated } : {}),
+    ...(stagePrompts ? { staged } : {}),
+  });
 
   // Resolve/repair the own-brand benchmark before best-effort URL enrichment.
   // Two concerns converge here, both blocking (NOT best-effort like the
@@ -1008,6 +1183,7 @@ export async function handleCreateMarketSubworkspace(
     primaryUrl,
     aliases: aliasNames,
   };
+  await stepObserver?.start('ownBrandBenchmark');
   await ensureOwnBrandBenchmark(
     transport,
     workspaceId,
@@ -1020,9 +1196,11 @@ export async function handleCreateMarketSubworkspace(
   // exactly one flagged benchmark, so it (not ensureOwnBrandBenchmark's own
   // return value) is the single source of truth callers below should use.
   const ownBrandBenchmarkId = await assertMainBrandBenchmark(transport, workspaceId, projectId);
+  stepObserver?.done('ownBrandBenchmark', { benchmarkId: ownBrandBenchmarkId });
 
   // URL attachment remains best-effort. The benchmark itself is already
   // guaranteed to exist and be flagged by this point.
+  await stepObserver?.start('urls');
   try {
     // Skip EVERY market's primary domain, not just this one's: a market-mirror
     // brand's other-market primary must not surface as a website URL here either
@@ -1062,14 +1240,19 @@ export async function handleCreateMarketSubworkspace(
     log?.warn?.('handleCreateMarketSubworkspace: SERENITY_MARKET_URL_ATTACH_DIVERGENCE — brand-URL attach failed (non-fatal); market live without propagated URLs', {
       workspaceId, projectId, error: e?.message,
     });
+    stepObserver?.warn('urls', e);
   }
+  stepObserver?.done('urls');
 
   // Track the brand's competitors ("other brands to track") as project benchmarks
   // (market-agnostic), before publish. Competitors live as benchmarks in an AIO
   // project — the same surface as the own-brand benchmark and brand URLs (settings.ci
   // is a CI-project feature AIO projects don't have). Create-only here (nothing of
   // ours to remove yet). Best-effort: a competitor-sync hiccup must not abort the
-  // brand create.
+  // brand create, unless the caller's competitors are the user's explicit choice
+  // (`exactCompetitors`).
+  await stepObserver?.start('competitors');
+  let synced;
   try {
     // Reserve the brand's own domains (this market's project domain + the brand's
     // own website URLs) so a competitor can't be one of the brand's own properties.
@@ -1077,7 +1260,12 @@ export async function handleCreateMarketSubworkspace(
       [body.brandDomain],
       brandUrlSources?.urls,
     );
-    await syncCompetitorBenchmarksForProject(
+    if (exactCompetitors) {
+      // Not undone when the sync below fails: the create fails, and its retry deletes and syncs
+      // again against the same selection.
+      await deleteUnselectedCompetitorBenchmarks(transport, workspaceId, projectId, competitors);
+    }
+    synced = await syncCompetitorBenchmarksForProject(
       transport,
       workspaceId,
       projectId,
@@ -1087,12 +1275,20 @@ export async function handleCreateMarketSubworkspace(
       log,
       reservedIdentities,
     );
+    if (exactCompetitors) {
+      await assertCompetitorsTracked(transport, workspaceId, projectId, competitors);
+    }
   } catch (e) {
+    if (exactCompetitors) {
+      throw e;
+    }
     // Same best-effort seam as URL attach; a distinct token identifies draft divergence.
     log?.warn?.('handleCreateMarketSubworkspace: SERENITY_MARKET_COMPETITOR_SYNC_DIVERGENCE — competitor benchmark sync failed (non-fatal); market draft lacks competitor benchmarks', {
       workspaceId, projectId, error: e?.message,
     });
+    stepObserver?.warn('competitors', e);
   }
+  stepObserver?.done('competitors', synced);
 
   // Publish per mode. The dedicated async AIO publish endpoint reports project or prompt limit
   // exhaustion as 429. Every required publish surfaces that contractual limit through the stable
@@ -1107,6 +1303,7 @@ export async function handleCreateMarketSubworkspace(
     baselineFinishedAt = response.finished_at;
   };
   if (publishMode === 'require') {
+    await stepObserver?.start('publish');
     try {
       let baselineStartedAt = confirmPublish
         ? await publishAttemptBaseline(transport, workspaceId, projectId, log, captureBaseline)
@@ -1129,8 +1326,9 @@ export async function handleCreateMarketSubworkspace(
       publishPending = publishStart === 'accepted' || publishStart === 'pending';
       if (confirmPublish && publishStart === 'accepted') {
         const confirmed = await pollProjectPublished(transport, workspaceId, projectId, {
-          attempts: 2,
-          intervalMs: 0,
+          attempts: publishPoll?.attempts ?? 2,
+          intervalMs: publishPoll?.intervalMs ?? 0,
+          ...(publishPoll?.sleep ? { sleep: publishPoll.sleep } : {}),
           log,
           baselineStartedAt,
           baselineStatus,
@@ -1169,6 +1367,7 @@ export async function handleCreateMarketSubworkspace(
       }
       throw e;
     }
+    stepObserver?.done('publish', { published, publishPending, publishStatus });
   }
 
   if (writesMapping && !requiresCompleteRow) {
