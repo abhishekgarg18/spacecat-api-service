@@ -1,3 +1,10 @@
+# [1.973.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.972.1...v1.973.0) (2026-11-18)
+
+
+### Features
+
+* **llmo:** read a brand's own Mystique folder via ?brandId= on llmo/data | LLMO-10162 ([#565](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/565)) ([d1ecfaf](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d1ecfaf7e1b7382bb9430778ee3a1f1665484a12)), closes [Adobe-AEM-Sites/mysticat-architecture#285](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/285)
+
 ## [1.972.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.972.0...v1.972.1) (2026-11-18)
 
 
