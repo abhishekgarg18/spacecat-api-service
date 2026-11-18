@@ -2294,7 +2294,12 @@ function LlmoController(ctx) {
         return forbidden('User does not have access to this site');
       }
 
-      if (!await accessControlUtil.hasLlmoCapabilityForSite(site)) {
+      // Read-only admins may view the config, but never the CDN API keys it carries.
+      const authInfo = context.attributes?.authInfo;
+      const isReadOnlyAdmin = authInfo?.getType?.() === 'jwt'
+        && authInfo?.isReadOnlyAdmin?.() === true;
+
+      if (!isReadOnlyAdmin && !await accessControlUtil.hasLlmoCapabilityForSite(site)) {
         return forbidden(accessControlUtil.llmoForbiddenMessage('Only LLMO administrators can get the edge optimize config'));
       }
 
@@ -2303,6 +2308,12 @@ function LlmoController(ctx) {
       // Fetch metaconfig from S3
       const tokowakaClient = TokowakaClient.createFrom(context);
       const metaconfig = await tokowakaClient.fetchMetaconfig(baseURL);
+
+      if (isReadOnlyAdmin) {
+        // eslint-disable-next-line no-unused-vars
+        const { apiKeys, ...redacted } = metaconfig || {};
+        return ok(redacted);
+      }
 
       return ok({
         ...metaconfig,

@@ -8829,6 +8829,71 @@ describe('LlmoController', () => {
       expect(responseBody.message).to.equal('Only LLMO administrators can get the edge optimize config');
     });
 
+    describe('read-only admin', () => {
+      let LlmoControllerNonAdmin;
+      let readOnlyContext;
+
+      before(async () => {
+        LlmoControllerNonAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
+          '../../../src/support/access-control-util.js': {
+            default: createMockAccessControlUtil(true, true, false),
+          },
+          '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
+          '../../../src/support/cached-response.js': mockCachedResponse,
+          ...getCommonMocks(),
+          '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
+            default: { createFrom: () => mockTokowakaClient },
+          },
+        });
+      });
+
+      beforeEach(() => {
+        readOnlyContext = {
+          ...edgeConfigContext,
+          attributes: {
+            authInfo: {
+              ...mockContext.attributes.authInfo,
+              isReadOnlyAdmin: () => true,
+            },
+          },
+        };
+      });
+
+      it('returns the config without apiKeys despite lacking the LLMO capability', async () => {
+        mockTokowakaClient.fetchMetaconfig.resolves({
+          siteId: TEST_SITE_ID,
+          apiKeys: ['secret-key'],
+          tokowakaEnabled: true,
+        });
+
+        const result = await LlmoControllerNonAdmin(mockContext).getEdgeConfig(readOnlyContext);
+
+        expect(result.status).to.equal(200);
+        expect(await result.json()).to.deep.equal({
+          siteId: TEST_SITE_ID,
+          tokowakaEnabled: true,
+        });
+      });
+
+      it('returns an empty object when metaconfig does not exist', async () => {
+        mockTokowakaClient.fetchMetaconfig.resolves(null);
+
+        const result = await LlmoControllerNonAdmin(mockContext).getEdgeConfig(readOnlyContext);
+
+        expect(result.status).to.equal(200);
+        expect(await result.json()).to.deep.equal({});
+      });
+
+      it('does not trust the read-only claim from a non-JWT identity', async () => {
+        readOnlyContext.attributes.authInfo.getType = () => 'ims';
+
+        const result = await LlmoControllerNonAdmin(mockContext).getEdgeConfig(readOnlyContext);
+
+        expect(result.status).to.equal(403);
+        expect(mockTokowakaClient.fetchMetaconfig).to.not.have.been.called;
+      });
+    });
+
     it('should handle site not found failure', async () => {
       mockDataAccess.Site.findById.resolves(null);
       const result = await controller.getEdgeConfig(edgeConfigContext);
