@@ -1,3 +1,11 @@
+## [1.971.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.971.0...v1.971.1) (2026-11-18)
+
+
+### Bug Fixes
+
+* **deps:** update spacecat-shared-data-access to 7.2.1 ([#563](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/563)) ([a9827e2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a9827e2e0eb01d0f122c0eaa785b3b593734d492)), closes [Adobe-AEM-Sites/spacecat-shared#105](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/105) [Hi#level](https://github.com/Hi/issues/level) [Adobe-AEM-Sites/spacecat-shared#93](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/93) [Adobe-AEM-Sites/spacecat-shared#102](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/102) [Adobe-AEM-Sites/spacecat-shared#105](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/105) [Adobe-AEM-Sites/spacecat-shared#105](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/105) [#105](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/105)
+* **geo-experiments:** report review follow-ups (LLMO-9751) ([#561](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/561)) ([bc80c89](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/bc80c891a65701c2b2869d1afeb53c0941d8a8b3)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.971.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.970.0...v1.971.0) (2026-11-18)
 
 
