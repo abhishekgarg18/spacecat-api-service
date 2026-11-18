@@ -1,3 +1,10 @@
+# [1.974.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.973.1...v1.974.0) (2026-11-18)
+
+
+### Features
+
+* **brands:** Brand Context text source (approved.source) | LLMO-10176 ([#566](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/566)) ([fc29b28](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fc29b28aa6bda7501f05bcb5947153e84b7f23b4)), closes [Adobe-AEM-Sites/mysticat-data-service#327](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/327)
+
 ## [1.973.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.973.0...v1.973.1) (2026-11-18)
 
 
