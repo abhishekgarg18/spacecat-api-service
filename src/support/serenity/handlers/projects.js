@@ -275,16 +275,17 @@ export async function findLiveProjectRows(postgrestClient, brandId, semrushProje
  * @param {any} postgrestClient
  * @param {string} brandId
  * @param {any} [log]
+ * @param {{strict?: boolean}} [options] - Require a complete counted inventory for v2.
  * @returns {Promise<ProjectRow[]>}
  */
-export async function listLiveProjectRows(postgrestClient, brandId, log) {
-  const { data, error } = await postgrestClient.from('brand_to_semrush_projects')
-    .select(ROW_COLUMNS)
+export async function listLiveProjectRows(postgrestClient, brandId, log, { strict = false } = {}) {
+  const { data, error, count } = await postgrestClient.from('brand_to_semrush_projects')
+    .select(ROW_COLUMNS, strict ? { count: 'exact' } : undefined)
     .eq('brand_id', brandId)
     .is('deleted_at', null)
     .order('created_at', { ascending: true })
     .order('semrush_project_id', { ascending: true });
-  if (error) {
+  if (error || (strict && (!Array.isArray(data) || count !== data.length))) {
     throw storageUnavailable('listLiveProjectRows', error, log);
   }
   return Array.isArray(data) ? data : [];

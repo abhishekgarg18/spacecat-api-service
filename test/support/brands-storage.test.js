@@ -9429,6 +9429,80 @@ describe('brands-storage', () => {
         expect(client.from).not.to.have.been.called;
       });
 
+      it('recovers pointerless v2 state from current owned live project workspaces', async () => {
+        const workspaceId = '22222222-2222-4222-8222-222222222222';
+        const projectId = '33333333-3333-4333-8333-333333333333';
+        const client = createCapturingClient({
+          brands: {
+            data: makeBrandRow({ semrush_sub_workspace_id: null, updated_at: 'writer-token' }),
+          },
+          brand_to_semrush_projects: {
+            data: [{
+              brand_id: BRAND_ID, semrush_workspace_id: workspaceId, semrush_project_id: projectId,
+            }],
+            count: 1,
+          },
+        });
+        const result = await getBrandCompetitorRecoveryState({
+          organizationId: ORG_ID,
+          brandId: BRAND_ID,
+          semrushSubWorkspaceId: null,
+          serenityV2: true,
+          postgrestClient: client,
+          expectedUpdatedAt: 'writer-token',
+        });
+        expect(result.projectGroups.get(workspaceId)[0].semrush_project_id).to.equal(projectId);
+        expect(client.capturedCalls.eq.some(({ col }) => col === 'semrush_sub_workspace_id'))
+          .to.equal(false);
+        expect(client.capturedCalls.eq).to.deep.include({
+          table: 'brands', col: 'updated_at', val: 'writer-token',
+        });
+        expect(client.capturedCalls.update).to.deep.equal([]);
+      });
+
+      it('preserves confirmed-empty v2 recovery state without requiring a workspace pointer', async () => {
+        const client = createCapturingClient({
+          brands: { data: makeBrandRow({ semrush_sub_workspace_id: null }) },
+          brand_to_semrush_projects: { data: [], count: 0 },
+        });
+        const result = await getBrandCompetitorRecoveryState({
+          organizationId: ORG_ID, brandId: BRAND_ID, serenityV2: true, postgrestClient: client,
+        });
+        expect(result.projectGroups).to.be.instanceOf(Map);
+        expect(result.projectGroups.size).to.equal(0);
+      });
+
+      it('preserves inactive v2 lifecycle state without reading project inventory', async () => {
+        const client = createCapturingClient({
+          brands: { data: makeBrandRow({ status: 'ignored', semrush_sub_workspace_id: null }) },
+        });
+        const result = await getBrandCompetitorRecoveryState({
+          organizationId: ORG_ID, brandId: BRAND_ID, serenityV2: true, postgrestClient: client,
+        });
+        expect(result.status).to.equal('ignored');
+        expect(client.capturedCalls.eq).not.to.deep.include({
+          table: 'brands', col: 'status', val: 'active',
+        });
+        expect(client.capturedCalls.select.map((call) => call.table)).to.deep.equal(['brands']);
+      });
+
+      it('refuses malformed and unreadable v2 recovery inventories', async () => {
+        for (const inventory of [
+          { data: null, count: null },
+          { data: [], count: 1 }, { data: [{ brand_id: 'foreign' }], count: 1 },
+        ]) {
+          const client = createCapturingClient({
+            brands: { data: makeBrandRow({ semrush_sub_workspace_id: null }) },
+            brand_to_semrush_projects: inventory,
+          });
+          const pending = getBrandCompetitorRecoveryState({
+            organizationId: ORG_ID, brandId: BRAND_ID, serenityV2: true, postgrestClient: client,
+          });
+          // eslint-disable-next-line no-await-in-loop
+          await expect(pending).to.be.rejected;
+        }
+      });
+
       [
         ['org release', [{ brand_id: null, flag_value: true }], true],
         ['brand override', [

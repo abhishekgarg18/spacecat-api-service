@@ -17,6 +17,7 @@ import { ErrorWithStatusCode } from '../utils.js';
 import { isSemrushTransportError, unwrapTransportCause } from './errors.js';
 
 const PROJECT_CONFIGURATION_PATH = /\/v2\/orgs\/[^/]+\/brands\/[^/]+\/serenity\/projects\/([^/]+)\/configuration\/?$/;
+const BRAND_MARKETS_PATH = /\/v2\/orgs\/[^/]+\/brands\/[^/]+\/markets\/?$/;
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {{ getBrandId: () => string, getSemrushProjectId: () => string,
@@ -347,16 +348,20 @@ export function projectReadWorkspaceError(e) {
 }
 
 /**
- * Covers authentication/FACS short-circuits without changing legacy response caching.
+ * Covers project configuration and identity discovery, including auth/FACS short-circuits.
+ * Default markets and other legacy responses retain their caching behavior.
  *
  * @param {(request: Request, context: object) => Promise<Response>} fn
  */
 export function projectConfigurationNoStore(fn) {
   return async (request, context) => {
     const response = await fn(request, context);
-    if (request?.method === 'GET'
-      && PROJECT_CONFIGURATION_PATH.test(new URL(request.url).pathname)) {
-      response.headers.set('cache-control', 'no-store');
+    if (request?.method === 'GET') {
+      const url = new URL(request.url);
+      if (PROJECT_CONFIGURATION_PATH.test(url.pathname)
+        || (BRAND_MARKETS_PATH.test(url.pathname) && url.searchParams.has('projection'))) {
+        response.headers.set('cache-control', 'no-store');
+      }
     }
     return response;
   };

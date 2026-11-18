@@ -12,9 +12,68 @@
 
 // @ts-check
 
-import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
+import { ErrorWithStatusCode } from '../utils.js';
 import { marketForGeoTargetId } from './locations.js';
+import { groupLiveBrandProjectRows, readLiveBrandProjectRows } from './project-workspace.js';
+
+/**
+ * Stored identity discovery only; vendor membership and operation authority are separate.
+ * @param {object} postgrestClient
+ * @param {{brandId: string, organizationId: string, rootWorkspaceId: string|null,
+ * serenityV2: boolean}} options
+ * @returns {Promise<{projects: Array<{semrushProjectId: string, semrushWorkspaceId: string}>}>}
+ */
+export async function readBrandProjectIdentities(postgrestClient, {
+  brandId, organizationId, rootWorkspaceId, serenityV2,
+}) {
+  const rows = await readLiveBrandProjectRows(postgrestClient, brandId);
+  if (rows.length === 0) {
+    return { projects: [] };
+  }
+  if (typeof rootWorkspaceId !== 'string' || !isValidUUID(rootWorkspaceId)) {
+    throw new ErrorWithStatusCode('Organization workspace configuration is unavailable', 503);
+  }
+
+  let projectRows = rows;
+  if (!serenityV2) {
+    let result;
+    try {
+      result = await postgrestClient.from('brands')
+        .select('id,organization_id,semrush_sub_workspace_id')
+        .eq('id', brandId)
+        .eq('organization_id', organizationId)
+        .maybeSingle();
+    } catch {
+      throw new ErrorWithStatusCode('Brand workspace storage is unavailable', 503);
+    }
+    if (result?.error) {
+      throw new ErrorWithStatusCode('Brand workspace storage is unavailable', 503);
+    }
+    const brand = result?.data;
+    if (!isValidUUID(brand?.id) || !isValidUUID(brand?.organization_id)
+      || brand.id.toLowerCase() !== brandId.toLowerCase()
+      || brand.organization_id.toLowerCase() !== organizationId.toLowerCase()
+      || !isValidUUID(brand?.semrush_sub_workspace_id)) {
+      throw new ErrorWithStatusCode('Brand workspace identity is unavailable', 409);
+    }
+    projectRows = rows.map((row) => ({
+      ...row, semrush_workspace_id: brand.semrush_sub_workspace_id,
+    }));
+  }
+
+  const groups = groupLiveBrandProjectRows(projectRows, brandId);
+  if (groups.has(rootWorkspaceId.toLowerCase())) {
+    throw new ErrorWithStatusCode('Project workspace must not be the organization root', 409);
+  }
+  const projects = [...groups].flatMap(([semrushWorkspaceId, group]) => group.map((row) => ({
+    semrushProjectId: row.semrush_project_id.toLowerCase(),
+    semrushWorkspaceId,
+  })));
+  projects.sort((a, b) => a.semrushProjectId.localeCompare(b.semrushProjectId));
+  return { projects };
+}
 
 /**
  * Builds the response body for the S2S "brand's Serenity markets" endpoint

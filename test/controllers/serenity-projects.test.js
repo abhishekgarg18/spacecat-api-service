@@ -324,12 +324,106 @@ describe('SerenityController — project routes (WP 1)', function suite() {
 
   const queueRows = (...results) => {
     tables.brand_to_semrush_projects.push(...results.map((data) => (
-      data instanceof Error ? { data: null, error: { code: 'x' } } : { data, error: null })));
+      data instanceof Error ? { data: null, error: { code: 'x' } }
+        : { data, count: data?.length, error: null })));
   };
 
   const updates = () => calls.filter(({ ops }) => ops.some(([name]) => name === 'update'));
 
   describe('E1 GET /projects', () => {
+    it('lists pointerless v2 bindings across shared workspaces without exposing sibling projects', async () => {
+      const secondWorkspace = '88888888-3333-4444-5555-666666666666';
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      stubs.resolveBrandWorkspace.rejects(new Error('Brand pointer must not be read'));
+      queueRows([projectRow(), projectRow({
+        semrush_project_id: OTHER_PROJECT, semrush_workspace_id: secondWorkspace,
+      })]);
+      stubs.transport.listProjects.withArgs(WORKSPACE).resolves({
+        items: [semrushProject(), semrushProject({ id: 'sibling-project' })], total: 2,
+      });
+      stubs.transport.listProjects.withArgs(secondWorkspace).resolves({
+        items: [semrushProject({ id: OTHER_PROJECT, name: 'Second' })], total: 1,
+      });
+      const context = ctx();
+      const response = await controllerFor(context).listProjects(context);
+      expect(response.status).to.equal(200);
+      const { items } = await body(response);
+      expect(items.map((item) => [item.semrushProjectId, item.semrushWorkspaceId]))
+        .to.deep.equal([[PROJECT, WORKSPACE], [OTHER_PROJECT, secondWorkspace]]);
+      expect(items.every((item) => item.brandId === BRAND && item.capabilities.canEdit)).to.equal(true);
+      expect(stubs.validateProjectWorkspace).to.have.been.calledTwice;
+      expect(stubs.resolveBrandWorkspace).not.to.have.been.called;
+    });
+
+    it('confirms an empty v2 inventory only after a successful complete storage read', async () => {
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      queueRows([]);
+      const context = ctx();
+      expect(await body(await controllerFor(context).listProjects(context))).to.deep.equal({ items: [] });
+      expect(stubs.transport.listProjects).not.to.have.been.called;
+      for (const result of [{ data: null }, { data: [], count: 1 }, { data: [], error: { code: 'x' } }]) {
+        tables.brand_to_semrush_projects.push(result);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await controllerFor(context).listProjects(context)).status).to.equal(503);
+      }
+    });
+
+    it('fails closed on malformed, foreign or tombstoned v2 mapping responses before vendor listing', async () => {
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      const context = ctx();
+      for (const overrides of [
+        { semrush_workspace_id: null }, { semrush_project_id: 'bad' },
+        { brand_id: OTHER_BRAND }, { deleted_at: '2026-01-01' },
+      ]) {
+        queueRows([projectRow(overrides)]);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await controllerFor(context).listProjects(context)).status).to.equal(409);
+      }
+      expect(stubs.transport.listProjects).not.to.have.been.called;
+    });
+
+    it('omits caller refusals but preserves scope and availability errors for the v2 list', async () => {
+      const context = ctx();
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      for (const status of [409, 403, 404, 503]) {
+        queueRows([projectRow()]);
+        stubs.validateProjectWorkspace.rejects(new ErrorWithStatusCode('Not eligible', status));
+        // eslint-disable-next-line no-await-in-loop
+        const response = await controllerFor(context).listProjects(context);
+        expect(response.status).to.equal(status === 403 || status === 404 ? 200 : status);
+        if (status === 403 || status === 404) {
+          // eslint-disable-next-line no-await-in-loop
+          expect(await body(response)).to.deep.equal({ items: [] });
+        }
+      }
+      stubs.isSerenityV2ActiveForOrg.rejects(new ErrorWithStatusCode('Model unavailable', 503));
+      expect((await controllerFor(context).listProjects(context)).status).to.equal(503);
+      expect(stubs.transport.listProjects).not.to.have.been.called;
+    });
+
+    it('rejects root-bound mappings before caller visibility can hide them', async () => {
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      stubs.validateProjectWorkspace.rejects(new ErrorWithStatusCode('Not accessible', 403));
+      queueRows([projectRow()]);
+      const context = ctx({ organization: { getSemrushWorkspaceId: () => WORKSPACE } });
+      expect((await controllerFor(context).listProjects(context)).status).to.equal(409);
+      expect(stubs.validateProjectWorkspace).not.to.have.been.called;
+      expect(stubs.transport.listProjects).not.to.have.been.called;
+    });
+
+    it('omits absent vendor projects without hiding a failed vendor read', async () => {
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      const context = ctx();
+      queueRows([projectRow()]);
+      stubs.transport.listProjects.resolves({ items: [], total: 0 });
+      const response = await controllerFor(context).listProjects(context);
+      expect(response.status).to.equal(200);
+      expect(await body(response)).to.deep.equal({ items: [] });
+      queueRows([projectRow()]);
+      stubs.transport.listProjects.rejects(new ErrorWithStatusCode('Vendor unavailable', 503));
+      expect((await controllerFor(context).listProjects(context)).status).to.equal(503);
+    });
+
     it('lists the brand projects with Semrush data, capabilities and the default', async () => {
       queueRows([projectRow(), projectRow({ semrush_project_id: OTHER_PROJECT })]);
       const context = ctx();

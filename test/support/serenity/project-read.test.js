@@ -376,4 +376,23 @@ describe('exact project configuration reader', () => {
     expect(responses.map((response) => response.headers.get('cache-control')))
       .to.deep.equal(['no-store', 'private, max-age=10', 'private, max-age=10']);
   });
+
+  it('does not store projection successes or early errors, leaving default markets caching alone', async () => {
+    const markets = `/v2/orgs/${TARGET.organizationId}/brands/${TARGET.brandId}/markets`;
+    const cases = [
+      { suffix: '?projection=projects', status: 200, expected: 'no-store' },
+      { suffix: '?projection=projects', status: 403, expected: 'no-store' },
+      { suffix: '?projection=invalid', status: 400, expected: 'no-store' },
+      { suffix: '?projection=projects', status: 503, expected: 'no-store' },
+      { suffix: '', status: 200, expected: 'private, max-age=10' },
+    ];
+    await Promise.all(cases.map(async ({ suffix, status, expected }) => {
+      const wrapped = projectConfigurationNoStore(async () => new Response('{}', {
+        status, headers: { 'cache-control': 'private, max-age=10' },
+      }));
+      const response = await wrapped(new Request(`https://api.example.invalid${markets}${suffix}`), {});
+      expect(response.status).to.equal(status);
+      expect(response.headers.get('cache-control')).to.equal(expected);
+    }));
+  });
 });

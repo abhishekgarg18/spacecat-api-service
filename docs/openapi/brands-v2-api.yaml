@@ -611,9 +611,22 @@ v2-brand-for-org:
             competitor baseline and binding only in memory and attempts bounded
             best-effort benchmark synchronization from current writer-active
             competitors, not the failed request's desired state. The original
-            binding, active brand lifecycle, writer-snapshot release eligibility
-            and current parent token must still be eligible; project and own-URL
-            context are refreshed. Eligibility is checked through non-mutating
+            binding for v1, active brand lifecycle, writer-snapshot release
+            eligibility and current parent token must still be eligible; project
+            and own-URL context are refreshed. For `serenity_v2`, recovery ignores
+            the brand pointer and uses the complete current live brand-owned
+            project/workspace set. It validates each non-root workspace's
+            organization ancestry and caller access, retains only mapped project
+            identities from shared-workspace inventories, reserves the owned
+            project domains across all workspaces against competitor self-reference,
+            and applies only the edit's competitor delta to preserve each project's
+            selected competitor subset. It rechecks the mode,
+            live binding set, release and writer token before each workspace's
+            writes. A confirmed-empty v2 inventory or an inactive brand requires
+            no external synchronization and returns `semrushSyncPending: false`.
+            A missing, changed, malformed or unreadable recovery snapshot
+            leaves synchronization pending. Organization ancestry, lifecycle
+            and binding eligibility are checked through non-mutating
             primary reads; repair does not rotate another save's `updatedAt` token.
             Unsupported primary routing fails closed as incomplete synchronization.
             The final writer guard and HTTP 409 remain even
@@ -783,7 +796,7 @@ v2-brand-markets-for-org:
     tags:
       - brands
       - customer-config
-    summary: List a brand's markets (v2)
+    summary: List a brand's markets or project identities
     description: |
       Returns the brand's configured markets, derived from its
       `BrandSemrushProject` rows, as whole-country
@@ -800,27 +813,102 @@ v2-brand-markets-for-org:
       has no ISO 3166-1 alpha-2 region to report and is omitted from
       `markets` rather than mislabeled. A row with a blank `languageCode` is
       omitted for the same reason.
+
+      With `projection=projects`, returns only
+      `{projects: [{semrushProjectId, semrushWorkspaceId}]}` in both organization
+      modes. The actual `LLMO/serenity_v2` organization flag selects the workspace
+      source; the URL version does not. V2 uses each live mapping's workspace.
+      V1 uses the current organization-owned brand's non-root workspace binding,
+      not mapping-row workspace routing. No brand pointer or organization-root
+      fallback is allowed for v2; a missing required v1 binding is an explicit error.
+
+      This projection retains every live mapped project regardless of geography or
+      language metadata, ordered by normalized project UUID. It returns the complete
+      counted inventory or an error; there is no pagination or successful partial
+      response. A confirmed zero-row inventory returns `{projects: []}` without
+      inventing a binding. Invalid, duplicate, foreign-owned or root identities are
+      rejected. Soft-deleted rows are excluded.
+
+      Both projections use the existing tenant and brand authorization. Project
+      identity discovery has no vendor authentication, vendor call or Serenity
+      release dependency. It always reads the organization/root, mode, owner,
+      required brand binding and complete inventory through canonical writer
+      routing, bypassing the mode cache. No consistency query parameter is needed.
+      Unsupported writer routing fails closed without a reader fallback.
+      Brand ownership lookup returns 404 only for a confirmed absent brand;
+      failed queries or malformed ownership results return 503.
+      Projection responses, including authentication and validation errors, carry
+      `Cache-Control: no-store`; default markets caching is unchanged.
+      These are current writer reads, not a transactionally frozen snapshot or an
+      atomic guarantee against a later binding change.
+      A returned `semrushWorkspaceId` is stored identity only and grants no
+      permission to operate on that workspace. Stored identities do not certify
+      current vendor descendancy, reachability or binding eligibility.
+      Vendor-backed project reads and operation authorization remain separate.
     operationId: listBrandMarketsForOrg
     security:
       - session_token: []
       - api_key: []
+    parameters:
+      - name: projection
+        in: query
+        required: false
+        description: |
+          Omit for the country-only markets response. Supply exactly once as
+          `projects` for the stored project/workspace identity response in either
+          organization mode. Unknown, empty or repeated values are rejected.
+        schema:
+          type: string
+          enum: [projects]
     responses:
       '200':
-        description: Brand markets retrieved successfully
+        description: Complete project identity inventory or default country-only markets response
         content:
           application/json:
             schema:
-              $ref: './schemas.yaml#/BrandMarketsResponse'
+              oneOf:
+                - $ref: './schemas.yaml#/BrandMarketsResponse'
+                - $ref: './schemas.yaml#/BrandProjectIdentitiesResponse'
       '400':
         $ref: './responses.yaml#/400'
       '403':
         description: User does not have access to this organization
       '404':
-        description: Organization or brand not found
+        description: |
+          Organization or brand not found. The project projection reports a
+          missing brand only after a successful organization-scoped ownership read.
+      '409':
+        description: |
+          Project projection only: a live identity is malformed, duplicated,
+          foreign-owned or rooted at the organization workspace, or the required
+          v1 brand binding is missing or invalid.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
       '500':
         $ref: './responses.yaml#/500'
       '503':
-        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+        description: |
+          PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required).
+          For the project projection, also returned when brand ownership acquisition
+          fails or returns malformed data, when the organization mode,
+          required root configuration or storage cannot be read, or the exact
+          inventory count is absent or differs from the returned rows. These
+          failures never become a successful empty or partial project response.
+          Failed or malformed ownership acquisition reports
+          "Brand ownership storage is unavailable";
+          Incomplete inventory reports "Project workspace inventory is incomplete";
+          unreadable inventory reports "Project workspace storage is unavailable";
+          unreadable root configuration reports
+          "Organization workspace configuration is unavailable";
+          unreadable v1 binding storage reports "Brand workspace storage is unavailable";
+          an unreadable mode reports
+          "Unable to determine the organization workspace model".
 
 v2-brand-context-for-org:
   parameters:

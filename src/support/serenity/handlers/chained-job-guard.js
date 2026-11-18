@@ -15,6 +15,9 @@
 import { getBrandProvisioningState } from '../../brands-storage.js';
 import { retryableJobError } from '../async-job-runner.js';
 import { recordProvisioningGuardUnreadable } from '../provisioning-metrics.js';
+import { isSerenityV2ActiveForOrg } from '../serenity-active.js';
+import { ACTIVATE_MARKETS_JOB_TYPE } from '../job-types.js';
+import { readLiveBrandProjectGroups, validateProjectWorkspace } from '../project-workspace.js';
 
 /** Unreadable-state redeliveries tolerated before the chained job goes terminal FAILED. */
 export const MAX_GUARD_READ_FAILURES = 5;
@@ -39,10 +42,9 @@ const GUARD_READ_FAILURES_KEY = 'guardReadFailures';
  * The chained handlers cannot rely on the orchestration to catch this: they pass
  * `preResolvedWorkspaceId`, which makes `ensureSubworkspace` skip its own pointer read entirely.
  *
- * Deliberately compares against the CANONICAL pointer rather than the provisioning status: by the
- * time the chain runs, the attempt is legitimately no longer `pending` (it was promoted), so
- * status tells us nothing here. The pointer is the fact that matters — it is what deactivate
- * clears and what a re-provision replaces.
+ * V1 compares the canonical pointer. V2 rechecks current live project bindings instead;
+ * a queued workspace is never a first-project provisioning grant. Legacy activation jobs are
+ * superseded in v2: their locale-based payload can create or revive projects, not target live IDs.
  *
  * @param {object} params
  * @param {string} params.brandId
@@ -51,19 +53,68 @@ const GUARD_READ_FAILURES_KEY = 'guardReadFailures';
  *   another org is never touched.
  * @param {object} params.postgrestClient
  * @param {object} [params.log]
+ * @param {object} [params.context] - Worker context for the current organization model.
+ * @param {() => import('../rest-transport.js').SerenityTransport} [params.getTransport]
  * @param {string} params.jobName - for the stand-down log.
+ * @param {string} [params.jobType] - identifies legacy activation, which cannot continue in v2.
  * @param {{ getMetadata: Function, setMetadata: Function, save: Function }} [params.job] - the
  *   running job; when given, consecutive unreadable-state failures are counted on its metadata
  *   and the job fails terminally after {@link MAX_GUARD_READ_FAILURES} instead of redelivering
  *   forever.
- * @returns {Promise<{ok: true} | {ok: false, reason: string}>} `ok: false` means stand down.
+ * @returns {Promise<{ok: true, serenityV2?: boolean, projectIds?: string[],
+ * organization?: any} | {ok: false, reason: string}>} `ok: false` means stand down.
  */
 export async function assertChainedJobStillApplies({
-  brandId, workspaceId, organizationId, postgrestClient, log, jobName, job,
+  brandId, workspaceId, organizationId, postgrestClient, log, jobName, jobType, job, context,
+  getTransport,
 }) {
   let state;
+  /** @type {{ok: true, serenityV2: true, organization: any, projectIds: string[]}
+   * | {ok: false, reason: string} | undefined} */
+  let binding;
   try {
     state = await getBrandProvisioningState(brandId, postgrestClient);
+    if (context && state?.organizationId === organizationId
+      && ['pending', 'active'].includes(state?.status)
+      && await isSerenityV2ActiveForOrg(context, organizationId, log, {
+        bypassCache: true, postgrestClient,
+      })) {
+      if (jobType === ACTIVATE_MARKETS_JOB_TYPE) {
+        log?.info?.(`${jobName}: legacy activation superseded by v2; standing down`, {
+          brandId, jobName, reason: 'legacy-activation-superseded-by-v2',
+        });
+        return { ok: false, reason: 'legacy-activation-superseded-by-v2' };
+      }
+      try {
+        const groups = await readLiveBrandProjectGroups(postgrestClient, brandId);
+        const organization = await context.dataAccess.Organization.findById(organizationId);
+        const transport = getTransport?.();
+        if (!organization || !transport) {
+          throw new Error('Current organization workspace scope is unavailable');
+        }
+        for (const id of groups.keys()) {
+          // eslint-disable-next-line no-await-in-loop
+          await validateProjectWorkspace(organization, id, transport);
+        }
+        const rows = groups.get(workspaceId?.toLowerCase());
+        const selectedProjectId = job?.getMetadata?.()?.projectId;
+        const selectedProjectLive = !selectedProjectId || rows?.some(
+          (row) => row.semrush_project_id.toLowerCase() === String(selectedProjectId).toLowerCase(),
+        );
+        binding = rows && selectedProjectLive ? {
+          ok: true,
+          serenityV2: true,
+          organization,
+          projectIds: rows.map((row) => row.semrush_project_id.toLowerCase()),
+        } : { ok: false, reason: 'project-binding-no-longer-eligible' };
+      } catch (error) {
+        if ([400, 403, 404, 409].includes(error.status)) {
+          binding = { ok: false, reason: 'project-binding-no-longer-eligible' };
+        } else {
+          throw error;
+        }
+      }
+    }
   } catch (error) {
     // Fail CLOSED: acting on an unreadable state could publish billable projects for a brand that
     // was deactivated or deleted meanwhile. Retry once the read recovers, but only a bounded
@@ -114,6 +165,9 @@ export async function assertChainedJobStillApplies({
       brandId, brandStatus: state.status,
     });
     return { ok: false, reason: 'brand-not-live' };
+  }
+  if (binding) {
+    return binding;
   }
   if (state.semrushSubWorkspaceId !== workspaceId) {
     log?.info?.(`${jobName}: brand is no longer bound to this workspace; standing down without touching Semrush`, {

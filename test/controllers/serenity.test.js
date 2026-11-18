@@ -4450,6 +4450,19 @@ describe('SerenityController', () => {
 
     afterEach(() => sandbox.restore());
 
+    it('refuses a cached v1 listing when the current mode is unreadable', async () => {
+      isSerenityV2ActiveStub.callsFake(async (_ctx, _org, _log, options) => {
+        if (options?.bypassCache) {
+          throw new ErrorWithStatusCode('Current mode is unreadable', 503);
+        }
+        return false;
+      });
+      const response = await SerenityController(ctx, log, {}).listProjects(ctx);
+      expect(response.status).to.equal(503);
+      expect((await readBody(response)).message).to.equal('Current mode is unreadable');
+      expect(listProjects).not.to.have.been.called;
+    });
+
     it('clears a multi-workspace brand default without selecting a workspace or exchanging a token', async () => {
       ctx.data = { geoTargetId: null, languageCode: null };
       ctx.pathInfo.headers = {};

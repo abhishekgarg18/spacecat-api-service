@@ -17,6 +17,7 @@ import { ErrorWithStatusCode } from './utils.js';
 import { ERROR_CODES } from './serenity/errors.js';
 import { SERENITY_BRAND_SITE_TYPE } from './serenity/site-linkage.js';
 import { normalizeBrandName } from './normalize-brand-name.js';
+import { readLiveBrandProjectGroups } from './serenity/project-workspace.js';
 import {
   BRAND_GUIDANCE_MAX_LENGTH,
   codePointLength,
@@ -1824,8 +1825,9 @@ async function reconcileCompetitors(brandId, organizationId, competitors, existi
 
 export async function getBrandCompetitorRecoveryState({
   organizationId, brandId, semrushSubWorkspaceId, postgrestClient, expectedUpdatedAt = undefined,
+  serenityV2 = false,
 }) {
-  if (!hasText(semrushSubWorkspaceId)) {
+  if (!serenityV2 && !hasText(semrushSubWorkspaceId)) {
     return null;
   }
   // The caller supplies a primary-only reader. Eligibility must not rotate a
@@ -1836,10 +1838,14 @@ export async function getBrandCompetitorRecoveryState({
       + 'feature_flags!feature_flags_organization_id_fkey(*))',
     )
     .eq('organization_id', organizationId).eq('id', brandId)
-    .eq('status', 'active')
-    .eq('semrush_sub_workspace_id', semrushSubWorkspaceId)
     .eq('recoveryOrganization.feature_flags.product', SERENITY_FEATURE_FLAG_PRODUCT)
     .eq('recoveryOrganization.feature_flags.flag_name', SERENITY_FEATURE_FLAG_NAME);
+  if (!serenityV2 || expectedUpdatedAt) {
+    query = query.eq('status', 'active');
+  }
+  if (!serenityV2) {
+    query = query.eq('semrush_sub_workspace_id', semrushSubWorkspaceId);
+  }
   if (expectedUpdatedAt) {
     query = query.eq('updated_at', expectedUpdatedAt);
   }
@@ -1851,11 +1857,17 @@ export async function getBrandCompetitorRecoveryState({
     return null;
   }
   const flags = data.recoveryOrganization?.feature_flags ?? [];
-  return withSerenityState(mapDbBrandToV2(data), {
+  const state = withSerenityState(mapDbBrandToV2(data), {
     orgRow: flags.find((row) => (row.brand_id ?? null) === null) ?? null,
     brandRows: new Map(flags.filter((row) => row.brand_id != null)
       .map((row) => [row.brand_id, row])),
   });
+  if (serenityV2) {
+    const projectGroups = state.status === 'active'
+      ? await readLiveBrandProjectGroups(postgrestClient, brandId) : new Map();
+    return { ...state, projectGroups };
+  }
+  return state;
 }
 
 /**

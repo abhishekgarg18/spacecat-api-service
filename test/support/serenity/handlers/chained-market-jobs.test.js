@@ -14,6 +14,8 @@ import { use, expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { assertChainedJobStillApplies } from '../../../../src/support/serenity/handlers/chained-job-guard.js';
+import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
 
 use(sinonChai);
 
@@ -84,6 +86,7 @@ JOBS.forEach((spec) => {
     });
 
     beforeEach(() => {
+      clearSerenityFlagCache();
       transport = { name: 'transport' };
       transportStub.reset();
       transportStub.returns(transport);
@@ -129,6 +132,7 @@ JOBS.forEach((spec) => {
         workspaceId: 'ws-1',
         postgrestClient: { pg: true },
         jobName: spec.jobName,
+        jobType: spec.type,
       }));
       expect(transportStub).to.have.been.calledOnceWith({ env: context.env, imsToken: 'access-tok' });
       const args = runStub.firstCall.args[0];
@@ -150,6 +154,63 @@ JOBS.forEach((spec) => {
       });
       expect(runStub).to.not.have.been.called;
       expect(transportStub).to.not.have.been.called;
+    });
+
+    it('supersedes a real markets-only activation after a v2 flip without executing writes', async () => {
+      const brandId = '55555555-5555-4555-8555-555555555555';
+      const workspaceId = '22222222-2222-4222-8222-222222222222';
+      const parentWorkspaceId = '11111111-1111-4111-8111-111111111111';
+      const upsert = sinon.stub().throws(new Error('Mapping writes must not run'));
+      const rows = [{
+        brand_id: brandId,
+        semrush_workspace_id: workspaceId,
+        semrush_project_id: '44444444-4444-4444-8444-444444444444',
+        semrush_location_id: 2840,
+        language: 'en',
+      }];
+      const client = {
+        from(table) {
+          return {
+            select() { return this; },
+            eq() { return this; },
+            is() { return this; },
+            upsert,
+            maybeSingle: async () => ({
+              data: {
+                id: brandId, organization_id: 'org-1', status: 'active', semrush_sub_workspace_id: workspaceId,
+              },
+            }),
+            then: (resolve, reject) => Promise.resolve(table === 'feature_flags'
+              ? { data: [{ brand_id: null, flag_value: true }], error: null }
+              : { data: rows, count: rows.length, error: null }).then(resolve, reject),
+          };
+        },
+      };
+      context.dataAccess.services.postgrestClient = client;
+      context.dataAccess.Organization = {
+        findById: sinon.stub().resolves({ getSemrushWorkspaceId: () => parentWorkspaceId }),
+      };
+      guardStub.callsFake(assertChainedJobStillApplies);
+      transport.createProject = sinon.stub();
+      transport.listWorkspaceFamily = sinon.stub().resolves([
+        { id: parentWorkspaceId, parent_id: null },
+        { id: workspaceId, parent_id: parentWorkspaceId, title: 'Current workspace' },
+      ]);
+      transport.getWorkspaceRole = sinon.stub().resolves({ role: 'editor' });
+      const result = await call(makeMetadata({
+        brandId,
+        workspaceId,
+        parentWorkspaceId,
+        requestBody: { markets: [{ market: 'DE', languageCode: 'de' }] },
+      }));
+      expect(result).to.deep.equal({
+        status: 207, body: { brandId, status: 'superseded', markets: [] },
+      });
+      expect(runStub).not.to.have.been.called;
+      expect(upsert).not.to.have.been.called;
+      expect(transport.createProject).not.to.have.been.called;
+      expect(transportStub).not.to.have.been.called;
+      expect(enqueueStub).not.to.have.been.called;
     });
 
     it('fails fast, before any work, on incomplete metadata', async () => {

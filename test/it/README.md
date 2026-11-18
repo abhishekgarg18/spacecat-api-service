@@ -76,6 +76,12 @@ prefix; teardown is scoped to the selected Compose project.
 Unset values retain the existing default stack, which must not be used when
 that stack belongs to another run.
 
+The workspace-aware listing cases in `postgres/serenity.test.js` distinguish
+caller-visible vendor results from complete stored identities. Missing vendor
+projects can produce `200 { items: [] }` while `markets?projection=projects`
+still returns their stored mappings. Root bindings remain invalid, and vendor
+unavailability remains an error rather than an empty list.
+
 The `minio` service runs RustFS 1.0.4 with the existing service name, ports and S3
 credentials. Docker selects the native ARM64 or AMD64 variant of its digest-pinned
 multiarchitecture image. The official image is pulled from GHCR using the same

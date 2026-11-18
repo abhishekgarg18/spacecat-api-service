@@ -14,6 +14,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import {
   resolveBrandProjectIds, resolveProjectWorkspaceId, scopeBrandProjectTransport,
+  groupLiveBrandProjectRows, listBoundWorkspaceProjects, readLiveBrandProjectGroups,
   validateProjectWorkspace, resolveCreateProjectWorkspace, recordWorkspaceCreationPnr,
   createProjectWorkspaceError, MULTIPLE_PROJECT_WORKSPACES, isMultipleProjectWorkspacesError,
   parseReportWorkspaceId, reportWorkspaceModelError, resolveBrandReportScope,
@@ -21,6 +22,7 @@ import {
 import { resolveBrandWorkspace, clearBrandWorkspaceCache, clearWorkspaceCache } from '../../../src/support/serenity/workspace-resolver.js';
 import { clearSerenityFlagCache, isSerenityV2ActiveForOrg } from '../../../src/support/serenity/serenity-active.js';
 import { SerenityTransportError } from '../../../src/support/serenity/serenity-transport-error.js';
+import { MAX_PROJECT_PAGES } from '../../../src/support/serenity/resolve-projects.js';
 import { ErrorWithStatusCode } from '../../../src/support/utils.js';
 import { validateQueuedProjectWorkspace } from '../../../src/support/serenity/queued-project-workspace.js';
 
@@ -40,6 +42,67 @@ describe('project workspace resolution', () => {
   let transport;
   let filters;
   let organization;
+
+  it('rejects duplicate or malformed live identities and incomplete storage inventories', async () => {
+    const row = { brand_id: BRAND, semrush_workspace_id: CHILD, semrush_project_id: NESTED };
+    expect(() => groupLiveBrandProjectRows([row, row], BRAND)).to.throw('identity is unavailable');
+    expect(() => groupLiveBrandProjectRows(null, BRAND)).to.throw('storage is unavailable');
+    const query = {
+      select() { return this; },
+      eq() { return this; },
+      is() { return this; },
+      then(resolve) { return Promise.resolve({ data: [], count: 10 }).then(resolve); },
+    };
+    await expect(readLiveBrandProjectGroups({ from: () => query }, BRAND))
+      .to.be.rejectedWith('inventory is incomplete');
+  });
+
+  it('pages a shared workspace, returns only owned IDs and refuses a truncated inventory', async () => {
+    const listProjects = sinon.stub();
+    listProjects.withArgs(CHILD, { page: 1, limit: 100 })
+      .resolves({ items: [{ id: FOREIGN }], total: 2 });
+    listProjects.withArgs(CHILD, { page: 2, limit: 100 })
+      .resolves({ items: [{ id: NESTED }], total: 2 });
+    expect(await listBoundWorkspaceProjects({ listProjects }, CHILD, [NESTED]))
+      .to.deep.equal([{ id: NESTED }]);
+    listProjects.reset();
+    listProjects.resolves({ items: [{ id: NESTED }], total: 2 });
+    await expect(listBoundWorkspaceProjects({ listProjects }, CHILD, [NESTED]))
+      .to.be.rejectedWith('unavailable or incomplete');
+  });
+
+  it('refuses a complete workspace inventory that omits an owned project', async () => {
+    const listProjects = sinon.stub().resolves({ items: [{ id: FOREIGN }], total: 1 });
+    await expect(listBoundWorkspaceProjects({ listProjects }, CHILD, [NESTED]))
+      .to.be.rejectedWith('unavailable or incomplete')
+      .and.eventually.have.property('status', 503);
+    expect(listProjects).to.have.been.calledOnce;
+  });
+
+  [
+    { items: null },
+    { items: [{ id: '' }] },
+    { items: [{ id: NESTED }], total: '1' },
+    { items: [{ id: NESTED }], total: -1 },
+    { items: [{ id: NESTED }], total: 0 },
+  ].forEach((listing) => {
+    it(`refuses malformed or inconsistent workspace inventory ${JSON.stringify(listing)}`, async () => {
+      const listProjects = sinon.stub().resolves(listing);
+      await expect(listBoundWorkspaceProjects({ listProjects }, CHILD, [NESTED]))
+        .to.be.rejectedWith('unavailable or incomplete');
+      expect(listProjects).to.have.been.calledOnce;
+    });
+  });
+
+  it('refuses an inventory that still has more pages at the pagination bound', async () => {
+    const listProjects = sinon.stub().callsFake(async (_workspaceId, { page }) => ({
+      items: [{ id: page === 1 ? NESTED : `project-${page}` }],
+      total: MAX_PROJECT_PAGES + 1,
+    }));
+    await expect(listBoundWorkspaceProjects({ listProjects }, CHILD, [NESTED]))
+      .to.be.rejectedWith('unavailable or incomplete');
+    expect(listProjects).to.have.callCount(MAX_PROJECT_PAGES);
+  });
 
   beforeEach(() => {
     sandbox = sinon.createSandbox();

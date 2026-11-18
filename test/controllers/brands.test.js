@@ -28,6 +28,7 @@ import AccessControlUtil from '../../src/support/access-control-util.js';
 import { deriveIdempotentBrandId } from '../../src/support/brand-idempotency.js';
 import { BRAND_SITE_AMBIGUOUS_MESSAGE, updateBrand as persistBrand } from '../../src/support/brands-storage.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
+import { syncCompetitorBenchmarksAcrossMarkets as realSyncCompetitorBenchmarksAcrossMarkets } from '../../src/support/serenity/competitor-benchmarks.js';
 import { toPublishPendingError } from '../../src/support/serenity/errors.js';
 import * as promptRemovalFeedback from '../../src/support/prompt-removal-feedback.js';
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
@@ -7630,6 +7631,287 @@ describe('Brands Controller', () => {
       brandsController = BrandsController(context, loggerStub, mockEnv);
     });
 
+    describe('projects identity projection', () => {
+      const rootWorkspaceId = '11111111-1111-4111-8111-111111111111';
+      const workspaceId = '22222222-2222-4222-8222-222222222222';
+      const rowWorkspaceId = '33333333-3333-4333-8333-333333333333';
+      const mode = sinon.stub();
+      const writerFactory = sinon.stub();
+      let ProjectionController;
+      let inventory;
+      let query;
+      let request;
+
+      before(async () => {
+        ({ default: ProjectionController } = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/data-access.js': {
+            createWriterDataAccess: writerFactory,
+          },
+          '../../src/support/serenity/serenity-active.js': {
+            isSerenityV2ActiveForOrg: mode,
+          },
+        }));
+      });
+
+      beforeEach(() => {
+        mode.reset();
+        mode.resolves(false);
+        writerFactory.reset();
+        writerFactory.callsFake((ctx) => ctx.dataAccess);
+        inventory = {
+          data: [{
+            brand_id: BRAND_UUID,
+            semrush_project_id: PROJECT_ID,
+            semrush_workspace_id: rowWorkspaceId,
+            deleted_at: null,
+          }],
+          count: 1,
+          error: null,
+        };
+        query = {
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          ilike: sandbox.stub().returnsThis(),
+          is: sandbox.stub().callsFake(async () => inventory),
+          maybeSingle: sandbox.stub().resolves({
+            data: {
+              id: BRAND_UUID,
+              organization_id: ORGANIZATION_ID,
+              semrush_sub_workspace_id: workspaceId,
+            },
+            error: null,
+          }),
+        };
+        mockDataAccess.services.postgrestClient = { from: sandbox.stub().returns(query) };
+        mockDataAccess.Organization.findById.resolves({
+          getId: () => ORGANIZATION_ID,
+          getSemrushWorkspaceId: () => rootWorkspaceId,
+        });
+        brandsController = ProjectionController(context, loggerStub, mockEnv);
+        request = {
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { projection: 'projects' },
+          dataAccess: mockDataAccess,
+        };
+      });
+
+      it('returns the same identity schema using the current v1 binding or v2 row workspace', async () => {
+        for (const serenityV2 of [false, true]) {
+          mode.resolves(serenityV2);
+          // eslint-disable-next-line no-await-in-loop
+          const response = await brandsController.listBrandMarketsForOrg(request);
+          expect(response.status).to.equal(200);
+          // eslint-disable-next-line no-await-in-loop
+          expect(await response.json()).to.deep.equal({
+            projects: [{
+              semrushProjectId: PROJECT_ID,
+              semrushWorkspaceId: serenityV2 ? rowWorkspaceId : workspaceId,
+            }],
+          });
+        }
+        const modeOptions = {
+          bypassCache: true, postgrestClient: mockDataAccess.services.postgrestClient,
+        };
+        expect(mode).to.have.been.calledWith(request, ORGANIZATION_ID, loggerStub, modeOptions);
+        expect(mockDataAccess.BrandSemrushProject.allByBrandId).not.to.have.been.called;
+      });
+
+      it('uses one writer context for organization/root, mode, owner, v1 binding and inventory', async () => {
+        const primaryClient = { from: sandbox.stub().returns(query) };
+        const primaryOrganization = {
+          getId: () => ORGANIZATION_ID,
+          getSemrushWorkspaceId: sandbox.stub().returns(rootWorkspaceId),
+        };
+        const primary = {
+          Organization: { findById: sandbox.stub().resolves(primaryOrganization) },
+          services: { postgrestClient: primaryClient },
+        };
+        writerFactory.returns(primary);
+        mockDataAccess.Organization.findById.rejects(new Error('stale reader must not be used'));
+        mockDataAccess.services.postgrestClient.from.throws(new Error('stale reader must not be used'));
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          projects: [{ semrushProjectId: PROJECT_ID, semrushWorkspaceId: workspaceId }],
+        });
+        expect(writerFactory).to.have.been.calledOnceWith(request, loggerStub);
+        expect(primary.Organization.findById).to.have.been.calledOnceWith(ORGANIZATION_ID);
+        expect(primaryOrganization.getSemrushWorkspaceId).to.have.been.calledOnce;
+        expect(primaryClient.from).to.have.been.calledWith('brands');
+        expect(primaryClient.from).to.have.been.calledWith('brand_to_semrush_projects');
+        expect(mode).to.have.been.calledWith(
+          sinon.match.has('dataAccess', primary),
+          ORGANIZATION_ID,
+          loggerStub,
+          { bypassCache: true, postgrestClient: primaryClient },
+        );
+        expect(mockDataAccess.Organization.findById).not.to.have.been.called;
+        expect(mockDataAccess.services.postgrestClient.from).not.to.have.been.called;
+      });
+
+      it('fails closed without reader fallback when canonical writer routing is unavailable', async () => {
+        writerFactory.throws(new ErrorWithStatusCode('Writer routing unavailable', 503));
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(503);
+        expect(await response.json()).to.have.property('message', 'Writer routing unavailable');
+        expect(mockDataAccess.Organization.findById).not.to.have.been.called;
+        expect(mockDataAccess.services.postgrestClient.from).not.to.have.been.called;
+        expect(mode).not.to.have.been.called;
+      });
+
+      it('returns confirmed empty independently of an absent v1 binding', async () => {
+        inventory = { data: [], count: 0, error: null };
+        query.maybeSingle.resolves({
+          data: {
+            id: BRAND_UUID,
+            organization_id: ORGANIZATION_ID,
+            semrush_sub_workspace_id: null,
+          },
+          error: null,
+        });
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({ projects: [] });
+      });
+
+      it('treats wildcard characters in a projection brand name as literal text', async () => {
+        request.params.brandId = 'Acme_100%\\Brand';
+        query.maybeSingle.callsFake(async () => (
+          query.ilike.calledWith('name', 'Acme\\_100\\%\\\\Brand')
+            ? {
+              data: { id: BRAND_UUID, organization_id: ORGANIZATION_ID }, error: null,
+            }
+            : { data: null, error: { code: 'PGRST116', message: 'multiple rows' } }
+        ));
+        mode.resolves(true);
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          projects: [{ semrushProjectId: PROJECT_ID, semrushWorkspaceId: rowWorkspaceId }],
+        });
+      });
+
+      it('reports a failed projection ownership read as unavailable, not missing', async () => {
+        query.maybeSingle.resolves({
+          data: null,
+          error: { code: '08006', message: 'connection failure' },
+        });
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(503);
+        expect(await response.json()).to.have.property('message', 'Brand ownership storage is unavailable');
+        expect(mockDataAccess.services.postgrestClient.from).to.have.been.calledOnceWith('brands');
+        expect(query.eq).to.have.been.calledWith('organization_id', ORGANIZATION_ID);
+        expect(query.eq).to.have.been.calledWith('id', BRAND_UUID);
+        expect(mode).not.to.have.been.called;
+        expect(query.is).not.to.have.been.called;
+      });
+
+      it('preserves the default markets response for a failed ownership lookup', async () => {
+        delete request.data.projection;
+        query.maybeSingle.resolves({
+          data: null,
+          error: { code: '08006', message: 'connection failure' },
+        });
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(404);
+        expect(writerFactory).not.to.have.been.called;
+        expect(mode).not.to.have.been.called;
+        expect(mockDataAccess.BrandSemrushProject.allByBrandId).not.to.have.been.called;
+      });
+
+      it('returns 404 only after confirming the organization-scoped brand is absent', async () => {
+        query.maybeSingle.resolves({ data: null, error: null });
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(404);
+        expect(query.eq).to.have.been.calledWith('organization_id', ORGANIZATION_ID);
+        expect(query.eq).to.have.been.calledWith('id', BRAND_UUID);
+        expect(mode).not.to.have.been.called;
+        expect(query.is).not.to.have.been.called;
+      });
+
+      it('returns 503 when the ownership query rejects', async () => {
+        query.maybeSingle.rejects(new Error('connection failure'));
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(503);
+        expect(await response.json()).to.have.property('message', 'Brand ownership storage is unavailable');
+        expect(mode).not.to.have.been.called;
+        expect(query.is).not.to.have.been.called;
+      });
+
+      it('rejects malformed or mismatched ownership acquisition before inventory discovery', async () => {
+        for (const ownership of [
+          { data: {}, error: null },
+          { data: { id: 'invalid', organization_id: ORGANIZATION_ID }, error: null },
+          { data: { id: BRAND_UUID, organization_id: rootWorkspaceId }, error: null },
+          { data: { id: rootWorkspaceId, organization_id: ORGANIZATION_ID }, error: null },
+          { data: null },
+        ]) {
+          query.maybeSingle.resolves(ownership);
+          // eslint-disable-next-line no-await-in-loop
+          const response = await brandsController.listBrandMarketsForOrg(request);
+          expect(response.status).to.equal(503);
+        }
+        expect(mode).not.to.have.been.called;
+        expect(query.is).not.to.have.been.called;
+      });
+
+      it('preserves organization-scoped legacy name resolution for project discovery', async () => {
+        request.params.brandId = 'Fixture Brand';
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(200);
+        expect(query.ilike).to.have.been.calledOnceWith('name', 'Fixture Brand');
+        expect(query.eq).to.have.been.calledWith('organization_id', ORGANIZATION_ID);
+      });
+
+      ['', 'markets', ['projects'], null, 1].forEach((projection) => {
+        it(`rejects a malformed or unknown projection: ${JSON.stringify(projection)}`, async () => {
+          request.data.projection = projection;
+          const response = await brandsController.listBrandMarketsForOrg(request);
+          expect(response.status).to.equal(400);
+          expect(mode).not.to.have.been.called;
+          expect(writerFactory).not.to.have.been.called;
+        });
+      });
+
+      it('does not interpret an unreadable mode as v1 or empty', async () => {
+        mode.rejects(new ErrorWithStatusCode('Workspace model unavailable', 503));
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(503);
+        expect(await response.json()).to.have.property('message', 'Workspace model unavailable');
+      });
+
+      it('distinguishes malformed live bindings from failed or truncated inventory', async () => {
+        mode.resolves(true);
+        inventory.data[0].semrush_workspace_id = rootWorkspaceId;
+        expect((await brandsController.listBrandMarketsForOrg(request)).status).to.equal(409);
+        inventory.count = 2;
+        const incomplete = await brandsController.listBrandMarketsForOrg(request);
+        expect(incomplete.status).to.equal(503);
+        expect((await incomplete.json()).message).to.equal('Project workspace inventory is incomplete');
+        inventory = { data: null, error: { message: 'unavailable' }, count: null };
+        const unavailable = await brandsController.listBrandMarketsForOrg(request);
+        expect(unavailable.status).to.equal(503);
+        expect((await unavailable.json()).message).to.equal('Project workspace storage is unavailable');
+      });
+
+      it('does not read the mode or projection inventory for the default response', async () => {
+        delete request.data.projection;
+        mockDataAccess.BrandSemrushProject.allByBrandId.resolves([
+          makeMarketRow({ geoTargetId: 2840, languageCode: 'en' }),
+        ]);
+        const response = await brandsController.listBrandMarketsForOrg(request);
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          markets: [{
+            region: 'US', geoTargetId: 2840, languageCode: 'en', semrushProjectId: PROJECT_ID,
+          }],
+        });
+        expect(mode).not.to.have.been.called;
+        expect(writerFactory).not.to.have.been.called;
+      });
+    });
+
     it('returns 200 with the brand markets for a valid scope', async () => {
       mockDataAccess.BrandSemrushProject.allByBrandId
         .resolves([makeMarketRow({ geoTargetId: 2356, languageCode: 'en' })]);
@@ -14659,6 +14941,7 @@ describe('Brands Controller', () => {
       getBrandCompetitorRecoveryState,
       readSerenityFlagScopes,
       createWriterPostgrestClient = (ctx) => ctx.dataAccess.services.postgrestClient,
+      createWriterDataAccess = () => mockDataAccess,
       // Serenity active for the brand by default so a sync-field edit reaches the
       // re-sync block. The inactive case overrides this to assert the gate rejects.
       // The edit path resolves PER BRAND, so one org can hold a released brand and
@@ -14691,7 +14974,7 @@ describe('Brands Controller', () => {
       }
       const overrides = {
         '../../src/support/brands-storage.js': brandsStorageMock,
-        '../../src/support/data-access.js': { createWriterPostgrestClient },
+        '../../src/support/data-access.js': { createWriterPostgrestClient, createWriterDataAccess },
         '../../src/support/prompts-storage.js': { resolveBrandUuid: sinon.stub().resolves(BRAND_UUID) },
         '../../src/support/serenity/rest-transport.js': { createSerenityTransport },
         '../../src/support/serenity/brand-urls.js': { syncBrandUrlsAcrossMarkets },
@@ -17484,7 +17767,8 @@ describe('Brands Controller', () => {
       async function invoke({
         state, scopes, sync, conflict = true, workspace = 'owned-workspace',
         createWriterPostgrestClient, getIgnoredBrandCompetitors, expectedStatus = 409,
-        isSerenityV2ActiveForOrg, scopeBrandProjectTransport,
+        v2 = false, projectTransport, createWriterDataAccess,
+        mode = sinon.stub().resolves(v2),
       }) {
         const error = Object.assign(new Error('Competitor configuration changed; retry'), {
           code: 'brand_stale_write',
@@ -17498,7 +17782,8 @@ describe('Brands Controller', () => {
           } : {}),
         });
         const projects = [{ id: 'fresh-project', country: 'us' }];
-        const transport = { listProjects: sinon.stub().resolves({ items: projects }) };
+        const transport = projectTransport
+          ?? { listProjects: sinon.stub().resolves({ items: projects }) };
         const update = sinon.stub().rejects(error);
         const controller = await buildUpdateController({
           updateBrand: update,
@@ -17508,10 +17793,10 @@ describe('Brands Controller', () => {
           createSerenityTransport: sinon.stub().returns(transport),
           resolveSemrushImsToken: sinon.stub().resolves('ims-test'),
           syncCompetitorBenchmarksAcrossMarkets: sync,
+          isSerenityV2ActiveForOrg: mode,
           ...(createWriterPostgrestClient ? { createWriterPostgrestClient } : {}),
+          ...(createWriterDataAccess ? { createWriterDataAccess } : {}),
           ...(getIgnoredBrandCompetitors ? { getIgnoredBrandCompetitors } : {}),
-          ...(isSerenityV2ActiveForOrg ? { isSerenityV2ActiveForOrg } : {}),
-          ...(scopeBrandProjectTransport ? { scopeBrandProjectTransport } : {}),
         });
         const response = await controller.updateBrandForOrg({
           ...context,
@@ -17546,29 +17831,284 @@ describe('Brands Controller', () => {
         expect(body).not.to.have.property('competitors');
       });
 
-      it('synchronizes only the brand\'s own projects on serenity_v2 (LLMO-9107 U10)', async () => {
-        const ownProjects = [{ id: 'own-project', country: 'us' }];
-        const scoped = { listProjects: sinon.stub().resolves({ items: ownProjects }) };
-        const scopeBrandProjectTransport = sinon.stub().resolves(scoped);
-        const sync = sinon.stub().resolves({ rejected: [] });
-        const { body, transport } = await invoke({
-          state: sinon.stub().resolves(current),
-          scopes: sinon.stub().resolves(activeScopes),
-          sync,
-          isSerenityV2ActiveForOrg: sinon.stub().resolves(true),
-          scopeBrandProjectTransport,
+      describe('v2 multi-workspace recovery', () => {
+        const root = '11111111-1111-4111-8111-111111111111';
+        const firstWorkspace = '22222222-2222-4222-8222-222222222222';
+        const secondWorkspace = '33333333-3333-4333-8333-333333333333';
+        const firstProject = '44444444-4444-4444-8444-444444444444';
+        const secondProject = '55555555-5555-4555-8555-555555555555';
+        let snapshot;
+        let projectTransport;
+
+        beforeEach(() => {
+          snapshot = {
+            ...current,
+            semrushSubWorkspaceId: null,
+            projectGroups: new Map([
+              [firstWorkspace, [{ semrush_project_id: firstProject }]],
+              [secondWorkspace, [{ semrush_project_id: secondProject }]],
+            ]),
+          };
+          const organization = organizations[0];
+          mockDataAccess.Organization.findById.resolves(new Proxy(organization, {
+            get: (target, key) => (key === 'getSemrushWorkspaceId' ? () => root : target[key]),
+          }));
+          projectTransport = {
+            listWorkspaceFamily: sinon.stub().resolves([
+              { id: root, parent_id: null },
+              { id: firstWorkspace, parent_id: root, title: 'First' },
+              { id: secondWorkspace, parent_id: root, title: 'Second' },
+            ]),
+            getWorkspaceRole: sinon.stub().resolves({ role: 'editor' }),
+            listProjects: sinon.stub().callsFake(async (workspaceId) => ({
+              items: [
+                { id: workspaceId === firstWorkspace ? firstProject : secondProject },
+                { id: 'sibling-project' },
+              ],
+              total: 2,
+            })),
+          };
         });
-        expect(body).to.include({ partialSave: true, semrushSyncPending: false });
-        expect(scopeBrandProjectTransport).to.have.been.calledWith(
-          sinon.match.any,
-          BRAND_UUID,
-          'owned-workspace',
-          transport,
-        );
-        expect(transport.listProjects).to.not.have.been.called;
-        expect(sync.firstCall.args[0]).to.equal(scoped);
-        expect(sync.firstCall.args[5].prefetchedProjects).to.deep.equal(ownProjects);
-        expect(sync.firstCall.args[5].editDelta).to.equal(true);
+
+        ['empty inventory', 'pending', 'ignored', 'deleted'].forEach((scenario) => {
+          it(`reports no pending v2 synchronization for ${scenario}`, async () => {
+            const state = sinon.stub().resolves({
+              ...snapshot,
+              ...(scenario === 'empty inventory'
+                ? { projectGroups: new Map() } : { status: scenario, serenityActive: false }),
+            });
+            const sync = sinon.stub();
+            const { body } = await invoke({
+              state,
+              sync,
+              v2: true,
+              workspace: null,
+              projectTransport,
+              scopes: sinon.stub().resolves(activeScopes),
+            });
+            expect(body).to.include({ partialSave: true, semrushSyncPending: false });
+            expect(state).to.have.been.calledOnce;
+            expect(projectTransport.listWorkspaceFamily).not.to.have.been.called;
+            expect(projectTransport.listProjects).not.to.have.been.called;
+            expect(sync).not.to.have.been.called;
+            expect(loggerStub.error).not.to.have.been.called;
+          });
+        });
+
+        ['missing', 'unreadable', 'missing token'].forEach((scenario) => {
+          it(`keeps v2 recovery pending for a ${scenario} first snapshot`, async () => {
+            const state = sinon.stub().resolves({
+              ...snapshot, updatedAt: undefined, projectGroups: new Map(),
+            });
+            if (scenario === 'missing') {
+              state.resolves(null);
+            }
+            if (scenario === 'unreadable') {
+              state.rejects(new Error('writer unavailable'));
+            }
+            const sync = sinon.stub();
+            const { body } = await invoke({
+              state,
+              sync,
+              v2: true,
+              workspace: null,
+              projectTransport,
+              scopes: sinon.stub().resolves(activeScopes),
+            });
+            expect(body).to.include({ partialSave: true, semrushSyncPending: true });
+            expect(projectTransport.listWorkspaceFamily).not.to.have.been.called;
+            expect(projectTransport.listProjects).not.to.have.been.called;
+            expect(sync).not.to.have.been.called;
+          });
+        });
+
+        it('defers v2 recovery with live projects when the release is disabled', async () => {
+          const sync = sinon.stub();
+          const { body } = await invoke({
+            state: sinon.stub().resolves({ ...snapshot, serenityActive: false }),
+            sync,
+            v2: true,
+            workspace: null,
+            projectTransport,
+            scopes: sinon.stub().resolves(activeScopes),
+          });
+          expect(body).to.include({ partialSave: true, semrushSyncPending: true });
+          expect(projectTransport.listWorkspaceFamily).not.to.have.been.called;
+          expect(projectTransport.listProjects).not.to.have.been.called;
+          expect(sync).not.to.have.been.called;
+        });
+
+        it('reads recovery workspace ancestry through the writer-bound accessor', async () => {
+          const writerFind = sinon.stub().resolves({
+            getSemrushWorkspaceId: () => root,
+          });
+          const createWriterDataAccess = sinon.stub().returns({
+            Organization: { findById: writerFind },
+          });
+          const sync = sinon.stub().resolves({ rejected: [] });
+          const { body } = await invoke({
+            state: sinon.stub().resolves(snapshot),
+            scopes: sinon.stub().resolves(activeScopes),
+            sync,
+            v2: true,
+            workspace: null,
+            projectTransport,
+            createWriterDataAccess,
+          });
+          expect(body.semrushSyncPending).to.equal(false);
+          expect(createWriterDataAccess).to.have.been.calledOnce;
+          expect(writerFind).to.have.been.calledThrice;
+          expect(writerFind.alwaysCalledWithExactly(ORGANIZATION_ID)).to.equal(true);
+        });
+
+        it('synchronizes only the brand\'s own projects on serenity_v2 (LLMO-9107 U10)', async () => {
+          snapshot.semrushSubWorkspaceId = firstWorkspace;
+          snapshot.projectGroups = new Map([
+            [firstWorkspace, [{ semrush_project_id: firstProject }]],
+          ]);
+          const ownProjects = [{ id: firstProject, country: 'us' }];
+          projectTransport.listProjects.resolves({
+            items: [...ownProjects, { id: 'sibling-project' }], total: 2,
+          });
+          const sync = sinon.stub().resolves({ rejected: [] });
+          const { body } = await invoke({
+            state: sinon.stub().resolves(snapshot),
+            scopes: sinon.stub().resolves(activeScopes),
+            sync,
+            v2: true,
+            workspace: firstWorkspace,
+            projectTransport,
+          });
+          expect(body).to.include({ partialSave: true, semrushSyncPending: false });
+          expect(projectTransport.listProjects).to.have.been.calledOnceWith(firstWorkspace);
+          expect(sync).to.have.been.calledOnce;
+          expect(sync.firstCall.args[0]).to.equal(projectTransport);
+          expect(sync.firstCall.args[5].prefetchedProjects).to.deep.equal(ownProjects);
+          expect(sync.firstCall.args[5].editDelta).to.equal(true);
+        });
+
+        it('repairs both pointerless workspaces using only owned prefetched project IDs', async () => {
+          const state = sinon.stub().resolves(snapshot);
+          const sync = sinon.stub().resolves({ rejected: [] });
+          const { body } = await invoke({
+            state,
+            sync,
+            v2: true,
+            workspace: null,
+            projectTransport,
+            scopes: sinon.stub().resolves(activeScopes),
+          });
+          expect(body).to.include({ partialSave: true, semrushSyncPending: false });
+          expect(sync.getCalls().map((call) => [
+            call.args[3], call.args[5].prefetchedProjects.map((project) => project.id),
+          ])).to.deep.equal([
+            [firstWorkspace, [firstProject]], [secondWorkspace, [secondProject]],
+          ]);
+          expect(state).to.have.callCount(4);
+          expect(state.lastCall.args[0]).to.include({
+            serenityV2: true, expectedUpdatedAt: current.updatedAt,
+          });
+          expect(sync.getCalls().every((call) => call.args[5].editDelta === true)).to.equal(true);
+        });
+
+        it('reserves project domains across workspaces without expanding synchronization targets', async () => {
+          snapshot.competitors = [{
+            ...current.competitors[0], url: 'https://second-owned.example',
+          }];
+          projectTransport.listProjects.callsFake(async (workspaceId) => ({
+            items: [
+              workspaceId === firstWorkspace
+                ? { id: firstProject, domain: 'first-owned.example' }
+                : { id: secondProject, domain: 'second-owned.example' },
+              { id: 'sibling-project', domain: 'sibling.example' },
+            ],
+            total: 2,
+          }));
+          projectTransport.listBenchmarks = sinon.stub().resolves({ aio_benchmarks: [] });
+          projectTransport.createBenchmarks = sinon.stub().resolves({});
+          const sync = sinon.spy(realSyncCompetitorBenchmarksAcrossMarkets);
+          const { body } = await invoke({
+            state: sinon.stub().resolves(snapshot),
+            sync,
+            v2: true,
+            workspace: null,
+            projectTransport,
+            scopes: sinon.stub().resolves(activeScopes),
+          });
+          expect(projectTransport.createBenchmarks).not.to.have.been.called;
+          expect(body).to.include({ partialSave: true, semrushSyncPending: false });
+          expect(projectTransport.listBenchmarks.getCalls().map((call) => call.args.slice(0, 2)))
+            .to.deep.equal([[firstWorkspace, firstProject], [secondWorkspace, secondProject]]);
+          for (const call of sync.getCalls()) {
+            expect(call.args[5].brandOwnUrls).to.include.members([
+              'first-owned.example',
+              'second-owned.example',
+            ]);
+            expect(call.args[5].brandOwnUrls).not.to.include('sibling.example');
+          }
+        });
+
+        it('does not publish when bindings change during preparation or immediately before writes', async () => {
+          for (const changedRead of [1, 2]) {
+            const state = sinon.stub().resolves(snapshot);
+            state.onCall(changedRead).resolves({
+              ...snapshot,
+              projectGroups: new Map([
+                [secondWorkspace, [{ semrush_project_id: secondProject }]],
+              ]),
+            });
+            const sync = sinon.stub().resolves({ rejected: [] });
+            // eslint-disable-next-line no-await-in-loop
+            const { body } = await invoke({
+              state,
+              sync,
+              v2: true,
+              workspace: null,
+              projectTransport,
+              scopes: sinon.stub().resolves(activeScopes),
+            });
+            expect(body).to.include({ partialSave: true, semrushSyncPending: true });
+            expect(sync).not.to.have.been.called;
+          }
+        });
+
+        it('stops later workspace writes when their current binding becomes ineligible', async () => {
+          const state = sinon.stub().resolves(snapshot);
+          state.onCall(3).resolves(null);
+          const sync = sinon.stub().resolves({ rejected: [] });
+          const { body } = await invoke({
+            state,
+            sync,
+            v2: true,
+            workspace: null,
+            projectTransport,
+            scopes: sinon.stub().resolves(activeScopes),
+          });
+          expect(body).to.include({ partialSave: true, semrushSyncPending: true });
+          expect(sync).to.have.been.calledOnce;
+          expect(sync.firstCall.args[3]).to.equal(firstWorkspace);
+        });
+
+        it('stops later workspace writes when the organization switches back to v1', async () => {
+          const mode = sinon.stub().resolves(true);
+          const sync = sinon.stub().callsFake(async () => {
+            mode.resolves(false);
+            return { rejected: [] };
+          });
+          const { body } = await invoke({
+            state: sinon.stub().resolves(snapshot),
+            scopes: sinon.stub().resolves(activeScopes),
+            sync,
+            v2: true,
+            mode,
+            workspace: null,
+            projectTransport,
+          });
+          expect(body).to.include({ partialSave: true, semrushSyncPending: true });
+          expect(sync).to.have.been.calledOnce;
+          expect(sync.firstCall.args[3]).to.equal(firstWorkspace);
+          expect(sync.firstCall.args[5].prefetchedProjects).to.deep.equal([{ id: firstProject }]);
+        });
       });
 
       it('also removes ignored competitors, except the brand itself, during conflict recovery', async () => {

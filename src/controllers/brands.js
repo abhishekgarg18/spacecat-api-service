@@ -38,7 +38,7 @@ import {
   resolvePromisePair,
 } from '../support/utils.js';
 import { hostnameFromUrlString } from '../support/url-utils.js';
-import { createWriterPostgrestClient } from '../support/data-access.js';
+import { createWriterDataAccess, createWriterPostgrestClient } from '../support/data-access.js';
 import { primarySiteAdmissionError } from '../support/primary-site-admission.js';
 import {
   BRAND_GUIDANCE_MAX_LENGTH,
@@ -173,7 +173,7 @@ import {
   ERROR_CODES, isSemrushTransportError, unwrapTransportCause, toPublishPendingError,
 } from '../support/serenity/errors.js';
 import { logUpstreamError } from '../support/serenity/upstream-log.js';
-import { buildBrandMarketsResponse } from '../support/serenity/brand-markets.js';
+import { buildBrandMarketsResponse, readBrandProjectIdentities } from '../support/serenity/brand-markets.js';
 import { syncBrandUrlsAcrossMarkets } from '../support/serenity/brand-urls.js';
 import { syncBrandAliasesAcrossMarkets, collectAliasNames } from '../support/serenity/brand-aliases.js';
 import {
@@ -183,12 +183,14 @@ import {
 import { PROMISE_PAIR_SEMRUSH, safeErrorLogFields } from '../support/serenity/async-job-runner.js';
 import { resolveProjects } from '../support/serenity/resolve-projects.js';
 import {
+  listBoundWorkspaceProjects, scopeBrandProjectTransport, validateProjectWorkspace,
+} from '../support/serenity/project-workspace.js';
+import {
   isSerenityActiveForBrand,
   isSerenityActiveForOrg,
   isSerenityUiActiveForOrg,
   isSerenityV2ActiveForOrg,
 } from '../support/serenity/serenity-active.js';
-import { scopeBrandProjectTransport } from '../support/serenity/project-workspace.js';
 import {
   buildReservedIdentities,
   competitorKey,
@@ -514,10 +516,11 @@ function BrandsController(ctx, log, env) {
   /**
    * Fetches an organization by ID and returns a 404 error if not found.
    * @param {string} orgId - Organization ID
+   * @param {object} [collection] - Request-bound collection, including writer-bound reads.
    * @returns {Promise<object|Response>} Organization object or 404 Response
    */
-  async function getOrganizationOrNotFound(orgId) {
-    const organization = await Organization.findById(orgId);
+  async function getOrganizationOrNotFound(orgId, collection = Organization) {
+    const organization = await collection.findById(orgId);
     if (!organization) {
       return notFound(`Organization not found: ${orgId}`);
     }
@@ -2747,6 +2750,7 @@ function BrandsController(ctx, log, env) {
    */
   const listBrandMarketsForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
+    const projectProjection = Object.hasOwn(context.data ?? {}, 'projection');
 
     try {
       if (!hasText(spaceCatId)) {
@@ -2759,7 +2763,15 @@ function BrandsController(ctx, log, env) {
         return badRequest('Brand ID required');
       }
 
-      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (projectProjection && context.data.projection !== 'projects') {
+        return badRequest('projection must be given once as projects');
+      }
+      const readContext = projectProjection
+        ? { ...context, dataAccess: createWriterDataAccess(context, log) } : context;
+      const organization = await getOrganizationOrNotFound(
+        spaceCatId,
+        projectProjection ? readContext.dataAccess.Organization : Organization,
+      );
       if (organization.status) {
         return organization;
       }
@@ -2768,16 +2780,55 @@ function BrandsController(ctx, log, env) {
         return forbidden('User does not have access to this organization');
       }
 
-      const unavailable = requirePostgrestForV2Config(context);
+      const unavailable = requirePostgrestForV2Config(readContext);
       if (unavailable) {
         return unavailable;
       }
 
-      const { postgrestClient } = context.dataAccess.services;
+      const { postgrestClient } = readContext.dataAccess.services;
 
-      const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
+      let brandUuid;
+      if (projectProjection) {
+        let ownership;
+        try {
+          let query = postgrestClient
+            .from('brands')
+            .select('id,organization_id')
+            .eq('organization_id', spaceCatId);
+          query = isValidUUID(brandId)
+            ? query.eq('id', brandId) : query.ilike('name', brandId.replace(/[\\%_]/g, '\\$&'));
+          ownership = await query.maybeSingle();
+        } catch {
+          throw new ErrorWithStatusCode('Brand ownership storage is unavailable', 503);
+        }
+        const owner = ownership?.data;
+        if (ownership?.error !== null
+          || (owner !== null && (
+            !isValidUUID(owner?.id)
+            || !isValidUUID(owner?.organization_id)
+            || owner.organization_id.toLowerCase() !== spaceCatId.toLowerCase()
+            || (isValidUUID(brandId) && owner.id.toLowerCase() !== brandId.toLowerCase())
+          ))) {
+          throw new ErrorWithStatusCode('Brand ownership storage is unavailable', 503);
+        }
+        brandUuid = owner?.id;
+      } else {
+        brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
+      }
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
+      }
+
+      if (projectProjection) {
+        const serenityV2 = await isSerenityV2ActiveForOrg(readContext, spaceCatId, log, {
+          bypassCache: true, postgrestClient,
+        });
+        return createResponse(await readBrandProjectIdentities(postgrestClient, {
+          brandId: brandUuid,
+          organizationId: spaceCatId,
+          rootWorkspaceId: organization.getSemrushWorkspaceId?.() ?? null,
+          serenityV2,
+        }), 200);
       }
 
       const rows = await context.dataAccess.BrandSemrushProject.allByBrandId(brandUuid);
@@ -5030,88 +5081,151 @@ function BrandsController(ctx, log, env) {
       }
       if (error?.competitorRecovery && error.code === 'brand_stale_write' && error.status === 409) {
         const recovery = error.competitorRecovery;
-        error.semrushSyncPending = hasText(recovery.semrushSubWorkspaceId);
-        if (error.semrushSyncPending) {
-          try {
-            const recoveryClient = postgrestClient;
+        error.semrushSyncPending = true;
+        try {
+          const recoveryClient = postgrestClient;
+          const modeOptions = { bypassCache: true, postgrestClient: recoveryClient };
+          const serenityV2 = await isSerenityV2ActiveForOrg(context, spaceCatId, log, modeOptions);
+          if (!serenityV2 && !hasText(recovery.semrushSubWorkspaceId)) {
+            error.semrushSyncPending = false;
+          } else {
             const stateArgs = {
               organizationId: spaceCatId,
               brandId: recovery.brandId,
               semrushSubWorkspaceId: recovery.semrushSubWorkspaceId,
               postgrestClient: recoveryClient,
+              serenityV2,
             };
             const first = await getBrandCompetitorRecoveryState(stateArgs);
-            if (!first?.serenityActive) {
+            if (serenityV2 && first && hasText(first.updatedAt)
+              && (['pending', 'ignored', 'deleted'].includes(first.status)
+                || first.projectGroups?.size === 0)) {
+              error.semrushSyncPending = false;
+            } else if (!first?.serenityActive || (serenityV2 && !hasText(first.updatedAt))) {
+              // With live projects, a disabled release defers the committed delta.
+              // Pending does not promise that retrying while disabled can publish it.
               throw new Error('Competitor repair binding, lifecycle or release is no longer eligible');
             }
-            const imsToken = await resolveSemrushImsToken(context, log, 'brands');
-            const { transport, serenityV2 } = await brandFanOut(
-              context,
-              spaceCatId,
-              recovery.brandId,
-              first.semrushSubWorkspaceId,
-              createSerenityTransport({ env: context.env, imsToken }),
-              log,
-            );
-            const projects = await resolveProjects(transport, first.semrushSubWorkspaceId);
-            // This primary reread narrows the race; it does not serialize external
-            // publication against another save after the snapshot.
-            const current = await getBrandCompetitorRecoveryState({
-              ...stateArgs, expectedUpdatedAt: first.updatedAt,
-            });
-            if (!current?.serenityActive) {
-              throw new Error('Competitor repair state changed while preparing synchronization');
-            }
-            const ignoredCompetitors = await getIgnoredBrandCompetitors(
-              recovery.brandId,
-              recoveryClient,
-            );
-            const pendingProjects = new Set();
-            const result = await syncCompetitorBenchmarksAcrossMarkets(
-              transport,
-              current.competitors,
-              competitorRemovals(
-                recovery.previousCompetitors,
-                ignoredCompetitors,
-                current.competitors,
-                current.name,
-              ),
-              current.semrushSubWorkspaceId,
-              log,
-              {
-                brandOwnUrls: current.urls,
-                prefetchedProjects: projects,
-                previousCompetitors: recovery.previousCompetitors,
-                pendingProjects,
-                editDelta: serenityV2,
-              },
-            );
-            error.semrushSyncPending = pendingProjects.size > 0
-              || (result?.rejected?.length ?? 0) > 0;
-            if (result?.rejected?.length > 0) {
-              error.semrushRejectedAliases = result.rejected;
-            }
             if (error.semrushSyncPending) {
-              throw new Error('Competitor repair has unpublished projects or rejected aliases');
+              const imsToken = await resolveSemrushImsToken(context, log, 'brands');
+              const transport = createSerenityTransport({ env: context.env, imsToken });
+              const groups = serenityV2 ? first.projectGroups
+                : new Map([[first.semrushSubWorkspaceId, null]]);
+              const fingerprint = (entries) => JSON.stringify([...entries]
+                .map(([id, rows]) => [
+                  id, rows?.map((row) => row.semrush_project_id.toLowerCase()).sort(),
+                ])
+                .sort(([a], [b]) => a.localeCompare(b)));
+              const inventory = fingerprint(groups);
+              const recoveryDataAccess = serenityV2 ? createWriterDataAccess(context, log) : null;
+              const organization = serenityV2
+                ? await recoveryDataAccess.Organization.findById(spaceCatId) : null;
+              const prepared = [];
+              for (const [workspaceId, rows] of groups) {
+                if (serenityV2) {
+                  // eslint-disable-next-line no-await-in-loop
+                  await validateProjectWorkspace(organization, workspaceId, transport);
+                }
+                const ids = rows?.map((row) => row.semrush_project_id);
+                /* eslint-disable no-await-in-loop */
+                const projects = serenityV2
+                  ? await listBoundWorkspaceProjects(transport, workspaceId, ids)
+                  : await resolveProjects(transport, workspaceId);
+                /* eslint-enable no-await-in-loop */
+                prepared.push({ workspaceId, projects });
+              }
+              const ownProjectDomains = serenityV2 ? prepared.flatMap(({ projects }) => (
+                projects.map((project) => project?.domain).filter(hasText)
+              )) : [];
+              // This primary reread narrows the race; it does not serialize external
+              // publication against another save after the snapshot.
+              let current = await getBrandCompetitorRecoveryState({
+                ...stateArgs, expectedUpdatedAt: first.updatedAt,
+              });
+              if (!current?.serenityActive
+                || (serenityV2 && fingerprint(current.projectGroups) !== inventory)) {
+                throw new Error('Competitor repair state changed while preparing synchronization');
+              }
+              const ignoredCompetitors = await getIgnoredBrandCompetitors(
+                recovery.brandId,
+                recoveryClient,
+              );
+              const pendingProjects = new Set();
+              const rejected = [];
+              for (const { workspaceId, projects } of prepared) {
+                if (serenityV2) {
+                  // Recheck mode, release, writer token and bindings before each group.
+                  // eslint-disable-next-line no-await-in-loop
+                  if (!await isSerenityV2ActiveForOrg(context, spaceCatId, log, modeOptions)) {
+                    throw new Error('Competitor repair workspace model changed');
+                  }
+                  // eslint-disable-next-line no-await-in-loop
+                  const currentOrganization = await recoveryDataAccess.Organization.findById(
+                    spaceCatId,
+                  );
+                  // eslint-disable-next-line no-await-in-loop
+                  await validateProjectWorkspace(currentOrganization, workspaceId, transport);
+                  // eslint-disable-next-line no-await-in-loop
+                  current = await getBrandCompetitorRecoveryState({
+                    ...stateArgs, expectedUpdatedAt: first.updatedAt,
+                  });
+                  if (!current?.serenityActive
+                    || fingerprint(current.projectGroups) !== inventory) {
+                    throw new Error('Competitor repair bindings changed before synchronization');
+                  }
+                }
+                // eslint-disable-next-line no-await-in-loop
+                const result = await syncCompetitorBenchmarksAcrossMarkets(
+                  transport,
+                  current.competitors,
+                  competitorRemovals(
+                    recovery.previousCompetitors,
+                    ignoredCompetitors,
+                    current.competitors,
+                    current.name,
+                  ),
+                  workspaceId,
+                  log,
+                  {
+                    brandOwnUrls: serenityV2
+                      ? [...(current.urls ?? []), ...ownProjectDomains] : current.urls,
+                    prefetchedProjects: projects,
+                    previousCompetitors: recovery.previousCompetitors,
+                    pendingProjects,
+                    editDelta: serenityV2,
+                  },
+                );
+                rejected.push(...(result?.rejected ?? []));
+              }
+              error.semrushSyncPending = pendingProjects.size > 0
+                || rejected.length > 0;
+              if (rejected.length > 0) {
+                error.semrushRejectedAliases = rejected;
+              }
+              if (error.semrushSyncPending) {
+                throw new Error('Competitor repair has unpublished projects or rejected aliases');
+              }
+              log.info('serenity: committed competitor conflict synchronized from current writer state', {
+                brandId: recovery.brandId, semrushSubWorkspaceId: current.semrushSubWorkspaceId,
+              });
             }
-            log.info('serenity: committed competitor conflict synchronized from current writer state', {
-              brandId: recovery.brandId, semrushSubWorkspaceId: current.semrushSubWorkspaceId,
-            });
-          } catch (repairError) {
-            error.semrushSyncPending = true;
-            log.error('serenity: committed competitor conflict synchronization incomplete', {
-              brandId: recovery.brandId,
-              semrushSubWorkspaceId: recovery.semrushSubWorkspaceId,
-              status: repairError?.status,
-              message: repairError?.message,
-              stack: repairError?.stack,
-              ...(error.semrushRejectedAliases?.length > 0
-                ? { rejected: error.semrushRejectedAliases } : {}),
-            });
           }
+        } catch (repairError) {
+          error.semrushSyncPending = true;
+          log.error('serenity: committed competitor conflict synchronization incomplete', {
+            brandId: recovery.brandId,
+            semrushSubWorkspaceId: recovery.semrushSubWorkspaceId,
+            status: repairError?.status,
+            message: repairError?.message,
+            stack: repairError?.stack,
+            ...(error.semrushRejectedAliases?.length > 0
+              ? { rejected: error.semrushRejectedAliases } : {}),
+          });
         }
       }
-      log.error(`Error updating brand ${brandId} for organization ${spaceCatId}:`, errorDiagnosticFields(error));
+      const logUpdateError = error?.code === 'brand_stale_write'
+        && error.semrushSyncPending === false ? log.warn : log.error;
+      logUpdateError(`Error updating brand ${brandId} for organization ${spaceCatId}:`, errorDiagnosticFields(error));
       const response = createErrorResponse(error, reqCtxOf(context));
       if (bindingPreparation) {
         emitPrimaryBindingDivergence(context, 'updateBrand', bindingPreparation, error);

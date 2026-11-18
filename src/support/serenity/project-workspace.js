@@ -22,6 +22,7 @@ import { WorkspaceTreeError } from './workspace-tree-error.js';
 import { SerenityTransportError } from './serenity-transport-error.js';
 import { normalizeLanguageCode } from './validation.js';
 import { logUpstreamError } from './upstream-log.js';
+import { MAX_PROJECT_PAGES } from './resolve-projects.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -412,6 +413,110 @@ export async function validateProjectWorkspace(organization, workspaceId, transp
   if (!role?.role) {
     throw new ErrorWithStatusCode('Project workspace is not accessible', 403);
   }
+}
+
+/**
+ * Validate the complete live brand inventory before selecting any operation target.
+ * @param {unknown} rows
+ * @param {string} brandId
+ * @returns {Map<string, Array<any>>}
+ */
+export function groupLiveBrandProjectRows(rows, brandId) {
+  if (!Array.isArray(rows)) {
+    throw new ErrorWithStatusCode('Project workspace storage is unavailable', 503);
+  }
+  const groups = new Map();
+  const projects = new Set();
+  for (const row of rows) {
+    if (!row || !isValidUUID(row.brand_id) || row.brand_id.toLowerCase() !== brandId.toLowerCase()
+      || row.deleted_at != null || !isValidUUID(row.semrush_workspace_id)
+      || !isValidUUID(row.semrush_project_id)
+      || projects.has(row.semrush_project_id.toLowerCase())) {
+      throw new ErrorWithStatusCode('Live project workspace identity is unavailable', 409);
+    }
+    const workspaceId = row.semrush_workspace_id.toLowerCase();
+    projects.add(row.semrush_project_id.toLowerCase());
+    if (!groups.has(workspaceId)) {
+      groups.set(workspaceId, []);
+    }
+    groups.get(workspaceId).push(row);
+  }
+  return groups;
+}
+
+/**
+ * Read on the supplied client, including primary-only clients used by background writes.
+ * @param {object} postgrestClient
+ * @param {string} brandId
+ * @returns {Promise<Array<any>>}
+ */
+export async function readLiveBrandProjectRows(postgrestClient, brandId) {
+  let result;
+  try {
+    result = await postgrestClient.from('brand_to_semrush_projects')
+      .select('brand_id,semrush_project_id,semrush_workspace_id,deleted_at', { count: 'exact' })
+      .eq('brand_id', brandId)
+      .is('deleted_at', null);
+  } catch {
+    throw new ErrorWithStatusCode('Project workspace storage is unavailable', 503);
+  }
+  if (result?.error || !Array.isArray(result?.data)) {
+    throw new ErrorWithStatusCode('Project workspace storage is unavailable', 503);
+  }
+  if (result.count !== result.data.length) {
+    throw new ErrorWithStatusCode('Project workspace inventory is incomplete', 503);
+  }
+  return result.data;
+}
+
+/**
+ * @param {object} postgrestClient
+ * @param {string} brandId
+ * @returns {Promise<Map<string, Array<any>>>}
+ */
+export async function readLiveBrandProjectGroups(postgrestClient, brandId) {
+  const rows = await readLiveBrandProjectRows(postgrestClient, brandId);
+  return groupLiveBrandProjectRows(rows, brandId);
+}
+
+/**
+ * A failed, malformed or incomplete inventory is not evidence that a brand is empty.
+ * Only the explicitly mapped projects are returned from shared workspaces.
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string[]} projectIds
+ * @returns {Promise<Array<any>>}
+ */
+export async function listBoundWorkspaceProjects(transport, workspaceId, projectIds) {
+  const projects = new Map();
+  let complete = false;
+  for (let page = 1; page <= MAX_PROJECT_PAGES; page += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const listing = await transport.listProjects(workspaceId, { page, limit: 100 });
+    if (!Array.isArray(listing?.items)
+      || listing.items.some((item) => typeof item?.id !== 'string' || !hasText(item.id))
+      || (listing.total !== undefined
+        && (!Number.isInteger(listing.total) || listing.total < 0))) {
+      break;
+    }
+    const before = projects.size;
+    listing.items.forEach((item) => projects.set(item.id.toLowerCase(), item));
+    if (typeof listing.total === 'number' && projects.size > listing.total) {
+      break;
+    }
+    if (typeof listing.total === 'number'
+      ? projects.size >= listing.total : listing.items.length < 100) {
+      complete = true;
+      break;
+    }
+    if (projects.size === before) {
+      break;
+    }
+  }
+  if (!complete || projectIds.some((id) => !projects.has(id.toLowerCase()))) {
+    throw new ErrorWithStatusCode('Live project inventory is unavailable or incomplete', 503);
+  }
+  return projectIds.map((id) => projects.get(id.toLowerCase()));
 }
 
 const CREATE_WORKSPACE_ERRORS = Object.freeze({

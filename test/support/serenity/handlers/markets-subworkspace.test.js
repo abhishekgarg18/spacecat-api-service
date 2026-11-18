@@ -152,6 +152,44 @@ const createBody = {
 };
 
 describe('market workspace binding capability', () => {
+  it('keeps a controlled string-body 405 in workspace A isolated from a successful workspace B', async () => {
+    const workspaceA = UUID_WS;
+    const workspaceB = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
+    const quota = new SerenityTransportError(405, 'Method Not Allowed', '<html>quota refusal</html>');
+    const transport = makeTransport({
+      publishProject: sinon.stub().callsFake(async (workspaceId) => {
+        if (workspaceId === workspaceA) {
+          throw quota;
+        }
+        return null;
+      }),
+    });
+    const brand = makeBrand({ workspaceId: null });
+    const options = { dataAccess: mappingDataAccess(), siteId: SITE_ID };
+    const create = (workspaceId) => handleCreateMarketSubworkspace(
+      transport,
+      brand,
+      PARENT,
+      createBody,
+      log,
+      workspaceId,
+      null,
+      options,
+    );
+    const refused = await create(workspaceA).then(() => null, (error) => error);
+    expect(refused).to.equal(quota);
+    const succeeded = await create(workspaceB);
+    expect(succeeded.status).to.equal(201);
+    expect(transport.createProject.getCalls().map((call) => call.args[0]))
+      .to.deep.equal([workspaceA, workspaceB]);
+    expect(transport.publishProject.getCalls().map((call) => call.args[0]))
+      .to.deep.equal([workspaceA, workspaceB]);
+    expect(brand.getSemrushSubWorkspaceId()).to.equal(null);
+    expect(brand.save).not.to.have.been.called;
+    const writes = options.dataAccess.services.postgrestClient.from().upsert;
+    expect(writes.lastCall.args[0].semrush_workspace_id).to.equal(workspaceB);
+  });
+
   it('provisions an unpersisted brand through the real handler without a binding write', async () => {
     const transport = makeTransport({
       listWorkspaceFamily: sinon.stub().resolves({ items: [] }),

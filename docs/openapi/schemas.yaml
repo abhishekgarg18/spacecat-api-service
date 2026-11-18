@@ -10323,6 +10323,41 @@ BrandMarketsResponse:
             required:
               - semrushProjectId
 
+BrandProjectIdentitiesResponse:
+  type: object
+  description: |
+    Complete live stored project/workspace inventory, selected with
+    `projection=projects` on organization/brand markets discovery. This is
+    project identity data, not a vendor eligibility or authorization decision.
+  additionalProperties: false
+  required:
+    - projects
+  properties:
+    projects:
+      type: array
+      description: Ordered by normalized project UUID; empty only after a complete zero-row read.
+      items:
+        type: object
+        additionalProperties: false
+        required:
+          - semrushProjectId
+          - semrushWorkspaceId
+        properties:
+          semrushProjectId:
+            type: string
+            format: uuid
+            description: Immutable live mapped project identifier.
+          semrushWorkspaceId:
+            type: string
+            format: uuid
+            description: |
+              V2 mapping-row workspace, or v1 authoritative brand workspace.
+              Never the organization root or a synthesized target.
+  example:
+    projects:
+      - semrushProjectId: '66666666-1111-4222-8333-444444444444'
+        semrushWorkspaceId: '22222222-2222-4222-8222-222222222222'
+
 BrandDocumentSummary:
   type: object
   description: One brand-scoped Markdown document, without its content.

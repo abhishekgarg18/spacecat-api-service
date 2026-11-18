@@ -59,6 +59,11 @@ export async function activateMarketsJobHandler(context, job, accessToken) {
   };
   const { dataAccess, env, log } = writerContext;
   const { brandId, workspaceId, callerId } = metadata;
+  let transport;
+  const getTransport = () => {
+    transport ??= createSerenityTransport({ env, imsToken: accessToken });
+    return transport;
+  };
 
   // See chained-job-guard.js: the pre-resolved workspace bypasses the orchestration's own read.
   const stillApplies = await assertChainedJobStillApplies({
@@ -68,17 +73,21 @@ export async function activateMarketsJobHandler(context, job, accessToken) {
     postgrestClient: dataAccess?.services?.postgrestClient,
     log,
     jobName: 'activate-markets-job',
+    jobType: ACTIVATE_MARKETS_JOB_TYPE,
     job,
+    context: writerContext,
+    getTransport,
   });
   if (!stillApplies.ok) {
     return { status: 207, body: { brandId, status: 'superseded', markets: [] } };
   }
 
-  const transport = createSerenityTransport({ env, imsToken: accessToken });
-  const { ctx, auth: chainedAuth } = buildChainedMarketInputs(writerContext, metadata);
-  // WP 1 P1b: project rows are refused when incomplete only for an org with serenity_v2. The
-  // runner stamps the flag on the job when it enqueues it (a fail-closed read); a job without
-  // that stamp reads it here, where an unreadable flag counts as off (warned, never refused).
+  getTransport();
+  const { ctx, auth: chainedAuth } = buildChainedMarketInputs(
+    writerContext,
+    metadata,
+    stillApplies,
+  );
   const auth = {
     ...chainedAuth,
     serenityV2: typeof metadata.serenityV2 === 'boolean'

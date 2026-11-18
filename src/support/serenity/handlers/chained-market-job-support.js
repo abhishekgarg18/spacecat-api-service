@@ -126,9 +126,10 @@ export function assertChainedMarketMetadata(metadata, jobName) {
  *
  * @param {object} context - worker context.
  * @param {Record<string, any>} metadata - the chained job's metadata.
+ * @param {{serenityV2?: boolean, projectIds?: string[], organization?: any}} [binding]
  * @returns {{ ctx: any, auth: any }}
  */
-export function buildChainedMarketInputs(context, metadata) {
+export function buildChainedMarketInputs(context, metadata, binding = {}) {
   const {
     brandId, workspaceId, parentWorkspaceId, orgId, requestBody,
   } = metadata;
@@ -142,6 +143,11 @@ export function buildChainedMarketInputs(context, metadata) {
     brandUuid: brandId,
     workspaceId,
     parentWorkspaceId: parentWorkspaceId ?? null,
+    ...(binding.serenityV2 ? {
+      serenityV2: true,
+      organization: binding.organization,
+      projectIds: binding.projectIds,
+    } : {}),
   };
   return { ctx, auth };
 }

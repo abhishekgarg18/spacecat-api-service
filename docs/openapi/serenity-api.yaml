@@ -1925,11 +1925,32 @@ v2-serenity-projects:
       `serenity_v2`. Project names may repeat, as in Semrush; clients that show
       projects with the same name add a suffix such as "(1)", "(2)".
       Answers for every Serenity organization, with or without `serenity_v2`.
-      A brand without a Semrush sub-workspace returns an empty list. No pagination.
-      A brand of an organization on `serenity_v2` may have projects in several
-      workspaces (W6): the list then holds the projects of every workspace the
-      caller reaches, each with its `semrushWorkspaceId`, and leaves out the
-      projects of a workspace the caller cannot reach.
+      Without `serenity_v2`, the existing brand sub-workspace selects the listing;
+      an unbound brand returns an empty list. With `serenity_v2`, current live
+      project mappings select every workspace, independently of the brand pointer.
+      Each mapped workspace must be a non-root descendant of the organization's
+      stored root. Shared workspaces return only
+      projects mapped to this brand. Each item retains its recorded
+      `semrushWorkspaceId`; no arbitrary singleton workspace is selected.
+
+      For v2, a successful complete storage read with no live mappings returns
+      `items: []`. Invalid bindings and incomplete storage results are errors.
+      All live bindings are validated before applying an optional locale filter.
+      The vendor-backed list includes only projects the caller can view: workspaces
+      denied with 403 or 404 and projects absent from vendor listings are omitted.
+      Other workspace validation and vendor failures, including 503, remain errors.
+      An empty visible list does not prove that the stored mapping inventory is empty.
+      No response pagination.
+
+      This is a vendor-backed project operation, not a mapping-only readiness
+      lookup. The separate `GET /v2/orgs/{spaceCatId}/brands/{brandId}/markets?projection=projects`
+      returns the complete, exact-count stored identity inventory without vendor
+      visibility filtering; it does not certify vendor existence or permission.
+      In addition to SpaceCat authorization, the vendor-backed list requires caller IMS
+      authentication or an exchangeable Semrush promise token and live vendor
+      tree, role and project access. Session/S2S authentication alone does not
+      supply that vendor identity. Binding existence does not grant operation
+      authority.
     operationId: listSerenityProjects
     x-implementation-status: active
     security:
@@ -1965,6 +1986,16 @@ v2-serenity-projects:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityMessageResponse' }
+      '409':
+        description: A v2 live mapping has malformed, foreign, root or inconsistent workspace/project identity.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '503':
+        description: Organization model or project storage unavailable, workspace hierarchy unavailable, or stored mapping inventory malformed or incomplete.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Semrush returned a non-2xx response (`serenityUpstreamError`).
         content:
@@ -3256,6 +3287,13 @@ v2-serenity-activate:
       as part of approval. Creation provenance is checked server-side; other
       pending approvals are unchanged. Idempotent on the workspace; per-market it is
       409-safe (an already-live slice is reported, not duplicated).
+
+      This lifecycle operation is available only while `serenity_v2` is off;
+      v2 organizations receive HTTP 409 requiring a project-scoped operation.
+      A queued market-activation job becomes `superseded` if the organization
+      switches to v2 before execution, even when other live projects remain in
+      its workspace. Its locale-based request cannot authorize creating or
+      restoring a project in v2.
 
       A primary URL/domain is REQUIRED to activate. Activation resolves the primary
       domain's Site and sets it as the brand's base site (`brands.site_id`) in the

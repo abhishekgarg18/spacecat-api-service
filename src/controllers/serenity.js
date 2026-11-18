@@ -25,6 +25,7 @@ import { createSerenityTransport, redactUpstreamMessage } from '../support/seren
 import {
   isMultipleProjectWorkspacesError, recordWorkspaceCreationPnr, resolveCreateProjectWorkspace,
   resolveProjectWorkspaceId, scopeBrandProjectTransport, validateProjectWorkspace,
+  groupLiveBrandProjectRows,
 } from '../support/serenity/project-workspace.js';
 import {
   authorizeExactProjectRead,
@@ -1240,6 +1241,17 @@ function SerenityController(context, log, env) {
     }
     if (clearingDefaultMarket) {
       return { organization, brand, brandUuid };
+    }
+    if (listingProjects && await isSerenityV2ActiveForOrg(ctx, spaceCatId, log, {
+      bypassCache: true,
+    })) {
+      return {
+        organization,
+        brandUuid,
+        serenityV2: true,
+        defaultMarketLocationId: brand.defaultMarketLocationId,
+        defaultMarketLanguage: brand.defaultMarketLanguage,
+      };
     }
     if (selectingProjectWorkspace) {
       if (await isSerenityV2ActiveForOrg(ctx, spaceCatId, log, { bypassCache: true })) {
@@ -3740,7 +3752,7 @@ function SerenityController(context, log, env) {
 
   /**
    * E1 GET …/serenity/projects — the brand's live projects, optionally filtered by location
-   * and language (both or neither). A brand without a sub-workspace has none.
+   * and language (both or neither).
    */
   const listProjects = async (ctx) => {
     let auth;
@@ -3768,11 +3780,35 @@ function SerenityController(context, log, env) {
       if (target.noProjects) {
         return createResponse({ items: [] }, 200);
       }
-      const rows = (await listLiveProjectRows(
+      const liveRows = await listLiveProjectRows(
         ctx.dataAccess.services.postgrestClient,
         target.brandUuid,
         log,
-      )).filter((row) => !hasGeo || (Number(row.semrush_location_id) === geoTargetId
+        { strict: target.serenityV2 === true },
+      );
+      if (target.serenityV2) {
+        const groups = groupLiveBrandProjectRows(liveRows, target.brandUuid);
+        if (groups.size === 0) {
+          return createResponse({ items: [] }, 200);
+        }
+        const rootWorkspaceId = target.organization.getSemrushWorkspaceId?.();
+        if (rootWorkspaceId && groups.has(rootWorkspaceId.toLowerCase())) {
+          throw new ErrorWithStatusCode('Project workspace could not be validated', 409);
+        }
+        const selectedProjects = new Set(liveRows
+          .filter((row) => !hasGeo || (Number(row.semrush_location_id) === geoTargetId
+            && String(row.language).toLowerCase() === languageCode))
+          .map((row) => row.semrush_project_id.toLowerCase()));
+        // Validate the full stored scope; vendor results remain caller-visible, not exhaustive.
+        const items = await listProjectsAcrossWorkspaces(ctx, target, liveRows, imsToken);
+        return createResponse({
+          items: items.filter((item) => (
+            selectedProjects.has(String(item.semrushProjectId).toLowerCase())
+          )),
+        }, 200);
+      }
+      const rows = liveRows.filter((row) => !hasGeo || (
+        Number(row.semrush_location_id) === geoTargetId
         && String(row.language).toLowerCase() === languageCode));
       if (rows.length === 0) {
         return createResponse({ items: [] }, 200);
