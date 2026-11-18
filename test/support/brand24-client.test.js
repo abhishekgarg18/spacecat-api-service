@@ -41,11 +41,22 @@ describe('createBrand24Project', () => {
     .post(PATH, { keywords: [{ keyword: 'lovesac' }] })
     .query({ project_name: 'lovesac.com', language: 'english' });
 
+  [456, '456'].forEach((projectId) => {
+    it(`returns the project ID from the vendor data array (${typeof projectId})`, async () => {
+      const log = { warn: sandbox.stub() };
+      const scope = request().reply(200, { status: 'success', data: [projectId] });
+
+      expect(await createBrand24Project(ENV, 'lovesac.com', 'lovesac', log)).to.equal(456);
+      expect(scope.isDone()).to.equal(true);
+      expect(log.warn).not.to.have.been.called;
+    });
+  });
+
   [456, '456', Number.MAX_SAFE_INTEGER, String(Number.MAX_SAFE_INTEGER)].forEach((projectId) => {
     it(`returns create response ID ${JSON.stringify(projectId)} without listing projects`, async () => {
       const listing = nock(BASE_URL).get('/api-data/v1/account/123/projects_list/')
         .reply(500);
-      const scope = request().reply(200, { status: 'success', data: { projectId } });
+      const scope = request().reply(200, { status: 'success', data: [projectId] });
       expect(await createBrand24Project(ENV, 'lovesac.com', 'lovesac')).to.equal(Number(projectId));
       expect(scope.isDone()).to.equal(true);
       expect(listing.isDone()).to.equal(false);
@@ -56,20 +67,20 @@ describe('createBrand24Project', () => {
     const scope = nock(BASE_URL)
       .post(PATH, { keywords: [{ keyword: 'love&seat' }] })
       .query({ project_name: 'lovesac.com', language: 'english' })
-      .reply(200, { status: 'success', data: { projectId: 456 } });
+      .reply(200, { status: 'success', data: [456] });
     expect(await createBrand24Project(ENV, 'lovesac.com', 'love&seat')).to.equal(456);
     expect(scope.isDone()).to.equal(true);
   });
 
   it('accepts a trailing slash on the configured origin', async () => {
-    const scope = request().reply(200, { status: 'success', data: { projectId: 456 } });
+    const scope = request().reply(200, { status: 'success', data: [456] });
     expect(await createBrand24Project({ ...ENV, BRAND24_BASE_URL: `${BASE_URL}/` }, 'lovesac.com', 'lovesac')).to.equal(456);
     expect(scope.isDone()).to.equal(true);
   });
 
   it('makes one request using the existing Brand24 timeout', async () => {
     const timeout = sandbox.spy(AbortSignal, 'timeout');
-    const scope = request().reply(200, { status: 'success', data: { projectId: 456 } });
+    const scope = request().reply(200, { status: 'success', data: [456] });
     await createBrand24Project(ENV, 'lovesac.com', 'lovesac');
     expect(timeout.calledOnceWithExactly(UPSTREAM_TIMEOUT_MS)).to.equal(true);
     expect(scope.isDone()).to.equal(true);
@@ -135,8 +146,8 @@ describe('createBrand24Project', () => {
     expect(scope.isDone()).to.equal(true);
   });
 
-  [undefined, {}, { projectId: -1 }, { projectId: 0 }, { projectId: '0456' },
-    { projectId: '0' }, { projectId: '9007199254740992' }, { projectId: 'invalid' },
+  [undefined, {}, { projectId: 456 }, { 0: 456 }, 456, '456',
+    [], [null], [0], [-1], ['0456'], ['9007199254740992'], ['invalid', 456],
   ].forEach((data, index) => {
     it(`returns null for a missing or invalid ID without listing or retrying (${index})`, async () => {
       const scope = request().reply(200, { status: 'success', data });
@@ -150,7 +161,7 @@ describe('createBrand24Project', () => {
 
   it('does not log the response when the documented project ID is usable', async () => {
     const log = { warn: sandbox.stub() };
-    const scope = request().reply(200, { status: 'success', data: { projectId: '456' } });
+    const scope = request().reply(200, { status: 'success', data: ['456'] });
     expect(await createBrand24Project(ENV, 'lovesac.com', 'lovesac', log)).to.equal(456);
     expect(log.warn.called).to.equal(false);
     expect(scope.isDone()).to.equal(true);
@@ -160,6 +171,7 @@ describe('createBrand24Project', () => {
     { data: { projectId: 'test-secret', project_id: 456, secret: 'private' }, message: { id: 456 } },
     { data: null, message: 'test-secret' },
     { data: [], message: { projectId: 456 } },
+    { data: ['test-secret'], message: 'private' },
     { projectId: 456 },
   ].forEach((body, index) => {
     it(`logs only fixed field types for an unexpected successful response (${index})`, async () => {
@@ -168,19 +180,13 @@ describe('createBrand24Project', () => {
       expect(await createBrand24Project(ENV, 'lovesac.com', 'lovesac', log)).to.equal(null);
       expect(log.warn.calledOnce).to.equal(true);
       const message = log.warn.firstCall.args[0];
-      expect(message).to.include('[brand24] create_project succeeded without a usable data.projectId');
+      expect(message).to.include('[brand24] create_project succeeded without a usable project ID');
       expect(message).not.to.include('test-secret').and.not.to.include('private')
         .and.not.to.include('lovesac').and.not.to.include('456');
       const shape = JSON.parse(message.split('responseShape=')[1]);
       expect(Object.keys(shape)).to.deep.equal(['root', 'data', 'message']);
-      expect(shape.data.projectIdValid).to.equal(false);
-      expect(shape.root.projectIdType).to.equal(typeof body.projectId);
-      if (body.message?.projectId === 456) {
-        expect(shape.message.projectIdValid).to.equal(true);
-      }
-      if (body.data?.project_id === 456) {
-        expect(shape.data.project_idType).to.equal('number');
-      }
+      expect(shape.root).to.deep.equal({ type: 'object', firstEntryType: 'undefined' });
+      expect(shape.data.firstEntryType).to.equal(Array.isArray(body.data) && body.data.length ? 'string' : 'undefined');
       expect(scope.isDone()).to.equal(true);
     });
   });
@@ -202,10 +208,11 @@ describe('createAndLinkBrand24Project', () => {
   const reply = (status, body) => nock(BASE_URL).post(PATH).query(true).reply(status, body);
 
   it('creates the project and links it to the brand', async () => {
-    reply(200, { status: 'success', data: { projectId: 456 } });
+    const scope = reply(200, { status: 'success', data: [456] });
     const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID } });
 
     expect(await createAndLink(client)).to.equal(456);
+    expect(scope.isDone()).to.equal(true);
     expect(client.updates).to.deep.equal([{ brand24_project_id: '456', updated_by: 'slack:U1' }]);
   });
 
@@ -228,7 +235,7 @@ describe('createAndLinkBrand24Project', () => {
   });
 
   it('names the project to link by hand when linking fails', async () => {
-    reply(200, { status: 'success', data: { projectId: 456 } });
+    reply(200, { status: 'success', data: [456] });
     const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID }, updateError: { message: 'down' } });
 
     await expect(createAndLink(client)).to.be.rejectedWith(`link-brand24-project ${BRAND_ID} 456`);
@@ -236,7 +243,7 @@ describe('createAndLinkBrand24Project', () => {
   });
 
   it('asks to check the current link when the brand re-read fails', async () => {
-    const scope = reply(200, { status: 'success', data: { projectId: 456 } });
+    const scope = reply(200, { status: 'success', data: [456] });
     const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID, brand24_project_id: '123' } });
     const readError = new Error('Brand read failed');
     const { from } = client;
@@ -255,7 +262,7 @@ describe('createAndLinkBrand24Project', () => {
   });
 
   it('rejects with recovery instructions when the brand disappears before linking', async () => {
-    const scope = reply(200, { status: 'success', data: { projectId: 456 } });
+    const scope = reply(200, { status: 'success', data: [456] });
     const client = fakeBrand24Postgrest({ brand: { id: BRAND_ID }, brandGoneOnWrite: true });
 
     await expect(createAndLink(client)).to.be.rejectedWith(
@@ -272,7 +279,7 @@ describe('createAndLinkBrand24Project', () => {
     const client = fakeBrand24Postgrest({ brand });
     const scope = nock(BASE_URL).post(PATH).query(true).reply(() => {
       brand.brand24_project_id = '123';
-      return [200, { status: 'success', data: { projectId: 456 } }];
+      return [200, { status: 'success', data: [456] }];
     });
 
     await expect(createAndLink(client)).to.be.rejectedWith(

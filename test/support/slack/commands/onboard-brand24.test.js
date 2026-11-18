@@ -106,7 +106,7 @@ describe('OnboardBrand24Command', () => {
       const scope = nock(BRAND24_ORIGIN)
         .post('/api-data/v1/account/123/create_project', { keywords: [{ keyword }] })
         .query({ project_name: domain, language: 'english' })
-        .reply(200, { status: 'success', data: { projectId: 777 } });
+        .reply(200, { status: 'success', data: [777] });
 
       await run(`onboard-brand24 ${BRAND_ID} ${domainInput} keyword ${keywordInput}`, fakePostgrest({ brand: brandRow() }));
 
@@ -217,7 +217,7 @@ describe('OnboardBrand24Command', () => {
     it(`onboards and links an existing project instead of creating one (previous: ${linkedProjectId})`, async () => {
       site = null;
       const client = fakePostgrest({ brand: brandRow({ brand24_project_id: linkedProjectId }) });
-      const create = createProject().reply(200, { status: 'success', data: { projectId: 888 } });
+      const create = createProject().reply(200, { status: 'success', data: [888] });
 
       await run(`onboard-brand24 ${BRAND_ID} project-id 00777`, client);
 
@@ -262,7 +262,7 @@ describe('OnboardBrand24Command', () => {
   });
 
   it('onboards, creates a project for the site domain and links it', async () => {
-    const scope = createProject().reply(200, { status: 'success', data: { projectId: 777 } });
+    const scope = createProject().reply(200, { status: 'success', data: [777] });
     const client = fakePostgrest({ brand: brandRow() });
 
     await run(`onboard-brand24 ${BRAND_ID}`, client);
@@ -278,7 +278,7 @@ describe('OnboardBrand24Command', () => {
     const client = fakePostgrest({ brand });
     const scope = createProject().reply(() => {
       brand.brand24_project_id = '555';
-      return [200, { status: 'success', data: { projectId: 777 } }];
+      return [200, { status: 'success', data: [777] }];
     });
 
     await run(`onboard-brand24 ${BRAND_ID}`, client);

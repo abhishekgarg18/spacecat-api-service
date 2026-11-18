@@ -43,15 +43,13 @@ function responseShape(value) {
   // Only fixed field names and types: never response values or vendor-controlled keys.
   return {
     type: typeOf(value),
-    projectIdType: typeOf(value?.projectId),
-    projectIdValid: parseProjectId(value?.projectId) !== null,
-    project_idType: typeOf(value?.project_id),
-    idType: typeOf(value?.id),
+    firstEntryType: typeOf(Array.isArray(value) ? value[0] : undefined),
   };
 }
 
 /**
  * Returns a project ID, or null when created but the ID is unconfirmed.
+ * Brand24 returns the ID in data[0].
  * Throws when creation is blocked, rejected, or its outcome is uncertain; never retries the POST.
  */
 export async function createBrand24Project(env, domain, keyword, log) {
@@ -107,14 +105,16 @@ export async function createBrand24Project(env, domain, keyword, log) {
   if (result?.status !== 'success') {
     throw projectCreationError(result?.code);
   }
-  const projectId = parseProjectId(result.data?.projectId);
+  const projectId = parseProjectId(
+    Array.isArray(result.data) ? result.data[0] : undefined,
+  );
   if (!projectId) {
     const shape = {
       root: responseShape(result),
       data: responseShape(result.data),
       message: responseShape(result.message),
     };
-    log?.warn(`[brand24] create_project succeeded without a usable data.projectId responseShape=${JSON.stringify(shape)}`);
+    log?.warn(`[brand24] create_project succeeded without a usable project ID responseShape=${JSON.stringify(shape)}`);
   }
   return projectId;
 }
