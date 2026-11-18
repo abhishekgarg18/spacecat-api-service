@@ -1688,13 +1688,18 @@ export function isFacsRebacResource(product, resourceType) {
 // explicit brand (LLMO-7967: the site-scoped route admits any linked brand's grant, so an
 // explicit `brandId` other than the one the FACS wrapper already proved must be re-checked
 // here, the same seam brand-claims/weeks uses — see facs-list-reads.js's
-// "explicit brand is authorized beyond the site" coverage).
+// "explicit brand is authorized beyond the site" coverage). The llmo/data reads select
+// Mystique's per-brand files, which are brand-owned data.
 export const SITE_BRAND_DATA_ROUTES = {
   'GET /sites/:siteId/llmo/brand-claims': { modelPrecedence: true },
   'GET /sites/:siteId/llmo/brand-claims/weeks': { modelPrecedence: false },
   'GET /sites/:siteId/llmo/brand-claims/dismissals': { modelPrecedence: false },
   'POST /sites/:siteId/llmo/brand-claims/dismissals': { modelPrecedence: false },
   'GET /sites/:siteId/llmo/impact-highlights': { modelPrecedence: false },
+  'GET /sites/:siteId/llmo/data': { modelPrecedence: false },
+  'GET /sites/:siteId/llmo/data/:dataSource': { modelPrecedence: false },
+  'GET /sites/:siteId/llmo/data/:sheetType/:dataSource': { modelPrecedence: false },
+  'GET /sites/:siteId/llmo/data/:sheetType/:week/:dataSource': { modelPrecedence: false },
   'GET /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
   'POST /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
   'POST /sites/:siteId/llmo/brand-claims/request': { modelPrecedence: false, primaryTarget: true },

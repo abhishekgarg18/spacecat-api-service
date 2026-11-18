@@ -2288,6 +2288,77 @@ export async function siteHasBrand(organizationId, siteId, brandId, postgrestCli
 }
 
 /**
+ * Port of Mystique `app/connectors/eds/util.py` `eds_slugify`; must stay identical.
+ *
+ * @param {string} name - Brand name or id.
+ * @returns {string} Lowercase, hyphen-separated slug (may be empty).
+ */
+export function edsSlugify(name) {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Resolves the LLMO data folder Mystique writes for one brand
+ * (`_resolve_data_folder_for_brand`): the base folder when the site hosts at most
+ * one brand, else `<dataFolder>/<brand-slug>`.
+ *
+ * The sibling count deliberately has NO organization or status filter: it mirrors
+ * Mystique's writer, which counts every `brands` row of the site, including deleted
+ * ones. Do not align it with `siteHasBrand`'s filters.
+ *
+ * @param {string} organizationId - SpaceCat organization UUID.
+ * @param {string} siteId - Primary Site UUID.
+ * @param {string} brandId - Requested brand UUID.
+ * @param {string} dataFolder - The site's base LLMO data folder.
+ * @param {object} postgrestClient - PostgREST client.
+ * @returns {Promise<{dataFolder: string|null}|null>} null when the brand is not bound to the
+ *   site as its primary site; `dataFolder: null` when Mystique would refuse to write (empty slug).
+ */
+export async function resolveBrandDataFolder(
+  organizationId,
+  siteId,
+  brandId,
+  dataFolder,
+  postgrestClient,
+) {
+  const [{ count, error: countError }, { data, error }] = await Promise.all([
+    postgrestClient
+      .from('brands')
+      .select('id', { count: 'exact', head: true })
+      .eq('site_id', siteId),
+    postgrestClient
+      .from('brands')
+      .select('id, name')
+      .eq('organization_id', organizationId)
+      .eq('site_id', siteId)
+      .eq('id', brandId)
+      .or('status.is.null,status.neq.deleted')
+      .limit(1),
+  ]);
+
+  if (countError) {
+    throw brandLookupError(`Failed to count site brands: ${countError.message}`, countError);
+  }
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw Object.assign(new Error('Incomplete site brand count'), {
+      brandLookupCategory: 'incomplete_binding',
+    });
+  }
+  if (error) {
+    throw brandLookupError(`Failed to read brand for data folder: ${error.message}`, error);
+  }
+  const row = data?.[0];
+  if (!row) {
+    return null;
+  }
+  if (count <= 1) {
+    return { dataFolder };
+  }
+  const slug = edsSlugify(row.name ? row.name : brandId);
+  return { dataFolder: slug ? `${dataFolder.replace(/\/+$/, '')}/${slug}` : null };
+}
+
+/**
  * Reads a brand's PRIMARY site id (`brands.site_id`) — the site that anchors the
  * brand shell itself (as opposed to a market-mirror site linked via
  * `brand_sites`). Used by the serenity market-delete cleanup (LLMO-6405 R12) to

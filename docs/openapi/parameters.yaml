@@ -652,6 +652,21 @@ brandClaimsBrandId:
     type: string
     format: uuid
     example: '1b4e28ba-2fa1-11d2-883f-0016d3cca427'
+llmoDataBrandId:
+  name: brandId
+  in: query
+  required: false
+  description: >
+    Reads the brand's own folder (`{dataFolder}/{brand-slug}`) instead of
+    `{dataFolder}` when the site hosts more than one brand, as Mystique writes
+    per-brand files there. On a site hosting at most one brand the base
+    `{dataFolder}` is read. The brand must be primary on this site (404 otherwise).
+    Responds 503 when brand lookup is unavailable; the base folder is never used
+    as a fallback.
+  schema:
+    type: string
+    format: uuid
+    example: '1b4e28ba-2fa1-11d2-883f-0016d3cca427'
 geoExperimentResultsDataSource:
   name: dataSource
   in: query

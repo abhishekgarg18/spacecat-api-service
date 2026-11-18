@@ -336,6 +336,7 @@ llmo-data:
       description: Specific sheet name to fetch from the data source
       schema:
         type: string
+    - $ref: './parameters.yaml#/llmoDataBrandId'
   get:
     tags:
       - llmo
@@ -393,10 +394,14 @@ llmo-data:
         $ref: './responses.yaml#/400'
       '401':
         $ref: './responses.yaml#/401'
+      '404':
+        $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
       '502':
         $ref: './responses.yaml#/502'
+      '503':
+        $ref: './responses.yaml#/503'
       '504':
         $ref: './responses.yaml#/504'
     security:
@@ -454,6 +459,7 @@ llmo-data-with-datasource:
       description: Specific sheet name to fetch from the data source
       schema:
         type: string
+    - $ref: './parameters.yaml#/llmoDataBrandId'
   get:
     tags:
       - llmo
@@ -483,10 +489,14 @@ llmo-data-with-datasource:
         $ref: './responses.yaml#/400'
       '401':
         $ref: './responses.yaml#/401'
+      '404':
+        $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
       '502':
         $ref: './responses.yaml#/502'
+      '503':
+        $ref: './responses.yaml#/503'
       '504':
         $ref: './responses.yaml#/504'
     security:
@@ -551,6 +561,7 @@ llmo-data-with-type:
       description: Specific sheet name to fetch
       schema:
         type: string
+    - $ref: './parameters.yaml#/llmoDataBrandId'
   get:
     tags:
       - llmo
@@ -578,10 +589,14 @@ llmo-data-with-type:
         $ref: './responses.yaml#/400'
       '401':
         $ref: './responses.yaml#/401'
+      '404':
+        $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
       '502':
         $ref: './responses.yaml#/502'
+      '503':
+        $ref: './responses.yaml#/503'
       '504':
         $ref: './responses.yaml#/504'
     security:
@@ -919,6 +934,7 @@ llmo-data-with-type-and-week:
       description: Specific sheet name to fetch
       schema:
         type: string
+    - $ref: './parameters.yaml#/llmoDataBrandId'
   get:
     tags:
       - llmo
@@ -946,10 +962,14 @@ llmo-data-with-type-and-week:
         $ref: './responses.yaml#/400'
       '401':
         $ref: './responses.yaml#/401'
+      '404':
+        $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
       '502':
         $ref: './responses.yaml#/502'
+      '503':
+        $ref: './responses.yaml#/503'
       '504':
         $ref: './responses.yaml#/504'
     security:

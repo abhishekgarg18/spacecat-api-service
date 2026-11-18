@@ -31,6 +31,8 @@ import {
   FACS_OTHER_BRAND_ID,
   FLAT_MODE_BRAND_ID,
   GEO_EXP_PUBLISHING_SCOPE_ID,
+  LLMO_DATA_DELETED_SIBLING_BRAND_ID,
+  LLMO_DATA_EMPTY_SLUG_BRAND_ID,
   MARKET_SITE_1_ID,
   ORG_1_ID,
   SITE_1_ID,
@@ -704,6 +706,35 @@ export async function seedBrandClaimsSecondBrandFixture() {
     brand_id: BRAND_CLAIMS_SECOND_BRAND_ID,
     site_id: SITE_1_ID,
     paths: ['/'],
+    updated_by: 'seed',
+  }]);
+}
+
+/**
+ * Optional per-test fixture: makes SITE_2 a multi-brand site for the LLMO data `brandId` IT.
+ * An active ORG_1 brand named '日本語' (empty EDS slug) is SITE_2's primary brand, next to a
+ * soft-deleted sibling that `brands_base_site_unique` allows. Mystique counts the deleted row
+ * too, so SITE_2 resolves to a per-brand folder. NOT part of the baseline seed; cleared by the
+ * next resetPostgres (organizations CASCADE).
+ */
+export async function seedLlmoDataBrandFolderFixture() {
+  await insertRows('brands', [{
+    id: LLMO_DATA_EMPTY_SLUG_BRAND_ID,
+    organization_id: ORG_1_ID,
+    name: '日本語',
+    site_id: SITE_2_ID,
+    status: 'active',
+    origin: 'human',
+    regions: ['us'],
+    updated_by: 'seed',
+  }, {
+    id: LLMO_DATA_DELETED_SIBLING_BRAND_ID,
+    organization_id: ORG_1_ID,
+    name: 'Deleted Sibling',
+    site_id: SITE_2_ID,
+    status: 'deleted',
+    origin: 'human',
+    regions: ['us'],
     updated_by: 'seed',
   }]);
 }

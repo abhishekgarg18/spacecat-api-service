@@ -41,6 +41,7 @@ import {
   getBrandIdentity,
   listSiteIdsForBrands,
   readPrimarySiteExecutionBinding,
+  resolveBrandDataFolder,
   siteHasBrand,
 } from '../../support/brands-storage.js';
 import { readFeatureFlagScopes, resolveFlagRowForBrand } from '../../support/feature-flags-storage.js';
@@ -51,6 +52,7 @@ import {
   preflightEdgeOptimizeProbe,
 } from '../../support/edge-optimize-preflight.js';
 import { requirePostgrest } from '../../support/postgrest-availability.js';
+import { selectedBrandId } from '../../support/site-brand-data.js';
 import { requireOrgCapability } from '../../support/org-capability-gate.js';
 import { UnauthorizedProductError } from '../../support/errors.js';
 import { EntitlementDenialError } from '../../support/entitlement-denial-error.js';
@@ -97,7 +99,11 @@ import {
   LLMO_ONBOARDING_DENIAL_REASONS,
   LLMO_ONBOARDING_UNAUTHORIZED,
 } from './llmo-onboarding.js';
-import { queryLlmoFiles, UNSAFE_FILE_PATH_MESSAGE } from './llmo-query-handler.js';
+import {
+  MISSING_SELECTOR_MESSAGE,
+  queryLlmoFiles,
+  UNSAFE_FILE_PATH_MESSAGE,
+} from './llmo-query-handler.js';
 import { emitMetric, resolveEnvironment } from '../../support/metrics-emf.js';
 import {
   patchSheetRows,
@@ -150,6 +156,7 @@ const { llmoConfig: llmoConfigSchema } = schemas;
 
 const EDGE_OPTIMIZE_STATUS_ERROR = 'Failed to check edge optimize status';
 
+const BRAND_DATA_FOLDER_UNAVAILABLE = 'Brand data folder temporarily unavailable';
 const IMS_ORG_ID_REGEX = /^[a-z0-9]{24}@AdobeOrg$/i;
 const VALID_CADENCES = ['daily', 'weekly-paid', 'weekly-free'];
 // Well above any real site's file count (heritage-sg, the largest observed, had 45)
@@ -1583,10 +1590,62 @@ function LlmoController(ctx) {
       if (sheetDataAccessBlocked && sheetType) {
         return forbidden(HLX_SHEET_DATA_PG_MIGRATION_FORBIDDEN_MESSAGE);
       }
-      const { llmoConfig } = siteValidation;
-      const queryResult = await queryLlmoFiles(context, llmoConfig);
+      const { site, llmoConfig } = siteValidation;
+      let queryContext = context;
+      let queryConfig = llmoConfig;
+      let brandId;
+      try {
+        brandId = selectedBrandId(context.data);
+      } catch (error) {
+        return badRequest(error.message);
+      }
+      if (brandId) {
+        const guard = requirePostgrest(context, { errorMessage: BRAND_DATA_FOLDER_UNAVAILABLE });
+        if (guard) {
+          return guard;
+        }
+        let resolved;
+        try {
+          resolved = await resolveBrandDataFolder(
+            site.getOrganizationId(),
+            siteId,
+            brandId,
+            llmoConfig.dataFolder,
+            context.dataAccess.services.postgrestClient,
+          );
+        } catch (error) {
+          log.error(`Error resolving LLMO brand data folder for site ${siteId}, brand ${brandId}: ${error.message}`);
+          return createResponse({ message: BRAND_DATA_FOLDER_UNAVAILABLE }, 503);
+        }
+        if (!resolved) {
+          return notFound('Brand not found');
+        }
+        if (!resolved.dataFolder) {
+          log.warn(`LLMO brand ${brandId} on site ${siteId} has no valid data folder slug`);
+          const { file } = context.data;
+          const { dataSource, week } = context.params;
+          // Same 400 as queryLlmoFiles, which this branch skips.
+          const paths = dataSource ? [sheetType, week, dataSource] : [].concat(file ?? []);
+          if (paths.some((path) => path !== undefined && !isSafeRelativeFilePath(path))) {
+            return badRequest(UNSAFE_FILE_PATH_MESSAGE);
+          }
+          if (!dataSource) {
+            if (!file) {
+              return badRequest(MISSING_SELECTOR_MESSAGE);
+            }
+            const files = Array.isArray(file) ? file : [file];
+            return cachedOk(files.map((path) => ({ path, status: 'no_data' })));
+          }
+          return cachedOk(EMPTY_SHEET_PAYLOAD, { [NOT_PROVISIONED_HEADER]: NOT_PROVISIONED_VALUE });
+        }
+        const data = { ...context.data };
+        delete data.brandId;
+        queryContext = { ...context, data };
+        queryConfig = { ...llmoConfig, dataFolder: resolved.dataFolder };
+      }
+      const queryResult = await queryLlmoFiles(queryContext, queryConfig);
       if (queryResult.noData) {
-        logNotProvisioned(log, siteId, llmoConfig.dataFolder);
+        logNotProvisioned(log, siteId, queryConfig.dataFolder);
         return cachedOk(EMPTY_SHEET_PAYLOAD, { [NOT_PROVISIONED_HEADER]: NOT_PROVISIONED_VALUE });
       }
       return cachedOk(queryResult.data, queryResult.headers);

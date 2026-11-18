@@ -4782,6 +4782,178 @@ describe('LlmoController', () => {
         sinon.match({ event: 'llmo_data_not_provisioned' }),
       );
     });
+
+    describe('brandId (per-brand Mystique folder)', () => {
+      const BRAND_ID = '2f1c6e1a-5d2b-4f0e-9a43-6b1a8a3e7c10';
+      let queryLlmoFilesStub;
+      let LlmoControllerWithStub;
+      let brandController;
+      let brandsQuery;
+      let queryContext;
+
+      const query = (result) => {
+        const q = {};
+        ['select', 'eq', 'or', 'limit'].forEach((m) => {
+          q[m] = sinon.stub().returns(q);
+        });
+        q.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject);
+        return q;
+      };
+      const stubBrands = ({
+        count = 10, rows = [{ id: BRAND_ID, name: 'Express - Branded' }], error = null,
+      } = {}) => {
+        const from = sinon.stub();
+        from.withArgs('brands').onFirstCall().returns(query({ count, error: null }));
+        from.withArgs('brands').onSecondCall().returns(query({ data: rows, error }));
+        mockDataAccess.services = { postgrestClient: { from } };
+        brandsQuery = from;
+      };
+      const call = (data) => {
+        queryContext = { ...mockContext, data };
+        return brandController.queryFiles(queryContext);
+      };
+
+      before(async () => {
+        LlmoControllerWithStub = await esmock('../../../src/controllers/llmo/llmo.js', {
+          '../../../src/controllers/llmo/llmo-query-handler.js': {
+            queryLlmoFiles: (...args) => queryLlmoFilesStub(...args),
+          },
+          '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
+          ...getCommonMocks(),
+        });
+      });
+
+      beforeEach(() => {
+        queryLlmoFilesStub = sinon.stub().resolves({ data: { ok: true }, headers: {} });
+        stubBrands();
+        brandController = LlmoControllerWithStub(mockContext);
+      });
+
+      it('reads the brand-slug folder and drops brandId from the query data', async () => {
+        const result = await call({ brandId: BRAND_ID.toUpperCase(), limit: '5' });
+
+        expect(result.status).to.equal(200);
+        expect(queryLlmoFilesStub).to.have.been.calledOnceWithExactly(
+          { ...mockContext, data: { limit: '5' } },
+          { ...mockLlmoConfig, dataFolder: `${mockLlmoConfig.dataFolder}/express-branded` },
+        );
+        expect(brandsQuery).to.have.been.calledTwice;
+      });
+
+      it('keeps the base folder when the site hosts one brand', async () => {
+        stubBrands({ count: 1 });
+        await call({ brandId: BRAND_ID });
+        expect(queryLlmoFilesStub).to.have.been.calledOnceWithExactly(
+          { ...mockContext, data: {} },
+          mockLlmoConfig,
+        );
+      });
+
+      it('treats an empty brandId as absent', async () => {
+        const data = { brandId: '' };
+        const result = await call(data);
+        expect(result.status).to.equal(200);
+        expect(brandsQuery).to.not.have.been.called;
+        expect(queryLlmoFilesStub).to.have.been.calledOnceWithExactly(queryContext, mockLlmoConfig);
+      });
+
+      it('rejects a non-UUID brandId with 400 before any lookup', async () => {
+        const result = await call({ brandId: 'not-a-uuid' });
+        expect(result.status).to.equal(400);
+        expect(brandsQuery).to.not.have.been.called;
+        expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      it('returns 404 when the brand is not primary on the site', async () => {
+        stubBrands({ rows: [] });
+        const result = await call({ brandId: BRAND_ID });
+        expect(result.status).to.equal(404);
+        expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      it('returns 503 without falling back to the base folder when the lookup fails', async () => {
+        stubBrands({ rows: null, error: { message: 'boom' } });
+        const result = await call({ brandId: BRAND_ID });
+        expect(result.status).to.equal(503);
+        expect((await result.json()).message).to.equal('Brand data folder temporarily unavailable');
+        expect(mockLog.error).to.have.been.calledWith(sinon.match('boom'));
+        expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      it('returns 503 when no PostgREST client is available', async () => {
+        mockDataAccess.services = {};
+        const result = await call({ brandId: BRAND_ID });
+        expect(result.status).to.equal(503);
+        expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      it('returns the not-provisioned payload when the brand slug is empty', async () => {
+        stubBrands({ rows: [{ id: BRAND_ID, name: '日本語' }] });
+        const result = await call({ brandId: BRAND_ID });
+        expect(result.status).to.equal(200);
+        expect(result.headers.get(NOT_PROVISIONED_HEADER)).to.equal(NOT_PROVISIONED_VALUE);
+        expect(await result.json()).to.deep.equal(EMPTY_SHEET_PAYLOAD);
+        expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      it('returns a no_data entry per file in multi-file mode when the brand slug is empty', async () => {
+        stubBrands({ rows: [{ id: BRAND_ID, name: '日本語' }] });
+        const { dataSource: _, ...params } = mockContext.params;
+        const result = await brandController.queryFiles({
+          ...mockContext, params, data: { brandId: BRAND_ID, file: ['a.json', 'b/c.json'] },
+        });
+        expect(result.status).to.equal(200);
+        expect(await result.json()).to.deep.equal([
+          { path: 'a.json', status: 'no_data' },
+          { path: 'b/c.json', status: 'no_data' },
+        ]);
+        expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      it('returns 400 for an unsafe file path when the brand slug is empty', async () => {
+        stubBrands({ rows: [{ id: BRAND_ID, name: '日本語' }] });
+        const { dataSource: _, ...params } = mockContext.params;
+        const result = await brandController.queryFiles({
+          ...mockContext, params, data: { brandId: BRAND_ID, file: ['a.json', '../x.json'] },
+        });
+        expect(result.status).to.equal(400);
+        expect(result.headers.get('x-error')).to.equal(UNSAFE_FILE_PATH_MESSAGE);
+        expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      it('returns 400 for an unsafe dataSource segment when the brand slug is empty', async () => {
+        stubBrands({ rows: [{ id: BRAND_ID, name: '日本語' }] });
+        const result = await brandController.queryFiles({
+          ...mockContext,
+          params: { ...mockContext.params, dataSource: '..' },
+          data: { brandId: BRAND_ID },
+        });
+        expect(result.status).to.equal(400);
+        expect(result.headers.get('x-error')).to.equal(UNSAFE_FILE_PATH_MESSAGE);
+        expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      it('returns 400 when the brand slug is empty and neither dataSource nor file is given', async () => {
+        stubBrands({ rows: [{ id: BRAND_ID, name: '日本語' }] });
+        const { dataSource: _, ...params } = mockContext.params;
+        const result = await brandController.queryFiles({
+          ...mockContext, params, data: { brandId: BRAND_ID },
+        });
+        expect(result.status).to.equal(400);
+        expect(result.headers.get('x-error')).to.equal('Either dataSource path parameter or file query parameter must be provided');
+        expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      it('logs the resolved folder when the brand file is not provisioned', async () => {
+        queryLlmoFilesStub.resolves({ noData: true });
+        const result = await call({ brandId: BRAND_ID });
+        expect(result.headers.get(NOT_PROVISIONED_HEADER)).to.equal(NOT_PROVISIONED_VALUE);
+        expect(mockLog.info).to.have.been.calledWith(
+          'llmo_data_not_provisioned',
+          sinon.match({ dataFolder: `${mockLlmoConfig.dataFolder}/express-branded` }),
+        );
+      });
+    });
   });
 
   describe('patchLlmoDataRow', () => {

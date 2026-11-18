@@ -352,6 +352,12 @@ export const FLAT_MODE_BRAND_ID = 'af000000-b000-4000-8000-000000000001';
 // separate site-level and explicitly selected brand scopes on a multi-brand site.
 export const BRAND_CLAIMS_SECOND_BRAND_ID = 'bc333333-3333-4333-b333-333333333333';
 
+// ── LLMO data brandId folder IT (ORG_1, SITE_2) ──
+// Seeded only by seedLlmoDataBrandFolderFixture: an active brand whose name slugifies to
+// nothing ('日本語') and a soft-deleted sibling, both with SITE_2 as primary site.
+export const LLMO_DATA_EMPTY_SLUG_BRAND_ID = 'bd000000-b000-4000-8000-000000000001';
+export const LLMO_DATA_DELETED_SIBLING_BRAND_ID = 'bd000000-b000-4000-8000-000000000002';
+
 // ── ENTITLEMENT_3 (LLMO, PAID, ORG_3) ──
 
 export const ENTITLEMENT_3_ID = 'dd333333-3333-4333-b333-333333333333';

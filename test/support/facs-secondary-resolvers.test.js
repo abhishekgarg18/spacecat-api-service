@@ -227,6 +227,47 @@ describe('facs-secondary-resolvers', () => {
       expect(listBrandIdsForSiteStub).not.to.have.been.called;
     });
 
+    [
+      '/sites/s1/llmo/data',
+      '/sites/s1/llmo/data/foo',
+      '/sites/s1/llmo/data/agentic-traffic/foo',
+      '/sites/s1/llmo/data/agentic-traffic/w45/foo',
+    ].forEach((suffix) => {
+      const requestArgs = {
+        resourceId: 's1', capability: 'llmo/can_view', product: 'LLMO', subjectId: 'u@AdobeID', orgId: 'IMS@AdobeOrg',
+      };
+
+      it(`checks GET ${suffix} on the explicitly selected brand, not on any site brand`, async () => {
+        const selected = '55555555-5555-4555-8555-555555555555';
+        const sibling = '66666666-6666-4666-8666-666666666666';
+        listBrandIdsForSiteStub.resolves(new Set([selected, sibling]));
+        getBrandById.resolves({ status: 'active', baseSiteId: 's1' });
+        context.pathInfo = { method: 'GET', suffix };
+        context.data = { brandId: selected };
+
+        listResourceIdsWithCapabilityStub.resolves(new Set([sibling]));
+        expect(await mod.secondaryResolvers.llmoSiteToBrands(context, requestArgs)).to.equal(false);
+        expect(listResourceIdsWithCapabilityStub.firstCall.args[1])
+          .to.include({ resourceId: selected, capability: 'llmo/can_view' });
+
+        listResourceIdsWithCapabilityStub.resolves(new Set([selected]));
+        expect(await mod.secondaryResolvers.llmoSiteToBrands(context, requestArgs)).to.equal(true);
+        expect(listBrandIdsForSiteStub).not.to.have.been.called;
+      });
+
+      it(`keeps the site-level check for GET ${suffix} without a brandId`, async () => {
+        listBrandIdsForSiteStub.resolves(new Set(['b1', 'b2']));
+        listResourceIdsWithCapabilityStub.resolves(new Set(['b1']));
+        context.pathInfo = { method: 'GET', suffix };
+        context.data = {};
+        expect(await mod.secondaryResolvers.llmoSiteToBrands(context, requestArgs)).to.equal(true);
+        expect(listBrandIdsForSiteStub.calledOnceWith('org-1', 's1')).to.be.true;
+        expect(listResourceIdsWithCapabilityStub.firstCall.args[1])
+          .not.to.have.property('resourceId');
+        expect(getBrandById).not.to.have.been.called;
+      });
+    });
+
     ['GET', 'POST'].forEach((method) => {
       it(`denies ${method} unbound profile authorization through linked Brands`, async () => {
         resolveTarget.resolves({ organizationId: 'org1', siteId: 's1' });

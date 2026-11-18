@@ -36,6 +36,8 @@ import {
   setBrandAssociatedBrandStatus,
   getBrandIdentity,
   getBrandBaseSiteId,
+  edsSlugify,
+  resolveBrandDataFolder,
   getBrandAliases,
   getBrandUrlSources,
   getBrandCompetitors,
@@ -11064,6 +11066,118 @@ describe('brands-storage', () => {
       expect(brand.id).to.equal(BRAND_ID);
       expect(brand).to.not.have.property('serenityActive');
       expect(postgrestClient.from).to.not.have.been.calledWith('feature_flags');
+    });
+  });
+
+  describe('edsSlugify', () => {
+    it('matches Mystique eds_slugify', () => {
+      expect(edsSlugify('Express - Branded')).to.equal('express-branded');
+      expect(edsSlugify('Photo and Imaging - Others')).to.equal('photo-and-imaging-others');
+      expect(edsSlugify('  A&B  ')).to.equal('a-b');
+      expect(edsSlugify('日本語')).to.equal('');
+    });
+  });
+
+  describe('resolveBrandDataFolder', () => {
+    const SITE_ID = '44444444-4444-4444-8444-444444444444';
+    let sandbox;
+    let countQuery;
+    let targetQuery;
+    let client;
+
+    const query = (result) => {
+      const q = {};
+      ['select', 'eq', 'or', 'limit'].forEach((m) => {
+        q[m] = sandbox.stub().returns(q);
+      });
+      q.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject);
+      return q;
+    };
+    const setup = ({
+      count = 10, countError = null, rows = [{ id: BRAND_ID, name: 'Express - Branded' }], error = null,
+    } = {}) => {
+      countQuery = query({ count, error: countError });
+      targetQuery = query({ data: error ? null : rows, error });
+      client = { from: sandbox.stub() };
+      client.from.withArgs('brands').onFirstCall().returns(countQuery).onSecondCall()
+        .returns(targetQuery);
+    };
+    const resolve = (dataFolder = 'base') => resolveBrandDataFolder(
+      ORG_ID,
+      SITE_ID,
+      BRAND_ID,
+      dataFolder,
+      client,
+    );
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+    });
+    afterEach(() => sandbox.restore());
+
+    it('keeps the base folder when the site hosts a single brand', async () => {
+      setup({ count: 1 });
+      expect(await resolve()).to.deep.equal({ dataFolder: 'base' });
+    });
+
+    it('uses the brand-slug folder when the site hosts several brands', async () => {
+      setup({ count: 10 });
+      expect(await resolve()).to.deep.equal({ dataFolder: 'base/express-branded' });
+    });
+
+    it('trims trailing slashes of the base folder', async () => {
+      setup();
+      expect(await resolve('base//')).to.deep.equal({ dataFolder: 'base/express-branded' });
+    });
+
+    it('slugs the brand id when the name is null', async () => {
+      setup({ rows: [{ id: BRAND_ID, name: null }] });
+      expect(await resolve()).to.deep.equal({ dataFolder: `base/${BRAND_ID}` });
+    });
+
+    it('returns a null folder when the name slugs to nothing', async () => {
+      setup({ rows: [{ id: BRAND_ID, name: '日本語' }] });
+      expect(await resolve()).to.deep.equal({ dataFolder: null });
+    });
+
+    it('returns null when the brand is not bound to the site', async () => {
+      setup({ rows: [] });
+      expect(await resolve()).to.equal(null);
+      setup({ rows: null });
+      expect(await resolve()).to.equal(null);
+    });
+
+    it('counts every brand row of the site, filtering only by site_id (Mystique contract)', async () => {
+      setup();
+      await resolve();
+      expect(countQuery.select).to.have.been.calledOnceWithExactly('id', { count: 'exact', head: true });
+      expect(countQuery.eq).to.have.been.calledOnceWithExactly('site_id', SITE_ID);
+      expect(countQuery.or).to.not.have.been.called;
+    });
+
+    it('reads the target brand scoped to org, site and non-deleted status', async () => {
+      setup();
+      await resolve();
+      expect(targetQuery.select).to.have.been.calledOnceWithExactly('id, name');
+      expect(targetQuery.eq.args).to.deep.equal([
+        ['organization_id', ORG_ID], ['site_id', SITE_ID], ['id', BRAND_ID],
+      ]);
+      expect(targetQuery.or).to.have.been.calledOnceWithExactly('status.is.null,status.neq.deleted');
+    });
+
+    it('throws when the count query fails', async () => {
+      setup({ countError: { message: 'boom' } });
+      await expect(resolve()).to.be.rejectedWith('Failed to count site brands: boom');
+    });
+
+    it('throws when the count is missing', async () => {
+      setup({ count: null });
+      await expect(resolve()).to.be.rejectedWith('Incomplete site brand count');
+    });
+
+    it('throws when the target brand query fails', async () => {
+      setup({ error: { message: 'boom' } });
+      await expect(resolve()).to.be.rejectedWith('Failed to read brand for data folder: boom');
     });
   });
 });

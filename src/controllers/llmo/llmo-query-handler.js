@@ -183,6 +183,8 @@ const fetchAndProcessMultipleFiles = async (context, llmoConfig, files, queryPar
   return results;
 };
 
+export const MISSING_SELECTOR_MESSAGE = 'Either dataSource path parameter or file query parameter must be provided';
+
 export const queryLlmoFiles = async (context, llmoConfig) => {
   const { log } = context;
   const {
@@ -228,5 +230,5 @@ export const queryLlmoFiles = async (context, llmoConfig) => {
   }
 
   // If neither path parameters nor file query param exist, throw an error
-  throw new Error('Either dataSource path parameter or file query parameter must be provided');
+  throw new Error(MISSING_SELECTOR_MESSAGE);
 };
