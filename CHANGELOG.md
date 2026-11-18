@@ -1,3 +1,10 @@
+## [1.972.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.972.0...v1.972.1) (2026-11-18)
+
+
+### Bug Fixes
+
+* **llmo:** confine LLMO sheet-read file paths to the site's data folder | LLMO-10161 ([#564](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/564)) ([198d898](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/198d8987100e3a86ed2a1cabbfe39a3d5c5f4393))
+
 # [1.972.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.971.1...v1.972.0) (2026-11-18)
 
 
