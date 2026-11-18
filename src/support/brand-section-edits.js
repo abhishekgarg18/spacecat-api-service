@@ -62,14 +62,11 @@ export const SECTION_KEYS = Object.freeze({
   socialAccounts: brandField('socialAccounts'),
   earnedContent: brandField('earnedContent'),
   // A legacy DB trigger copies brands.brand_context into the approved text, so the approved
-  // text (and the reviewed suggestion) is what a customer edit of either body field changes.
+  // text is what a customer edit of either body field changes. A dismissed suggestion is not.
   brandContextText: {
     fields: ['brandContext', 'brandContextStatus'],
     reader: 'text',
-    project: (dto) => (dto ? {
-      approvedText: dto.approved.text,
-      reviewedFingerprint: dto.reviewedFingerprint,
-    } : null),
+    project: (dto) => (dto ? dto.approved.text : null),
   },
 });
 
@@ -287,6 +284,7 @@ export async function trackSectionEdits(context, {
 const DETAILS_FIELD_SECTIONS = new Set(['profile']);
 const DETAILS_LIST_SECTIONS = new Set(['aliases', 'buyerPersonas']);
 const detailsKey = (section) => `details.${section}`;
+const activeOnly = (entry) => (entry?.status === 'active' ? entry : null);
 const personaName = (name) => String(name).trim().toLowerCase();
 
 /**
@@ -343,7 +341,9 @@ export async function trackBrandContextEdits(context, {
     if (DETAILS_FIELD_SECTIONS.has(section)) {
       return fieldSelectors
         .filter((selector) => selector.section === section)
-        .map(({ field }) => ({ field, value: source[section]?.fields?.[field] ?? null }));
+        .map(({ field }) => ({
+          field, value: activeOnly(source[section]?.fields?.[field])?.value ?? null,
+        }));
     }
     const list = Array.isArray(source[section]) ? source[section] : [];
     const ids = new Set([
@@ -355,10 +355,13 @@ export async function trackBrandContextEdits(context, {
       .filter((selector) => selector.section === section)
       .flatMap(({ name }) => (typeof name === 'string' && hasText(name) ? [personaName(name)] : [])));
     return {
-      ids: [...ids].map((ref) => ({ ref, item: list.find((item) => item.id === ref) ?? null })),
+      ids: [...ids].map((ref) => ({
+        ref, item: activeOnly(list.find((item) => item.id === ref)),
+      })),
       names: [...names].map((ref) => ({
         ref,
-        items: list.filter((item) => hasText(item.name) && personaName(item.name) === ref),
+        items: list.filter((item) => activeOnly(item) && hasText(item.name)
+          && personaName(item.name) === ref),
       })),
     };
   };
@@ -452,7 +455,8 @@ export async function trackReviewStatusEdit(context, {
       return data?.status ?? null;
     },
     changedKeys: async (beforeStatus, updated) => (
-      updated && typeof updated === 'object' && updated.status !== beforeStatus ? [section] : []
+      updated && typeof updated === 'object'
+        && (updated.status === 'active') !== (beforeStatus === 'active') ? [section] : []
     ),
   });
 }

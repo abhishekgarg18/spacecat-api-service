@@ -5470,7 +5470,12 @@ describe('Brands Controller', () => {
         },
       }, upsert);
       const profileRow = (tagline) => ({
-        id: BRAND_UUID, status: 'active', profile: [{ id: 'p1', brand_tagline: tagline }],
+        id: BRAND_UUID,
+        status: 'active',
+        profile: [{ id: 'p1', brand_tagline: tagline }],
+        field_status: [{
+          section: 'profile', field: 'brand_tagline', source: 'customer', status: 'active',
+        }],
       });
       const patchAsPerson = () => brandsController.updateBrandContextForOrg({
         ...context,
@@ -6114,15 +6119,9 @@ describe('Brands Controller', () => {
           expect(upsert).not.to.have.been.called;
         });
 
-        it('stamps brandContextText when a person dismisses the suggestion', async () => {
+        it('does not stamp when a person dismisses the suggestion', async () => {
           rpc.resolves({ data: [{ matched: true, changed: true, reviewed_at: 'r' }], error: null });
           expect((await callAsPerson('dismissBrandContextSuggestionForOrg', dismiss)).status).to.equal(200);
-          expect(sectionEditRows(upsert)).to.deep.equal([['brandContextText', 'editor@example.com']]);
-        });
-
-        it('does not stamp a dismissal that matched no brand', async () => {
-          rpc.resolves({ data: [], error: null });
-          expect((await callAsPerson('dismissBrandContextSuggestionForOrg', dismiss)).status).to.equal(404);
           expect(upsert).not.to.have.been.called;
         });
       });

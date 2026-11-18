@@ -2591,13 +2591,6 @@ function BrandsController(ctx, log, env) {
       }
 
       const writerClient = writerClientOr(context, postgrestClient, 'brand context text');
-      const sectionEdits = await trackSectionEdits(context, {
-        organizationId: spaceCatId,
-        brandId: brand.id,
-        keys: ['brandContextText'],
-        postgrestClient: writerClient,
-      });
-
       const { matched } = await markBrandContextSuggestionReviewed({
         organizationId: spaceCatId,
         brandId: brand.id,
@@ -2607,7 +2600,6 @@ function BrandsController(ctx, log, env) {
       if (!matched) {
         return notFound(`Brand not found: ${brandId}`);
       }
-      await sectionEdits.commit();
       return await readBrandContextTextBack(context, brand.id, writerClient);
     } catch (error) {
       const clientError = error?.status >= 400 && error.status < 500;

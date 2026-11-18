@@ -210,7 +210,7 @@ describe('brand-section-edits', () => {
         .to.deep.equal(['competitors']);
     });
 
-    it('measures brandContextText by the approved text and the reviewed fingerprint', async () => {
+    it('measures brandContextText by the approved text only', async () => {
       const approved = { approved_text: 'Old', reviewed_fingerprint: 'fp1' };
       const client = fakeClient({
         brands: [brandRow(), brandRow()],
@@ -228,14 +228,13 @@ describe('brand-section-edits', () => {
       expect(stampedSections(), 'approved text changed').to.deep.equal([['brandContextText']]);
 
       await (await track(client, ['brandContextText'])).commit();
-      expect(stampedSections(), 'reviewed fingerprint changed')
-        .to.deep.equal([['brandContextText'], ['brandContextText']]);
+      expect(client.upsert, 'suggestion dismissed').to.have.been.calledOnce;
 
       await (await track(client, ['brandContextText'])).commit();
-      expect(client.upsert, 'suggestion-only change').to.have.been.calledTwice;
+      expect(client.upsert, 'suggestion-only change').to.have.been.calledOnce;
 
       await (await track(client, ['brandContextText'])).commit();
-      expect(client.upsert, 'no text row').to.have.been.calledTwice;
+      expect(client.upsert, 'no text row').to.have.been.calledOnce;
       expect(client.from.withArgs('brands')).to.have.callCount(10);
     });
 
@@ -326,10 +325,17 @@ describe('brand-section-edits', () => {
     const alias = (id, name, overrides = {}) => ({
       id, alias: name, position: 0, source: 'customer', status: 'active', updated_at: 't', ...overrides,
     });
-    const detailsRow = ({ profile, aliases, personas } = {}) => ({
+    const detailsRow = ({
+      profile, aliases, personas, statuses = {},
+    } = {}) => ({
       id: BRAND_ID,
       status: 'active',
-      ...(profile ? { profile: [{ id: 'p1', updated_at: 't', ...profile }] } : {}),
+      ...(profile ? {
+        profile: [{ id: 'p1', updated_at: 't', ...profile }],
+        field_status: Object.keys(profile).map((field) => ({
+          section: 'profile', field, source: 'customer', status: statuses[field] ?? 'active',
+        })),
+      } : {}),
       ...(aliases ? { aliases } : {}),
       ...(personas ? { buyer_personas: personas } : {}),
     });
@@ -404,6 +410,35 @@ describe('brand-section-edits', () => {
       expect(client.upsert).not.to.have.been.called;
     });
 
+    it('stamps accepting or removing a suggestion, not dismissing one', async () => {
+      const persona = (status) => ({
+        id: 'persona-1', name: 'CFO', description: 'd', position: 0, source: 'ai_generated', status,
+      });
+      const tagline = (status) => detailsRow({ profile: { brand_tagline: 'AI' }, statuses: { brand_tagline: status } });
+      const client = queuedClient([
+        tagline('pending'), tagline('ignored'),
+        detailsRow({ aliases: [alias(ALIAS_A, 'Sac', { status: 'pending' })] }),
+        detailsRow({ aliases: [alias(ALIAS_A, 'Sac', { status: 'ignored' })] }),
+        detailsRow({ personas: [persona('pending')] }), detailsRow({ personas: [persona('ignored')] }),
+        detailsRow({ personas: [persona('pending')] }), detailsRow({ personas: [persona('deleted')] }),
+        tagline('pending'), tagline('active'),
+        detailsRow({ aliases: [alias(ALIAS_A, 'Sac', { status: 'active' })] }),
+        detailsRow({ aliases: [alias(ALIAS_A, 'Sac', { status: 'ignored' })] }),
+      ]);
+      const profileField = { fields: [{ section: 'profile', field: 'brandTagline' }] };
+      const aliasItem = { items: [{ section: 'aliases', id: ALIAS_A }] };
+
+      await (await trackDetails(client, profileField)).commit();
+      await (await trackDetails(client, aliasItem)).commit();
+      await (await trackDetails(client, { items: [{ section: 'buyerPersonas', id: 'persona-1' }] })).commit();
+      await (await trackDetails(client, { items: [{ section: 'buyerPersonas', name: 'cfo' }] })).commit();
+      expect(client.upsert, 'dismissals').not.to.have.been.called;
+
+      await (await trackDetails(client, profileField)).commit();
+      await (await trackDetails(client, aliasItem)).commit();
+      expect(stampedSections(client)).to.deep.equal(['details.profile', 'details.aliases']);
+    });
+
     it('neither reads nor writes for untracked sections or a non-person caller', async () => {
       const client = queuedClient([detailsRow(), detailsRow()]);
       await (await trackDetails(client, {
@@ -463,7 +498,9 @@ describe('brand-section-edits', () => {
 
     [
       ['pending', { status: 'active' }, true],
-      ['pending', { status: 'ignored' }, true],
+      ['pending', { status: 'ignored' }, false],
+      ['active', { status: 'ignored' }, true],
+      ['ignored', { status: 'active' }, true],
       [undefined, { status: 'active' }, true],
       ['active', { status: 'active' }, false],
       ['pending', null, false],
