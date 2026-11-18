@@ -1,3 +1,10 @@
+## [1.968.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.1...v1.968.2) (2026-11-18)
+
+
+### Bug Fixes
+
+* preserve deployment requester identity in geo experiments ([#492](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/492)) ([5150b4c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5150b4cf2921a5fa1948407db2d6fabdd3872adc))
+
 ## [1.968.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.968.0...v1.968.1) (2026-11-17)
 
 
