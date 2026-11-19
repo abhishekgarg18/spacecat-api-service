@@ -1,3 +1,10 @@
+## [1.978.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.978.0...v1.978.1) (2026-11-19)
+
+
+### Bug Fixes
+
+* **acl:** stop inferring FACS enrollment from facs_permissions in hasOrgCapability (LLMO-10186) ([#576](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/576)) ([65e2316](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/65e2316bdbfe00a7511b630418de5a2bab81a86b)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 # [1.978.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.977.0...v1.978.0) (2026-11-19)
 
 
