@@ -3734,11 +3734,16 @@ llmo-strategy:
     summary: Get LLMO strategy
     description: |
       Retrieves the LLMO (Large Language Model Optimizer) strategy data for a specific site.
-      The strategy is stored in S3 at `workspace/llmo/{siteId}/strategy.json` and can contain
-      any valid JSON data without schema validation.
+      The strategy is stored in S3 at `workspace/llmo/{siteId}/strategy.json`. It is
+      validated against the strategy workspace schema on read; a stored object that does
+      not match the schema returns 400.
 
       If a version parameter is provided, the specific version of the strategy will be
       retrieved. If the strategy does not exist, a 404 error will be returned.
+
+      An Atomic strategy (`type: atomic`) without a `goalType` is returned with
+      `goalType: "citations"`, also when a version parameter is provided. The stored
+      strategy object is not changed.
 
       The caller must belong to the organization that owns the site (or hold delegated
       access to it); otherwise 403 is returned before the strategy is read. A wrong

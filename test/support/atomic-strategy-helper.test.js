@@ -15,6 +15,8 @@ import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 
+import { withAtomicGoalTypeDefault } from '../../src/support/atomic-strategy-helper.js';
+
 use(sinonChai);
 
 describe('atomic-strategy-helper', () => {
@@ -90,6 +92,7 @@ describe('atomic-strategy-helper', () => {
       name: baseArgs.name,
       createdBy: 'user@example.com',
       topic: baseArgs.opportunityType,
+      goalType: 'citations',
     });
     expect(newStrat.selectedPrompts).to.be.undefined;
     expect(newStrat.opportunities).to.deep.equal([
@@ -260,8 +263,9 @@ describe('atomic-strategy-helper', () => {
     await createAtomicStrategy(realArgs);
 
     const writtenData = writeStrategyStub.firstCall.args[1];
-    // Should not throw.
-    realSchema.parse(writtenData);
+    // Should not throw, and must keep goalType (LLMO-10212).
+    const parsed = realSchema.parse(writtenData);
+    expect(parsed.strategies[0].goalType).to.equal('citations');
   });
 
   it('uses defaultSleep when no sleep override is provided and a retry is required', async () => {
@@ -465,5 +469,65 @@ describe('atomic-strategy-helper', () => {
       expect(result.success).to.be.true;
       expect(result.attempts).to.equal(2);
     }).timeout(2000);
+  });
+});
+
+// Pure function: tested against the real module, outside the esmock beforeEach above.
+describe('atomic-strategy-helper withAtomicGoalTypeDefault', () => {
+  it('sets goalType citations on Atomic strategies without a goalType', () => {
+    const data = {
+      opportunities: [],
+      strategies: [
+        { id: 'a1', type: 'atomic' },
+        { id: 'a2', type: 'atomic', goalType: '' },
+        { id: 'a3', type: 'atomic', goalType: null },
+      ],
+    };
+
+    const result = withAtomicGoalTypeDefault(data);
+
+    expect(result.strategies.map((s) => s.goalType)).to.deep.equal(['citations', 'citations', 'citations']);
+    expect(result.opportunities).to.equal(data.opportunities);
+  });
+
+  it('keeps an existing goalType and leaves evolving strategies untouched', () => {
+    const evolving = { id: 'e1', name: 'Evolving' };
+    const data = {
+      strategies: [
+        { id: 'a1', type: 'atomic', goalType: 'visibility-score' },
+        evolving,
+        { id: 'a2', type: 'atomic' },
+      ],
+    };
+
+    const result = withAtomicGoalTypeDefault(data);
+
+    expect(result.strategies[0].goalType).to.equal('visibility-score');
+    expect(result.strategies[1]).to.equal(evolving);
+    expect(result.strategies[1]).to.not.have.property('goalType');
+    expect(result.strategies[2].goalType).to.equal('citations');
+  });
+
+  it('does not mutate the input', () => {
+    const atomic = { id: 'a1', type: 'atomic' };
+    const data = { strategies: [atomic] };
+
+    const result = withAtomicGoalTypeDefault(data);
+
+    expect(result).to.not.equal(data);
+    expect(atomic).to.not.have.property('goalType');
+    expect(data.strategies[0]).to.equal(atomic);
+  });
+
+  it('returns the same object when no strategy needs a default', () => {
+    const data = { strategies: [{ id: 'e1' }, { id: 'a1', type: 'atomic', goalType: 'citations' }] };
+    expect(withAtomicGoalTypeDefault(data)).to.equal(data);
+  });
+
+  it('returns the input unchanged when there is no strategies array', () => {
+    expect(withAtomicGoalTypeDefault(null)).to.equal(null);
+    expect(withAtomicGoalTypeDefault(undefined)).to.equal(undefined);
+    const noStrategies = { opportunities: [] };
+    expect(withAtomicGoalTypeDefault(noStrategies)).to.equal(noStrategies);
   });
 });

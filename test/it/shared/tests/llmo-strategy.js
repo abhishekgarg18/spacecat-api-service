@@ -301,5 +301,67 @@ export default function llmoStrategyTests(getHttpClient, resetData, {
         await expectUnchanged(ownKey, ownStrategy);
       });
     });
+
+    describe('atomic strategy goal default (LLMO-10212)', () => {
+      // Atomic strategies created before LLMO-10212 have no goalType in S3. GET returns
+      // goalType citations for them without writing the stored object.
+      const legacyStrategies = {
+        opportunities: [],
+        strategies: [
+          {
+            id: 'strategy-atomic',
+            type: 'atomic',
+            experimentId: '11111111-1111-4111-8111-111111111111',
+            name: 'Atomic strategy',
+            status: 'in_progress',
+            url: 'https://example.com/products',
+            description: 'Edge-deploy experiment',
+            topic: 'Performance',
+            opportunities: [],
+            createdAt: '2026-10-01T00:00:00.000Z',
+          },
+          {
+            id: 'strategy-evolving',
+            name: 'Evolving strategy',
+            status: 'new',
+            url: 'https://example.com/products',
+            description: 'Evolving strategy',
+            topic: 'Performance',
+            opportunities: [],
+            createdAt: '2026-10-01T00:00:00.000Z',
+          },
+        ],
+      };
+      const strategyById = (res, id) => res.body.data.strategies.find((s) => s.id === id);
+
+      beforeEach(async () => {
+        await seed(ownKey, legacyStrategies);
+      });
+
+      it('returns goalType citations on an Atomic strategy without one and leaves it unchanged', async () => {
+        const res = await getHttpClient().llmoAdmin.get(PATH(SITE_1_ID));
+
+        expect(res.status).to.equal(200);
+        expect(res.body.version).to.equal(seededVersions[ownKey]);
+        expect(strategyById(res, 'strategy-atomic').goalType).to.equal('citations');
+        expect(strategyById(res, 'strategy-evolving')).to.not.have.property('goalType');
+        await expectUnchanged(ownKey, legacyStrategies);
+      });
+
+      it('returns goalType citations when reading an older version and leaves it unchanged', async () => {
+        const legacyVersion = seededVersions[ownKey];
+        await seed(ownKey, ownStrategy);
+
+        const res = await getHttpClient().llmoAdmin.get(
+          `${PATH(SITE_1_ID)}?version=${encodeURIComponent(legacyVersion)}`,
+        );
+
+        expect(res.status).to.equal(200);
+        expect(res.body.version).to.equal(legacyVersion);
+        expect(strategyById(res, 'strategy-atomic').goalType).to.equal('citations');
+        expect(strategyById(res, 'strategy-evolving')).to.not.have.property('goalType');
+        await expectUnchanged(ownKey, ownStrategy);
+      });
+    });
   });
 }

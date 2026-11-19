@@ -9285,6 +9285,53 @@ describe('LlmoController', () => {
       expect(responseBody).to.deep.equal({ data: mockStrategyData, version: 'v123' });
     });
 
+    it('defaults goalType to citations on Atomic strategies without one, read-only (LLMO-10212)', async () => {
+      const storedData = {
+        opportunities: [],
+        strategies: [
+          { id: 'atomic-legacy', type: 'atomic', experimentId: 'exp-1' },
+          {
+            id: 'atomic-set', type: 'atomic', experimentId: 'exp-2', goalType: 'visibility-score',
+          },
+          { id: 'evolving-1', name: 'Evolving' },
+        ],
+      };
+      readStrategyStub.resolves({ data: storedData, exists: true, version: 'v1' });
+
+      const result = await controller.getStrategy(mockContext);
+
+      expect(result.status).to.equal(200);
+      const { data } = await result.json();
+      expect(data.strategies[0].goalType).to.equal('citations');
+      expect(data.strategies[1].goalType).to.equal('visibility-score');
+      expect(data.strategies[2]).to.not.have.property('goalType');
+      expect(storedData.strategies[0]).to.not.have.property('goalType');
+      expect(writeStrategyStub).to.not.have.been.called;
+    });
+
+    it('defaults goalType to citations when a specific version is requested, read-only (LLMO-10212)', async () => {
+      const storedData = {
+        opportunities: [],
+        strategies: [{ id: 'atomic-legacy', type: 'atomic', experimentId: 'exp-1' }],
+      };
+      readStrategyStub.resolves({ data: storedData, exists: true, version: 'v-old' });
+      mockContext.data = { version: 'v-old' };
+
+      const result = await controller.getStrategy(mockContext);
+
+      expect(result.status).to.equal(200);
+      expect(readStrategyStub).to.have.been.calledWith(
+        TEST_SITE_ID,
+        s3Client,
+        { s3Bucket: TEST_BUCKET, version: 'v-old' },
+      );
+      const { data, version } = await result.json();
+      expect(version).to.equal('v-old');
+      expect(data.strategies[0].goalType).to.equal('citations');
+      expect(storedData.strategies[0]).to.not.have.property('goalType');
+      expect(writeStrategyStub).to.not.have.been.called;
+    });
+
     it('should return 404 when strategy does not exist', async () => {
       readStrategyStub.resolves({
         data: null,

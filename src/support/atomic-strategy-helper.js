@@ -17,6 +17,43 @@ const { readStrategy, writeStrategy } = llmoStrategy;
 const BACKOFF_MS = [0, 250, 750];
 const MAX_ATTEMPTS = BACKOFF_MS.length;
 
+// Atomic strategies come from edge-deploy and OAS experiments, whose goal is citations.
+export const ATOMIC_STRATEGY_GOAL_TYPE = 'citations';
+const ATOMIC_STRATEGY_TYPE = 'atomic';
+
+/**
+ * Returns the strategy workspace data with `goalType` defaulted on Atomic strategies.
+ *
+ * Atomic strategies created before LLMO-10212 have no `goalType` in the S3 blob. There is
+ * no one-time S3 backfill: this read default is permanent, so every API client (UI, ABV
+ * MCP) sees the same goal. A client that saves the full blob it read (GET then PUT, as the
+ * Elmo UI does) stores the default, so stored blobs converge over time. Evolving strategies
+ * are left untouched: clients treat their missing `goalType` as `visibility-score`. The
+ * input object is not mutated.
+ *
+ * A new Atomic producer whose goal is not citations must revisit both the value
+ * `createAtomicStrategy` writes and this read default, which assumes every Atomic strategy
+ * without a `goalType` is a citations experiment.
+ *
+ * @param {object} data Parsed strategy workspace data.
+ * @returns {object} The data, with `goalType` set on Atomic strategies that lack one.
+ */
+export function withAtomicGoalTypeDefault(data) {
+  if (!Array.isArray(data?.strategies)) {
+    return data;
+  }
+  const needsDefault = (strategy) => strategy.type === ATOMIC_STRATEGY_TYPE && !strategy.goalType;
+  if (!data.strategies.some(needsDefault)) {
+    return data;
+  }
+  return {
+    ...data,
+    strategies: data.strategies.map((strategy) => (needsDefault(strategy)
+      ? { ...strategy, goalType: ATOMIC_STRATEGY_GOAL_TYPE }
+      : strategy)),
+  };
+}
+
 const defaultSleep = (ms) => new Promise((resolve) => {
   setTimeout(resolve, ms);
 });
@@ -71,13 +108,14 @@ export async function createAtomicStrategy({
   const opportunityLink = `/sites/${siteId}/opportunities/${opportunityId}`;
   const newStrategy = {
     id: strategyId,
-    type: 'atomic',
+    type: ATOMIC_STRATEGY_TYPE,
     experimentId: geoExperimentId,
     name,
     status: 'in_progress',
     url: '',
     description: '',
     topic: opportunityType,
+    goalType: ATOMIC_STRATEGY_GOAL_TYPE,
     createdAt: new Date().toISOString(),
     createdBy: profile?.email || 'edge-deploy',
     opportunities: [

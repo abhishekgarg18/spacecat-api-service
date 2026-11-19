@@ -150,6 +150,7 @@ import {
 } from './overview-feedback.js';
 import { handleDemoBrandPresence, handleDemoRecommendations } from './opportunity-workspace-demo.js';
 import { notifyStrategyChanges } from '../../support/opportunity-workspace-notifications.js';
+import { withAtomicGoalTypeDefault } from '../../support/atomic-strategy-helper.js';
 
 const { readConfig, writeConfig } = llmo;
 const { readStrategy, writeStrategy } = llmoStrategy;
@@ -2433,7 +2434,7 @@ function LlmoController(ctx) {
         return notFound(`LLMO strategy not found for site '${siteId}'${version != null ? ` with version '${version}'` : ''}`);
       }
 
-      return ok({ data, version: strategyVersion }, {
+      return ok({ data: withAtomicGoalTypeDefault(data), version: strategyVersion }, {
         'Content-Encoding': 'br',
       });
     } catch (error) {
