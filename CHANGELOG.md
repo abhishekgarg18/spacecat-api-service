@@ -1,3 +1,10 @@
+# [1.980.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.979.0...v1.980.0) (2026-11-19)
+
+
+### Features
+
+* **feature-flags:** add detached target settings handlers (LLMO-9630) ([#579](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/579)) ([8fc69ab](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8fc69ab9c78476fadb34b6a71726eb381a35feb4)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.979.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.978.2...v1.979.0) (2026-11-19)
 
 
