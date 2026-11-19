@@ -1,3 +1,10 @@
+# [1.979.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.978.2...v1.979.0) (2026-11-19)
+
+
+### Features
+
+* **feature-flags:** offline reconciliation composition (Part of LLMO-9644) ([#572](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/572)) ([fb52123](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fb52123bdfc47620b196d5787de05f2e6d73850e)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.978.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.978.1...v1.978.2) (2026-11-19)
 
 
