@@ -277,3 +277,157 @@ production reader/value migration, fence activation, promotion and notification
 require their separate release/operator inputs. No such operation is authorized here.
 LLMO-9679 owns final deployed denial observation and destructive retirement; this
 package does not retire the old provider or grant ordinary consumers raw storage.
+
+
+## Offline reconciliation composition (LLMO-9644)
+
+`reconcile.js` is a small injected composition module, not an executable or a
+new service. `createReconciliationBindings(context)` supplies `reconcile` and
+`exportApprovedWave` to the existing `runCli`. The same CLI adds:
+
+```text
+ledger reconcile --input-ref <opaque UUID>
+```
+
+Bare/unbound invocation refuses. There is no environment/credential discovery,
+arbitrary module loader, storage pool, signer or second CLI. The trusted existing
+operator bootstrap supplies explicit clients and protected input resolution.
+The 9642 dry-run/apply/verify registration seam is unchanged.
+
+### Protected input and evidence
+
+The input ref resolves to an authenticated protected JSON object (actual read
+bounded to 1MiB), with closed fields: schemaVersion="1", inputRef, environment,
+sourceIdentityRef, index, inventoryInputs (source/runtime/owner snapshots in the
+641 shape), keys, repositories (name/commit or unknown), evidence and exports.
+An export entry is artifactRef + exact wave + approvalRef. Export coverage scopes
+must be disjoint; overlap is refused, not silently counted twice. It names an already
+retained artifact, **not an instruction to contact or freeze its source**.
+
+Evidence refs resolve to protected bounded manifests, not fake UUID proof.
+Aggregate manifest metadata is capped at 1MiB; large capture bodies stream,
+not an in-memory list of every row digest. Resource evidence binds the exact
+source-artifact content digest.
+Each manifest has schemaVersion, reference, kind, environment, sourceIdentityRef,
+scopeDigest, ownerRef, subjects and an actual capture artifactRef. The capture
+is authenticated by the existing backend and its stream/digest is checked without
+accumulating the dataset. Subjects bind source names, repository/deployed consumer
+locators, required SQL/lifecycle routines, or semantic-record/support/sign-off
+references. Missing captures cannot become proof of completeness or approval.
+Consumer deployment evidence must match the reconciliation's source identity as
+well as its exact repo/commit/path/role. Routine and visibility selection uses the
+first individually complete, source-bound manifest; incomplete or foreign-source
+manifests cannot shadow a later qualified capture. Partial subject lists are never
+unioned into a complete proof.
+
+Code can check capture/binding integrity, not attest live ACLs or human identity:
+real qualification and the authority behind supplied owner evidence remain
+mandatory operator inputs, not declarations this package approves for itself.
+
+The scope digest binds exact environment/source and canonicalized key/repository
+metadata. It never reconstructs PostgreSQL row bytes. The existing original
+artifact, raw page payload, counts, rolling digest, snapshot/epoch and fresh
+validation are streamed and rechecked. This makes no new writer request and no
+shared-HTTP-transaction or permanently-valid-snapshot claim.
+
+One additional protected candidate receipt contains closed NDJSON frames:
+header, evidence, repository/name/record/target deltas, optional bounded resource
+query capture, export bindings and exactly one terminal candidate. Its schema is
+`schemas/reconciliation.schema.json`. Detailed queries/targets remain protected;
+ordinary output carries only fixed stage/code/count, closed artifact reference
+and cleanup status. No per-row artifact/HTTP write or third receipt ledger.
+
+The terminal is always **candidate**, with ownerSignoff="required". Even zero
+unresolved counters cannot self-accept, enroll, import, overwrite new data,
+authorize a wave or prove live completeness. Captured prior owner sign-off binds
+its exact semantic-record digest; it is not approval of the newly produced
+candidate. The migration lead/flag owners must approve that exact version through
+their existing process. Retire/business_state never create flags, and evidenced
+empty consumers remain allowed under the existing common-review contract.
+
+### Explicit export, not automatic export
+
+The composed existing `export --wave-ref` path requires `resolveWave`, captured
+frozen/export approval bound to the exact wave/epoch/manifest and migration-lead
+reference, and a separate `authorizeExport` **function capability**. That function
+must use actual application/operator authority and return its bound managed
+writer source, not a JSON Boolean. Missing/wrong input or capability refuses
+before any begin/page/validate RPC. The server still checks current admission,
+principal, serializer, schema and epoch; an old approval is not eternal authority.
+The 641 primitive API/point callback remains compatible for existing injected
+callers; it does not itself implement application authorization. Real operator
+composition must supply the guarded binding, not bypass it with raw credentials.
+
+The module does not construct an S3/crypto backend, fetch a key, issue a token,
+prepare/freeze/invalidate/release/commit a wave, or implement an evaluator/importer.
+The one-GET ciphertext-spool option is only a pending engineering recommendation;
+no provider, SDK dependency, spool, cloud binding or operational qualification is
+implemented or selected by this offline change.
+
+### Page inspection and explicit bounds
+
+The optional `resourceInspector.inspectPage` is mutually exclusive with the
+existing point callback. The exporter validates the complete bounded row page,
+count/order/scope/cursor before invoking it with unique original org/brand pairs.
+It preserves the point path and original payload/UTF-8 checksum framing.
+
+`createPageResourceInspector` uses injected existing writer-routed PK projections
+only: organizations(id), brands(id,organization_id), with bounded id=in chunks.
+It requires explicit row/encoded-URL/actual-response-byte/deadline limits. Exact
+Content-Range/exhaustion, requested/unique IDs and qualified visibility evidence
+must hold before omission means nonexistent. Missing RLS/visibility evidence,
+denial, malformed/truncated response or timeout is lookup_unavailable, never a
+missing resource. No per-row retry/fallback, old-owner filter, inner-join omission,
+soft-status policy, primary-site inference, remapping or enrollment transfer.
+
+Current pairs are observations, not a frozen resource snapshot or import-time
+permission. All maps are current-page bounded; only ledger/distinct-name/evidence
+metadata grows with the reviewed input, itself explicitly bounded. This is not
+native visited-row, production capacity or all-caller coverage evidence.
+
+### Lifetime, recovery and readiness limits
+
+Every composed operation calls `disposeOwnedBindings` in its cleanup path.
+Cleanup failure cannot mask a primary error/UNKNOWN client pins or turn an
+acknowledged candidate into a fictitious rollback. A known candidate remains
+referenced with cleanup="unavailable" if cleanup failed. UNKNOWN completion
+retains its 641 client-ID/hash/length pins and potentially committed object; a
+received bad acknowledgement remains INTEGRITY/no automatic ref. No blind retry,
+overwrite, retained-object abort/delete or raw backend error is introduced.
+
+If a composed export has already returned a valid acknowledgement but its later
+re-read or candidate write/completion fails, the failure also retains a closed,
+frozen `retainedExportRef` containing only that known export's artifactId,
+contentDigest and cipherDigest. The primary stage/code remains unchanged. A
+candidate UNKNOWN retains its separate client-ID/hash/length recoveryRef; a bad
+candidate acknowledgement remains INTEGRITY without a candidate recoveryRef.
+Neither can erase the separately acknowledged export reference. Before receiving
+an export acknowledgement, no retainedExportRef is fabricated. `reconciliationFailure`
+is the composition's closed formatter for direct callers and the same CLI; it
+delegates primary error/privacy handling to the unchanged 641 safeFailure and
+never forwards an ordinary error property, backend receipt or target. Keep both
+object identities distinct, recover under the approved backend policy, and never
+repeat export, abort/delete retained objects or claim a candidate was accepted
+merely because the earlier export is recoverable.
+
+A later independent reconciliation does not auto-trust a previous candidate's
+resource frames as new approval. Its explicitly reviewed resource evidence
+manifest must bind the retained export digest and the actual protected capture
+reference, which can reference that retained candidate. This is the existing
+evidence-binding boundary, not a per-chunk artifact, new receipt ledger, automatic
+signoff or substitute for fresh import-time resource validation.
+
+
+Use the existing synthetic encrypted backend only for fixture evidence. Its
+pre-authentication/immutable-object contract is unchanged. Actual writer role,
+outer SQL deadline, schema/cache/logging/HTTP route, complete names/deployed SQL
+catalog and lifecycle coverage, current resource visibility, encryption/access/
+retention and per-environment owner approvals remain unqualified here. The
+context-only move gap remains NOT ADMISSIBLE without genuine coverage/suppression.
+LLMO-9644 is not complete merely because these offline component checks pass.
+
+Distinct-name projection metadata is bounded to 1MiB before union construction;
+duplicate stored projection names or over-budget data are refused, never
+truncated or treated as complete. This is a private component input bound, not
+a new public flag-count cap. Raw falsy bootstrap rejections remain failures;
+disposal cannot turn them into a successful candidate response.

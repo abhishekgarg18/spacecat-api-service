@@ -278,19 +278,58 @@ function checkWave(wave, source) {
   return names;
 }
 
+/** Validate the entire bounded page before handing minimal pairs to a bulk inspector. */
+async function inspectValidatedPage(page, begin, names, previous, total, inspector, signal) {
+  const rows = [...rowSlices(page.payload)];
+  check(rows.length === page.count && (rows.length > 0 || page.eof), 'COUNT_MISMATCH');
+  check(total + BigInt(rows.length) <= BigInt(begin.counts.total), 'COUNT_MISMATCH');
+  let last = previous;
+  const unique = new Map();
+  rows.forEach(({ row }) => {
+    const key = [row[3], row[4], row[0]];
+    check(names.has(JSON.stringify(key.slice(0, 2))), 'BINDING_MISMATCH');
+    check(last === null || compareKeys(last, key) < 0, 'CURSOR_MISMATCH');
+    last = key;
+    const pair = Object.freeze({ organizationId: row[1], brandId: row[2] });
+    unique.set(JSON.stringify([row[1], row[2]]), pair);
+  });
+  check(rows.length === 0 ? page.nextCursor === null
+    : sameCursor(page.nextCursor, { product: last[0], flagName: last[1], id: last[2] }), 'CURSOR_MISMATCH');
+  const pairs = Object.freeze([...unique.values()]);
+  const found = pairs.length ? await inspector.inspectPage(pairs, { signal }) : [];
+  check(Array.isArray(found) && found.length === pairs.length);
+  const observations = new Map();
+  found.forEach((v) => {
+    check(hasKeys(v, ['organizationId', 'brandId', 'status', 'evidenceRef'])
+      && isId(v.organizationId) && (v.brandId === null || isId(v.brandId))
+      && ['not_checked', 'current_pair', 'nonexistent', 'wrong_owner', 'lookup_unavailable'].includes(v.status)
+      && (isId(v.evidenceRef) || (v.evidenceRef === null
+        && ['not_checked', 'lookup_unavailable'].includes(v.status))));
+    const key = JSON.stringify([v.organizationId, v.brandId]);
+    check(unique.has(key) && !observations.has(key));
+    observations.set(key, { status: v.status, evidenceRef: v.evidenceRef });
+  });
+  return { rows, observations };
+}
+
+// Composition reuses the exact existing descriptor checks, not another wire DTO.
+export { descriptor as validateExportDescriptor, sameDescriptor as sameExportDescriptor };
+
 /**
  * One sequential export using existing writer-routed wrappers. rpc is an injected
  * managed authenticated HTTP binding, not a new SQL pool or arbitrary URL loader.
  * Actual deployment/role/logging/outer-timeout qualification remains external.
  */
 export async function exportWave({
-  wave, writerSource, artifactStore, resourceLookup, signal,
+  wave, writerSource, artifactStore, resourceLookup, resourceInspector, signal,
 }) {
   let pending;
 
   try {
     signal?.throwIfAborted();
 
+    check(!(resourceLookup && resourceInspector), 'INVALID_INPUT');
+    check(!resourceInspector || typeof resourceInspector.inspectPage === 'function', 'INVALID_INPUT');
     const names = checkWave(wave, writerSource);
 
     check(artifactStore && typeof artifactStore.beginCreate === 'function', 'BINDING_UNAVAILABLE');
@@ -357,13 +396,26 @@ export async function exportWave({
       check(isText(page.payload) && isDigest(page.payloadDigest)
         && sha256(Buffer.from(page.payload, 'utf8')) === page.payloadDigest, 'PAYLOAD_MISMATCH');
 
+      let inspected = null;
+      if (resourceInspector) {
+        // eslint-disable-next-line no-await-in-loop -- Validate one page before inspection.
+        inspected = await inspectValidatedPage(
+          page,
+          begin,
+          names,
+          last,
+          counts.total,
+          resourceInspector,
+          signal,
+        );
+      }
       let count = 0;
       // The exact bounded page is evidence. No array of previous pages is retained.
 
       // eslint-disable-next-line no-await-in-loop -- Keep keyset order and page backpressure.
       await frame({ kind: 'page', page });
 
-      for (const { text, row } of rowSlices(page.payload)) {
+      for (const { text, row } of inspected?.rows || rowSlices(page.payload)) {
         count += 1;
 
         check(count <= begin.pageRows, 'COUNT_MISMATCH');
@@ -388,8 +440,13 @@ export async function exportWave({
 
         check(counts.total <= BigInt(begin.counts.total), 'COUNT_MISMATCH');
 
-        // eslint-disable-next-line no-await-in-loop -- Keep keyset order and page backpressure.
-        const observation = await inspectTarget(row, resourceLookup, signal);
+        let observation;
+        if (inspected) {
+          observation = inspected.observations.get(JSON.stringify([row[1], row[2]]));
+        } else {
+          // eslint-disable-next-line no-await-in-loop -- Preserve sequential point observations.
+          observation = await inspectTarget(row, resourceLookup, signal);
+        }
 
         // eslint-disable-next-line no-await-in-loop -- Keep keyset order and page backpressure.
         await frame({ kind: 'targetObservation', sourceRecordDigest: rowHash.toString('hex'), observation });

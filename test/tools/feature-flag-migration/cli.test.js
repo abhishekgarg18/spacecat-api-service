@@ -22,6 +22,8 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'mocha';
 import { runCli, readLedger } from '../../../tools/feature-flag-migration/cli.js';
+import { exportWave } from '../../../tools/feature-flag-migration/export.js';
+import { MigrationError, safeFailure } from '../../../tools/feature-flag-migration/ledger.js';
 import {
   exportFixture, id, protectedFixture, reviewedLedger,
 } from '../../fixtures/feature-flag-migration/protected-store.js';
@@ -31,6 +33,7 @@ describe('one migration CLI and importer extension seam', () => {
     await Promise.all(([['export', '--wave-ref', id(1)], ['inventory'], ['freeze'], ['apply'], ['--token', 'SYNTHETIC_PRIVATE_SENTINEL']]).map(async (args) => {
       const events = [];
 
+      // eslint-disable-next-line no-await-in-loop -- Keep each failure/output assertion local.
       assert.equal(await runCli(args, { output: (v) => events.push(v) }), 1);
 
       assert.equal(events.length, 1);
@@ -545,5 +548,122 @@ describe('one migration CLI and importer extension seam', () => {
       code: 'COMPLETE',
       names: [{ product: 'LLMO', flagName: 'synthetic' }],
     }]);
+  });
+  it('dispatches reconciliation through the same injected CLI without choosing an export operation', async () => {
+    const events = [];
+    const controller = new AbortController();
+    let calls = 0;
+    const candidate = {
+      stage: 'ledger',
+      code: 'CANDIDATE',
+      count: '1',
+      artifactRef: { artifactId: id(801), contentDigest: 'a'.repeat(64), cipherDigest: 'b'.repeat(64) },
+      cleanup: 'complete',
+    };
+    const result = await runCli(['ledger', 'reconcile', '--input-ref', id(800)], {
+      signal: controller.signal,
+      reconcile: async (ref, { signal }) => {
+        calls += 1;
+        assert.equal(ref, id(800));
+        assert.equal(signal, controller.signal);
+        return candidate;
+      },
+      exportApprovedWave: async () => {
+        throw Error('unexpected export');
+      },
+      output: (v) => events.push(v),
+    });
+    assert.equal(result, 0);
+    assert.equal(calls, 1);
+    assert.deepEqual(events, [candidate]);
+  });
+
+  it('requires an input reference and bound reconciliation callback without argument/error leakage', async () => {
+    for (const args of [['ledger', 'reconcile'], ['ledger', 'reconcile', '--input-ref', 'SYNTHETIC_PRIVATE_SENTINEL'],
+      ['ledger', 'reconcile', '--input-ref', id(800)],
+      ['ledger', 'reconcile', '--input-ref', id(800), '--wave-ref', id(1)]]) {
+      const events = [];
+      // eslint-disable-next-line no-await-in-loop -- Keep each failure/output assertion local.
+      assert.equal(await runCli(args, { output: (v) => events.push(v) }), 1);
+      assert.deepEqual(Object.keys(events[0]).sort(), ['code', 'stage']);
+      assert(!JSON.stringify(events).includes('SYNTHETIC_PRIVATE_SENTINEL'));
+    }
+  });
+
+  it('rejects arbitrary reconciliation callback output rather than logging it', async () => {
+    for (const value of [
+      { stage: 'ledger', code: 'CANDIDATE', count: { target: 'SYNTHETIC_PRIVATE_SENTINEL' } },
+      {
+        stage: 'ledger', code: 'CANDIDATE', count: '1', artifactRef: { artifactId: id(1), contentDigest: 'a'.repeat(64), cipherDigest: 'b'.repeat(64) }, cleanup: 'complete', rawReceipt: 'SYNTHETIC_PRIVATE_SENTINEL',
+      },
+    ]) {
+      const events = [];
+      // eslint-disable-next-line no-await-in-loop -- Keep each malformed callback assertion local.
+      assert.equal(await runCli(['ledger', 'reconcile', '--input-ref', id(800)], {
+        reconcile: async () => value, output: (v) => events.push(v),
+      }), 1);
+      assert(!JSON.stringify(events).includes('SYNTHETIC_PRIVATE_SENTINEL'));
+      assert.equal(events[0].code, 'INVALID_RESPONSE');
+    }
+  });
+
+  it('uses the explicit authorized composition export callback without falling back to primitive bindings', async () => {
+    const f = await protectedFixture();
+    try {
+      const source = await exportFixture();
+      const manifest = await exportWave({ ...source, artifactStore: f.store });
+      const events = [];
+      let calls = 0;
+      const candidate = {
+        stage: 'ledger',
+        code: 'CANDIDATE',
+        count: '1',
+        cleanup: 'complete',
+        artifactRef: { artifactId: id(800), contentDigest: 'c'.repeat(64), cipherDigest: 'd'.repeat(64) },
+        manifest,
+      };
+      assert.equal(await runCli(['export', '--wave-ref', id(88)], {
+        exportApprovedWave: async (ref) => {
+          calls += 1;
+          assert.equal(ref, id(88));
+          return candidate;
+        },
+        loadWave: async () => { throw Error('primitive fallback must not execute'); },
+        output: (v) => events.push(v),
+      }), 0);
+      assert.equal(calls, 1);
+      assert.deepEqual(events, [{ ...candidate, stage: 'export', code: 'VALIDATED' }]);
+    } finally { await f.close(); }
+  });
+
+  it('never forwards an untrusted public retained-export property or arbitrary failure metadata', async () => {
+    const pins = Object.freeze({
+      allocatedartifactId: id(890),
+      expectedcontentDigest: 'a'.repeat(64),
+      expectedbyteLength: '12',
+    });
+    const ref = Object.freeze({
+      artifactId: id(891), contentDigest: 'b'.repeat(64), cipherDigest: 'c'.repeat(64),
+    });
+    for (const error of [
+      Object.assign(new MigrationError('ledger', 'BYTE_LIMIT'), {
+        retainedExportRef: ref, rawReceipt: 'SYNTHETIC_PRIVATE_SENTINEL',
+      }),
+      Object.assign(new MigrationError('artifact', 'ARTIFACT_UNKNOWN', pins), {
+        retainedExportRef: ref, rawReceipt: 'SYNTHETIC_PRIVATE_SENTINEL',
+      }),
+      Object.assign(new Error('SYNTHETIC_PRIVATE_SENTINEL'), { retainedExportRef: ref }),
+    ]) {
+      const events = [];
+      // eslint-disable-next-line no-await-in-loop -- Independent bounded error variants.
+      assert.equal(await runCli(['export', '--wave-ref', id(88)], {
+        exportApprovedWave: async () => { throw error; },
+        output: (value) => events.push(value),
+      }), 1);
+      assert.deepEqual(events, [safeFailure(error)]);
+      assert(Object.isFrozen(events[0]));
+      assert.equal(Object.hasOwn(events[0], 'retainedExportRef'), false);
+      assert(!JSON.stringify(events).includes('SYNTHETIC_PRIVATE_SENTINEL'));
+    }
   });
 });

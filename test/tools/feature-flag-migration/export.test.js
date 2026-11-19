@@ -542,4 +542,121 @@ describe('migration exact-byte complete exporter', () => {
       assert.equal(source.requests.filter((request) => request.path.endsWith('_validate')).length, 0);
     });
   });
+  it('uses one bounded validated page inspection and preserves exact payload bytes', async () => {
+    await exercise({}, async (source, f) => {
+      const calls = [];
+      const resourceInspector = {
+        async inspectPage(pairs) {
+          calls.push(structuredClone(pairs));
+          assert(pairs.length <= source.wave.pageRows);
+          return pairs.map((pair) => ({ ...pair, status: 'current_pair', evidenceRef: id(888) }));
+        },
+      };
+      const manifest = await exportWave({ ...source, artifactStore: f.store, resourceInspector });
+      assert.equal(calls.length, 2);
+      assert.equal(manifest.datasetDigest, source.descriptor.datasetDigest);
+      const chunks = [];
+      for await (const chunk of await f.store.openVerified(f.receipts.get(manifest.artifactId))) {
+        chunks.push(chunk);
+      }
+      const frames = Buffer.concat(chunks).toString().trim().split('\n')
+        .map(JSON.parse);
+      assert.deepEqual(
+        frames.filter((frame) => frame.kind === 'page')
+          .flatMap((frame) => [...rowSlices(frame.page.payload)].map((row) => row.text)),
+        source.rowTexts,
+      );
+      assert(frames.filter((frame) => frame.kind === 'targetObservation')
+        .every((frame) => frame.observation.status === 'current_pair'));
+    });
+  });
+
+  it('refuses simultaneous point and page inspection before begin or artifact creation', async () => {
+    await exercise({}, async (source, f) => {
+      await assert.rejects(() => exportWave({
+        ...source,
+        artifactStore: f.store,
+        resourceLookup: async () => { throw Error('unexpected point call'); },
+        resourceInspector: { inspectPage: async () => { throw Error('unexpected page call'); } },
+      }), { code: 'INVALID_INPUT' });
+      assert.equal(source.requests.length, 0);
+      assert.equal(f.stats.writes, 0);
+    });
+  });
+
+  it('does not inspect an invalid complete page or accept substituted observation pairs', async () => {
+    await exercise({
+      mutate: (operation, answer) => (operation === 'page' ? { ...answer, count: 1 } : answer),
+    }, async (source, f) => {
+      let calls = 0;
+      await assert.rejects(() => exportWave({
+        ...source,
+        artifactStore: f.store,
+        resourceInspector: {
+          inspectPage: async () => {
+            calls += 1;
+            return [];
+          },
+        },
+      }), { code: 'COUNT_MISMATCH' });
+      assert.equal(calls, 0);
+    });
+    await exercise({}, async (source, f) => {
+      await assert.rejects(() => exportWave({
+        ...source,
+        artifactStore: f.store,
+        resourceInspector: {
+          inspectPage: async (pairs) => pairs.map((pair) => ({
+            ...pair, organizationId: id(999), status: 'current_pair', evidenceRef: id(888),
+          })),
+        },
+      }), { code: 'INVALID_RESPONSE' });
+      assert.equal(f.stats.completes, 0);
+    });
+  });
+
+  it('deduplicates a shared owner pair across distinct ordered keys before the exporter inspector', async () => {
+    const base = (await exportFixture()).rowTexts[0];
+    const second = JSON.parse(base);
+    second[0] = id(105);
+    second[4] = 'synthetic_gate_2';
+    second[5] = true;
+    await exercise({ rowTexts: [base, JSON.stringify(second)], pageRows: 2 }, async (source, f) => {
+      source.wave.keys.push({ product: 'LLMO', flagName: second[4] });
+      const calls = [];
+      const manifest = await exportWave({
+        ...source,
+        artifactStore: f.store,
+        resourceInspector: {
+          async inspectPage(pairs) {
+            calls.push(structuredClone(pairs));
+            assert.deepEqual(pairs, [{ organizationId: second[1], brandId: null }]);
+            return pairs.map((pair) => ({ ...pair, status: 'current_pair', evidenceRef: id(888) }));
+          },
+        },
+      });
+      assert.equal(calls.length, 1);
+      assert.equal(manifest.counts.total, '2');
+      assert.equal(manifest.datasetDigest, source.descriptor.datasetDigest);
+      const chunks = [];
+      for await (const chunk of await f.store.openVerified({
+        artifactId: manifest.artifactId,
+        contentDigest: manifest.contentDigest,
+        cipherDigest: manifest.cipherDigest,
+      })) {
+        chunks.push(chunk);
+      }
+      const frames = Buffer.concat(chunks).toString().trim().split('\n')
+        .map(JSON.parse);
+      const observations = frames.filter((frame) => frame.kind === 'targetObservation');
+      assert.equal(observations.length, 2);
+      assert.equal(new Set(observations.map((frame) => frame.sourceRecordDigest)).size, 2);
+      assert(observations.every((frame) => frame.observation.status === 'current_pair'));
+      assert.deepEqual(
+        frames.filter((frame) => frame.kind === 'page')
+          .flatMap((frame) => [...rowSlices(frame.page.payload)].map((row) => row.text)),
+        source.rowTexts,
+      );
+    });
+  });
 });

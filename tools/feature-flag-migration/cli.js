@@ -15,9 +15,10 @@ import { constants } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
-  discoverInventory, isId, MigrationError, requireThat, safeFailure, validateLedger,
+  discoverInventory, isId, MigrationError, requireThat, validateLedger,
 } from './ledger.js';
 import { exportWave, isDecimal } from './export.js';
+import { candidateSummary, reconciliationFailure } from './reconcile.js';
 
 const EXTENSIONS = ['dry-run', 'apply', 'verify'];
 
@@ -100,7 +101,7 @@ export async function runCli(argv, dependencies = {}) {
       args: argv,
       allowPositionals: true,
       options: {
-        ledger: { type: 'string' }, 'wave-ref': { type: 'string' },
+        ledger: { type: 'string' }, 'wave-ref': { type: 'string' }, 'input-ref': { type: 'string' },
       },
     });
 
@@ -108,8 +109,12 @@ export async function runCli(argv, dependencies = {}) {
 
     let summary;
 
-    if (command === 'ledger' && subcommand === 'validate' && positionals.length === 2) {
-      requireThat(typeof values.ledger === 'string' && !values['wave-ref'], 'INVALID_INPUT', 'cli');
+    if (command === 'ledger' && subcommand === 'reconcile' && positionals.length === 2) {
+      requireThat(isId(values['input-ref']) && !values.ledger && !values['wave-ref'], 'INVALID_INPUT', 'cli');
+      requireThat(typeof dependencies.reconcile === 'function', 'BINDING_UNAVAILABLE', 'ledger');
+      summary = candidateSummary(await dependencies.reconcile(values['input-ref'], { signal: dependencies.signal }));
+    } else if (command === 'ledger' && subcommand === 'validate' && positionals.length === 2) {
+      requireThat(typeof values.ledger === 'string' && !values['wave-ref'] && !values['input-ref'], 'INVALID_INPUT', 'cli');
 
       const index = validateLedger(await (dependencies.loadLedger || readLedger)(values.ledger));
 
@@ -146,21 +151,28 @@ export async function runCli(argv, dependencies = {}) {
         };
       } else
         if (command === 'export' && positionals.length === 1) {
-          requireThat(isId(values['wave-ref']) && !values.ledger, 'INVALID_INPUT', 'cli');
+          requireThat(isId(values['wave-ref']) && !values.ledger && !values['input-ref'], 'INVALID_INPUT', 'cli');
 
-          requireThat(typeof dependencies.loadWave === 'function', 'BINDING_UNAVAILABLE', 'export');
+          if (typeof dependencies.exportApprovedWave === 'function') {
+            const candidate = candidateSummary(await dependencies.exportApprovedWave(values['wave-ref'], { signal: dependencies.signal }));
+            requireThat(candidate.manifest, 'INVALID_RESPONSE', 'export');
+            summary = { ...candidate, stage: 'export', code: 'VALIDATED' };
+          } else {
+            requireThat(typeof dependencies.loadWave === 'function', 'BINDING_UNAVAILABLE', 'export');
 
-          const wave = await dependencies.loadWave(values['wave-ref']);
+            const wave = await dependencies.loadWave(values['wave-ref']);
 
-          const manifest = await exportWave({
-            wave,
-            writerSource: dependencies.writerSource,
-            artifactStore: dependencies.artifactStore,
-            resourceLookup: dependencies.resourceLookup,
-            signal: dependencies.signal,
-          });
+            const manifest = await exportWave({
+              wave,
+              writerSource: dependencies.writerSource,
+              artifactStore: dependencies.artifactStore,
+              resourceLookup: dependencies.resourceLookup,
+              resourceInspector: dependencies.resourceInspector,
+              signal: dependencies.signal,
+            });
 
-          summary = { stage: 'export', code: 'VALIDATED', manifest };
+            summary = { stage: 'export', code: 'VALIDATED', manifest };
+          }
         } else {
           throw new MigrationError('cli', 'COMMAND_UNAVAILABLE');
         }
@@ -169,7 +181,7 @@ export async function runCli(argv, dependencies = {}) {
 
     return 0;
   } catch (error) {
-    output(safeFailure(error));
+    output(reconciliationFailure(error));
 
     return 1;
   }
