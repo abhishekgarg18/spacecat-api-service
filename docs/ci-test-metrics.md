@@ -48,7 +48,9 @@ Reporting is enabled, initially in **collect** mode:
 `.github/test-metrics.json` holds two reviewed profiles, one for each lane the
 shared workflow expects: the unit lane (`unit` / `ci`) and the PostgreSQL
 integration lane (`it` / `postgres`). In `enforce` mode a lane without a matching
-profile fails, so both are required. The profiles are a **fixed ceiling**, not a
+profile fails, so both are required. While the integration lane switches to shards it
+also has a provisional second profile (see "Sharded integration tests" below); the table
+here is the single-process one. The profiles are a **fixed ceiling**, not a
 ratchet: a faster run always passes, and neither a run nor a PR ever moves the
 numbers. They change only in a dedicated, reviewed change.
 
@@ -104,6 +106,43 @@ Re-baseline when either of these holds, checked from the `test-metrics-*` artifa
 last 10 successful `main` runs: the median of a metric reaches 90% of its `maximum`, or two
 ordinary runs breach it within a week. The people who watch this and approve a change are
 the owners decided in [#341](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/341).
+
+### Sharded integration tests: provisional profile
+
+The integration lane is moving to three isolated shards on the 4-core runner
+(`it-postgres-shards: 3`, `it-postgres-runner: gh-hosted-linux-ubuntu24-4core`, mysticat-ci
+[#25](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/25)). That changes the measured command, so
+the fingerprint, and the runner, so the profile key. To keep `enforce` on during the switch, the
+policy carries a second, provisional `it` / `postgres` profile **before** the switch lands
+("make before break"): until then every run still matches the profile above, and from the switch on
+every run matches this one.
+
+| Metric | Baseline (median) | Tolerance (relative / absolute) | Hard `maximum` |
+| --- | --- | --- | --- |
+| Runtime | 238 s | 28% / 10 s | 304 s |
+| Peak process-tree PSS (3 shards together) | 3.73 GB | 21% / 50 MB | 4.50 GB |
+
+It binds runner `gh-hosted-linux-ubuntu24-4core` and fingerprint `ea1d94cb…4200` (the launcher
+command with `--shards 3`; computed with mysticat-ci `core.mjs` against this repository and equal to
+the CI artifacts). The numbers come from the five 3-shard prototype runs `44061902726`,
+`44063152788`, `44063288302`, `44064728838` and `44064764201` (17 Nov 2026, draft
+[#539](https://github.com/Adobe-AEM-Sites/spacecat-api-service/pull/539)): runtime 236.1-243.1 s,
+PSS 3.63-3.75 GB, all with complete memory. With only five same-day samples from prototype
+branches, the `maximum` is the worst run plus 25% (runtime) and 20% (memory), wider than the
+usual 10%. Wall time is the whole sharded run (slowest shard, including its own image pull,
+container start and teardown); PSS is the simultaneous sum of the three shards' Mocha process
+trees, and still excludes the three sets of containers.
+
+Order of changes, all reviewed PRs, no repository-variable change:
+
+1. This profile (and the baseline test that allows two integration profiles) lands on `main`.
+2. The switch lands: launcher, shard settings and the mysticat-ci re-pin.
+3. After at least 10 successful `main` runs on shards, a dedicated PR replaces these numbers as in
+   the previous section and removes the single-process `gh-hosted` profile; the baseline test then
+   allows one integration profile again.
+
+If the switch is reverted, the single-process profile is still there; remove the provisional one in
+the same way. `TEST_METRICS_MODE=warn` (below) remains the break-glass if anything does not match.
 
 ### What makes a baseline incompatible
 

@@ -14,9 +14,13 @@ import { readFile } from 'node:fs/promises';
 import { expect } from 'chai';
 import yaml from 'js-yaml';
 
+// `profiles` is how many profiles a lane may have. The integration lane may carry two while the
+// shards switch (docs/ci-test-metrics.md, "Sharded integration tests"): the profile of the runs
+// before the switch and the provisional one of the runs after it, told apart by runner and
+// fingerprint. Remove the obsolete one when the provisional numbers are finalised.
 const LANES = [
-  { suite: 'unit', environment: 'ci' },
-  { suite: 'it', environment: 'postgres' },
+  { suite: 'unit', environment: 'ci', profiles: 1 },
+  { suite: 'it', environment: 'postgres', profiles: 2 },
 ];
 
 describe('CI test metrics baseline', () => {
@@ -24,10 +28,18 @@ describe('CI test metrics baseline', () => {
   let nvmrc;
   let ci;
 
-  const profileFor = ({ suite, environment }) => {
+  const profilesFor = ({ suite, environment, profiles }) => {
     const matches = policy.profiles
       .filter((p) => p.suite === suite && p.environment === environment);
-    expect(matches, `exactly one ${suite}/${environment} profile`).to.have.lengthOf(1);
+    expect(matches.length, `${suite}/${environment} profiles`).to.be.within(1, profiles);
+    const keys = new Set(matches.map((p) => `${p.runner_profile}/${p.configuration_sha256}`));
+    expect(keys.size, `${suite}/${environment} profiles differ in runner or fingerprint`)
+      .to.equal(matches.length);
+    return matches;
+  };
+  const profileFor = (lane) => {
+    const matches = profilesFor(lane);
+    expect(matches, `exactly one ${lane.suite}/${lane.environment} profile`).to.have.lengthOf(1);
     return matches[0];
   };
 
@@ -42,7 +54,7 @@ describe('CI test metrics baseline', () => {
     ci = yaml.load(workflow);
   });
 
-  it('has exactly one profile for every lane the shared workflow expects, and no others', () => {
+  it('has the allowed number of profiles for every lane the shared workflow expects, and no others', () => {
     // The shared workflow expects the unit and the integration lane whenever it-postgres is on, and
     // enforce mode fails a lane that has no matching profile.
     expect(policy.schema_version).to.equal(1);
@@ -50,8 +62,8 @@ describe('CI test metrics baseline', () => {
     const itMessage = 'it-postgres is off: drop the it/postgres profile and its LANES entry, '
       + 'the shared workflow stops expecting that lane';
     expect(ci.jobs.ci.with['it-postgres'], itMessage).to.equal(true);
-    LANES.forEach((lane) => profileFor(lane));
-    expect(policy.profiles).to.have.lengthOf(LANES.length);
+    const total = LANES.reduce((count, lane) => count + profilesFor(lane).length, 0);
+    expect(policy.profiles).to.have.lengthOf(total);
   });
 
   it('binds every profile to the repository Node version and the unit profile to the CI runner', () => {
@@ -62,47 +74,51 @@ describe('CI test metrics baseline', () => {
     // are verified by the reporter itself.
     expect(nvmrc, '.nvmrc must pin an exact version').to.match(/^v?\d+\.\d+\.\d+$/);
     const exact = `v${nvmrc.replace(/^v/, '')}`;
-    LANES.forEach((lane) => {
-      const profile = profileFor(lane);
-      expect(profile.node_version, `${lane.suite} node_version`).to.equal(exact);
-      expect(profile.platform, `${lane.suite} platform`).to.equal('linux');
-      expect(profile.collector_version, `${lane.suite} collector_version`).to.equal('1');
+    LANES.flatMap(profilesFor).forEach((profile) => {
+      const label = `${profile.suite} (${profile.runner_profile})`;
+      expect(profile.node_version, `${label} node_version`).to.equal(exact);
+      expect(profile.platform, `${label} platform`).to.equal('linux');
+      expect(profile.collector_version, `${label} collector_version`).to.equal('1');
       // Changes what peak PSS means; the reporter keys the profile on it.
-      expect(profile.sample_interval_ms, `${lane.suite} sample_interval_ms`).to.equal(1000);
-      expect(profile.configuration_sha256, `${lane.suite} configuration_sha256`)
+      expect(profile.sample_interval_ms, `${label} sample_interval_ms`).to.equal(1000);
+      expect(profile.configuration_sha256, `${label} configuration_sha256`)
         .to.match(/^[a-f0-9]{64}$/);
     });
     expect(profileFor(LANES[0]).runner_profile, 'unit runner_profile must equal ci.yaml build-runner')
       .to.equal(ci.jobs.ci.with['build-runner']);
+    // The shared workflow's it-postgres-runner input defaults to gh-hosted.
+    const itRunner = ci.jobs.ci.with['it-postgres-runner'] ?? 'gh-hosted';
+    expect(profilesFor(LANES[1]).map((p) => p.runner_profile), 'an it/postgres profile for the '
+      + 'ci.yaml it-postgres-runner').to.include(itRunner);
   });
 
   it('defines a fixed ceiling for runtime and peak memory in every lane', () => {
-    LANES.forEach((lane) => {
-      const profile = profileFor(lane);
+    LANES.flatMap(profilesFor).forEach((profile) => {
+      const label = `${profile.suite} (${profile.runner_profile})`;
       ['duration_ms', 'peak_pss_bytes'].forEach((metric) => {
         const budget = profile.metrics?.[metric];
-        expect(budget, `${lane.suite} ${metric}`).to.be.an('object');
+        expect(budget, `${label} ${metric}`).to.be.an('object');
         ['baseline', 'relative_tolerance', 'absolute_tolerance', 'maximum'].forEach((field) => {
-          expect(budget[field], `${lane.suite} ${metric}.${field}`).to.be.a('number').that.is.at.least(0);
+          expect(budget[field], `${label} ${metric}.${field}`).to.be.a('number').that.is.at.least(0);
         });
-        expect(budget.baseline, `${lane.suite} ${metric}.baseline`).to.be.above(0);
-        expect(budget.relative_tolerance, `${lane.suite} ${metric}.relative_tolerance`).to.be.at.most(1);
+        expect(budget.baseline, `${label} ${metric}.baseline`).to.be.above(0);
+        expect(budget.relative_tolerance, `${label} ${metric}.relative_tolerance`).to.be.at.most(1);
         // Reporter formula (mysticat-ci docs/test-metrics.md, "Reviewed baselines and rollout", and
         // ratchet.mjs relativeLimit): a breach is observed > maximum, or observed >
         // baseline + max(absolute_tolerance, baseline * relative_tolerance).
         const ceiling = budget.baseline
           + Math.max(budget.absolute_tolerance, budget.baseline * budget.relative_tolerance);
         // Local policy (docs/ci-test-metrics.md): a noise floor, not a way to widen the ceiling.
-        expect(budget.absolute_tolerance, `${lane.suite} ${metric}.absolute_tolerance is at most 10% of the baseline`)
+        expect(budget.absolute_tolerance, `${label} ${metric}.absolute_tolerance is at most 10% of the baseline`)
           .to.be.at.most(budget.baseline * 0.1);
         // Headroom, so a maximum at the median cannot breach about half of ordinary runs.
-        expect(budget.maximum, `${lane.suite} ${metric}.maximum needs at least 5% headroom`)
+        expect(budget.maximum, `${label} ${metric}.maximum needs at least 5% headroom`)
           .to.be.at.least(budget.baseline * 1.05);
         // A cap: widening a ceiling must be a deliberate edit of this test, not a quiet number
         // change.
-        expect(budget.maximum, `${lane.suite} ${metric}.maximum is at most 35% above the baseline`)
+        expect(budget.maximum, `${label} ${metric}.maximum is at most 35% above the baseline`)
           .to.be.at.most(budget.baseline * 1.35);
-        expect(budget.maximum, `${lane.suite} ${metric}.maximum must not exceed the tolerance band`)
+        expect(budget.maximum, `${label} ${metric}.maximum must not exceed the tolerance band`)
           .to.be.at.most(Math.round(ceiling));
       });
     });
