@@ -1,3 +1,10 @@
+# [1.975.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.974.2...v1.975.0) (2026-11-19)
+
+
+### Features
+
+* **feature-flags:** add reviewed migration ledger and exporter (LLMO-9641) ([#569](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/569)) ([0446edd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0446edd9efa03b47644dcef4ea700d9d56261479)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.974.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.974.1...v1.974.2) (2026-11-19)
 
 
