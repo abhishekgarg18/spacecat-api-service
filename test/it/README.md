@@ -537,6 +537,15 @@ Read-only inspection of the dev ECR registry verified `v5.207.0` at digest
 Run the unchanged persistence suite against this published schema; do not copy
 the migration into API fixtures or weaken the persistence assertions.
 
+#### ABV customer recipes schema dependency
+
+`custom-recipes.test.js` requires the data-service migration
+`20261116150000_abv_custom_recipes_tables.sql` (recipe, vector and cascade tables), included
+in the pinned image (`v5.214.0` at the time of writing; first released in `v5.211.0`). The suite also needs the recipe helpers from
+`@adobe-aem-sites/spacecat-shared-data-access` (spacecat-shared PR 93). The Azure embedding
+endpoint is unreachable in this environment, so the suite asserts keyword fallback and repair
+failure counts, never semantic results.
+
 ### Run Tests
 
 ```bash

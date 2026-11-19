@@ -1,0 +1,288 @@
+collection:
+  parameters:
+    - &organization
+      name: spaceCatId
+      in: path
+      required: true
+      description: Authorized SpaceCat organization UUID.
+      schema: { type: string, format: uuid }
+  get:
+    tags: [custom-recipes]
+    summary: List the authenticated user's own ABV customer recipes
+    operationId: listCustomRecipes
+    description: |
+      Returns the caller's own recipes in the organization, without their text. The owner is the
+      authenticated IMS subject and is never a parameter: other users' recipes are never listed.
+      Personal sessions only; S2S callers are denied. FACS-enrolled callers need the org-wide
+      llmo/can_view capability.
+    security: &session
+      - session_token: []
+    parameters:
+      - *organization
+      - name: mode
+        in: query
+        description: |
+          When listing, only recipes in this mode. When searching (`query` is set), searches
+          leave out name-only recipes by default; `mode=name-only` includes name-only recipes
+          alongside default ones (it does not return only name-only recipes).
+        schema: { type: string, enum: [default, name-only] }
+      - name: query
+        in: query
+        description: |
+          Search the caller's own recipes instead of listing them. Matches by meaning; when the
+          query cannot be embedded it falls back to keywords (`searchMode: keyword`). Searches
+          leave out name-only recipes unless `mode=name-only`.
+        schema: { type: string, minLength: 1, maxLength: 500 }
+      - name: limit
+        in: query
+        description: Search only. 1 to 10, default 3.
+        schema: { type: integer, minimum: 1, maximum: 10 }
+      - name: ownerId
+        in: query
+        description: |
+          Administrators only (admin or read-only admin): read this author's recipes instead of
+          your own. Anyone else naming another author gets 403 FORBIDDEN. Each such read is
+          logged. Writes ignore it and always act on the caller's own recipes.
+        schema: { type: string, minLength: 1, maxLength: 256 }
+    responses:
+      '200':
+        description: The caller's recipes, by name (or, with `query`, the best matches with `score` and `searchMode`).
+        headers:
+          Cache-Control:
+            schema: { type: string }
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+            example:
+              recipes:
+                - id: 11111111-1111-4111-8111-111111111111
+                  name: my-recipe
+                  description: Lists my brands.
+                  tags: [brands]
+                  searchHints: [list brands]
+                  mode: name-only
+                  revision: 3
+                  createdAt: '2026-11-17T10:00:00.000Z'
+                  updatedAt: '2026-11-17T11:00:00.000Z'
+      '400': &badRequest
+        description: INVALID_RECIPE, INVALID_JSON, INVALID_MODE, INVALID_REVISION or INVALID_LIST_OPTIONS.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '401': &unauthorized
+        description: UNAUTHENTICATED. An authenticated personal JWT session is required.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '403': &forbidden
+        description: FORBIDDEN. Missing org-wide LLMO read or LLMO product access, or a read-only administrator writing.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '404': &notFound
+        description: NOT_FOUND (organization) or RECIPE_NOT_FOUND. A recipe that is missing, deleted or another user's gives the same answer.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '500': &serverError
+        description: INTERNAL_ERROR.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+  post:
+    tags: [custom-recipes]
+    summary: Save a new ABV customer recipe
+    operationId: createCustomRecipe
+    security: *session
+    description: |
+      The server sets the owner from the session. body is the whole recipe text (at most 50,000
+      bytes). name is lowercase letters, digits and hyphens, at most 64 characters, and unique per
+      author in the organization. mode is name-only (found by name only) or default (also found by
+      search); it defaults to name-only. An author may keep at most 100 recipes per organization.
+      Read-only administrators cannot write.
+    parameters:
+      - *organization
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name, description, body]
+            properties:
+              name: { type: string }
+              description: { type: string }
+              tags: { type: array, items: { type: string } }
+              searchHints: { type: array, items: { type: string } }
+              body: { type: string }
+              mode: { type: string, enum: [default, name-only] }
+    responses:
+      '201':
+        description: The saved recipe, with its text. ETag is the revision.
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      '400': *badRequest
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409':
+        description: NAME_CONFLICT (the author already has this name) or LIMIT_REACHED (100 recipes).
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '413':
+        description: SIZE_LIMIT, the recipe text is too large.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '500': *serverError
+recipe:
+  parameters:
+    - *organization
+    - name: customRecipeId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  get:
+    tags: [custom-recipes]
+    summary: Read one of the authenticated user's own recipes
+    operationId: getCustomRecipe
+    security: *session
+    description: |
+      Returns the recipe with its text. A recipe that is missing, deleted or another user's gives
+      the same 404 RECIPE_NOT_FOUND. Administrators (admin or read-only admin) can read another
+      author's recipe by adding that author's `ownerId`; the read is logged.
+    parameters:
+      - name: ownerId
+        in: query
+        description: Administrators only. The author whose recipe to read; default is the caller.
+        schema: { type: string, minLength: 1, maxLength: 256 }
+    responses:
+      '200':
+        description: The recipe. ETag is the revision.
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '500': *serverError
+  put:
+    tags: [custom-recipes]
+    summary: Replace one of the authenticated user's own recipes
+    operationId: replaceCustomRecipe
+    security: *session
+    description: |
+      Saves a new revision; earlier revisions are kept (at most 20). Send the revision you read in
+      If-Match as a quoted integer or in the body as revision; without it the answer is 428
+      REVISION_REQUIRED, and a stale one is 412 REVISION_CONFLICT. A replace sends the whole recipe:
+      mode, tags and searchHints are required, and a missing one is a 400 (INVALID_MODE or
+      INVALID_RECIPE) before anything is saved. Read-only administrators cannot write.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name, description, body, mode, tags, searchHints]
+            properties:
+              name: { type: string }
+              description: { type: string }
+              tags: { type: array, items: { type: string } }
+              searchHints: { type: array, items: { type: string } }
+              body: { type: string }
+              mode: { type: string, enum: [default, name-only] }
+              revision: { type: integer, minimum: 1 }
+    responses:
+      '200':
+        description: The saved recipe. ETag is the new revision.
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      '400': *badRequest
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409':
+        description: NAME_CONFLICT.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '412':
+        description: REVISION_CONFLICT, the recipe was saved again since it was read.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '413':
+        description: SIZE_LIMIT.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '428':
+        description: REVISION_REQUIRED.
+        content:
+          application/json:
+            schema:
+              $ref: './custom-recipes-api.yaml#/RecipeError'
+      '500': *serverError
+  delete:
+    tags: [custom-recipes]
+    summary: Delete one of the authenticated user's own recipes
+    operationId: deleteCustomRecipe
+    security: *session
+    description: |
+      Deletes the recipe with its revisions and search vectors. Read-only administrators cannot
+      write.
+    responses:
+      '204':
+        description: Deleted.
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '500': *serverError
+
+repair:
+  parameters:
+    - *organization
+  post:
+    tags: [custom-recipes]
+    summary: Re-embed recipes of the organization that lack search vectors
+    operationId: repairCustomRecipes
+    description: |
+      LLMO organization administrators only. Idempotent and bounded (25 recipes per call); safe to
+      repeat until `found` is 0. Returns counts only, never recipe text. It is the one route that
+      does not filter by owner.
+    security: *session
+    responses:
+      '200':
+        description: Counts for this batch.
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+            example: { found: 3, repaired: 3, failed: 0 }
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '500': *serverError
+
+RecipeError:
+  type: object
+  required: [code, message]
+  properties:
+    code:
+      type: string
+      description: Machine-readable UPPER_SNAKE code, for example RECIPE_NOT_FOUND or NAME_CONFLICT.
+    message:
+      type: string
+  example: { code: RECIPE_NOT_FOUND, message: Recipe not found }

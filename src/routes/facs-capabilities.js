@@ -988,6 +988,15 @@ const routeFacsCapabilities = {
       'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'llmo/can_view',
       // eslint-disable-next-line max-len
       'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'llmo/can_view',
+      // ABV customer recipes: org-wide read is the gate for every method; the controller
+      // denies read-only admins writes and filters by owner. Custom Views is not reused:
+      // it needs can_configure.
+      'GET /v2/orgs/:spaceCatId/custom-recipes': 'llmo/can_view',
+      'POST /v2/orgs/:spaceCatId/custom-recipes': 'llmo/can_view',
+      'POST /v2/orgs/:spaceCatId/custom-recipes/repair': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId': 'llmo/can_view',
+      'PUT /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId': 'llmo/can_view',
+      'DELETE /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId': 'llmo/can_view',
       // Serenity proxy (Semrush AIO replacement) — reads under brand
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/executions': 'llmo/can_view',
@@ -1570,8 +1579,8 @@ const routeFacsCapabilities = {
     'jobId', 'jobType', 'onboardingId', 'operationId', 'opportunityId', 'plgOnboardingId',
     'promptId', 'questionKey', 'reportId', 'suggestionId', 'tokenId',
     'topicId', 'trialUserId',
-    // Custom View IDs are not ReBAC resources.
-    'customViewId', 'workspaceId',
+    // Custom View and Custom Recipe IDs are not ReBAC resources.
+    'customViewId', 'customRecipeId', 'workspaceId',
     // Caller-owned CTA offers and staff request IDs are not independent ReBAC resources.
     'offerId', 'requestId',
     // Resources not yet in any product's FACS scope (graduate to a product

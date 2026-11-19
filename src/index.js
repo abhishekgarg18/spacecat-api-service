@@ -93,6 +93,7 @@ import LlmoAkamaiController from './controllers/llmo/llmo-akamai.js';
 import LlmoMysticatController from './controllers/llmo/llmo-mysticat-controller.js';
 import LlmoAnalyticsController from './controllers/llmo/llmo-analytics.js';
 import LlmoCustomViewsController from './controllers/llmo/llmo-custom-views.js';
+import LlmoCustomRecipesController from './controllers/llmo/llmo-custom-recipes.js';
 import LlmoOpportunitiesController from './controllers/llmo/opportunities/llmo-opportunities-controller.js';
 import PromptSuggestionSchedulesController from './controllers/llmo/prompt-suggestion-schedules.js';
 import FanoutReportController from './controllers/llmo/fanout-report.js';
@@ -340,6 +341,7 @@ async function run(request, context) {
     const promptSuggestionSchedulesController = PromptSuggestionSchedulesController(context);
     const analyticsController = LlmoAnalyticsController(context);
     const customViewsController = LlmoCustomViewsController(context);
+    const customRecipesController = LlmoCustomRecipesController(context);
     const launchDarklyController = LaunchDarklyController(context);
     const conversationCtasController = ConversationCtasController();
     const serviceRequestsController = ServiceRequestsController();
@@ -419,6 +421,7 @@ async function run(request, context) {
       abvOnboardingController,
       seoController,
       customViewsController,
+      customRecipesController,
       brandSemanticIndexController,
       conversationCtasController,
       serviceRequestsController,
@@ -468,6 +471,9 @@ async function run(request, context) {
       }
       if (params.customViewId && !isValidUUIDAnyVersion(params.customViewId)) {
         return badRequest('Custom View Id is invalid. Please provide a valid UUID.');
+      }
+      if (params.customRecipeId && !isValidUUIDAnyVersion(params.customRecipeId)) {
+        return badRequest('Custom Recipe Id is invalid. Please provide a valid UUID.');
       }
       if (params.tileId && !isValidUUIDAnyVersion(params.tileId)) {
         return badRequest('Tile Id is invalid. Please provide a valid UUID.');

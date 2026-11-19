@@ -65,6 +65,14 @@ export const INTERNAL_ROUTES = [
   'POST /v2/orgs/:spaceCatId/custom-views/batch',
   'PUT /v2/orgs/:spaceCatId/custom-views/:customViewId',
   'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId',
+  // ABV customer recipes: personal sessions only, so writes are left out of
+  // routeRequiredCapabilities, which is what denies S2S. The controller owns org access
+  // and the owner filter. The two reads are mapped below so internal administrators
+  // (read-only admin included) can read another author's recipes.
+  'POST /v2/orgs/:spaceCatId/custom-recipes',
+  'POST /v2/orgs/:spaceCatId/custom-recipes/repair',
+  'PUT /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId',
+  'DELETE /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId',
   // Webhooks - called by external Adobe systems with shared secrets, not S2S JWT
   'POST /event/fulfillment',
   'POST /event/fulfillment/:eventType',
@@ -314,6 +322,10 @@ const routeRequiredCapabilities = {
   // Read capabilities preserve the RO-admin fast path; the controller still refuses S2S identity.
   'GET /v2/orgs/:spaceCatId/custom-views': 'organization:read',
   'GET /v2/orgs/:spaceCatId/custom-views/:customViewId': 'organization:read',
+  // Recipe reads: the RO-admin read fast path; the controller still refuses S2S identity and
+  // lets only admin or read-only admin read an author other than the caller.
+  'GET /v2/orgs/:spaceCatId/custom-recipes': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId': 'organization:read',
   // Favorites only mutate the caller's personal list; the controller rejects S2S callers.
   'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'organization:read',
   'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'organization:read',

@@ -31,6 +31,8 @@ servers:
 tags:
   - name: custom-views
     description: Organization- and user-scoped JSON view persistence
+  - name: custom-recipes
+    description: Organization- and user-scoped ABV customer recipes (personal sessions only)
   - name: site
     description: Site operations
   - name: audit
@@ -137,6 +139,12 @@ paths:
     $ref: './custom-views-api.yaml#/view'
   /v2/orgs/{spaceCatId}/custom-views/{customViewId}/star:
     $ref: './custom-views-api.yaml#/star'
+  /v2/orgs/{spaceCatId}/custom-recipes:
+    $ref: './custom-recipes-api.yaml#/collection'
+  /v2/orgs/{spaceCatId}/custom-recipes/repair:
+    $ref: './custom-recipes-api.yaml#/repair'
+  /v2/orgs/{spaceCatId}/custom-recipes/{customRecipeId}:
+    $ref: './custom-recipes-api.yaml#/recipe'
   /audits/latest/{auditType}:
     $ref: './audits-api.yaml#/latest-audits'
   /auth/google/{siteId}:

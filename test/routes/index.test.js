@@ -736,6 +736,10 @@ describe('getRouteHandlers', () => {
     'starView', 'unstarView', 'batchViews',
   ].map((method) => [method, sinon.stub()]));
 
+  const mockCustomRecipesController = Object.fromEntries([
+    'listRecipes', 'createRecipe', 'getRecipe', 'replaceRecipe', 'deleteRecipe', 'repairRecipes',
+  ].map((method) => [method, sinon.stub()]));
+
   const mockBrandSemanticIndexController = {
     search: sinon.stub(),
   };
@@ -848,6 +852,7 @@ describe('getRouteHandlers', () => {
       mockAbvOnboardingController,
       mockSeoController,
       mockCustomViewsController,
+      mockCustomRecipesController,
       mockBrandSemanticIndexController,
       ctasController,
       serviceRequestsController,
@@ -1090,6 +1095,12 @@ describe('getRouteHandlers', () => {
       'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId',
       'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star',
       'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star',
+      'GET /v2/orgs/:spaceCatId/custom-recipes',
+      'POST /v2/orgs/:spaceCatId/custom-recipes',
+      'POST /v2/orgs/:spaceCatId/custom-recipes/repair',
+      'GET /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId',
+      'PUT /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId',
+      'DELETE /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId',
       'GET /config/:service/redirects.txt',
       'GET /audits/latest/:auditType',
       'POST /configurations/:version/restore',
@@ -1756,6 +1767,26 @@ describe('getRouteHandlers', () => {
     });
     expect(dynamicRoutes['PUT /v2/orgs/:spaceCatId/custom-views/:customViewId'].paramNames)
       .to.deep.equal(['spaceCatId', 'customViewId']);
+    const customRecipesBase = '/v2/orgs/:spaceCatId/custom-recipes';
+    const customRecipeHandlers = {
+      [`GET ${customRecipesBase}`]: 'listRecipes',
+      [`POST ${customRecipesBase}`]: 'createRecipe',
+      [`POST ${customRecipesBase}/repair`]: 'repairRecipes',
+      [`GET ${customRecipesBase}/:customRecipeId`]: 'getRecipe',
+      [`PUT ${customRecipesBase}/:customRecipeId`]: 'replaceRecipe',
+      [`DELETE ${customRecipesBase}/:customRecipeId`]: 'deleteRecipe',
+    };
+    Object.entries(customRecipeHandlers).forEach(([route, handler]) => {
+      expect(dynamicRoutes[route].handler).to.equal(mockCustomRecipesController[handler]);
+      // Personal sessions only: writes have no S2S capability. The two reads are mapped so
+      // internal administrators pass the read-only-admin wrapper; the controller refuses S2S.
+      expect(routeRequiredCapabilities[route]).to.equal(
+        route.startsWith('GET ') && !route.endsWith('/repair') ? 'organization:read' : undefined,
+      );
+      expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');
+    });
+    expect(dynamicRoutes[`PUT ${customRecipesBase}/:customRecipeId`].paramNames)
+      .to.deep.equal(['spaceCatId', 'customRecipeId']);
     const discovery = dynamicRoutes['GET /v2/orgs/:spaceCatId/sites/:siteId/brands'];
     expect(discovery.handler).to.equal(mockBrandsController.getBrandsForOrgSite);
     expect(discovery.paramNames).to.deep.equal(['spaceCatId', 'siteId']);

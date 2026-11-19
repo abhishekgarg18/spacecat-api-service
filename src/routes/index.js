@@ -89,6 +89,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} ephemeralRunController - The ephemeral run batch controller.
  * @param {Object} analyticsController - The ABV analytics query controller.
  * @param {Object} customViewsController - The opaque JSON Custom Views controller.
+ * @param {Object} customRecipesController - The ABV customer recipes controller.
  * @param {Object} autofixChecksController - Autofix checks controller for autofix deploy.
  * @param {Object} siteDetectionController - The site detection controller.
  * @param {Object} plgOnboardingController - The PLG onboarding controller.
@@ -194,6 +195,7 @@ export default function getRouteHandlers(
   abvOnboardingController,
   seoController,
   customViewsController,
+  customRecipesController,
   brandSemanticIndexController,
   conversationCtasController,
   serviceRequestsController,
@@ -222,6 +224,12 @@ export default function getRouteHandlers(
     'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star': customViewsController.starView,
     // eslint-disable-next-line max-len
     'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star': customViewsController.unstarView,
+    'GET /v2/orgs/:spaceCatId/custom-recipes': customRecipesController.listRecipes,
+    'POST /v2/orgs/:spaceCatId/custom-recipes': customRecipesController.createRecipe,
+    'POST /v2/orgs/:spaceCatId/custom-recipes/repair': customRecipesController.repairRecipes,
+    'GET /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId': customRecipesController.getRecipe,
+    'PUT /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId': customRecipesController.replaceRecipe,
+    'DELETE /v2/orgs/:spaceCatId/custom-recipes/:customRecipeId': customRecipesController.deleteRecipe,
     'GET /config/:service/redirects.txt': redirectsController.getRedirects,
     'GET /audits/latest/:auditType': auditsController.getAllLatest,
     'GET /configurations/latest': configurationController.getLatest,
