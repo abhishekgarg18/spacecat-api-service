@@ -1,3 +1,10 @@
+## [1.974.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.974.1...v1.974.2) (2026-11-19)
+
+
+### Bug Fixes
+
+* **elements:** stabilize default UTC date ranges across DST (LLMO-10184) ([#570](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/570)) ([f3861e7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f3861e7e07eecba18a09aaddad81b25de0bb58d9)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.974.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.974.0...v1.974.1) (2026-11-18)
 
 
