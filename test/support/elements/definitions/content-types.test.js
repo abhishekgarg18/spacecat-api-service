@@ -11,6 +11,7 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
 import {
   buildContentTypesPayload,
   transformContentTypesToFilterDimensions,
@@ -19,6 +20,100 @@ import { DEFAULT_ELEMENT_MODEL } from '../../../../src/support/elements/constant
 
 describe('content-types definitions', () => {
   describe('buildContentTypesPayload', () => {
+    describe('UTC calendar date defaults across timezones', () => {
+      let sandbox;
+      let originalTimezone;
+
+      beforeEach(() => {
+        sandbox = sinon.createSandbox();
+        originalTimezone = process.env.TZ;
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+        if (originalTimezone === undefined) {
+          delete process.env.TZ;
+        } else {
+          process.env.TZ = originalTimezone;
+        }
+      });
+
+      ['UTC', 'Europe/Berlin'].forEach((timezone) => {
+        const cases = [
+          ['autumn DST', '2026-11-19T00:03:46Z', '2026-10-22', '2026-11-19'],
+          ['spring DST', '2026-04-10T23:30:00Z', '2026-03-13', '2026-04-10'],
+          ['ordinary winter', '2026-01-15T00:03:46Z', '2025-12-18', '2026-01-15'],
+          ['ordinary summer', '2026-07-15T23:30:00Z', '2026-06-17', '2026-07-15'],
+        ];
+
+        cases.forEach(([label, now, startDate, endDate]) => {
+          it(`keeps an exact 28-day UTC date span for ${label} in ${timezone}`, () => {
+            process.env.TZ = timezone;
+            sandbox.useFakeTimers({ now: Date.parse(now), toFake: ['Date'] });
+            const payload = buildContentTypesPayload();
+            const dates = payload.filters.advanced.filters;
+            const start = dates.find((filter) => filter.col === 'CBF_date__start').val;
+            const end = dates.find((filter) => filter.col === 'CBF_date__end').val;
+            expect(start).to.equal(startDate);
+            expect(end).to.equal(endDate);
+            expect((Date.parse(end) - Date.parse(start)) / 86400000).to.equal(28);
+            expect(payload.filters.simple).to.deep.equal({});
+          });
+        });
+
+        it(`anchors both dates to one clock read across UTC midnight in ${timezone}`, () => {
+          process.env.TZ = timezone;
+          const NativeDate = Date;
+          let clockReads = 0;
+          class StepDate extends NativeDate {
+            constructor(value) {
+              if (value === undefined) {
+                super(clockReads === 0 ? '2026-11-19T23:59:59.999Z' : '2026-11-20T00:00:00.001Z');
+                clockReads += 1;
+              } else {
+                super(value);
+              }
+            }
+          }
+          sandbox.stub(globalThis, 'Date').value(StepDate);
+          const payload = buildContentTypesPayload();
+          const dates = payload.filters.advanced.filters;
+          const start = dates.find((filter) => filter.col === 'CBF_date__start').val;
+          const end = dates.find((filter) => filter.col === 'CBF_date__end').val;
+          expect(start).to.equal('2026-10-22');
+          expect(end).to.equal('2026-11-19');
+          expect((Date.parse(end) - Date.parse(start)) / 86400000).to.equal(28);
+          expect(clockReads).to.equal(1);
+        });
+
+        [
+          { startDate: '2026-06-01', endDate: '2026-06-30' },
+          { startDate: '2026-06-01' },
+          { endDate: '2026-06-30' },
+        ].forEach((params) => {
+          it(`preserves caller dates ${JSON.stringify(params)} in ${timezone}`, () => {
+            process.env.TZ = timezone;
+            sandbox.useFakeTimers({ now: Date.parse('2026-11-19T00:03:46Z'), toFake: ['Date'] });
+            const startDate = params.startDate || '2026-10-22';
+            const endDate = params.endDate || '2026-11-19';
+            expect(buildContentTypesPayload(params)).to.deep.equal({
+              comparison_data_formatting: 'union',
+              filters: {
+                simple: {},
+                advanced: {
+                  op: 'and',
+                  filters: [
+                    { op: 'eq', val: DEFAULT_ELEMENT_MODEL, col: 'CBF_model' },
+                    { op: 'gte', val: startDate, col: 'CBF_date__start' },
+                    { op: 'lte', val: endDate, col: 'CBF_date__end' },
+                  ],
+                },
+              },
+            });
+          });
+        });
+      });
+    });
     it('uses the default model when no params are provided', () => {
       const payload = buildContentTypesPayload();
       expect(payload.filters.advanced.filters[0]).to.deep.equal({

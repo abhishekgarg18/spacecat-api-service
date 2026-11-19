@@ -19,8 +19,8 @@ const DEFAULT_WINDOW_DAYS = 28;
 
 function defaultDateRange() {
   const end = new Date();
-  const start = new Date();
-  start.setDate(start.getDate() - DEFAULT_WINDOW_DAYS);
+  const start = new Date(end);
+  start.setUTCDate(start.getUTCDate() - DEFAULT_WINDOW_DAYS);
   return {
     startDate: start.toISOString().slice(0, 10),
     endDate: end.toISOString().slice(0, 10),
