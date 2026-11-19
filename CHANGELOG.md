@@ -1,3 +1,10 @@
+## [1.978.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.978.1...v1.978.2) (2026-11-19)
+
+
+### Bug Fixes
+
+* **llmo:** set goalType on atomic strategies (LLMO-10212) ([#585](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/585)) ([887695c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/887695c40fe27da11b7337e6afd04bc637ea8ee7)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.978.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.978.0...v1.978.1) (2026-11-19)
 
 
