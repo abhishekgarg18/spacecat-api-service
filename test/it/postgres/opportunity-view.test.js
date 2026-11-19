@@ -16,6 +16,7 @@ import {
   seedOpportunityViewFixture,
   seedOpportunityViewAgenticFixture,
   seedOpportunityViewCitedFixture,
+  seedOpportunityViewLinkedinFixture,
   seedOpportunityViewWikipediaFixture,
   seedOpportunityViewRobotsFixture,
   seedOpportunityViewInfoGainFixture,
@@ -51,6 +52,7 @@ const reseed = (seed) => async () => {
 
 opportunityViewFamilyTests(() => ctx.httpClient, {
   cited: reseed(seedOpportunityViewCitedFixture),
+  linkedin: reseed(seedOpportunityViewLinkedinFixture),
   wikipedia: reseed(seedOpportunityViewWikipediaFixture),
   robots: reseed(seedOpportunityViewRobotsFixture),
   infoGain: reseed(seedOpportunityViewInfoGainFixture),

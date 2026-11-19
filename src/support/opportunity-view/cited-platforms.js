@@ -16,7 +16,7 @@ import {
 } from './utils.js';
 
 export const CITED_PLATFORMS_TYPES = Object.freeze([
-  'reddit-analysis', 'youtube-analysis', 'cited-analysis',
+  'reddit-analysis', 'youtube-analysis', 'cited-analysis', 'offsite-linkedin-analysis',
 ]);
 
 // [producer surface key, wire surface id] pairs, in render order, per opportunity type.
@@ -24,6 +24,7 @@ const SURFACES = {
   'reddit-analysis': [['combined', 'threads']],
   'youtube-analysis': [['content', 'videos'], ['comments', 'comments']],
   'cited-analysis': [['content', 'pages']],
+  'offsite-linkedin-analysis': [['combined', 'posts']],
 };
 
 // [card kind, analytics.performance path] per type; 'num' keeps real zero, 'label' is an enum.
@@ -47,6 +48,12 @@ const CARDS = {
     pagesSkipped: ['num', 'processing.content.itemsSkipped'],
     brandMentionsPages: ['num', 'mentions.content.brand.mentions'],
     overallSentimentPages: ['label', 'sentiment.content.label'],
+  },
+  'offsite-linkedin-analysis': {
+    processedPosts: ['num', 'processing.content.itemsAnalyzed'],
+    processedComments: ['num', 'processing.comments.itemsAnalyzed'],
+    brandMentionsPosts: ['num', 'mentions.combined.brand.mentions'],
+    overallSentimentPosts: ['label', 'sentiment.combined.label'],
   },
 };
 
@@ -340,9 +347,15 @@ function v1Row(suggestion, sources) {
   };
 }
 
+// Mystique's v2 assembly writes `pipeline.intents`; `pipeline.strategies` is the earlier name.
+function classificationsOf(data) {
+  const intents = records(at(data, 'pipeline.intents'));
+  return intents.length > 0 ? intents : records(at(data, 'pipeline.strategies'));
+}
+
 function familyOf(data) {
-  const families = [...new Set(records(at(data, 'pipeline.strategies'))
-    .map((strategy) => text(strategy.family)).filter(Boolean)
+  const families = [...new Set(classificationsOf(data)
+    .map((entry) => text(entry.family)).filter(Boolean)
     .map((family) => family.toLowerCase()))];
   const family = families.length === 1 ? families[0] : 'mixed';
   return FAMILIES.includes(family) ? family : 'mixed';
@@ -392,7 +405,7 @@ function v2Row(suggestion) {
     rank: num(suggestion.rank),
     verdict: data.verdict === 'up' || data.verdict === 'down' ? data.verdict : null,
     family: familyOf(data),
-    strategyType: text(at(data, 'pipeline.strategies.0.name')),
+    strategyType: text(classificationsOf(data)[0]?.name),
     title: text(data.title),
     description: text(data.description),
     rationale: text(data.rationale),

@@ -88,8 +88,8 @@ describe('offsite-suggestion-feedback', () => {
   });
 
   describe('isOffsiteFeedbackChange', () => {
-    it('is true only for the four offsite types and the SKIPPED or FIXED outcomes', () => {
-      ['reddit-analysis', 'youtube-analysis', 'cited-analysis', 'wikipedia-analysis'].forEach((type) => {
+    it('is true only for the five offsite types and the SKIPPED or FIXED outcomes', () => {
+      ['reddit-analysis', 'youtube-analysis', 'cited-analysis', 'wikipedia-analysis', 'offsite-linkedin-analysis'].forEach((type) => {
         expect(mod.isOffsiteFeedbackChange(type, 'SKIPPED'), type).to.equal(true);
         expect(mod.isOffsiteFeedbackChange(type, 'FIXED'), type).to.equal(true);
         expect(mod.isOffsiteFeedbackChange(type, 'IN_PROGRESS'), type).to.equal(false);
@@ -132,6 +132,11 @@ describe('offsite-suggestion-feedback', () => {
     expect(options.recordFields).to.include({ action: 'fixed', source: 'wikipedia' });
     expect(options.recordFields).to.not.have.property('reason');
     expect(options.note).to.equal('');
+  });
+
+  it('files LinkedIn feedback under the linkedin source', async () => {
+    expect(await record({ opportunity: makeOpportunity({ getType: () => 'offsite-linkedin-analysis' }) })).to.equal(true);
+    expect(storeProductFeedback.firstCall.args[2].recordFields).to.include({ action: 'skipped', source: 'linkedin' });
   });
 
   describe('offsiteEventId', () => {

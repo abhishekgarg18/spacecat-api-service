@@ -12,6 +12,7 @@
 
 export const OFFSITE_BRIEF_AUDITS = Object.freeze([
   'offsite-brand-presence', 'cited-analysis', 'reddit-analysis', 'youtube-analysis',
+  'offsite-linkedin-analysis',
 ]);
 
 // Admission labels mirror Mystique's offsite_intelligence_briefs/resources/playbooks.yaml.
@@ -55,7 +56,7 @@ export function normalizeOffsiteGenerationData(auditType, rawData) {
   }
   if (auditType === 'wikipedia-analysis') {
     if (data.output === 'v2') {
-      throw new OffsiteGenerationOptionsError('Brief output v2 is supported only for cited-analysis, reddit-analysis, youtube-analysis and offsite-brand-presence.');
+      throw new OffsiteGenerationOptionsError('Brief output v2 is supported only for cited-analysis, reddit-analysis, youtube-analysis, offsite-linkedin-analysis and offsite-brand-presence.');
     }
     return { ...data };
   }

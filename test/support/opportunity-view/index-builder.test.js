@@ -166,10 +166,11 @@ describe('card mode', () => {
       ['tech-geo', 'llm-blocked'],
       ['tech-seo', 'canonical'],
       ['social', 'reddit-analysis'],
+      ['social', 'offsite-linkedin-analysis'],
       ['earned', 'cited-analysis'],
       ['commerce', 'commerce-product-page-enrichment'],
     ].forEach(([category, type]) => {
-      it(`recognizes ${category} by tag or type`, () => {
+      it(`recognizes ${category} by tag or by the ${type} type`, () => {
         expect(determineCategory([` ${category.toUpperCase()} `], 'unknown')).to.equal(category);
         expect(determineCategory([], type)).to.equal(category);
       });
@@ -515,8 +516,8 @@ describe('opportunity index builder: eligibility', () => {
 
   it('flags every type in the dispatch table as hasView true, bar the three excluded', () => {
     const viewable = VIEWABLE_TYPES.filter((type) => !INDEX_EXCLUDED_TYPES.includes(type));
-    expect(VIEWABLE_TYPES.length).to.equal(28);
-    expect(viewable.length).to.equal(25);
+    expect(VIEWABLE_TYPES.length).to.equal(29);
+    expect(viewable.length).to.equal(26);
     const rows = rowsOf(viewable.map((type) => record({ type })));
     expect(rows.map((row) => row.type)).to.deep.equal(viewable);
     rows.forEach((row) => expect(row.hasView, row.type).to.equal(true));

@@ -802,7 +802,7 @@ $ npm test
 ### Offsite recommendation output
 
 The Slack `run audit` command accepts `output:v2` (the default, actionable briefs)
-or `output:v1` (strategic recommendations) for cited, Reddit, YouTube and
+or `output:v1` (strategic recommendations) for cited, Reddit, YouTube, LinkedIn and
 `offsite-brand-presence`, including CSV runs. Scheduled runs get the same default
 from the audit worker once
 [spacecat-audit-worker PR 161](https://github.com/Adobe-AEM-Sites/spacecat-audit-worker/pull/161)

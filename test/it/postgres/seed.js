@@ -58,6 +58,7 @@ import { opportunityUrls } from './seed-data/opportunity-urls.js';
 import { narrativeOpportunities, narrativeSuggestions } from './seed-data/opportunity-view.js';
 import { agenticOpportunities, agenticSuggestions } from './seed-data/opportunity-view-agentic.js';
 import { citedOpportunities, citedSuggestions } from './seed-data/opportunity-view-cited.js';
+import { linkedinOpportunities, linkedinSuggestions } from './seed-data/opportunity-view-linkedin.js';
 import { wikipediaOpportunities, wikipediaSuggestions } from './seed-data/opportunity-view-wikipedia.js';
 import { robotsOpportunities, robotsSuggestions } from './seed-data/opportunity-view-robots.js';
 import { infoGainOpportunities, infoGainSuggestions } from './seed-data/opportunity-view-info-gain.js';
@@ -1207,6 +1208,12 @@ export async function seedOpportunityViewAgenticFixture() {
 export async function seedOpportunityViewCitedFixture() {
   await insertRows('opportunities', citedOpportunities);
   await insertRows('suggestions', citedSuggestions);
+}
+
+/** Lean cited-platforms fixture for LinkedIn: one report and its suggestions. */
+export async function seedOpportunityViewLinkedinFixture() {
+  await insertRows('opportunities', linkedinOpportunities);
+  await insertRows('suggestions', linkedinSuggestions);
 }
 
 /** Lean Wikipedia-analysis fixture: one captured opportunity and its trimmed suggestion set. */

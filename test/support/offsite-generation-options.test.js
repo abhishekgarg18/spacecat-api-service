@@ -22,9 +22,10 @@ import {
 describe('Offsite generation option admission', () => {
   const normalize = (data) => normalizeOffsiteGenerationData('cited-analysis', data);
 
-  it('scopes brief admission to the three implemented audits and their parent', () => {
+  it('scopes brief admission to the implemented audits and their parent', () => {
     expect(OFFSITE_BRIEF_AUDITS).to.deep.equal([
       'offsite-brand-presence', 'cited-analysis', 'reddit-analysis', 'youtube-analysis',
+      'offsite-linkedin-analysis',
     ]);
     expect(Object.isFrozen(OFFSITE_BRIEF_AUDITS)).to.equal(true);
   });

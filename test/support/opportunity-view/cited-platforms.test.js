@@ -136,6 +136,38 @@ function citedDashboard() {
   };
 }
 
+function linkedinDashboard() {
+  return {
+    version: '1',
+    date: { start: '2026-09-01T08:15:00.000Z', end: '2026-09-30T17:40:00.000Z' },
+    configuration: { brand: { name: 'Acme', domain: 'acme.example' } },
+    analytics: {
+      performance: {
+        processing: {
+          content: { itemsAnalyzed: 46, itemsSkipped: 5 },
+          comments: { itemsAnalyzed: 42, itemsSkipped: 25 },
+        },
+        mentions: {
+          combined: {
+            brand: { name: 'Acme', mentions: 30, mentionsPercent: 65 },
+            associated: { brands: [], total: { mentions: 0, mentionsPercent: 0 } },
+            market: { brands: [{ name: 'Rival', mentions: 16, mentionsPercent: 35 }], total: { mentions: 16, mentionsPercent: 35 } },
+          },
+        },
+        sentiment: { combined: { label: 'favorable', score: 0.4, distribution: { favorable: 20, neutral: 8, unfavorable: 2 } } },
+        insights: {
+          combined: {
+            sources: [{
+              id: 'l1', title: 'Acme launch post', url: 'https://www.linkedin.com/posts/acme_launch-activity-1', citations: 2,
+            }],
+            topics: [{ id: 'lt', title: 'Product launch', mentions: { brand: { mentions: 9 } } }],
+          },
+        },
+      },
+    },
+  };
+}
+
 function v1(id, data = {}, extra = {}) {
   return {
     id,
@@ -227,9 +259,9 @@ describe('lean Cited Platforms view', () => {
 
   const build = (request = input()) => buildCitedPlatformsView(request);
 
-  it('exposes the three registered cited opportunity types', () => {
+  it('exposes the four registered cited opportunity types', () => {
     expect([...CITED_PLATFORMS_TYPES]).to.deep.equal([
-      'reddit-analysis', 'youtube-analysis', 'cited-analysis',
+      'reddit-analysis', 'youtube-analysis', 'cited-analysis', 'offsite-linkedin-analysis',
     ]);
   });
 
@@ -319,6 +351,22 @@ describe('lean Cited Platforms view', () => {
     expect(result.report.topics.pages).to.deep.equal([{
       title: 'Comparison', count: 0, sentiment: null, summary: null, links: [],
     }]);
+  });
+
+  it('projects the LinkedIn combined surface as posts, with post and comment counts', () => {
+    const linkedinPost = v1('l1', { bindings: { sources: [{ id: 'l1', url: 'https://www.linkedin.com/posts/acme_launch-activity-1' }] } });
+    const result = build(input(linkedinDashboard(), [linkedinPost], 'offsite-linkedin-analysis'));
+    expect(result.type).to.equal('offsite-linkedin-analysis');
+    expect(result.summary.cards).to.deep.equal({
+      processedPosts: 46, processedComments: 42, brandMentionsPosts: 30, overallSentimentPosts: 'favorable',
+    });
+    expect(result.report.sentiment.map((item) => item.surface)).to.deep.equal(['posts']);
+    expect(result.report.marketTracking.surfaces).to.deep.equal(['posts']);
+    expect(Object.keys(result.report.insightSources)).to.deep.equal(['posts']);
+    expect(result.report.topics.posts).to.deep.equal([{
+      title: 'Product launch', count: 9, sentiment: null, summary: null, links: [],
+    }]);
+    expect(result.rows[0].evidence).to.deep.equal({ posts: ['l1'] });
   });
 
   it('curates every v1 row field and resolves bound evidence to report source ids', () => {
@@ -544,6 +592,27 @@ describe('lean Cited Platforms view', () => {
     expect(result.rows.map((row) => row.family)).to.deep.equal(['mixed', 'mixed']);
   });
 
+  it('reads the family and strategy type from pipeline.intents, as Mystique writes them', () => {
+    const intentsOnly = v2('intents', 1);
+    intentsOnly.data.pipeline = { intents: [{ name: 'amplify-reputation', family: 'Reputation' }] };
+    const emptyIntents = v2('empty', 2, 'Authority');
+    emptyIntents.data.pipeline.intents = [];
+    const noFamily = v2('no-family', 3);
+    noFamily.data.pipeline = { intents: [{ name: 'defend-visibility' }] };
+    const twoFamilies = v2('two', 4);
+    twoFamilies.data.pipeline = {
+      intents: [{ name: 'a', family: 'Visibility' }, { name: 'b', family: 'Reputation' }],
+    };
+    const rows = [intentsOnly, emptyIntents, noFamily, twoFamilies];
+    const result = build(input(redditDashboard(), rows));
+    expect(result.rows.map((row) => [row.id, row.family, row.strategyType])).to.deep.equal([
+      ['intents', 'reputation', 'amplify-reputation'],
+      ['empty', 'authority', 'Establish visibility'],
+      ['no-family', 'mixed', 'defend-visibility'],
+      ['two', 'mixed', 'a'],
+    ]);
+  });
+
   it('rejects unsafe and malformed source urls while keeping valid HTTP(S) links', () => {
     const dashboard = redditDashboard();
     dashboard.analytics.performance.insights.combined.sources = [
@@ -617,11 +686,13 @@ describe('lean Cited Platforms view', () => {
     expect(validate(wrongType)).to.equal(false);
   });
 
-  it('conforms to the published LeanOpportunityCitedView across all three types and both variants', () => {
+  it('conforms to the published LeanOpportunityCitedView across all four types and both variants', () => {
     [
       input(redditDashboard(), [v1('r1', { bindings: { sources: [{ id: 's1', title: 't', url: 'https://www.reddit.com/r/acme/x' }] } })]),
       input(youtubeDashboard(), [v1('y1')], 'youtube-analysis'),
       input(citedDashboard(), [v2('s', 1, 'Visibility', [brief('b1')])], 'cited-analysis'),
+      input(linkedinDashboard(), [v1('l1')], 'offsite-linkedin-analysis'),
+      input(linkedinDashboard(), [v2('s', 1, 'Reputation', [brief('b1')])], 'offsite-linkedin-analysis'),
       input(null, []),
     ].forEach((request) => {
       const result = build(request);

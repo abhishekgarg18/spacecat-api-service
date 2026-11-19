@@ -73,7 +73,7 @@ function suggestionEntity({
 /* ------------------------------------------------------------------------------------------ */
 
 const AGENTIC_TYPES = ['llm-error-pages-404', 'llm-error-pages-403', 'llm-error-pages-5xx'];
-const CITED_TYPES = ['reddit-analysis', 'youtube-analysis', 'cited-analysis'];
+const CITED_TYPES = ['reddit-analysis', 'youtube-analysis', 'cited-analysis', 'offsite-linkedin-analysis'];
 const PAGE_DEFAULT_TYPES = ['faq', 'headings', 'missing-structured-data',
   'semantic-value-visibility', 'multimedia-video', 'generic-autofix-edge', 'toc', 'readability'];
 const PAGE_IN_PROGRESS_TYPES = ['meta-tags', 'content-freshness'];

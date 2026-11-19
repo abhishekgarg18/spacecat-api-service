@@ -8,7 +8,7 @@ GET /sites/{siteId}/opportunity-views/{opportunityId}
 
 The body is discriminated by the raw opportunity type and carries only the slots that mean
 something for it: `{ type, variant?, opportunityId, asOf, opportunityUpdatedAt, opportunityStatus,
-summary, report?, rows?, facets?, warnings? }`. No envelope, no pagination, no `schemaVersion`. 28 types across 9 families, gated by
+summary, report?, rows?, facets?, warnings? }`. No envelope, no pagination, no `schemaVersion`. 29 types across 9 families, gated by
 `llmo/can_view` and requiring `opportunity:read` (plus `suggestion:read` for every family that
 projects rows). It is LLMO-only: the route is absent from the ASO and ACO capability maps, and
 carries no product-tier filtering of any kind.

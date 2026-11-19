@@ -105,7 +105,7 @@ describe('RunAuditCommand', () => {
       const command = RunAuditCommand(context);
       expect(command.id).to.equal('run-audit');
       expect(command.name).to.equal('Run Audit');
-      expect(command.description).to.equal('Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary. For cited/reddit/youtube and offsite-brand-presence: output:v2 (default, briefs) or output:v1 (strategic recommendations); see help for v2 ceilings and playbooks.');
+      expect(command.description).to.equal('Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary. For cited/reddit/youtube/linkedin and offsite-brand-presence: output:v2 (default, briefs) or output:v1 (strategic recommendations); see help for v2 ceilings and playbooks.');
     });
   });
 
@@ -933,7 +933,7 @@ describe('RunAuditCommand', () => {
   });
 
   describe('Offsite recommendation output controls', () => {
-    const audits = ['cited-analysis', 'reddit-analysis', 'youtube-analysis', 'offsite-brand-presence'];
+    const audits = ['cited-analysis', 'reddit-analysis', 'youtube-analysis', 'offsite-linkedin-analysis', 'offsite-brand-presence'];
     let sandbox;
 
     beforeEach(() => {
@@ -1663,6 +1663,7 @@ describe('RunAuditCommand', () => {
       'reddit-analysis',
       'youtube-analysis',
       'wikipedia-analysis',
+      'offsite-linkedin-analysis',
     ];
 
     // Mirrors the mapping in run-audit.js (and spacecat-audit-worker's own AUDIT enum) —
@@ -1674,6 +1675,7 @@ describe('RunAuditCommand', () => {
       'reddit-analysis': 'reddit',
       'youtube-analysis': 'youtube',
       'wikipedia-analysis': 'wikipedia',
+      'offsite-linkedin-analysis': 'linkedin',
     };
 
     it('emits a structured audit_orchestration_start line for each offsite audit type', async () => {
@@ -1867,7 +1869,7 @@ describe('RunAuditCommand', () => {
       const site = { getId: () => '123' };
       dataAccessStub.Site.findByBaseURL.resolves(site);
 
-      for (const auditType of ['cited-analysis', 'reddit-analysis', 'youtube-analysis', 'wikipedia-analysis']) {
+      for (const auditType of ['cited-analysis', 'reddit-analysis', 'youtube-analysis', 'wikipedia-analysis', 'offsite-linkedin-analysis']) {
         context.log.info.resetHistory();
         dataAccessStub.Configuration.findLatest.resolves(createDefaultConfigurationMock(auditType, ['LLMO']));
 

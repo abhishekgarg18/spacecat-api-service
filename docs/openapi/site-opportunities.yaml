@@ -3462,7 +3462,7 @@ site-opportunities-by-topics:
     description: |
       Returns opportunities semantically related to any topic in the request body, among the
       opportunities whose topics are in the semantic index (today `cited-analysis`,
-      `reddit-analysis`, `youtube-analysis`), via a pgvector nearest-neighbour search. This is
+      `reddit-analysis`, `youtube-analysis`, `offsite-linkedin-analysis`), via a pgvector nearest-neighbour search. This is
       a POST used for reading: all parameters (`topics`, `k`, `minScore`, `fields`, `status`,
       `matchFieldTypes`, `entityTypes`, `locale`) travel in the JSON body - this endpoint accepts no
       query parameters. Each topic
@@ -3579,7 +3579,7 @@ site-suggestions-by-topics:
     description: |
       Returns suggestions, across all of the site's opportunities, semantically related to any
       topic in the request body, among the suggestions in the semantic index (today those of
-      `cited-analysis`, `reddit-analysis` and `youtube-analysis`), via a pgvector
+      `cited-analysis`, `reddit-analysis`, `youtube-analysis` and `offsite-linkedin-analysis`), via a pgvector
       nearest-neighbour search. This is a POST used for reading: all parameters (`topics`, `k`, `minScore`, `fields`, `status`, `matchFieldTypes`,
       `entityTypes`, `locale`, `includeOpportunities`)
       travel in the JSON body - this endpoint accepts no query parameters. Each topic is
@@ -3645,7 +3645,7 @@ site-suggestions-by-claims:
     description: |
       Returns suggestions, across all of the site's opportunities, semantically related to any
       claim in the request body, among the suggestions in the semantic index (today those of
-      `cited-analysis`, `reddit-analysis` and `youtube-analysis`), via a pgvector
+      `cited-analysis`, `reddit-analysis`, `youtube-analysis` and `offsite-linkedin-analysis`), via a pgvector
       nearest-neighbour search. This is a POST used for reading: all parameters (`claims`, `k`, `minScore`, `fields`, `status`, `matchFieldTypes`,
       `entityTypes`, `locale`, `includeOpportunities`)
       travel in the JSON body - this endpoint accepts no query parameters. Each claim is

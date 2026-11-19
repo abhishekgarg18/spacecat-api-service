@@ -24,6 +24,7 @@ import { SITE_1_ID } from '../seed-ids.js';
 
 const ID = {
   cited: 'a8111111-1111-4111-b111-111111111111',
+  linkedin: 'c0111111-1111-4111-b111-111111111111',
   wikipedia: 'a9111111-1111-4111-b111-111111111111',
   robots: 'b0111111-1111-4111-b111-111111111111',
   infoGain: 'b2111111-1111-4111-b111-111111111111',
@@ -93,6 +94,46 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
         expect(['NEW', 'SKIPPED', 'FIXED']).to.include(row.status);
         expect(row.suggestionId).to.equal(row.id);
       });
+    });
+  });
+
+  /* ---------------------------------------------------------------------------------------- */
+  describe('GET .../opportunity-views/{id}: lean cited platforms, LinkedIn', () => {
+    before(() => seeders.linkedin());
+
+    it('user: projects the combined surface as posts with the v2 briefs feed', async () => {
+      const res = await getHttpClient().user.get(path(ID.linkedin));
+      expect(res.status).to.equal(200);
+      expect(res.headers.get('cache-control')).to.equal('no-store');
+      assertCommonShape(res.body, {
+        type: 'offsite-linkedin-analysis',
+        id: ID.linkedin,
+        keys: [
+          'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+          'summary', 'type', 'variant',
+        ],
+        updatedAt: '2026-11-17T17:21:28.366Z',
+      });
+      expect(res.body.variant).to.equal('v2');
+      expect(res.body.summary.cards).to.deep.equal({
+        processedPosts: 46,
+        processedComments: 42,
+        brandMentionsPosts: 30,
+        overallSentimentPosts: 'favorable',
+      });
+      expect(res.body.report.sentiment.map((item) => item.surface)).to.deep.equal(['posts']);
+      expect(res.body.report.marketTracking.surfaces).to.deep.equal(['posts']);
+      expect(Object.keys(res.body.report.insightSources)).to.deep.equal(['posts']);
+      expect(res.body.report.tags).to.include('LinkedIn');
+      expect(res.body.rows.map((row) => row.rank)).to.deep.equal([0, 1, 2, 3, 4]);
+      expect(res.body.rows.map((row) => [row.family, row.strategyType])).to.deep.equal([
+        ['reputation', 'defend-reputation'],
+        ['visibility', 'defend-visibility'],
+        ['visibility', 'defend-visibility'],
+        ['visibility', 'establish-visibility'],
+        ['reputation', 'amplify-reputation'],
+      ]);
+      res.body.rows.forEach((row) => expect(row.briefs, row.id).to.not.be.empty);
     });
   });
 

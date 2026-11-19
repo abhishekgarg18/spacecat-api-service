@@ -148,14 +148,15 @@ site-opportunity-view:
     summary: Retrieve the curated view of an opportunity
     description: |
       Returns one complete, authorized curated view for the opportunity, discriminated
-      by its raw type. Nine families are served across 28 raw types:
+      by its raw type. Nine families are served across 29 raw types:
 
       - Narrative: `generic-opportunity`, `backlinks-analysis`, `hreflang`, `canonical`
       - Competitor: `offsite-competitor-analysis`
       - Agentic Errors: `llm-error-pages-404`, `llm-error-pages-403`, `llm-error-pages-5xx`
       - Prerender: `prerender`
       - Robots Blocking: `llm-blocked`
-      - Cited Platforms: `reddit-analysis`, `youtube-analysis`, `cited-analysis`
+      - Cited Platforms: `reddit-analysis`, `youtube-analysis`, `cited-analysis`,
+        `offsite-linkedin-analysis`
       - Page Suggestions: `headings`, `faq`, `generic-autofix-edge`, `toc`, `meta-tags`,
         `missing-structured-data`, `semantic-value-visibility`, `multimedia-video`,
         `summarization`, `readability`, `content-freshness`,

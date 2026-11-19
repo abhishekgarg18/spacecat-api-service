@@ -221,8 +221,10 @@ resolves the same scope (`brand-sites.js`).
 | X3 | A prerender card whose suggestions fail to load disappears | the count is unknown, so the card stays (the index never hides on unknown) | outage only |
 | X4 | Trial gating qualification in the client | unchanged (stays client-side, see 4) | 4,964 `FREE_TRIAL` orgs |
 | X5 | Prerender figures computed per site in the client | not in the index (see 6) | |
+| X6 | `offsite-linkedin-analysis` is not in the UI's social list at the pin | a social type (LLMO-9222), ahead of the pin; its records carry the `social` tag, so the cards are the same | 0 records until LinkedIn runs in production |
 
-Decided 2026-10-16 (Char): X1 to X5 are approved.
+Decided 2026-10-16 (Char): X1 to X5 are approved. X6 (2026-11-18) is temporary: it ends when
+the pin moves to the UI change that lists LinkedIn (LLMO-9223).
 
 R6 (two Robots cards for a tagged `llm-blocked` record) is reproduced, not fixed (decided
 2026-10-16). Every active `llm-blocked` record in prod carries `isElmo` (243 records), so this

@@ -100,7 +100,7 @@ CSV generation is client-side. Each exportable type declares the dataset with cl
 
 ## Families
 
-28 raw types across 9 families. The suggestion-status set is per type and is the detail most likely
+29 raw types across 9 families. The suggestion-status set is per type and is the detail most likely
 to regress silently, so it is part of the contract rather than an implementation detail.
 
 | Family | Raw types | Suggestion read | Stored sources |
@@ -110,7 +110,7 @@ to regress silently, so it is part of the contract rather than an implementation
 | Info Gain | `info-gain` | **none** (report-only) | none |
 | Wikipedia | `wikipedia-analysis` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | none |
 | Robots Blocking | `llm-blocked` | all statuses, one read | none |
-| Cited Platforms | `reddit-analysis`, `youtube-analysis`, `cited-analysis` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | none |
+| Cited Platforms | `reddit-analysis`, `youtube-analysis`, `cited-analysis`, `offsite-linkedin-analysis` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | none |
 | Agentic Errors | `llm-error-pages-404`, `-403`, `-5xx` | all statuses, one read | none |
 | Page Suggestions | `headings`, `faq`, `generic-autofix-edge`, `toc`, `missing-structured-data`, `semantic-value-visibility`, `multimedia-video`, `readability` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | agentic hits (optional) |
 | Page Suggestions | `meta-tags`, `content-freshness` | + IN_PROGRESS | agentic hits (optional) |
@@ -416,7 +416,7 @@ The persisted suggestion id is the last criterion of every comparator, because i
 
 ## Stored source states
 
-Each source resolves to `ok`, `unavailable`, or `not-authorized`, and a denied source is never read. Only four of the 28 types read any stored source: `prerender` (edge-deployed URLs, deployed-prerender URLs, scrape status, geo experiments), `summarization` (citations sheet, geo experiments) and the two commerce types (commerce config). The citations sheet is also `unavailable`, always and without any read, for the sites whose brand-presence sheets are served from Postgres (the LLMO data route answers 403 for them): `citations` is `null` on every row, `facets` is omitted and `citations-unavailable` is warned.
+Each source resolves to `ok`, `unavailable`, or `not-authorized`, and a denied source is never read. Only four of the 29 types read any stored source: `prerender` (edge-deployed URLs, deployed-prerender URLs, scrape status, geo experiments), `summarization` (citations sheet, geo experiments) and the two commerce types (commerce config). The citations sheet is also `unavailable`, always and without any read, for the sites whose brand-presence sheets are served from Postgres (the LLMO data route answers 403 for them): `citations` is `null` on every row, `facets` is omitted and `citations-unavailable` is warned.
 
 **A denial fails the view closed; an outage degrades it.**
 
@@ -678,7 +678,7 @@ Rows follow the read order of the raw `brands/all/opportunities` feed: sites in 
 
 `?mode=cards` answers the cards of the Opportunities page instead of the records: what a user sees on that page, in its order, so the UI, the ABV MCP and Ask Abby list the same cards (RFC project-elmo-ui#109, Decision 3). It is additive: the default response does not change. The design, the rule inventory (R1 to R19) and the approved deviations are in [`docs/specs/2026-10-16-llmo-8467-opportunity-index-card-rules.md`](../specs/2026-10-16-llmo-8467-opportunity-index-card-rules.md). The schemas are `LeanOpportunityIndexCards`, `LeanOpportunityIndexCardRow`, `LeanOpportunityIndexCard`, `LeanOpportunityIndexCardFigures` and `LeanOpportunityIndexTrial`; the examples are `opportunity-index-cards-*`.
 
-**Pin and parity.** Card mode reproduces `project-elmo-ui` @`b68134b55` (`CARD_UI_PIN` in `index-builder.js`): the brand-aggregated page in production (not demo, not the single-site fallback). `test/fixtures/opportunity-view/card-rules-vectors.json` holds the expected cards, produced by running the UI's own code (its helpers, the list code of `useNewOpportunities` and the composition of `OpportunitiesDashboard`) over the generator's cases; `card-rules-vectors.test.js` holds the builder to them. **A change to a card rule in the UI requires the pin to move, the vectors to be regenerated and the builder to follow the diff.**
+**Pin and parity.** Card mode reproduces `project-elmo-ui` @`b68134b55` (`CARD_UI_PIN` in `index-builder.js`): the brand-aggregated page in production (not demo, not the single-site fallback). `test/fixtures/opportunity-view/card-rules-vectors.json` holds the expected cards, produced by running the UI's own code (its helpers, the list code of `useNewOpportunities` and the composition of `OpportunitiesDashboard`) over the generator's cases; `card-rules-vectors.test.js` holds the builder to them. **A change to a card rule in the UI requires the pin to move, the vectors to be regenerated and the builder to follow the diff.** One type is ahead of the pin: `offsite-linkedin-analysis` is a social type here (LLMO-9222) before the UI lists it (LLMO-9223). Its records carry the `social` tag, so their cards are the same; move the pin when the UI change lands.
 
 **Body.** `{ scope, rows, trial, warnings? }`. Each row is one card: the source record's fields, exactly as in records mode, plus `card`:
 

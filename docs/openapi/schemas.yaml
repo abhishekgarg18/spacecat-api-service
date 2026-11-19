@@ -26969,7 +26969,8 @@ LeanOpportunityRobotsRow:
       type: [string, 'null']
 
 # ---------------------------------------------------------------------------
-# Lean Cited Platforms view (reddit-analysis / youtube-analysis / cited-analysis)
+# Lean Cited Platforms view (reddit-analysis / youtube-analysis / cited-analysis /
+# offsite-linkedin-analysis)
 # ---------------------------------------------------------------------------
 LeanOpportunityCitedView:
   description: |
@@ -26979,7 +26980,7 @@ LeanOpportunityCitedView:
     report.hasDashboard false when no dashboard is stored). variant is the feed version computed over the full
     visible feed: v2 when every visible suggestion is version 2.0.0 with a briefs
     array, otherwise v1 (including an empty feed). summary.cards is a per-type key
-    set (reddit, youtube, and cited each expose different cards). Numeric cards use
+    set (reddit, youtube, cited, and linkedin each expose different cards). Numeric cards use
     null for absent and 0 for a stored zero; sentiment cards carry the stored label
     or null. Family and brief-type selectors with their counts are client-side over
     rows. There are no server-side parameters.
@@ -27047,6 +27048,22 @@ LeanOpportunityCitedView:
           $ref: '#/LeanOpportunityCitedCitedSummary'
         report: *leanCitedReportRef
         rows: *leanCitedRows
+    - type: object
+      additionalProperties: false
+      required: *leanCitedRequired
+      properties:
+        type:
+          type: string
+          enum: [offsite-linkedin-analysis]
+        variant: *leanCitedVariant
+        opportunityId: *leanCitedOpportunityId
+        asOf: *leanCitedAsOf
+        opportunityUpdatedAt: *leanOpportunityUpdatedAt
+        opportunityStatus: *leanOpportunityStatus
+        summary:
+          $ref: '#/LeanOpportunityCitedLinkedinSummary'
+        report: *leanCitedReportRef
+        rows: *leanCitedRows
 
 LeanOpportunityCitedBrand:
   type: object
@@ -27062,13 +27079,12 @@ LeanOpportunityCitedPeriod:
   type: object
   additionalProperties: false
   required: [start, end]
+  description: The analysed period as stored by the producer, an ISO 8601 date or date-time.
   properties:
     start:
       type: [string, 'null']
-      format: date
     end:
       type: [string, 'null']
-      format: date
 
 LeanOpportunityCitedRedditSummary:
   type: object
@@ -27147,6 +27163,32 @@ LeanOpportunityCitedCitedSummary:
         brandMentionsPages:
           type: [number, 'null']
         overallSentimentPages: *leanCitedSentimentCard
+
+LeanOpportunityCitedLinkedinSummary:
+  type: object
+  additionalProperties: false
+  required: [brand, period, cards]
+  properties:
+    brand:
+      $ref: '#/LeanOpportunityCitedBrand'
+    period:
+      $ref: '#/LeanOpportunityCitedPeriod'
+    cards:
+      type: object
+      additionalProperties: false
+      description: One `posts` surface covers LinkedIn posts, articles and their comments.
+      required: [processedPosts, processedComments, brandMentionsPosts, overallSentimentPosts]
+      properties:
+        processedPosts:
+          type: [number, 'null']
+          description: Posts and articles analysed.
+        processedComments:
+          type: [number, 'null']
+          description: Comments analysed under those posts. A different unit from `processedPosts`, so the two are not added together.
+        brandMentionsPosts:
+          type: [number, 'null']
+          description: Brand mentions across the posts surface (posts, articles and their comments). A count of mentions, not of posts, so it is not a fraction of `processedPosts`.
+        overallSentimentPosts: *leanCitedSentimentCard
 
 LeanOpportunityCitedMentionShare:
   type: object
@@ -27570,6 +27612,7 @@ LeanOpportunityCitedRowV2:
       enum: [visibility, reputation, authority, mixed]
     strategyType:
       type: [string, 'null']
+      description: The first intent's name (for example `amplify-reputation`); for records without intents, the first strategy's name.
     verdict:
       type: [string, 'null']
       enum: [up, down, null]

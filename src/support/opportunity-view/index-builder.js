@@ -215,7 +215,9 @@ export const TECH_SEO_TYPES = Object.freeze([
   'missing-structured-data', 'hreflang', 'canonical', 'headings', 'toc', 'meta-tags',
 ]);
 export const EARNED_TYPES = Object.freeze(['wikipedia-analysis', 'backlinks-analysis', 'cited-analysis']);
-export const SOCIAL_TYPES = Object.freeze(['reddit-analysis', 'youtube-analysis']);
+export const SOCIAL_TYPES = Object.freeze([
+  'reddit-analysis', 'youtube-analysis', 'offsite-linkedin-analysis',
+]);
 export const COMMERCE_TYPES = Object.freeze([
   'commerce-product-page-enrichment', 'commerce-product-catalog-enrichment',
 ]);

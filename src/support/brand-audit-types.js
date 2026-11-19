@@ -16,6 +16,7 @@ export const OFFSITE_AUDIT_TYPES = [
   'reddit-analysis',
   'youtube-analysis',
   'wikipedia-analysis',
+  'offsite-linkedin-analysis',
 ];
 
 // Unlisted types skip brand admission; register every new brand-scoped audit here.

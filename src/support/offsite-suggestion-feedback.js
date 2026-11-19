@@ -19,7 +19,7 @@ import { resolveCallerImsUserId } from './utils.js';
 
 /**
  * Offsite suggestion feedback: one product-feedback record each time a suggestion of an
- * offsite opportunity (Reddit, YouTube, cited web URLs, Wikipedia) is marked Ignored
+ * offsite opportunity (Reddit, YouTube, LinkedIn, cited web URLs, Wikipedia) is marked Ignored
  * (SKIPPED, with its reason and detail) or Fixed. Stored in the private ABV learning-data
  * bucket through the shared `storeProductFeedback` helper, so organization, plan tier, the
  * internal flag and the submitter come from the same place as every other feedback card.
@@ -33,6 +33,7 @@ export const OFFSITE_SOURCES = Object.freeze({
   'youtube-analysis': 'youtube',
   'cited-analysis': 'cited',
   'wikipedia-analysis': 'wikipedia',
+  'offsite-linkedin-analysis': 'linkedin',
 });
 
 // Only these two outcomes are feedback: the user chose to ignore a suggestion, or fixed it.

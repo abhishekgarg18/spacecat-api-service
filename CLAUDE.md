@@ -573,7 +573,7 @@ covers every tracked file type, not just JS.
 [`docs/opportunity-view/README.md`](docs/opportunity-view/README.md) before touching it.**
 
 The summary, row shape, badges and facets used to be re-derived per client. They are now projected
-server-side, once, for all 28 opportunity types across 9 families, so:
+server-side, once, for all 29 opportunity types across 9 families, so:
 
 - Add or change a view in `src/support/opportunity-view/` plus one entry in the `VIEW_FAMILIES`
   table in `src/controllers/opportunity-view.js`. Do not re-derive it in a consumer, do not add a

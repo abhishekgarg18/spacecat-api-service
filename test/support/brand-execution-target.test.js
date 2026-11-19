@@ -66,7 +66,7 @@ describe('brand execution target', () => {
   it('exports the complete brand-scoped audit taxonomy from its single source', () => {
     expect(brandAuditTypes.BRAND_SCOPED_AUDIT_TYPES).to.deep.equal([
       'offsite-brand-presence', 'cited-analysis', 'reddit-analysis', 'youtube-analysis',
-      'wikipedia-analysis', 'brand-claims', 'llmo-customer-analysis',
+      'wikipedia-analysis', 'offsite-linkedin-analysis', 'brand-claims', 'llmo-customer-analysis',
     ]);
   });
 
