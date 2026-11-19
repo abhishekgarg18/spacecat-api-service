@@ -21,6 +21,10 @@
     "types": ["node"]
   },
   "include": [
+    "src/controllers/feature-flag-service/evaluation.js",
+    "src/feature-flag-service/routes/evaluation.js",
+    "src/feature-flag-service/usage/recorder.js",
+    "src/feature-flag-service/usage/metrics.js",
     "src/controllers/feature-flag-service/target-values.js",
     "src/feature-flag-service/routes/targets.js",
     "src/feature-flag-service/evaluation/**/*.js",

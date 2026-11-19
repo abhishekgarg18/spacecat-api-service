@@ -1,0 +1,103 @@
+# Detached path items; LLMO-9647 owns aggregate wiring. Frozen-v1 DTOs unchanged.
+evaluate:
+  parameters: []
+  post:
+    operationId: evaluateFeatureFlagsV1
+    tags:
+      - feature-flags
+    summary: Evaluate or revalidate typed flags
+    description: Authorize the explicit current context before known validators. Every selection gets a
+      result or the request fails; HTTP 200, never 304. New private state only.
+    x-authority: evaluation
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/EvaluateResponse
+      "400":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error400"
+      "401":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error401"
+      "403":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error403"
+      "404":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error404"
+      "409":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error409"
+      "412":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error412"
+      "413":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error413"
+      "414":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error414"
+      "422":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error422"
+      "428":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error428"
+      "429":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error429"
+      "503":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error503"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/EvaluateRequest
+preview:
+  parameters: []
+  post:
+    operationId: previewFeatureFlagsV1
+    tags:
+      - feature-flags
+    summary: Management evaluation without usage
+    description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+      are insufficient.
+    x-authority: management
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/EvaluateResponse
+      "400":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error400"
+      "401":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error401"
+      "403":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error403"
+      "404":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error404"
+      "409":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error409"
+      "412":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error412"
+      "413":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error413"
+      "414":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error414"
+      "422":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error422"
+      "428":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error428"
+      "429":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error429"
+      "503":
+        $ref: "./feature-flag-service.yaml#/components/responses/Error503"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PreviewRequest
