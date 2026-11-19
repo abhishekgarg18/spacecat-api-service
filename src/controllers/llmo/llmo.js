@@ -3077,8 +3077,9 @@ function LlmoController(ctx) {
   // refusal GSC's does, so the same `listSiteIdsForBrands` resolution
   // applies unchanged. `missing_data_folder` is not reachable here for the
   // same reason as GSC: `getSiteAndValidateLlmo` already requires
-  // `llmoConfig.dataFolder` before this handler runs. `no_fact_computed` /
-  // `stale_fact` are not implemented here either, same follow-up gap as GSC.
+  // `llmoConfig.dataFolder` before this handler runs. Unlike GSC,
+  // `no_fact_computed` / `stale_fact` ARE implemented here, via Mystique's
+  // fact-status endpoint (same as semrush; see callMystiqueFactStatus below).
   const getCitationAttemptMystiqueDataSourceStatus = async (context) => {
     const { log } = context;
     const { siteId } = context.params;
@@ -3143,6 +3144,23 @@ function LlmoController(ctx) {
       }
       if (siteIdsForBrand.size > 1) {
         return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'multi_site_brand' } });
+      }
+
+      // Flag + brand resolution alone is NOT evidence Mystique has published anything
+      // for this brand (design doc Gate 6a): a brand flipped before its first CA run
+      // would read as "ready" with no data behind it. Same contract as semrush: a
+      // fact-status failure is reported as unavailable, not as `drs`, because the brand
+      // is cut over and its dismiss/approve writes must not land in a DRS workbook
+      // nothing reads -- resolveSheetWriteTarget turns it into a retryable rejection.
+      let factStatus;
+      try {
+        factStatus = await callMystiqueFactStatus(context, siteId, 'citation-attempt', brandId);
+      } catch (error) {
+        log.error(`[fact-status] citation_attempt fact-status unavailable for site ${siteId}, brand ${brandId}: ${error.message}`);
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'fact_status_unavailable' } });
+      }
+      if (factStatus.status !== 'ready') {
+        return ok({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: factStatus.status } });
       }
 
       return ok({ dataSource: 'mystique', readiness: { status: 'ready' } });

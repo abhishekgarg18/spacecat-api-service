@@ -30541,11 +30541,11 @@ MystiqueDataSourceStatus:
               type: string
               enum: [multi_site_brand, missing_data_folder, no_fact_computed, stale_fact, fact_status_unavailable, schema_gap]
               description: |
-                multi_site_brand is implemented. The semrush status additionally returns
-                no_fact_computed (Mystique has no prompt fact for the brand yet),
-                stale_fact (the newest fact is older than Mystique's staleness window), and
-                fact_status_unavailable (the brand is cut over but Mystique's fact status
-                could not be read). In all three states the brand's semrush dismiss/approve
+                multi_site_brand is implemented. The semrush and citation_attempt statuses
+                additionally return no_fact_computed (Mystique has no prompt fact for the
+                brand yet), stale_fact (the newest fact is older than Mystique's staleness
+                window), and fact_status_unavailable (the brand is cut over but Mystique's
+                fact status could not be read). In all three states the brand's dismiss/approve
                 writes are rejected instead of being routed to DRS: 409 for
                 no_fact_computed / stale_fact, a retryable 503 for fact_status_unavailable.
                 The others are part of the design doc's full enumerated

@@ -5574,6 +5574,63 @@ describe('LlmoController', () => {
         expect(relayStub.firstCall.args[2]).to.equal('citation-attempt');
       });
 
+      [
+        ['no_fact_computed', 409, /citation_attempt data has not been computed for this brand yet/],
+        ['stale_fact', 409, /citation_attempt data for this brand is stale/],
+      ].forEach(([factStatus, httpStatus, messagePattern]) => {
+        it(`rejects a citation_attempt dismiss with ${httpStatus} (neither DRS nor relay) when the Mystique fact is ${factStatus}`, async () => {
+          featureFlagRows = [{
+            id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_citation_attempt_data_source_enabled', flag_value: true, brand_id: null,
+          }];
+          wireFrom();
+          callMystiqueFactStatusStub.resolves({ status: factStatus, lastComputedAt: null });
+          const { subjectController, stub, relayStub } = await buildControllerWithSheetWriteStub(
+            async () => { throw new Error('patchSheetRows must not be called'); },
+            async () => { throw new Error('the Mystique relay must not be called'); },
+          );
+          const result = await subjectController.patchLlmoDataRow({
+            ...mockContext,
+            params: baseParams,
+            data: {
+              brandId: TEST_BRAND_ID,
+              sheet: 'shared-Citation Attempt',
+              match: { source_url: 'https://x.com', market_key: 'us' },
+              values: { deleted: 'ignored' },
+            },
+          });
+          expect(result.status).to.equal(httpStatus);
+          expect((await result.json()).message).to.match(messagePattern);
+          expect(stub).to.not.have.been.called;
+          expect(relayStub).to.not.have.been.called;
+        });
+      });
+
+      it('rejects a citation_attempt dismiss with a retryable 503 when Mystique fact status is unavailable', async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_citation_attempt_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        wireFrom();
+        callMystiqueFactStatusStub.rejects(new Error('Mystique fact-status check failed with status 503'));
+        const { subjectController, stub, relayStub } = await buildControllerWithSheetWriteStub(
+          async () => { throw new Error('patchSheetRows must not be called'); },
+          async () => { throw new Error('the Mystique relay must not be called'); },
+        );
+        const result = await subjectController.patchLlmoDataRow({
+          ...mockContext,
+          params: baseParams,
+          data: {
+            brandId: TEST_BRAND_ID,
+            sheet: 'shared-Citation Attempt',
+            match: { source_url: 'https://x.com', market_key: 'us' },
+            values: { deleted: 'ignored' },
+          },
+        });
+        expect(result.status).to.equal(503);
+        expect((await result.json()).message).to.match(/citation_attempt fact status is temporarily unavailable/);
+        expect(stub).to.not.have.been.called;
+        expect(relayStub).to.not.have.been.called;
+      });
+
       it('redirects a GSC dismiss (gsc/ai-prompts-gsc route) to Mystique\'s locked decision-write relay when ready', async () => {
         featureFlagRows = [{
           id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_gsc_data_source_enabled', flag_value: true, brand_id: null,
@@ -11105,6 +11162,40 @@ describe('LlmoController', () => {
       const result = await controller.getCitationAttemptMystiqueDataSourceStatus(mockContext);
 
       expect(await result.json()).to.deep.equal({ dataSource: 'mystique', readiness: { status: 'ready' } });
+      expect(callMystiqueFactStatusStub).to.have.been.calledWith(mockContext, TEST_SITE_ID, 'citation-attempt', TEST_BRAND_ID);
+    });
+
+    ['no_fact_computed', 'stale_fact'].forEach((factStatus) => {
+      it(`is not ready with reason ${factStatus} when the flag is on and the brand resolves but Mystique reports ${factStatus}`, async () => {
+        featureFlagRows = [{
+          id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_citation_attempt_data_source_enabled', flag_value: true, brand_id: null,
+        }];
+        wireFrom();
+        callMystiqueFactStatusStub.resolves({ status: factStatus, lastComputedAt: null });
+
+        const result = await controller.getCitationAttemptMystiqueDataSourceStatus(mockContext);
+
+        expect(await result.json()).to.deep.equal({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: factStatus } });
+      });
+    });
+
+    it('is not ready with reason fact_status_unavailable (not drs) when the fact-status check fails', async () => {
+      featureFlagRows = [{
+        id: 'ff-1', organization_id: TEST_ORG_ID, product: 'LLMO', flag_name: 'mystique_citation_attempt_data_source_enabled', flag_value: true, brand_id: null,
+      }];
+      wireFrom();
+      callMystiqueFactStatusStub.rejects(new Error('Mystique fact-status check failed with status 503'));
+
+      const result = await controller.getCitationAttemptMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({ dataSource: 'mystique', readiness: { status: 'not_ready', reason: 'fact_status_unavailable' } });
+    });
+
+    it('does not call the fact-status endpoint when the flag is off', async () => {
+      const result = await controller.getCitationAttemptMystiqueDataSourceStatus(mockContext);
+
+      expect(await result.json()).to.deep.equal({ dataSource: 'drs', readiness: null });
+      expect(callMystiqueFactStatusStub).to.not.have.been.called;
     });
 
     it('respects a brand-level override of the org-level flag', async () => {
