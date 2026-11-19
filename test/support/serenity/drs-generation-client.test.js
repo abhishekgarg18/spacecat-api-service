@@ -28,6 +28,8 @@ import {
   MYSTIQUE_ONBOARDING_PAID_ROUTE_PATH,
   MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_ID_ENV,
   MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_SECRET_ENV,
+  ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_PRODUCT,
+  ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_NAME,
   createMystiqueHttpInvoker,
 } from '../../../src/support/serenity/drs-generation-client.js';
 import { isRetryableJobError } from '../../../src/support/serenity/async-job-runner.js';
@@ -392,53 +394,169 @@ describe('drs-generation-client — createMystiqueHttpInvoker', () => {
 });
 
 describe('drs-generation-client — invokeDrsGeneration Mystique route selection', () => {
-  afterEach(() => {
-    restoreGlobalFetchIfStubbed();
-  });
+  let sandbox;
+  let rows;
+  let query;
+  let postgrestClient;
+  let context;
+  let canaryRequest;
+  let invoke;
 
-  it('uses the Mystique HTTP route (and skips DRS Lambda ARN validation) when the flag is "true"', async () => {
-    const tokenStub = sinon.stub().resolves({ access_token: 'tok-abc' });
-    const { invokeDrsGeneration: invokeWithMystique } = await esmock(
-      '../../../src/support/serenity/drs-generation-client.js',
-      {
-        '@adobe-aem-sites/spacecat-shared-ims-client': {
-          ImsClient: function MockImsClient() {
-            this.getServiceAccessTokenV3 = (...args) => tokenStub(...args);
-          },
-        },
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    rows = [];
+    query = {
+      select: sandbox.stub().returnsThis(),
+      eq: sandbox.stub().returnsThis(),
+      then: (resolve, reject) => {
+        const filtered = rows.filter((row) => query.eq.args.every(
+          ([field, value]) => row[field] === value,
+        ));
+        return Promise.resolve({ data: filtered, error: null }).then(resolve, reject);
       },
-    );
-    sinon.stub(globalThis, 'fetch').resolves({
-      ok: true,
-      json: () => Promise.resolve({
-        prompts: [{ prompt: 'p1' }],
-        ship_summary: { verdict: 'ship' },
-      }),
-    });
-
-    // Deliberately NO DRS_GENERATION_TARGET_ENV — proves the Lambda ARN gate is
-    // skipped entirely when the Mystique route is selected.
-    const context = {
-      env: {
-        [MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV]: 'true',
-        [MYSTIQUE_API_BASE_URL_ENV]: 'https://m.adobe.io',
-        [MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_ID_ENV]: 'client-id',
-        [MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_SECRET_ENV]: 'client-secret',
-      },
-      log: { info: sinon.stub(), warn: sinon.stub() },
     };
-
-    const result = await invokeWithMystique(context, baseRequest);
-
-    expect(result.prompts).to.have.length(1);
-    expect(result.shipSummary.verdict).to.equal('ship');
+    postgrestClient = { from: sandbox.stub().returns(query) };
+    context = {
+      env: { [MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV]: 'true' },
+      log: { info: sandbox.stub(), warn: sandbox.stub() },
+      dataAccess: { services: { postgrestClient } },
+    };
+    canaryRequest = { ...baseRequest, organizationId: 'org-1', brandId: 'brand-1' };
+    invoke = sandbox.stub().resolves({
+      prompts: [{ prompt: 'p1' }],
+      ship_summary: { verdict: 'ship' },
+    });
   });
 
-  it('still requires the DRS Lambda target when the flag is unset (regression — default stays the legacy path)', async () => {
-    const err = await invokeDrsGeneration({ env: {}, log: { warn: sinon.stub() } }, baseRequest)
+  afterEach(() => sandbox.restore());
+
+  function canaryRow(overrides = {}) {
+    return {
+      organization_id: 'org-1',
+      brand_id: null,
+      product: ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_PRODUCT,
+      flag_name: ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_NAME,
+      flag_value: true,
+      ...overrides,
+    };
+  }
+
+  it('selects Mystique without requiring a DRS Lambda target for an enabled organization', async () => {
+    rows.push(canaryRow());
+    const result = await invokeDrsGeneration(context, canaryRequest, { invoke });
+
+    expect(result.shipSummary.verdict).to.equal('ship');
+    expect(invoke).to.have.been.calledOnceWithExactly(undefined, sinon.match.object);
+    expect(postgrestClient.from).to.have.been.calledOnceWithExactly('feature_flags');
+    expect(query.select).to.have.been.calledOnceWithExactly('*');
+    expect(query.eq.args).to.deep.equal([
+      ['organization_id', 'org-1'],
+      ['product', 'LLMO'],
+      ['flag_name', 'onboarding_paid_mystique_route'],
+    ]);
+  });
+
+  it('still requires the DRS Lambda target when the flag is unset', async () => {
+    const err = await invokeDrsGeneration({ env: {}, log: context.log }, baseRequest, { invoke })
       .catch((e) => e);
     expect(err).to.be.instanceOf(DrsGenerationTerminalError);
     expect(err.message).to.match(new RegExp(DRS_GENERATION_TARGET_ENV));
+    expect(invoke).to.not.have.been.called;
+  });
+
+  [undefined, 'false'].forEach((flagValue) => {
+    it(`uses legacy DRS without querying an enabled canary when the env flag is ${flagValue}`, async () => {
+      context.env[MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV] = flagValue;
+      context.env[DRS_GENERATION_TARGET_ENV] = DRS_FN_ARN;
+      rows.push(canaryRow({ brand_id: 'brand-1' }));
+
+      await invokeDrsGeneration(context, canaryRequest, { invoke });
+
+      expect(invoke).to.have.been.calledOnceWithExactly(DRS_FN_ARN, sinon.match.object);
+      expect(postgrestClient.from).to.not.have.been.called;
+    });
+  });
+
+  it('keeps legacy routing when the brand has no canary row', async () => {
+    const err = await invokeDrsGeneration(context, canaryRequest, { invoke }).catch((e) => e);
+    expect(err).to.be.instanceOf(DrsGenerationTerminalError);
+    expect(err.message).to.match(new RegExp(DRS_GENERATION_TARGET_ENV));
+    expect(invoke).to.not.have.been.called;
+  });
+
+  it('does not use another organization, product, or pipeline canary', async () => {
+    rows.push(
+      canaryRow({ organization_id: 'org-other' }),
+      canaryRow({ product: 'ASO' }),
+      canaryRow({ flag_name: 'onboarding_plg_mystique_enabled' }),
+    );
+    const err = await invokeDrsGeneration(context, canaryRequest, { invoke }).catch((e) => e);
+    expect(err).to.be.instanceOf(DrsGenerationTerminalError);
+    expect(err.message).to.match(new RegExp(DRS_GENERATION_TARGET_ENV));
+    expect(invoke).to.not.have.been.called;
+  });
+
+  it('keeps legacy routing without querying flags when organizationId is absent', async () => {
+    rows.push(canaryRow());
+    delete canaryRequest.organizationId;
+    const err = await invokeDrsGeneration(context, canaryRequest, { invoke }).catch((e) => e);
+    expect(err).to.be.instanceOf(DrsGenerationTerminalError);
+    expect(err.message).to.match(new RegExp(DRS_GENERATION_TARGET_ENV));
+    expect(postgrestClient.from).to.not.have.been.called;
+    expect(invoke).to.not.have.been.called;
+  });
+
+  it('uses the organization canary when brandId is absent', async () => {
+    rows.push(canaryRow(), canaryRow({ brand_id: 'brand-1', flag_value: false }));
+    delete canaryRequest.brandId;
+    const result = await invokeDrsGeneration(context, canaryRequest, { invoke });
+    expect(result.shipSummary.verdict).to.equal('ship');
+    expect(invoke).to.have.been.calledOnceWithExactly(undefined, sinon.match.object);
+  });
+
+  it('uses an enabled brand override even when the organization is disabled', async () => {
+    rows.push(
+      canaryRow({ flag_value: false }),
+      canaryRow({ brand_id: 'brand-1' }),
+    );
+    const result = await invokeDrsGeneration(context, canaryRequest, { invoke });
+    expect(result.shipSummary.verdict).to.equal('ship');
+    expect(invoke).to.have.been.calledOnceWithExactly(undefined, sinon.match.object);
+  });
+
+  it('does not use an unrelated enabled brand override', async () => {
+    rows.push(canaryRow({ brand_id: 'brand-other' }));
+    const err = await invokeDrsGeneration(context, canaryRequest, { invoke }).catch((e) => e);
+    expect(err).to.be.instanceOf(DrsGenerationTerminalError);
+    expect(err.message).to.match(new RegExp(DRS_GENERATION_TARGET_ENV));
+    expect(invoke).to.not.have.been.called;
+  });
+
+  it('keeps legacy routing for a disabled brand under an enabled organization', async () => {
+    rows.push(canaryRow(), canaryRow({ brand_id: 'brand-1', flag_value: false }));
+    const err = await invokeDrsGeneration(context, canaryRequest, { invoke }).catch((e) => e);
+    expect(err).to.be.instanceOf(DrsGenerationTerminalError);
+    expect(err.message).to.match(new RegExp(DRS_GENERATION_TARGET_ENV));
+    expect(invoke).to.not.have.been.called;
+  });
+
+  it('keeps legacy routing when the PostgREST client is missing', async () => {
+    delete context.dataAccess.services.postgrestClient;
+    const err = await invokeDrsGeneration(context, canaryRequest, { invoke }).catch((e) => e);
+    expect(err).to.be.instanceOf(DrsGenerationTerminalError);
+    expect(err.message).to.match(new RegExp(DRS_GENERATION_TARGET_ENV));
+    expect(invoke).to.not.have.been.called;
+  });
+
+  it('keeps legacy routing when the canary lookup throws', async () => {
+    postgrestClient.from.throws(new Error('connection reset'));
+    const err = await invokeDrsGeneration(context, canaryRequest, { invoke }).catch((e) => e);
+    expect(err).to.be.instanceOf(DrsGenerationTerminalError);
+    expect(err.message).to.match(new RegExp(DRS_GENERATION_TARGET_ENV));
+    expect(context.log.warn).to.have.been.calledWith(
+      sinon.match(/onboarding_paid canary flag lookup failed/),
+    );
+    expect(invoke).to.not.have.been.called;
   });
 });
 

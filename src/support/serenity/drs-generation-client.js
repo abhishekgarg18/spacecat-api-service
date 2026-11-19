@@ -16,6 +16,7 @@ import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import * as imsClientModule from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { retryableJobError } from './async-job-runner.js';
 import { emitMetric, resolveEnvironment } from '../metrics-emf.js';
+import { readFeatureFlagScopes, resolveFlagRowForBrand } from '../feature-flags-storage.js';
 
 // ImsClient is a runtime value (its constructor + getServiceAccessTokenV3 method)
 // but the package's .d.ts re-exports it as a type only, so tsc can't see it as a
@@ -138,6 +139,19 @@ export const DRS_MODEL_ENV = 'DRS_PROMPT_GENERATION_MODEL';
  */
 export const MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV = 'MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED';
 
+/**
+ * Per-brand/org canary gate on top of {@link MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV}.
+ * The env flag is a pipeline-wide kill switch (every org/brand at once, mysticat-architecture#207
+ * §3.2); this flag narrows it to individual real brands, via the SAME generic `feature_flags`
+ * table (product/flag_name/organization_id/brand_id) onboarding_plg's and citation_attempt's own
+ * canaries already use (see `llmo_onboarding_plg_projector.py`'s `_require_feature_flag_enabled`).
+ * A brand with no row is NOT canaried (fail closed) — this route writes directly to a real
+ * customer's live Semrush account, so an unflagged brand must keep using the legacy DRS Lambda
+ * path, never the reverse.
+ */
+export const ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_PRODUCT = 'LLMO';
+export const ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_NAME = 'onboarding_paid_mystique_route';
+
 /** Env key carrying Mystique's base URL (e.g. `https://m.adobe.io`). */
 export const MYSTIQUE_API_BASE_URL_ENV = 'MYSTIQUE_API_BASE_URL';
 
@@ -240,6 +254,10 @@ export function toDrsRequestPayload(request, env = {}) {
  * @property {string} [catalogueStatus] - catalogue status (default `populated`).
  * @property {string} siteId - SpaceCat site id.
  * @property {string} imsOrgId - IMS org id.
+ * @property {string} [organizationId] - SpaceCat org id (matches `organizations.id`), used ONLY
+ *   to resolve the per-brand Mystique canary flag — see
+ *   {@link ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_NAME}. Absent keeps legacy DRS routing.
+ * @property {string} [brandId] - SpaceCat brand id; absent uses the organization-level flag row.
  */
 
 /**
@@ -453,10 +471,43 @@ function unwrapDrsBody(parsed) {
 }
 
 /**
+ * Resolves {@link ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_NAME} for a brand, falling back
+ * to its organization's row when no brand override applies. Missing organizationId,
+ * missing PostgREST client, or lookup errors retain legacy DRS routing.
+ * @param {object} context - worker context (`dataAccess`, `log`).
+ * @param {string} [organizationId] - absent fails closed without a lookup.
+ * @param {string} [brandId] - absent uses the organization-level row.
+ * @returns {Promise<boolean>}
+ */
+async function isOnboardingPaidMystiqueBrandCanaried(context, organizationId, brandId) {
+  const postgrestClient = context?.dataAccess?.services?.postgrestClient;
+  if (!organizationId || !postgrestClient?.from) {
+    return false;
+  }
+  try {
+    const scopes = await readFeatureFlagScopes({
+      organizationId,
+      product: ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_PRODUCT,
+      flagName: ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_NAME,
+      postgrestClient,
+    });
+    const row = resolveFlagRowForBrand(scopes, brandId);
+    return row?.flag_value === true;
+  } catch (e) {
+    context?.log?.warn?.(
+      '[drs-generation] onboarding_paid canary flag lookup failed; keeping legacy DRS transport',
+      { error: e?.message },
+    );
+    return false;
+  }
+}
+
+/**
  * Invokes DRS (or, once {@link MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV} is
- * `"true"`, Mystique's onboarding_paid route) generation and returns the
- * validated batch, or throws a typed retryable/terminal error derived from
- * `ship_summary`.
+ * `"true"` AND the request's brand is canaried onto
+ * {@link ONBOARDING_PAID_MYSTIQUE_CANARY_FLAG_NAME}, Mystique's onboarding_paid route)
+ * generation and returns the validated batch, or throws a typed retryable/terminal error derived
+ * from `ship_summary`.
  *
  * @param {object} context - worker context (`env`, `runtime`, `log`).
  * @param {DrsGenerationRequest} request - the server-resolved generation request
@@ -472,7 +523,16 @@ function unwrapDrsBody(parsed) {
  */
 export async function invokeDrsGeneration(context, request, { invoke } = {}) {
   const { env, log } = context;
-  const useMystiqueRoute = env?.[MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV] === 'true';
+  const envRouteEnabled = env?.[MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV] === 'true';
+  // The env flag is the pipeline-wide kill switch (mysticat-architecture#207 §3.2); the
+  // per-brand canary flag narrows it further so individual real brands can be flipped onto
+  // Mystique before a pipeline-wide cutover. Skipped entirely (no DB round trip) when the env
+  // flag itself is off, which is the case everywhere today.
+  const useMystiqueRoute = envRouteEnabled && await isOnboardingPaidMystiqueBrandCanaried(
+    context,
+    request.organizationId,
+    request.brandId,
+  );
 
   // The Lambda ARN target only applies to the legacy DRS transport — the Mystique
   // HTTP invoker has no function name and reads its own target from

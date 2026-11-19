@@ -248,6 +248,24 @@ describe('async-prompt-gen', () => {
       });
       expect(out).to.deep.equal({ jobId: 'job-1', status: 'provisioning', reused: true });
     });
+
+    it('defaults an omitted organizationId to context.params.spaceCatId', async () => {
+      enqueueStub.resolves({ enqueued: true, jobId: 'job-1', status: 'IN_PROGRESS' });
+      await maybeEnqueueMarketGeneration(siteCtx(), {
+        enabled: true, generateRequested: true, producerParams: { brandId: 'b', siteId: 's' },
+      });
+      expect(enqueueStub.firstCall.args[1].organizationId).to.equal('org-1');
+    });
+
+    it('preserves an explicit producer organizationId over the context default', async () => {
+      enqueueStub.resolves({ enqueued: true, jobId: 'job-1', status: 'IN_PROGRESS' });
+      await maybeEnqueueMarketGeneration(siteCtx(), {
+        enabled: true,
+        generateRequested: true,
+        producerParams: { brandId: 'b', siteId: 's', organizationId: 'explicit-org' },
+      });
+      expect(enqueueStub.firstCall.args[1].organizationId).to.equal('explicit-org');
+    });
   });
 
   describe('enqueueMarketGenerations', () => {

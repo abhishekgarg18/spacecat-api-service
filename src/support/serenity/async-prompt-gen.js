@@ -91,7 +91,8 @@ export function callerMayReauth(originalImsUserId, callerImsUserId) {
  * @param {boolean} args.generateRequested - the caller's `generatePrompts` flag.
  * @param {object} args.producerParams - the remaining producer params (transport,
  *   brandId, siteId, imsOrgId, workspaceId, geoTargetId, languageCode, market,
- *   brandDomain, baseUrl, subpath, brand, aliases, callerId).
+ *   brandDomain, baseUrl, subpath, brand, aliases, callerId). An omitted
+ *   `organizationId` defaults to `context.params.spaceCatId`.
  * @returns {Promise<PromptGenerationHandle|null>}
  */
 export async function maybeEnqueueMarketGeneration(context, {
@@ -121,6 +122,7 @@ export async function maybeEnqueueMarketGeneration(context, {
     result = await enqueueSemrushMarketGeneration(context, {
       ...producerParams,
       siteId,
+      organizationId: producerParams.organizationId ?? context?.params?.spaceCatId,
       // A chained job forwards the stable id resolved at the original HTTP enqueue.
       imsUserId: resolveJobStarterId(context) ?? producerParams.imsUserId ?? null,
     });

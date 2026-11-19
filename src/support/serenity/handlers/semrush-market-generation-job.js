@@ -468,7 +468,7 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
   const {
     workspaceId, geoTargetId, languageCode, market, brand, aliases = [],
     baseUrl, subpath, audience, count = DEFAULT_PROMPT_COUNT, seeds = [],
-    siteId, imsOrgId, callerId = 'unknown',
+    siteId, imsOrgId, callerId = 'unknown', organizationId, brandId,
   } = metadata;
 
   /** @param {SerenityTransport} transport @param {string} projectId */
@@ -542,6 +542,8 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
       count: Math.min(count, DEFAULT_PROMPT_COUNT),
       siteId,
       imsOrgId,
+      organizationId,
+      brandId,
     });
     // Persist ONLY the durable batch. The per-prompt language evidence is
     // transient (a generation-time artefact) and is intentionally dropped.

@@ -637,6 +637,18 @@ describe('semrush-market-generation-job — worker handler', () => {
     expect(result.promptCount).to.equal(2);
   });
 
+  it('forwards organizationId/brandId from job metadata to DRS so the onboarding_paid '
+    + 'per-brand canary flag can be resolved for this generation', async () => {
+    const job = makeJob(baseMeta({ organizationId: 'org-9' }));
+
+    await semrushMarketGenerationHandler(runCtx(), job, null, deps());
+
+    expect(invokeDrsStub.firstCall.args[1]).to.include({
+      organizationId: 'org-9',
+      brandId: 'brand-1',
+    });
+  });
+
   it('does NOT re-invoke DRS on resume (batch already persisted)', async () => {
     const job = makeJob(baseMeta({ generatedBatch: { prompts: [{ prompt: 'kept' }] } }));
 
