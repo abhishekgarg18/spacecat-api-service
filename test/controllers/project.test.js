@@ -713,7 +713,7 @@ describe('Projects Controller', () => {
 
     it('returns 403 when the llmo/can_configure claim belongs to another tenant', async () => {
       const response = await patch(controllerFor({
-        ...member, tenants: [{ id: 'OTHER8808' }], facs_permissions: ['llmo/can_configure'],
+        ...member, tenants: [{ id: 'OTHER8808' }], facs_enabled: true, facs_permissions: ['llmo/can_configure'],
       }));
       expect(response.status).to.equal(403);
       expect(mockDataAccess.Organization.findById)

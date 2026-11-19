@@ -14,4 +14,4 @@ import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
 import orgWriteCapabilityGateTests from '../shared/tests/org-write-capability-gates.js';
 
-orgWriteCapabilityGateTests(() => ctx.httpClient, resetPostgres);
+orgWriteCapabilityGateTests(() => ctx.httpClient, resetPostgres, () => ctx);

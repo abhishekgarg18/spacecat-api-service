@@ -618,7 +618,7 @@ describe('Organizations Controller', () => {
 
     it('returns 403 for a capability claimed under another tenant and does not save', async () => {
       const response = await patch(controllerFor({
-        ...member, tenants: [{ id: 'OTHER8808' }], facs_permissions: ['aso/can_configure'],
+        ...member, tenants: [{ id: 'OTHER8808' }], facs_enabled: true, facs_permissions: ['aso/can_configure'],
       }));
       expect(response.status).to.equal(403);
       expect(organizations[0].save).to.not.have.been.called;

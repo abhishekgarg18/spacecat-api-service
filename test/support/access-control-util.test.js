@@ -2836,20 +2836,20 @@ describe('Access Control Util', () => {
     ].forEach(([label, sessionTenants]) => {
       it(`ignores a JWT grant minted for ${label}`, async () => {
         const r = await makeUtil({
-          profile: { tenants: sessionTenants, facs_permissions: ['llmo/can_configure'] },
+          profile: { tenants: sessionTenants, facs_enabled: true, facs_permissions: ['llmo/can_configure'] },
         }).hasOrgCapability(org, 'llmo/can_configure', { legacy: 'member' });
         expect(r).to.include({ allowed: false, reason: 'missing-capability' });
       });
     });
 
     it('ignores a JWT grant when the org has no IMS org id', async () => {
-      const r = await makeUtil({ profile: { tenants, facs_permissions: ['llmo/can_configure'] } })
+      const r = await makeUtil({ profile: { tenants, facs_enabled: true, facs_permissions: ['llmo/can_configure'] } })
         .hasOrgCapability({ getImsOrgId: () => '' }, 'llmo/can_configure', { legacy: 'member' });
       expect(r).to.include({ allowed: false, reason: 'missing-capability' });
     });
 
     it('ignores a JWT grant when org access was delegated', async () => {
-      const util = makeUtil({ profile: { tenants, facs_permissions: ['llmo/can_configure'] } });
+      const util = makeUtil({ profile: { tenants, facs_enabled: true, facs_permissions: ['llmo/can_configure'] } });
       // eslint-disable-next-line no-underscore-dangle
       util._lastAccessWasDelegated = true;
       const r = await util.hasOrgCapability(org, 'llmo/can_configure', { legacy: 'member' });
@@ -2903,13 +2903,43 @@ describe('Access Control Util', () => {
 
     [
       ['the facs_enabled claim', { profile: { facs_enabled: true } }],
-      ['a FACS permission', { profile: { facs_permissions: ['llmo/can_view'] } }],
       ['the deferred marker', { profile: {}, facs: deferred }],
     ].forEach(([label, session]) => {
       it(`treats ${label} as a FACS session`, async () => {
         const r = await makeUtil(session).hasOrgCapability(org, 'llmo/can_configure', { legacy: 'member' });
         expect(r).to.include({ allowed: false, reason: 'missing-capability' });
       });
+    });
+
+    // LLMO-10186: auth-service mints facs_permissions whatever the org's ReBAC flag.
+    [true, false].forEach((isLlmoAdmin) => {
+      it(`LLMO-10186: view-only FACS permissions with facs_enabled false follow the legacy rule (is_llmo_administrator=${isLlmoAdmin})`, async () => {
+        const r = await makeUtil({
+          profile: {
+            tenants,
+            sub: 'u@AdobeID',
+            facs_enabled: false,
+            facs_permissions: ['llmo/can_view'],
+            is_llmo_administrator: isLlmoAdmin,
+          },
+        }).hasOrgCapability(org, 'llmo/can_configure', { brandUuid: BRAND, legacy: 'llmo-admin' });
+        expect(r).to.include({ allowed: isLlmoAdmin, reason: 'legacy-llmo-admin' });
+        expect(stateQueries).to.equal(0);
+      });
+    });
+
+    it('an enrolled session with view-only permissions uses the state layer, not the legacy claim', async () => {
+      const r = await makeUtil({
+        profile: {
+          tenants,
+          sub: 'u@AdobeID',
+          facs_enabled: true,
+          facs_permissions: ['llmo/can_view'],
+          is_llmo_administrator: true,
+        },
+      }).hasOrgCapability(org, 'llmo/can_configure', { brandUuid: BRAND, legacy: 'llmo-admin' });
+      expect(r).to.include({ allowed: false, reason: 'missing-capability' });
+      expect(stateQueries).to.be.greaterThan(0);
     });
 
     it('org-level write (no brandUuid) never consults the state layer', async () => {

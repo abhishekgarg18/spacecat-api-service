@@ -100,15 +100,16 @@ export async function createUserToken({ facsPermissions = [] } = {}) {
  * resolves the subject to a seeded TrialUser, which the LLMO FREE_TRIAL entitlement check needs.
  * `facsEnabled` sets the `facs_enabled` login claim, which controller-side FACS gates such as
  * `hasLlmoCapabilityForSite` read to choose the FACS path over the legacy admin claim.
+ * `isLlmoAdministrator` sets the legacy `is_llmo_administrator` claim.
  */
 export async function createFacsSubjectToken({
-  sub, facsPermissions = [], trialEmail, facsEnabled = false,
+  sub, facsPermissions = [], trialEmail, facsEnabled = false, isLlmoAdministrator = false,
 } = {}) {
   return signToken({
     sub,
     email: sub,
     is_admin: false,
-    is_llmo_administrator: false,
+    is_llmo_administrator: isLlmoAdministrator,
     facs_permissions: facsPermissions,
     ...(facsEnabled && { facs_enabled: true }),
     ...(trialEmail && { trial_email: trialEmail }),
@@ -396,8 +397,10 @@ export async function createS2SSentimentReadToken() {
 
 /**
  * View-only FACS member of ORG_1 (LLMO-8808). Org access resolves exactly as for the
- * `user` persona, but the JWT carries only `<product>/can_view`, so it is a FACS session that
- * holds no write capability: org write gates must answer 403 for it whatever the rollout flag.
+ * `user` persona, but the JWT carries only `<product>/can_view` and `facs_enabled: true` (the
+ * login claim minted when the org's ReBAC flag is on), so it is an enrolled FACS session that
+ * holds no write capability: org write gates must answer 403 for it. `facs_permissions` alone
+ * does not make a session enrolled: auth-service mints them whatever the flag (LLMO-10186).
  */
 export async function createFacsViewerToken() {
   return signToken({
@@ -405,6 +408,7 @@ export async function createFacsViewerToken() {
     email: 'test-facs-viewer@example.com',
     is_admin: false,
     is_llmo_administrator: false,
+    facs_enabled: true,
     facs_permissions: ['llmo/can_view', 'aso/can_view'],
     tenants: [{
       id: IMS_ORG_IDENT,

@@ -11,6 +11,8 @@
  */
 
 import { expect } from 'chai';
+import { createFacsSubjectToken } from '../auth.js';
+import { createHttpClient } from '../http-client.js';
 import {
   BRAND_1_ID,
   ORG_1_ID,
@@ -24,13 +26,16 @@ const missing = (capability) => `Missing required capability: ${capability}`;
 /**
  * Org-scoped write capability gates (LLMO-8808, LLMO-8797, LLMO-8877).
  *
- * `facsViewer` is an ORG_1 member whose JWT carries only `<product>/can_view`. Org access alone
+ * `facsViewer` is an ORG_1 member of an enrolled org (`facs_enabled: true`) whose JWT carries
+ * only `<product>/can_view`. Org access alone
  * used to admit it to every write below; each must now answer 403 before anything is persisted.
  * Brand-scoped writes also consult the real state layer, which holds no grant for this subject.
  * `user` (no FACS claims, not an LLMO administrator) shows the legacy rules: org-member access
  * still edits the org and its projects, but brand-config writes need an LLMO administrator.
+ * The ORG_1 ReBAC flag is off, so a view-only `facs_permissions` claim without `facs_enabled`
+ * follows the same legacy rules (LLMO-10186).
  */
-export default function orgWriteCapabilityGateTests(getHttpClient, resetData) {
+export default function orgWriteCapabilityGateTests(getHttpClient, resetData, getContext) {
   describe('Org write capability gates (LLMO-8808)', () => {
     before(() => resetData());
 
@@ -122,6 +127,44 @@ export default function orgWriteCapabilityGateTests(getHttpClient, resetData) {
           name: 'Legacy Gate', origin: 'human',
         });
         expect(res.status).to.be.oneOf([200, 201]);
+      });
+    });
+
+    // auth-service mints facs_permissions whatever the org's ReBAC flag; without facs_enabled
+    // the session is not enrolled and keeps the legacy rules.
+    describe('view-only FACS claims without facs_enabled keep the legacy rules (LLMO-10186)', () => {
+      const viewOnly = async (sub, isLlmoAdministrator) => {
+        const { baseUrl, tokens } = getContext();
+        const token = await createFacsSubjectToken({
+          sub, facsPermissions: ['llmo/can_view', 'aso/can_view'], isLlmoAdministrator,
+        });
+        return createHttpClient(baseUrl, { ...tokens, user: token }).user;
+      };
+
+      it('may rename its organization (org member)', async () => {
+        const client = await viewOnly('test-llmo-10186-viewer@example.com', false);
+        const path = `/organizations/${ORG_1_ID}`;
+        const res = await client.patch(path, { name: `${ORG_1_NAME} (llmo-10186)` });
+        expect(res.status).to.equal(200);
+        const restored = await client.patch(path, { name: ORG_1_NAME });
+        expect(restored.status).to.equal(200);
+      });
+
+      it('may not create a category when not an LLMO administrator', async () => {
+        const client = await viewOnly('test-llmo-10186-viewer@example.com', false);
+        const res = await client.post(`/v2/orgs/${ORG_1_ID}/categories`, {
+          name: 'LLMO-10186 Gate', origin: 'human',
+        });
+        expect(res.status).to.equal(403);
+        expect(res.body.message).to.equal(missing('llmo/can_configure'));
+      });
+
+      it('may create a category as an LLMO administrator', async () => {
+        const client = await viewOnly('test-llmo-10186-admin@example.com', true);
+        const res = await client.post(`/v2/orgs/${ORG_1_ID}/categories`, {
+          name: 'LLMO-10186 Admin', origin: 'human',
+        });
+        expect(res.status, JSON.stringify(res.body)).to.be.oneOf([200, 201]);
       });
     });
   });

@@ -405,14 +405,17 @@ export default class AccessControlUtil {
    *      belong to the target org: see {@link jwtClaimsBindTo}.
    *   3. Brand-scoped writes only (`brandUuid`): a state-layer grant on that brand.
    *      Org-level writes need an org-wide grant, which only the JWT carries.
-   *   4. A session with FACS claims that reached here is denied.
-   *   5. A legacy session (no FACS claims): `legacy: 'llmo-admin'` requires the
+   *   4. A FACS session that reached here is denied. A session is FACS when its org is
+   *      enrolled: the `facs_enabled` claim (minted at login from the org's ReBAC flag) or
+   *      the wrapper's defer marker. `facs_permissions` alone is NOT enrollment evidence:
+   *      auth-service mints it whatever the flag (LLMO-10186).
+   *   5. A legacy session (org not enrolled): `legacy: 'llmo-admin'` requires the
    *      `is_llmo_administrator` claim; `legacy: 'member'` keeps membership-only.
    *
    * KNOWN GAP (LLMO-8877): the legacy arms are not capability evidence. spacecat-auth-service
    * sets `is_llmo_administrator` on every LLMO login unless the org is read-only or the grant
-   * was revoked, so for a session without FACS claims `'llmo-admin'` mainly excludes read-only
-   * orgs and non-LLMO logins. Closing it needs FACS claims on every session (rollout) or
+   * was revoked, so for a session of a non-enrolled org `'llmo-admin'` mainly excludes read-only
+   * orgs and non-LLMO logins. Closing it needs every org enrolled (rollout) or
    * narrower claim issuance upstream; this method cannot tell an editor from a viewer there.
    *
    * Ordering contract: call only AFTER `hasAccess(organization)`, which sets the
@@ -422,7 +425,7 @@ export default class AccessControlUtil {
    * @param {string|string[]} capabilities - fully-qualified, any-of.
    * @param {object} opts
    * @param {string} [opts.brandUuid] - brand the write targets (enables the state layer).
-   * @param {'llmo-admin'|'member'} opts.legacy - rule for sessions without FACS claims.
+   * @param {'llmo-admin'|'member'} opts.legacy - rule for sessions of non-enrolled orgs.
    * @returns {Promise<{allowed: boolean, reason: string, capability: string}>}
    * @throws {StateLayerUnavailableError} when a brand grant cannot be checked.
    */
@@ -451,9 +454,11 @@ export default class AccessControlUtil {
       return result(true, 'jwt');
     }
 
+    // Enrollment comes from `facs_enabled` (minted at login from the org's per-product ReBAC
+    // flag) or the wrapper's defer marker. Never from `facs_permissions`: auth-service mints
+    // those whatever the flag (LLMO-10186).
     const profile = this.authInfo.getProfile?.();
     const facsSession = profile?.facs_enabled === true
-      || this.authInfo.getFacsPermissions?.()?.length > 0
       || this.context.attributes?.facs?.enabled === true;
 
     if (!facsSession) {

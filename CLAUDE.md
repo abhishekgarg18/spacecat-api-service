@@ -248,6 +248,14 @@ const hasAccess = await accessControlUtil.hasAccess(
 );
 ```
 
+**LLMO/ASO customer writes always call `requireOrgCapability()`** (`src/support/org-capability-gate.js`) after `hasAccess(org)`. Do not skip it based on `facs_enabled` or a missing wrapper marker. It is not redundant with `facsWrapper`:
+- While the org's ReBAC flag is off, the wrapper skips every check and `hasOrgCapability()` applies the legacy rule (`is_llmo_administrator`, or membership).
+- The wrapper defers routes with no `:brandId`/`:siteId` in the path.
+- The wrapper is bypassed for internal orgs and for products the org is not onboarded to.
+- On a brand-path route with the flag on, the call repeats the wrapper's check; that duplication is accepted.
+
+`hasOrgCapability()` treats a session as enrolled only on `profile.facs_enabled` (minted at login from the org's per-product flag) or the wrapper's defer marker (`context.attributes.facs.enabled`). Never infer enrollment from `facs_permissions`: auth-service mints them whatever the flag (LLMO-10186). The wrapper's body-id fallback applies only to routes with no path params, because a non-ReBAC path id (e.g. `:categoryId`) can name a resource the body's brand/site id does not own.
+
 **S2S consumer capability pattern** — use this instead of a bare `hasAdminAccess()` when a route is already mapped in `required-capabilities.js` and should be reachable by S2S consumers:
 
 ```javascript
