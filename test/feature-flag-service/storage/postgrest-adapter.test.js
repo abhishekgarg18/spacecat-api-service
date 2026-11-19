@@ -199,6 +199,7 @@ describe('restricted writer-pinned PostgREST adapter', () => {
       expect(error.code).to.equal('STORAGE_UNAVAILABLE');
       expect(error.outcome).to.equal('unknown');
       expect(error.message).to.equal('STORAGE_UNAVAILABLE');
+      expect(error).not.to.have.property('savedChoiceChanged');
       expect(error).not.to.have.property('cause');
     }
     expect(attempts).to.equal(1);
@@ -305,6 +306,7 @@ describe('restricted writer-pinned PostgREST adapter', () => {
         expect.fail('must time out before any acknowledgement');
       } catch (error) {
         expect(error).to.include({ code: 'DEADLINE_EXCEEDED', outcome: 'unknown' });
+        expect(error).not.to.have.property('savedChoiceChanged');
       }
       expect(calls).to.equal(1);
       const abortedBeforeTeardown = await Promise.race([
@@ -349,6 +351,10 @@ describe('restricted writer-pinned PostgREST adapter', () => {
         const req = example('wrpc_fflags_write_choiceRequest').p_request;
         const res = example('wrpc_fflags_write_choiceResponse');
         const saved = state === 'set' ? res.slot : unset('4', TIME);
+        if (state === 'unset') {
+          req.command = { reset: true };
+          req.condition = { kind: 'match', etag: saved.etag };
+        }
         const http = nock('http://data-svc.internal').post('/rpc/wrpc_fflags_write_choice')
           .reply(200, {
             ...res,
@@ -362,6 +368,7 @@ describe('restricted writer-pinned PostgREST adapter', () => {
         } catch (error) {
           expect(error).to.include({ code: 'STORAGE_UNAVAILABLE', outcome: 'committed' });
           expect(error.savedChoice).to.deep.equal(saved);
+          expect(error).to.have.property('savedChoiceChanged', status === 'ok');
           expect(error).not.to.have.any.keys('cause', 'payload', 'snapshot');
         }
         expect(http.isDone()).to.equal(true);
@@ -378,6 +385,7 @@ describe('restricted writer-pinned PostgREST adapter', () => {
     } catch (error) {
       expect(error).to.include({ code: 'STORAGE_UNAVAILABLE', outcome: 'unknown' });
       expect(error).not.to.have.property('savedChoice');
+      expect(error).not.to.have.property('savedChoiceChanged');
     }
     expect(http.isDone()).to.equal(true);
   });
@@ -388,7 +396,7 @@ describe('restricted writer-pinned PostgREST adapter', () => {
         ...example('wrpc_fflags_write_choiceResponse').slot, type: 'int', value: 1,
       },
     }],
-    ['resumed-choice', { status: 'resumed' }],
+    ['resumed-choice', { ...example('wrpc_fflags_write_choiceResponse'), status: 'resumed' }],
   ]) {
     it(`keeps malformed ${label} choice acknowledgement unknown`, async () => {
       const request = example('wrpc_fflags_write_choiceRequest').p_request;
@@ -400,6 +408,7 @@ describe('restricted writer-pinned PostgREST adapter', () => {
       } catch (error) {
         expect(error).to.include({ code: 'STORAGE_UNAVAILABLE', outcome: 'unknown' });
         expect(error).not.to.have.property('savedChoice');
+        expect(error).not.to.have.property('savedChoiceChanged');
       }
       expect(http.isDone()).to.equal(true);
     });
@@ -413,14 +422,28 @@ describe('restricted writer-pinned PostgREST adapter', () => {
       expect.fail('must reject');
     } catch (error) {
       expect(error).to.include({ code: 'STORAGE_UNAVAILABLE', outcome: 'unknown' });
+      expect(error).not.to.have.property('savedChoiceChanged');
     }
     expect(http.isDone()).to.equal(true);
   });
-  ['writeChoice', 'writeManaged'].forEach((method) => {
-    it(`preserves ${method} commit if caller aborts after a valid acknowledgement`, async () => {
+  [
+    ['writeChoice', 'ok', 'set'], ['writeChoice', 'ok', 'unset'],
+    ['writeChoice', 'noop', 'set'], ['writeChoice', 'noop', 'unset'],
+    ['writeManaged', 'ok', 'set'],
+  ].forEach(([method, status, state]) => {
+    it(`preserves ${method}/${status}/${state} commit after valid ACK then caller abort`, async () => {
       const f = families[method];
       const request = example(`${f.rpc}Request`).p_request;
       const response = example(`${f.rpc}Response`);
+      if (method === 'writeChoice') {
+        response.status = status;
+        if (state === 'unset') {
+          response.slot = unset('4', TIME);
+          request.command = { reset: true };
+          request.condition = { kind: 'match', etag: response.slot.etag };
+          response.evaluationSnapshot.slots.selfService = response.slot;
+        }
+      }
       const controller = new AbortController();
       const originalParse = JSON.parse;
       // Narrow side-effect seam: abort after the REAL HTTP JSON acknowledgement
@@ -440,6 +463,9 @@ describe('restricted writer-pinned PostgREST adapter', () => {
         expect(error).to.include({ code: 'DEADLINE_EXCEEDED', outcome: 'committed' });
         if (method === 'writeChoice') {
           expect(error.savedChoice).to.deep.equal(response.slot);
+          expect(error).to.have.property('savedChoiceChanged', status === 'ok');
+        } else {
+          expect(error).not.to.have.property('savedChoiceChanged');
         }
       }
       expect(http.isDone()).to.equal(true);

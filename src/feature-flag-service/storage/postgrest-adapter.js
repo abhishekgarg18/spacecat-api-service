@@ -135,6 +135,8 @@ export function createPostgrestAdapter(runtime, options = {}) {
       let outcome = 'unknown';
       /** @type {import('./contracts.js').Slot | undefined} */
       let savedChoice;
+      /** @type {boolean | undefined} */
+      let savedChoiceChanged;
       try {
         const { data } = await client.schema('public').rpc(family.rpc, envelope)
           .retry(false).abortSignal(signal)
@@ -145,6 +147,7 @@ export function createPostgrestAdapter(runtime, options = {}) {
           if (saved.success && (saved.data.state === 'unset' || saved.data.type === 'boolean')) {
             savedChoice = saved.data;
             outcome = 'committed';
+            savedChoiceChanged = data.status === 'ok';
           }
         }
         // A valid choice slot acknowledges the write even if snapshot validation
@@ -161,7 +164,7 @@ export function createPostgrestAdapter(runtime, options = {}) {
       } catch (error) {
         const safe = signal.aborted ? new StorageError('DEADLINE_EXCEEDED') : storageError(error);
         if (family.rpc.startsWith('wrpc_')) {
-          throw mutationOutcomeError(safe.code, outcome, savedChoice);
+          throw mutationOutcomeError(safe.code, outcome, savedChoice, savedChoiceChanged);
         }
         throw safe;
       } finally {

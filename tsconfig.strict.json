@@ -27,6 +27,8 @@
     "noImplicitAny": true
   },
   "include": [
+    "src/controllers/feature-flag-service/target-values.js",
+    "src/feature-flag-service/routes/targets.js",
     "src/feature-flag-service/evaluation/**/*.js",
     "src/feature-flag-service/storage/**/*.js",
     "src/support/serenity/rest-transport.js",

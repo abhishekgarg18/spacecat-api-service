@@ -1,0 +1,838 @@
+# LLMO-9630 detached target path-items. LLMO-9647 alone owns active api.yaml wiring.
+# Payloads, conditions and operation IDs reuse frozen v1; no legacy aliases or API-key authority.
+organization-target:
+  parameters:
+    - name: name
+      in: path
+      required: true
+      schema:
+        $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Name
+    - name: organizationId
+      in: path
+      required: true
+      schema:
+        $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+  get:
+    operationId: readOrganizationFlagChoiceV1
+    tags:
+      - feature-flags
+    summary: Read saved preference only
+    description: Authorized IAM resource read and applicable Boolean self-service scope. Returns saved
+      customer choice/ETag only, never managed state or effective value.
+    x-authority: customer-read
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/CustomerSlot
+      "400":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error400
+      "401":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error401
+      "403":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error403
+      "404":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error404
+      "409":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error409
+      "412":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error412
+      "413":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error413
+      "414":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error414
+      "422":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error422
+      "428":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error428
+      "429":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error429
+      "503":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error503
+    security:
+      - session_token: []
+  put:
+    operationId: setOrganizationManagedFlagV1
+    tags:
+      - feature-flags
+    summary: Set managed assignment
+    description: "Verified SitesInternal management only. Generic admin or all-target evaluation rights
+      are insufficient. Require exactly one of If-Match or If-None-Match: *. Reset requires If-Match
+      (including unset tombstone). Migration requires create-only plus all five X-FF headers;
+      matching unchanged receipt resumes with 200, otherwise explicit conflict without overwrite."
+    x-authority: management
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+          X-FF-Receipt:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+            description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+              ordinary non-import responses.
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationManagedResponse
+      "201":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+          X-FF-Receipt:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+            description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+              ordinary non-import responses.
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationManagedResponse
+      "400":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error400
+      "401":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error401
+      "403":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error403
+      "404":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error404
+      "409":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error409
+      "412":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error412
+      "413":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error413
+      "414":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error414
+      "422":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error422
+      "428":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error428
+      "429":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error429
+      "503":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error503
+    parameters:
+      - name: If-Match
+        in: header
+        required: false
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+        description: Strong exact-resource ETag, including immutable generation/kind/target.
+      - name: If-None-Match
+        in: header
+        required: false
+        schema:
+          const: "*"
+        description: Create-only, never set again after a versioned tombstone.
+      - name: X-Change-Reason
+        in: header
+        required: true
+        schema:
+          type: string
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
+          minLength: 1
+          maxLength: 1024
+        description: Human reason; actor/time are server-derived.
+      - name: X-FF-Parent-Id
+        in: header
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        description: Expected immutable flag generation, checked at commit, including first creation.
+      - name: X-FF-Parent-Revision
+        in: header
+        required: false
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Version
+        description: Approved definition edit revision, rechecked at commit.
+      - name: X-FF-Import-Id
+        in: header
+        required: false
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        description: Required with both SHA-256 digests on migration.
+      - name: X-FF-Manifest-Digest
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 64
+          maxLength: 64
+          pattern: ^[0-9a-f]{64}$
+      - name: X-FF-Source-Record-Digest
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 64
+          maxLength: 64
+          pattern: ^[0-9a-f]{64}$
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedCommand
+    x-condition: exactly-one
+    security:
+      - session_token: []
+  delete:
+    operationId: resetOrganizationManagedFlagV1
+    tags:
+      - feature-flags
+    summary: Reset managed assignment to inheritance
+    description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+      are insufficient. Require If-Match only; reject If-None-Match.
+    x-authority: management
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+      "400":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error400
+      "401":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error401
+      "403":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error403
+      "404":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error404
+      "409":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error409
+      "412":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error412
+      "413":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error413
+      "414":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error414
+      "422":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error422
+      "428":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error428
+      "429":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error429
+      "503":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error503
+    parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+        description: Strong exact-resource ETag, including immutable generation/kind/target.
+      - name: X-Change-Reason
+        in: header
+        required: true
+        schema:
+          type: string
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
+          minLength: 1
+          maxLength: 1024
+        description: Human reason; actor/time are server-derived.
+      - name: X-FF-Parent-Id
+        in: header
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        description: Expected immutable flag generation, checked at commit, including first creation.
+    x-condition: match-only
+    security:
+      - session_token: []
+  patch:
+    operationId: writeOrganizationFlagChoiceV1
+    tags:
+      - feature-flags
+    summary: Set or reset customer choice
+    description: "IAM target access plus supported effective dynamic capability; otherwise deny.
+      Management may reset inactive choices. Exactly value true/false or reset true. PUT/DELETE on
+      this URL address managed state. Require exactly one of If-Match or If-None-Match: *. Reset
+      requires If-Match (including unset tombstone). Uses only the same write RPC
+      one-flag/exact-path-target coherent snapshot. No second snapshot or usage call. A valid
+      acknowledgement retains actual changed and saved preference/ETag even when later evaluation or
+      serialization is unavailable; effective then has EVALUATION_FAILED without a value."
+    x-authority: customer-write
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ChoiceWriteResponse
+            examples:
+              savedTrueEffectiveFalse:
+                summary: Saved true remains distinct from a managed organization false decision
+                value:
+                  changed: true
+                  choice:
+                    state: set
+                    type: boolean
+                    value: true
+                    version: "1"
+                    changedAt: 2026-01-01T00:00:00.123456Z
+                    etag: '"ff1.orgcustomer"'
+                  effective:
+                    status: ok
+                    flagId: 33333333-3333-4333-8333-333333333333
+                    type: boolean
+                    value: false
+                    disabled: false
+                    evaluationRevision:
+                      definition: "1"
+                      managedOrganization: "1"
+                      selfService: "1"
+                    reason: MANAGED_ORGANIZATION
+                    governingScope: organization
+                    governingChangedAt: 2026-01-01T00:00:00.123456Z
+              noOpResetEffectiveUnavailable:
+                summary: Acknowledged no-op retains the unset tombstone and unavailable effective decision
+                value:
+                  changed: false
+                  choice:
+                    state: unset
+                    version: "4"
+                    changedAt: 2026-01-01T00:00:00.123456Z
+                    etag: '"ff1.orgresettombstone"'
+                  effective:
+                    status: error
+                    code: EVALUATION_FAILED
+      "400":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error400
+      "401":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error401
+      "403":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error403
+      "404":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error404
+      "409":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error409
+      "412":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error412
+      "413":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error413
+      "414":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error414
+      "422":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error422
+      "428":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error428
+      "429":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error429
+      "503":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error503
+    parameters:
+      - name: If-Match
+        in: header
+        required: false
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+        description: Strong exact-resource ETag, including immutable generation/kind/target.
+      - name: If-None-Match
+        in: header
+        required: false
+        schema:
+          const: "*"
+        description: Create-only, never set again after a versioned tombstone.
+      - name: X-Change-Reason
+        in: header
+        required: true
+        schema:
+          type: string
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
+          minLength: 1
+          maxLength: 1024
+        description: Human reason; actor/time are server-derived.
+      - name: X-FF-Parent-Id
+        in: header
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        description: Expected immutable flag generation, checked at commit, including first creation.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ChoiceCommand
+    x-condition: exactly-one
+    security:
+      - session_token: []
+brand-target:
+  parameters:
+    - name: name
+      in: path
+      required: true
+      schema:
+        $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Name
+    - name: organizationId
+      in: path
+      required: true
+      schema:
+        $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+    - name: brandId
+      in: path
+      required: true
+      schema:
+        $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+  get:
+    operationId: readBrandFlagChoiceV1
+    tags:
+      - feature-flags
+    summary: Read saved preference only
+    description: Authorized IAM resource read and applicable Boolean self-service scope. Returns saved
+      customer choice/ETag only, never managed state or effective value.
+    x-authority: customer-read
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/CustomerSlot
+      "400":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error400
+      "401":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error401
+      "403":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error403
+      "404":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error404
+      "409":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error409
+      "412":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error412
+      "413":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error413
+      "414":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error414
+      "422":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error422
+      "428":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error428
+      "429":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error429
+      "503":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error503
+    security:
+      - session_token: []
+  put:
+    operationId: setBrandManagedFlagV1
+    tags:
+      - feature-flags
+    summary: Set managed assignment
+    description: "Verified SitesInternal management only. Generic admin or all-target evaluation rights
+      are insufficient. Require exactly one of If-Match or If-None-Match: *. Reset requires If-Match
+      (including unset tombstone). Migration requires create-only plus all five X-FF headers;
+      matching unchanged receipt resumes with 200, otherwise explicit conflict without overwrite."
+    x-authority: management
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+          X-FF-Receipt:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+            description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+              ordinary non-import responses.
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationManagedResponse
+      "201":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+          X-FF-Receipt:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+            description: Required for every migration/import response; equals body.receipt.receiptId. Omit for
+              ordinary non-import responses.
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+                - $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/MigrationManagedResponse
+      "400":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error400
+      "401":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error401
+      "403":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error403
+      "404":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error404
+      "409":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error409
+      "412":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error412
+      "413":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error413
+      "414":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error414
+      "422":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error422
+      "428":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error428
+      "429":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error429
+      "503":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error503
+    parameters:
+      - name: If-Match
+        in: header
+        required: false
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+        description: Strong exact-resource ETag, including immutable generation/kind/target.
+      - name: If-None-Match
+        in: header
+        required: false
+        schema:
+          const: "*"
+        description: Create-only, never set again after a versioned tombstone.
+      - name: X-Change-Reason
+        in: header
+        required: true
+        schema:
+          type: string
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
+          minLength: 1
+          maxLength: 1024
+        description: Human reason; actor/time are server-derived.
+      - name: X-FF-Parent-Id
+        in: header
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        description: Expected immutable flag generation, checked at commit, including first creation.
+      - name: X-FF-Parent-Revision
+        in: header
+        required: false
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Version
+        description: Approved definition edit revision, rechecked at commit.
+      - name: X-FF-Import-Id
+        in: header
+        required: false
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        description: Required with both SHA-256 digests on migration.
+      - name: X-FF-Manifest-Digest
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 64
+          maxLength: 64
+          pattern: ^[0-9a-f]{64}$
+      - name: X-FF-Source-Record-Digest
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 64
+          maxLength: 64
+          pattern: ^[0-9a-f]{64}$
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedCommand
+    x-condition: exactly-one
+    security:
+      - session_token: []
+  delete:
+    operationId: resetBrandManagedFlagV1
+    tags:
+      - feature-flags
+    summary: Reset managed assignment to inheritance
+    description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+      are insufficient. Require If-Match only; reject If-None-Match.
+    x-authority: management
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ManagedWriteResponse
+      "400":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error400
+      "401":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error401
+      "403":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error403
+      "404":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error404
+      "409":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error409
+      "412":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error412
+      "413":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error413
+      "414":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error414
+      "422":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error422
+      "428":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error428
+      "429":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error429
+      "503":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error503
+    parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+        description: Strong exact-resource ETag, including immutable generation/kind/target.
+      - name: X-Change-Reason
+        in: header
+        required: true
+        schema:
+          type: string
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
+          minLength: 1
+          maxLength: 1024
+        description: Human reason; actor/time are server-derived.
+      - name: X-FF-Parent-Id
+        in: header
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        description: Expected immutable flag generation, checked at commit, including first creation.
+    x-condition: match-only
+    security:
+      - session_token: []
+  patch:
+    operationId: writeBrandFlagChoiceV1
+    tags:
+      - feature-flags
+    summary: Set or reset customer choice
+    description: "IAM target access plus supported effective dynamic capability; otherwise deny.
+      Management may reset inactive choices. Exactly value true/false or reset true. PUT/DELETE on
+      this URL address managed state. Require exactly one of If-Match or If-None-Match: *. Reset
+      requires If-Match (including unset tombstone). Uses only the same write RPC
+      one-flag/exact-path-target coherent snapshot. No second snapshot or usage call. A valid
+      acknowledgement retains actual changed and saved preference/ETag even when later evaluation or
+      serialization is unavailable; effective then has EVALUATION_FAILED without a value."
+    x-authority: customer-write
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ChoiceWriteResponse
+            examples:
+              savedTrueEffectiveFalse:
+                summary: Saved true remains distinct from a managed organization false decision
+                value:
+                  changed: true
+                  choice:
+                    state: set
+                    type: boolean
+                    value: true
+                    version: "1"
+                    changedAt: 2026-01-01T00:00:00.123456Z
+                    etag: '"ff1.brandcustomer"'
+                  effective:
+                    status: ok
+                    flagId: 33333333-3333-4333-8333-333333333333
+                    type: boolean
+                    value: false
+                    disabled: false
+                    evaluationRevision:
+                      definition: "1"
+                      managedOrganization: "1"
+                      managedBrand: "0"
+                      selfService: "1"
+                    reason: MANAGED_ORGANIZATION
+                    governingScope: organization
+                    governingChangedAt: 2026-01-01T00:00:00.123456Z
+              noOpResetEffectiveUnavailable:
+                summary: Acknowledged no-op retains the unset tombstone and unavailable effective decision
+                value:
+                  changed: false
+                  choice:
+                    state: unset
+                    version: "4"
+                    changedAt: 2026-01-01T00:00:00.123456Z
+                    etag: '"ff1.brandresettombstone"'
+                  effective:
+                    status: error
+                    code: EVALUATION_FAILED
+      "400":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error400
+      "401":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error401
+      "403":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error403
+      "404":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error404
+      "409":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error409
+      "412":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error412
+      "413":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error413
+      "414":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error414
+      "422":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error422
+      "428":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error428
+      "429":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error429
+      "503":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error503
+    parameters:
+      - name: If-Match
+        in: header
+        required: false
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ETag
+        description: Strong exact-resource ETag, including immutable generation/kind/target.
+      - name: If-None-Match
+        in: header
+        required: false
+        schema:
+          const: "*"
+        description: Create-only, never set again after a versioned tombstone.
+      - name: X-Change-Reason
+        in: header
+        required: true
+        schema:
+          type: string
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
+          minLength: 1
+          maxLength: 1024
+        description: Human reason; actor/time are server-derived.
+      - name: X-FF-Parent-Id
+        in: header
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+        description: Expected immutable flag generation, checked at commit, including first creation.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ChoiceCommand
+    x-condition: exactly-one
+    security:
+      - session_token: []
+exact-scopes:
+  parameters:
+    - name: name
+      in: path
+      required: true
+      schema:
+        $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Name
+  get:
+    operationId: inspectFlagScopesV1
+    tags:
+      - feature-flags
+    summary: Inspect exact managed and customer slots
+    description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
+      are insufficient.
+    x-authority: management
+    responses:
+      "200":
+        description: Committed state (or exact no-op); all contextual responses are no-store.
+        headers:
+          Cache-Control:
+            schema:
+              const: no-store
+        content:
+          application/json:
+            schema:
+              $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/ScopeInspection
+      "400":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error400
+      "401":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error401
+      "403":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error403
+      "404":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error404
+      "409":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error409
+      "412":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error412
+      "413":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error413
+      "414":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error414
+      "422":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error422
+      "428":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error428
+      "429":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error429
+      "503":
+        $ref: ./feature-flag-service.yaml#/components/responses/Error503
+    parameters:
+      - name: organizationId
+        in: query
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+      - name: brandId
+        in: query
+        required: false
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+      - name: expectedType
+        in: query
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Type
+    security:
+      - session_token: []

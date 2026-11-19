@@ -27,10 +27,14 @@ export class StorageError extends Error {
  */
 /** @param {string} code @param {'committed'|'unknown'} outcome
  * @param {import('./contracts.js').Slot} [savedChoice]
+ * @param {boolean} [savedChoiceChanged] Private known-ACK change result, not a retry hint.
  */
-export function mutationOutcomeError(code, outcome, savedChoice) {
+export function mutationOutcomeError(code, outcome, savedChoice, savedChoiceChanged) {
   return Object.assign(new StorageError(code), {
-    outcome, ...(savedChoice ? { savedChoice } : {}),
+    outcome,
+    ...(savedChoice ? { savedChoice } : {}),
+    ...(outcome === 'committed' && savedChoice && typeof savedChoiceChanged === 'boolean'
+      ? { savedChoiceChanged } : {}),
   });
 }
 /** @param {unknown} error @returns {StorageError} */
