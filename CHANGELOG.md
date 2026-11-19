@@ -1,3 +1,10 @@
+# [1.976.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.975.0...v1.976.0) (2026-11-19)
+
+
+### Features
+
+* **feature-flags:** add strict evaluator and writer adapter (LLMO-9628) ([#571](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/571)) ([41ee7bf](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/41ee7bfb125fe5f4729a3dc95c11eab20ba5ddfc)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.975.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.974.2...v1.975.0) (2026-11-19)
 
 
