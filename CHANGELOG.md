@@ -1,3 +1,16 @@
+# [1.978.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.977.0...v1.978.0) (2026-11-19)
+
+
+### Bug Fixes
+
+* **llmo:** check real fact existence/freshness for citation_attempt data-source status ([#580](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/580)) ([a06e432](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a06e432ba5b5278e4ef86144f0918af55d25aa84)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* **onboarding_paid:** add a per-brand canary flag on top of the Mystique route switch ([#577](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/577)) ([ea33350](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ea3335012381817c3984b2569ee51013727897a7)), closes [Hi#level](https://github.com/Hi/issues/level) [adobe-rnd/llmo-data-retrieval-service#3165](https://github.com/adobe-rnd/llmo-data-retrieval-service/issues/3165)
+* **opportunity-view:** serve offsite-linkedin-analysis as a Cited Platforms view ([#558](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/558)) ([0b06495](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0b064955605254211db704df3b9204011771ff2f)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.977.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.976.0...v1.977.0) (2026-11-19)
 
 
