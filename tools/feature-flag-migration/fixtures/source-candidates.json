@@ -1,0 +1,170 @@
+{
+  "status": "CANDIDATES_ONLY_NOT_ENVIRONMENT_INVENTORY",
+  "sources": [
+    "LLMO-9641 requirements",
+    "platform/design-feature-flag-service.md section 12"
+  ],
+  "candidates": [
+    {
+      "flagName": "brandalf",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "brandalf_migration",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "serenity",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "serenity_ui",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "serenity_tag_multi_dimension",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "shared_primary_sites",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "mystique_gsc_data_source_enabled",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "mystique_citation_attempt_data_source_enabled",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "mystique_semrush_data_source_enabled",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "serenity_unbounded_tag_authoring",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "serenity_tag_search",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "serenity_async_classification",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "serenity_v2",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "mystique_citation_attempt_prompt_generation",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "mystique_gsc_prompt_generation",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "mystique_onboarding_plg_prompt_generation",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "mystique_semrush_prompt_generation",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "mystique_citation_attempt_helix_publish",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "mystique_mcp_access",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "direct_apply_authz",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "abv_mcp_enabled",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "abv_geo_experiment_on_apply",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    },
+    {
+      "flagName": "serenity_activated",
+      "product": null,
+      "provider": "UNRESOLVED",
+      "activeUse": "UNVERIFIED",
+      "disposition": null
+    }
+  ]
+}

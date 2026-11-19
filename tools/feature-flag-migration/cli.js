@@ -1,0 +1,181 @@
+#!/usr/bin/env node
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+import { open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import {
+  discoverInventory, isId, MigrationError, requireThat, safeFailure, validateLedger,
+} from './ledger.js';
+import { exportWave, isDecimal } from './export.js';
+
+const EXTENSIONS = ['dry-run', 'apply', 'verify'];
+
+export async function readLedger(path, openLedger = open) {
+  // eslint-disable-next-line no-bitwise -- Native fs.open combines standard mode flags.
+  const file = await openLedger(path, constants.O_RDONLY | constants.O_NONBLOCK);
+
+  try {
+    const limit = 1048576;
+
+    const info = await file.stat();
+
+    requireThat(info.isFile(), 'INVALID_INPUT', 'cli');
+
+    requireThat(info.size <= limit, 'BYTE_LIMIT', 'cli');
+
+    // stat is only an early refusal: the opened regular file can still grow.
+    // One fixed buffer and a single overflow byte bound actual reads/allocation.
+
+    const bytes = Buffer.alloc(limit + 1);
+
+    let length = 0;
+
+    while (length < bytes.length) {
+      // eslint-disable-next-line no-await-in-loop -- Advance the file offset and bound serially.
+      const { bytesRead } = await file.read(bytes, length, bytes.length - length, null);
+
+      if (bytesRead === 0) {
+        break;
+      }
+
+      length += bytesRead;
+
+      requireThat(length <= limit, 'BYTE_LIMIT', 'cli');
+    }
+
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length)));
+  } finally {
+    await file.close();
+  }
+}
+
+/**
+ * The single entrypoint for owned commands and 9642's three finite extensions.
+ * No environment probing, plugin path loading, default credential or live client.
+ */
+export async function runCli(argv, dependencies = {}) {
+  const output = dependencies.output || ((v) => process.stdout.write(`${JSON.stringify(v)}\n`));
+
+  try {
+    const extensions = new Map();
+
+    for (const extension of dependencies.commands || []) {
+      requireThat(EXTENSIONS.includes(extension.name) && !extensions.has(extension.name)
+        && typeof extension.execute === 'function', 'INVALID_INPUT', 'cli');
+
+      extensions.set(extension.name, extension.execute);
+    }
+
+    const extension = extensions.get(argv[0]);
+
+    if (extension) {
+      // 9642 owns its own command arguments, not a second CLI or dynamic loader.
+
+      const result = await extension({
+        argv: argv.slice(1),
+        ledger: dependencies.ledger,
+        artifactStore: dependencies.artifactStore,
+        signal: dependencies.signal,
+      });
+
+      requireThat(result && isDecimal(result.count), 'INVALID_RESPONSE', 'cli');
+
+      output({ stage: 'cli', code: 'COMPLETE', count: result.count });
+
+      return 0;
+    }
+
+    const { values, positionals } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        ledger: { type: 'string' }, 'wave-ref': { type: 'string' },
+      },
+    });
+
+    const [command, subcommand] = positionals;
+
+    let summary;
+
+    if (command === 'ledger' && subcommand === 'validate' && positionals.length === 2) {
+      requireThat(typeof values.ledger === 'string' && !values['wave-ref'], 'INVALID_INPUT', 'cli');
+
+      const index = validateLedger(await (dependencies.loadLedger || readLedger)(values.ledger));
+
+      summary = { stage: 'ledger', code: 'VALID', count: String(index.records.length) };
+    } else
+      if (command === 'inventory' && positionals.length === 1) {
+        requireThat(Object.keys(values).length === 0, 'INVALID_INPUT', 'cli');
+
+        requireThat(
+          dependencies.namesSource?.listDistinctNames && dependencies.inventoryInputs,
+          'BINDING_UNAVAILABLE',
+          'inventory',
+        );
+
+        let stored;
+
+        try {
+          stored = await dependencies.namesSource.listDistinctNames({
+            environment: dependencies.inventoryInputs.environment, signal: dependencies.signal,
+          });
+        } catch {
+          throw new MigrationError('inventory', 'SOURCE_UNAVAILABLE');
+        }
+
+        const inventory = await discoverInventory({
+          ...dependencies.inventoryInputs,
+          inputs: { ...dependencies.inventoryInputs.inputs, stored },
+        });
+
+        summary = {
+          stage: 'inventory',
+          code: inventory.status === 'complete' ? 'COMPLETE' : 'INCOMPLETE',
+          names: inventory.names.map(({ product, flagName }) => ({ product, flagName })),
+        };
+      } else
+        if (command === 'export' && positionals.length === 1) {
+          requireThat(isId(values['wave-ref']) && !values.ledger, 'INVALID_INPUT', 'cli');
+
+          requireThat(typeof dependencies.loadWave === 'function', 'BINDING_UNAVAILABLE', 'export');
+
+          const wave = await dependencies.loadWave(values['wave-ref']);
+
+          const manifest = await exportWave({
+            wave,
+            writerSource: dependencies.writerSource,
+            artifactStore: dependencies.artifactStore,
+            resourceLookup: dependencies.resourceLookup,
+            signal: dependencies.signal,
+          });
+
+          summary = { stage: 'export', code: 'VALIDATED', manifest };
+        } else {
+          throw new MigrationError('cli', 'COMMAND_UNAVAILABLE');
+        }
+
+    output(summary);
+
+    return 0;
+  } catch (error) {
+    output(safeFailure(error));
+
+    return 1;
+  }
+}
+
+// Importing the module never starts an operation. Unbound export/inventory refuse.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await runCli(process.argv.slice(2));
+}
