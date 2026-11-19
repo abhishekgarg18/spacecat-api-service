@@ -1,3 +1,10 @@
+# [1.977.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.976.0...v1.977.0) (2026-11-19)
+
+
+### Features
+
+* **llmo:** ABV customer recipes API (routes, search, repair, events) ([#548](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/548)) ([4f5bff6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4f5bff608e10b8894f2042ee11611fc3fa3ca10a)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.976.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.975.0...v1.976.0) (2026-11-19)
 
 
