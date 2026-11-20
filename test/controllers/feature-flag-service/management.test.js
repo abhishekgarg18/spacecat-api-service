@@ -11,6 +11,7 @@
  */
 import { expect } from 'chai';
 import sinon from 'sinon';
+import nock from 'nock';
 import { generateKeyPair, exportSPKI } from 'jose';
 import { getEventListeners } from 'node:events';
 import DefinitionsController from '../../../src/controllers/feature-flag-service/definitions.js';
@@ -24,6 +25,7 @@ import { createManagementAuthorizer } from '../../../src/feature-flag-service/au
 import { createServiceAuthorizer } from '../../../src/feature-flag-service/auth/service-capabilities.js';
 import { resolveContextResources } from '../../../src/feature-flag-service/auth/context-access.js';
 import { StorageError } from '../../../src/feature-flag-service/storage/errors.js';
+import { createPostgrestAdapter } from '../../../src/feature-flag-service/storage/postgrest-adapter.js';
 import {
   fixture, ORG, BRAND, FLAG, PREFIX, OTHER, NAME, SUBJECT, INTERNAL,
 } from '../../feature-flag-service/auth/helpers.js';
@@ -32,7 +34,7 @@ import {
 } from '../../feature-flag-service/evaluation/helpers.js';
 
 const page = (items = [], nextCursor = null) => ({ items, nextCursor });
-describe('partial management HTTP (flag history deliberately omitted)', () => {
+describe('detached management HTTP including retained flag history', () => {
   let sandbox;
   let keys;
   let f;
@@ -163,6 +165,7 @@ describe('partial management HTTP (flag history deliberately omitted)', () => {
   afterEach(() => {
     expect(storage.recordUsage).not.called;
     sandbox.restore();
+    nock.cleanAll();
   });
   const factories = {
     definitions: DefinitionsController,
@@ -195,7 +198,7 @@ describe('partial management HTTP (flag history deliberately omitted)', () => {
     last = {
       ...f.context,
       params: {
-        name: NAME, prefix: 'llmo.', groupId: GROUP, organizationId: ORG, brandId: BRAND, ...params,
+        name: NAME, flagId: FLAG, prefix: 'llmo.', groupId: GROUP, organizationId: ORG, brandId: BRAND, ...params,
       },
       request: new Request(`https://management.invalid/feature-flags${query}`, { headers: h, signal }),
       data: body,
@@ -203,18 +206,21 @@ describe('partial management HTTP (flag history deliberately omitted)', () => {
     };
     return factories[domain](dependencies, options)[handler](last);
   }
-  it('exports exactly 22 detached operations, without flag-history aliases', () => {
+  it('exports exactly 24 detached operations, with distinct ID and current-name history', () => {
     const routes = createManagementRoutes(Object.fromEntries(
       Object.entries(factories).map(([k, factory]) => [k, factory(dependencies)]),
     ));
-    expect(Object.keys(routes)).length(22);
+    expect(Object.keys(routes)).length(24);
     expect(routes).property('GET /feature-flags/groups/:groupId/history');
-    expect(Object.keys(routes).some((key) => /\/flag\/:name\/history/.test(key))).false;
+    expect(routes).property('GET /feature-flags/flag/:name/history');
+    expect(routes).property('GET /feature-flags/id/:flagId/history');
+    expect(routes).not.have.property('GET /feature-flags/:name/history');
   });
   [
     ['definitions', 'list'], ['definitions', 'get'], ['prefixes', 'list'],
     ['prefixes', 'impact'], ['groups', 'list'], ['groups', 'get'],
-    ['groups', 'members'], ['history', 'group'], ['inventory', 'fleet'], ['inventory', 'flag'],
+    ['groups', 'members'], ['history', 'group'], ['history', 'flag'], ['history', 'name'],
+    ['inventory', 'fleet'], ['inventory', 'flag'],
   ].forEach(([domain, handler]) => {
     it(`denies ordinary humans and evaluator-only S2S before ${domain}.${handler} storage`, async () => {
       state.member = false;
@@ -548,6 +554,160 @@ describe('partial management HTTP (flag history deliberately omitted)', () => {
     expect(await r.json()).deep.equal(page([assignment, { ...assignment, kind: 'managed' }]));
     expect(storage.listAssignments).calledOnce;
     expect(storage.readDefinition).not.called;
+  });
+  function flagEvent(flagId = FLAG) {
+    return {
+      eventId: OTHER,
+      flagId,
+      at: TIME,
+      actor: { kind: 'human', subjectId: SUBJECT },
+      operation: 'delete',
+      reason: 'Synthetic deletion',
+      beforeVersion: '9007199254740993',
+      afterVersion: '9007199254740994',
+      change: { kind: 'definition', before: { description: 'Old' }, after: null },
+    };
+  }
+  it('reads retained flag-ID history with exact filters and no live definition lookup', async () => {
+    const flagId = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
+    expect(flagId.toUpperCase()).not.equal(flagId);
+    storage.listHistory.resolves(page([flagEvent(flagId)]));
+    const cutoff = '0000-01-01t00:00:00.123456789+00';
+    const result = await invoke('history', 'flag', {
+      params: { flagId: flagId.toUpperCase() },
+      query: `?actor=${encodeURIComponent(SUBJECT)}&changedSince=${encodeURIComponent(cutoff)}`,
+    });
+    expect(result.status).equal(200);
+    expect(await result.json()).deep.equal(page([flagEvent(flagId)]));
+    expect(result.headers.get('cache-control')).equal('no-store');
+    expect(storage.listHistory).calledOnce;
+    expect(storage.listHistory.firstCall.args[0]).deep.equal({
+      contractVersion: '1',
+      page: { limit: 50 },
+      filters: { flagId, actor: SUBJECT, changedSince: cutoff },
+    });
+    expect(storage.readDefinition).not.called;
+    expect(storage.readGroup).not.called;
+  });
+  it('resolves name history to the current generation, never the deleted generation', async () => {
+    state.definition.flagId = OTHER;
+    storage.listHistory.resolves(page([flagEvent(OTHER)]));
+    const result = await invoke('history', 'name');
+    expect(result.status).equal(200);
+    expect(await result.json()).deep.equal(page([flagEvent(OTHER)]));
+    expect(storage.readDefinition).calledOnceWithExactly({ contractVersion: '1', name: NAME }, sinon.match.object);
+    expect(storage.listHistory.firstCall.args[0].filters).deep.equal({ flagId: OTHER });
+  });
+  it('returns missing-current-name404 without attempting retained history', async () => {
+    storage.readDefinition.resolves({ status: 'error', code: 'FLAG_NOT_FOUND' });
+    const result = await invoke('history', 'name');
+    expect(result.status).equal(404);
+    expect((await result.json()).error.code).equal('FLAG_NOT_FOUND');
+    expect(storage.listHistory).not.called;
+  });
+  it('returns an empty native page for an unknown immutable ID without an existence probe', async () => {
+    const result = await invoke('history', 'flag', { params: { flagId: OTHER } });
+    expect(result.status).equal(200);
+    expect(await result.json()).deep.equal(page());
+    expect(storage.readDefinition).not.called;
+  });
+  ['not-a-uuid', '00000000-0000-0000-0000-000000000000', '44444444-4444-f444-8444-444444444444', null].forEach((flagId) => {
+    it(`rejects invalid flag history UUID ${String(flagId)} before storage`, async () => {
+      expect((await invoke('history', 'flag', { params: { flagId } })).status).equal(400);
+      Object.values(storage).forEach((fn) => expect(fn).not.called);
+    });
+  });
+  ['flag', 'name'].forEach((handler) => {
+    it(`rejects caller-selected group/flag history discriminators on ${handler}`, async () => {
+      for (const query of [`?groupId=${GROUP}`, `?flagId=${OTHER}`]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect((await invoke('history', handler, { query })).status).equal(400);
+      }
+      Object.values(storage).forEach((fn) => expect(fn).not.called);
+    });
+    it(`requires all-name history service authority before ${handler} storage`, async () => {
+      state.actions = ['management.history'];
+      state.flags = [NAME];
+      expect((await invoke('history', handler, { technical: true })).status).equal(403);
+      Object.values(storage).forEach((fn) => expect(fn).not.called);
+      state.flags = ['*'];
+      expect((await invoke('history', handler, { technical: true })).status).equal(200);
+    });
+    it(`rejects a valid but wrong-root ${handler} history response`, async () => {
+      storage.listHistory.resolves(page([flagEvent(OTHER)]));
+      const result = await invoke('history', handler);
+      expect(result.status).equal(503);
+      expect((await result.json()).error.code).equal('STORAGE_UNAVAILABLE');
+    });
+  });
+  it('rejects group-root events returned to a flag history read', async () => {
+    const event = flagEvent();
+    delete event.flagId;
+    storage.listHistory.resolves(page([{ ...event, groupId: GROUP }]));
+    expect((await invoke('history', 'flag')).status).equal(503);
+  });
+  it('binds ID history cursors to generation, filters, page limit, operation and fresh authority', async () => {
+    storage.listHistory.resolves(page([flagEvent()], 'native-next'));
+    const first = await invoke('history', 'flag', { query: '?limit=1' });
+    const cursor = (await first.json()).nextCursor;
+    expect(cursor).a('string');
+    storage.listHistory.resetHistory();
+    expect((await invoke('history', 'flag', {
+      query: `?limit=1&cursor=${encodeURIComponent(cursor)}`,
+    })).status).equal(200);
+    expect(storage.listHistory.firstCall.args[0].page).deep.equal({ limit: 1, cursor: 'native-next' });
+    storage.listHistory.resetHistory();
+    for (const change of [
+      { params: { flagId: OTHER }, query: '?limit=1' },
+      { query: '?limit=2' }, { query: '?limit=1&actor=other' },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await invoke('history', 'flag', {
+        ...change, query: `${change.query}&cursor=${encodeURIComponent(cursor)}`,
+      })).status).equal(400);
+    }
+    expect((await invoke('history', 'group', {
+      query: `?limit=1&cursor=${encodeURIComponent(cursor)}`,
+    })).status).equal(400);
+    expect((await invoke('history', 'name', {
+      query: `?limit=1&cursor=${encodeURIComponent(cursor)}`,
+    })).status).equal(400);
+    expect(storage.listHistory).not.called;
+    state.member = false;
+    expect((await invoke('history', 'flag', {
+      query: `?limit=1&cursor=${encodeURIComponent(cursor)}`,
+    })).status).equal(403);
+    expect(storage.listHistory).not.called;
+  });
+  it('rejects a name-history continuation after name recreation without mixing generations', async () => {
+    storage.listHistory.resolves(page([flagEvent()], 'native-next'));
+    const first = await invoke('history', 'name', { query: '?limit=1' });
+    const cursor = (await first.json()).nextCursor;
+    state.definition.flagId = OTHER;
+    storage.listHistory.resetHistory();
+    expect((await invoke('history', 'name', {
+      query: `?limit=1&cursor=${encodeURIComponent(cursor)}`,
+    })).status).equal(400);
+    expect(storage.listHistory).not.called;
+  });
+  ['flag', 'name'].forEach((handler) => {
+    it(`consumes the real writer-pinned history HTTP boundary for ${handler}`, async () => {
+      dependencies.storage = createPostgrestAdapter({
+        env: { POSTGREST_URL: 'http://data-svc-balanced.internal', POSTGREST_API_KEY: 'synthetic-only', AWS_ENV: 'test' },
+      });
+      const history = nock('http://data-svc.internal').post('/rpc/rpc_fflags_list_history', {
+        p_request: { contractVersion: '1', page: { limit: 50 }, filters: { flagId: FLAG } },
+      }).matchHeader('authorization', 'Bearer synthetic-only').reply(200, page([flagEvent()]));
+      const definition = handler === 'name'
+        ? nock('http://data-svc.internal').post('/rpc/rpc_fflags_read_definition', {
+          p_request: { contractVersion: '1', name: NAME },
+        }).reply(200, state.definition) : undefined;
+      const result = await invoke('history', handler);
+      expect(result.status).equal(200);
+      expect(await result.json()).deep.equal(page([flagEvent()]));
+      expect(history.isDone()).equal(true);
+      expect(definition?.isDone() ?? true).equal(true);
+    });
   });
   it('continues prefix mutation pages through the authorized prefix GET', async () => {
     storage.setActivePrefixes.resolves({

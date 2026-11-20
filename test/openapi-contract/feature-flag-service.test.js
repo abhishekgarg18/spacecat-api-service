@@ -32,6 +32,13 @@ const spec = YAML.parse(readFileSync(new URL('../../docs/openapi/feature-flag-se
 const operations = Object.entries(spec.paths).flatMap(([path, item]) => Object.entries(item)
   .filter(([method]) => ['get', 'post', 'put', 'patch', 'delete'].includes(method))
   .map(([method, operation]) => ({ path, method, operation })));
+// Keep portable frozen-v1 vectors unchanged; assert the approved management
+// history extension independently rather than deriving expected routes from the spec.
+const currentHttpRoutes = [...vectors.httpRoutes, {
+  path: '/feature-flags/id/{flagId}/history',
+  method: 'get',
+  operationId: 'listFlagIdHistoryV1',
+}];
 
 function assertAuthenticated(operation, document = spec) {
   const security = operation.security ?? document.security;
@@ -580,9 +587,9 @@ describe('Feature flag service v1 contract artifacts (not runtime conformance)',
   });
 
   it('covers the approved route family without touching or aliasing legacy URLs', () => {
-    // The approved route table plus prefix-impact inspection contains 34 operations.
-    expect(operations).to.have.length(34);
-    expect(new Set(operations.map(({ operation }) => operation.operationId)).size).to.equal(34);
+    // Frozen base has34 operations; approved immutable-ID history adds exactly one.
+    expect(operations).to.have.length(35);
+    expect(new Set(operations.map(({ operation }) => operation.operationId)).size).to.equal(35);
     operations.forEach(({ path, operation }) => {
       expect(path).to.match(/^\/feature-flags(?:\/|$)/);
       assertAuthenticated(operation);
@@ -602,11 +609,11 @@ describe('Feature flag service v1 contract artifacts (not runtime conformance)',
     expect(target.delete['x-authority']).to.equal('management');
   });
 
-  it('pins every route to the explicit flag segment without old-path aliases or reserved names', () => {
+  it('pins name-addressed routes and the approved ID history extension without aliases', () => {
     const actual = operations.map(({ path, method, operation }) => ({
       path, method, operationId: operation.operationId,
     }));
-    expect(actual).to.have.deep.members(vectors.httpRoutes);
+    expect(actual).to.have.deep.members(currentHttpRoutes);
     expect(vectors.httpRoutes).to.have.length(34);
     expect(vectors.absentHttpPaths).to.have.length(6);
     vectors.absentHttpPaths.forEach((path) => expect(spec.paths).not.to.have.property(path));

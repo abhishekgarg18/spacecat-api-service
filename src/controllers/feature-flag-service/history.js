@@ -11,14 +11,44 @@
  */
 // @ts-check
 import {
-  createManagementHttp, emptyBody, query, respond, uuid,
+  createManagementHttp, emptyBody, query, respond, uuid, fail,
 } from './http.js';
-/** @import { Dependencies, Options } from './http.js' */
-/** Immutable group IDs need no name/generation selector. Flag history is held.
+import { nameSchema, parse } from '../../feature-flag-service/storage/contracts.js';
+import { readNamedDefinition } from './definitions.js';
+/** @import { Dependencies, Options, Session } from './http.js' */
+/** @param {Session} s @param {string} flagId @param {Record<string,string>} values */
+async function flagPage(s, flagId, values) {
+  const filters = { ...values };
+  delete filters.limit;
+  delete filters.cursor;
+  const result = await s.page('listHistory', { ...filters, flagId }, values);
+  if (result.items.some((event) => event.flagId?.toLowerCase() !== flagId)) {
+    fail('STORAGE_UNAVAILABLE');
+  }
+  return respond(result);
+}
+/** Immutable-ID history survives deletion; name history selects only the current generation.
  * @param {Dependencies} dependencies @param {Options} [options] */
 export default function HistoryController(dependencies, options) {
   const http = createManagementHttp(dependencies, options);
   return Object.freeze({
+    flag: http.handler('listFlagIdHistoryV1', async (s) => {
+      emptyBody(s.context);
+      const values = query(s.context, ['limit', 'cursor', 'actor', 'changedSince']);
+      const flagId = uuid(s.context.params.flagId);
+      // ID does not grant name-scoped authority or require a live definition.
+      await s.authorize('management.history');
+      return flagPage(s, flagId, values);
+    }),
+    name: http.handler('listFlagHistoryV1', async (s) => {
+      emptyBody(s.context);
+      const values = query(s.context, ['limit', 'cursor', 'actor', 'changedSince']);
+      const name = parse(nameSchema, s.context.params.name, 'INVALID_REQUEST');
+      await s.authorize('management.history');
+      const current = await readNamedDefinition(s, name);
+      // The cursor binds this immutable generation, not only its reusable name.
+      return flagPage(s, uuid(current.flagId), values);
+    }),
     group: http.handler('listFlagGroupHistoryV1', async (s) => {
       emptyBody(s.context);
       const values = query(s.context, ['limit', 'cursor', 'actor', 'changedSince']);

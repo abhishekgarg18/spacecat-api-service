@@ -1,11 +1,11 @@
-# Partial management HTTP — Part of LLMO-9629
+# Management HTTP — LLMO-9629
 
-This detached implementation is **not activation or whole-ticket delivery**.
+This describes the **detached management surface**. Central HTTP mounting and
+activation belong to LLMO-9647; releasing code components does not activate it.
 It implements definition/catalog, retained-prefix, static group/member,
-assignment-inventory and immutable-group-ID history operations. **Flag-history
-HTTP is omitted** until its retained-generation selector is approved. There is
-no flag-ID query/route, current-name substitute for deleted history, or alias.
-LLMO-9629 remains In Progress.
+assignment-inventory, immutable-group-ID history and flag history operations.
+The approved immutable-ID route retains deleted-generation history separately
+from current-name history. There are no alternate query selectors or aliases.
 
 The route factory is `src/feature-flag-service/routes/management.js`.
 Construct the five domain controller factories with trusted dependencies:
@@ -16,11 +16,11 @@ An optional trusted `getDeadline(context)` may shorten the 5-second budget.
 Dependencies are explicit and fail closed. LLMO-9647 owns root middleware,
 route/capability/FACS/edge no-store wiring and deployment bindings.
 
-The 22 operations on 13 path templates are enumerated by the detached
+The 24 operations on 15 path templates are enumerated by the detached
 `docs/openapi/feature-flag-management.yaml`, referencing published v1 path-items.
-Names always use `/feature-flags/flag/{name}`; names such as `groups`,
+Name-addressed operations use `/feature-flags/flag/{name}`; names such as `groups`,
 `evaluate` and `__proto__` remain ordinary case-sensitive data. No legacy
-handler, active OpenAPI aggregate or frozen contract is modified.
+handler, active OpenAPI aggregate or frozen JSON/RPC DTO is modified.
 
 ## Conditions and trusted audit
 
@@ -103,7 +103,25 @@ timeline fetch or eventual-index claim is made.
 Group history reads the existing protected `listHistory` with immutable groupId,
 server-side actor/time/page filters, and `management.history` authority. It does
 not require a live group, manufacture no-op/rejected/rollback events or record
-usage. Flag-history selection remains held and is not approximated here.
+usage.
+
+`GET /feature-flags/id/{flagId}/history` validates and normalizes the UUID, then
+requires existing all-name `management.history` authority before one protected
+history RPC with `filters.flagId`. It performs no live definition lookup.
+Deleted IDs remain readable; an unknown flag ID returns the native empty page,
+not an inferred existence claim. A group ID is never substituted for a flag ID.
+`GET /feature-flags/flag/{name}/history` first resolves the current definition
+under the same authority and reads that immutable generation's history. A
+deleted/missing current name returns404; recreation selects its new lineage,
+never the old ID. Name resolution and history are two separate SQL snapshots,
+not a transaction or a promise of latest state at response delivery.
+Continuation cursors bind the selected generation: deletion/recreation cannot
+silently turn an old cursor into another generation's history.
+
+Both flag routes retain server-side actor/Time/page filters and original
+timestamp text, verify returned flag-root identity, and expose the existing
+`HistoryPage`/error shapes with no-store. They do not fetch the whole timeline,
+add audit/usage records, or derive authority from flag values or name enumeration.
 
 All owned operations return `Cache-Control:no-store`, including errors. Errors
 use registered fixed codes without raw SQL/transport/actor/value logs. Ordinary

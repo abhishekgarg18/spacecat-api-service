@@ -45,12 +45,20 @@ envelope itself contains only ordinary finite JSON values.
 The standalone OpenAPI covers the `/feature-flags` family, plus bounded
 prefix-impact inspection. Catalogue GET/POST remain `/feature-flags`.
 Definition GET/PATCH/DELETE use exactly `/feature-flags/flag/{name}`; scopes,
-history and every per-flag org/brand assignment subroute share that same
+current-name history and every per-flag org/brand assignment subroute share that same
 `/feature-flags/flag/{name}/...` base. Static operations (`evaluate`, `preview`,
 `prefixes`, `groups`, fleet `assignments`) keep their existing paths.
-There are no `/feature-flags/{name}` compatibility aliases: this service has
-not been released. The fixed `/flag/` segment separates definition names from
+There are no `/feature-flags/{name}` compatibility aliases. Previously delivered
+code components have been released separately; this new HTTP surface is not
+mounted or activated. The fixed `/flag/` segment separates definition names from
 operation paths, without depending on static-before-name dispatch.
+
+The approved initial-phase management extension adds
+`GET /feature-flags/id/{flagId}/history` for an immutable flag generation,
+including deleted generations. Name history always selects the current
+generation; it is not a retained-ID alias. Both use existing management
+authorization, history pagination/filter DTOs and no-store; no activation
+or ordinary consumer authority is implied.
 
 The user-approved route, identifier and same-write snapshot decisions are
 recorded in canonical architecture [PR 261](https://github.com/Adobe-AEM-Sites/mysticat-architecture/pull/261)

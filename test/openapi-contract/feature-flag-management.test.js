@@ -20,8 +20,8 @@ import HistoryController from '../../src/controllers/feature-flag-service/histor
 import createManagementRoutes from '../../src/feature-flag-service/routes/management.js';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
-describe('partial management detached OpenAPI and route parity', () => {
-  it('references precisely the 22 approved operations, all protected management paths', () => {
+describe('management detached OpenAPI and route parity', () => {
+  it('references precisely the 24 approved operations, all protected management paths', () => {
     const fragment = YAML.parse(read('../../docs/openapi/feature-flag-management.yaml'));
     const contract = YAML.parse(read('../../docs/openapi/feature-flag-service.yaml'));
     // Factories are passive; missing trusted inputs fail closed only on invocation.
@@ -45,11 +45,35 @@ describe('partial management detached OpenAPI and route parity', () => {
         }
       }
     }
-    expect(operations).length(22);
+    expect(operations).length(24);
     expect(operations.sort()).deep.equal(Object.keys(routes).sort());
-    expect(operations.some((op) => op.includes('/flag/:name/history'))).false;
+    expect(operations).include('GET /feature-flags/flag/:name/history');
+    expect(operations).include('GET /feature-flags/id/:flagId/history');
+    expect(operations).not.include('GET /feature-flags/:name/history');
     expect(read('../../docs/openapi/api.yaml')).not.include('feature-flag-management.yaml');
     expect(read('../../src/routes/index.js')).not.include('routes/management.js');
     expect(read('../../src/index.js')).not.include('routes/management.js');
+  });
+  it('specifies immutable-ID and current-name history without new selectors or DTOs', () => {
+    const { paths } = YAML.parse(read('../../docs/openapi/feature-flag-service.yaml'));
+    const id = paths['/feature-flags/id/{flagId}/history'];
+    const name = paths['/feature-flags/flag/{name}/history'];
+    expect(id.parameters).deep.equal([{
+      name: 'flagId',
+      in: 'path',
+      required: true,
+      schema: { $ref: '../feature-flag-service/contracts/v1/schemas.json#/$defs/Id' },
+    }]);
+    expect(id.get.operationId).equal('listFlagIdHistoryV1');
+    expect(id.get.description).include('deleted');
+    expect(name.get.description).include('current generation');
+    expect(id.get.parameters).deep.equal(name.get.parameters);
+    expect(id.get.parameters.map((p) => p.name)).deep.equal(['limit', 'cursor', 'actor', 'changedSince']);
+    expect(id.get.responses['200']).deep.equal(name.get.responses['200']);
+    [id, name].forEach((item) => {
+      expect(item.get.responses['200'].content['application/json'].schema).deep.equal({
+        $ref: '../feature-flag-service/contracts/v1/schemas.json#/$defs/HistoryPage',
+      });
+    });
   });
 });

@@ -1,10 +1,13 @@
-# Part of LLMO-9629. Detached path-items; LLMO-9647 owns aggregate wiring.
+# LLMO-9629. Detached path-items; LLMO-9647 owns aggregate wiring.
 # References preserve the published schemas/conditions without copying them.
-# Flag-history HTTP is deliberately absent pending its generation-selector decision.
 catalog:
   $ref: ./feature-flag-service.yaml#/paths/~1feature-flags
 definition:
   $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1flag~1{name}
+flag-history:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1flag~1{name}~1history
+flag-id-history:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1id~1{flagId}~1history
 prefixes:
   $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1prefixes
 prefix-policy:

@@ -21,7 +21,7 @@
  * history:
  * ReturnType<typeof import('../../controllers/feature-flag-service/history.js').default>
  * }} Controllers */
-/** Detached partial fragment. LLMO-9647 owns mounting; flag-history selector held.
+/** Detached management fragment. LLMO-9647 owns mounting and runtime bindings.
  * @param {Controllers} controllers */
 export default function createManagementRoutes({
   definitions: d, prefixes: p, groups: g, inventory: i, history: h,
@@ -32,6 +32,8 @@ export default function createManagementRoutes({
     'GET /feature-flags/flag/:name': d.get,
     'PATCH /feature-flags/flag/:name': d.patch,
     'DELETE /feature-flags/flag/:name': d.remove,
+    'GET /feature-flags/flag/:name/history': h.name,
+    'GET /feature-flags/id/:flagId/history': h.flag,
     'GET /feature-flags/prefixes': p.list,
     'PUT /feature-flags/prefixes': p.setActive,
     'PATCH /feature-flags/prefixes/:prefix': p.patch,

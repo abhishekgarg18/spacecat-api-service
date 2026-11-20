@@ -1778,13 +1778,95 @@ paths:
       operationId: listFlagHistoryV1
       tags:
         - feature-flags
-      summary: Read flag and target audit
-      description: Verified SitesInternal management only. Generic admin or all-target evaluation rights
-        are insufficient.
+      summary: Read current-generation flag and target audit
+      description: Read only the current generation resolved by the complete name. Deleted or missing
+        current names return404; recreation starts separate history. Existing all-name management-history
+        authority is required before storage; generic admin or evaluation rights are insufficient.
       x-authority: management
       responses:
         "200":
-          description: Committed state (or exact no-op); all contextual responses are no-store.
+          description: Paginated audit events for the selected flag generation; contextual responses are no-store.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/HistoryPage
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "412":
+          $ref: "#/components/responses/Error412"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "414":
+          $ref: "#/components/responses/Error414"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "428":
+          $ref: "#/components/responses/Error428"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "503":
+          $ref: "#/components/responses/Error503"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
+            minLength: 1
+            maxLength: 2048
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/PostgresText
+            minLength: 1
+            maxLength: 255
+        - name: changedSince
+          in: query
+          required: false
+          schema:
+            $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Time
+  /feature-flags/id/{flagId}/history:
+    parameters:
+      - name: flagId
+        in: path
+        required: true
+        schema:
+          $ref: ../feature-flag-service/contracts/v1/schemas.json#/$defs/Id
+    get:
+      operationId: listFlagIdHistoryV1
+      tags:
+        - feature-flags
+      summary: Read immutable-generation flag and target audit
+      description: Read one immutable flag generation, including deleted generations, without a live
+        definition lookup. An unknown ID returns an empty page. Existing all-name management-history
+        authority is required before storage; generic admin or evaluation rights are insufficient.
+      x-authority: management
+      responses:
+        "200":
+          description: Paginated audit events for the selected flag generation; contextual responses are no-store.
           headers:
             Cache-Control:
               schema:

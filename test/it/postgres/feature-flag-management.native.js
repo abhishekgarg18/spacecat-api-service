@@ -14,7 +14,7 @@
 // Setup binds approved e9 five-UP/prosrc to25ae, cached721873/00c1ec images,
 // PG1CPU512MiB/tmpfs256/noSQLpublish/max8conn, REST1CPU128MiB/N1/pool2,
 // one owned bridge/exact127 HTTP, readiness15s/whole120s and label-checked cleanup.
-// No resource work at import; no root647/live IAM/deployed or flag-history claim.
+// No resource work at import; no root647/live IAM/deployed qualification.
 // Private setup supplies LLMO9629_TEST_{PG,HTTP,OWNER,URL,TOKEN,ANON_TOKEN,
 // MDS_SOURCE,MEASUREMENTS}. Never ordinary-print tokens or native error payloads.
 // node --max-old-space-size=512 node_modules/mocha/bin/mocha.js --no-package
@@ -230,7 +230,8 @@ describe('LLMO-9629 admitted partial management native qualification', () => {
       inventory: InventoryController(dependencies),
       history: HistoryController(dependencies),
     });
-    expect(routes).not.have.property('GET /feature-flags/flag/:name/history');
+    expect(routes).have.property('GET /feature-flags/flag/:name/history');
+    expect(routes).have.property('GET /feature-flags/id/:flagId/history');
     const response = await routes[route](context);
     expect(response.headers.get('cache-control')).equal('no-store');
     return { status: response.status, headers: response.headers, body: await response.json() };
@@ -508,6 +509,148 @@ describe('LLMO-9629 admitted partial management native qualification', () => {
     expect(laterCutoff.status).equal(200);
     expect(laterCutoff.body).deep.equal({ items: [], nextCursor: null });
     expect(rootState(g.groupId, 'group').audit).equal(3);
+
+    const registry = await invoke('GET /feature-flags/prefixes');
+    expect((await invoke('PUT /feature-flags/prefixes', {
+      etag: registry.body.activeListEtag, body: { activePrefixes: ['llmo.'] },
+    })).status).equal(200);
+    const d = await definition({ description: 'Original flag description' });
+    const changed = await invoke('PATCH /feature-flags/flag/:name', {
+      params: flagParams(d), etag: d.etag, body: { description: 'Committed flag edit' },
+    });
+    expect(changed.status).equal(200);
+    const beforeNoop = rootState(d.flagId);
+    const noop = await invoke('PATCH /feature-flags/flag/:name', {
+      params: flagParams(d), etag: changed.body.etag, body: { description: 'Committed flag edit' },
+    });
+    expect(noop.status).equal(200);
+    expect(noop.body).deep.equal(changed.body);
+    expect((await invoke('PATCH /feature-flags/flag/:name', {
+      params: flagParams(d), etag: d.etag, body: { description: 'Rejected stale edit' },
+    })).status).equal(412);
+    expect(rootState(d.flagId)).deep.equal(beforeNoop);
+    const oldNamedPage = await invoke('GET /feature-flags/flag/:name/history', {
+      params: flagParams(d), query: '?limit=1',
+    });
+    expect(oldNamedPage.status).equal(200);
+    expect(oldNamedPage.body.nextCursor).a('string');
+    const removed = await invoke('DELETE /feature-flags/flag/:name', {
+      params: flagParams(d), etag: changed.body.etag,
+    });
+    expect(removed.status).equal(200);
+    expect(removed.body.nameReleased).equal(true);
+    expect((await invoke('GET /feature-flags/flag/:name/history', {
+      params: flagParams(d),
+    })).status).equal(404);
+    const idRoute = 'GET /feature-flags/id/:flagId/history';
+    const originalParams = { flagId: d.flagId };
+    const callsBefore = trace.length;
+    const retained = await invoke(idRoute, {
+      params: originalParams,
+      query: `?actor=${encodeURIComponent(SUBJECT)}&changedSince=0000-01-01t00:00:00.123456789%2B00`,
+    });
+    expect(trace.slice(callsBefore)).deep.equal(['listHistory']);
+    expect(retained.status).equal(200);
+    expect(retained.body.items).length(3);
+    expect(retained.body.items.map((e) => e.operation).sort()).deep.equal(['create', 'delete', 'edit']);
+    for (const event of retained.body.items) {
+      expect(event.flagId).equal(d.flagId);
+      expect(event).not.have.property('groupId');
+      expect(event.actor).deep.equal({ kind: 'human', subjectId: SUBJECT });
+      expect(event.at).a('string');
+      expect(event.change).have.keys('kind', 'before', 'after');
+    }
+    const editEvent = retained.body.items.find((e) => e.operation === 'edit');
+    expect(editEvent.change.before.description).equal('Original flag description');
+    expect(editEvent.change.after.description).equal('Committed flag edit');
+    expect(editEvent.beforeVersion).not.equal(editEvent.afterVersion);
+    const pages = [];
+    let cursor;
+    for (let index = 0; index < 3; index += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const next = await invoke(idRoute, {
+        params: originalParams,
+        query: `?limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+      });
+      expect(next.status).equal(200);
+      expect(next.body.items).length(1);
+      pages.push(next.body.items[0].eventId);
+      cursor = next.body.nextCursor;
+      expect(cursor === null).equal(index === 2);
+    }
+    expect(new Set(pages).size).equal(3);
+    expect(pages.sort()).deep.equal(retained.body.items.map((e) => e.eventId).sort());
+    const recreated = await definition({ name: d.name });
+    expect(recreated.flagId).not.equal(d.flagId);
+    const current = await invoke('GET /feature-flags/flag/:name/history', {
+      params: flagParams(recreated),
+    });
+    expect(current.status).equal(200);
+    expect(current.body.items).length(1);
+    expect(current.body.items[0]).include({ flagId: recreated.flagId, operation: 'create' });
+    expect((await invoke(idRoute, { params: originalParams })).body.items).length(3);
+    const beforeCursor = trace.length;
+    expect((await invoke('GET /feature-flags/flag/:name/history', {
+      params: flagParams(recreated),
+      query: `?limit=1&cursor=${encodeURIComponent(oldNamedPage.body.nextCursor)}`,
+    })).status).equal(400);
+    expect(trace.slice(beforeCursor)).deep.equal(['readDefinition']);
+    const originalPage = await invoke(idRoute, { params: originalParams, query: '?limit=1' });
+    expect((await invoke(idRoute, {
+      params: { flagId: recreated.flagId },
+      query: `?limit=1&cursor=${encodeURIComponent(originalPage.body.nextCursor)}`,
+    })).status).equal(400);
+    const deniedRoot = await invoke(idRoute, { params: { flagId: g.groupId } });
+    expect(deniedRoot.status).equal(200);
+    expect(deniedRoot.body).deep.equal({ items: [], nextCursor: null });
+    const wrongFlagActor = await invoke(idRoute, {
+      params: originalParams, query: '?actor=synthetic-unrelated-actor',
+    });
+    expect(wrongFlagActor.status).equal(200);
+    expect(wrongFlagActor.body).deep.equal({ items: [], nextCursor: null });
+    const afterFlagMax = native(`SELECT to_char(
+      (max(at) AT TIME ZONE 'UTC') + interval '1 microsecond',
+      'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+      FROM fflags.audit_events WHERE flag_id='${d.flagId}';`);
+    expect(afterFlagMax).match(/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$/);
+    expect(native(`SELECT '${afterFlagMax}'::timestamptz > max(at)
+      FROM fflags.audit_events WHERE flag_id='${d.flagId}';`)).equal('t');
+    const futureFlag = await invoke(idRoute, {
+      params: originalParams, query: `?changedSince=${encodeURIComponent(afterFlagMax)}`,
+    });
+    expect(futureFlag.status).equal(200);
+    expect(futureFlag.body).deep.equal({ items: [], nextCursor: null });
+    member = false;
+    const beforeDenied = trace.length;
+    expect((await invoke(idRoute, {
+      params: originalParams,
+      query: `?limit=1&cursor=${encodeURIComponent(originalPage.body.nextCursor)}`,
+    })).status).equal(403);
+    expect(trace.slice(beforeDenied)).deep.equal([]);
+    const ordinary = await fetch(url, {
+      headers: { authorization: `Bearer ${anonToken}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(ordinary.status).equal(200);
+    await ordinary.arrayBuffer();
+    const privateHistory = await fetch(`${url}/rpc/rpc_fflags_list_history`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+      headers: { authorization: `Bearer ${anonToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        p_request: {
+          contractVersion: '1', page: { limit: 1 }, filters: { flagId: d.flagId },
+        },
+      }),
+    });
+    const denial = await privateHistory.json();
+    measurements.privateHistoryDenial = { status: privateHistory.status, code: denial.code };
+    expect(denial.code).equal('42501');
+    expect([401, 403]).include(privateHistory.status);
+    expect(rootState(d.flagId).audit).equal(3);
+    expect(rootState(recreated.flagId).audit).equal(1);
   });
   it('10 denies valid ordinary JWT storage calls and nonmanagement API access without writes', async () => {
     const root = await fetch(url, {
