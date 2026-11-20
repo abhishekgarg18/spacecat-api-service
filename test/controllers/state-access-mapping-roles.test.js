@@ -497,6 +497,47 @@ describe('state mapping role validation and sync lifecycle', () => {
     expect(stubs.update.calledBefore(synchronize)).to.equal(true);
   });
 
+  it('admin upsert updates and syncs a federated recipient with an SSO-domain IMS ID', async () => {
+    const federatedId = 'E8213D675A3974260A495D83@worldbankgroup.org';
+    const [adminRole] = getProductRoles('LLMO');
+    const existing = { ...row, subject_id: federatedId };
+    const upgraded = { ...existing, granted_capabilities: adminRole.capabilities };
+    ctx.data.subjectId = federatedId;
+    ctx.data.grantedCapabilities = adminRole.capabilities;
+    stubs.create.resolves({ created: [], skipped: [{}] });
+    stubs.list.resolves([existing]);
+    stubs.update.resolves(upgraded);
+    ctx.dataAccess.services.postgrestClient.from = sandbox.stub().returns({
+      select: sandbox.stub().returnsThis(),
+      eq: sandbox.stub().returnsThis(),
+      maybeSingle: sandbox.stub().resolves({
+        data: { id: BRAND, status: 'active', semrush_sub_workspace_id: 'brand-workspace' }, error: null,
+      }),
+    });
+    ctx.dataAccess.Organization = {
+      findByImsOrgId: sandbox.stub().resolves({
+        getId: () => 'organization-id',
+        getSemrushWorkspaceId: () => 'parent-workspace',
+      }),
+    };
+    ctx.imsClient.getImsAdminProfile = sandbox.stub().resolves({ email: 'member@worldbankgroup.org' });
+    ctx.semrushRbacClient = {
+      getMemberRole: sandbox.stub().rejects(Object.assign(new Error('not a member'), { status: 404 })),
+      addMembers: sandbox.stub().resolves({ status: 201, data: null }),
+    };
+
+    const res = await ControllerWithRealSync(ctx).adminCreateMapping(ctx);
+
+    expect(res.status).to.equal(200);
+    expect(stubs.update.calledOnce).to.equal(true);
+    expect(ctx.imsClient.getImsAdminProfile.calledOnceWithExactly(federatedId)).to.equal(true);
+    expect(ctx.semrushRbacClient.addMembers.calledOnceWithExactly(
+      'brand-workspace',
+      ['member@worldbankgroup.org'],
+      adminRole.semrushRole,
+    )).to.equal(true);
+  });
+
   it('returns 404 when an admin upsert target is revoked before its update RPC', async () => {
     const [adminRole] = getProductRoles('LLMO');
     ctx.data.grantedCapabilities = ['llmo/can_view'];

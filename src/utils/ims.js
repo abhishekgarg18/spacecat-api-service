@@ -18,7 +18,14 @@
 // `...495fcd.e` for reference/trial orgs — plain emails and system markers stay rejected.
 // The hex run is bounded (16-40) to keep this security guard tight: it is the sole
 // gate preventing arbitrary stored values from reaching getImsAdminProfile.
-export const IMS_ID_RE = /^[A-Za-z0-9]+@(AdobeID|AdobeOrg|Email|AdobeServices|[0-9a-fA-F]{16,40}(?:\.[a-z])?)$/;
+// Federated (enterprise SSO) users carry a domain auth source, e.g.
+// `E8213D675A3974260A495D83@worldbankgroup.org`. That form is accepted only when the
+// ident is exactly a 24-char uppercase hex IMS GUID and the domain is lowercase LDH
+// labels with an alphabetic TLD, so ordinary email addresses stay rejected and no
+// form-body metacharacters (`&`, `=`, `%`, `+`) can reach the IMS client. A domain
+// starting with a 16+ hex label is excluded so a malformed hex-org suffix such as
+// `...495fcd.ee` cannot slip through as a "domain".
+export const IMS_ID_RE = /^(?:[A-Za-z0-9]+@(?:AdobeID|AdobeOrg|Email|AdobeServices|[0-9a-fA-F]{16,40}(?:\.[a-z])?)|[0-9A-F]{24}@(?![0-9a-f]{16,}\.)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/;
 
 // Known internal/demo IMS orgs used to classify OAE opt-in requests.
 // Keep workflow policy in callers; membership is not an authorization grant.

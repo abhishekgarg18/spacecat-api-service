@@ -445,6 +445,13 @@ describe('direct brand Semrush role synchronization', () => {
     expect(JSON.stringify(ctx.log.warn.args)).not.to.include('member@example.com');
   });
 
+  it('synchronizes federated recipients whose auth source is an SSO domain', async () => {
+    row.subject_id = 'E8213D675A3974260A495D83@worldbankgroup.org';
+    await (await prepare(ctx, row))();
+    expect(ctx.imsClient.getImsAdminProfile.calledOnceWithExactly(row.subject_id)).to.equal(true);
+    expect(client.addMembers.calledOnceWithExactly('brand-workspace', ['member@example.com'], 'role/workspace/viewer')).to.equal(true);
+  });
+
   it('rejects non-canonical stored recipient IDs before profile lookup', async () => {
     row.subject_id = 'member@example.com';
     await expect(prepare(ctx, row)).to.be.rejectedWith('canonical IMS ID');

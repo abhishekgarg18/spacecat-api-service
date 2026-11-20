@@ -11,7 +11,7 @@
  */
 
 import { expect } from 'chai';
-import { isKnownInternalImsOrg } from '../../src/utils/ims.js';
+import { IMS_ID_RE, isKnownInternalImsOrg } from '../../src/utils/ims.js';
 
 describe('isKnownInternalImsOrg', () => {
   it('recognizes the existing internal and demo IMS orgs', () => {
@@ -87,5 +87,45 @@ describe('isKnownInternalImsOrg', () => {
       .forEach((value) => {
         expect(isKnownInternalImsOrg(value)).to.equal(false);
       });
+  });
+});
+
+describe('IMS_ID_RE', () => {
+  it('accepts named, hex-org and federated (domain) auth sources', () => {
+    [
+      'ABC123@AdobeID',
+      '908936ED5D35CC220A495CD4@AdobeOrg',
+      'ABC123@4C1A2B3D5E6F70810A495FCD.e',
+      'E8213D675A3974260A495D83@worldbankgroup.org',
+      '9D542A6163CEAA810A495CE5@worldbank.org',
+      'A6087DAB594834050A495E91@worldbankgroup.org',
+      'A6087DAB594834050A495E91@corp.example-sso.co.uk',
+      'A6087DAB594834050A495E91@example.ee',
+    ].forEach((id) => {
+      expect(IMS_ID_RE.test(id), id).to.equal(true);
+    });
+  });
+
+  it('rejects emails, legacy aliases and malformed federated IDs', () => {
+    [
+      'member@example.com',
+      'legacy-user@AdobeID',
+      'E8213D675A3974260A495D8@worldbankgroup.org',
+      'E8213D675A3974260A495D831@worldbankgroup.org',
+      'e8213d675a3974260a495d83@worldbankgroup.org',
+      'G8213D675A3974260A495D83@worldbankgroup.org',
+      'E8213D675A3974260A495D83@worldbankgroup',
+      'E8213D675A3974260A495D83@WorldBankGroup.org',
+      'E8213D675A3974260A495D83@-worldbank.org',
+      'E8213D675A3974260A495D83@worldbank.org&client_id=x',
+      'E8213D675A3974260A495D83@world%26bank.org',
+      'E8213D675A3974260A495D83@world_bank.org',
+      'E8213D675A3974260A495D83@worldbank.org ',
+      'E8213D675A3974260A495D83@worldbank.123',
+      'E8213D675A3974260A495D83@@worldbank.org',
+      'E8213D675A3974260A495D83@41a2251964070a8d495fcd.ee',
+    ].forEach((id) => {
+      expect(IMS_ID_RE.test(id), id).to.equal(false);
+    });
   });
 });
