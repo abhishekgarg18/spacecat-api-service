@@ -1,3 +1,15 @@
+# [1.988.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.987.2...v1.988.0) (2026-11-20)
+
+
+### Bug Fixes
+
+* accept UUIDv7 brand IDs in Product Analysis ([#588](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/588)) ([a9d872f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a9d872fe1f56b500da9059e062aac931efd61beb)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
+
+### Features
+
+* **serenity:** sub-national markets read side and live geography (LLMO-10149) ([#599](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/599)) ([41410ef](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/41410efcebf9b45595feb631f87b4fc9a328795f)), closes [Hi#level](https://github.com/Hi/issues/level) [throu#API](https://github.com/throu/issues/API)
+
 ## [1.987.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.987.1...v1.987.2) (2026-11-20)
 
 
