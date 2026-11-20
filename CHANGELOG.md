@@ -1,3 +1,20 @@
+# [1.987.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.986.0...v1.987.0) (2026-11-20)
+
+
+### Bug Fixes
+
+* **llmo:** accept federated SSO-domain IMS user IDs in IMS_ID_RE ([#596](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/596)) ([c852146](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c8521465e88c4f7ff0f9adf6b38906f8b7165409)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
+
+### Features
+
+* **abv:** sign the onboarding self-invoke and pin it to the published version ([#592](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/592)) ([dea48d3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/dea48d34f7f2269287021d278f71ba5a12da7226)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Performance Improvements
+
+* **geo-experiment-report:** download only reachable Brand Presence runs ([#597](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/597)) ([69e48cc](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/69e48cc53a114fc2fd6b2b3718ba5dc37778a0fa)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.986.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.985.0...v1.986.0) (2026-11-20)
 
 
