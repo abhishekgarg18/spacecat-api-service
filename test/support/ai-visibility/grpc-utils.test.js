@@ -26,6 +26,7 @@ import {
   TOPIC_OPPORTUNITY_PROMPTS_MAX_PAGES,
   num,
   brandTarget,
+  resolveGapCompetitors,
   resolveSearchType,
   normalizeAiVisibilityTarget,
   parseLimitOffset,
@@ -369,6 +370,46 @@ describe('grpc-utils', () => {
     });
     it('returns empty target for invalid input', () => {
       expect(brandTarget('a b.com')).to.deep.equal({ domain: '', name: '' });
+    });
+  });
+
+  describe('resolveGapCompetitors', () => {
+    it('maps explicit competitors through brandTarget', () => {
+      expect(resolveGapCompetitors(['Rival.com', 'other.com'], 'chevrolet.com/performance-parts'))
+        .to.deep.equal([
+          { domain: 'rival.com', name: 'rival.com' },
+          { domain: 'other.com', name: 'other.com' },
+        ]);
+    });
+    it('falls back to the target itself for a host-only target', () => {
+      expect(resolveGapCompetitors([], 'chevrolet.com'))
+        .to.deep.equal([{ domain: 'chevrolet.com', name: 'chevrolet.com' }]);
+    });
+    it('keeps a subdomain host in the self-comparison fallback', () => {
+      expect(resolveGapCompetitors([], 'quickbooks.intuit.com'))
+        .to.deep.equal([{ domain: 'quickbooks.intuit.com', name: 'quickbooks.intuit.com' }]);
+    });
+    it('strips the path from a subfolder target in the self-comparison fallback (LLMO-9773)', () => {
+      expect(resolveGapCompetitors([], 'chevrolet.com/performance-parts'))
+        .to.deep.equal([{ domain: 'chevrolet.com', name: 'chevrolet.com' }]);
+      expect(resolveGapCompetitors([], 'coca-cola.com/US/en/brands/smartwater'))
+        .to.deep.equal([{ domain: 'coca-cola.com', name: 'coca-cola.com' }]);
+    });
+    it('honours scope=site-only (www stripped) in the fallback', () => {
+      expect(resolveGapCompetitors([], 'www.example.com', new URLSearchParams('scope=site-only')))
+        .to.deep.equal([{ domain: 'example.com', name: 'example.com' }]);
+    });
+    it('returns no competitors for a subfolder target when allowEmpty is set', () => {
+      expect(resolveGapCompetitors([], 'chevrolet.com/performance-parts', undefined, { allowEmpty: true }))
+        .to.deep.equal([]);
+    });
+    it('keeps the self competitor for a host-only target even when allowEmpty is set', () => {
+      expect(resolveGapCompetitors([], 'chevrolet.com', undefined, { allowEmpty: true }))
+        .to.deep.equal([{ domain: 'chevrolet.com', name: 'chevrolet.com' }]);
+    });
+    it('passes explicit competitors through when allowEmpty is set', () => {
+      expect(resolveGapCompetitors(['ford.com'], 'chevrolet.com/performance-parts', undefined, { allowEmpty: true }))
+        .to.deep.equal([{ domain: 'ford.com', name: 'ford.com' }]);
     });
   });
 

@@ -336,6 +336,40 @@ export function brandTarget(domain, sp) {
 }
 
 /**
+ * Competitor list for the gap endpoints (gap-prompts, gap-source-domains and their
+ * totals/export variants). Explicit competitors pass through {@link brandTarget}
+ * unchanged. With none, the target is compared against itself, which Cited Sources relies
+ * on. Semrush accepts a path on `target` (SUBFOLDER) but rejects one on a competitor
+ * (`Invalid competitor domain ... invalid according to IDNA rules`), so that
+ * self-comparison competitor is reduced to the target's host (LLMO-9773).
+ *
+ * Semrush computes per-row `promptsCount`/`sourcesCount` over target + competitors, so a
+ * host competitor reports parent-domain figures for a subfolder target. RPCs that accept
+ * an empty competitor list (gap-source-domains list/export) pass `allowEmpty` so a
+ * subfolder target with no explicit competitors is sent with none, keeping those figures
+ * and the PROMPTS_COUNT sort scoped to the subfolder. The totals and gap-prompts RPCs
+ * reject an empty list (`competitors: value is required`) and keep the host fallback;
+ * their per-kind counts are target-scoped either way.
+ *
+ * @param {string[]} competitorDomains explicit competitors from
+ *   {@link parseCompetitorDomainsList}
+ * @param {string} domain normalized target `host[/path]`
+ * @param {URLSearchParams} [sp] request params (forwards the optional `scope`)
+ * @param {{ allowEmpty?: boolean }} [options]
+ * @returns {{ domain: string, name: string }[]}
+ */
+export function resolveGapCompetitors(competitorDomains, domain, sp, { allowEmpty = false } = {}) {
+  if (competitorDomains.length > 0) {
+    return competitorDomains.map((competitorDomain) => brandTarget(competitorDomain));
+  }
+  const [host, ...path] = brandTarget(domain, sp).domain.split('/');
+  if (allowEmpty && path.length > 0) {
+    return [];
+  }
+  return [{ domain: host, name: host }];
+}
+
+/**
  * Resolve the Semrush `search_type` for a target. Precedence:
  *  - a non-empty path (`nba.com/kings`) → SUBFOLDER (scope to that path and everything
  *    under it; the whole path is preserved in the target string);

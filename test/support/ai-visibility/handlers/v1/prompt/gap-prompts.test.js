@@ -86,4 +86,30 @@ describe('AI Visibility – v1 gap-prompts search_type (LLMO-7082)', () => {
       expect(clients.promptClient.gapPromptsExport.firstCall.args[0].request.searchType).to.equal(SEARCH_TYPE_ENUM.SUBDOMAIN);
     });
   });
+
+  describe('subfolder target with no explicit competitors (LLMO-9773)', () => {
+    const SUBFOLDER_NO_COMPETITORS = 'domain=chevrolet.com/performance-parts';
+
+    function assertScoped(request) {
+      expect(request.searchType).to.equal(SEARCH_TYPE_ENUM.SUBFOLDER);
+      expect(request.target.domain).to.equal('chevrolet.com/performance-parts');
+      expect(request.competitors.map(({ domain }) => domain)).to.deep.equal(['chevrolet.com']);
+    }
+
+    it('sends a host-only self competitor on the list and totals requests', async () => {
+      await handleGapPrompts(sp(SUBFOLDER_NO_COMPETITORS), clients);
+      assertScoped(clients.promptClient.gapPrompts.firstCall.args[0]);
+      assertScoped(clients.promptClient.gapPromptsTotals.firstCall.args[0]);
+    });
+
+    it('sends a host-only self competitor on the totals request', async () => {
+      await handleGapPromptsTotals(sp(SUBFOLDER_NO_COMPETITORS), clients);
+      assertScoped(clients.promptClient.gapPromptsTotals.firstCall.args[0]);
+    });
+
+    it('sends a host-only self competitor on the nested export request', async () => {
+      await handleGapPromptsExport(sp(SUBFOLDER_NO_COMPETITORS), clients);
+      assertScoped(clients.promptClient.gapPromptsExport.firstCall.args[0].request);
+    });
+  });
 });

@@ -27,6 +27,7 @@ import {
   resolveSearchType,
   engineToLlm,
   brandTarget,
+  resolveGapCompetitors,
   parseCompetitorDomainsList,
   responseFromGrpcError,
   PROTO_FROM_JSON,
@@ -46,9 +47,7 @@ export async function handleGapSourceDomainsTotals(sp, clients) {
   }
   const searchType = resolveSearchType(domain, sp);
   const competitorDomains = parseCompetitorDomainsList(sp);
-  const competitors = competitorDomains.length > 0
-    ? competitorDomains.map((competitorDomain) => brandTarget(competitorDomain))
-    : [brandTarget(domain, sp)];
+  const competitors = resolveGapCompetitors(competitorDomains, domain, sp);
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const country = resolveCountry(sp) || COUNTRY_ENUM.WORLDWIDE;
   const date = sp.get('date');
