@@ -2076,6 +2076,30 @@ describe('createElementsService', () => {
       });
     });
 
+    [undefined, 'day'].forEach((granularity) => {
+      it(`getMarketTrackingTrends drops alias-named citation legends but keeps competitors (${granularity || 'legacy'})`, async () => {
+        transport.fetchElement.callsFake(async (workspaceId, elementId) => ({
+          blocks: {
+            lines: elementId === ELEMENT_IDS.TRENDS_MV
+              ? [{ legend: 'Brand', x: '2026-09-06', y__mentions: 900 }]
+              : [
+                { legend: 'OldBrand', x: '2026-09-06', y__mentions: 500 },
+                { legend: 'ACME', x: '2026-09-06', y__mentions: 300 },
+              ],
+          },
+        }));
+        const result = await service.getMarketTrackingTrends('ws-1', {
+          ...range,
+          granularity,
+          brandName: 'Brand',
+          brandAliases: ['OldBrand', 'Acme'],
+          competitorNames: ['Acme'],
+        });
+        const [point] = granularity ? result.trends : result.weeklyTrends;
+        expect(point.competitors.map((c) => c.name)).to.deep.equal(['ACME']);
+      });
+    });
+
     it('getMarketTrackingTrends returns exactly { granularity, trends, point meta } for any explicit granularity', async () => {
       transport.fetchElement.callsFake(async (workspaceId, elementId) => ({
         blocks: {

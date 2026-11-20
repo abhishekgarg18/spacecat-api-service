@@ -1670,6 +1670,35 @@ export function normalizeBrandAliases(brandAliases) {
 }
 
 /**
+ * The brand's aliases after a rename, with the previous name added so it stays visible
+ * and removable in brand configuration. Unchanged when the previous name is blank, equals
+ * the new name, is already an alias, or was an alias that this same edit removed.
+ *
+ * @param {Array<{name: string, regions?: string[]}>} aliases - the aliases being saved.
+ * @param {string|undefined} previousName - the brand's name before the rename.
+ * @param {string} newName - the brand's new name.
+ * @param {Array<{name: string, regions?: string[]}>} [removedFrom] - the stored aliases
+ *   this edit replaces; a previous name dropped from them is a removal, not re-added.
+ * @returns {Array<{name: string, regions?: string[]}>}
+ */
+export function withPreviousNameAlias(aliases, previousName, newName, removedFrom = []) {
+  const list = Array.isArray(aliases) ? aliases : [];
+  if (!hasText(previousName)) {
+    return list;
+  }
+  const name = previousName.trim();
+  const key = name.toLowerCase();
+  const hasKey = (items) => (items || []).some((a) => {
+    const aliasName = typeof a === 'string' ? a : a?.name;
+    return hasText(aliasName) && aliasName.trim().toLowerCase() === key;
+  });
+  if (key === String(newName ?? '').trim().toLowerCase() || hasKey(list) || hasKey(removedFrom)) {
+    return list;
+  }
+  return [...list, { name, regions: [] }];
+}
+
+/**
  * Syncs aliases for a brand to the brand_aliases table.
  *
  * `brandAliases` being `undefined` or `null` means the caller never touched
@@ -1689,6 +1718,28 @@ async function syncAliases(brandId, organizationId, brandAliases, postgrestClien
   }));
   await replaceChildRows('brand_aliases', brandId, rows, 'brand_id,alias', postgrestClient);
   return mapBrandAliasesToV2(canonicalRows);
+}
+
+/**
+ * Adds one alias to a brand without replacing its other aliases, so an alias saved by a
+ * concurrent edit survives. Returns the brand's aliases after the insert.
+ */
+async function appendAlias(brandId, organizationId, alias, postgrestClient, updatedBy) {
+  const [row] = normalizeBrandAliases([alias]);
+  const { error } = await postgrestClient
+    .from('brand_aliases')
+    .upsert([{
+      alias: row.name,
+      regions: row.regions,
+      organization_id: organizationId,
+      brand_id: brandId,
+      updated_by: updatedBy,
+    }], { onConflict: 'brand_id,alias', ignoreDuplicates: true });
+  if (error) {
+    throw new Error(`Failed to add brand alias: ${error.message}`);
+  }
+  // eslint-disable-next-line no-use-before-define
+  return getBrandAliases(brandId, postgrestClient);
 }
 
 /**
@@ -3880,6 +3931,9 @@ export async function upsertBrand({
  * @param {object} [params.log] - Logger (defaults to console).
  * @param {string} [params.environment] - Trusted backend environment.
  * @param {object} [params.admission] - Authoritative pre-vendor snapshot.
+ * @param {{name: string, regions?: string[]}} [params.appendBrandAlias] - an alias to add
+ *   alongside the stored ones when `updates.brandAliases` is omitted or null, without
+ *   replacing them.
  * @param {Function} [params.onParentWritten] - Called once the brand row is stored.
  * @returns {Promise<object|null>} Updated brand or null if not found
  */
@@ -3892,6 +3946,7 @@ export async function updateBrand({
   log = console,
   environment,
   admission,
+  appendBrandAlias,
   onParentWritten,
 }) {
   if (!postgrestClient?.from) {
@@ -4230,7 +4285,9 @@ export async function updateBrand({
     return conflictError;
   };
   const childWrites = [
-    syncAliases(brandId, organizationId, updates.brandAliases, postgrestClient, updatedBy),
+    appendBrandAlias && !Array.isArray(updates.brandAliases)
+      ? appendAlias(brandId, organizationId, appendBrandAlias, postgrestClient, updatedBy)
+      : syncAliases(brandId, organizationId, updates.brandAliases, postgrestClient, updatedBy),
     // eslint-disable-next-line max-len
     reconcileCompetitors(brandId, organizationId, updates.competitors, data.competitors, postgrestClient, updatedBy, () => { competitorCommitted = true; })
       .catch((syncError) => { throw attachCompetitorRecovery(syncError); }),

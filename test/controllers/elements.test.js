@@ -240,6 +240,8 @@ async function readBody(response) {
 
 describe('ElementsController', () => {
   let getBrandIdentityStub;
+  let getBrandAliasesStub;
+  let getBrandCompetitorsStub;
   let resolveBrandWorkspaceStub;
   let isSerenityActiveForBrandStub;
   let accessControlHasAccessStub;
@@ -290,6 +292,8 @@ describe('ElementsController', () => {
       },
       '../../src/support/brands-storage.js': {
         getBrandIdentity: (...args) => getBrandIdentityStub(...args),
+        getBrandAliases: (...args) => getBrandAliasesStub(...args),
+        getBrandCompetitors: (...args) => getBrandCompetitorsStub(...args),
       },
       '../../src/support/state-access-mapping-utils.js': {
         listViewableResourceIds: (...args) => listViewableResourceIdsStub(...args),
@@ -363,6 +367,8 @@ describe('ElementsController', () => {
     listViewableResourceIdsStub = sandbox.stub().resolves(new Set([BRAND_ID]));
 
     getBrandIdentityStub = sandbox.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+    getBrandAliasesStub = sandbox.stub().resolves([]);
+    getBrandCompetitorsStub = sandbox.stub().resolves([]);
 
     serviceStub = {
       getUrlInspectorFilterDimensions: sandbox.stub().resolves(URL_INSPECTOR_RESULT),
@@ -4210,6 +4216,35 @@ describe('ElementsController', () => {
         const badRes = await ElementsController(bad, fakeLog(), ENV).getMarketTrackingTrends(bad);
         expect(badRes.status).to.equal(400);
         expect(serviceStub.getMarketTrackingTrends.calledOnce).to.equal(true);
+      });
+
+      it('market-tracking-trends forwards the brand aliases and competitor names and aliases', async () => {
+        getBrandAliasesStub.resolves([{ name: 'AIR', regions: [] }, { name: 'Fox', regions: ['us'] }]);
+        getBrandCompetitorsStub.resolves([
+          { name: 'Rival', aliases: ['Air'] },
+          { name: 'Other', aliases: [] },
+        ]);
+        const ctx = bpCtx('market-tracking-trends', '?startDate=2026-09-03&endDate=2026-10-02');
+        await ElementsController(ctx, fakeLog(), ENV).getMarketTrackingTrends(ctx);
+        expect(getBrandAliasesStub.firstCall.args[0]).to.equal(BRAND_ID);
+        expect(getBrandCompetitorsStub.firstCall.args[0]).to.equal(BRAND_ID);
+        expect(serviceStub.getMarketTrackingTrends.firstCall.args[1]).to.deep.include({
+          brandAliases: ['AIR', 'Fox'],
+          competitorNames: ['Rival', 'Air', 'Other'],
+        });
+      });
+
+      it('market-tracking-trends keeps alias legends listed when the brand lookups fail', async () => {
+        getBrandCompetitorsStub.rejects(new Error('db down'));
+        const log = fakeLog();
+        const ctx = bpCtx('market-tracking-trends', '?startDate=2026-09-03&endDate=2026-10-02');
+        const response = await ElementsController(ctx, log, ENV).getMarketTrackingTrends(ctx);
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getMarketTrackingTrends.firstCall.args[1]).to.deep.include({
+          brandAliases: [],
+          competitorNames: [],
+        });
+        expect(log.warn).to.have.been.calledWithMatch('alias legends stay listed: db down');
       });
 
       it('market-tracking-trends forwards an explicit day granularity', async () => {

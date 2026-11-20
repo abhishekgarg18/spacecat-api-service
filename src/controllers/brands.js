@@ -126,6 +126,7 @@ import {
   getBrandCompetitorRecoveryState,
   getBrandAliases,
   normalizeBrandAliases,
+  withPreviousNameAlias,
   readSerenityFlagScopes,
   setBrandPromptPreferences,
   prefillBrandContext,
@@ -4311,7 +4312,10 @@ function BrandsController(ctx, log, env) {
 
   const updateBrandForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
-    const updates = withoutReviewCandidates(context.data || {}, { preserveCompetitors: true });
+    const {
+      keepPreviousNameAsAlias, ...updates
+    } = withoutReviewCandidates(context.data || {}, { preserveCompetitors: true });
+    const keepPreviousName = keepPreviousNameAsAlias !== false;
     let bindingPreparation = null;
     let postgrestClient;
 
@@ -4324,6 +4328,9 @@ function BrandsController(ctx, log, env) {
       }
       if (!hasText(brandId)) {
         return badRequest('Brand ID required');
+      }
+      if (keepPreviousNameAsAlias !== undefined && typeof keepPreviousNameAsAlias !== 'boolean') {
+        return badRequest('keepPreviousNameAsAlias must be true or false');
       }
       const invalidGuidance = validateBrandGuidanceFields(updates)
         || validateBrandContextStatus(updates)
@@ -4428,6 +4435,11 @@ function BrandsController(ctx, log, env) {
       const oldAliases = aliasesTouched
         ? await getBrandAliases(brandUuid, postgrestClient)
         : [];
+      const previousName = hasText(updates.name)
+        ? (await getBrandById(spaceCatId, brandUuid, postgrestClient))?.name
+        : undefined;
+      const nameChanged = hasText(updates.name)
+        && updates.name.trim() !== (previousName ?? '').trim();
 
       // Per-brand serenity rollout gate. An edit that changes URL sources /
       // competitors / aliases re-syncs onto the brand's Semrush projects (the
@@ -4446,7 +4458,7 @@ function BrandsController(ctx, log, env) {
       const urlsTouched = updates.urls !== undefined
         || updates.socialAccounts !== undefined
         || updates.earnedContent !== undefined;
-      const touchesSemrushSync = urlsTouched || competitorsTouched || aliasesTouched;
+      const touchesSemrushSync = urlsTouched || competitorsTouched || aliasesTouched || nameChanged;
       const aliasPlanningEnabled = aliasesTouched && updates.brandAliases !== null
         && isAliasReconciliationPlanEnabled(context)
         && brandClassificationRevision({
@@ -4466,7 +4478,31 @@ function BrandsController(ctx, log, env) {
             if (urlsTouched || competitorsTouched) {
               return badRequest('Save URL, social, earned-content and competitor edits separately from alias reconciliation planning');
             }
+            if (nameChanged) {
+              return badRequest('Save a brand rename separately from alias reconciliation planning');
+            }
             validateAliasReconciliationPlan(context);
+          }
+        }
+      }
+
+      let appendBrandAlias;
+      if (keepPreviousName && nameChanged) {
+        if (Array.isArray(updates.brandAliases)) {
+          const withPreviousName = withPreviousNameAlias(
+            updates.brandAliases,
+            previousName,
+            updates.name,
+            oldAliases,
+          );
+          if (withPreviousName.length !== (updates.brandAliases || []).length) {
+            updates.brandAliases = withPreviousName;
+          }
+        } else {
+          const storedAliases = await getBrandAliases(brandUuid, postgrestClient);
+          const withPreviousName = withPreviousNameAlias(storedAliases, previousName, updates.name);
+          if (withPreviousName.length !== storedAliases.length) {
+            appendBrandAlias = withPreviousName.at(-1);
           }
         }
       }
@@ -4789,7 +4825,7 @@ function BrandsController(ctx, log, env) {
       const sectionEdits = await trackSectionEdits(context, {
         organizationId: spaceCatId,
         brandId: brandUuid,
-        keys: sectionKeysForBody(updates),
+        keys: [...sectionKeysForBody(updates), ...(appendBrandAlias ? ['brandAliases'] : [])],
         postgrestClient,
       });
 
@@ -4800,6 +4836,7 @@ function BrandsController(ctx, log, env) {
           organizationId: spaceCatId,
           brandId: brandUuid,
           updates,
+          appendBrandAlias,
           postgrestClient,
           updatedBy,
           log,
@@ -4893,7 +4930,7 @@ function BrandsController(ctx, log, env) {
       // touched fields, and it rejects an inactive brand outright with 403
       // whenever a sub-workspace is bound. Repeating the check here would guard a
       // state that cannot be reached.
-      if ((urlsTouched || competitorsTouched || aliasesTouched)
+      if ((urlsTouched || competitorsTouched || aliasesTouched || nameChanged)
         && hasText(updated.semrushSubWorkspaceId)) {
         if (aliasPlanningEnabled) {
           try {
@@ -4996,7 +5033,8 @@ function BrandsController(ctx, log, env) {
             );
             rejectedAliases.push(...(competitorResult?.rejected ?? []));
           }
-          if (aliasesTouched) {
+          if (aliasesTouched || nameChanged) {
+            const aliasesBeforeEdit = aliasesTouched ? oldAliases : updated.brandAliases;
             const aliasResult = await syncBrandAliasesAcrossMarkets(
               transport,
               updated.brandAliases,
@@ -5005,8 +5043,11 @@ function BrandsController(ctx, log, env) {
               log,
               {
                 prefetchedProjects: sharedProjects,
-                previousAliases: oldAliases,
+                previousAliases: aliasesBeforeEdit,
                 pendingProjects,
+                renameBenchmark: nameChanged,
+                keepPreviousNames: keepPreviousName,
+                previousName: nameChanged ? previousName : undefined,
               },
             );
             rejectedAliases.push(...(aliasResult?.rejected ?? []));
@@ -5034,6 +5075,7 @@ function BrandsController(ctx, log, env) {
             urlsTouched,
             competitorsTouched,
             aliasesTouched,
+            nameChanged,
             status: syncError?.status,
             message: syncError?.message,
             stack: syncError?.stack,

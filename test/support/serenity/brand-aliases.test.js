@@ -118,11 +118,19 @@ describe('brand-aliases helpers', () => {
       );
       transport.publishProject.rejects(new SerenityTransportError(409, 'running'));
       transport.getPublishStatus = sandbox.stub().resolves({ status: 'running' });
-      const error = await syncBrandAliasesAcrossMarkets(transport, [{ name: 'Acme' }], 'Brand', WS)
-        .catch((e) => e);
+      const error = await syncBrandAliasesAcrossMarkets(
+        transport,
+        [{ name: 'Acme' }],
+        'Brand',
+        WS,
+        undefined,
+        { publishSettle: { firstCheckMs: 0, intervalMs: 0, checks: 3 } },
+      ).catch((e) => e);
       expect(error).to.include({ status: 409, code: 'publishPending' });
       expect(transport.updateProject).to.have.been.calledOnce;
       expect(transport.publishProject).to.have.been.calledOnce;
+      const conflictProbeAndSettleChecks = 1 + 3;
+      expect(transport.getPublishStatus).to.have.callCount(conflictProbeAndSettleChecks);
     });
 
     it('stages the second market even when the first publish conflicts', async () => {
@@ -133,8 +141,14 @@ describe('brand-aliases helpers', () => {
       const transport = makeTransport(projects, { 'p-us': [own], 'p-de': [own] });
       transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
       transport.getPublishStatus = sandbox.stub().resolves({ status: 'running' });
-      const error = await syncBrandAliasesAcrossMarkets(transport, [{ name: 'Acme' }], 'Brand', WS)
-        .catch((e) => e);
+      const error = await syncBrandAliasesAcrossMarkets(
+        transport,
+        [{ name: 'Acme' }],
+        'Brand',
+        WS,
+        undefined,
+        { publishSettle: { firstCheckMs: 0, intervalMs: 0, checks: 1 } },
+      ).catch((e) => e);
       expect(error).to.include({ status: 409, code: 'publishPending' });
       expect(transport.updateProject.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
       expect(transport.publishProject.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
@@ -429,6 +443,230 @@ describe('brand-aliases helpers', () => {
       });
     });
 
+    it('renames the own-brand benchmark on an explicit rename, keeping its domain and old names as aliases', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us', { brandNames: ['Brand'] })],
+        {
+          'p-us': [{
+            id: 'own', main_brand: true, brand_name: 'Existing Brand', domain: 'existing.com', brand_aliases: [],
+          }],
+        },
+      );
+
+      await syncBrandAliasesAcrossMarkets(transport, [{ name: 'Acme', regions: [] }], 'Brand', WS, undefined, {
+        renameBenchmark: true, keepPreviousNames: true, previousName: 'Old Brand',
+      });
+
+      expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
+        brand_name: 'Brand',
+        domain: 'existing.com',
+        primary_url: 'existing.com',
+        brand_aliases: ['brand', 'acme', 'existing brand', 'old brand'],
+      });
+    });
+
+    it('removes the old names from the benchmark on a rename that does not keep them', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us', { brandNames: ['Old Brand', 'Acme'] })],
+        {
+          'p-us': [{
+            id: 'own',
+            main_brand: true,
+            brand_name: 'Existing Brand',
+            domain: 'existing.com',
+            brand_aliases: ['existing brand', 'old brand', 'acme', 'enriched'],
+          }],
+        },
+      );
+
+      await syncBrandAliasesAcrossMarkets(transport, [{ name: 'Acme', regions: [] }], 'Brand', WS, undefined, {
+        renameBenchmark: true, previousName: 'Old Brand',
+      });
+
+      expect(transport.updateProject).to.have.been.calledOnceWith(WS, 'p-us', {
+        type: 'ai',
+        brand_name_display: 'Brand',
+        brand_names: ['Brand', 'Acme'],
+      });
+      expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
+        brand_name: 'Brand',
+        domain: 'existing.com',
+        primary_url: 'existing.com',
+        brand_aliases: ['acme', 'enriched', 'brand'],
+      });
+    });
+
+    it('keeps an old name that is still one of the brand aliases on a rename that does not keep old names', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us', { brandNames: ['Old Brand'] })],
+        {
+          'p-us': [{
+            id: 'own', main_brand: true, brand_name: 'Old Brand', domain: 'old.com', brand_aliases: ['old brand'],
+          }],
+        },
+      );
+
+      await syncBrandAliasesAcrossMarkets(transport, [{ name: 'Old Brand', regions: [] }], 'Brand', WS, undefined, {
+        renameBenchmark: true, previousName: 'Old Brand',
+      });
+
+      expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
+        brand_name: 'Brand',
+        domain: 'old.com',
+        primary_url: 'old.com',
+        brand_aliases: ['old brand', 'brand'],
+      });
+    });
+
+    it('updates the project display name on a rename even when the tracked names do not change', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us', { brandNames: ['Brand', 'Acme'] })],
+        {
+          'p-us': [{
+            id: 'own', main_brand: true, brand_name: 'Brand', domain: 'brand.com', brand_aliases: ['brand', 'acme'],
+          }],
+        },
+      );
+      const aliases = [{ name: 'Acme', regions: [] }, { name: 'Brand', regions: [] }];
+
+      const result = await syncBrandAliasesAcrossMarkets(transport, aliases, 'Acme', WS, undefined, {
+        renameBenchmark: true, previousName: 'Brand',
+      });
+
+      expect(transport.updateProject).to.have.been.calledOnceWith(WS, 'p-us', {
+        type: 'ai',
+        brand_name_display: 'Acme',
+        brand_names: ['Acme', 'Brand'],
+      });
+      expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
+        brand_name: 'Acme',
+        domain: 'brand.com',
+        primary_url: 'brand.com',
+        brand_aliases: ['brand', 'acme'],
+      });
+      expect(result).to.include({ projectsUpdated: 1, benchmarksUpdated: 1 });
+    });
+
+    it('does not keep an old name on rename when another benchmark owns it or the edit removed it', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us', { brandNames: ['Brand', 'Old Brand'] })],
+        {
+          'p-us': [
+            {
+              id: 'own', main_brand: true, brand_name: 'Existing Brand', domain: 'existing.com', brand_aliases: [],
+            },
+            {
+              id: 'rival', main_brand: false, domain: 'rival.com', brand_name: 'Rival', brand_aliases: ['existing brand'],
+            },
+          ],
+        },
+      );
+
+      await syncBrandAliasesAcrossMarkets(transport, [], 'Brand', WS, undefined, {
+        renameBenchmark: true,
+        keepPreviousNames: true,
+        previousName: 'Old Brand',
+        previousAliases: [{ name: 'Old Brand', regions: [] }],
+      });
+
+      expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
+        brand_name: 'Brand',
+        domain: 'existing.com',
+        primary_url: 'existing.com',
+        brand_aliases: ['brand'],
+      });
+    });
+
+    it('keeps the display name on the benchmark when the edit removes an alias spelled the same', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us', { brandNames: ['Brand', 'Extra'] })],
+        {
+          'p-us': [{
+            id: 'own', main_brand: true, brand_name: 'Brand', domain: 'brand.com', brand_aliases: ['brand', 'extra'],
+          }],
+        },
+      );
+
+      await syncBrandAliasesAcrossMarkets(transport, [], 'Brand', WS, undefined, {
+        previousAliases: [{ name: 'Brand', regions: [] }, { name: 'Extra', regions: [] }],
+      });
+
+      expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
+        brand_name: 'Brand',
+        domain: 'brand.com',
+        primary_url: 'brand.com',
+        brand_aliases: ['brand'],
+      });
+    });
+
+    it('renames a stale own-brand benchmark (Foxchase still named "AIR") on an explicit rename even when no alias drifts', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us', { brandNames: ['Foxchase'] })],
+        {
+          'p-us': [{
+            id: 'own', main_brand: true, brand_name: 'AIR', domain: 'brand.com', brand_aliases: ['foxchase', 'air'],
+          }],
+        },
+      );
+      transport.listProjects.resolves({
+        items: [{
+          id: 'p-us',
+          domain: 'brand.com',
+          settings: { ai: { country: { code: 'us' }, brand_names: ['Foxchase'], brand_name_display: 'Foxchase' } },
+        }],
+      });
+
+      const result = await syncBrandAliasesAcrossMarkets(transport, [], 'Foxchase', WS, undefined, {
+        renameBenchmark: true, keepPreviousNames: true,
+      });
+
+      expect(transport.updateProject).to.not.have.been.called;
+      expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
+        brand_name: 'Foxchase',
+        domain: 'brand.com',
+        primary_url: 'brand.com',
+        brand_aliases: ['foxchase', 'air'],
+      });
+      expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'p-us');
+      expect(result.benchmarksUpdated).to.equal(1);
+    });
+
+    it('keeps the benchmark name when another benchmark already owns the display name', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us', { brandNames: ['Brand'] })],
+        {
+          'p-us': [
+            {
+              id: 'own', main_brand: true, brand_name: 'Existing Brand', domain: 'brand.com', brand_aliases: ['existing brand'],
+            },
+            {
+              id: 'rival', main_brand: false, domain: 'rival.com', brand_name: 'BRAND',
+            },
+          ],
+        },
+      );
+
+      await syncBrandAliasesAcrossMarkets(transport, [], 'Brand', WS, undefined, { renameBenchmark: true });
+
+      expect(transport.updateBenchmark).to.not.have.been.called;
+    });
+
+    it('keeps a stale own-brand benchmark name when the edit is not a rename', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us', { brandNames: ['Foxchase'] })],
+        {
+          'p-us': [{
+            id: 'own', main_brand: true, brand_name: 'AIR', domain: 'brand.com', brand_aliases: ['foxchase', 'air'],
+          }],
+        },
+      );
+
+      const result = await syncBrandAliasesAcrossMarkets(transport, [], 'Foxchase', WS, undefined);
+
+      expect(transport.updateBenchmark).to.not.have.been.called;
+      expect(result.benchmarksUpdated).to.equal(0);
+    });
+
     it('keeps a benchmark on its subpath url when only an alias changes', async () => {
       // domain and primary_url are ONE value upstream: a body carrying a host-only
       // domain resets a benchmark that tracks a subpath, re-scoping the brand to
@@ -510,6 +748,277 @@ describe('brand-aliases helpers', () => {
       )).to.be.rejectedWith('boom');
       expect(error).to.have.been.calledWithMatch('brand-aliases: market sync failed', {
         workspaceId: WS, projectId: 'p-us', market: 'us', status: 502,
+      });
+    });
+
+    describe('across many markets', () => {
+      const ownBenchmark = () => [{
+        id: 'own', main_brand: true, domain: 'brand.com', brand_aliases: [],
+      }];
+      const marketsOf = (codes) => codes.map((c) => projectWith(`p-${c}`, c));
+      const benchmarksFor = (codes) => Object.fromEntries(codes.map((c) => [`p-${c}`, ownBenchmark()]));
+      const sync = (transport, log, publishRetryDelaysMs = [0, 0]) => syncBrandAliasesAcrossMarkets(
+        transport,
+        [{ name: 'Acme', regions: [] }],
+        'Brand',
+        WS,
+        log,
+        { publishRetryDelaysMs },
+      );
+
+      it('retries a transient publish failure and then succeeds', async () => {
+        const warn = sandbox.stub();
+        const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+        transport.publishProject.onFirstCall().rejects(new SerenityTransportError(502, 'bad gateway'));
+
+        const result = await sync(transport, { warn, info: () => {}, error: () => {} });
+
+        expect(transport.publishProject).to.have.been.calledTwice;
+        expect(result.projectsUpdated).to.equal(1);
+        expect(warn).to.have.been.calledWithMatch('brand-aliases: transient publish failure, retrying', {
+          projectId: 'p-au', market: 'au', status: 502,
+        });
+      });
+
+      it('gives up on a publish after the retries run out', async () => {
+        const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+        transport.publishProject.rejects(new SerenityTransportError(503, 'unavailable'));
+
+        await expect(sync(transport, { warn: () => {}, info: () => {}, error: () => {} }))
+          .to.be.rejectedWith('unavailable');
+        expect(transport.publishProject).to.have.been.calledThrice;
+      });
+
+      it('does not retry a publish that fails with a client error', async () => {
+        const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+        transport.publishProject.rejects(new SerenityTransportError(400, 'bad request'));
+
+        await expect(sync(transport, { warn: () => {}, info: () => {}, error: () => {} }))
+          .to.be.rejectedWith('bad request');
+        expect(transport.publishProject).to.have.been.calledOnce;
+      });
+
+      it('syncs the other markets after one fails, then rethrows the first failure in market order', async () => {
+        const error = sandbox.stub();
+        const codes = ['ae', 'ar', 'au', 'br', 'ca', 'cl', 'de'];
+        const transport = makeTransport(marketsOf(codes), benchmarksFor(codes));
+        transport.updateBenchmark.callsFake(async (ws, pid) => {
+          if (pid === 'p-au') {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 5);
+            });
+          }
+          if (['p-au', 'p-cl'].includes(pid)) {
+            throw new SerenityTransportError(500, `failed ${pid}`);
+          }
+          return null;
+        });
+
+        await expect(sync(transport, { error, warn: () => {}, info: () => {} }))
+          .to.be.rejectedWith('failed p-au');
+        expect(transport.publishProject).to.have.callCount(5);
+        expect(error).to.have.been.calledWithMatch('brand-aliases: markets left out of sync', {
+          workspaceId: WS, failedMarkets: ['au', 'cl'],
+        });
+      });
+
+      it('syncs at most ten markets at a time', async () => {
+        const codes = Array.from({ length: 12 }, (_, i) => `m${i}`);
+        const transport = makeTransport(marketsOf(codes), benchmarksFor(codes));
+        let inFlight = 0;
+        let maxInFlight = 0;
+        transport.updateProject.callsFake(async () => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => {
+            setTimeout(resolve, 5);
+          });
+          inFlight -= 1;
+        });
+
+        const result = await sync(transport, { warn: () => {}, info: () => {}, error: () => {} });
+
+        expect(result.markets).to.equal(12);
+        expect(maxInFlight).to.equal(10);
+      });
+
+      describe('when another publish of the market is already running', () => {
+        const quietLog = () => ({ warn: sandbox.stub(), info: () => {}, error: () => {} });
+        const noWaitSettle = { firstCheckMs: 0, intervalMs: 0, checks: 3 };
+        const syncWaiting = (transport, log, extraOptions = {}) => (
+          syncBrandAliasesAcrossMarkets(
+            transport,
+            [{ name: 'Acme', regions: [] }],
+            'Brand',
+            WS,
+            log,
+            { publishRetryDelaysMs: [0, 0], publishSettle: noWaitSettle, ...extraOptions },
+          )
+        );
+
+        it('waits for it to finish, then publishes again', async () => {
+          const log = quietLog();
+          const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+          transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+          transport.getPublishStatus = sandbox.stub();
+          transport.getPublishStatus.onFirstCall().resolves({ status: 'running' });
+          transport.getPublishStatus.onSecondCall().resolves({ status: 'done' });
+
+          const result = await syncWaiting(transport, log);
+
+          expect(result.projectsUpdated).to.equal(1);
+          expect(transport.publishProject).to.have.been.calledTwice;
+          expect(log.warn).to.have.been.calledWithMatch(
+            'brand-aliases: another publish is running, waiting for it to finish',
+            { workspaceId: WS, projectId: 'p-au', market: 'au' },
+          );
+        });
+
+        it('publishes again after the running publish fails', async () => {
+          const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+          transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+          transport.getPublishStatus = sandbox.stub();
+          transport.getPublishStatus.onFirstCall().resolves({ status: 'running' });
+          transport.getPublishStatus.onSecondCall().resolves({ status: 'failed' });
+
+          await syncWaiting(transport, quietLog());
+
+          expect(transport.publishProject).to.have.been.calledTwice;
+        });
+
+        it('keeps waiting through a status it cannot read', async () => {
+          const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+          transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+          transport.getPublishStatus = sandbox.stub();
+          transport.getPublishStatus.onFirstCall().resolves({ status: 'running' });
+          transport.getPublishStatus.onSecondCall().rejects(new SerenityTransportError(502, 'bad gateway'));
+          transport.getPublishStatus.onThirdCall().resolves({ status: 'done' });
+          const log = quietLog();
+
+          await syncWaiting(transport, log);
+
+          expect(transport.publishProject).to.have.been.calledTwice;
+          expect(log.warn).to.have.been.calledWithMatch('pollProjectPublished: status read failed', {
+            projectId: 'p-au',
+          });
+        });
+
+        it('retries a transient failure of the second publish', async () => {
+          const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+          transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+          transport.publishProject.onSecondCall().rejects(new SerenityTransportError(503, 'unavailable'));
+          transport.getPublishStatus = sandbox.stub();
+          transport.getPublishStatus.onFirstCall().resolves({ status: 'running' });
+          transport.getPublishStatus.onSecondCall().resolves({ status: 'done' });
+
+          const result = await syncWaiting(transport, quietLog());
+
+          expect(result.projectsUpdated).to.equal(1);
+          expect(transport.publishProject).to.have.been.calledThrice;
+        });
+
+        it('fails the edit, not reports pending, when the second publish is rejected', async () => {
+          const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+          transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+          transport.publishProject.onSecondCall().rejects(new SerenityTransportError(400, 'bad request'));
+          transport.getPublishStatus = sandbox.stub();
+          transport.getPublishStatus.onFirstCall().resolves({ status: 'running' });
+          transport.getPublishStatus.onSecondCall().resolves({ status: 'done' });
+
+          const error = await syncWaiting(transport, quietLog()).catch((e) => e);
+
+          expect(error).to.include({ status: 400 });
+          expect(error.code).to.not.equal('publishPending');
+        });
+
+        it('clears a market from the shared pending set once its publish succeeds', async () => {
+          const transport = makeTransport(marketsOf(['au', 'de']), benchmarksFor(['au', 'de']));
+          transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+          transport.getPublishStatus = sandbox.stub();
+          transport.getPublishStatus.onFirstCall().resolves({ status: 'running' });
+          transport.getPublishStatus.onSecondCall().resolves({ status: 'done' });
+          const pendingProjects = new Set(['p-au', 'p-de', 'p-other']);
+
+          await syncWaiting(transport, quietLog(), { pendingProjects });
+
+          expect([...pendingProjects]).to.deep.equal(['p-other']);
+        });
+
+        it('keeps a market in the shared pending set when it is still running', async () => {
+          const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+          transport.publishProject.rejects(new SerenityTransportError(409, 'running'));
+          transport.getPublishStatus = sandbox.stub().resolves({ status: 'running' });
+          const pendingProjects = new Set();
+
+          await syncWaiting(transport, quietLog(), { pendingProjects });
+
+          expect([...pendingProjects]).to.deep.equal(['p-au']);
+        });
+
+        it('reports publishPending when a new publish is running again by the time it retries', async () => {
+          const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+          transport.publishProject.rejects(new SerenityTransportError(409, 'running'));
+          transport.getPublishStatus = sandbox.stub().resolves({ status: 'running' });
+          transport.getPublishStatus.onSecondCall().resolves({ status: 'done' });
+
+          const error = await syncWaiting(transport, quietLog()).catch((e) => e);
+
+          expect(error).to.include({ status: 409, code: 'publishPending' });
+          expect(transport.publishProject).to.have.been.calledTwice;
+        });
+
+        it('checks after 1s, 3s and 5s by default before giving up', async () => {
+          const clock = sandbox.useFakeTimers();
+          const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+          transport.publishProject.rejects(new SerenityTransportError(409, 'running'));
+          transport.getPublishStatus = sandbox.stub().resolves({ status: 'running' });
+
+          const done = syncBrandAliasesAcrossMarkets(
+            transport,
+            [{ name: 'Acme', regions: [] }],
+            'Brand',
+            WS,
+            quietLog(),
+          ).catch((e) => e);
+          await clock.tickAsync(999);
+          expect(transport.getPublishStatus).to.have.been.calledOnce;
+          await clock.tickAsync(1);
+          expect(transport.getPublishStatus).to.have.been.calledTwice;
+          await clock.tickAsync(1999);
+          expect(transport.getPublishStatus).to.have.been.calledTwice;
+          await clock.tickAsync(1);
+          expect(transport.getPublishStatus).to.have.been.calledThrice;
+          await clock.tickAsync(1999);
+          expect(transport.getPublishStatus).to.have.been.calledThrice;
+          await clock.tickAsync(1);
+          expect(await done).to.include({ code: 'publishPending' });
+          expect(transport.getPublishStatus).to.have.callCount(4);
+          expect(transport.publishProject).to.have.been.calledOnce;
+        });
+      });
+
+      it('waits 500ms then 1500ms between publish retries by default', async () => {
+        const clock = sandbox.useFakeTimers();
+        const transport = makeTransport(marketsOf(['au']), benchmarksFor(['au']));
+        transport.publishProject.onFirstCall().rejects(new SerenityTransportError(504, 'timeout'));
+        transport.publishProject.onSecondCall().rejects(new SerenityTransportError(504, 'timeout'));
+
+        const done = syncBrandAliasesAcrossMarkets(
+          transport,
+          [{ name: 'Acme', regions: [] }],
+          'Brand',
+          WS,
+          { warn: () => {}, info: () => {}, error: () => {} },
+        );
+        await clock.tickAsync(499);
+        expect(transport.publishProject).to.have.been.calledOnce;
+        await clock.tickAsync(1);
+        expect(transport.publishProject).to.have.been.calledTwice;
+        await clock.tickAsync(1499);
+        expect(transport.publishProject).to.have.been.calledTwice;
+        await clock.tickAsync(1);
+        await done;
+        expect(transport.publishProject).to.have.been.calledThrice;
       });
     });
 

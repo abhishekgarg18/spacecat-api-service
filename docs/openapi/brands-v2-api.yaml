@@ -487,6 +487,15 @@ v2-brand-for-org:
       after surrounding whitespace is trimmed; explicit ports and the complete
       path/query/fragment suffix are preserved. No DNS or reachability check is made.
       Omitted or null collections are untouched. `[]` removes active customer rows.
+      Exception: changing `name` (compared after trimming) adds the previous name
+      to `brandAliases`, even when `brandAliases` is omitted, unless it is already
+      an alias, this same edit removes it, or the request sends
+      `keepPreviousNameAsAlias: false`. On a sub-workspace brand a rename also
+      renames the own-brand benchmark in every market, except a market where
+      another benchmark already uses the new name or alias, which keeps its current
+      benchmark name. The old names stay as
+      benchmark aliases; with `keepPreviousNameAsAlias: false` they are removed
+      unless still one of the brand's aliases. An unchanged name does not re-sync.
       Omitting aliases on a retained competitor preserves them; `[]` clears them;
       a supplied string array replaces them after trimming and case-insensitive deduplication.
       New competitors are customer-authored and active regardless of supplied provenance.
@@ -563,7 +572,7 @@ v2-brand-for-org:
           Invalid request. Guarded alias planning also rejects malformed promise
           header values, a forwarded promise token without the Semrush audience,
           missing IMS Authorization when server minting is required, and a
-          primary-site switch combined with alias planning. These guarded
+          primary-site switch or a rename combined with alias planning. These guarded
           prerequisite failures are rejected before the brand is saved.
       '401':
         description: |
@@ -577,7 +586,7 @@ v2-brand-for-org:
           Forbidden. One of:
           - the user does not have access to this organization;
           - the edit would re-sync a sub-workspace brand to Semrush (a URL,
-            competitor, or alias change on a brand carrying a `semrushSubWorkspaceId`)
+            competitor, alias or name change on a brand carrying a `semrushSubWorkspaceId`)
             while the org-wide serenity feature flag (`LLMO/serenity`) is inactive —
             the edit is refused rather than left to drift (body message: "Serenity is
             not active for this organization");

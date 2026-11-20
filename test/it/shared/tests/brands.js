@@ -778,6 +778,73 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
     });
   });
 
+  describe('Brands v2 rename keeps the previous name as an alias', () => {
+    before(() => resetData());
+
+    const createBrand = async (http, name, brandAliases = []) => {
+      const created = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name, status: 'pending', region: ['us'], brandAliases,
+      });
+      expect(created.status, JSON.stringify(created.body)).to.equal(201);
+      return `/v2/orgs/${ORG_1_ID}/brands/${created.body.id}`;
+    };
+
+    it('stores the previous name as an alias by default and when the request sends null aliases', async () => {
+      const http = getHttpClient();
+      const path = await createBrand(http, 'Rename Default IT', [{ name: 'Existing', regions: ['us'] }]);
+      const renamed = await http.admin.patch(path, { name: 'Rename Default IT New' });
+      expect(renamed.status, JSON.stringify(renamed.body)).to.equal(200);
+      expect(renamed.body.name).to.equal('Rename Default IT New');
+      expect(renamed.body.brandAliases).to.have.deep.members([
+        { name: 'Existing', regions: ['us'] },
+        { name: 'Rename Default IT', regions: [] },
+      ]);
+      const renamedAgain = await http.admin.patch(path, {
+        name: 'Rename Default IT Third', brandAliases: null,
+      });
+      expect(renamedAgain.status, JSON.stringify(renamedAgain.body)).to.equal(200);
+      const read = await http.admin.get(path);
+      expect(read.body.brandAliases.map((a) => a.name)).to.have.members([
+        'Existing', 'Rename Default IT', 'Rename Default IT New',
+      ]);
+    });
+
+    it('adds the previous name to the aliases sent with the rename', async () => {
+      const http = getHttpClient();
+      const path = await createBrand(http, 'Rename Sent IT', [{ name: 'Dropped', regions: [] }]);
+      const renamed = await http.admin.patch(path, {
+        name: 'Rename Sent IT New',
+        brandAliases: [{ name: 'Kept', regions: [] }],
+      });
+      expect(renamed.status, JSON.stringify(renamed.body)).to.equal(200);
+      expect(renamed.body.brandAliases.map((a) => a.name)).to.have.members(['Kept', 'Rename Sent IT']);
+    });
+
+    it('does not store the previous name when keepPreviousNameAsAlias is false', async () => {
+      const http = getHttpClient();
+      const path = await createBrand(http, 'Rename Drop IT');
+      const renamed = await http.admin.patch(path, {
+        name: 'Rename Drop IT New', keepPreviousNameAsAlias: false,
+      });
+      expect(renamed.status, JSON.stringify(renamed.body)).to.equal(200);
+      const read = await http.admin.get(path);
+      expect(read.body.name).to.equal('Rename Drop IT New');
+      expect(read.body.brandAliases).to.deep.equal([]);
+    });
+
+    it('rejects a keepPreviousNameAsAlias that is not a boolean and leaves the brand unchanged', async () => {
+      const http = getHttpClient();
+      const path = await createBrand(http, 'Rename Invalid IT');
+      const rejected = await http.admin.patch(path, {
+        name: 'Rename Invalid IT New', keepPreviousNameAsAlias: 'false',
+      });
+      expect(rejected.status).to.equal(400);
+      const read = await http.admin.get(path);
+      expect(read.body.name).to.equal('Rename Invalid IT');
+      expect(read.body.brandAliases).to.deep.equal([]);
+    });
+  });
+
   describe('Brands v2 review candidates (LLMO-7617)', () => {
     before(() => resetData());
 

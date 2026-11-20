@@ -32,6 +32,8 @@ import {
 } from './aliases.js';
 import { resolveProjects } from './resolve-projects.js';
 import { ERROR_CODES, toPublishPendingError } from './errors.js';
+import { PUBLISH_OUTCOME, pollProjectPublished } from './handlers/publish-status.js';
+import { mapWithConcurrency } from '../elements/concurrency.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -66,12 +68,133 @@ export function collectAliasNames(aliases) {
 }
 
 /**
+ * The own-brand benchmark's name: the display name on an explicit rename, otherwise its
+ * existing name, falling back to the display name, then the project domain, then ''.
+ *
+ * @param {{brand_name?: string}} own
+ * @param {string|undefined} display
+ * @param {{domain?: string}|undefined} project
+ * @param {boolean} renameToDisplay
+ * @returns {string}
+ */
+function ownBenchmarkName(own, display, project, renameToDisplay) {
+  if (renameToDisplay && display) {
+    return display;
+  }
+  const existingName = own.brand_name;
+  if (existingName && hasText(existingName)) {
+    return existingName;
+  }
+  return display || project?.domain || '';
+}
+
+const MARKET_SYNC_CONCURRENCY = 10;
+const TRANSIENT_PUBLISH_STATUSES = new Set([500, 502, 503, 504]);
+const PUBLISH_RETRY_DELAYS_MS = [500, 1500];
+const PUBLISH_SETTLE = { firstCheckMs: 1000, intervalMs: 2000, checks: 3 };
+
+const sleep = (ms) => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
+
+/**
+ * Waits for the project's running publish to finish.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {object} log
+ * @param {{firstCheckMs: number, intervalMs: number, checks: number}} settle
+ * @returns {Promise<boolean>} true once the publish has finished, false if it did not in time.
+ */
+async function waitForPublishToSettle(transport, workspaceId, projectId, log, settle) {
+  await sleep(settle.firstCheckMs);
+  const { outcome } = await pollProjectPublished(transport, workspaceId, projectId, {
+    attempts: settle.checks, intervalMs: settle.intervalMs, log,
+  });
+  return outcome !== PUBLISH_OUTCOME.PENDING;
+}
+
+/**
+ * Republishes, retrying a transient 5xx. The Semrush client
+ * never retries a POST itself; a repeat publish that collides with one already started
+ * resolves through the conflict handling in `republish`.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {object} log
+ * @param {string} market
+ * @param {number[]} delaysMs - waits before each retry.
+ */
+async function republishWithRetry(
+  transport,
+  workspaceId,
+  projectId,
+  log,
+  market,
+  delaysMs,
+) {
+  try {
+    return await republish(transport, workspaceId, projectId, log);
+  } catch (e) {
+    if (!TRANSIENT_PUBLISH_STATUSES.has(e?.status) || delaysMs.length === 0) {
+      throw e;
+    }
+    log?.warn?.('brand-aliases: transient publish failure, retrying', {
+      workspaceId, projectId, market, status: e.status,
+    });
+    await sleep(delaysMs[0]);
+    return republishWithRetry(
+      transport,
+      workspaceId,
+      projectId,
+      log,
+      market,
+      delaysMs.slice(1),
+    );
+  }
+}
+
+/**
+ * Republishes; when another publish of the project is already running, waits for it to
+ * finish and publishes once more, since the running one may not include this edit.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {object} log
+ * @param {string} market
+ * @param {{retry: number[], settle: {firstCheckMs: number, intervalMs: number,
+ *   checks: number}}} timing
+ */
+async function publishMarket(transport, workspaceId, projectId, log, market, timing) {
+  const { retry, settle } = timing;
+  try {
+    return await republishWithRetry(transport, workspaceId, projectId, log, market, retry);
+  } catch (e) {
+    if (e?.code !== ERROR_CODES.PUBLISH_PENDING) {
+      throw e;
+    }
+    log?.warn?.('brand-aliases: another publish is running, waiting for it to finish', {
+      workspaceId, projectId, market,
+    });
+    if (!await waitForPublishToSettle(transport, workspaceId, projectId, log, settle)) {
+      throw e;
+    }
+    return republishWithRetry(transport, workspaceId, projectId, log, market, retry);
+  }
+}
+
+/**
  * Re-syncs a brand's aliases onto every market/project in its sub-workspace (the
  * brand-edit path). For each project: collect the brand's aliases,
  * then — when drifted — PATCH the project's `brand_names` (display name + aliases)
  * and PUT its own-brand benchmark's `brand_aliases`, republishing when anything
- * changed. PATCH/PUT/republish errors propagate so the edit hard-fails (an
- * already-live brand must not silently diverge). `rejected` aggregates the aliases
+ * changed. Markets sync a few at a time; a market that fails does not stop the others,
+ * and the first failure (in market order) is rethrown once all have run, so the edit
+ * hard-fails (an already-live brand must not silently diverge). A transient publish
+ * failure is retried. `rejected` aggregates the aliases
  * Semrush refused per market, so the caller can surface them.
  *
  * @param {SerenityTransport} transport
@@ -89,7 +212,19 @@ export function collectAliasNames(aliases) {
  *   everything else Semrush had added there is carried forward. An empty list makes
  *   the benchmark write purely additive.
  * @param {Set<string>} [options.pendingProjects] - optional shared collector across brand-edit
- *   fanouts; without it, raise one pending conflict after staging every market.
+ *   fanouts; without it, raise one pending conflict after staging every market. A project
+ *   this sync publishes is removed, since that publish carries every staged draft.
+ * @param {boolean} [options.renameBenchmark=false] - set only for an explicit brand rename:
+ *   renames each own-brand benchmark to `displayName`. Otherwise its existing `brand_name`
+ *   is kept, even when it differs from the display name.
+ * @param {boolean} [options.keepPreviousNames=false] - on a rename, keep the old benchmark
+ *   name and `previousName` as benchmark aliases; otherwise they are removed unless still
+ *   one of the brand's aliases.
+ * @param {string} [options.previousName] - the brand's name before a rename.
+ * @param {number[]} [options.publishRetryDelaysMs] - waits before each publish retry.
+ * @param {{firstCheckMs: number, intervalMs: number, checks: number}} [options.publishSettle] -
+ *   when another publish is running: the wait before the first status check, the gap
+ *   between checks, and the most checks before publishing again.
  * @returns {Promise<{markets: number, projectsUpdated: number,
  *   benchmarksUpdated: number, rejected: {projectId: string, market: string,
  *   domain: string|null, aliases: string[]}[]}>}
@@ -102,7 +237,11 @@ export async function syncBrandAliasesAcrossMarkets(
   log,
   options = {},
 ) {
-  const { prefetchedProjects = null, previousAliases = [], pendingProjects } = options;
+  const {
+    prefetchedProjects = null, previousAliases = [], pendingProjects, renameBenchmark = false,
+    keepPreviousNames = false, previousName, publishRetryDelaysMs = PUBLISH_RETRY_DELAYS_MS,
+    publishSettle = PUBLISH_SETTLE,
+  } = options;
   const ownPending = pendingProjects === undefined;
   const pending = pendingProjects ?? new Set();
   // Reuse a pre-fetched project listing when supplied (the brand-edit path lists
@@ -112,14 +251,14 @@ export async function syncBrandAliasesAcrossMarkets(
   let markets = 0;
   let projectsUpdated = 0;
   let benchmarksUpdated = 0;
-  const rejected = [];
+  const failures = [];
 
-  for (const project of projects) {
+  const syncMarket = async (project, index) => {
     const projectId = hasText(project?.id) ? String(project.id) : null;
     const market = marketOf(project) ?? '';
+    const marketRejected = [];
     if (!projectId) {
-      // eslint-disable-next-line no-continue
-      continue;
+      return marketRejected;
     }
     markets += 1;
 
@@ -141,10 +280,10 @@ export async function syncBrandAliasesAcrossMarkets(
 
       let changed = false;
 
-      // 1) Project brand_names (PATCH) — only when drifted from the live set.
+      // 1) Project brand_names + display (PATCH) — only when either drifted.
       const currentBrandNames = Array.isArray(ai.brand_names) ? ai.brand_names : [];
-      if (!sameAliasSet(currentBrandNames, desiredBrandNames)) {
-        // eslint-disable-next-line no-await-in-loop
+      const displayDrifted = hasText(display) && ai.brand_name_display !== display;
+      if (displayDrifted || !sameAliasSet(currentBrandNames, desiredBrandNames)) {
         await transport.updateProject(workspaceId, projectId, {
           // `type` is required on ProjectUpdateRequest — the Semrush gateway
           // (and the PE mock) 400 a typeless PATCH. AIO projects are always 'ai'.
@@ -160,7 +299,6 @@ export async function syncBrandAliasesAcrossMarkets(
       // Read the DRAFT view: the PUT below acts on the draft, so diffing the
       // published list would compare against a stale snapshot on any project that
       // already has pending changes.
-      // eslint-disable-next-line no-await-in-loop
       const resp = await transport.listBenchmarks(workspaceId, projectId, { draft: true });
       const benchmarks = Array.isArray(resp?.aio_benchmarks) ? resp.aio_benchmarks : [];
       const ownDomain = normalizeBenchmarkDomain(project?.domain);
@@ -169,11 +307,11 @@ export async function syncBrandAliasesAcrossMarkets(
           && normalizeBenchmarkDomain(b?.domain) === ownDomain);
       if (own) {
         const currentAliases = Array.isArray(own.brand_aliases) ? own.brand_aliases : [];
-        // Keep brand_name deterministic: own → display → project domain → ''
-        // (never undefined, which would make the PUT body non-deterministic).
-        const benchmarkName = hasText(own.brand_name)
-          ? own.brand_name
-          : (display || project?.domain || '');
+        // A name another benchmark owns makes Semrush 409 the whole write, not just that value.
+        const ownedElsewhere = aliasKeysOwnedByOthers(benchmarks, own.id);
+        const renameToDisplay = renameBenchmark && hasText(display)
+          && !ownedElsewhere.has(display.trim().toLowerCase());
+        const benchmarkName = ownBenchmarkName(own, display, project, renameToDisplay);
         // The own-brand benchmark carries the lowercase form of every name this
         // project tracks — the display name and its aliases, i.e.
         // exactly the `brand_names` set PATCHed above — plus the benchmark's own
@@ -181,22 +319,35 @@ export async function syncBrandAliasesAcrossMarkets(
         // name. Keeping the two surfaces in step is the point: `brand_names`
         // classifies branded prompts and the benchmark's aliases decide what counts
         // as a mention of this brand, so a name known to one should be known to both.
-        // Never offer an alias another benchmark in this project already owns: the
-        // 409 that would follow fails the whole write, not just that alias.
-        const ownedElsewhere = aliasKeysOwnedByOthers(benchmarks, own.id);
-        const withDerived = benchmarkAliases(benchmarkName, desiredBrandNames)
-          .filter((a) => !ownedElsewhere.has(a.toLowerCase()));
         // Only the aliases this edit dropped from brand configuration are removed; the rest
         // of the live list (Semrush's enrichment) is carried forward. Compared on the
         // folded value, which is how upstream identifies an alias — a caller that
         // re-spells an alias is editing it, not removing one and adding another.
         const desiredKeys = new Set(desiredAliases.map((a) => a.toLowerCase()));
-        const removedAliases = collectAliasNames(previousAliases)
-          .filter((a) => !desiredKeys.has(a.toLowerCase()));
+        const droppedPreviousNames = renameToDisplay && !keepPreviousNames
+          ? [own.brand_name, previousName].filter((n) => hasText(n)
+            && !desiredKeys.has(n.trim().toLowerCase())
+            && n.trim().toLowerCase() !== display.trim().toLowerCase())
+          : [];
+        const removedAliases = [
+          ...collectAliasNames(previousAliases).filter((a) => !desiredKeys.has(a.toLowerCase())),
+          ...droppedPreviousNames,
+        ];
+        const removedKeys = new Set(removedAliases.map((a) => a.trim().toLowerCase()));
+        // Semrush applies names to past answers too, so old names must stay to keep history counts.
+        const retainedNames = renameToDisplay && keepPreviousNames
+          ? [own.brand_name, previousName]
+            .filter((n) => hasText(n) && !removedKeys.has(n.trim().toLowerCase()))
+          : [];
+        const withDerived = [
+          ...benchmarkAliases(benchmarkName, desiredBrandNames),
+          ...benchmarkAliases(undefined, retainedNames),
+        ].filter((a) => !ownedElsewhere.has(a.toLowerCase()));
         const nextAliases = mergeBenchmarkAliases(currentAliases, withDerived, removedAliases);
         // Compared with casing significant, so a re-cased alias counts as a change.
         // The merge keeps every live spelling, so this is quiet in the steady state.
-        if (!sameAliasSetExact(currentAliases, nextAliases)) {
+        if (!sameAliasSetExact(currentAliases, nextAliases)
+          || (hasText(own.brand_name) && own.brand_name !== benchmarkName)) {
           // This write is about aliases, so the url it carries is the one the
           // benchmark should KEEP. Upstream `domain` and `primary_url` are ONE
           // value: a body sending a host-only `domain` and no `primary_url` resets
@@ -208,7 +359,6 @@ export async function syncBrandAliasesAcrossMarkets(
           const keepUrl = benchmarkTrackedUrl(own)
             || primaryUrlOf(project)
             || normalizeBenchmarkDomain(project?.domain);
-          // eslint-disable-next-line no-await-in-loop
           await transport.updateBenchmark(workspaceId, projectId, String(own.id), {
             brand_name: benchmarkName,
             domain: own.domain ?? project?.domain,
@@ -227,11 +377,9 @@ export async function syncBrandAliasesAcrossMarkets(
           // there). Reporting those back would flag the operator's own deletion as
           // a problem, so they are filtered out and only the rest is surfaced.
           if (nextAliases.length > 0) {
-            const removedKeys = new Set(removedAliases.map((a) => a.toLowerCase()));
-            // eslint-disable-next-line no-await-in-loop
             const after = await transport.listBenchmarks(workspaceId, projectId, { draft: true });
             const list = Array.isArray(after?.aio_benchmarks) ? after.aio_benchmarks : [];
-            rejected.push(
+            marketRejected.push(
               ...rejectedAliasesFrom(list, (b) => String(b?.id) === String(own.id))
                 .map((r) => ({
                   ...r,
@@ -245,23 +393,35 @@ export async function syncBrandAliasesAcrossMarkets(
       }
 
       if (changed) {
-        // eslint-disable-next-line no-await-in-loop
-        await republish(transport, workspaceId, projectId, log);
+        await publishMarket(transport, workspaceId, projectId, log, market, {
+          retry: publishRetryDelaysMs,
+          settle: publishSettle,
+        });
+        pending.delete(projectId);
       }
     } catch (e) {
       if (e?.code === ERROR_CODES.PUBLISH_PENDING) {
         pending.add(projectId);
         log?.warn?.('brand-aliases: staged market publish pending', { workspaceId, projectId, market });
-        // eslint-disable-next-line no-continue
-        continue;
+        return marketRejected;
       }
       // Name WHICH market split so the brand-edit hard-fail (brands.js) is
       // diagnosable per market (status only — the upstream text carries the URL).
       log?.error?.('brand-aliases: market sync failed', {
         workspaceId, projectId, market, status: e?.status,
       });
-      throw e;
+      failures.push({ index, market, error: e });
     }
+    return marketRejected;
+  };
+
+  const rejected = (await mapWithConcurrency(projects, MARKET_SYNC_CONCURRENCY, syncMarket)).flat();
+  if (failures.length > 0) {
+    failures.sort((a, b) => a.index - b.index);
+    log?.error?.('brand-aliases: markets left out of sync', {
+      workspaceId, failedMarkets: failures.map((f) => f.market),
+    });
+    throw failures[0].error;
   }
   if (ownPending && pending.size > 0) {
     throw toPublishPendingError();

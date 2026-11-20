@@ -14970,6 +14970,7 @@ describe('Brands Controller', () => {
       getBrandCompetitors = sinon.stub().resolves([]),
       getIgnoredBrandCompetitors = sinon.stub().resolves([]),
       getBrandById,
+      getBrandAliases,
       getBrandCompetitorRecoveryState,
       readSerenityFlagScopes,
       createWriterPostgrestClient = (ctx) => ctx.dataAccess.services.postgrestClient,
@@ -14997,6 +14998,9 @@ describe('Brands Controller', () => {
       const brandsStorageMock = { updateBrand, getBrandCompetitors, getIgnoredBrandCompetitors };
       if (getBrandById) {
         brandsStorageMock.getBrandById = getBrandById;
+      }
+      if (getBrandAliases) {
+        brandsStorageMock.getBrandAliases = getBrandAliases;
       }
       if (getBrandCompetitorRecoveryState) {
         brandsStorageMock.getBrandCompetitorRecoveryState = getBrandCompetitorRecoveryState;
@@ -15259,7 +15263,7 @@ describe('Brands Controller', () => {
           phase: 'commit',
           organizationId: ORGANIZATION_ID,
           brandId: BRAND_UUID,
-          keys: ['name', 'description'],
+          keys: ['name', 'description', 'brandAliases'],
           error: 'Failed to stamp section edits: permission denied',
         });
       });
@@ -15311,7 +15315,7 @@ describe('Brands Controller', () => {
 
         expect(response.status).to.equal(404);
         expect(updateBrand).to.have.been.calledOnce;
-        expect(client.from.withArgs('brands')).to.have.been.calledOnce;
+        expect(client.from.withArgs('brands')).to.have.been.calledTwice;
         expect(client.from).not.to.have.been.calledWith('brand_section_edits');
       });
     });
@@ -16576,14 +16580,14 @@ describe('Brands Controller', () => {
       });
 
       it('does not read the flag for an edit that does not set status: active', async () => {
-        const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, name: 'Renamed' });
+        const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, description: 'Updated' });
         const serenityActiveStub = sinon.stub().resolves(true);
         const controller = await buildUpdateController({
           updateBrand: updateBrandStub,
           isSerenityActiveForBrand: serenityActiveStub,
         });
 
-        const response = await patchStatus(controller, { name: 'Renamed' });
+        const response = await patchStatus(controller, { description: 'Updated' });
 
         expect(response.status).to.equal(200);
         expect(serenityActiveStub).to.not.have.been.called;
@@ -16641,8 +16645,241 @@ describe('Brands Controller', () => {
         'Updated Brand',
         'ws-9',
       );
+      expect(aliasSyncStub.firstCall.args[5].renameBenchmark).to.equal(false);
+      expect(aliasSyncStub.firstCall.args[5].previousName).to.equal(undefined);
       const body = await response.json();
       expect(body.brandAliases).to.deep.equal(updated.brandAliases);
+    });
+
+    it('re-syncs the display name across markets when a sub-workspace brand is renamed', async () => {
+      const updated = {
+        id: BRAND_UUID,
+        name: 'Foxchase',
+        semrushSubWorkspaceId: 'ws-9',
+        brandAliases: [{ name: 'Foxchase of Alexandria', regions: [] }],
+      };
+      const updateBrandStub = sinon.stub().resolves(updated);
+      const aliasSyncStub = sinon.stub().resolves({ rejected: [] });
+      const transport = { name: 't', listProjects: sinon.stub().resolves({ items: [] }) };
+      const controller = await buildUpdateController({
+        updateBrand: updateBrandStub,
+        getBrandById: sinon.stub().resolves({ id: BRAND_UUID, name: 'AIR' }),
+        getBrandAliases: sinon.stub().resolves([{ name: 'Foxchase of Alexandria', regions: [] }]),
+        syncBrandAliasesAcrossMarkets: aliasSyncStub,
+        createSerenityTransport: sinon.stub().returns(transport),
+      });
+
+      const response = await controller.updateBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { name: 'Foxchase' },
+        dataAccess: mockDataAccess,
+        pathInfo: { headers: { authorization: 'Bearer tok' } },
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+
+      expect(response.status).to.equal(200);
+      expect(aliasSyncStub).to.have.been.calledOnceWith(
+        transport,
+        updated.brandAliases,
+        'Foxchase',
+        'ws-9',
+      );
+      expect(aliasSyncStub.firstCall.args[5].previousAliases).to.deep.equal(updated.brandAliases);
+      expect(aliasSyncStub.firstCall.args[5].renameBenchmark).to.equal(true);
+      expect(aliasSyncStub.firstCall.args[5].keepPreviousNames).to.equal(true);
+      expect(aliasSyncStub.firstCall.args[5].previousName).to.equal('AIR');
+      expect(updateBrandStub.firstCall.args[0].updates).to.not.have.property('brandAliases');
+      expect(updateBrandStub.firstCall.args[0].updates).to.not.have.property('keepPreviousNameAsAlias');
+      expect(updateBrandStub.firstCall.args[0].appendBrandAlias).to.deep.equal({ name: 'AIR', regions: [] });
+    });
+
+    describe('rename while serenity is inactive for a sub-workspace brand', () => {
+      async function renameInactive(name) {
+        const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, name: 'AIR', semrushSubWorkspaceId: 'ws-9' });
+        const aliasSyncStub = sinon.stub().resolves({ rejected: [] });
+        const createTransportStub = sinon.stub().returns({ name: 't' });
+        const controller = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          getBrandById: sinon.stub().resolves({ id: BRAND_UUID, name: 'AIR', semrushSubWorkspaceId: 'ws-9' }),
+          getBrandAliases: sinon.stub().resolves([]),
+          isSerenityActiveForBrand: sinon.stub().resolves(false),
+          syncBrandAliasesAcrossMarkets: aliasSyncStub,
+          createSerenityTransport: createTransportStub,
+        });
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { name },
+          dataAccess: mockDataAccess,
+          pathInfo: { headers: { authorization: '******' } },
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+        return {
+          response, updateBrandStub, aliasSyncStub, createTransportStub,
+        };
+      }
+
+      it('returns 403 and saves nothing when the name changes', async () => {
+        const {
+          response, updateBrandStub, aliasSyncStub, createTransportStub,
+        } = await renameInactive('Foxchase');
+
+        expect(response.status).to.equal(403);
+        expect((await response.json()).message).to.equal('Serenity is not active for this brand');
+        expect(updateBrandStub.called).to.equal(false);
+        expect(createTransportStub.called).to.equal(false);
+        expect(aliasSyncStub.called).to.equal(false);
+      });
+
+      it('saves normally when the same name is re-sent with extra spaces', async () => {
+        const {
+          response, updateBrandStub, aliasSyncStub, createTransportStub,
+        } = await renameInactive(' AIR ');
+
+        expect(response.status).to.equal(200);
+        expect(updateBrandStub.calledOnce).to.equal(true);
+        expect(createTransportStub.called).to.equal(false);
+        expect(aliasSyncStub.called).to.equal(false);
+      });
+    });
+
+    it('renames without keeping the previous name when keepPreviousNameAsAlias is false', async () => {
+      const updateBrandStub = sinon.stub().resolves({
+        id: BRAND_UUID, name: 'Foxchase', semrushSubWorkspaceId: 'ws-9', brandAliases: [],
+      });
+      const aliasSyncStub = sinon.stub().resolves({ rejected: [] });
+      const controller = await buildUpdateController({
+        updateBrand: updateBrandStub,
+        getBrandById: sinon.stub().resolves({ id: BRAND_UUID, name: 'AIR' }),
+        getBrandAliases: sinon.stub().resolves([]),
+        syncBrandAliasesAcrossMarkets: aliasSyncStub,
+        createSerenityTransport: sinon.stub().returns({ name: 't', listProjects: sinon.stub().resolves({ items: [] }) }),
+      });
+
+      const response = await controller.updateBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { name: 'Foxchase', keepPreviousNameAsAlias: false },
+        dataAccess: mockDataAccess,
+        pathInfo: { headers: { authorization: 'Bearer tok' } },
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+
+      expect(response.status).to.equal(200);
+      const [{ updates, appendBrandAlias }] = updateBrandStub.firstCall.args;
+      expect(updates).to.not.have.property('brandAliases');
+      expect(updates).to.not.have.property('keepPreviousNameAsAlias');
+      expect(appendBrandAlias).to.equal(undefined);
+      expect(aliasSyncStub.firstCall.args[5]).to.include({
+        renameBenchmark: true, keepPreviousNames: false, previousName: 'AIR',
+      });
+    });
+
+    it('returns 400 when keepPreviousNameAsAlias is not a boolean, and saves nothing', async () => {
+      const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, name: 'Foxchase' });
+      const controller = await buildUpdateController({
+        updateBrand: updateBrandStub,
+        getBrandById: sinon.stub().resolves({ id: BRAND_UUID, name: 'AIR' }),
+      });
+
+      for (const keepPreviousNameAsAlias of ['false', 0, null]) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { name: 'Foxchase', keepPreviousNameAsAlias },
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+        expect(response.status).to.equal(400);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await response.json()).message).to.equal('keepPreviousNameAsAlias must be true or false');
+      }
+      expect(updateBrandStub.called).to.equal(false);
+    });
+
+    describe('previous name kept as a brand alias on rename', () => {
+      async function rename(data, { storedAliases = [] } = {}) {
+        const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, name: data.name });
+        const getBrandAliasesStub = sinon.stub().resolves(storedAliases);
+        const controller = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          getBrandById: sinon.stub().resolves({ id: BRAND_UUID, name: 'AIR' }),
+          getBrandAliases: getBrandAliasesStub,
+        });
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data,
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+        expect(response.status).to.equal(200);
+        const [{ updates, appendBrandAlias }] = updateBrandStub.firstCall.args;
+        return { updates, appendBrandAlias, getBrandAliasesStub };
+      }
+
+      it('adds it to the aliases sent with the rename', async () => {
+        const { updates } = await rename({ name: 'Foxchase', brandAliases: [{ name: 'Fox', regions: ['us'] }] });
+        expect(updates.brandAliases).to.deep.equal([
+          { name: 'Fox', regions: ['us'] },
+          { name: 'AIR', regions: [] },
+        ]);
+      });
+
+      it('does not re-add it when the same edit removes it as an alias', async () => {
+        const { updates } = await rename(
+          { name: 'Foxchase', brandAliases: [] },
+          { storedAliases: [{ name: 'air', regions: [] }] },
+        );
+        expect(updates.brandAliases).to.deep.equal([]);
+      });
+
+      it('leaves the stored aliases untouched when it is already one of them', async () => {
+        const { updates, appendBrandAlias } = await rename({ name: 'Foxchase' }, { storedAliases: [{ name: 'Air', regions: [] }] });
+        expect(updates).to.not.have.property('brandAliases');
+        expect(appendBrandAlias).to.equal(undefined);
+      });
+
+      it('does not add it when the request sends keepPreviousNameAsAlias false', async () => {
+        const { updates } = await rename({
+          name: 'Foxchase', brandAliases: [{ name: 'Fox', regions: [] }], keepPreviousNameAsAlias: false,
+        });
+        expect(updates.brandAliases).to.deep.equal([{ name: 'Fox', regions: [] }]);
+      });
+
+      it('appends it to the stored aliases when the request sends null aliases', async () => {
+        const { updates, appendBrandAlias } = await rename(
+          { name: 'Foxchase', brandAliases: null },
+          { storedAliases: [{ name: 'Fox', regions: [] }] },
+        );
+        expect(updates.brandAliases).to.equal(null);
+        expect(appendBrandAlias).to.deep.equal({ name: 'AIR', regions: [] });
+      });
+    });
+
+    it('does not re-sync Semrush when the name is re-sent unchanged', async () => {
+      const aliasSyncStub = sinon.stub().resolves({ rejected: [] });
+      const createTransportStub = sinon.stub();
+      const controller = await buildUpdateController({
+        updateBrand: sinon.stub().resolves({ id: BRAND_UUID, name: 'Foxchase', semrushSubWorkspaceId: 'ws-9' }),
+        getBrandById: sinon.stub().resolves({ id: BRAND_UUID, name: 'Foxchase' }),
+        syncBrandAliasesAcrossMarkets: aliasSyncStub,
+        createSerenityTransport: createTransportStub,
+      });
+
+      const response = await controller.updateBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { name: ' Foxchase ' },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+
+      expect(response.status).to.equal(200);
+      expect(aliasSyncStub).to.not.have.been.called;
+      expect(createTransportStub).to.not.have.been.called;
     });
 
     describe('guarded alias reconciliation planning (LLMO-8228)', () => {
@@ -16765,6 +17002,19 @@ describe('Brands Controller', () => {
           sinon.assert.notCalled(urlsSync);
           sinon.assert.notCalled(competitorsSync);
         });
+      });
+
+      it('rejects changed aliases combined with a rename before any write or upstream call', async () => {
+        const response = await controller.updateBrandForOrg(planningContext({
+          brandAliases: updated.brandAliases, name: 'Acme Corp',
+        }));
+        expect(response.status).to.equal(400);
+        expect(await response.json()).to.deep.include({
+          message: 'Save a brand rename separately from alias reconciliation planning',
+        });
+        sinon.assert.notCalled(updateBrandStub);
+        sinon.assert.notCalled(enqueue);
+        sinon.assert.notCalled(aliasesSync);
       });
 
       [
@@ -21752,6 +22002,7 @@ describe('Brands Controller — region removal consistency guard (LLMO-5645)', (
           id: BRAND_UUID, region: oldRegion, semrushSubWorkspaceId: binding,
         }),
         updateBrand: updateStub,
+        getBrandAliases: stub().resolves([]),
         // The handler resolves the serenity rollout rows for the response payload.
         // Irrelevant to the region guard, but the real one would query the stub
         // client here.

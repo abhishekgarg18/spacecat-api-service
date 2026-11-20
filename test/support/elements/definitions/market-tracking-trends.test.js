@@ -272,6 +272,88 @@ describe('market-tracking-trends definitions', () => {
       });
     });
 
+    it('drops non-brand legends that match a brand alias instead of listing them as competitors', () => {
+      const mentionsRaw = {
+        blocks: {
+          lines: [
+            {
+              legend: 'NewName', x: '2026-07-05', y__mentions: 900, y__sov: 0.42,
+            },
+            { legend: 'Rival One', x: '2026-07-05', y__mentions: 150 },
+          ],
+        },
+      };
+      const citationsRaw = {
+        blocks: {
+          lines: [
+            { legend: 'NewName', x: '2026-07-05', y__mentions: 5000 },
+            { legend: ' oldname ', x: '2026-07-05', y__mentions: 5000 },
+            { legend: 'Rival One', x: '2026-07-05', y__mentions: 300 },
+          ],
+        },
+      };
+      const [week] = transformMarketTrackingTrends(mentionsRaw, citationsRaw, 'NewName', {
+        brandAliases: ['OldName', '', null, 'newname'],
+      });
+      expect(week).to.deep.include({ mentions: 900, citations: 5000, shareOfVoice: 0.42 });
+      expect(week.competitors).to.deep.equal([{ name: 'Rival One', mentions: 150, citations: 300 }]);
+
+      const [day] = transformMarketTrackingTrends(mentionsRaw, citationsRaw, 'NewName', {
+        granularity: 'day',
+        brandAliases: ['OldName'],
+      });
+      expect(day.competitors.map((c) => c.name)).to.deep.equal(['Rival One']);
+    });
+
+    it('keeps an alias-named legend that has mentions, since it is a tracked benchmark', () => {
+      const mentionsRaw = {
+        blocks: {
+          lines: [
+            { legend: 'NewName', x: '2026-07-05', y__mentions: 900 },
+            { legend: 'Galaxy', x: '2026-07-05', y__mentions: 0 },
+            { legend: 'Galaxy', x: '2026-07-12', y__mentions: 40 },
+          ],
+        },
+      };
+      const citationsRaw = {
+        blocks: { lines: [{ legend: 'Galaxy', x: '2026-07-05', y__mentions: 70 }] },
+      };
+      const weeks = transformMarketTrackingTrends(mentionsRaw, citationsRaw, 'NewName', {
+        brandAliases: ['Galaxy'],
+      });
+      expect(weeks.map((w) => w.competitors)).to.deep.equal([
+        [{ name: 'Galaxy', mentions: 0, citations: 70 }],
+        [{ name: 'Galaxy', mentions: 40, citations: 0 }],
+      ]);
+    });
+
+    it('keeps a competitor whose name collides with a brand alias, even with no mentions', () => {
+      const mentionsRaw = {
+        blocks: { lines: [{ legend: 'Brand', x: '2026-07-05', y__mentions: 900 }] },
+      };
+      const citationsRaw = {
+        blocks: {
+          lines: [
+            { legend: 'ACME', x: '2026-07-05', y__mentions: 300 },
+            { legend: 'OldBrand', x: '2026-07-05', y__mentions: 500 },
+          ],
+        },
+      };
+      const [week] = transformMarketTrackingTrends(mentionsRaw, citationsRaw, 'Brand', {
+        brandAliases: ['Acme', 'OldBrand'],
+        competitorNames: ['Rival', 'acme ', '', null],
+      });
+      expect(week.competitors).to.deep.equal([{ name: 'ACME', mentions: 0, citations: 300 }]);
+    });
+
+    it('ignores brandAliases that is not an array', () => {
+      const citationsRaw = {
+        blocks: { lines: [{ legend: 'OldName', x: '2026-07-05', y__mentions: 5000 }] },
+      };
+      const [week] = transformMarketTrackingTrends({}, citationsRaw, 'NewName', { brandAliases: 'OldName' });
+      expect(week.competitors).to.deep.equal([{ name: 'OldName', mentions: 0, citations: 5000 }]);
+    });
+
     it('does not add shareOfVoice/brandVisibility/sourceVisibility to competitor rows', () => {
       const mentionsRaw = {
         blocks: {

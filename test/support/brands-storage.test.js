@@ -89,6 +89,36 @@ describe('brands-storage', () => {
   const BRAND_ID = '22222222-2222-4222-8222-222222222222';
   const PRODUCT_SITE_ID = '33333333-3333-4333-8333-333333333333';
 
+  describe('withPreviousNameAlias', () => {
+    const { withPreviousNameAlias } = brandsStorage;
+    const acme = { name: 'Acme', regions: ['de'] };
+
+    it('adds the previous name as an all-regions alias', () => {
+      expect(withPreviousNameAlias([acme], ' AIR ', 'Foxchase'))
+        .to.deep.equal([acme, { name: 'AIR', regions: [] }]);
+    });
+
+    it('treats a missing alias list as empty', () => {
+      expect(withPreviousNameAlias(undefined, 'AIR', 'Foxchase'))
+        .to.deep.equal([{ name: 'AIR', regions: [] }]);
+    });
+
+    it('keeps the list when the previous name is blank or only re-cased', () => {
+      expect(withPreviousNameAlias([acme], '', 'Foxchase')).to.deep.equal([acme]);
+      expect(withPreviousNameAlias([acme], 'foxchase', 'Foxchase ')).to.deep.equal([acme]);
+      expect(withPreviousNameAlias([acme], 'AIR')).to.deep.equal([acme, { name: 'AIR', regions: [] }]);
+    });
+
+    it('does not duplicate an existing alias, compared case-insensitively', () => {
+      expect(withPreviousNameAlias(['air', acme], 'AIR', 'Foxchase')).to.deep.equal(['air', acme]);
+    });
+
+    it('does not re-add a previous name that the same edit removed', () => {
+      expect(withPreviousNameAlias([acme], 'AIR', 'Foxchase', [acme, { name: 'Air' }, null]))
+        .to.deep.equal([acme]);
+    });
+  });
+
   describe('prepareBrandCompetitors', () => {
     it('fails closed when an omitted URL cannot be checked against stored identity', async () => {
       const client = {
@@ -8761,6 +8791,113 @@ describe('brands-storage', () => {
 
       // The canonical replacement wins even while the reader still has OldAlias.
       expect(result.brandAliases).to.deep.equal([{ name: 'NewAlias', regions: [] }]);
+    });
+
+    it('appends a single alias without deleting the stored ones', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: makeBrandRow(), error: null },
+          { data: makeBrandRow(), error: null },
+        ],
+        brand_aliases: [
+          { data: null, error: null },
+          {
+            data: [{ alias: 'Concurrent', regions: ['US'] }, { alias: 'AIR', regions: [] }],
+            error: null,
+          },
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { description: 'Renamed' },
+        appendBrandAlias: { name: 'AIR', regions: [] },
+        postgrestClient: client,
+        updatedBy: 'user@test.com',
+      });
+
+      const { capturedCalls } = client;
+      expect(capturedCalls.delete.filter((c) => c.table === 'brand_aliases')).to.be.empty;
+      expect(capturedCalls.upsert.filter((c) => c.table === 'brand_aliases')).to.deep.equal([{
+        table: 'brand_aliases',
+        row: [{
+          alias: 'AIR',
+          regions: [],
+          organization_id: ORG_ID,
+          brand_id: BRAND_ID,
+          updated_by: 'user@test.com',
+        }],
+        opts: { onConflict: 'brand_id,alias', ignoreDuplicates: true },
+      }]);
+      expect(result.brandAliases).to.deep.equal([
+        { name: 'Concurrent', regions: ['US'] },
+        { name: 'AIR', regions: [] },
+      ]);
+    });
+
+    it('appends the alias when the edit sends null aliases', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: makeBrandRow(), error: null },
+          { data: makeBrandRow(), error: null },
+        ],
+        brand_aliases: [
+          { data: null, error: null },
+          { data: [{ alias: 'AIR', regions: [] }], error: null },
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { brandAliases: null },
+        appendBrandAlias: { name: 'AIR', regions: [] },
+        postgrestClient: client,
+      });
+
+      expect(client.capturedCalls.delete.filter((c) => c.table === 'brand_aliases')).to.be.empty;
+      expect(client.capturedCalls.upsert.filter((c) => c.table === 'brand_aliases')).to.have.length(1);
+      expect(result.brandAliases).to.deep.equal([{ name: 'AIR', regions: [] }]);
+    });
+
+    it('ignores the appended alias when the edit replaces the aliases itself', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: makeBrandRow(), error: null },
+          { data: makeBrandRow(), error: null },
+        ],
+        brand_aliases: { data: null, error: null },
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { brandAliases: [{ name: 'Fox' }] },
+        appendBrandAlias: { name: 'AIR', regions: [] },
+        postgrestClient: client,
+      });
+
+      expect(client.capturedCalls.delete.filter((c) => c.table === 'brand_aliases')).to.have.length(1);
+      expect(result.brandAliases).to.deep.equal([{ name: 'Fox', regions: [] }]);
+    });
+
+    it('throws when appending an alias fails', async () => {
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: { id: BRAND_ID }, error: null },
+          { data: makeBrandRow(), error: null },
+        ],
+        brand_aliases: { data: null, error: { message: 'boom' } },
+      });
+
+      await expect(updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { description: 'Renamed' },
+        appendBrandAlias: { name: 'AIR', regions: [] },
+        postgrestClient,
+      })).to.be.rejectedWith('Failed to add brand alias: boom');
     });
 
     it('skips syncBrandSites when all urls filter to empty', async () => {

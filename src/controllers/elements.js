@@ -17,7 +17,9 @@ import {
 import { hasText, isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 
-import { getBrandIdentity, brandOwnsPrimarySite } from '../support/brands-storage.js';
+import {
+  getBrandAliases, getBrandCompetitors, getBrandIdentity, brandOwnsPrimarySite,
+} from '../support/brands-storage.js';
 import {
   listViewableResourceIds, resolveSubjectGroupIds,
 } from '../support/state-access-mapping-utils.js';
@@ -3872,6 +3874,16 @@ export default function ElementsController(context, log, env) {
         }
       }
 
+      const postgrestClient = ctx.dataAccess?.services?.postgrestClient;
+      const [brandAliases, competitorNames] = await Promise.all([
+        getBrandAliases(brand.id, postgrestClient)
+          .then((aliases) => aliases.map(({ name }) => name)),
+        getBrandCompetitors(brand.id, postgrestClient)
+          .then((competitors) => competitors.flatMap(({ name, aliases }) => [name, ...aliases])),
+      ]).catch((e) => {
+        log.warn(`getMarketTrackingTrends: brand aliases or competitors unavailable, alias legends stay listed: ${e.message}`);
+        return [[], []];
+      });
       const result = await service.getMarketTrackingTrends(workspaceId, {
         model: query.model,
         platform: query.platform,
@@ -3879,6 +3891,8 @@ export default function ElementsController(context, log, env) {
         endDate,
         projectIds,
         brandName: brand.name,
+        brandAliases,
+        competitorNames,
         granularity,
         ...facetFilterParams(query, { allowTag: true }),
       });

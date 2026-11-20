@@ -10130,6 +10130,16 @@ V2BrandUpdateInput:
       description: >-
         DEPRECATED (SITES-49448): always ignored on a PATCH, regardless of the
         brand's status — no supplied value is ever persisted.
+    keepPreviousNameAsAlias:
+      type: boolean
+      default: true
+      description: >-
+        Only used when `name` changes. `true` (default) adds the previous name
+        to `brandAliases` and keeps the previous names as own-brand benchmark
+        aliases in every Semrush market, so AI answers that still use the old
+        name keep counting. `false` does not add the previous name; a name
+        that is still one of the brand's aliases stays tracked. Any other value
+        returns 400. Not stored on the brand.
     expectedUpdatedAt:
       type: string
       format: date-time

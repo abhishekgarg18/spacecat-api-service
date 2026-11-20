@@ -258,11 +258,29 @@ function addCount(target, field, value) {
  * @param {object} citationsRaw - Raw MARKET_CITATIONS_TREND response (citations,
  *   source visibility).
  * @param {string} brandName - Tracked brand's display name (matches its `legend`).
- * @param {{ granularity?: 'day'|'week'|'month' }} [options]
+ * @param {{ granularity?: 'day'|'week'|'month', brandAliases?: string[],
+ *   competitorNames?: string[] }} [options]
+ *   `brandAliases` are the brand's other names. A non-brand legend matching one, with no
+ *   mentions in the period, is the brand's own citations under another label (e.g. its
+ *   name before a rename), so it is dropped rather than listed as a competitor. A legend
+ *   that is one of `competitorNames` (the brand's competitors and their aliases), or that
+ *   has mentions, belongs to a tracked benchmark and is kept.
  * @returns {Array<object>} trend rows sorted ascending by bucket start.
  */
 export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandName, options = {}) {
   const wantedBrand = String(brandName ?? '').trim().toLowerCase();
+  const normalizedNames = (names) => (Array.isArray(names) ? names : [])
+    .filter(hasText)
+    .map((name) => name.trim().toLowerCase());
+  const competitorNames = new Set(normalizedNames(options?.competitorNames));
+  const ownAliases = new Set(normalizedNames(options?.brandAliases)
+    .filter((alias) => !competitorNames.has(alias)));
+  const aliasLegendsWithMentions = new Set((mentionsRaw?.blocks?.lines ?? [])
+    .filter((line) => hasText(line?.legend) && Number(line.y__mentions) > 0)
+    .map((line) => line.legend.trim().toLowerCase())
+    .filter((legend) => ownAliases.has(legend)));
+  const isOwnAliasGhost = (legend) => legend !== wantedBrand
+    && ownAliases.has(legend) && !aliasLegendsWithMentions.has(legend);
   const enriched = typeof options?.granularity === 'string';
   const granularity = enriched ? options.granularity : 'week';
   const weeks = new Map();
@@ -318,10 +336,15 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
         // eslint-disable-next-line no-continue
         continue;
       }
+      const legend = line.legend.trim().toLowerCase();
+      const isBrand = legend === wantedBrand;
+      if (isOwnAliasGhost(legend)) {
+        // eslint-disable-next-line no-continue
+        continue;
+      }
       const bucket = ensureWeek(week);
       // `Number(x) || 0` (not `?? 0`) so a non-numeric value coerces to 0, not NaN.
       const value = Number(line.y__mentions) || 0;
-      const isBrand = line.legend.trim().toLowerCase() === wantedBrand;
       const target = isBrand ? bucket : ensureCompetitor(bucket, line.legend);
       target[metric] += value;
       for (const [field, rawKey] of Object.entries(countFields)) {

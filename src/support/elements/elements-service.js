@@ -1844,8 +1844,8 @@ export function createElementsService(transport, log) {
      */
     /* c8 ignore start -- market-tracking-trends POC endpoint; unit tests intentionally deferred */
     async getMarketTrackingTrends(workspaceId, {
-      model, platform, startDate, endDate, projectId, projectIds, brandName, tagPaths, category,
-      categories, origin, source, type, intent, topic,
+      model, platform, startDate, endDate, projectId, projectIds, brandName, brandAliases,
+      competitorNames, tagPaths, category, categories, origin, source, type, intent, topic,
       granularity,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
@@ -1892,12 +1892,21 @@ export function createElementsService(transport, log) {
         ),
       ]);
       if (!granularity) {
-        return { weeklyTrends: transformMarketTrackingTrends(mentions, citations, brandName) };
+        return {
+          weeklyTrends: transformMarketTrackingTrends(mentions, citations, brandName, {
+            brandAliases,
+            competitorNames,
+          }),
+        };
       }
       return {
         granularity,
         ...capTrendPoints(
-          transformMarketTrackingTrends(mentions, citations, brandName, { granularity }),
+          transformMarketTrackingTrends(mentions, citations, brandName, {
+            granularity,
+            brandAliases,
+            competitorNames,
+          }),
         ),
       };
     },
