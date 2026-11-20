@@ -720,6 +720,73 @@ describe('semrush-market-generation-job — worker handler', () => {
     expect(result).to.include({ promptCount: 1, published: true });
     expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
     expect(fakeTransport.listPromptsByTags.firstCall.args[2].tag_ids).to.deep.equal([]);
+    expect(confirmPublishedStub.firstCall.args.slice(0, 3)).to.deep.equal([
+      fakeTransport, 'ws-1', 'project-9',
+    ]);
+    expect(confirmPublishedStub.firstCall.calledBefore(fakeTransport.listPromptsByTags.firstCall))
+      .to.equal(true);
+  });
+
+  const draftOnlyWrite = (names) => {
+    const stamp = { created_by: 'user-1', created_at: createdAt };
+    return makeJob(baseMeta({
+      generatedBatch: { prompts: names.map((prompt) => ({ prompt })) },
+      projectId: 'project-9',
+      writeAttempted: true,
+      writeCandidates: names.map((name) => ({ name, metadata: stamp })),
+      writeTagIds: ['source-id', 'origin-id'],
+    }));
+  };
+  // The live read lists only what has been published.
+  const liveAfterPublish = (names) => listPublishedStub.callsFake(async () => (
+    confirmPublishedStub.called
+      ? names.map((name) => ({ name, metadata: { created_by: 'user-1', created_at: listedAt } }))
+      : []
+  ));
+
+  it('publishes a draft-only write before reconciling it, then completes without rewriting', async () => {
+    liveAfterPublish(['p1', 'p2']);
+    const job = draftOnlyWrite(['p1', 'p2']);
+
+    const result = await semrushMarketGenerationHandler(runCtx(), job, null, deps());
+
+    expect(result).to.include({ promptCount: 2, published: true });
+    expect(confirmPublishedStub.firstCall.calledBefore(listPublishedStub.firstCall)).to.equal(true);
+    expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
+    expect(invokeDrsStub).to.not.have.been.called;
+    expect(job.getMetadata().promptsWritten).to.equal(true);
+  });
+
+  it('still holds a partial write that remains after publishing', async () => {
+    liveAfterPublish(['p1']);
+    const job = draftOnlyWrite(['p1', 'p2']);
+
+    const err = await semrushMarketGenerationHandler(runCtx(), job, null, deps()).catch((e) => e);
+
+    expect(err.code).to.equal('STARTER_WRITE_UNCERTAIN');
+    expect(confirmPublishedStub).to.have.been.calledOnce;
+    expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
+    expect(job.getMetadata().promptsWritten).to.not.equal(true);
+  });
+
+  [
+    ['retries', { published: false, publishStatus: 'failed' }, true, undefined],
+    ['stops on quota', { published: false, publishStatus: null, errorStatus: 429 }, false, 'quotaExceeded'],
+  ].forEach(([label, confirmation, retryable, code]) => {
+    it(`${label} when publish fails before reconciling`, async () => {
+      confirmPublishedStub.resolves(confirmation);
+      const job = draftOnlyWrite(['p1']);
+
+      const err = await semrushMarketGenerationHandler(runCtx(), job, null, deps()).catch((e) => e);
+
+      expect(isRetryableJobError(err)).to.equal(retryable);
+      if (code) {
+        expect(err.code).to.equal(code);
+      }
+      expect(listPublishedStub).to.not.have.been.called;
+      expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(job.getMetadata().promptsWritten).to.not.equal(true);
+    });
   });
 
   it('holds an uncertain write when duplicate matches conceal a missing candidate', async () => {
@@ -740,7 +807,7 @@ describe('semrush-market-generation-job — worker handler', () => {
       .to.be.rejectedWith('Starter write attribution is ambiguous');
 
     expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
-    expect(confirmPublishedStub).to.not.have.been.called;
+    expect(confirmPublishedStub).to.have.been.calledOnce;
     expect(job.getMetadata().promptsWritten).to.not.equal(true);
   });
 
@@ -767,7 +834,8 @@ describe('semrush-market-generation-job — worker handler', () => {
         .to.be.rejectedWith(message);
 
       expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
-      expect(confirmPublishedStub).to.not.have.been.called;
+      // Candidates without a timestamp stop before publishing.
+      expect(confirmPublishedStub.callCount).to.equal(stamp ? 1 : 0);
     });
   });
 

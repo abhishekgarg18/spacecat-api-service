@@ -386,9 +386,9 @@ export async function enqueueSemrushMarketGeneration(context, params) {
  *   3. **publish** — publish the affected project; retryable on a transient upstream
  *      failure (writes already checkpointed, so a re-publish is safe).
  *
- * A held / gate_error / zero-prompt outcome throws terminal and NEVER publishes —
- * the parent market/brand/site created synchronously by the entry point stays
- * valid and recoverable (Gap 7).
+ * A gate_error or zero-prompt outcome throws terminal without publishing; a recovery
+ * hold may already have published the bound project. The parent market/brand/site
+ * created synchronously by the entry point stays valid and recoverable (Gap 7).
  *
  * @param {object} context - worker context (`env`, `dataAccess`, `log`, `runtime`).
  * @param {object} job - the loaded `AsyncJob`.
@@ -547,7 +547,8 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
   // ---- Phase 2: exchange write token AFTER DRS, then write ----------------
   const accessToken = await exchangeAndPersistPromiseToken(context, job);
   const transport = await buildTransport({ env: context.env, imsToken: accessToken });
-  const readPublished = async () => {
+  /** @param {{ publishFirst?: boolean }} [options] */
+  const readPublished = async ({ publishFirst = false } = {}) => {
     const checkpoint = job.getMetadata();
     const candidates = checkpoint?.writeCandidates;
     if (!Array.isArray(candidates) || candidates.length === 0) {
@@ -561,6 +562,9 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
       throw new DrsGenerationTerminalError('Starter write attribution is ambiguous', {
         code: 'STARTER_WRITE_UNCERTAIN',
       });
+    }
+    if (publishFirst) {
+      await publish(transport, checkpoint.projectId);
     }
     const published = await listAllProjectPrompts(transport, workspaceId, checkpoint.projectId, {
       strictInventory: true,
@@ -583,7 +587,7 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
   };
 
   if (job.getMetadata()?.writeAttempted && !job.getMetadata()?.promptsWritten) {
-    const published = await readPublished();
+    const published = await readPublished({ publishFirst: true });
     if (published.length !== job.getMetadata().writeCandidates.length) {
       throw new DrsGenerationTerminalError(
         'Starter write outcome is uncertain; no prompts were rewritten',

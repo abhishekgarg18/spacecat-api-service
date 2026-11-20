@@ -44,10 +44,9 @@ permission failure, storage error or lost acknowledgement must hold the operatio
 there is no oversized-URL or weaker-comparison fallback.
 
 A prompt write may already have succeeded when its `promptsWritten` checkpoint
-failed. This storage fix does not establish draft inventory, confirm an uncertain
-write, or authorize publication/recovery. Do not publish, clear the receipt,
-regenerate, or repeat recovery merely to work around that failure. Owner-led
-reconciliation is still required for existing `STARTER_WRITE_UNCERTAIN` operations.
+failed. For existing `STARTER_WRITE_UNCERTAIN` operations, recovery ("Try again")
+publishes the bound project and completes when every candidate is confirmed; do not
+clear the receipt or regenerate.
 
 Publication applies to the whole verified target project, including pending and
 concurrent edits. Verification reads the complete unfiltered project inventory,
@@ -998,6 +997,10 @@ never grants ownership.
 Recovery never repeats an uncertain prompt write. Candidate attribution requires
 exact name, creator and creation time (to the second, because Semrush stores whole
 seconds), with no duplicate published matches.
+Without a write acknowledgement, recovery first publishes the bound project (the live
+read omits drafts), then compares the published inventory with the candidates. A
+recovery that then holds may already have published a partial write and other
+pending drafts in that project.
 After an acknowledged write, a nonempty confirmed subset completes with its actual
 count; an empty readback remains retryable. Without a write acknowledgement,
 missing matches remain `STARTER_WRITE_UNCERTAIN` until every candidate is confirmed.
