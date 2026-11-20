@@ -21,6 +21,7 @@ import { starterReceiptId } from '../../../../src/support/serenity/starter-gener
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
 import { ERROR_CODES, MainBrandBenchmarkInvariantError } from '../../../../src/support/serenity/errors.js';
 import { TAG_IDS, dimensionTreeLevels, makeListProjectTagsStub } from '../fixtures/tag-tree.js';
+import { clearLocationSearchCache } from '../../../../src/support/serenity/location-search.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -291,6 +292,9 @@ function bspRow({
 }
 
 describe('markets-subworkspace handlers', () => {
+  // The location search cache is module state shared by every suite in a Mocha worker.
+  beforeEach(() => clearLocationSearchCache());
+  afterEach(() => clearLocationSearchCache());
   afterEach(() => {
     sinon.restore();
     clearTagCache();
@@ -476,6 +480,35 @@ describe('markets-subworkspace handlers', () => {
       const result = await handleGetMarketSubworkspace(transport, BRAND, WS, 2840, 'en', log);
       expect(result).to.include({
         geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'p1', initialized: true,
+      });
+    });
+
+    it('carries live for a null-ID country project the location search typed (LLMO-10149)', async () => {
+      const usa = {
+        id: 'usa',
+        publish_status: 'live',
+        settings: {
+          ai: {
+            location: { id: null, name: 'United States of America' },
+            country: { code: 'us' },
+            language: { name: 'en' },
+          },
+        },
+      };
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [usa] }),
+        searchLocations: sinon.stub().resolves([
+          { id: 2840, name: 'United States of America', type: 'country' },
+        ]),
+      });
+      const result = await handleGetMarketSubworkspace(transport, BRAND, WS, 2840, 'en', log);
+      expect(result.geoTargetId).to.equal(2840);
+      expect(result.live).to.deep.equal({
+        locationName: 'United States of America',
+        countryCode: 'US',
+        languageCode: 'en',
+        kind: 'country',
+        geoTargetId: 2840,
       });
     });
 

@@ -67,6 +67,21 @@ describe('serenity prompt-usage handler', () => {
     ]);
   });
 
+  it('counts sub-national projects too, without a Semrush location search (LLMO-10149)', async () => {
+    const iowa = project(10, 2, { location: null });
+    iowa.settings.ai.location = { id: null, name: 'Iowa, United States' };
+    iowa.settings.ai.country = { code: 'us' };
+    const transport = {
+      listProjects: sinon.stub().resolves({
+        items: [project(8, 2), project(6, 2, { location: 21145 }), iowa],
+      }),
+      searchLocations: sinon.stub().rejects(new Error('must not be called')),
+    };
+    const result = await getOrgPromptUsage(transport, [{ id: 'a', semrushSubWorkspaceId: 'ws-a' }]);
+    expect(result.totalPrompts).to.equal(12);
+    expect(transport.searchLocations).not.to.have.been.called;
+  });
+
   it('reports flat-mode brands as null without an upstream call', async () => {
     const listProjects = sinon.stub().resolves({ items: [project(6, 2)] });
     const result = await getOrgPromptUsage({ listProjects }, [
@@ -228,6 +243,30 @@ describe('serenity prompt-usage handler', () => {
       expect(transport.getWorkspaceRole).to.have.been.calledWithExactly(shared);
       expect(transport.getWorkspaceRole).to.have.been.calledWithExactly(other);
       expect(transport.listProjects).not.to.have.been.calledWith(root);
+    });
+
+    it('counts a v2 brand\'s sub-national project without a location search (LLMO-10149)', async () => {
+      const iowa = { ...project(10, 2), id: projectA };
+      iowa.settings = {
+        ...iowa.settings,
+        ai: {
+          ...iowa.settings.ai,
+          location: { id: null, name: 'Iowa, United States' },
+          country: { code: 'us' },
+        },
+      };
+      transport.listProjects.withArgs(shared).resolves({
+        items: [iowa, { ...project(14, 2), id: projectB }],
+      });
+      transport.searchLocations = sandbox.stub().rejects(new Error('must not be called'));
+
+      const result = await getOrgPromptUsage(transport, [
+        { id: brandA, semrushSubWorkspaceId: null },
+      ], undefined, options);
+
+      // 10 / 2 for the sub-national project, plus 25 / 5 for the brand's other project.
+      expect(result.brands).to.deep.equal([{ brandId: brandA, prompts: 10 }]);
+      expect(transport.searchLocations).not.to.have.been.called;
     });
 
     it('surfaces unavailable mapping storage rather than reporting a zero total', async () => {

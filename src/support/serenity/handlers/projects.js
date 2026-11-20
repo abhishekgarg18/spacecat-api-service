@@ -19,7 +19,7 @@ import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ErrorWithStatusCode, isUniqueViolation } from '../../utils.js';
 import { ERROR_CODES } from '../errors.js';
 import { listAllProjects } from '../resolve-projects.js';
-import { projectToSlice } from '../subworkspace-projects.js';
+import { projectToSlice, resolveLocationKinds } from '../subworkspace-projects.js';
 import { normalizeLanguageCode } from '../validation.js';
 import { resolveLocation } from '../locations.js';
 
@@ -437,12 +437,16 @@ export function defaultProjectName({
  * @param {ProjectCapabilities} params.capabilities
  * @param {string} [params.fallbackName] - the name sent at create, when Semrush did not list it.
  * @param {string} params.workspaceId - the authorized workspace, for a row that records none.
+ * @param {Map<any, import('../subworkspace-projects.js').LocationKind>} [params.kinds] - the
+ *   listed projects' kinds ({@link listedProjectKinds}). Without the project's kind, the DTO
+ *   carries no `live` object.
  * @returns {Record<string, unknown>}
  */
 export function toProjectDto({
-  row, project, brandId, isDefault, capabilities, fallbackName, workspaceId,
+  row, project, brandId, isDefault, capabilities, fallbackName, workspaceId, kinds,
 }) {
-  const slice = project ? projectToSlice(project, brandId) : null;
+  const hasKind = Boolean(project && kinds?.has(project));
+  const slice = project ? projectToSlice(project, brandId, kinds?.get(project)) : null;
   let name = '';
   if (project && hasText(project.name ?? '')) {
     name = String(project.name);
@@ -468,7 +472,24 @@ export function toProjectDto({
     primaryUrl: slice?.primaryUrl ?? null,
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
+    // Additive: geography and language from the live Semrush read (sub-national markets spec,
+    // section 7.2). The top-level geoTargetId and languageCode stay the mapping row's.
+    ...(hasKind && slice ? { live: slice.live } : {}),
   };
+}
+
+/**
+ * The kinds (country or sub-national, D14) of the listed projects that `rows` reference. Only a
+ * project whose kind needs the Semrush location search costs a call.
+ * @param {SerenityTransport} transport - with the caller's token.
+ * @param {ProjectRow[]} rows
+ * @param {Map<string, any>|undefined} projectsById - the workspace listing by lowercase ID.
+ */
+export async function listedProjectKinds(transport, rows, projectsById) {
+  const listed = rows
+    .map((row) => projectsById?.get(String(row.semrush_project_id).toLowerCase()))
+    .filter(Boolean);
+  return resolveLocationKinds(transport, listed);
 }
 
 /**

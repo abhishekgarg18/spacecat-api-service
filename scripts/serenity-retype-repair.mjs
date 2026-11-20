@@ -28,7 +28,7 @@ import { brandNeedles, classifyBrandedTag } from '../src/support/serenity/brande
 import { confirmPublished } from '../src/support/serenity/handlers/classify-prompts-job.js';
 import { isFreshPublishAttempt, PUBLISH_STATUS } from '../src/support/serenity/handlers/publish-status.js';
 import { marketForGeoTargetId } from '../src/support/serenity/locations.js';
-import { geoOf, langOf } from '../src/support/serenity/subworkspace-projects.js';
+import { geoOf, langOf, LOCATION_KIND } from '../src/support/serenity/subworkspace-projects.js';
 import { listProjectTagTree } from '../src/support/serenity/handlers/markets.js';
 import { createSerenityTransport } from '../src/support/serenity/rest-transport.js';
 
@@ -178,8 +178,12 @@ async function readTypeIds(transport, workspaceId, projectId) {
   return ids;
 }
 
+// The repair needs the project's country, not its market kind: read a null location ID as the
+// project's country, as before sub-national markets (LLMO-10149).
+const countryGeoOf = (project) => geoOf(project, LOCATION_KIND.COUNTRY);
+
 export function planProject(rows, brand, project, typeIds) {
-  const market = marketForGeoTargetId(geoOf(project));
+  const market = marketForGeoTargetId(countryGeoOf(project));
   requireCondition(market && langOf(project), `Unresolved slice for ${project.id}`);
   const needles = brandNeedles(brand.name, brand.brandAliases, market);
   const types = new Set(Object.values(typeIds));
@@ -197,7 +201,7 @@ export function planProject(rows, brand, project, typeIds) {
   }
   return {
     projectId: project.id,
-    geoTargetId: geoOf(project),
+    geoTargetId: countryGeoOf(project),
     languageCode: langOf(project),
     typeIds,
     rows,
@@ -283,7 +287,7 @@ async function checkDrift(runtime, scope, state, plan) {
   const { brand, projects } = await checkScope(runtime, scope);
   requireCondition(brandIdentity(brand) === state.brandDigest, 'Brand aliases changed; stopping');
   const project = projects.find((item) => item.id === plan.projectId);
-  requireCondition(geoOf(project) === plan.geoTargetId
+  requireCondition(countryGeoOf(project) === plan.geoTargetId
     && langOf(project) === plan.languageCode, 'Project slice changed; stopping');
   const ids = await readTypeIds(runtime.transport, scope.workspaceId, plan.projectId);
   requireCondition(isDeepStrictEqual(ids, plan.typeIds), 'Type taxonomy changed; stopping');

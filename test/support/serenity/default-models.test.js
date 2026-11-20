@@ -162,6 +162,33 @@ describe('default-models.js', () => {
       expect(transport.listGlobalAiModels).to.not.have.been.called;
     });
 
+    it('mirrors a sub-national project too, without a Semrush location search (LLMO-10149)', async () => {
+      const iowa = {
+        id: 'iowa',
+        publish_status: 'live',
+        settings: {
+          ai: {
+            location: { id: null, name: 'Iowa, United States' },
+            country: { code: 'us' },
+            language: { name: 'en' },
+          },
+        },
+      };
+      const listAiModels = sinon.stub().resolves({
+        items: [{ id: 'a1', model: { id: 'cat-copilot', key: 'microsoft-copilot' } }],
+      });
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [iowa] }),
+        listAiModels,
+        searchLocations: sinon.stub().rejects(new Error('must not be called')),
+      });
+      const ids = await resolveDefaultModelIds(transport, WORKSPACE, BRAND, fakeLog());
+      expect(ids).to.deep.equal(['cat-copilot']);
+      expect(listAiModels).to.have.been.calledOnceWith(WORKSPACE, 'iowa');
+      expect(transport.searchLocations).not.to.have.been.called;
+      expect(transport.listGlobalAiModels).not.to.have.been.called;
+    });
+
     it('skips an existing market with no resolvable semrushProjectId (defensive)', async () => {
       const noIdProject = proj({ id: undefined, geo: 2276, lang: 'de' });
       const transport = makeTransport({

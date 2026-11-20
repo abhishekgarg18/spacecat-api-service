@@ -15,6 +15,7 @@ import sinon from 'sinon';
 import esmock from 'esmock';
 
 import { TAG_IDS, makeListProjectTagsStub } from '../fixtures/tag-tree.js';
+import { clearLocationSearchCache } from '../../../../src/support/serenity/location-search.js';
 
 const WORKSPACE = 'workspace-1';
 let sandbox;
@@ -42,6 +43,9 @@ async function load({ intentByTextMap, createAndEnqueueJobStub, transport }) {
 }
 
 describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
+  // The location search cache is module state shared by every suite in a Mocha worker.
+  beforeEach(() => clearLocationSearchCache());
+  afterEach(() => clearLocationSearchCache());
   let transport;
 
   before(async () => {
@@ -414,6 +418,55 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
 
       expect(result.created).to.have.lengthOf(1);
       expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-sw-2');
+    });
+
+    it('skips only the prompt whose slice owner a failed location search leaves undecided (LLMO-10149)', async () => {
+      const intentByTextMap = new Map([['by slice', 'Task'], ['by id', 'Task']]);
+      transport.listProjects.resolves({
+        items: [
+          { id: 'proj-sw-1', settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } },
+          {
+            id: 'iowa',
+            settings: {
+              ai: {
+                location: { id: null, name: 'Iowa, United States' },
+                country: { code: 'us' },
+                language: { name: 'en' },
+              },
+            },
+          },
+        ],
+      });
+      transport.searchLocations = sandbox.stub().rejects(new Error('Semrush location search down'));
+      const { classifyPromptsHandler } = await load({
+        intentByTextMap, createAndEnqueueJobStub: sandbox.stub(), transport,
+      });
+      const job = makeJob({
+        mode: 'create',
+        authMode: 'subworkspace',
+        brandId: 'brand-1',
+        semrushWorkspaceId: WORKSPACE,
+        prompts: [
+          {
+            text: 'by slice', geoTargetId: 2840, languageCode: 'en', tagIds: [TAG_IDS.categoryRunningShoes],
+          },
+          {
+            text: 'by id', geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'proj-sw-1', tagIds: [TAG_IDS.categoryRunningShoes],
+          },
+        ],
+      });
+
+      const result = await classifyPromptsHandler({ env: {}, log: fakeLog(), dataAccess: dataAccessFor([]) }, job, 'token');
+
+      expect(result.created).to.have.lengthOf(1);
+      expect(result.skipped).to.have.lengthOf(1);
+      expect(result.skipped[0].text).to.equal('by slice');
+      expect(result.skipped[0].reason).to.match(/^Market could not be resolved: /);
+      expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+      const [, writtenProject, written] = transport.createPromptsWithMetadata.firstCall.args;
+      expect(writtenProject).to.equal('proj-sw-1');
+      expect(written.map((item) => item.name)).to.deep.equal(['by id']);
+      expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-sw-1');
     });
 
     it('skips a prompt whose slice has no matching project in the live listing', async () => {
@@ -1049,6 +1102,112 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         });
         await handler.classifyPromptsHandler(twoProjectContext(), job, 'token');
         expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-2');
+      });
+
+      it('skips only the manual row whose slice owner is undecided, before any write (LLMO-10149)', async () => {
+        const context = oneProjectContext();
+        transport.listProjects.resolves({
+          items: [
+            { id: 'proj-1', settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } } },
+            {
+              id: 'iowa',
+              settings: {
+                ai: {
+                  location: { id: null, name: 'Iowa, United States' },
+                  country: { code: 'us' },
+                  language: { name: 'en' },
+                },
+              },
+            },
+          ],
+        });
+        transport.searchLocations = sandbox.stub().rejects(new Error('Semrush location search down'));
+        const { classifyPromptsHandler } = await loadPromptImportHandler({
+          promptIndex: new Map([['proj-1', new Map()]]),
+        });
+        const result = await classifyPromptsHandler(context, durableJob([
+          ...onePrompt(),
+          {
+            text: 'second prompt', geoTargetId: 2840, languageCode: 'en', tagIds: ['tag-1'], semrushProjectId: 'proj-1',
+          },
+        ]), 'token');
+        expect(result.skipped).to.have.length(1);
+        expect(result.skipped[0]).to.include({ text: 'first prompt', rowNumber: 1 });
+        expect(result.skipped[0].reason).to.match(/^Market could not be resolved: /);
+        expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+        const [, writtenProject, written] = transport.createPromptsWithMetadata.firstCall.args;
+        expect(writtenProject).to.equal('proj-1');
+        expect(written.map((item) => item.name)).to.deep.equal(['second prompt']);
+        expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-1');
+      });
+
+      it('skips CSV rows whose slice owner is undecided, with no tag lookup, and writes them by ID (LLMO-10149)', async () => {
+        // One CSV job applies one slice (or one semrushProjectId) to every row, so the
+        // unresolved and the unaffected case are two jobs over the same rows.
+        const undecided = {
+          items: [
+            {
+              id: 'proj-1',
+              created_at: '2026-06-01T00:00:00Z',
+              settings: { ai: { location: { id: 2840 }, language: { name: 'en' } } },
+            },
+            {
+              // Older than proj-1, so its kind decides the slice owner.
+              id: 'iowa',
+              created_at: '2026-01-01T00:00:00Z',
+              settings: {
+                ai: {
+                  location: { id: null, name: 'Iowa, United States' },
+                  country: { code: 'us' },
+                  language: { name: 'en' },
+                },
+              },
+            },
+          ],
+        };
+        const rows = () => [{
+          text: 'first prompt', geoTargetId: 2840, languageCode: 'en', category: '', subcategory: '', tags: '', rowNumber: 2,
+        }];
+        const csvJob = (extra) => makeJob({
+          ...durableJob([]).getMetadata(),
+          input: {
+            kind: 'csv', geoTargetId: 2840, languageCode: 'en', ...extra,
+          },
+        });
+
+        let context = oneProjectContext();
+        transport.listProjects.resolves(undecided);
+        transport.searchLocations = sandbox.stub().rejects(new Error('Semrush location search down'));
+        let resolveCsvPromptTags = sandbox.stub().resolves([]);
+        let handler = await loadPromptImportHandler({
+          promptIndex: new Map([['proj-1', new Map()]]),
+          loadPromptImportCsv: sandbox.stub().resolves(rows()),
+          resolveCsvPromptTags,
+        });
+        let result = await handler.classifyPromptsHandler(context, csvJob({}), 'token');
+        expect(result.skipped).to.have.length(1);
+        expect(result.skipped[0]).to.include({ text: 'first prompt', rowNumber: 2 });
+        expect(result.skipped[0].reason).to.match(/^Market could not be resolved: /);
+        expect(resolveCsvPromptTags).not.to.have.been.called;
+        expect(transport.createPromptsWithMetadata).not.to.have.been.called;
+
+        context = oneProjectContext();
+        transport.listProjects.resolves(undecided);
+        transport.searchLocations = sandbox.stub().rejects(new Error('must not be called'));
+        resolveCsvPromptTags = sandbox.stub().resolves([]);
+        handler = await loadPromptImportHandler({
+          promptIndex: new Map([['proj-1', new Map()]]),
+          loadPromptImportCsv: sandbox.stub().resolves(rows()),
+          resolveCsvPromptTags,
+        });
+        result = await handler.classifyPromptsHandler(context, csvJob({ semrushProjectId: 'proj-1' }), 'token');
+        expect(result.skipped).to.deep.equal([]);
+        expect(result.created.map((c) => [c.text, c.rowNumber])).to.deep.equal([['first prompt', 2]]);
+        expect(resolveCsvPromptTags).to.have.been.calledOnce;
+        expect(transport.searchLocations).not.to.have.been.called;
+        const [, writtenProject, written] = transport.createPromptsWithMetadata.firstCall.args;
+        expect(writtenProject).to.equal('proj-1');
+        expect(written.map((item) => item.name)).to.deep.equal(['first prompt']);
       });
 
       it('starts and confirms async publish for staged writes', async () => {

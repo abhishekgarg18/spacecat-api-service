@@ -15,7 +15,7 @@
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { listGlobalModelCatalog, listSliceModels } from './handlers/markets.js';
-import { listMarkets } from './subworkspace-projects.js';
+import { listProjectSlices } from './subworkspace-projects.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -100,7 +100,7 @@ export async function resolveCanonicalDefaultModelIds(transport, log) {
  */
 export async function resolveDefaultModelIds(transport, workspaceId, brandId, log) {
   try {
-    const existingMarkets = await listMarkets(transport, workspaceId, brandId);
+    const existingMarkets = await listProjectSlices(transport, workspaceId, brandId);
     for (const market of existingMarkets) {
       const projectId = market?.semrushProjectId;
       if (typeof projectId !== 'string' || !hasText(projectId)) {

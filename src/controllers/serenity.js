@@ -228,6 +228,7 @@ import {
   findLiveProjectRow,
   findLiveProjectRows,
   isDefaultProject,
+  listedProjectKinds,
   isProjectIdParam,
   isSiteLinkedToBrand,
   listLiveProjectRows,
@@ -3661,20 +3662,24 @@ function SerenityController(context, log, env) {
   }
 
   /**
-   * Builds one project's DTO from its row and a fresh workspace listing.
+   * Builds one project's DTO from its row, a fresh workspace listing and the project's D14 kind.
    * @param {any} ctx
    * @param {ProjectAuth} target
    * @param {any} transport
    * @param {any} row
    * @param {{fallbackName?: string, tolerateListing?: boolean}} [options] - `tolerateListing`
-   *   builds the DTO from the row alone when Semrush cannot be listed (after a create).
+   *   answers when Semrush cannot be read (after a create): without the listing, the DTO comes
+   *   from the row alone; without the location search, it keeps the listed project but carries
+   *   no `live` object.
    */
   async function readProjectDto(ctx, target, transport, row, {
     fallbackName, tolerateListing = false,
   } = {}) {
     let project;
+    let kinds;
+    let projects;
     try {
-      const projects = await listWorkspaceProjectsById(transport, target.workspaceId);
+      projects = await listWorkspaceProjectsById(transport, target.workspaceId);
       project = projects.get(String(row.semrush_project_id).toLowerCase());
     } catch (e) {
       if (!tolerateListing) {
@@ -3684,9 +3689,25 @@ function SerenityController(context, log, env) {
         brandUuid: target.brandUuid, error: e?.message,
       });
     }
+    if (projects) {
+      try {
+        kinds = await listedProjectKinds(transport, [row], projects);
+      } catch (e) {
+        if (!tolerateListing) {
+          throw e;
+        }
+        log.warn('serenity projects: location search after create failed; no live object', {
+          brandUuid: target.brandUuid,
+          projectId: row.semrush_project_id,
+          status: e?.status ?? null,
+          error: e?.message,
+        });
+      }
+    }
     return toProjectDto({
       row,
       project,
+      kinds,
       brandId: target.brandUuid,
       isDefault: isDefaultProject(row, target),
       capabilities: await projectCapabilities(ctx, target),
@@ -3703,13 +3724,16 @@ function SerenityController(context, log, env) {
    * @param {ProjectAuth} target
    * @param {Array<any>} rows - the brand's live project rows, already filtered.
    * @param {string} imsToken
+   * @param {Set<string>} [returned] - lowercase IDs of the projects the request returns, when
+   *   `rows` holds more; only those are classified (D14), so a filtered-out row costs no lookup.
    */
-  async function listProjectsAcrossWorkspaces(ctx, target, rows, imsToken) {
+  async function listProjectsAcrossWorkspaces(ctx, target, rows, imsToken, returned) {
     const transport = createSerenityTransport({ env: ctx.env || env, imsToken });
     const capabilities = await projectCapabilities(ctx, target);
     const workspaceOf = (row) => String(row.semrush_workspace_id).toLowerCase();
     const workspaceIds = [...new Set(rows.map(workspaceOf))];
     const listings = new Map();
+    const kinds = new Map();
     for (const workspaceId of workspaceIds) {
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -3733,7 +3757,14 @@ function SerenityController(context, log, env) {
         transport,
       );
       // eslint-disable-next-line no-await-in-loop
-      listings.set(workspaceId, await listWorkspaceProjectsById(scoped, workspaceId));
+      const listed = await listWorkspaceProjectsById(scoped, workspaceId);
+      listings.set(workspaceId, listed);
+      const workspaceRows = rows.filter((row) => workspaceOf(row) === workspaceId
+        && (!returned || returned.has(row.semrush_project_id.toLowerCase())));
+      // eslint-disable-next-line no-await-in-loop
+      for (const [project, kind] of await listedProjectKinds(scoped, workspaceRows, listed)) {
+        kinds.set(project, kind);
+      }
     }
     return rows.flatMap((row) => {
       const workspaceId = workspaceOf(row);
@@ -3750,6 +3781,7 @@ function SerenityController(context, log, env) {
       return [toProjectDto({
         row,
         project,
+        kinds,
         brandId: target.brandUuid,
         isDefault: isDefaultProject(row, target),
         capabilities,
@@ -3808,7 +3840,13 @@ function SerenityController(context, log, env) {
             && String(row.language).toLowerCase() === languageCode))
           .map((row) => row.semrush_project_id.toLowerCase()));
         // Validate the full stored scope; vendor results remain caller-visible, not exhaustive.
-        const items = await listProjectsAcrossWorkspaces(ctx, target, liveRows, imsToken);
+        const items = await listProjectsAcrossWorkspaces(
+          ctx,
+          target,
+          liveRows,
+          imsToken,
+          selectedProjects,
+        );
         return createResponse({
           items: items.filter((item) => (
             selectedProjects.has(String(item.semrushProjectId).toLowerCase())
@@ -3828,6 +3866,7 @@ function SerenityController(context, log, env) {
       }
       const transport = await buildTransport(ctx, imsToken);
       const projects = await listWorkspaceProjectsById(transport, target.workspaceId);
+      const kinds = await listedProjectKinds(transport, rows, projects);
       const capabilities = await projectCapabilities(ctx, target);
       const items = rows
         .filter((row) => {
@@ -3842,6 +3881,7 @@ function SerenityController(context, log, env) {
         .map((row) => toProjectDto({
           row,
           project: projects.get(String(row.semrush_project_id).toLowerCase()),
+          kinds,
           brandId: target.brandUuid,
           isDefault: isDefaultProject(row, target),
           capabilities,

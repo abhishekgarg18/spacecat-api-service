@@ -16042,6 +16042,60 @@ SerenityMarket:
       description: Set on the list and single-market GET only, not on create or update responses.
       allOf:
         - $ref: '#/SerenityStarterGeneration'
+    live:
+      $ref: '#/SerenityProjectLiveGeography'
+
+SerenityProjectLiveGeography:
+  type: object
+  description: |
+    The project's geography and language, from the Semrush project read of this request
+    (sub-national markets, LLMO-7548). `kind`, and `geoTargetId` without a Semrush location ID,
+    can also use a Semrush location search answer that ABV caches for up to one hour. Semrush
+    owns geography and language, so new clients read them only from this object. The top-level
+    `geoTargetId` and `languageCode` keep their meaning: on a market, the Semrush read; on a
+    project, ABV's mapping row. The markets list shows country projects only; a sub-national
+    project is read through the project routes.
+  required: [locationName, countryCode, languageCode, kind, geoTargetId]
+  properties:
+    locationName:
+      description: |
+        Semrush `location.name`, the project's label (e.g. "Iowa, United States"). Null when
+        Semrush returns none.
+      oneOf:
+        - type: string
+        - type: 'null'
+    countryCode:
+      description: |
+        Semrush `settings.ai.country.code` in upper case (ISO 3166-1 alpha-2). Null when Semrush
+        returns none, or when it is not two letters.
+      oneOf:
+        - type: string
+          pattern: '^[A-Z]{2}$'
+        - type: 'null'
+    languageCode:
+      description: The project's language as Semrush returns it, in lower case.
+      oneOf:
+        - type: string
+        - type: 'null'
+    kind:
+      description: |
+        `country` or `subnational`. Not the Semrush location type (state, city, postal code). For a
+        project without a positive `location.id`, ABV decides it from the location name, with the
+        Semrush location search when the name is not the country's name. Null when the project has
+        no location and no country.
+      oneOf:
+        - type: string
+          enum: [country, subnational]
+        - type: 'null'
+    geoTargetId:
+      description: |
+        Semrush `location.id` when positive. For a country project without one, the country's
+        Google Ads Geo Target ID. Null for a sub-national project without one, which never reads
+        as its country.
+      oneOf:
+        - type: integer
+          minimum: 1
+        - type: 'null'
 
 SerenityStarterGeneration:
   type: object
@@ -16222,6 +16276,12 @@ SerenityProject:
       oneOf:
         - $ref: '#/DateTime'
         - type: 'null'
+    live:
+      description: |
+        Set when Semrush listed the project in this request. The create answer omits it when the
+        read after the create fails.
+      allOf:
+        - $ref: '#/SerenityProjectLiveGeography'
 
 SerenityProjectListResponse:
   type: object

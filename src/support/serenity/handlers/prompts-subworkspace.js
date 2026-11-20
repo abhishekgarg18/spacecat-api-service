@@ -56,7 +56,7 @@ import {
 } from './prompts.js';
 import { ORIGIN_VALUE, PROXY_CREATE_SOURCE_VALUE } from '../prompt-tags.js';
 import {
-  resolveProject, buildSliceProjectMap, projectLookupKey,
+  resolveProject, buildSliceProjectMap, projectLookupKey, addressedSliceKeys,
 } from '../subworkspace-projects.js';
 import { redactUpstreamMessage } from '../rest-transport.js';
 import { classifyPromptIntents } from '../intent-classification.js';
@@ -228,7 +228,12 @@ export async function handleCreatePromptsSubworkspace(
   // Wall-clock start for the end-of-request summary log (write-path observability).
   const startedAt = Date.now();
 
-  const projectsBySlice = await buildSliceProjectMap(transport, workspaceId, log);
+  const projectsBySlice = await buildSliceProjectMap(transport, workspaceId, log, {
+    slices: addressedSliceKeys(inputs.map((raw) => {
+      const { value } = normalizePromptInput(raw);
+      return value && { ...value, semrushProjectId: raw?.semrushProjectId };
+    })),
+  });
   // CREATE: user-authenticated write stamps independent `origin=human` and
   // `source=config` values (see the flat-mode
   // twin handleCreatePrompts, source-dimension.md §1).
@@ -275,16 +280,18 @@ export async function handleCreatePromptsSubworkspace(
   // why a repeated text must REPLACE tags rather than be posted again.
   const normalizedInputs = inputs.map((raw) => {
     const { value, reason } = normalizePromptInput(raw);
-    const project = value
-      ? projectsBySlice.get(
+    const { project, error } = value
+      ? projectsBySlice.lookup(
         projectLookupKey(value.geoTargetId, value.languageCode, raw?.semrushProjectId),
       )
-      : undefined;
+      : {};
     return {
       raw,
       input: value,
       reason,
       projectId: project ? String(project.id) : null,
+      // The slice's owner is undecided (a failed location search): only this input fails.
+      unresolved: error ? redactUpstreamMessage(error) : null,
       keepStoredTags: keepStoredTagsOf(raw),
     };
   });
@@ -314,7 +321,9 @@ export async function handleCreatePromptsSubworkspace(
       return {
         skipped: {
           text: input.text,
-          reason: `No market for slice (${input.geoTargetId}, ${input.languageCode})`,
+          reason: entry.unresolved
+            ? `Market could not be resolved: ${entry.unresolved}`
+            : `No market for slice (${input.geoTargetId}, ${input.languageCode})`,
         },
       };
     }
@@ -749,7 +758,13 @@ export async function handleBulkDeletePromptsSubworkspace(
     );
   }
 
-  const projectsBySlice = await buildSliceProjectMap(transport, workspaceId, log);
+  const projectsBySlice = await buildSliceProjectMap(transport, workspaceId, log, {
+    slices: addressedSliceKeys(targets.map((t) => ({
+      geoTargetId: normalizeGeoTargetId(Number(t?.geoTargetId)),
+      languageCode: normalizeLanguageCode(t?.languageCode),
+      semrushProjectId: t?.semrushProjectId,
+    }))),
+  });
 
   const byProject = new Map();
   const failed = [];
@@ -766,7 +781,7 @@ export async function handleBulkDeletePromptsSubworkspace(
       });
       return;
     }
-    const project = projectsBySlice.get(
+    const { project, error } = projectsBySlice.lookup(
       projectLookupKey(geoTargetId, languageCode, t?.semrushProjectId),
     );
     if (!project) {
@@ -774,7 +789,9 @@ export async function handleBulkDeletePromptsSubworkspace(
         semrushPromptId: sid,
         geoTargetId,
         languageCode,
-        message: `No market for slice (${geoTargetId}, ${languageCode})`,
+        message: error
+          ? `Market could not be resolved: ${redactUpstreamMessage(error)}`
+          : `No market for slice (${geoTargetId}, ${languageCode})`,
       });
       return;
     }

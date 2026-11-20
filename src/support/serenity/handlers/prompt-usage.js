@@ -16,7 +16,7 @@ import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { mapWithConcurrency } from '../../elements/concurrency.js';
 import { ErrorWithStatusCode } from '../../utils.js';
 import { scopeBrandProjectTransport, validateProjectWorkspace } from '../project-workspace.js';
-import { librarySizeOf, listMarkets } from '../subworkspace-projects.js';
+import { librarySizeOf, listProjectSlices } from '../subworkspace-projects.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -85,11 +85,11 @@ export async function getOrgPromptUsage(transport, brands, log, options = {}) {
             id,
             transport,
           );
-          return listMarkets(scopedTransport, id, brand.id);
+          return listProjectSlices(scopedTransport, id, brand.id);
         });
         markets = groups.flat();
       } else {
-        markets = await listMarkets(transport, workspaceId, brand.id);
+        markets = await listProjectSlices(transport, workspaceId, brand.id);
       }
       const sizes = markets.map(librarySizeOf).filter((n) => n !== null);
       return {

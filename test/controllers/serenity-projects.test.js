@@ -26,6 +26,7 @@ import { MULTIPLE_PROJECT_WORKSPACES } from '../../src/support/serenity/project-
 import { SerenityTransportError } from '../../src/support/serenity/serenity-transport-error.js';
 import { loadBundledSpec, operationsForTag } from '../openapi-contract/_lib/openapi-loader.js';
 import { stampSectionEdits as realStampSectionEdits } from '../../src/support/brand-section-edits.js';
+import { clearLocationSearchCache } from '../../src/support/serenity/location-search.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -81,6 +82,9 @@ async function body(response) {
  * queued PostgREST fake, so the object checks are asserted on the actual storage reads.
  */
 describe('SerenityController — project routes (WP 1)', function suite() {
+  // The location search cache is module state shared by every suite in a Mocha worker.
+  beforeEach(() => clearLocationSearchCache());
+  afterEach(() => clearLocationSearchCache());
   this.timeout(30000);
 
   let SerenityController;
@@ -1862,6 +1866,179 @@ describe('SerenityController — project routes (WP 1)', function suite() {
     });
   });
 
+  describe('sub-national markets: live geography on the project routes (LLMO-10149)', () => {
+    // A project created in the Semrush UI: `location.id` null, label and country only.
+    const subnational = (name, overrides = {}) => semrushProject({
+      settings: {
+        ai: {
+          location: { id: null, name },
+          country: { code: 'us', name: 'United States' },
+          language: { name: 'en' },
+        },
+      },
+      ...overrides,
+    });
+    const stateItem = (name) => ({
+      id: 21145, name, type: 'state', country_code: 'US',
+    });
+
+    it('acceptance case 2: list and detail carry the live label and country of a null-ID sub-national project', async () => {
+      const name = 'Iowa, United States';
+      stubs.transport.listProjects.resolves({ items: [subnational(name)], total: 1 });
+      stubs.transport.searchLocations = sandbox.stub().resolves([stateItem(name)]);
+      const live = {
+        locationName: name, countryCode: 'US', languageCode: 'en', kind: 'subnational', geoTargetId: null,
+      };
+
+      queueRows([projectRow()]);
+      let context = ctx();
+      const { items } = await body(await controllerFor(context).listProjects(context));
+      expect(items).to.have.length(1);
+      expect(items[0].live).to.deep.equal(live);
+      // The top-level fields keep their meaning: the mapping row's.
+      expect(items[0]).to.include({ geoTargetId: 2840, languageCode: 'en' });
+
+      queueRows([projectRow()]);
+      context = ctx();
+      const detail = await body(await controllerFor(context).getProject(context));
+      expect(detail.live).to.deep.equal(live);
+      // The second read is answered from the location search cache.
+      expect(stubs.transport.searchLocations).to.have.been.calledOnceWithExactly({ q: name });
+    });
+
+    it('a country project carries a country live object without a location search', async () => {
+      stubs.transport.searchLocations = sandbox.stub().rejects(new Error('must not be called'));
+      queueRows([projectRow()]);
+      const context = ctx();
+      const { items } = await body(await controllerFor(context).listProjects(context));
+      expect(items[0].live).to.deep.equal({
+        locationName: null, countryCode: null, languageCode: 'en', kind: 'country', geoTargetId: 2840,
+      });
+      expect(stubs.transport.searchLocations).not.to.have.been.called;
+    });
+
+    it('a failed location search answers 502 on the list and the detail', async () => {
+      stubs.transport.listProjects.resolves({ items: [subnational('Polk County, Iowa, United States')], total: 1 });
+      stubs.transport.searchLocations = sandbox.stub().rejects(new SerenityTransportError(503, 'Semrush down'));
+      queueRows([projectRow()]);
+      let context = ctx();
+      expect((await controllerFor(context).listProjects(context)).status).to.equal(502);
+      queueRows([projectRow()]);
+      context = ctx();
+      expect((await controllerFor(context).getProject(context)).status).to.equal(502);
+    });
+
+    it('an unrecognized location search body answers 502, not a sub-national project', async () => {
+      stubs.transport.listProjects.resolves({ items: [subnational('Ames, Iowa, United States')], total: 1 });
+      stubs.transport.searchLocations = sandbox.stub().resolves(null);
+      queueRows([projectRow()]);
+      const context = ctx();
+      expect((await controllerFor(context).listProjects(context)).status).to.equal(502);
+    });
+
+    it('the create answer carries live when the read after the create works', async () => {
+      tables.brand_to_semrush_projects.push(
+        { data: [], error: null },
+        { data: [projectRow({ site_id: null })], error: null },
+        { data: [projectRow()], error: null },
+      );
+      const context = ctx({
+        data: {
+          operationId: OPERATION, market: 'US', languageCode: 'en', brandNames: ['Acme'], siteId: SITE,
+        },
+      });
+      const response = await controllerFor(context).createProject(context);
+      expect(response.status).to.equal(201);
+      expect((await body(response)).live).to.deep.equal({
+        locationName: null, countryCode: null, languageCode: 'en', kind: 'country', geoTargetId: 2840,
+      });
+    });
+
+    it('the create answer omits live when the location search fails, and is still 201', async () => {
+      stubs.transport.listProjects.resolves({ items: [subnational('Des Moines, Iowa, United States')], total: 1 });
+      stubs.transport.searchLocations = sandbox.stub().rejects(new SerenityTransportError(503, 'Semrush down'));
+      tables.brand_to_semrush_projects.push(
+        { data: [], error: null },
+        { data: [projectRow({ site_id: null })], error: null },
+        { data: [projectRow()], error: null },
+      );
+      const context = ctx({
+        data: {
+          operationId: OPERATION, market: 'US', languageCode: 'en', brandNames: ['Acme'], siteId: SITE,
+        },
+      });
+      context.log = {
+        info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
+      };
+      const response = await controllerFor(context).createProject(context);
+      expect(response.status).to.equal(201);
+      const created = await body(response);
+      expect(created).to.include({ semrushProjectId: PROJECT, status: 'live' });
+      expect(created).to.not.have.property('live');
+      expect(context.log.warn).to.have.been.calledWithMatch(
+        'serenity projects: location search after create failed; no live object',
+        { projectId: PROJECT, status: 503 },
+      );
+      expect(context.log.warn).not.to.have.been.calledWithMatch('listing after create failed');
+    });
+
+    it('PATCH answers with live, and 502 when the location search fails', async () => {
+      const name = 'Iowa, United States';
+      stubs.transport.listProjects.resolves({ items: [subnational(name)], total: 1 });
+      stubs.transport.searchLocations = sandbox.stub().resolves([stateItem(name)]);
+      queueRows([projectRow()]);
+      let context = ctx({ data: { name: 'Spring launch' } });
+      let response = await controllerFor(context).updateProject(context);
+      expect(response.status).to.equal(200);
+      expect((await body(response)).live).to.deep.equal({
+        locationName: name, countryCode: 'US', languageCode: 'en', kind: 'subnational', geoTargetId: null,
+      });
+
+      stubs.transport.listProjects.resolves({ items: [subnational('Polk County, Iowa, United States')], total: 1 });
+      stubs.transport.searchLocations = sandbox.stub().rejects(new SerenityTransportError(503, 'Semrush down'));
+      queueRows([projectRow()]);
+      context = ctx({ data: { name: 'Spring launch' } });
+      response = await controllerFor(context).updateProject(context);
+      expect(response.status).to.equal(502);
+    });
+
+    it('a serenity_v2 list filtered by location looks up only the projects it returns', async () => {
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      stubs.transport.listProjects.resolves({
+        items: [semrushProject(), subnational('Boone County, Iowa, United States', { id: OTHER_PROJECT })],
+        total: 2,
+      });
+      stubs.transport.searchLocations = sandbox.stub().rejects(new SerenityTransportError(503, 'down'));
+      queueRows([projectRow(), projectRow({
+        id: '56555555-6666-7777-8888-999999999999', semrush_project_id: OTHER_PROJECT, language: 'de',
+      })]);
+      const context = ctx({ query: { geoTargetId: '2840', languageCode: 'en' } });
+      const response = await controllerFor(context).listProjects(context);
+      expect(response.status).to.equal(200);
+      expect((await body(response)).items.map((item) => item.semrushProjectId)).to.deep.equal([PROJECT]);
+      expect(stubs.transport.searchLocations).not.to.have.been.called;
+    });
+
+    it('acceptance case 3 (serenity_v2): two projects on one location and language are listed apart', async () => {
+      stubs.isSerenityV2ActiveForOrg.resolves(true);
+      stubs.transport.listProjects.resolves({
+        items: [semrushProject(), semrushProject({ id: OTHER_PROJECT, name: 'US-en' })], total: 2,
+      });
+      const rows = () => [projectRow(), projectRow({
+        id: '56555555-6666-7777-8888-999999999999', semrush_project_id: OTHER_PROJECT,
+      })];
+      for (const query of [undefined, { geoTargetId: '2840', languageCode: 'en' }]) {
+        queueRows(rows());
+        const context = ctx({ query });
+        // eslint-disable-next-line no-await-in-loop
+        const { items } = await body(await controllerFor(context).listProjects(context));
+        expect(items.map((item) => item.semrushProjectId)).to.deep.equal([PROJECT, OTHER_PROJECT]);
+        expect(items.every((item) => item.live.kind === 'country' && item.live.geoTargetId === 2840))
+          .to.equal(true);
+      }
+    });
+  });
+
   describe('responses conform to the OpenAPI contract (tag serenity-projects)', () => {
     const spec = loadBundledSpec();
     const operations = new Map(operationsForTag(spec, 'serenity-projects')
@@ -1879,6 +2056,31 @@ describe('SerenityController — project routes (WP 1)', function suite() {
       expect(validate(json), `${op.operationId} ${status}: ${JSON.stringify(validate.errors)}`)
         .to.equal(true);
     }
+
+    it('E1 and E2 bodies with a sub-national live object', async () => {
+      stubs.transport.listProjects.resolves({
+        items: [semrushProject({
+          settings: {
+            ai: {
+              location: { id: null, name: 'Story County, Iowa, United States' },
+              country: { code: 'us' },
+              language: { name: 'en' },
+            },
+          },
+        })],
+        total: 1,
+      });
+      stubs.transport.searchLocations = sandbox.stub().resolves([]);
+      queueRows([projectRow()]);
+      let context = ctx();
+      const list = await controllerFor(context).listProjects(context);
+      await expectConforms(operations.get('listSerenityProjects'), list.clone(), 200);
+      expect((await body(list)).items[0].live).to.include({ kind: 'subnational', geoTargetId: null });
+
+      queueRows([projectRow()]);
+      context = ctx();
+      await expectConforms(operations.get('getSerenityProject'), await controllerFor(context).getProject(context), 200);
+    });
 
     it('E1, E2, E3 and E4 success bodies', async () => {
       queueRows([projectRow()]);

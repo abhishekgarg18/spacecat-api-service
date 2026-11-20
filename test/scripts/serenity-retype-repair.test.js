@@ -187,6 +187,30 @@ describe('Scoped type-only repair', () => {
     expect(crossMarket.updates[0].references).to.include('type-b').and.not.include('type-n');
   });
 
+  it('plans a null-ID country project whose name is not the Google country name (LLMO-10149)', () => {
+    const project = makeProject();
+    project.settings.ai.location = { id: null, name: 'Republic of India' };
+    project.settings.ai.country = { code: 'in' };
+    const planned = planProject([makeRow()], makeBrand(), project, typeIds);
+    expect(planned.geoTargetId).to.equal(2356);
+  });
+
+  it('applies to a null-ID country project: the drift check reads it as its country (LLMO-10149)', async () => {
+    const nullIdProject = () => {
+      const project = makeProject();
+      project.settings.ai.location = { id: null, name: 'Republic of India' };
+      project.settings.ai.country = { code: 'in' };
+      return project;
+    };
+    runtime.transport.listProjects.callsFake(async () => ({ items: [nullIdProject()] }));
+    const result = await runRepair(runtime, scope, {
+      apply: true, maintenanceConfirmed: true, journal,
+    });
+    expect(result.mode).to.equal('verified');
+    expect(result.remainingChanges).to.equal(0);
+    expect(runtime.transport.publishProject.callCount).to.equal(2);
+  });
+
   it('rejects missing/duplicate prompt IDs, changing totals and unresolved tag references', async () => {
     runtime.transport.listPromptsByTags.resolves({
       page: 1, total: 3, items: [wireRow(makeRow()), wireRow(makeRow())],

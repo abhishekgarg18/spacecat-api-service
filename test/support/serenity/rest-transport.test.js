@@ -1736,6 +1736,28 @@ describe('Semrush REST transport', () => {
     });
   });
 
+  describe('searchLocations', () => {
+    it('GETs /v1/locations with the text and the Google engine filter', async () => {
+      fetchStub.resolves(fetchOk([{ id: 21145, name: 'Iowa, United States', type: 'state' }]));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      const result = await transport.searchLocations({ q: 'Iowa, United States' });
+
+      const call = await callOf(fetchStub);
+      expect(call.method).to.equal('GET');
+      expect(call.url).to.equal(
+        'https://www.semrush.com/enterprise/users/api/v1/locations?q=Iowa%2C%20United%20States&filter_engine=google',
+      );
+      expect(result[0].id).to.equal(21145);
+    });
+
+    it('throws a SerenityTransportError on an upstream failure', async () => {
+      fetchStub.resolves(fetchFail(400));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+      await expect(transport.searchLocations()).to.be.rejectedWith(SerenityTransportError);
+    });
+  });
+
   describe('listWorkspaceFamily', () => {
     it('GETs /v1/workspaces/{parent}/family', async () => {
       fetchStub.resolves(fetchOk({ items: [{ id: 'subworkspace-ws-1', title: 'Adobe Express' }] }));

@@ -34,9 +34,9 @@ import { GOOGLE_GEO_TARGET_NAMES } from './google-geo-target-names.js';
  *
  * Shared by the create path (handlers/markets.js — writes `location_id` onto
  * new projects) and the read path (subworkspace-projects.js `geoOf` — derives
- * a country-level geoTargetId for projects whose `settings.ai.location.id` is
- * null but whose `settings.ai.country.code` is set, e.g. projects created in
- * the Semrush native UI). Keeping it in one place guarantees a country market
+ * a country-level geoTargetId for COUNTRY projects (sub-national markets D14) whose
+ * `settings.ai.location.id` is null but whose `settings.ai.country.code` is set, e.g.
+ * projects created in the Semrush native UI). Keeping it in one place guarantees a country market
  * reads back with the exact geoTargetId the create path would have written.
  *
  * Why `2000 + ISO numeric` works
@@ -56,11 +56,11 @@ import { GOOGLE_GEO_TARGET_NAMES } from './google-geo-target-names.js';
  * downloadable as CSV from:
  *   https://developers.google.com/google-ads/api/data/geotargets
  *
- * TODO(LLMO-XXXX): cities / regions / postal codes do NOT follow this
- * formula — their `criterion_id`s come from the Google CSV above. When
- * sub-national geo lands in the UX, lazy-load that CSV (or proxy a Semrush
- * location-search endpoint if/when they expose one) and search in-memory.
- * Only this function needs to change — `geoTargetId` is already the slice key.
+ * Cities, regions, postal codes and other sub-national locations do NOT follow
+ * this formula, and this function never resolves them. Sub-national markets
+ * use the Semrush location search instead (`location-search.js`; spec
+ * `abv-sub-national-markets.md`, D4) and are addressed by `semrushProjectId`
+ * through the project routes, never by a location slice (D16).
  */
 export function resolveLocation(market) {
   if (!hasText(market)) {

@@ -549,6 +549,27 @@ export default function serenityTests(
       await waitForPublishedMarket(getHttpClient().admin, base, created);
     });
 
+    it('carries the additive live geography on the market and project reads (LLMO-10149)', async () => {
+      const client = getHttpClient().admin;
+      const markets = await client.get(`${base}/markets`);
+      expect(markets.status).to.equal(200);
+      expect(markets.body.items).not.to.be.empty;
+      for (const item of markets.body.items) {
+        expect(item.live).to.include({
+          kind: 'country', geoTargetId: item.geoTargetId, languageCode: item.languageCode,
+        });
+      }
+      const detail = await client.get(`${base}/markets/2840/en`);
+      expect(detail.status).to.equal(200);
+      expect(detail.body.live).to.include({ kind: 'country', geoTargetId: 2840, languageCode: 'en' });
+      const projects = await client.get(`${base}/projects`);
+      expect(projects.status).to.equal(200);
+      expect(projects.body.items).not.to.be.empty;
+      for (const item of projects.body.items) {
+        expect(item.live).to.include({ kind: 'country', geoTargetId: item.geoTargetId });
+      }
+    });
+
     it('sets, repeats and clears the child default without changing editor state', async () => {
       const marketBase = base;
       const client = getHttpClient().admin;

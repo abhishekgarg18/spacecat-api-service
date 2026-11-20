@@ -25,7 +25,15 @@ import {
   sliceKey,
   projectIdKey,
   projectLookupKey,
+  locationKindOf,
+  resolveLocationKinds,
+  geoOf,
+  liveOf,
+  listProjectSlices,
+  addressedSliceKeys,
 } from '../../../src/support/serenity/subworkspace-projects.js';
+import { clearLocationSearchCache } from '../../../src/support/serenity/location-search.js';
+import { SerenityTransportError } from '../../../src/support/serenity/serenity-transport-error.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -70,6 +78,9 @@ function project({
 }
 
 describe('subworkspace-projects', () => {
+  // The location search cache is module state shared by every suite in a Mocha worker.
+  beforeEach(() => clearLocationSearchCache());
+  afterEach(() => clearLocationSearchCache());
   const log = { error: sinon.spy() };
   afterEach(() => sinon.restore());
 
@@ -99,6 +110,13 @@ describe('subworkspace-projects', () => {
         semrushProjectId: 'p1',
         domain: 'example.com',
         primaryUrl: 'example.com',
+        live: {
+          locationName: 'X',
+          countryCode: null,
+          languageCode: 'de',
+          kind: 'country',
+          geoTargetId: 2276,
+        },
       });
     });
     it('surfaces the project domain, and nulls it when the project carries none', () => {
@@ -240,7 +258,7 @@ describe('subworkspace-projects', () => {
     });
 
     it('includes markets beyond the first Semrush page', async () => {
-      const page1 = Array.from({ length: 25 }, (_, i) => project({ id: `p${i}`, location: 3000 + i, language: 'en' }));
+      const page1 = Array.from({ length: 25 }, (_, i) => project({ id: `p${i}`, location: 2276, language: `l${i}` }));
       const listProjects = sinon.stub();
       listProjects.onCall(0).resolves({ items: page1, page: 1, total: 26 });
       listProjects.onCall(1).resolves({
@@ -548,6 +566,435 @@ describe('subworkspace-projects', () => {
         const result = await resolveProject(transport, WS, 2276, '', log);
         expect(result).to.not.equal(null);
       });
+    });
+  });
+});
+
+describe('subworkspace-projects — sub-national markets read side (LLMO-10149)', () => {
+  let sandbox;
+  let log;
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    log = { error: sandbox.spy(), warn: sandbox.spy() };
+    clearLocationSearchCache();
+  });
+  afterEach(() => {
+    sandbox.restore();
+    clearLocationSearchCache();
+  });
+
+  // The live v1 read: `location {id, name}` and `country {code, name}`, no type, no parent.
+  function projectAt({
+    id, locationId = null, locationName = null, country = null, language = 'en',
+    createdAt = '2026-06-01T00:00:00Z',
+  }) {
+    return {
+      id,
+      publish_status: 'live',
+      created_at: createdAt,
+      updated_at: '2026-06-02T00:00:00Z',
+      settings: {
+        ai: {
+          location: { id: locationId, name: locationName },
+          ...(country === null ? {} : { country: { code: country, name: 'X' } }),
+          language: { id: 'lang-uuid', name: language },
+        },
+      },
+    };
+  }
+  const listing = (items, locations = []) => ({
+    listProjects: sandbox.stub().resolves({ items }),
+    searchLocations: sandbox.stub().resolves(locations),
+  });
+  const withoutLive = (slice) => {
+    const rest = { ...slice };
+    delete rest.live;
+    return rest;
+  };
+
+  const US = () => projectAt({
+    id: 'us', locationId: 2840, locationName: 'United States', country: 'us',
+  });
+  const US_NULL_ID = () => projectAt({ id: 'us-ui', locationName: 'United States', country: 'us' });
+  const IOWA = () => projectAt({
+    id: 'iowa', locationName: 'Iowa, United States', country: 'us', createdAt: '2026-01-01T00:00:00Z',
+  });
+  const IOWA_ITEM = {
+    id: 21145, name: 'Iowa, United States', type: 'state', country_code: 'US',
+  };
+
+  describe('country snapshots: output as before the change, plus live', () => {
+    const fixtures = [
+      [projectAt({ id: 'a', locationId: 2840, locationName: 'United States' }), 2840],
+      [projectAt({ id: 'b', locationId: 2276, language: 'de' }), 2276],
+      [projectAt({ id: 'c', country: 'ch', language: 'de' }), 2756],
+      [projectAt({ id: 'd', locationName: 'United States', country: 'us' }), 2840],
+      [projectAt({ id: 'e', locationName: 'united states ', country: 'US' }), 2840],
+      [projectAt({ id: 'f', country: 'zz' }), null],
+      [projectAt({ id: 'g' }), null],
+    ];
+
+    it('keeps geoTargetId, languageCode and every other field of projectToSlice', () => {
+      for (const [p, geo] of fixtures) {
+        expect(withoutLive(projectToSlice(p, BRAND)), p.id).to.deep.equal({
+          brandId: BRAND,
+          geoTargetId: geo,
+          languageCode: p.settings.ai.language.name,
+          createdAt: '2026-06-01T00:00:00Z',
+          updatedAt: '2026-06-02T00:00:00Z',
+          status: 'live',
+          semrushProjectId: p.id,
+          domain: null,
+          primaryUrl: null,
+        });
+      }
+    });
+
+    it('keeps the markets list and the slice selection, with no Semrush location call', async () => {
+      const transport = listing(fixtures.map(([p]) => p));
+      const markets = await listMarkets(transport, WS, BRAND);
+      expect(markets.map((m) => m.semrushProjectId)).to.deep.equal(['a', 'b', 'c', 'd', 'e']);
+      expect(markets.every((m) => m.live.kind === 'country')).to.equal(true);
+      const map = await buildSliceProjectMap(transport, WS, { error: sandbox.spy() });
+      expect(map.get('2840:en').id).to.equal('a');
+      expect(map.get('2276:de').id).to.equal('b');
+      expect(map.get('2756:de').id).to.equal('c');
+      expect((await resolveProject(transport, WS, 2756, 'de', log)).id).to.equal('c');
+      expect(transport.searchLocations).not.to.have.been.called;
+    });
+  });
+
+  describe('locationKindOf (D14 without a Semrush call)', () => {
+    it('decides by the country lookup on a positive ID', () => {
+      expect(locationKindOf(projectAt({ id: 'x', locationId: 2840 }))).to.equal('country');
+      expect(locationKindOf(projectAt({ id: 'x', locationId: 21145 }))).to.equal('subnational');
+    });
+
+    it('decides a null ID by the Google country name, or no name', () => {
+      expect(locationKindOf(US_NULL_ID())).to.equal('country');
+      expect(locationKindOf(projectAt({ id: 'x', country: 'us' }))).to.equal('country');
+      expect(locationKindOf(projectAt({ id: 'x', locationName: '  ', country: 'us' }))).to.equal('country');
+      expect(locationKindOf(projectAt({ id: 'x', locationName: 'Iowa' }))).to.equal(null);
+      expect(locationKindOf(projectAt({ id: 'x', country: '  ' }))).to.equal(null);
+      expect(locationKindOf(IOWA())).to.equal(undefined);
+      expect(locationKindOf(projectAt({ id: 'x', locationName: 'Atlantis', country: 'zz' })))
+        .to.equal(undefined);
+    });
+
+    it('gives an undecided project no geo target ID without its resolved kind', () => {
+      expect(geoOf(IOWA())).to.equal(null);
+      expect(geoOf(IOWA(), 'country')).to.equal(2840);
+      expect(geoOf(projectAt({ id: 'x' }), 'country')).to.equal(null);
+      expect(liveOf(IOWA(), undefined).kind).to.equal(null);
+    });
+  });
+
+  describe('D14 classification and live', () => {
+    it('step 1: a null ID named as its country is a country project, without a lookup', async () => {
+      const transport = listing([US_NULL_ID()]);
+      const [market] = await listMarkets(transport, WS, BRAND);
+      expect(market.live).to.deep.equal({
+        locationName: 'United States',
+        countryCode: 'US',
+        languageCode: 'en',
+        kind: 'country',
+        geoTargetId: 2840,
+      });
+      expect(market.geoTargetId).to.equal(2840);
+      expect(transport.searchLocations).not.to.have.been.called;
+    });
+
+    it('step 2: the lookup types a null-ID project (state → sub-national, country → country)', async () => {
+      const usa = projectAt({ id: 'usa', locationName: 'USA', country: 'us' });
+      const transport = listing([IOWA(), usa]);
+      transport.searchLocations.withArgs({ q: 'USA' }).resolves([{ id: 2840, name: 'USA', type: 'country' }]);
+      transport.searchLocations.withArgs({ q: 'Iowa, United States' }).resolves([IOWA_ITEM]);
+      const iowa = IOWA();
+      const kinds = await resolveLocationKinds(transport, [iowa, usa]);
+      expect([kinds.get(iowa), kinds.get(usa)]).to.deep.equal(['subnational', 'country']);
+      const markets = await listMarkets(transport, WS, BRAND);
+      expect(markets.map((m) => [m.semrushProjectId, m.geoTargetId, m.live.kind]))
+        .to.deep.equal([['usa', 2840, 'country']]);
+    });
+
+    it('acceptance case 2: a null-ID sub-national project keeps its label and country and stays distinct', async () => {
+      const transport = listing([IOWA(), US()], [IOWA_ITEM]);
+      const markets = await listMarkets(transport, WS, BRAND);
+      // The markets list does not show the sub-national project.
+      expect(markets.map((m) => m.semrushProjectId)).to.deep.equal(['us']);
+      const kinds = await resolveLocationKinds(transport, [IOWA()]);
+      expect(projectToSlice(IOWA(), BRAND, [...kinds.values()][0]).live).to.deep.equal({
+        locationName: 'Iowa, United States',
+        countryCode: 'US',
+        languageCode: 'en',
+        kind: 'subnational',
+        geoTargetId: null,
+      });
+      // No location-addressed request selects it, even though it is the oldest.
+      const map = await buildSliceProjectMap(transport, WS, log);
+      expect(map.get('2840:en').id).to.equal('us');
+      expect(map.get(projectIdKey('iowa')).id).to.equal('iowa');
+      expect([...map.keys()].filter((k) => !k.startsWith('#'))).to.deep.equal(['2840:en']);
+      expect((await resolveProject(transport, WS, 2840, 'en', log)).id).to.equal('us');
+      expect((await resolveProject(transport, WS, 2840, 'en', log, 'IOWA')).id).to.equal('iowa');
+    });
+
+    it('runs at most 4 location searches at once', async () => {
+      const names = ['A', 'B', 'C', 'D', 'E', 'F'].map((c) => `${c} County, Iowa, United States`);
+      const projects = names.map((name, i) => projectAt({ id: `p${i}`, locationName: name, country: 'us' }));
+      let running = 0;
+      let peak = 0;
+      const release = [];
+      const transport = listing(projects);
+      transport.searchLocations.callsFake(() => {
+        running += 1;
+        peak = Math.max(peak, running);
+        return new Promise((resolve) => {
+          release.push(() => {
+            running -= 1;
+            resolve([]);
+          });
+        });
+      });
+      const done = resolveLocationKinds(transport, projects);
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(transport.searchLocations).to.have.callCount(4);
+      while (release.length > 0) {
+        release.shift()();
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      const kinds = await done;
+      expect(peak).to.equal(4);
+      expect(transport.searchLocations).to.have.callCount(6);
+      expect([...kinds.values()].every((kind) => kind === 'subnational')).to.equal(true);
+    });
+
+    it('step 3: no exact match makes a sub-national project', async () => {
+      const transport = listing([IOWA()], [{ ...IOWA_ITEM, name: 'Iowa' }]);
+      expect(await listMarkets(transport, WS, BRAND)).to.deep.equal([]);
+      expect(await resolveProject(transport, WS, 2840, 'en', log)).to.equal(null);
+    });
+
+    it('step 3: a failed lookup fails the read on every request, so the type never changes', async () => {
+      const transport = listing([IOWA()]);
+      transport.searchLocations.rejects(new SerenityTransportError(503, 'down'));
+      const failed = SerenityTransportError;
+      await expect(listMarkets(transport, WS, BRAND)).to.be.rejectedWith(failed);
+      await expect(resolveProject(transport, WS, 2840, 'en', log)).to.be.rejectedWith(failed);
+      const map = await buildSliceProjectMap(transport, WS, log);
+      expect(() => map.get('2840:en')).to.throw(failed);
+      // The project ID path needs no type.
+      expect(map.get(projectIdKey('iowa')).id).to.equal('iowa');
+      expect((await resolveProject(transport, WS, 2840, 'en', log, 'iowa')).id).to.equal('iowa');
+      expect(transport.searchLocations).to.have.been.calledThrice;
+    });
+
+    it('a failed lookup blocks only the slice that project could hold, never the ID keys', async () => {
+      const de = projectAt({ id: 'de', locationId: 2276, language: 'de' });
+      const transport = listing([US(), IOWA(), de]);
+      transport.searchLocations.rejects(new SerenityTransportError(503, 'down'));
+      const map = await buildSliceProjectMap(transport, WS, log);
+      expect(map.get(projectIdKey('us')).id).to.equal('us');
+      expect(map.get(projectIdKey('iowa')).id).to.equal('iowa');
+      expect(map.get('2276:de').id).to.equal('de');
+      expect(() => map.get(projectLookupKey(2840, 'en'))).to.throw(SerenityTransportError);
+      expect(map.get(projectLookupKey(2840, 'en', 'us')).id).to.equal('us');
+    });
+
+    it('an undecided project newer than the slice owner is never looked up', async () => {
+      const older = projectAt({ id: 'a-us', locationId: 2840, createdAt: '2026-01-01T00:00:00Z' });
+      const newer = projectAt({
+        id: 'z-iowa', locationName: 'Iowa, United States', country: 'us', createdAt: '2026-09-01T00:00:00Z',
+      });
+      const transport = listing([newer, older]);
+      transport.searchLocations.rejects(new SerenityTransportError(503, 'down'));
+      const warn = sandbox.spy();
+      const error = sandbox.spy();
+      const map = await buildSliceProjectMap(transport, WS, { warn, error });
+      expect(map.get('2840:en').id).to.equal('a-us');
+      expect(map.lookup('2840:en')).to.deep.equal({ project: older });
+      expect(map.get(projectIdKey('z-iowa')).id).to.equal('z-iowa');
+      expect(transport.searchLocations).not.to.have.been.called;
+      expect(warn).not.to.have.been.called;
+      expect(error).not.to.have.been.called;
+    });
+
+    it('resolveProject looks up only undecided candidates older than the decided owner', async () => {
+      const owner = projectAt({ id: 'm-us', locationId: 2840, createdAt: '2026-05-01T00:00:00Z' });
+      const newer = projectAt({
+        id: 'z-ames', locationName: 'Ames, Iowa, United States', country: 'us', createdAt: '2026-09-01T00:00:00Z',
+      });
+      const transport = listing([newer, owner, IOWA()], [IOWA_ITEM]);
+      expect((await resolveProject(transport, WS, 2840, 'en', log)).id).to.equal('m-us');
+      expect(transport.searchLocations).to.have.been.calledOnceWithExactly({ q: 'Iowa, United States' });
+    });
+
+    it('resolveProject makes no lookup when the oldest candidate is decided', async () => {
+      const newer = projectAt({
+        id: 'z-iowa', locationName: 'Iowa, United States', country: 'us', createdAt: '2026-09-01T00:00:00Z',
+      });
+      const transport = listing([newer, US()]);
+      transport.searchLocations.rejects(new SerenityTransportError(503, 'down'));
+      expect((await resolveProject(transport, WS, 2840, 'en', log)).id).to.equal('us');
+      expect(transport.searchLocations).not.to.have.been.called;
+    });
+
+    it('with slices, an ID-only request makes no lookup', async () => {
+      const transport = listing([IOWA(), US()]);
+      transport.searchLocations.rejects(new SerenityTransportError(503, 'down'));
+      const slices = addressedSliceKeys([{
+        geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'us',
+      }]);
+      const map = await buildSliceProjectMap(transport, WS, log, { slices });
+      expect(slices.size).to.equal(0);
+      expect(map.lookup(projectIdKey('us')).project.id).to.equal('us');
+      expect(transport.searchLocations).not.to.have.been.called;
+    });
+
+    it('with slices, only projects on a requested slice are looked up', async () => {
+      const de = projectAt({
+        id: 'bavaria', locationName: 'Bavaria, Germany', country: 'de', language: 'de',
+      });
+      const transport = listing([IOWA(), US(), de], [IOWA_ITEM]);
+      const map = await buildSliceProjectMap(transport, WS, log, {
+        slices: addressedSliceKeys([{ geoTargetId: 2840, languageCode: 'EN' }]),
+      });
+      expect(map.lookup('2840:en').project.id).to.equal('us');
+      expect(transport.searchLocations).to.have.been.calledOnceWithExactly({ q: 'Iowa, United States' });
+      // A slice the request did not declare never answers, so a caller cannot pick a newer project.
+      expect(map.lookup('2276:de').error.message).to.match(/not requested/);
+    });
+
+    it('addressedSliceKeys skips ID-addressed inputs and inputs without both values', () => {
+      expect([...addressedSliceKeys([
+        { geoTargetId: 2840, languageCode: 'EN' },
+        { geoTargetId: 2276, languageCode: 'de', semrushProjectId: 'p1' },
+        { geoTargetId: 2276, languageCode: 'de', semrushProjectId: '' },
+        { geoTargetId: null, languageCode: 'fr' },
+        { geoTargetId: 2250, languageCode: '' },
+        null,
+      ])]).to.deep.equal(['2840:en', '2276:de']);
+    });
+
+    it('with two undecided projects on one slice, the older one decides the error', async () => {
+      const newer = projectAt({
+        id: 'z', locationName: 'Ames, Iowa, United States', country: 'us', createdAt: '2026-09-01T00:00:00Z',
+      });
+      const older = projectAt({
+        id: 'a', locationName: 'Iowa, United States', country: 'us', createdAt: '2026-01-01T00:00:00Z',
+      });
+      const transport = listing([newer, older]);
+      const olderError = new SerenityTransportError(503, 'older');
+      transport.searchLocations.withArgs({ q: 'Iowa, United States' }).rejects(olderError);
+      transport.searchLocations.withArgs({ q: 'Ames, Iowa, United States' })
+        .rejects(new SerenityTransportError(503, 'newer'));
+      const map = await buildSliceProjectMap(transport, WS, log);
+      expect(map.lookup('2840:en')).to.deep.equal({ error: olderError });
+    });
+
+    it('an unresolved slice holds no entry: get and has throw, lookup returns the error', async () => {
+      const transport = listing([US(), IOWA()]);
+      const down = new SerenityTransportError(503, 'down');
+      transport.searchLocations.rejects(down);
+      const map = await buildSliceProjectMap(transport, WS, log);
+      expect(() => map.has('2840:en')).to.throw(SerenityTransportError);
+      expect(map.lookup('2840:en')).to.deep.equal({ error: down });
+      expect(map.lookup('9999:en')).to.deep.equal({ project: undefined });
+      expect([...map.keys()]).to.deep.equal([projectIdKey('us'), projectIdKey('iowa')]);
+      expect(map.has(projectIdKey('us'))).to.equal(true);
+    });
+
+    it('rejects a malformed country code: no country, no kind', () => {
+      const p = projectAt({ id: 'x', locationName: 'United States', country: 'USA' });
+      expect(liveOf(p)).to.include({ countryCode: null, kind: null, geoTargetId: null });
+    });
+
+    it('an omitted kind means the D14 result without a Semrush call, everywhere', () => {
+      expect(liveOf(US_NULL_ID())).to.include({ kind: 'country', geoTargetId: 2840 });
+      expect(liveOf(IOWA())).to.include({ kind: null, geoTargetId: null });
+      expect(projectToSlice(US_NULL_ID(), BRAND).live).to.deep.equal(liveOf(US_NULL_ID()));
+    });
+
+    it('a positive sub-national ID is sub-national: off the markets list and the slices, no lookup', async () => {
+      const zip = projectAt({
+        id: 'zip', locationId: 9017953, locationName: '50309, Iowa, United States',
+      });
+      const transport = listing([zip]);
+      expect(projectToSlice(zip, BRAND).live).to.include({ kind: 'subnational', geoTargetId: 9017953 });
+      expect(await listMarkets(transport, WS, BRAND)).to.deep.equal([]);
+      expect([...(await buildSliceProjectMap(transport, WS, log)).keys()]).to.deep.equal([projectIdKey('zip')]);
+      expect(await resolveProject(transport, WS, 9017953, 'en', log)).to.equal(null);
+      expect(transport.searchLocations).not.to.have.been.called;
+    });
+  });
+
+  describe('listProjectSlices (internal aggregates)', () => {
+    it('keeps every project with a geography and language, sub-national included, with no lookup', async () => {
+      const zip = projectAt({ id: 'zip', locationId: 9017953 });
+      const transport = listing([US(), IOWA(), zip, projectAt({ id: 'none' })]);
+      transport.searchLocations.rejects(new SerenityTransportError(503, 'down'));
+      const slices = await listProjectSlices(transport, WS, BRAND);
+      expect(slices.map((m) => m.semrushProjectId)).to.deep.equal(['us', 'iowa', 'zip']);
+      // A project only the location search could type reads as its country, consistently.
+      expect(slices.map((m) => [m.geoTargetId, m.live.kind, m.live.geoTargetId])).to.deep.equal([
+        [2840, 'country', 2840],
+        [2840, 'country', 2840],
+        [9017953, 'subnational', 9017953],
+      ]);
+      expect(transport.searchLocations).not.to.have.been.called;
+    });
+  });
+
+  describe('identity by semrushProjectId', () => {
+    it('acceptance case 1: a changed live read gives new live values for the same project ID', async () => {
+      const before = projectAt({
+        id: 'p1', locationId: 2840, locationName: 'United States', country: 'us',
+      });
+      const after = projectAt({
+        id: 'p1', locationName: 'Bavaria, Germany', country: 'de', language: 'de',
+      });
+      const transport = listing([before], [{
+        id: 20228, name: 'Bavaria, Germany', type: 'state', country_code: 'DE',
+      }]);
+      const first = await buildSliceProjectMap(transport, WS, log);
+      transport.listProjects.resolves({ items: [after] });
+      const second = await buildSliceProjectMap(transport, WS, log);
+      const fresh = {
+        locationName: 'Bavaria, Germany',
+        countryCode: 'DE',
+        languageCode: 'de',
+        kind: 'subnational',
+        geoTargetId: null,
+      };
+      expect(first.get(projectLookupKey(2840, 'en', 'p1')).id).to.equal('p1');
+      // What the reads return for the same ID carries the new geography, not the old one.
+      const fromMap = second.get(projectLookupKey(2840, 'en', 'p1'));
+      const fromResolver = await resolveProject(transport, WS, 2840, 'en', log, 'p1');
+      for (const read of [fromMap, fromResolver]) {
+        expect(read.id).to.equal('p1');
+        // eslint-disable-next-line no-await-in-loop
+        const kinds = await resolveLocationKinds(transport, [read]);
+        expect(projectToSlice(read, BRAND, kinds.get(read)).live).to.deep.equal(fresh);
+      }
+    });
+
+    it('acceptance case 3: two projects with the same location and language stay two', async () => {
+      const a = projectAt({ id: 'a', locationId: 2276, language: 'de' });
+      const b = projectAt({
+        id: 'b', locationId: 2276, language: 'de', createdAt: '2026-07-01T00:00:00Z',
+      });
+      const transport = listing([a, b]);
+      const markets = await listMarkets(transport, WS, BRAND);
+      expect(markets.map((m) => m.semrushProjectId)).to.deep.equal(['a', 'b']);
+      const map = await buildSliceProjectMap(transport, WS, { error: sandbox.spy() });
+      expect(map.get(projectLookupKey(2276, 'de', 'a')).id).to.equal('a');
+      expect(map.get(projectLookupKey(2276, 'de', 'b')).id).to.equal('b');
+      expect((await resolveProject(transport, WS, 2276, 'de', log, 'b')).id).to.equal('b');
     });
   });
 });

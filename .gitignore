@@ -29,6 +29,7 @@ scripts/*
 !scripts/serenity-intent-reclassify.mjs
 !scripts/serenity-job-runner-ops.mjs
 !scripts/serenity-retype-backfill.mjs
+!scripts/serenity-subnational-read-check.mjs
 !scripts/serenity-tag-flag-migration.mjs
 !scripts/verify-dev-e2e.mjs
 docs/index.html

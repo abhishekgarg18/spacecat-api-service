@@ -26,6 +26,7 @@ import { ErrorWithStatusCode } from '../../../../src/support/utils.js';
 import { ERROR_CODES } from '../../../../src/support/serenity/errors.js';
 import { TAG_IDS, makeListProjectTagsStub } from '../fixtures/tag-tree.js';
 import { parseAuditLine } from './audit-log-test-utils.js';
+import { clearLocationSearchCache } from '../../../../src/support/serenity/location-search.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -43,6 +44,20 @@ function proj({ id = 'p-us-en', geo = 2840, lang = 'en' } = {}) {
     settings: { ai: { location: { id: geo }, language: { name: lang } } },
   };
 }
+
+// A project created in the Semrush UI: null location ID and a name that only the Semrush location
+// search can type (LLMO-10149). Its id sorts before 'p-us-en', so it could own the US slice.
+const IOWA_UI = {
+  id: 'iowa',
+  publish_status: 'live',
+  settings: {
+    ai: {
+      location: { id: null, name: 'Iowa, United States' },
+      country: { code: 'us' },
+      language: { name: 'en' },
+    },
+  },
+};
 
 function makeTransport(overrides = {}) {
   return {
@@ -89,6 +104,9 @@ const patchTextMatch = (name, by) => sinon.match({
 });
 
 describe('prompts-subworkspace handlers', () => {
+  // The location search cache is module state shared by every suite in a Mocha worker.
+  beforeEach(() => clearLocationSearchCache());
+  afterEach(() => clearLocationSearchCache());
   afterEach(() => sinon.restore());
 
   describe('handleListPromptsSubworkspace', () => {
@@ -639,6 +657,41 @@ describe('prompts-subworkspace handlers', () => {
       );
     });
 
+    it('skips only the input whose slice owner a failed location search leaves undecided (LLMO-10149)', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj(), IOWA_UI] }),
+        searchLocations: sinon.stub().rejects(new SerenityTransportError(503, 'Semrush down')),
+      });
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [
+          {
+            text: 'by slice', tagIds: ['tag-1'], geoTargetId: 2840, languageCode: 'en',
+          },
+          {
+            text: 'by id', tagIds: ['tag-1'], geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'p-us-en',
+          },
+        ],
+      }, log);
+      expect(result.skipped).to.have.length(1);
+      expect(result.skipped[0].text).to.equal('by slice');
+      expect(result.skipped[0].reason).to.match(/^Market could not be resolved: /);
+      expect(result.created).to.have.length(1);
+    });
+
+    it('makes no location search when every input names its project (LLMO-10149)', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj(), IOWA_UI] }),
+        searchLocations: sinon.stub().rejects(new SerenityTransportError(503, 'must not be called')),
+      });
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          text: 'by id', tagIds: ['tag-1'], geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'p-us-en',
+        }],
+      }, log);
+      expect(result.created).to.have.length(1);
+      expect(transport.searchLocations).not.to.have.been.called;
+    });
+
     it('skips inputs whose slice has no project (one listing, no per-input lookup)', async () => {
       const transport = makeTransport();
       const result = await handleCreatePromptsSubworkspace(transport, WS, {
@@ -1064,6 +1117,40 @@ describe('prompts-subworkspace handlers', () => {
       expect(result.deleted).to.equal(0);
       expect(result.failed).to.have.length(1);
       expect(transport.deletePromptsByIds).to.not.have.been.called;
+    });
+
+    it('fails only the target whose slice owner a failed location search leaves undecided (LLMO-10149)', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj(), IOWA_UI] }),
+        searchLocations: sinon.stub().rejects(new SerenityTransportError(503, 'Semrush down')),
+      });
+      const result = await handleBulkDeletePromptsSubworkspace(transport, WS, {
+        prompts: [
+          { semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' },
+          {
+            semrushPromptId: 'q2', geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'p-us-en',
+          },
+        ],
+      }, log);
+      expect(result.deleted).to.equal(1);
+      expect(result.failed).to.have.length(1);
+      expect(result.failed[0]).to.include({ semrushPromptId: 'q1' });
+      expect(result.failed[0].message).to.match(/^Market could not be resolved: /);
+      expect(transport.deletePromptsByIds).to.have.been.calledOnceWith(WS, 'p-us-en', ['q2']);
+    });
+
+    it('makes no location search when every target names its project (LLMO-10149)', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj(), IOWA_UI] }),
+        searchLocations: sinon.stub().rejects(new SerenityTransportError(503, 'must not be called')),
+      });
+      const result = await handleBulkDeletePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          semrushPromptId: 'q2', geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'p-us-en',
+        }],
+      }, log);
+      expect(result.deleted).to.equal(1);
+      expect(transport.searchLocations).not.to.have.been.called;
     });
 
     // The handler reports the targets it actually removed (`removedTargets`);

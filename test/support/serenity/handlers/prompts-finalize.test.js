@@ -22,6 +22,7 @@ import {
 import { ErrorWithStatusCode } from '../../../../src/support/utils.js';
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
 import { ERROR_CODES } from '../../../../src/support/serenity/errors.js';
+import { clearLocationSearchCache } from '../../../../src/support/serenity/location-search.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -276,6 +277,9 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
 });
 
 describe('handleFinalizePromptsSubworkspace', () => {
+  // The location search cache is module state shared by every suite in a Mocha worker.
+  beforeEach(() => clearLocationSearchCache());
+  afterEach(() => clearLocationSearchCache());
   afterEach(() => sinon.restore());
 
   const proj = (id, geo, lang) => ({
@@ -321,6 +325,68 @@ describe('handleFinalizePromptsSubworkspace', () => {
 
     expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'second');
     expect(result.slices[0]).to.not.have.property('semrushProjectId');
+  });
+
+  it('fails only the slice whose owner a failed location search leaves undecided (LLMO-10149)', async () => {
+    const iowa = {
+      id: 'iowa',
+      settings: {
+        ai: {
+          location: { id: null, name: 'Iowa, United States' },
+          country: { code: 'us' },
+          language: { name: 'en' },
+        },
+      },
+    };
+    const transport = {
+      listProjects: sinon.stub().resolves({ items: [proj('us', 2840, 'en'), iowa] }),
+      searchLocations: sinon.stub().rejects(new Error('Semrush location search down')),
+      getPublishStatus: sinon.stub().resolves({ status: 'running', started_at: 'T0' }),
+      publishProject: sinon.stub().resolves(),
+    };
+    const log = { ...noopLog, warn: sinon.spy() };
+    const result = await handleFinalizePromptsSubworkspace(transport, WS, {
+      slices: [
+        { geoTargetId: 2840, languageCode: 'en' },
+        { geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'us' },
+      ],
+    }, log);
+
+    expect(result.slices[0]).to.include({ outcome: FINALIZE_OUTCOME.FAILED });
+    expect(result.slices[0].error).to.be.a('string');
+    expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.PENDING);
+    expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'us');
+    expect(log.warn).to.have.been.calledWith(
+      'handleFinalizePromptsSubworkspace: slice owner undecided; slice failed',
+      {
+        workspaceId: WS, geoTargetId: 2840, languageCode: 'en', status: null,
+      },
+    );
+  });
+
+  it('makes no location search when every slice names its project (LLMO-10149)', async () => {
+    const iowa = {
+      id: 'iowa',
+      settings: {
+        ai: {
+          location: { id: null, name: 'Iowa, United States' },
+          country: { code: 'us' },
+          language: { name: 'en' },
+        },
+      },
+    };
+    const transport = {
+      listProjects: sinon.stub().resolves({ items: [proj('us', 2840, 'en'), iowa] }),
+      searchLocations: sinon.stub().rejects(new Error('must not be called')),
+      getPublishStatus: sinon.stub().resolves({ status: 'running', started_at: 'T0' }),
+      publishProject: sinon.stub().resolves(),
+    };
+    const result = await handleFinalizePromptsSubworkspace(transport, WS, {
+      slices: [{ geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'us' }],
+    }, noopLog);
+
+    expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.PENDING);
+    expect(transport.searchLocations).not.to.have.been.called;
   });
 
   it('normalizeFinalizeSlices keeps semrushProjectId, so two projects of one location stay apart', () => {

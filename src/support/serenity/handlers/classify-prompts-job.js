@@ -38,7 +38,9 @@ import {
 } from './prompts.js';
 import { ORIGIN_VALUE, PROXY_CREATE_SOURCE_VALUE } from '../prompt-tags.js';
 import { resolveIntentValueInjection } from '../tag-tree.js';
-import { buildSliceProjectMap, projectLookupKey } from '../subworkspace-projects.js';
+import {
+  addressedSliceKeys, buildSliceProjectMap, projectLookupKey,
+} from '../subworkspace-projects.js';
 import { scopeBrandProjectTransport } from '../project-workspace.js';
 import {
   loadPromptImportCsv,
@@ -366,7 +368,34 @@ export async function confirmPublished(transport, workspaceId, projectId, deadli
   return { published: false, publishStatus: status };
 }
 
-async function projectResolver(context, transport, metadata) {
+/**
+ * The slice keys of raw prompt inputs, normalized as for their lookup.
+ * @param {unknown} rawInputs
+ */
+function promptSliceKeys(rawInputs) {
+  return addressedSliceKeys((Array.isArray(rawInputs) ? rawInputs : []).map((raw) => {
+    const { value } = normalizePromptInput(raw);
+    return value && { ...value, semrushProjectId: raw?.semrushProjectId };
+  }));
+}
+
+/**
+ * The slice keys an import job addresses. A CSV applies its one `geoTargetId`, `languageCode`
+ * and `semrushProjectId` to every row.
+ * @param {any} input - the job's `metadata.input`
+ */
+function importSliceKeys(input) {
+  if (input?.kind === 'csv') {
+    return addressedSliceKeys([{
+      geoTargetId: input.geoTargetId,
+      languageCode: input.languageCode,
+      semrushProjectId: input.semrushProjectId,
+    }]);
+  }
+  return promptSliceKeys(input?.prompts);
+}
+
+async function projectResolver(context, transport, metadata, slices) {
   const projectTransport = metadata.serenityV2
     ? await scopeBrandProjectTransport(
       context,
@@ -379,12 +408,18 @@ async function projectResolver(context, transport, metadata) {
     projectTransport,
     metadata.semrushWorkspaceId,
     context.log,
+    { slices },
   );
+  // `reason` is set when the slice's owner is undecided (a failed location search), so only
+  // that row is skipped, before any Semrush write.
   return (geoTargetId, languageCode, semrushProjectId) => {
-    const project = projectsBySlice.get(
+    const { project, error } = projectsBySlice.lookup(
       projectLookupKey(geoTargetId, languageCode, semrushProjectId),
     );
-    return project ? String(project.id) : null;
+    return {
+      projectId: project ? String(project.id) : null,
+      reason: error ? `Market could not be resolved: ${redactUpstreamMessage(error)}` : null,
+    };
   };
 }
 
@@ -405,13 +440,15 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
     if (metadata.input?.kind !== 'csv') {
       const normalized = normalizePromptInput(raw);
       if (normalized.value) {
+        const resolved = resolveProjectId(
+          normalized.value.geoTargetId,
+          normalized.value.languageCode,
+          raw?.semrushProjectId,
+        );
         return {
           input: normalized.value,
-          projectId: resolveProjectId(
-            normalized.value.geoTargetId,
-            normalized.value.languageCode,
-            raw?.semrushProjectId,
-          ),
+          projectId: resolved.projectId,
+          unresolvedReason: resolved.reason,
           rowNumber: index + 1,
           keepStoredTags: keepStoredTagsOf(raw),
         };
@@ -439,7 +476,7 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
     if (textReason) {
       return { skipped: { text, reason: textReason, rowNumber: raw.rowNumber } };
     }
-    const projectId = resolveProjectId(
+    const { projectId, reason: unresolvedReason } = resolveProjectId(
       raw.geoTargetId,
       raw.languageCode,
       metadata.input?.semrushProjectId,
@@ -448,7 +485,8 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
       return {
         skipped: {
           text,
-          reason: `No market for slice (${raw.geoTargetId}, ${raw.languageCode})`,
+          reason: unresolvedReason
+            ?? `No market for slice (${raw.geoTargetId}, ${raw.languageCode})`,
           rowNumber: raw.rowNumber,
         },
       };
@@ -545,7 +583,12 @@ async function runPromptImport(context, transport, metadata) {
     };
   }
 
-  const resolveProjectId = await projectResolver(context, transport, metadata);
+  const resolveProjectId = await projectResolver(
+    context,
+    transport,
+    metadata,
+    importSliceKeys(metadata.input),
+  );
   const prepared = await preparePromptImportInputs(
     context,
     transport,
@@ -562,7 +605,8 @@ async function runPromptImport(context, transport, metadata) {
     } else if (!entry.projectId) {
       skipped.push({
         text: entry.input.text,
-        reason: `No market for slice (${entry.input.geoTargetId}, ${entry.input.languageCode})`,
+        reason: entry.unresolvedReason
+          ?? `No market for slice (${entry.input.geoTargetId}, ${entry.input.languageCode})`,
         rowNumber: entry.rowNumber,
       });
     } else {
@@ -1125,7 +1169,12 @@ async function createAndClassify(context, job, transport, metadata) {
   } = metadata;
   const inputs = Array.isArray(metadata.prompts) ? metadata.prompts : [];
 
-  const resolveProjectIdForSlice = await projectResolver(context, transport, metadata);
+  const resolveProjectIdForSlice = await projectResolver(
+    context,
+    transport,
+    metadata,
+    promptSliceKeys(inputs),
+  );
 
   const classifyPromptType = await buildPromptTypeClassifier(dataAccess, brandId);
   const injectComputedTags = makePromptTagInjector(
@@ -1151,7 +1200,7 @@ async function createAndClassify(context, job, transport, metadata) {
     if (!input) {
       return { skipped: { text: String(raw?.text || ''), reason: /** @type {string} */ (reason) } };
     }
-    const projectId = resolveProjectIdForSlice(
+    const { projectId, reason: unresolvedReason } = resolveProjectIdForSlice(
       input.geoTargetId,
       input.languageCode,
       raw?.semrushProjectId,
@@ -1160,7 +1209,8 @@ async function createAndClassify(context, job, transport, metadata) {
       return {
         skipped: {
           text: input.text,
-          reason: `No market for slice (${input.geoTargetId}, ${input.languageCode})`,
+          reason: unresolvedReason
+            ?? `No market for slice (${input.geoTargetId}, ${input.languageCode})`,
         },
       };
     }

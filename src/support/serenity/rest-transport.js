@@ -1304,6 +1304,21 @@ export function createSerenityTransport({
     },
 
     /**
+     * GET /v1/locations — the Semrush location search (Google engine), by free text `q` or
+     * by geo target `id`. The API spec declares no success body; the Semrush UI reads items
+     * of `{id, name, type, country_code}` (sub-national markets spec, section 4). Callers go
+     * through `location-search.js`, which caches the answer and parses it defensively.
+     *
+     * @param {{q?: string, id?: number}} query
+     */
+    async searchLocations({ q, id } = {}) {
+      return unwrap('GET', await users.GET(
+        '/v1/locations',
+        { params: { query: { q, id, filter_engine: 'google' } } },
+      ));
+    },
+
+    /**
      * GET /v1/workspaces/{parent}/family — list the parent's sub-workspaces
      * (and nested sub-workspaces). Used for ambiguous-create recovery: on a
      * timed-out create, match the exact title and adopt a `created`,

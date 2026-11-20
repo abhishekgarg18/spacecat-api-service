@@ -22,7 +22,9 @@ import {
   PUBLISH_OUTCOME, PUBLISH_STATUS, pollProjectPublished, startProjectPublish,
   publishAttemptBaseline,
 } from './publish-status.js';
-import { buildSliceProjectMap, projectLookupKey } from '../subworkspace-projects.js';
+import {
+  addressedSliceKeys, buildSliceProjectMap, projectLookupKey,
+} from '../subworkspace-projects.js';
 import { mapLimit, BULK_CREATE_CONCURRENCY } from './prompts.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
@@ -267,7 +269,8 @@ export async function finalizeProjectPublish(
  * @param {Array<unknown>} rawSlices
  * @param {(slice: { geoTargetId: number, languageCode: string },
  *   semrushProjectId?: string) =>
- *   (string | undefined)} resolveProjectId
+ *   {projectId: (string | undefined), error?: unknown}} resolveProjectId - `error` is set when
+ *   the slice's owner is undecided (a failed location search).
  * @param {SerenityTransport} transport
  * @param {string} semrushWorkspaceId
  * @param {any} log
@@ -292,7 +295,18 @@ async function resolveAndFinalizeSlices(
         error: 'geoTargetId and languageCode are required',
       };
     }
-    const projectId = resolveProjectId(slice, semrushProjectIdOf(raw));
+    const { projectId, error } = resolveProjectId(slice, semrushProjectIdOf(raw));
+    if (error) {
+      // The slice's owner could not be decided (a failed location search): fail this slice,
+      // as a failed listing fails every slice, rather than throwing an outer error.
+      log?.warn?.('handleFinalizePromptsSubworkspace: slice owner undecided; slice failed', {
+        workspaceId: semrushWorkspaceId,
+        geoTargetId: slice.geoTargetId,
+        languageCode: slice.languageCode,
+        status: /** @type {any} */ (error)?.status ?? null,
+      });
+      return { ...slice, outcome: FINALIZE_OUTCOME.FAILED, error: redactUpstreamMessage(error) };
+    }
     if (!projectId) {
       return {
         ...slice,
@@ -361,7 +375,12 @@ export async function handleFinalizePromptsSubworkspace(
 
   let projectsBySlice;
   try {
-    projectsBySlice = await buildSliceProjectMap(transport, workspaceId, log);
+    projectsBySlice = await buildSliceProjectMap(transport, workspaceId, log, {
+      slices: addressedSliceKeys(rawSlices.map((raw) => {
+        const slice = normalizeSlice(raw);
+        return slice && { ...slice, semrushProjectId: semrushProjectIdOf(raw) };
+      })),
+    });
   } catch (e) {
     log?.error?.(
       'handleFinalizePromptsSubworkspace: project listing failed — failing every '
@@ -382,10 +401,10 @@ export async function handleFinalizePromptsSubworkspace(
   const slices = await resolveAndFinalizeSlices(
     rawSlices,
     (slice, semrushProjectId) => {
-      const project = projectsBySlice.get(
+      const { project, error } = projectsBySlice.lookup(
         projectLookupKey(slice.geoTargetId, slice.languageCode, semrushProjectId),
       );
-      return project ? String(project.id) : undefined;
+      return { projectId: project ? String(project.id) : undefined, error };
     },
     transport,
     workspaceId,

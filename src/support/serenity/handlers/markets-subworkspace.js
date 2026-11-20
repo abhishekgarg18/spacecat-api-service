@@ -37,7 +37,7 @@ import {
   validateParentIdQuery,
 } from './markets.js';
 import {
-  listMarkets, resolveProject, mapPublishStatus, projectToSlice, primaryUrlOf,
+  listMarkets, resolveProject, mapPublishStatus, projectToSlice, primaryUrlOf, LOCATION_KIND,
 } from '../subworkspace-projects.js';
 import { ensureSubworkspace } from '../workspace-lifecycle.js';
 import {
@@ -213,7 +213,8 @@ export async function handleGetMarketSubworkspace(
       brandId, workspaceId, projectId: project.id, error: e.message,
     });
   }
-  const slice = projectToSlice(project, brandId);
+  // The slice path of resolveProject selects country projects only (sub-national spec, D16).
+  const slice = projectToSlice(project, brandId, LOCATION_KIND.COUNTRY);
   // Enrich with the SpaceCat Site identity (LLMO-6405 Phase 2), best-effort. Detail
   // reads ONE slice, so point-read that slice's mapping row via findBySlice rather
   // than loading every brand mapping row (buildMarketSiteIdIndex is reserved for
