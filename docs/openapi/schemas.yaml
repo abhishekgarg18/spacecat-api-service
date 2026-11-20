@@ -22253,7 +22253,7 @@ ProductAnalysisBrand:
   additionalProperties: false
   required: [ id, name ]
   properties:
-    id: { type: string, format: uuid }
+    id: { type: string, format: uuid, example: 01900000-0000-7000-8000-000000000002 }
     name: { type: string }
 
 ProductAnalysisMarket:

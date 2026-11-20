@@ -4,12 +4,13 @@ x-path-parameters: &pathParameters
   - name: spaceCatId
     in: path
     required: true
-    description: SpaceCat organization UUID, not the Semrush workspace UUID.
+    description: Valid SpaceCat organization UUID (including UUIDv7), not the Semrush workspace UUID.
     schema: { $ref: './schemas.yaml#/ProductAnalysisScope/properties/organizationId' }
   - name: brandId
     in: path
     required: true
-    description: Brand UUID owned by this organization; execution requires its non-root project workspace.
+    description: Valid brand UUID (including UUIDv7) owned by this organization; execution requires its non-root project workspace.
+    example: 01900000-0000-7000-8000-000000000002
     schema: { $ref: './schemas.yaml#/ProductAnalysisBrand/properties/id' }
 
 x-common-parameters:

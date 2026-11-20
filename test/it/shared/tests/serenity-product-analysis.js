@@ -300,6 +300,37 @@ export default function productAnalysisIntegrationTests(getHttpClient, resetData
       });
     });
 
+    it('LLMO-9912: reads a UUIDv7 brand through HTTP authorization and PostgreSQL while rejecting a foreign organization', async () => {
+      const newBrandId = '01900000-0000-7000-8000-000000000002';
+      await fixture('PATCH', `brands?id=eq.${BRAND_1_ID}`, { semrush_sub_workspace_id: null });
+      await fixture('POST', 'brands', {
+        id: newBrandId,
+        organization_id: ORG_1_ID,
+        name: 'UUIDv7 brand',
+        status: 'pending',
+        origin: 'human',
+        semrush_sub_workspace_id: SERENITY_MOCK_WORKSPACE_ID,
+        updated_by: 'seed',
+      });
+      await fixture('PATCH', `brand_to_semrush_projects?brand_id=eq.${BRAND_1_ID}`, { brand_id: newBrandId });
+      const path = `${base.replace(BRAND_1_ID, newBrandId)}/filters?dimension=models`;
+
+      const result = await interactive.get(path);
+      expect(result.status, JSON.stringify(result.body)).to.equal(200);
+      expect(validators.filters[200]['application/json'](result.body)).to.equal(true);
+      expect(result.body.scope.brand).to.deep.equal({ id: newBrandId, name: 'UUIDv7 brand' });
+      expect(result.body.scope.projectId).to.equal(SERENITY_MOCK_PROJECT_ID);
+      expect(calls).to.deep.equal([F.models, F.models]);
+      expect(exchanges).to.have.length(1);
+
+      calls.length = 0;
+      exchanges.length = 0;
+      const rejected = await interactive.get(path.replace(ORG_1_ID, ORG_2_ID));
+      expect(rejected.status).to.equal(403);
+      expect(calls).to.deep.equal([]);
+      expect(exchanges).to.deep.equal([]);
+    });
+
     it('denies missing S2S capabilities/tenancy and interactive FACS permission on every dispatch before vendor reads or exchange', async () => {
       const foreignBrand = 'af000000-0000-4000-8000-000000000001';
       await fixture('POST', 'brands', {

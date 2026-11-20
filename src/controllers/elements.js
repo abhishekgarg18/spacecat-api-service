@@ -5349,9 +5349,9 @@ export default function ElementsController(context, log, env) {
     let query;
     try {
       query = parseProductAnalysisQuery(ctx.request.url, endpoint);
-      if (!isProductAnalysisUUID(ctx.params?.spaceCatId)
-        || !isProductAnalysisUUID(ctx.params?.brandId)) {
-        return badRequest('Organization and brand IDs must be UUIDv4');
+      if (!isValidUUID(ctx.params?.spaceCatId)
+        || !isValidUUID(ctx.params?.brandId)) {
+        return badRequest('Organization and brand IDs must be valid UUIDs');
       }
       const auth = await authorizeBrandSubWorkspace(ctx, log);
       if (auth.error) {

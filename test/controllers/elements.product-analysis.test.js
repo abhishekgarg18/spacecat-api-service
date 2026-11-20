@@ -65,7 +65,7 @@ describe('ElementsController Product Analysis S06', function suite() {
     getDeletedAt: () => deleted,
   });
   const read = async (endpoint = 'dashboard', query = '') => {
-    ctx.request.url = `https://api.example.com/v2/orgs/${orgId}/brands/${brandId}/serenity/product-analysis/${endpoint}?${query}`;
+    ctx.request.url = `https://api.example.com/v2/orgs/${ctx.params.spaceCatId}/brands/${ctx.params.brandId}/serenity/product-analysis/${endpoint}?${query}`;
     const handlers = {
       filters: 'getSerenityProductAnalysisFilters',
       dashboard: 'getSerenityProductAnalysisDashboard',
@@ -767,6 +767,35 @@ describe('ElementsController Product Analysis S06', function suite() {
       // eslint-disable-next-line no-await-in-loop
       expect((await read(endpoint, query)).status).to.equal(403);
     }
+    expect(transport.fetchElement.called).to.equal(false);
+  });
+  it('LLMO-9912: accepts UUIDv7 organization and brand IDs without changing the owned project selector', async () => {
+    const newOrgId = '01900000-0000-7000-8000-000000000001';
+    const newBrandId = '01900000-0000-7000-8000-000000000002';
+    ctx.params = { spaceCatId: newOrgId, brandId: newBrandId };
+    ctx.dataAccess.Organization.findById.resolves({ getId: () => newOrgId });
+    identity.resolves({ id: newBrandId, name: 'New brand' });
+    ctx.dataAccess.BrandSemrushProject.allByBrandId.resolves([project(projectId, newBrandId)]);
+
+    for (const [endpoint, query] of [
+      ['filters', 'dimension=models'], ['dashboard', 'section=leaderboard'],
+      ['product-details', 'product=Sactional&section=metrics'], ['prompt-details', 'prompt=P&section=rankings'],
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      const result = await read(endpoint, query);
+      expect(result.status, JSON.stringify(result.body)).to.equal(200);
+      expect(result.body.scope.organizationId).to.equal(newOrgId);
+      expect(result.body.scope.brand.id).to.equal(newBrandId);
+      expect(result.body.scope.projectId).to.equal(projectId);
+      expect(schemas[endpoint](result.body), JSON.stringify(schemas[endpoint].errors)).to.equal(true);
+    }
+    expect(access.called).to.equal(true);
+    expect(workspace.called).to.equal(true);
+    expect(transport.fetchElement.calledWith(workspaceId)).to.equal(true);
+
+    transport.fetchElement.resetHistory();
+    access.resolves(false);
+    expect((await read('filters', 'dimension=models')).status).to.equal(403);
     expect(transport.fetchElement.called).to.equal(false);
   });
   it('rejects invalid org/brand/project UUIDs, foreign and deleted projects', async () => {
