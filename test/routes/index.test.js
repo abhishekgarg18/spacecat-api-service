@@ -1797,7 +1797,7 @@ describe('getRouteHandlers', () => {
     Object.entries(SITE_BRAND_DISCOVERY_ROUTES).forEach(([route, method]) => {
       expect(dynamicRoutes[route].handler).to.equal(mockBrandsController[method]);
       expect(dynamicRoutes[route].paramNames).to.deep.equal(['spaceCatId', 'siteId']);
-      expect(routeRequiredCapabilities[route]).to.equal('organization:read');
+      expect(routeRequiredCapabilities[route]).to.equal('brand:read');
       expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');
     });
     for (const [endpoint, suffix] of [
@@ -1826,7 +1826,7 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes[deletionsRoute].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     // Same gates as the v2 brand prompt list it sits beside.
     const promptListRoute = 'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts';
-    expect(routeRequiredCapabilities[deletionsRoute]).to.equal('organization:read');
+    expect(routeRequiredCapabilities[deletionsRoute]).to.equal('brand:read');
     expect(routeRequiredCapabilities[deletionsRoute])
       .to.equal(routeRequiredCapabilities[promptListRoute]);
     expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[deletionsRoute]).to.equal('llmo/can_view');

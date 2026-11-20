@@ -1755,8 +1755,7 @@ v2-brand-context-prefill-for-org:
       the same text is left alone: `{ "prefilled": false }`, nothing changes. A deleted brand
       is 404. `brand_context_prefilled_at` holds the time of the last prefill write.
 
-      Admin, or an S2S consumer holding `brand:write` (so the writer does not need
-      `organization:write`). A successful write sets `brandContextStatus` to `pending` and
+      Admin, or an S2S consumer holding `brand:write`. A successful write sets `brandContextStatus` to `pending` and
       `updatedBy` to `brand-context-prefill`, and moves `updatedAt`. An editor that saves with `expectedUpdatedAt` from before the
       prefill gets `409 brand_stale_write` instead of erasing the draft; a save without
       `expectedUpdatedAt` overwrites it.

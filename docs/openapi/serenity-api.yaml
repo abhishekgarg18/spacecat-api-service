@@ -1506,7 +1506,7 @@ v2-serenity-project-configuration:
     summary: Read one selected project's settings in an explicit view
     description: |
       S2-READ-r1.1 source-labelled settings read, not a configure grant or complete
-      editor baseline. Requires organization:read and llmo/can_view on the brand,
+      editor baseline. Requires brand:read and llmo/can_view on the brand,
       the existing caller-token path, an owned live exact-project mapping and a
       matching current local workspace binding (legacy: the brand sub-workspace
       pointer; serenity_v2: the selected project's live mapping row, also
@@ -1711,7 +1711,7 @@ v2-serenity-market-default:
       and requires neither workspace selection nor an upstream IMS token.
       Language codes are normalized to lowercase.
       Requires organization access and LLMO prompt-write authority, with
-      `organization:write` for scoped callers and `llmo/can_configure` for
+      `brand:write` for scoped callers and `llmo/can_configure` for
       FACS-governed callers. Does not change the brand editor's optimistic-lock
       timestamp. Repeating an unchanged setting succeeds without modifying it.
     operationId: setSerenityDefaultMarket

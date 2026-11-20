@@ -906,7 +906,7 @@ export function getImsUserToken(context) {
  * The Semrush gateway only understands IMS user tokens, so any flow that
  * forwards the caller's bearer upstream (serenity proxy, brand provisioning,
  * brand-edit re-sync) must refuse a non-IMS credential rather than proxy it.
- * An S2S consumer reaching an `organization:write` route would otherwise have
+ * An S2S consumer reaching a `brand:write` route would otherwise have
  * its non-IMS bearer forwarded to Semrush.
  * @param {object} context - The request context (attributes.authInfo + headers).
  * @returns {string} imsUserToken - The validated IMS user access token.

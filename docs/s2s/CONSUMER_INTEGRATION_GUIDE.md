@@ -651,6 +651,8 @@ the long-term fix is server-side cursor pagination (see
 | `audit:write` | Trigger audits | Initiate audit jobs |
 | `organization:read` | Read organization info | List organizations, get org details |
 | `organization:write` | Modify organizations | Update org settings (rarely granted) |
+| `brand:read` | Read brand-scoped data | Brands, prompts, markets, Serenity and Elements reads under `/v2/orgs/{orgId}/brands/{brandId}` |
+| `brand:write` | Modify brand-scoped data | Brand, prompt, market and Serenity writes under `/v2/orgs/{orgId}/brands/{brandId}` (`organization:write` is not needed) |
 | `opportunity:read` | Read opportunities | Access recommendations, issues |
 | `suggestion:read` | Read AI suggestions | Access AI-generated suggestions |
 | `configuration:read` | Read platform configuration | Access handlers, jobs, queue config |

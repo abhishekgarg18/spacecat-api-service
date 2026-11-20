@@ -4924,7 +4924,7 @@ function BrandsController(ctx, log, env) {
         }
         try {
           // Forward only an IMS user token upstream (matches the create path +
-          // the rest of /serenity/*): PATCH /brands is organization:write and thus
+          // the rest of /serenity/*): PATCH /brands is brand:write and thus
           // S2S-reachable, so prefer an x-promise-token exchange and otherwise
           // refuse a non-IMS bearer rather than proxy it. Inside the try because
           // the row is already committed: a token-resolution 401 here is still a
@@ -5343,7 +5343,7 @@ function BrandsController(ctx, log, env) {
    * mystique pre-fills the Brands Management "Brand context" field from its a_brand_context
    * template). A blank, never pre-filled brand gets the draft; a draft still `pending` (no save
    * changed or cleared it) is replaced by a different text. Admin or an S2S consumer with
-   * brand:write, so the writer does not need organization:write. A customer value (`active`),
+   * brand:write. A customer value (`active`),
    * a draft the customer cleared, or the same text is left untouched:
    * 200 `{ prefilled: false, reason }`.
    * A missing or deleted brand is 404.

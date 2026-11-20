@@ -276,7 +276,7 @@ export default function serenityTests(
       expect(res.body.message).to.match(/brand not found/i);
     });
 
-    it('brand-level GET tags/search returns 403 without organization:read access', async () => {
+    it('brand-level GET tags/search returns 403 without access to the org', async () => {
       const res = await getHttpClient().user.get(
         `/v2/orgs/${ORG_3_ID}/brands/${BRAND_1_ID}/serenity/tags/search?geoTargetId=2840&languageCode=en&q=tag`,
       );

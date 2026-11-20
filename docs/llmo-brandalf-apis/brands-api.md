@@ -596,7 +596,7 @@ service identity that can discover every relevant sibling. Planning and fan-out
 belong in Mystique, not this API. This does not enable sharing or replace the
 separate eligibility, Elements, URL-protection and scheduling rollout slices.
 
-S2S consumers need `organization:read` and a tenant-scoped session token naming
+S2S consumers need `brand:read` and a tenant-scoped session token naming
 the target customer's IMS organization through `POST /auth/s2s/login`. The
 consumer's own `org` claim alone does not grant customer access. See the
 [S2S access guide](../s2s/SEMRUSH_SERENITY_ACCESS_GUIDE.md) for the session flow.

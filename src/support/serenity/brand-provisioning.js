@@ -150,7 +150,7 @@ export async function provisionBrandSubworkspace(context, {
   }
 
   // Match the /serenity/* IMS-only contract: the upstream gateway only
-  // understands IMS user tokens. POST /brands is organization:write and thus
+  // understands IMS user tokens. POST /brands is brand:write and thus
   // S2S-reachable, so prefer an x-promise-token exchange (same as serenity.js/
   // elements.js) and otherwise fall back to strict IMS-bearer forwarding,
   // 401ing a non-IMS bearer before it can be proxied upstream.
