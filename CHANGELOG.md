@@ -1,3 +1,11 @@
+## [1.988.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.988.0...v1.988.1) (2026-11-20)
+
+
+### Bug Fixes
+
+* **llmo:** restore CDN precedence within referral freshness tiers ([#604](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/604)) ([8ec8bf1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8ec8bf1bfe70029df156c51d801a7160cc39d256)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **serenity:** sync brand renames to the Semrush own-brand benchmark ([#557](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/557)) ([3bcb7c8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3bcb7c87fd8f9c877a462b6cfedd7144e9924af7))
+
 # [1.988.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.987.2...v1.988.0) (2026-11-20)
 
 
