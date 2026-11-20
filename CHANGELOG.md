@@ -1,3 +1,10 @@
+## [1.987.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.987.0...v1.987.1) (2026-11-20)
+
+
+### Bug Fixes
+
+* **serenity:** publish before reconciling an uncertain starter write ([#600](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/600)) ([015e8df](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/015e8df7434e96c9ebc0c4f3ac8e379641a75066)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.987.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.986.0...v1.987.0) (2026-11-20)
 
 
