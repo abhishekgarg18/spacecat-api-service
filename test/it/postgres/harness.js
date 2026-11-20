@@ -26,9 +26,14 @@ import { startServer, stopServer } from '../server.js';
 import { createHttpClient } from '../shared/http-client.js';
 import { startContainers, stopContainers } from './setup.js';
 import { closeClearSession } from './seed.js';
+import { createFileTimer, relativeSpec, writeFileTimings } from './file-timings.js';
 
 /** Shared state populated during beforeAll, consumed by test files. */
 export const ctx = {};
+
+// Opt-in per-file wall-clock times (set by the shard launcher, shards.mjs).
+const FILE_TIMINGS = process.env.IT_FILE_TIMINGS_FILE;
+const fileTimer = FILE_TIMINGS ? createFileTimer() : null;
 
 // Extended timeout for the harness hooks: docker compose pull + container startup
 // + dbmate migrations + PostgREST readiness can routinely exceed mocha's default
@@ -52,12 +57,26 @@ export const mochaHooks = {
     ctx.httpClient = createHttpClient(baseUrl, tokens);
     ctx.baseUrl = baseUrl;
     ctx.tokens = tokens;
+    fileTimer?.begin();
   },
 
   async afterAll() {
     this.timeout(HARNESS_HOOK_TIMEOUT_MS);
+    if (fileTimer) {
+      fileTimer.finish();
+      writeFileTimings(FILE_TIMINGS, fileTimer);
+    }
     await stopServer();
     closeClearSession();
     await stopContainers();
   },
+
+  ...(fileTimer && {
+    beforeEach() {
+      fileTimer.testStarted(relativeSpec(this.currentTest?.file));
+    },
+    afterEach() {
+      fileTimer.testEnded(relativeSpec(this.currentTest?.file));
+    },
+  }),
 };

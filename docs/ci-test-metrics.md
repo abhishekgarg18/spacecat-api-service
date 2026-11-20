@@ -10,7 +10,7 @@ There are no automatic confirmation reruns or baseline updates.
 | Lane | Execution | Measurement boundary |
 | --- | --- | --- |
 | Unit | Existing shared build job | Existing npm test command, including coverage and shutdown |
-| PostgreSQL IT | Existing parallel integration job | Existing Mocha command, including setup/teardown inside the harness |
+| PostgreSQL IT | Existing parallel integration job, as three isolated shards on the 4-core runner | The shard launcher running the existing Mocha command per shard, including each shard's setup/teardown; see "Sharded integration tests" |
 | E2E DEV/PROD | Existing scheduled workflow; manual dispatch stays DEV-only | Existing E2E command, separated by environment |
 
 Dependency installation/authentication outside the command are not timed. No
@@ -32,6 +32,43 @@ run. Unit/IT share their CI run; E2E has its own workflow run and environment.
 Never attach yesterday's production E2E measurements to today's PR. Manual DEV
 retains before/after deployment checks. Scheduled/unverified E2E is useful data
 but is not eligible as verified PR-deployment ratchet evidence.
+
+## Sharded integration tests
+
+The PostgreSQL integration lane runs as **three isolated shards in the one `ci / it-postgres`
+job on the 4-core runner** (`it-postgres-shards: 3`, `it-postgres-runner:
+gh-hosted-linux-ubuntu24-4core` in `ci.yaml`; mysticat-ci's `it-postgres-shards` input). The
+suite is CPU-bound: on the 2-core default runner two shards were barely faster than one, while
+three shards on four cores cut the measured command from about 440 s to about 238 s.
+
+- **What runs.** The shared workflow runs `node test/it/postgres/shards.mjs --shards 3 --spec
+  'test/it/postgres/**/*.test.js' -- npx mocha --require test/it/postgres/harness.js --timeout
+  30000`. The launcher runs that Mocha command once per shard with the shard's files; the test
+  inventory is unchanged. It refuses more shards than matching spec files.
+- **Isolation.** Shard *i* uses the Compose project `spacecat-it-s<i>` and every IT host port
+  (`PORT_DEFAULTS` in the launcher) moved by `i * 100`, so each shard has its own database,
+  PostgREST, S3, vendor mocks and dev server, and no shard uses the default stack's ports.
+- **Balancing.** Files are spread longest-first by `test/it/postgres/shard-weights.json`
+  (per-file wall time including hooks, measured in CI). Each run prints fresh numbers in the
+  "Per-file wall times" log group; copy them into that file when the shard times in the job
+  summary drift apart.
+- **One shard locally.** `--select <i>` runs only shard *i* with live output and the same
+  project and ports as in CI; see `test/it/README.md`.
+- **Interrupts.** On cancellation or the job timeout the launcher prints the last 40 log lines
+  of each running shard, forwards the signal to every shard and removes the shards' Compose
+  projects.
+- **Measurement.** Still one `it/postgres` record per run. Wall time is the whole sharded run
+  (the slowest shard, with its own image pull, start-up and teardown); peak PSS is the
+  simultaneous sum of the three shards' Mocha process trees, still without the containers
+  (now three sets).
+- **Baseline.** The launcher command (with the shard count) is part of the fingerprint and
+  the runner is part of the profile key, so the single-process profile above does not match
+  sharded runs. The matching provisional profile is added by
+  [#540](https://github.com/Adobe-AEM-Sites/spacecat-api-service/pull/540), which owns that
+  change to `.github/test-metrics.json` and must be merged first; this change does not edit
+  the policy. Until then `ci / tests-performance-regression-check` reports the
+  integration lane as unbaselined. Changing the shard count or runner later needs a new
+  profile the same way.
 
 ## Collect, then agree baselines
 
@@ -64,12 +101,13 @@ numbers. They change only in a dedicated, reviewed change.
 The ceiling column is the formula value. The tolerance is derived from `maximum` (rounded up to a whole percent), so the hard `maximum` is the limit that actually applies in every row.
 
 A breach is `observed > maximum`, or `observed > baseline + max(absolute, baseline x
-relative)`; see the [pinned shared guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/b52d427ecab7f34ef09f2a5f626f6335391d29b0/docs/test-metrics.md#reviewed-baselines-and-rollout).
+relative)`; see the [pinned shared guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/87e267ba7c17ee425e340a9e7e8fa19dbf9f854c/docs/test-metrics.md#reviewed-baselines-and-rollout).
 The integration lane's memory is the Mocha process tree only; the Docker-managed
 database and vendor containers are not included. Each profile's `runner_profile`
-comes from that lane's own result artifact (`gh-hosted` for the integration lane, which
-nothing here binds locally), so watch for an incompatible-baseline annotation on it
-during the warn period.
+comes from that lane's own result artifact. For the integration lane that is the
+`it-postgres-runner` set in `ci.yaml`: `gh-hosted` for the single-process runs the table
+above describes, `gh-hosted-linux-ubuntu24-4core` since the lane runs as shards (see
+"Sharded integration tests"). Watch for an incompatible-baseline annotation on it.
 
 ### How the numbers were derived (and how to re-baseline)
 
@@ -196,16 +234,23 @@ including failure, rather than cherry-picking an older successful result.
 
 ## Activation and trust
 
-This pilot uses the same immutable, main-reachable merge commit
-`b52d427ecab7f34ef09f2a5f626f6335391d29b0` for the shared service workflow,
-E2E measurement action and E2E report action. It contains
+This pilot uses the same immutable, main-reachable commit
+`87e267ba7c17ee425e340a9e7e8fa19dbf9f854c` for the shared service workflow,
+E2E measurement action and E2E report action: the merge of
+[mysticat-ci #24](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/24), right after
+[#25](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/25) (sharded integration tests).
+Since the previous pin `b52d427` it adds the check name
+`tests-performance-regression-check` (#19), the opt-in comment, timing and memory-hint inputs
+(#21-#23, left off here), #25, and #24, which moves the workflow's internal metrics action
+pins from `4a85788` to `2c69a77`; the collector, fingerprint and comparison code is the same
+at both. It also contains
 [mysticat-ci PR #11](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/11),
 [artifact isolation #12](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/12),
 [tolerance for a few unreadable PSS samples #15](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/15)
 and [#16](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/16), which moves the
 workflow's own internal action pins onto `main` so the unit and integration lanes run
-the same collector as the E2E lane (inside the pinned workflow those internal refs are
-`4a85788`, the merge of #15, which has the same code). It also contains
+the same collector as the E2E lane (#24 has since moved those internal refs to `2c69a77`,
+which has the same collector code). It also contains
 [#17](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/17), the feature-branch DEV
 deploy fix (SITES-56317), and [#18](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/18),
 which lets that job post its PR status comment (SITES-56331). Neither changes the metrics
@@ -237,5 +282,5 @@ under the same job identity, so PR-controlled code could modify a result before 
 Protected workflow/policy ownership and trusted required checks are prerequisites
 before claiming anti-bypass protection.
 
-See the [pinned shared action guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/b52d427ecab7f34ef09f2a5f626f6335391d29b0/docs/test-metrics.md)
+See the [pinned shared action guide](https://github.com/Adobe-AEM-Sites/mysticat-ci/blob/87e267ba7c17ee425e340a9e7e8fa19dbf9f854c/docs/test-metrics.md)
 for the baseline schema, comparison formula, quality checks and limitations.

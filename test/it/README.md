@@ -71,17 +71,56 @@ Set `IT_CONTAINER_PREFIX` and `COMPOSE_PROJECT_NAME` to the same unique,
 lowercase Docker-compatible name. The harness refuses a missing or different
 project name before any container lifecycle; a prefix alone is not isolation.
 Override `IT_POSTGRES_PORT`, `IT_POSTGREST_PORT`, `IT_POSTGREST_ADMIN_PORT`,
-`IT_MINIO_PORT`, `IT_PE_MOCK_PORT`, `IT_UM_MOCK_PORT` and `IT_SERVER_PORT` with
+`IT_MINIO_PORT`, `IT_PE_MOCK_PORT`, `IT_UM_MOCK_PORT`, `IT_SERVER_PORT` and, for
+the in-process vendor mocks, `IT_BRAND24_MOCK_PORT` and `IT_SEMRUSH_RBAC_PORT` with
 distinct available ports. All five container names and SQL helpers follow the
 prefix; teardown is scoped to the selected Compose project.
 Unset values retain the existing default stack, which must not be used when
 that stack belongs to another run.
 
-The workspace-aware listing cases in `postgres/serenity.test.js` distinguish
-caller-visible vendor results from complete stored identities. Missing vendor
-projects can produce `200 { items: [] }` while `markets?projection=projects`
-still returns their stored mappings. Root bindings remain invalid, and vendor
-unavailability remains an error rather than an empty list.
+### Sharded runs
+
+CI runs the suite as three isolated shards on a four-core runner
+(`it-postgres-shards: 3` in `.github/workflows/ci.yaml`, mysticat-ci
+`it-postgres-shards`). The launcher `postgres/shards.mjs` runs the unchanged Mocha
+command once per shard with that shard's spec files, and gives shard *i* its own
+Compose project (`spacecat-it-s<i>`, or `<IT_CONTAINER_PREFIX>-s<i>`) and every
+host port listed in its `PORT_DEFAULTS` moved by `i * 100`, so no shard touches the
+default stack. Each shard still owns its database, so a file keeps the whole
+database to itself as before. The same command works locally, given enough cores
+and memory for three stacks:
+
+```sh
+node test/it/postgres/shards.mjs --shards 3 --spec 'test/it/postgres/**/*.test.js' \
+  -- npx mocha --require test/it/postgres/harness.js --timeout 30000
+```
+
+Each shard's output is printed when it finishes, followed by a table of shard wall
+times; the run fails if any shard fails. `--select <i>` runs only shard *i* with
+live output (useful to reproduce one CI shard).
+
+- **New port.** A test or helper that binds a new host port must read it from an
+  `IT_*_PORT` variable and the variable must be added to `PORT_DEFAULTS`; a unit
+  test (`test/ci/it-postgres-shards.test.js`) fails otherwise.
+- **Balancing.** Files are spread longest-first by the per-file wall times in
+  `postgres/shard-weights.json` (hooks included, measured by the harness when
+  `IT_FILE_TIMINGS_FILE` is set; files missing from it count as the median). The
+  launcher prints fresh numbers as the "Per-file wall times" group at the end of
+  the CI log, or writes them with `--write-weights <file>`; copy them into
+  `shard-weights.json` when the shard times in the summary table drift apart.
+- **Order.** Inside a shard, files keep their alphabetical order, but which files
+  run before a given file changes. A file that only passes after another file has
+  run was already wrong; fix its setup rather than the split.
+- **Limits.** Shards always use their shifted ports: `IT_*_PORT` values set in the
+  environment are ignored for sharded runs, and the shifted ports of the high defaults
+  (for example 55532 for the database) lie in the OS ephemeral range, so a busy machine
+  can rarely already use one. More shards than matching spec files are refused, since an
+  empty shard would make Mocha fall back to the whole `test/` tree.
+- **Interrupts.** Ctrl-C or SIGTERM prints the end of each running shard's log, stops
+  every shard (also with `--select`) and runs `docker compose -p <project> down -v`
+  for its stacks.
+- `junit/test-results.xml` (from the repository's mocha reporter config) is written
+  by every shard at once and is not meaningful in a sharded run; nothing in CI reads it.
 
 The `minio` service runs RustFS 1.0.4 with the existing service name, ports and S3
 credentials. Docker selects the native ARM64 or AMD64 variant of its digest-pinned

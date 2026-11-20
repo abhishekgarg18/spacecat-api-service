@@ -57,13 +57,17 @@ jobs:
     # samples #15 and the main-reachable internal action pins #16 (mysticat-ci), the
     # branch-deploy fix #17 (deploy to DEV when main moves during CI, SITES-56317) and #18
     # (branch-deploy may write its PR status comment, SITES-56331).
-    # Pin the merge commit of #18 until explicitly adopting a published release.
+    # Sharded PostgreSQL IT #25 (it-postgres-shards / it-postgres-runner, merged as 508b843) and
+    # #24, which moves the workflow's internal test-metrics action pins from 4a85788 to 2c69a77
+    # (those actions only gained opt-in features; collector and fingerprint code are unchanged).
+    # Pinned to mysticat-ci main 87e267b, the first commit with both.
     # This ref also drives build, it-postgres, semantic-release and the stage and branch deploys, so
-    # review a re-pin as a delivery-pipeline change. Between f23e44c and b52d427 the workflow itself
-    # changed only in branch-deploy's pull-requests permission (read -> write; this workflow's
-    # top-level permissions already grant write) and its PR comment error handling.
+    # review a re-pin as a delivery-pipeline change. Between b52d427 and #25 the workflow gained
+    # only opt-in inputs (#21-#23, #25; all left at their defaults here except the shards below)
+    # and the reporting job's check name became `tests-performance-regression-check` (#19); that job
+    # now asks for pull-requests: write, which the top-level permissions already grant.
     # No release/tag is published automatically by this consumer change.
-    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@b52d427ecab7f34ef09f2a5f626f6335391d29b0
+    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@87e267ba7c17ee425e340a9e7e8fa19dbf9f854c
     with:
       service-name: api-service
       # Four unit-test workers use 3072 MiB per-process heaps on this four-core runner.
@@ -74,6 +78,11 @@ jobs:
       validate-pr-title: true
       docs-lint: true
       it-postgres: true
+      # Three isolated shards (test/it/postgres/shards.mjs) on four cores: the suite is CPU-bound,
+      # so shards on the two-core default runner gain almost nothing. Changing either value changes
+      # the it/postgres baseline profile (docs/ci-test-metrics.md, "Sharded integration tests").
+      it-postgres-shards: 3
+      it-postgres-runner: gh-hosted-linux-ubuntu24-4core
       it-postgres-timeout-minutes: 30
       it-postgres-ghcr-login: true
       vpc-enabled: true

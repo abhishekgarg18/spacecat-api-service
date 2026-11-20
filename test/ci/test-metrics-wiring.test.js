@@ -42,8 +42,17 @@ describe('CI test measurement wiring', () => {
     expect(ci.jobs.ci.steps).to.equal(undefined);
   });
 
+  it('shards the PostgreSQL IT lane within the launcher limit, on the 4-core runner', async () => {
+    const { MAX_SHARDS } = await import('../it/postgres/shards.mjs');
+    const shards = ci.jobs.ci.with['it-postgres-shards'];
+    expect(shards, 'it-postgres-shards').to.be.a('number').that.is.within(2, MAX_SHARDS);
+    expect(Number.isInteger(shards)).to.equal(true);
+    // Sharding pays off only with cores; the shared default runner is two-core gh-hosted.
+    expect(ci.jobs.ci.with['it-postgres-runner']).to.equal('gh-hosted-linux-ubuntu24-4core');
+  });
+
   it('pins all metrics entry points to the same reviewed shared-main merge commit', async () => {
-    const ref = 'b52d427ecab7f34ef09f2a5f626f6335391d29b0';
+    const ref = '87e267ba7c17ee425e340a9e7e8fa19dbf9f854c';
     const prefix = 'Adobe-AEM-Sites/mysticat-ci/.github/';
     const measurement = e2e.jobs['e2e-tests'].steps.find((step) => step.name === 'Run tests');
     const reporting = e2e.jobs['test-metrics'].steps.find((step) => step.with?.['results-directory']);

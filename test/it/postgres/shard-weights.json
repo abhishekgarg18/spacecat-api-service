@@ -1,0 +1,446 @@
+{
+  "schema_version": 1,
+  "framework": "mocha",
+  "files": {
+    "test/it/postgres/abv-onboarding.test.js": {
+      "wall_ms": 1373,
+      "tests": 7
+    },
+    "test/it/postgres/activate-brand-for-org.test.js": {
+      "wall_ms": 2800,
+      "tests": 12
+    },
+    "test/it/postgres/agentic-traffic-hits-by-urls.test.js": {
+      "wall_ms": 808,
+      "tests": 5
+    },
+    "test/it/postgres/ai-visibility.test.js": {
+      "wall_ms": 6114,
+      "tests": 107
+    },
+    "test/it/postgres/alias-reconciliation-plan.test.js": {
+      "wall_ms": 4857,
+      "tests": 22
+    },
+    "test/it/postgres/analytics.test.js": {
+      "wall_ms": 673,
+      "tests": 1
+    },
+    "test/it/postgres/audit-urls.test.js": {
+      "wall_ms": 1956,
+      "tests": 23
+    },
+    "test/it/postgres/audits.test.js": {
+      "wall_ms": 1615,
+      "tests": 29
+    },
+    "test/it/postgres/brand-async-create.test.js": {
+      "wall_ms": 1097,
+      "tests": 4
+    },
+    "test/it/postgres/brand-claims-dismissals.test.js": {
+      "wall_ms": 1513,
+      "tests": 4
+    },
+    "test/it/postgres/brand-claims-feedback.test.js": {
+      "wall_ms": 933,
+      "tests": 4
+    },
+    "test/it/postgres/brand-claims-request.test.js": {
+      "wall_ms": 1583,
+      "tests": 9
+    },
+    "test/it/postgres/brand-claims-responses.test.js": {
+      "wall_ms": 7218,
+      "tests": 113
+    },
+    "test/it/postgres/brand-claims-weeks.test.js": {
+      "wall_ms": 3434,
+      "tests": 17
+    },
+    "test/it/postgres/brand-claims.test.js": {
+      "wall_ms": 4258,
+      "tests": 23
+    },
+    "test/it/postgres/brand-documents.test.js": {
+      "wall_ms": 753,
+      "tests": 4
+    },
+    "test/it/postgres/brand-for-org-site.test.js": {
+      "wall_ms": 1000,
+      "tests": 10
+    },
+    "test/it/postgres/brand-markets.test.js": {
+      "wall_ms": 1297,
+      "tests": 7
+    },
+    "test/it/postgres/brand-presence-topic-prompts.test.js": {
+      "wall_ms": 175,
+      "tests": 1
+    },
+    "test/it/postgres/brand-profile.test.js": {
+      "wall_ms": 903,
+      "tests": 17
+    },
+    "test/it/postgres/brand-semantic-index.test.js": {
+      "wall_ms": 618,
+      "tests": 8
+    },
+    "test/it/postgres/brands.test.js": {
+      "wall_ms": 26030,
+      "tests": 87
+    },
+    "test/it/postgres/categories-prompts.test.js": {
+      "wall_ms": 1779,
+      "tests": 6
+    },
+    "test/it/postgres/compression.test.js": {
+      "wall_ms": 260,
+      "tests": 8
+    },
+    "test/it/postgres/consumers.test.js": {
+      "wall_ms": 1083,
+      "tests": 12
+    },
+    "test/it/postgres/conversation-ctas.test.js": {
+      "wall_ms": 1430,
+      "tests": 8
+    },
+    "test/it/postgres/custom-views.test.js": {
+      "wall_ms": 5423,
+      "tests": 7
+    },
+    "test/it/postgres/delegation.test.js": {
+      "wall_ms": 908,
+      "tests": 19
+    },
+    "test/it/postgres/drs-bp-pg-audit.test.js": {
+      "wall_ms": 503,
+      "tests": 16
+    },
+    "test/it/postgres/elements-shared-site.test.js": {
+      "wall_ms": 6909,
+      "tests": 11
+    },
+    "test/it/postgres/entitlements.test.js": {
+      "wall_ms": 1568,
+      "tests": 29
+    },
+    "test/it/postgres/experiments.test.js": {
+      "wall_ms": 330,
+      "tests": 5
+    },
+    "test/it/postgres/facs-list-reads.test.js": {
+      "wall_ms": 6216,
+      "tests": 28
+    },
+    "test/it/postgres/feature-flags.test.js": {
+      "wall_ms": 3027,
+      "tests": 23
+    },
+    "test/it/postgres/fixes-revert.test.js": {
+      "wall_ms": 334,
+      "tests": 2
+    },
+    "test/it/postgres/fixes.test.js": {
+      "wall_ms": 4516,
+      "tests": 63
+    },
+    "test/it/postgres/geo-experiment-publishing-scope.test.js": {
+      "wall_ms": 596,
+      "tests": 5
+    },
+    "test/it/postgres/geo-experiments.test.js": {
+      "wall_ms": 14322,
+      "tests": 84
+    },
+    "test/it/postgres/impact-highlights.test.js": {
+      "wall_ms": 2928,
+      "tests": 17
+    },
+    "test/it/postgres/ims-org-access.test.js": {
+      "wall_ms": 1859,
+      "tests": 35
+    },
+    "test/it/postgres/lease-cas.test.js": {
+      "wall_ms": 742,
+      "tests": 6
+    },
+    "test/it/postgres/llmo-cloudflare-onboarding.test.js": {
+      "wall_ms": 1105,
+      "tests": 20
+    },
+    "test/it/postgres/llmo-cloudfront-log-delivery.test.js": {
+      "wall_ms": 700,
+      "tests": 11
+    },
+    "test/it/postgres/llmo-config.test.js": {
+      "wall_ms": 3887,
+      "tests": 22
+    },
+    "test/it/postgres/llmo-custom-personas.test.js": {
+      "wall_ms": 551,
+      "tests": 12
+    },
+    "test/it/postgres/llmo-onboarding.test.js": {
+      "wall_ms": 571,
+      "tests": 9
+    },
+    "test/it/postgres/llmo-referral-traffic.test.js": {
+      "wall_ms": 4540,
+      "tests": 11
+    },
+    "test/it/postgres/llmo-strategy.test.js": {
+      "wall_ms": 972,
+      "tests": 10
+    },
+    "test/it/postgres/llmo-url-inspector.test.js": {
+      "wall_ms": 857,
+      "tests": 7
+    },
+    "test/it/postgres/market-discovery.test.js": {
+      "wall_ms": 1844,
+      "tests": 37
+    },
+    "test/it/postgres/market-tracking-topics.test.js": {
+      "wall_ms": 8797,
+      "tests": 168
+    },
+    "test/it/postgres/oae-validation.test.js": {
+      "wall_ms": 1014,
+      "tests": 15
+    },
+    "test/it/postgres/onboard-site-only.test.js": {
+      "wall_ms": 404,
+      "tests": 8
+    },
+    "test/it/postgres/onboarding.test.js": {
+      "wall_ms": 308,
+      "tests": 2
+    },
+    "test/it/postgres/opportunities-by-topics.test.js": {
+      "wall_ms": 1172,
+      "tests": 15
+    },
+    "test/it/postgres/opportunities-by-urls.test.js": {
+      "wall_ms": 528,
+      "tests": 11
+    },
+    "test/it/postgres/opportunities.test.js": {
+      "wall_ms": 1810,
+      "tests": 30
+    },
+    "test/it/postgres/opportunity-view.test.js": {
+      "wall_ms": 15143,
+      "tests": 142
+    },
+    "test/it/postgres/org-write-capability-gates.test.js": {
+      "wall_ms": 1483,
+      "tests": 31
+    },
+    "test/it/postgres/organizations.test.js": {
+      "wall_ms": 1964,
+      "tests": 44
+    },
+    "test/it/postgres/outbound-fetch-routes.test.js": {
+      "wall_ms": 178,
+      "tests": 6
+    },
+    "test/it/postgres/overview-feedback.test.js": {
+      "wall_ms": 17418,
+      "tests": 13
+    },
+    "test/it/postgres/plg-onboarding.test.js": {
+      "wall_ms": 1606,
+      "tests": 34
+    },
+    "test/it/postgres/product-feedback.test.js": {
+      "wall_ms": 2510,
+      "tests": 10
+    },
+    "test/it/postgres/projects.test.js": {
+      "wall_ms": 1608,
+      "tests": 22
+    },
+    "test/it/postgres/prompt-deletions.test.js": {
+      "wall_ms": 6777,
+      "tests": 16
+    },
+    "test/it/postgres/prompt-executions.test.js": {
+      "wall_ms": 3260,
+      "tests": 19
+    },
+    "test/it/postgres/prompt-owned-citations.test.js": {
+      "wall_ms": 4863,
+      "tests": 27
+    },
+    "test/it/postgres/prompt-removal-feedback.test.js": {
+      "wall_ms": 2042,
+      "tests": 4
+    },
+    "test/it/postgres/prompt-strategy-feedback.test.js": {
+      "wall_ms": 2281,
+      "tests": 11
+    },
+    "test/it/postgres/prompt-suggestion-schedules.test.js": {
+      "wall_ms": 2891,
+      "tests": 10
+    },
+    "test/it/postgres/prompt-third-party-citations.test.js": {
+      "wall_ms": 5604,
+      "tests": 27
+    },
+    "test/it/postgres/redirects.test.js": {
+      "wall_ms": 201,
+      "tests": 7
+    },
+    "test/it/postgres/s3-compat.test.js": {
+      "wall_ms": 212,
+      "tests": 2
+    },
+    "test/it/postgres/scrape-files.test.js": {
+      "wall_ms": 822,
+      "tests": 12
+    },
+    "test/it/postgres/scrape-job-age.test.js": {
+      "wall_ms": 509,
+      "tests": 9
+    },
+    "test/it/postgres/scrape-jobs.test.js": {
+      "wall_ms": 350,
+      "tests": 9
+    },
+    "test/it/postgres/sentiment-guidelines.test.js": {
+      "wall_ms": 1859,
+      "tests": 21
+    },
+    "test/it/postgres/sentiment-topics.test.js": {
+      "wall_ms": 1355,
+      "tests": 22
+    },
+    "test/it/postgres/serenity-ai-rankings.test.js": {
+      "wall_ms": 2150,
+      "tests": 9
+    },
+    "test/it/postgres/serenity-bulk-tags-idempotency.test.js": {
+      "wall_ms": 758,
+      "tests": 4
+    },
+    "test/it/postgres/serenity-competitor-performance.test.js": {
+      "wall_ms": 2390,
+      "tests": 15
+    },
+    "test/it/postgres/serenity-csv-import-alerts.test.js": {
+      "wall_ms": 359,
+      "tests": 4
+    },
+    "test/it/postgres/serenity-finalize-idempotency.test.js": {
+      "wall_ms": 224,
+      "tests": 1
+    },
+    "test/it/postgres/serenity-product-analysis.test.js": {
+      "wall_ms": 41651,
+      "tests": 22
+    },
+    "test/it/postgres/serenity-prompt-import-idempotency.test.js": {
+      "wall_ms": 622,
+      "tests": 3
+    },
+    "test/it/postgres/serenity-sentiment-analysis.test.js": {
+      "wall_ms": 1719,
+      "tests": 8
+    },
+    "test/it/postgres/serenity-seo.test.js": {
+      "wall_ms": 6397,
+      "tests": 38
+    },
+    "test/it/postgres/serenity-slack-onboarding.test.js": {
+      "wall_ms": 2162,
+      "tests": 5
+    },
+    "test/it/postgres/serenity-starter-generation.test.js": {
+      "wall_ms": 941,
+      "tests": 6
+    },
+    "test/it/postgres/serenity.test.js": {
+      "wall_ms": 31515,
+      "tests": 151
+    },
+    "test/it/postgres/site-brand-discovery.test.js": {
+      "wall_ms": 14272,
+      "tests": 23
+    },
+    "test/it/postgres/site-detection.test.js": {
+      "wall_ms": 321,
+      "tests": 7
+    },
+    "test/it/postgres/site-enrollments.test.js": {
+      "wall_ms": 344,
+      "tests": 10
+    },
+    "test/it/postgres/site-top-pages.test.js": {
+      "wall_ms": 973,
+      "tests": 9
+    },
+    "test/it/postgres/site-traffic.test.js": {
+      "wall_ms": 4279,
+      "tests": 20
+    },
+    "test/it/postgres/sites-audits-toggle.test.js": {
+      "wall_ms": 346,
+      "tests": 1
+    },
+    "test/it/postgres/sites.test.js": {
+      "wall_ms": 61543,
+      "tests": 174
+    },
+    "test/it/postgres/state-access-mappings.test.js": {
+      "wall_ms": 17904,
+      "tests": 79
+    },
+    "test/it/postgres/suggestions-by-topics.test.js": {
+      "wall_ms": 1256,
+      "tests": 22
+    },
+    "test/it/postgres/suggestions-by-urls.test.js": {
+      "wall_ms": 679,
+      "tests": 11
+    },
+    "test/it/postgres/suggestions.test.js": {
+      "wall_ms": 5983,
+      "tests": 61
+    },
+    "test/it/postgres/task-management.test.js": {
+      "wall_ms": 1264,
+      "tests": 31
+    },
+    "test/it/postgres/tokens.test.js": {
+      "wall_ms": 440,
+      "tests": 8
+    },
+    "test/it/postgres/topic-cited-sources.test.js": {
+      "wall_ms": 845,
+      "tests": 5
+    },
+    "test/it/postgres/topics.test.js": {
+      "wall_ms": 733,
+      "tests": 6
+    },
+    "test/it/postgres/trial-users.test.js": {
+      "wall_ms": 1138,
+      "tests": 20
+    },
+    "test/it/postgres/user-activities.test.js": {
+      "wall_ms": 1560,
+      "tests": 12
+    },
+    "test/it/postgres/user-details.test.js": {
+      "wall_ms": 244,
+      "tests": 8
+    },
+    "test/it/postgres/workspace-management.test.js": {
+      "wall_ms": 16995,
+      "tests": 9
+    }
+  }
+}

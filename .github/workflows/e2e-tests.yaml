@@ -40,7 +40,7 @@ jobs:
 
       - name: Run tests
         # Replace the existing command, do not add another E2E execution.
-        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/test-metrics@b52d427ecab7f34ef09f2a5f626f6335391d29b0
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/test-metrics@87e267ba7c17ee425e340a9e7e8fa19dbf9f854c
         env:
           ENVIRONMENT: ${{ matrix.environment }}
           AEM_E2E_IMPORT_API_KEY_PROD: ${{ matrix.environment == 'prod' && secrets.AEM_E2E_IMPORT_API_KEY_PROD || '' }}
@@ -81,7 +81,7 @@ jobs:
           path: ${{ runner.temp }}/test-metrics-results
       - name: Report E2E runtime and memory without running tests again
         if: always()
-        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/test-metrics-report@b52d427ecab7f34ef09f2a5f626f6335391d29b0
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/test-metrics-report@87e267ba7c17ee425e340a9e7e8fa19dbf9f854c
         with:
           results-directory: ${{ runner.temp }}/test-metrics-results
           github-token: ${{ github.token }}
