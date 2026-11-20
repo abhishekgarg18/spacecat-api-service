@@ -1,3 +1,10 @@
+# [1.981.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.980.0...v1.981.0) (2026-11-20)
+
+
+### Features
+
+* **feature-flags:** expose typed evaluation and usage (LLMO-9631) ([#584](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/584)) ([5a0fc33](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5a0fc330e76757020790f3179c123c32b11ef5fa)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.980.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.979.0...v1.980.0) (2026-11-19)
 
 
