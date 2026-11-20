@@ -15,6 +15,7 @@ import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import nock from 'nock';
 import esmock from 'esmock';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { createBrandTargetError } from '../../../../src/support/brand-target-error.js';
 
 use(sinonChai);
@@ -97,6 +98,142 @@ describe('RunAuditCommand', () => {
     // downstream gate); `entitlement` is intentionally not consulted.
     mockTierClient.createForSite = sinon.stub().resolves({
       checkValidEntitlement: sinon.stub().resolves({ siteEnrollment: { id: 'enr-123' } }),
+    });
+  });
+
+  describe('Insights preparation and generation runs', () => {
+    let site;
+    let siteConfig;
+    let configuration;
+
+    beforeEach(() => {
+      siteConfig = Config();
+      site = {
+        getId: () => 'site-1',
+        getConfig: () => siteConfig,
+        setConfig: sinon.stub(),
+        save: sinon.stub().resolves(),
+      };
+      configuration = {
+        getHandlers: () => ({}),
+        registerAudit: sinon.stub(),
+        setJobs: sinon.stub(),
+        enableHandlerForSite: sinon.stub(),
+        isHandlerDisabledForSite: sinon.stub().returns(false),
+        save: sinon.stub().resolves(),
+      };
+      dataAccessStub.Site.findByBaseURL.resolves(site);
+      dataAccessStub.Configuration.findLatest.resolves(configuration);
+    });
+
+    const run = (...args) => RunAuditCommand(context).handleExecution(['example.com', ...args], slackContext);
+
+    const expectNoEnablementChange = () => {
+      expect(configuration.registerAudit).not.to.have.been.called;
+      expect(configuration.setJobs).not.to.have.been.called;
+      expect(configuration.enableHandlerForSite).not.to.have.been.called;
+      expect(configuration.save).not.to.have.been.called;
+    };
+
+    it('queues preparation without changing or checking enablement', async () => {
+      await run('insights-report-preparation');
+
+      expectNoEnablementChange();
+      expect(site.save).not.to.have.been.called;
+      expect(mockTierClient.createForSite).to.have.been.calledOnceWith(context, site, 'ASO');
+      expect(sqsStub.sendMessage).to.have.been.calledOnceWith('testQueueUrl', sinon.match({
+        type: 'insights-report-preparation', siteId: 'site-1',
+      }));
+      expect(slackContext.say).to.have.been.calledWithMatch('Insights preparation queued');
+    });
+
+    it('saves the vertical and queues generation without changing or checking enablement', async () => {
+      await run('audit:insights-report-generation', 'vertical:retail_ecommerce');
+
+      expectNoEnablementChange();
+      expect(siteConfig.getIndustryVertical()).to.equal('retail_ecommerce');
+      expect(site.setConfig).to.have.been.calledOnce;
+      expect(site.save.calledBefore(sqsStub.sendMessage)).to.equal(true);
+      expect(sqsStub.sendMessage).to.have.been.calledOnceWith('testQueueUrl', sinon.match({
+        type: 'insights-report-generation', siteId: 'site-1',
+      }));
+      expect(slackContext.say).to.have.been.calledWithMatch('with vertical `retail_ecommerce`');
+    });
+
+    it('accepts the vertical as a positional argument', async () => {
+      await run('insights-report-generation', 'telecom_media');
+
+      expect(siteConfig.getIndustryVertical()).to.equal('telecom_media');
+      expect(sqsStub.sendMessage).to.have.been.calledOnce;
+    });
+
+    it('refuses Insights runs for a site where the handler is disabled', async () => {
+      configuration.isHandlerDisabledForSite.returns(true);
+      await run('audit:insights-report-generation', 'vertical:retail_ecommerce');
+
+      expect(site.save).not.to.have.been.called;
+      expect(sqsStub.sendMessage).not.to.have.been.called;
+      expect(slackContext.say).to.have.been.calledWithMatch('explicitly disabled');
+    });
+
+    ['123', 'true', 'null'].forEach((value) => {
+      it(`rejects the non-object positional vertical ${value}`, async () => {
+        await run('insights-report-generation', value);
+
+        expect(site.save).not.to.have.been.called;
+        expect(sqsStub.sendMessage).not.to.have.been.called;
+        expect(slackContext.say).to.have.been.calledWithMatch(`Unknown industry vertical \`${value}\``);
+      });
+    });
+
+    it('rejects an unknown vertical without changes', async () => {
+      await run('audit:insights-report-generation', 'vertical:banking');
+
+      expect(site.save).not.to.have.been.called;
+      expect(sqsStub.sendMessage).not.to.have.been.called;
+      expect(slackContext.say).to.have.been.calledWithMatch('Unknown industry vertical `banking`');
+    });
+
+    [[], ['vertical:']].forEach((extra) => {
+      it(`posts the vertical picker when none is given ${JSON.stringify(extra)}`, async () => {
+        slackContext.client = { chat: { postMessage: sinon.stub().resolves() } };
+        slackContext.channelId = 'C1';
+        slackContext.threadTs = 'T1';
+
+        await run('audit:insights-report-generation', ...extra);
+
+        expect(site.save).not.to.have.been.called;
+        expect(sqsStub.sendMessage).not.to.have.been.called;
+        const message = slackContext.client.chat.postMessage.firstCall.args[0];
+        expect(message).to.include({ channel: 'C1', thread_ts: 'T1' });
+        const button = message.blocks[1].elements[0];
+        expect(button.action_id).to.equal('open_insights_vertical_modal');
+        expect(JSON.parse(button.value)).to.deep.equal({ siteId: 'site-1', channelId: 'C1', threadTs: 'T1' });
+      });
+    });
+
+    it('does not enroll or queue a site without product enrollment', async () => {
+      mockTierClient.createForSite.resolves({
+        checkValidEntitlement: sinon.stub().resolves({ siteEnrollment: false }),
+      });
+
+      await run('audit:insights-report-generation', 'vertical:retail_ecommerce');
+
+      expect(site.save).not.to.have.been.called;
+      expect(sqsStub.sendMessage).not.to.have.been.called;
+      expect(slackContext.say).to.have.been.calledWithMatch('site is not entitled');
+    });
+
+    [undefined, {}, { AUDIT_JOBS_QUEUE_URL: '' }].forEach((env) => {
+      it(`does not change the site with missing queue config ${JSON.stringify(env)}`, async () => {
+        context.env = env;
+
+        await run('audit:insights-report-generation', 'vertical:retail_ecommerce');
+
+        expect(site.save).not.to.have.been.called;
+        expect(sqsStub.sendMessage).not.to.have.been.called;
+        expect(slackContext.say).to.have.been.calledWithMatch('AUDIT_JOBS_QUEUE_URL is required');
+      });
     });
   });
 
