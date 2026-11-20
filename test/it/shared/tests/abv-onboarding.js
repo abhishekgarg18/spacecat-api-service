@@ -129,8 +129,9 @@ export default function abvOnboardingTests(getHttpClient, resetData, deps = {}) 
         // A5 re-verified against the fact's SUBJECT (never the caller's session tenant).
         expect(adminOrgsStub.calledOnceWith(ABV_FACT_SUBJECT)).to.equal(true);
 
-        // Exactly one async self-invoke of the api-service function (unqualified), carrying
-        // the raw fact the background run re-validates.
+        // Exactly one async self-invoke of the api-service function, signed (D3), carrying
+        // the raw fact (as the signed JSON string) the background run re-validates. The IT
+        // server runs unqualified, so no Qualifier is set.
         expect(sendStub.calledOnce).to.equal(true);
         const cmd = sendStub.firstCall.args[0];
         expect(cmd.constructor.name).to.equal('InvokeCommand');
@@ -139,7 +140,9 @@ export default function abvOnboardingTests(getHttpClient, resetData, deps = {}) 
         expect(cmd.input.FunctionName).to.equal('spacecat-services--api-service');
         const payload = JSON.parse(Buffer.from(cmd.input.Payload).toString('utf8'));
         expect(payload.type).to.equal('abv-onboarding-run');
-        expect(payload.fact).to.include({
+        expect(payload).to.include({ kid: 'it1' });
+        expect(payload.sig).to.match(/^[0-9a-f]{64}$/);
+        expect(JSON.parse(payload.fact)).to.include({
           factId: ABV_FACT_ID,
           imsOrgId: ABV_FACT_IMS_ORG_ID,
           subject: ABV_FACT_SUBJECT,

@@ -16,6 +16,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
+import { signSelfInvoke } from '../src/support/abv-onboarding/signing.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -29,6 +30,15 @@ const body = {
   domain: 'example.com',
   companyName: 'Example',
 };
+
+const SIGNING_ENV = {
+  ABV_SELF_INVOKE_KEYS: JSON.stringify({ k1: Buffer.alloc(32, 'a').toString('base64') }),
+  ABV_SELF_INVOKE_KID: 'k1',
+};
+const signedEvent = () => signSelfInvoke(
+  { type: 'abv-onboarding-run', fact: JSON.stringify(body) },
+  SIGNING_ENV,
+);
 
 // Drives the REAL wrapper chain of `main` (real s2s/auth wrappers, no credentials) to
 // prove the ABV self-invoke is routed before auth and that its failures propagate.
@@ -59,6 +69,7 @@ describe('ABV self-invoke wired into main (before auth)', function () {
     pathInfo: { suffix: '' },
     invocation: { id: 'inv-1', event },
     env: {
+      ...SIGNING_ENV,
       POSTGREST_URL: 'https://postgrest.test',
       SLACK_BOT_TOKEN: 'slack-bot-token',
       SLACK_SIGNING_SECRET: 'slack-signing-secret',
@@ -74,10 +85,10 @@ describe('ABV self-invoke wired into main (before auth)', function () {
   // helix-universal builds this Request for a non-HTTP event (no host, no path).
   const nonHttpRequest = () => new Request('https://undefined/', { method: 'POST' });
 
-  it('runs onboarding for the self-invoke event without any credentials', async () => {
+  it('runs onboarding for the signed self-invoke event without any credentials', async () => {
     runOnboarding.resolves();
 
-    const resp = await main(nonHttpRequest(), ctxFor({ type: 'abv-onboarding-run', fact: body }));
+    const resp = await main(nonHttpRequest(), ctxFor(signedEvent()));
 
     expect(resp.status).to.equal(200);
     expect(runOnboarding).to.have.been.calledOnce;
@@ -87,8 +98,15 @@ describe('ABV self-invoke wired into main (before auth)', function () {
   it('propagates an onboarding failure out of main so AWS retries the invoke', async () => {
     runOnboarding.rejects(new Error('transient onboarding failure'));
 
-    await expect(main(nonHttpRequest(), ctxFor({ type: 'abv-onboarding-run', fact: body })))
+    await expect(main(nonHttpRequest(), ctxFor(signedEvent())))
       .to.be.rejectedWith('transient onboarding failure');
+  });
+
+  it('rejects an unsigned self-invoke event through main without running or throwing (DG1)', async () => {
+    const resp = await main(nonHttpRequest(), ctxFor({ type: 'abv-onboarding-run', fact: body }));
+
+    expect(resp.status).to.equal(403);
+    expect(runOnboarding).to.not.have.been.called;
   });
 
   it('keeps HTTP requests on the authenticated path (requestContext present -> 401)', async () => {

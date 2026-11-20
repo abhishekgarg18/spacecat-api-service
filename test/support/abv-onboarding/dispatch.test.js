@@ -19,6 +19,7 @@ import esmock from 'esmock';
 // root only exposes the pre-built `adapter.lambda`, which cannot take a handler factory.
 // eslint-disable-next-line import/no-unresolved
 import { createAdapter, wrap } from '@adobe/helix-universal/aws';
+import { verifySelfInvoke } from '../../../src/support/abv-onboarding/signing.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -46,16 +47,29 @@ const body = {
   companyName: 'Example',
 };
 
-function ctxWith(env = {}) {
+const SIGNING_ENV = {
+  ABV_SELF_INVOKE_KEYS: JSON.stringify({ k1: Buffer.alloc(32, 'a').toString('base64') }),
+  ABV_SELF_INVOKE_KID: 'k1',
+};
+const ALIAS_ARN = 'arn:aws:lambda:us-east-1:123456789012:function:spacecat-services--api-service:latest';
+
+function ctxWith(env = {}, fqn = ALIAS_ARN) {
   return {
     env: {
       AWS_LAMBDA_FUNCTION_NAME: 'spacecat-services--api-service',
+      AWS_LAMBDA_FUNCTION_VERSION: '42',
+      ...SIGNING_ENV,
       ...env,
     },
     runtime: { region: 'us-east-1' },
+    func: { fqn },
     log: { info: sinon.stub(), error: sinon.stub() },
   };
 }
+
+const payloadOf = (sendStub) => JSON.parse(
+  Buffer.from(sendStub.firstCall.args[0].input.Payload).toString('utf8'),
+);
 
 async function load(sendStub) {
   return esmock('../../../src/support/abv-onboarding/dispatch.js', {
@@ -64,20 +78,64 @@ async function load(sendStub) {
 }
 
 describe('ABV onboarding - dispatchOnboarding', () => {
-  it('async-invokes the running api-service function itself (unqualified) with the raw fact', async () => {
+  it('async-invokes its own function pinned to the version the intake runs on, not the alias', async () => {
     const sendStub = sinon.stub().resolves({ StatusCode: 202 });
     const { dispatchOnboarding } = await load(sendStub);
 
+    // Invoked through `:latest`, executing published version 42: the run must land on 42
+    // even if a deploy moves `latest` before AWS starts it (DG3).
     await dispatchOnboarding(body, ctxWith());
 
     expect(sendStub).to.have.been.calledOnce;
     const { input } = sendStub.firstCall.args[0];
     expect(input.InvocationType).to.equal('Event');
     expect(input.FunctionName).to.equal('spacecat-services--api-service');
-    // Unqualified ($LATEST): the role may only invoke the unqualified ARN.
-    expect(input).to.not.have.property('Qualifier');
-    const payload = JSON.parse(Buffer.from(input.Payload).toString('utf8'));
-    expect(payload).to.deep.equal({ type: 'abv-onboarding-run', fact: body });
+    expect(input.Qualifier).to.equal('42');
+  });
+
+  it('sends a signed event that verifies and carries the raw fact as a JSON string', async () => {
+    const sendStub = sinon.stub().resolves({ StatusCode: 202 });
+    const { dispatchOnboarding } = await load(sendStub);
+
+    await dispatchOnboarding(body, ctxWith());
+
+    const payload = payloadOf(sendStub);
+    expect(payload).to.have.all.keys('type', 'kid', 'issuedAt', 'fact', 'sig');
+    expect(payload.type).to.equal('abv-onboarding-run');
+    expect(payload).to.not.have.property('body');
+    expect(verifySelfInvoke(payload, SIGNING_ENV)).to.deep.equal({ ok: true, fact: payload.fact });
+    expect(JSON.parse(payload.fact)).to.deep.equal(body);
+  });
+
+  it('invokes unqualified when the intake itself runs $LATEST or the version is unknown', async () => {
+    const sendStub = sinon.stub().resolves({ StatusCode: 202 });
+    const { dispatchOnboarding } = await load(sendStub);
+
+    await dispatchOnboarding(body, ctxWith({ AWS_LAMBDA_FUNCTION_VERSION: '$LATEST' }));
+    await dispatchOnboarding(body, ctxWith({ AWS_LAMBDA_FUNCTION_VERSION: undefined }));
+
+    expect(sendStub.firstCall.args[0].input).to.not.have.property('Qualifier');
+    expect(sendStub.secondCall.args[0].input).to.not.have.property('Qualifier');
+  });
+
+  it('never passes a non-numeric version as the qualifier', async () => {
+    const sendStub = sinon.stub().resolves({ StatusCode: 202 });
+    const { dispatchOnboarding } = await load(sendStub);
+
+    await dispatchOnboarding(body, ctxWith({ AWS_LAMBDA_FUNCTION_VERSION: 'latest' }));
+    await dispatchOnboarding(body, ctxWith({ AWS_LAMBDA_FUNCTION_VERSION: '4 2' }));
+
+    expect(sendStub.firstCall.args[0].input).to.not.have.property('Qualifier');
+    expect(sendStub.secondCall.args[0].input).to.not.have.property('Qualifier');
+  });
+
+  it('throws without invoking when the signing key is missing (intake answers 503)', async () => {
+    const sendStub = sinon.stub().resolves({ StatusCode: 202 });
+    const { dispatchOnboarding } = await load(sendStub);
+
+    await expect(dispatchOnboarding(body, ctxWith({ ABV_SELF_INVOKE_KID: 'missing' })))
+      .to.be.rejectedWith(/signing key/);
+    expect(sendStub).to.not.have.been.called;
   });
 
   it('throws when the function name is unknown (not running in Lambda)', async () => {
@@ -134,6 +192,7 @@ describe('ABV onboarding - the dispatched payload through the Lambda adapter', (
     expect(handler).to.have.been.calledOnce;
     const { invocation } = handler.firstCall.args[1];
     expect(invocation.event.type).to.equal(ABV_SELF_INVOKE_TYPE);
-    expect(invocation.event.fact).to.deep.equal(body);
+    expect(verifySelfInvoke(invocation.event, SIGNING_ENV).ok).to.equal(true);
+    expect(JSON.parse(invocation.event.fact)).to.deep.equal(body);
   });
 });

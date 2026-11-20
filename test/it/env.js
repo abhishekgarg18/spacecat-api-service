@@ -151,6 +151,9 @@ export function buildEnv(publicKeyB64) {
     // mocks the LambdaClient in-process and asserts the InvokeCommand targets this name.
     // The remaining vars back the background onboarding run (pending executor IT).
     AWS_LAMBDA_FUNCTION_NAME: 'spacecat-services--api-service',
+    // D3 signed self-invoke: test-only signer (32 bytes of 'i'), never a real key.
+    ABV_SELF_INVOKE_KEYS: JSON.stringify({ it1: Buffer.alloc(32, 'i').toString('base64') }),
+    ABV_SELF_INVOKE_KID: 'it1',
     BEP_ONBOARDING_COMPLETE_URL: 'https://bep-mock.example.com',
     ABV_CLAIM_LEASE_MS: '960000',
     ABV_EXECUTOR_TIMEOUT_MS: '900000',
