@@ -11,10 +11,49 @@
  */
 // @ts-check
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { retryableJobError } from './async-job-runner.js';
 
 export const STARTER_OPERATION_TYPE = 'serenity-starter-operation';
+
+/**
+ * Derives a stable UUID from the reservation key `(brandId, geoTargetId,
+ * languageCode)`. `AsyncJob.metadata` is unindexed (only `status`/`updatedAt`
+ * composites exist), so "is there already an open generation job for this slice?"
+ * cannot be a table scan — the deterministic id IS the application-layer
+ * reservation key: two concurrent onboardings of the same slice resolve to the
+ * same job row, and the producer's find-before-create collapses them.
+ *
+ * The output is a syntactically valid v4-shaped UUID (version nibble `4`, variant
+ * `8-b`) so it passes `isValidUUID` on the polling route.
+ *
+ * @param {string} brandId
+ * @param {number|string} geoTargetId
+ * @param {string} languageCode
+ * @returns {string}
+ */
+export function reservationJobId(brandId, geoTargetId, languageCode) {
+  const key = `serenity-generate-semrush-market:${brandId}:${geoTargetId}:${languageCode}`;
+  const h = createHash('sha256').update(key).digest('hex').slice(0, 32)
+    .split('');
+  h[12] = '4';
+  // Variant nibble in the 8..b range, computed without bitwise operators.
+  h[16] = (8 + (parseInt(h[16], 16) % 4)).toString(16);
+  const s = h.join('');
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`;
+}
+
+/**
+ * Id of a market's starter receipt.
+ * @param {string} brandId
+ * @param {string} projectId
+ * @param {number|string} geoTargetId
+ * @param {string} languageCode
+ * @returns {string}
+ */
+export function starterOperationId(brandId, projectId, geoTargetId, languageCode) {
+  return reservationJobId(`${STARTER_OPERATION_TYPE}:${brandId}:${projectId}`, geoTargetId, languageCode);
+}
 
 // Must match the checkpoint keys in mysticat-data-service's wrpc_cas_starter_operation,
 // which rejects any other metadata change. Ship a new key there first.

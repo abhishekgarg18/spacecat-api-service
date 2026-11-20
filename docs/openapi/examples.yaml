@@ -156,6 +156,7 @@ SerenityMarketListWithDefault:
         updatedAt: '2026-10-01T09:30:00Z'
         siteId: 5e0b9f7a-2c41-4d8e-b6a3-0f1e2d3c4b5a
         isDefault: false
+        starterGeneration: { status: in_progress }
       - brandId: 7a1c6f1e-3b2d-4c5e-9f0a-1b2c3d4e5f60
         geoTargetId: 2840
         languageCode: en
@@ -163,6 +164,7 @@ SerenityMarketListWithDefault:
         updatedAt: '2026-10-01T09:31:00Z'
         siteId: 5e0b9f7a-2c41-4d8e-b6a3-0f1e2d3c4b5a
         isDefault: true
+        starterGeneration: { status: completed, promptCount: 40 }
       - brandId: 7a1c6f1e-3b2d-4c5e-9f0a-1b2c3d4e5f60
         geoTargetId: 2826
         languageCode: en
@@ -170,6 +172,7 @@ SerenityMarketListWithDefault:
         updatedAt: '2026-10-02T08:00:00Z'
         siteId: null
         isDefault: false
+        starterGeneration: { status: none }
 
 SerenityProjectConfigurationRead:
   summary: Synthetic local-only draft settings, not a real llmo-dev identity or grant

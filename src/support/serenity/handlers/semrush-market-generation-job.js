@@ -12,7 +12,6 @@
 
 // @ts-check
 
-import { createHash } from 'node:crypto';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { createSerenityTransport } from '../rest-transport.js';
@@ -34,7 +33,8 @@ import { getMarketConsumerReadiness } from '../market-worker-readiness.js';
 import { resolveProject } from '../subworkspace-projects.js';
 import { buildCreateMetadata, listAllProjectPrompts } from './prompts.js';
 import {
-  STARTER_OPERATION_TYPE, reserveStarterOperation, claimStarterDispatch,
+  reserveStarterOperation, claimStarterDispatch,
+  reservationJobId, starterOperationId,
   checkpointStarterOperation, starterCheckpoint, recoverStarterOperation, quiesceStarterWorker,
   starterWorkerOwnsReceipt, refreshStarterOperation,
 } from '../starter-generation-operation.js';
@@ -44,6 +44,8 @@ import { ERROR_CODES } from '../errors.js';
 import { ErrorWithStatusCode } from '../../utils.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
+
+export { reservationJobId };
 
 /**
  * Async Semrush-market AI-prompt provisioning (serenity-docs#443, this repo's
@@ -83,33 +85,6 @@ export const DEFAULT_EXAMPLE_CAP = 10;
 
 /** Default desired prompt count requested from DRS when a caller omits it. */
 export const DEFAULT_PROMPT_COUNT = 40;
-
-/**
- * Derives a stable UUID from the reservation key `(brandId, geoTargetId,
- * languageCode)`. `AsyncJob.metadata` is unindexed (only `status`/`updatedAt`
- * composites exist), so "is there already an open generation job for this slice?"
- * cannot be a table scan — the deterministic id IS the application-layer
- * reservation key: two concurrent onboardings of the same slice resolve to the
- * same job row, and the producer's find-before-create collapses them.
- *
- * The output is a syntactically valid v4-shaped UUID (version nibble `4`, variant
- * `8-b`) so it passes `isValidUUID` on the polling route.
- *
- * @param {string} brandId
- * @param {number|string} geoTargetId
- * @param {string} languageCode
- * @returns {string}
- */
-export function reservationJobId(brandId, geoTargetId, languageCode) {
-  const key = `serenity-generate-semrush-market:${brandId}:${geoTargetId}:${languageCode}`;
-  const h = createHash('sha256').update(key).digest('hex').slice(0, 32)
-    .split('');
-  h[12] = '4';
-  // Variant nibble in the 8..b range, computed without bitwise operators.
-  h[16] = (8 + (parseInt(h[16], 16) % 4)).toString(16);
-  const s = h.join('');
-  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`;
-}
 
 /**
  * Bounds + dedupes raw `getBrandTopics` output into the seed list sent to DRS:
@@ -215,7 +190,7 @@ export async function enqueueSemrushMarketGeneration(context, params) {
     return { enqueued: false, reason: 'market-not-found' };
   }
   const binding = { ...params, projectId };
-  const operationId = reservationJobId(`${STARTER_OPERATION_TYPE}:${brandId}:${projectId}`, geoTargetId, languageCode);
+  const operationId = starterOperationId(brandId, projectId, geoTargetId, languageCode);
   let reservation;
   const saved = await dataAccess.AsyncJob.findById(operationId);
   if (saved) {

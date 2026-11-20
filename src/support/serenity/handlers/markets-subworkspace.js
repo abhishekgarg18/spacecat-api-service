@@ -69,6 +69,7 @@ import { collectAliasNames } from '../brand-aliases.js';
 import { upsertMappingRow, tombstoneMappingRow, ProjectMappingWriteError } from '../mapping-rows.js';
 import { primaryUrlPatchBody } from '../project-provisioning.js';
 import { countLivePrompts } from '../prompt-deletion-records.js';
+import { loadStarterGenerations } from '../starter-generation-status.js';
 
 import {
   startProjectPublish, publishAttemptBaseline, pollProjectPublished, PUBLISH_OUTCOME,
@@ -166,12 +167,15 @@ export async function handleListMarketsSubworkspace(
 ) {
   const items = await listMarkets(transport, workspaceId, brandId);
   const siteIdIndex = await buildMarketSiteIdIndex(dataAccess, brandId, log);
+  // Null when the status read fails; the field is then omitted.
+  const starter = await loadStarterGenerations(dataAccess, brandId, items, log);
   return {
-    items: items.map((slice) => ({
+    items: items.map((slice, i) => ({
       ...slice,
       isDefault: slice.geoTargetId === defaultMarket.defaultMarketLocationId
         && slice.languageCode === defaultMarket.defaultMarketLanguage,
       siteId: siteIdIndex.get(marketSiteIdKey(slice.geoTargetId, slice.languageCode)) ?? null,
+      ...(starter ? { starterGeneration: starter[i] } : {}),
     })),
   };
 }

@@ -20,7 +20,8 @@ import {
 } from '../seed-ids.js';
 import { INTENT_ROOT_NAME } from '../../../../src/support/serenity/prompt-tags.js';
 import { ELEMENT_MODELS } from '../../../../src/support/elements/constants.js';
-import { SERENITY_CLASSIFY_JOB_ID } from '../../postgres/seed-data/async-jobs.js';
+import { SERENITY_CLASSIFY_JOB_ID, completedStarterReceipt } from '../../postgres/seed-data/async-jobs.js';
+import { starterOperationId } from '../../../../src/support/serenity/starter-generation-operation.js';
 import { createSerenityTransport } from '../../../../src/support/serenity/rest-transport.js';
 import { pollProjectPublished, PUBLISH_OUTCOME } from '../../../../src/support/serenity/handlers/publish-status.js';
 import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
@@ -1615,6 +1616,61 @@ export default function serenityTests(
       expect(res.body.geoTargetId).to.equal(US_GEO);
       expect(res.body.languageCode).to.equal('en');
       expect(res.body.semrushProjectId).to.equal(created.body.projectId);
+    });
+
+    it('GET markets list and detail report starterGeneration from the persisted receipt', async () => {
+      const client = getHttpClient().admin;
+      const GB_GEO = 2826;
+      const us = await createUsMarket();
+      expect(us.status, JSON.stringify(us.body)).to.equal(201);
+      await waitForPublishedMarket(client, base, us);
+      const gb = await client.post(`${base}/markets`, {
+        market: 'GB', languageCode: 'en', brandDomain: 'example.com', brandNames: ['Test Brand'],
+      });
+      expect(gb.status, JSON.stringify(gb.body)).to.equal(201);
+      await waitForPublishedMarket(client, base, gb);
+
+      // A completed receipt for US/en, at the id the API derives from brand, project and slice.
+      const receipt = completedStarterReceipt({
+        id: starterOperationId(BRAND_1_ID, us.body.projectId, US_GEO, 'en'),
+        brandId: BRAND_1_ID,
+        workspaceId: us.body.workspaceId,
+        projectId: us.body.projectId,
+        geoTargetId: US_GEO,
+        languageCode: 'en',
+        promptCount: 37,
+      });
+      const inserted = await fetch(
+        `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}/async_jobs`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          },
+          body: JSON.stringify(receipt),
+        },
+      );
+      expect(inserted.status, await inserted.clone().text()).to.equal(201);
+
+      const list = await client.get(`${base}/markets`);
+      expect(list.status).to.equal(200);
+      const bySlice = (geo) => list.body.items.find(
+        (m) => m.geoTargetId === geo && m.languageCode === 'en',
+      );
+      expect(bySlice(US_GEO).starterGeneration)
+        .to.deep.equal({ status: 'completed', promptCount: 37 });
+      // GB/en has no receipt.
+      expect(bySlice(GB_GEO).starterGeneration).to.deep.equal({ status: 'none' });
+
+      const usDetail = await client.get(`${base}/markets/${US_GEO}/en`);
+      expect(usDetail.status).to.equal(200);
+      expect(usDetail.body.starterGeneration)
+        .to.deep.equal({ status: 'completed', promptCount: 37 });
+      const gbDetail = await client.get(`${base}/markets/${GB_GEO}/en`);
+      expect(gbDetail.status).to.equal(200);
+      expect(gbDetail.body.starterGeneration).to.deep.equal({ status: 'none' });
     });
 
     // Tags are addressed by upstream id: a bulk-create row carries `tagIds`, never

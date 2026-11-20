@@ -1006,6 +1006,33 @@ evidence that no draft exists. `STARTER_PROJECT_CHANGED` also holds the operatio
 Review and reconcile these cases before retrying; do not delete the receipt,
 recreate the market or blindly redrive a token-bearing message.
 
+### Starter-generation status on markets
+
+`GET .../serenity/markets` and `GET .../serenity/markets/{geoTargetId}/{languageCode}`
+return `starterGeneration: { status, promptCount? }` on every market, derived from
+the market's starter receipt (found by its deterministic id) and its worker job.
+Create and update responses do not carry it.
+
+| Receipt | Worker job (`metadata.workerJobId`) | `status` |
+|---|---|---|
+| none, market has no prompts | any | `none` |
+| none, market `promptsCount` > 0 | any | `has_prompts` |
+| `COMPLETED` | any, including expired | `completed` |
+| `IN_PROGRESS` | `IN_PROGRESS`, not expired | `in_progress` |
+| `IN_PROGRESS` | `FAILED` with `STARTER_HISTORY_UNCERTAIN` | `has_prompts` |
+| `IN_PROGRESS` | `FAILED` (any other code), missing or expired | `failed` |
+
+`promptCount` is the receipt's saved count (`result.promptCount`, else
+`metadata.writtenPromptCount`), only for `completed`. `has_prompts` uses the market's
+listed `promptsCount`; no extra read. A receipt of another brand is ignored.
+Starting generation again retries most `failed` runs; runs stopped on purpose (other
+`STARTER_*` codes) stop again until reviewed. The receipt is written just before its
+worker job, so a read in between can briefly report `failed`; the next read corrects it.
+Clients should treat status values they do not know as no action.
+
+The list does at most two batched `async_jobs` reads: receipts, then workers of
+`IN_PROGRESS` receipts. If the read fails, the field is omitted.
+
 ### Deployment and evidence gates
 
 Deploy the producer's exact-parameter IAM grant, API/worker and UI contracts before

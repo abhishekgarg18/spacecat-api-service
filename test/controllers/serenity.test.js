@@ -2366,6 +2366,60 @@ describe('SerenityController', () => {
       expect(args[4]).to.equal('en');
     });
 
+    it('getMarket adds starterGeneration from the market receipt', async () => {
+      handlers.handleGetMarketSubworkspace.resolves({
+        brandId: BRAND, geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'proj-us-en',
+      });
+      const ctx = fakeContext({ params: { geoTargetId: '2840', languageCode: 'en' } });
+      const batchGetByKeys = sinon.stub().callsFake(async ([{ asyncJobId }]) => ({
+        data: [{
+          getId: () => asyncJobId,
+          getStatus: () => 'COMPLETED',
+          getMetadata: () => ({
+            jobType: 'serenity-starter-operation', brandId: BRAND, writtenPromptCount: 9,
+          }),
+          getResult: () => ({ promptCount: 40 }),
+        }],
+      }));
+      ctx.dataAccess.AsyncJob = { batchGetByKeys };
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.getMarket(ctx);
+      expect(response.status).to.equal(200);
+      const body = await readBody(response);
+      expect(body.starterGeneration).to.deep.equal({ status: 'completed', promptCount: 40 });
+      expect(batchGetByKeys.callCount).to.equal(1);
+    });
+
+    it('getMarket reports has_prompts for a market with prompts and no receipt', async () => {
+      handlers.handleGetMarketSubworkspace.resolves({
+        brandId: BRAND,
+        geoTargetId: 2840,
+        languageCode: 'en',
+        semrushProjectId: 'proj-us-en',
+        promptsCount: 12,
+      });
+      const ctx = fakeContext({ params: { geoTargetId: '2840', languageCode: 'en' } });
+      ctx.dataAccess.AsyncJob = { batchGetByKeys: sinon.stub().resolves({ data: [] }) };
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.getMarket(ctx);
+      const body = await readBody(response);
+      expect(body.starterGeneration).to.deep.equal({ status: 'has_prompts' });
+    });
+
+    it('getMarket omits starterGeneration when the status read is unavailable', async () => {
+      const market = {
+        brandId: BRAND, geoTargetId: 2840, languageCode: 'en', semrushProjectId: 'proj-us-en',
+      };
+      handlers.handleGetMarketSubworkspace.resolves({ ...market });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.getMarket(fakeContext({
+        params: { geoTargetId: '2840', languageCode: 'en' },
+      }));
+      expect(response.status).to.equal(200);
+      const body = await readBody(response);
+      expect(body).to.deep.equal(market);
+    });
+
     // Same strict /^\d+$/ guard as deleteMarket: a non-digit suffix must
     // surface as null so the handler 400s rather than resolving the legit
     // (2840, en) slice.

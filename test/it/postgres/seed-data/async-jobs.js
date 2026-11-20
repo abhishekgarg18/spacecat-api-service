@@ -109,3 +109,44 @@ export const asyncJobs = [
     started_at: '2025-03-01T09:00:00.000Z',
   },
 ];
+
+/**
+ * A completed starter receipt; not in the baseline because its id needs the mock's project id.
+ * @param {object} market
+ * @param {string} market.id
+ * @param {string} market.brandId
+ * @param {string} market.workspaceId
+ * @param {string} market.projectId
+ * @param {number} market.geoTargetId
+ * @param {string} market.languageCode
+ * @param {number} market.promptCount
+ */
+export function completedStarterReceipt({
+  id, brandId, workspaceId, projectId, geoTargetId, languageCode, promptCount,
+}) {
+  return {
+    id,
+    status: 'COMPLETED',
+    expires_at: null,
+    metadata: {
+      jobType: 'serenity-starter-operation',
+      brandId,
+      siteId: '33333333-3333-4333-b333-333333333333', // SITE_1_ID
+      imsOrgId: 'it-ims-org@AdobeOrg',
+      imsUserId: null,
+      requiresInitialInventory: false,
+      workspaceId,
+      projectId,
+      geoTargetId,
+      languageCode,
+      workerJobId: 'eeee7777-7777-4777-a777-777777777777',
+      nonce: 'eeee8888-8888-4888-a888-888888888888',
+      writtenPromptCount: promptCount,
+    },
+    result: {
+      promptCount, written: true, projectId, published: true, verdict: 'ship',
+    },
+    started_at: '2026-11-01T09:00:00.000Z',
+    ended_at: '2026-11-01T09:05:00.000Z',
+  };
+}

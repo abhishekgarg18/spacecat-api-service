@@ -110,6 +110,7 @@ import {
   handleListModelsSubworkspace,
   handleUpdateModelsSubworkspace,
 } from '../support/serenity/handlers/markets-subworkspace.js';
+import { loadStarterGenerations } from '../support/serenity/starter-generation-status.js';
 import {
   handleListPromptsSubworkspace,
   handleCreatePromptsSubworkspace,
@@ -2238,7 +2239,14 @@ function SerenityController(context, log, env) {
         // Enrich the resolved slice with its siteId (LLMO-6405 Phase 2).
         ctx.dataAccess,
       );
-      return createResponse(result, 200);
+      // Added here, not in the shared handler, so the generation route skips these reads.
+      const starter = await loadStarterGenerations(
+        ctx.dataAccess,
+        /** @type {string} */ (auth.brandUuid),
+        [result],
+        log,
+      );
+      return createResponse(starter ? { ...result, starterGeneration: starter[0] } : result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
     }

@@ -17,6 +17,7 @@ import sinonChai from 'sinon-chai';
 import realEsmock from 'esmock';
 
 import { clearTagCache } from '../../../../src/support/serenity/handlers/markets.js';
+import { starterReceiptId } from '../../../../src/support/serenity/starter-generation-status.js';
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
 import { ERROR_CODES, MainBrandBenchmarkInvariantError } from '../../../../src/support/serenity/errors.js';
 import { TAG_IDS, dimensionTreeLevels, makeListProjectTagsStub } from '../fixtures/tag-tree.js';
@@ -402,6 +403,70 @@ describe('markets-subworkspace handlers', () => {
       };
       const result = await handleListMarketsSubworkspace(transport, BRAND, WS, dataAccess, log);
       expect(result.items[0].siteId).to.equal(null);
+    });
+
+    it('adds starterGeneration to every market with at most two batched reads', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({
+          items: [
+            proj({ id: 'p-done', geo: 2840, lang: 'en' }),
+            proj({ id: 'p-run', geo: 2826, lang: 'en' }),
+            proj({ id: 'p-never', geo: 2276, lang: 'de' }),
+            proj({
+              id: 'p-manual', geo: 2724, lang: 'es', promptsCount: 24, modelsCount: 3,
+            }),
+          ],
+        }),
+      });
+      const meta = (projectId, geoTargetId, extra) => ({
+        brandId: BRAND,
+        siteId: 's',
+        imsOrgId: 'o',
+        workspaceId: WS,
+        projectId,
+        geoTargetId,
+        languageCode: 'en',
+        ...extra,
+      });
+      const row = (id, status, metadata, result = null) => ({
+        getId: () => id,
+        getStatus: () => status,
+        getMetadata: () => metadata,
+        getResult: () => result,
+        getError: () => null,
+        getExpiresAt: () => null,
+      });
+      const doneId = starterReceiptId(BRAND, { semrushProjectId: 'p-done', geoTargetId: 2840, languageCode: 'en' });
+      const runId = starterReceiptId(BRAND, { semrushProjectId: 'p-run', geoTargetId: 2826, languageCode: 'en' });
+      const rows = new Map([
+        [doneId, row(doneId, 'COMPLETED', meta('p-done', 2840, { jobType: 'serenity-starter-operation', workerJobId: 'w-done' }), { promptCount: 40 })],
+        [runId, row(runId, 'IN_PROGRESS', meta('p-run', 2826, { jobType: 'serenity-starter-operation', workerJobId: 'w-run' }))],
+        ['w-run', row('w-run', 'IN_PROGRESS', meta('p-run', 2826, { jobType: 'serenity-generate-semrush-market', operationId: runId }))],
+      ]);
+      const batchGetByKeys = sinon.stub().callsFake(async (keys) => ({
+        data: keys.map((k) => rows.get(k.asyncJobId)).filter(Boolean),
+      }));
+      const result = await handleListMarketsSubworkspace(
+        transport,
+        BRAND,
+        WS,
+        { AsyncJob: { batchGetByKeys } },
+        log,
+      );
+      expect(result.items.map((m) => m.starterGeneration)).to.deep.equal([
+        { status: 'completed', promptCount: 40 },
+        { status: 'in_progress' },
+        { status: 'none' },
+        { status: 'has_prompts' },
+      ]);
+      expect(batchGetByKeys.callCount).to.equal(2);
+    });
+
+    it('omits starterGeneration (never throws) when the receipt read fails', async () => {
+      const transport = makeTransport({ listProjects: sinon.stub().resolves({ items: [proj()] }) });
+      const dataAccess = { AsyncJob: { batchGetByKeys: sinon.stub().rejects(new Error('db down')) } };
+      const result = await handleListMarketsSubworkspace(transport, BRAND, WS, dataAccess, log);
+      expect(result.items[0]).to.not.have.property('starterGeneration');
     });
   });
 
