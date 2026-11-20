@@ -1,3 +1,11 @@
+# [1.983.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.982.1...v1.983.0) (2026-11-20)
+
+
+### Features
+
+* **agentic-traffic:** support expanded agent filters ([#574](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/574)) ([925b3f7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/925b3f7657b6e942ed1bd538bb70a718fcc09dec)), closes [Hi#level](https://github.com/Hi/issues/level)
+* Slack insights run command with industry vertical picker (SITES-54756) ([#587](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/587)) ([75e8961](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/75e8961fb5afd52b2d8104d69ca82f18446ee6b8))
+
 ## [1.982.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.982.0...v1.982.1) (2026-11-20)
 
 
