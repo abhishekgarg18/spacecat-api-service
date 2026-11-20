@@ -1,3 +1,10 @@
+## [1.982.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.982.0...v1.982.1) (2026-11-20)
+
+
+### Bug Fixes
+
+* **s2s:** gate brand-scoped routes on brand capabilities (SITES-57094) ([#590](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/590)) ([fc61f39](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fc61f39388af7dbb7c8119732c0b0eeb8df5c6be)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.982.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.981.0...v1.982.0) (2026-11-20)
 
 
