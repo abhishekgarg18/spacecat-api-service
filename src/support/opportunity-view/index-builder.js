@@ -19,10 +19,10 @@ import { stringItems } from './utils.js';
 /* the order of `sites` and, within a site, of that site's records); `buildOpportunityIndex`    */
 /* adds the active-suggestion counts and the scope. Both read nothing and never reorder.        */
 /* Records mode keeps the rule set it shipped with (project-elmo-ui @26290d2e7) for             */
-/* compatibility; the comments cite the same rules at @b68134b55.                               */
+/* compatibility; the comments cite the same rules at @b68134b55 (line numbers at that SHA).    */
 /*                                                                                              */
 /* Card mode (`?mode=cards`): `orderCardFeed`, `cardCandidates` and `buildCardIndex` reproduce   */
-/* the cards of the Opportunities page at project-elmo-ui @b68134b55 (CARD_UI_PIN). A change to  */
+/* the cards of the Opportunities page at project-elmo-ui @395073964 (CARD_UI_PIN). A change to  */
 /* those rules in the UI requires a change here and regenerated parity vectors                  */
 /* (`test/fixtures/opportunity-view/card-rules-vectors.json`).                                  */
 /* -------------------------------------------------------------------------------------------- */
@@ -195,16 +195,17 @@ export function buildOpportunityIndex({
 /* -------------------------------------------------------------------------------------------- */
 /* Card mode: the cards of the Opportunities page.                                              */
 /*                                                                                              */
-/* Mirrors project-elmo-ui @b68134b55 (CARD_UI_PIN): `hooks/useNewOpportunities.ts` (the lists),  */
+/* Mirrors project-elmo-ui @395073964 (CARD_UI_PIN): `hooks/useNewOpportunities.ts` (the lists),  */
 /* `utils/dataUtils.ts` (validity, categories, tags, the newest error page, the meta-tags V2     */
 /* preference), `utils/techGeoOpportunityUtils.ts` (the synthetic Robots card, prerender cards)  */
-/* and `components/dashboards/opportunities/OpportunitiesDashboard.tsx` (sections, figures).     */
+/* and the legacy read path of `components/dashboards/opportunities/OpportunitiesDashboard.tsx`  */
+/* with `opportunityListCards.ts` (sections, figures).                                           */
 /* The spec is `docs/specs/2026-10-16-llmo-8467-opportunity-index-card-rules.md`; its rule       */
 /* numbers (R1 to R19) are cited below.                                                          */
 /* -------------------------------------------------------------------------------------------- */
 
 /** The UI revision card mode reproduces. */
-export const CARD_UI_PIN = 'b68134b55c18f8d44b98a8353a87b11aca9c9eb9';
+export const CARD_UI_PIN = '395073964e823bfe262cc4a77593f7ffc0665df7';
 
 /** `types/opportunities.ts:37-51`. */
 export const TECH_GEO_TYPES = Object.freeze([

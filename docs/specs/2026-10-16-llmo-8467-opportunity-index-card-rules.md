@@ -23,8 +23,9 @@ lives here (`docs/opportunity-view/CONTRACT.md`).
   category, tags, display type and the cheap card figures.
 - The default response (records mode) does not change. The ABV MCP keeps working until its
   follow-up switches to card mode.
-- Parity rule: card mode reproduces the UI at `project-elmo-ui` @`b68134b55` (`origin/main`,
-  2026-10-16). It does not fix UI behavior. Each place where it cannot reproduce the UI is listed
+- Parity rule: card mode reproduces the UI at `project-elmo-ui` @`395073964` (re-pinned
+  2026-11-19 from @`b68134b55`, `origin/main` 2026-10-16; see "Changes after the decision").
+  It does not fix UI behavior. Each place where it cannot reproduce the UI is listed
   in "Deviations" and needs explicit approval.
 
 ## Problem
@@ -36,7 +37,7 @@ lives here (`docs/opportunity-view/CONTRACT.md`).
 - The ABV MCP re-implements two of these rules (newest error page, social/earned) and misses the
   others. So the UI, the MCP and Ask Abby can list different cards.
 
-## The UI rules (inventory, `project-elmo-ui` @`b68134b55`)
+## The UI rules (inventory, taken at `project-elmo-ui` @`b68134b55`)
 
 Input: the raw feed `GET /org/{orgId}/brands/all/opportunities` (records tagged `isElmo`, plus
 `prerender` and `llm-blocked` of any tag, status `NEW`/`IN_PROGRESS`), filtered to the brand's
@@ -206,7 +207,8 @@ resolves the same scope (`brand-sites.js`).
 
 ### 10. Re-pin
 
-- Card mode pins `project-elmo-ui` @`b68134b55`. The constants name the UI files and lines.
+- Card mode pins `project-elmo-ui` @`395073964` (from @`b68134b55` until 2026-11-19). The
+  constants name the UI files and lines, as of @`b68134b55`.
 - Records mode keeps its rule set (frozen for compatibility). Its comments re-point to
   @`b68134b55`, and note that `llm-content-gaps` is flag-gated there (#179) in card mode only.
 - `brand-sites-vectors.json` is regenerated at @`b68134b55`. `BrandContext.tsx` changed since
@@ -221,10 +223,10 @@ resolves the same scope (`brand-sites.js`).
 | X3 | A prerender card whose suggestions fail to load disappears | the count is unknown, so the card stays (the index never hides on unknown) | outage only |
 | X4 | Trial gating qualification in the client | unchanged (stays client-side, see 4) | 4,964 `FREE_TRIAL` orgs |
 | X5 | Prerender figures computed per site in the client | not in the index (see 6) | |
-| X6 | `offsite-linkedin-analysis` is not in the UI's social list at the pin | a social type (LLMO-9222), ahead of the pin; its records carry the `social` tag, so the cards are the same | 0 records until LinkedIn runs in production |
+| X6 | `offsite-linkedin-analysis` was not in the UI's social list at @`b68134b55` | a social type (LLMO-9222), ahead of that pin; its records carry the `social` tag, so the cards were the same | ended 2026-11-19: the UI lists it at @`395073964` |
 
-Decided 2026-10-16 (Char): X1 to X5 are approved. X6 (2026-11-18) is temporary: it ends when
-the pin moves to the UI change that lists LinkedIn (LLMO-9223).
+Decided 2026-10-16 (Char): X1 to X5 are approved. X6 (2026-11-18) was temporary and ended
+2026-11-19: the pin moved to the UI change that lists LinkedIn (LLMO-9223, @`395073964`).
 
 R6 (two Robots cards for a tagged `llm-blocked` record) is reproduced, not fixed (decided
 2026-10-16). Every active `llm-blocked` record in prod carries `isElmo` (243 records), so this
@@ -262,7 +264,7 @@ affects every brand with one.
   ABV MCP's per-site operations (LLMO-8632) need one site's cards: the old meaning read the
   whole organization for one site, and a newer error page on another site hid the site's own.
   Parity: `card-rules-vectors.json` has one-site cases, produced by the UI code at
-  @`b68134b55` over one site's records.
+  @`b68134b55` over one site's records (regenerated unchanged at @`395073964`).
   Approval: Char (decision owner); Ekrem Dogan (ABV MCP owner, for the contract): pending, requested
   on spacecat-api-service PR 270.
 - Amendment to Decision 1 (LLMO-8782, 2026-10-27):
@@ -294,6 +296,15 @@ affects every brand with one.
   The filter reads the suggestions themselves and uses the page-suggestions view's page rule.
   Approval: Char (decision owner), 2026-10-28; Ekrem Dogan (ABV MCP owner, for the contract):
   pending, requested on spacecat-api-service PR 291.
+- Re-pin to @`395073964` (LLMO-9222, 2026-11-19): the merge of the UI change that lists
+  `offsite-linkedin-analysis` as a social type (LLMO-9223). Since @`b68134b55` the page builds its
+  cards in `opportunityListCards.ts` (`buildLegacyListCards`) on its legacy read path, so the
+  generator reads it there. Regenerating changed no existing vector, so no card rule changed; a
+  social-types case was added. X6 ends.
+  Read path: production renders the page from card mode itself (`opportunity-index: 'api'` in
+  the UI's `OPPORTUNITY_READ_MODEL_ROLLOUT`, a code constant, not a runtime flag). The legacy
+  path still runs in demo and with the developer-host `?readModel=legacy` override, and it is
+  what card mode reproduces.
 
 ## Out of scope
 
@@ -307,7 +318,7 @@ affects every brand with one.
 ## Validation gates
 
 1. Parity vectors: `generate-card-rules-vectors.mjs` runs the UI's pure functions (R2, R5, R7
-   existence, R10, R11, R6) and a copy of the hook's composition at @`b68134b55`; the builder
+   existence, R10, R11, R6) and a copy of the page's composition at @`395073964`; the builder
    matches every vector.
 2. Records mode: the existing unit and IT suites pass unchanged, and a records-mode response is
    byte-identical before and after.

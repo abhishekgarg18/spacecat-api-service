@@ -441,7 +441,7 @@ org-opportunity-index:
       `sites.updated_at`, so it can change between calls.
 
       **Card mode (`mode=cards`).** The cards of the Opportunities page (project-elmo-ui
-      @b68134b55), additive to the default:
+      @395073964), additive to the default:
         - lists and sections as the page builds them: on-site content, technical (tech-geo, then
           the synthetic Robots card, then one prerender card per site, then tech-seo) and
           off-site (social, earned), from records only;

@@ -1,16 +1,17 @@
 {
   "generatedFrom": {
     "repository": "Adobe-AEM-Sites/project-elmo-ui",
-    "sha": "b68134b55c18f8d44b98a8353a87b11aca9c9eb9",
+    "sha": "395073964e823bfe262cc4a77593f7ffc0665df7",
     "files": [
       "src/types/opportunities.ts (type lists, KNOWN_TAGS)",
       "src/utils/dataUtils.ts (getColumnValue to normalizeEarnedContentOpportunity, staleErrorPageOpportunityIds)",
       "src/utils/opportunityGuidanceUtils.ts (isMultiRecommendationGuidance)",
       "src/utils/opportunityMetrics.ts (formatNumberWithSuffix to formatOpportunityMetrics)",
       "src/hooks/usePrerenderGains.ts (isPathSuggestion, transformPrerenderSuggestions)",
-      "src/utils/techGeoOpportunityUtils.ts (ensureTags, createPrerenderGainsOpportunity, buildPerSitePrerenderCards, processTechGeoOpportunities)",
+      "src/utils/techGeoOpportunityUtils.ts (ensureTags, computePrerenderCardFigures, createPrerenderGainsOpportunity, buildPerSitePrerenderCards, processTechGeoOpportunities)",
       "src/hooks/useNewOpportunities.ts (the lists, the Robots record, the per-site prerender cards, the offsite lists)",
-      "src/components/dashboards/opportunities/OpportunitiesDashboard.tsx (techGeoOpportunities, allOpportunities, categorizeOpp, the \"all\" sections, the list membership and metrics of renderOpportunityCard)"
+      "src/components/dashboards/opportunities/opportunityListCards.ts (buildLegacyListCards)",
+      "src/components/dashboards/opportunities/OpportunitiesDashboard.tsx (the legacy read path: techGeoOpportunities, the sections, the list membership and metrics of renderOpportunityCard)"
     ],
     "note": "Expected cards were produced by running the UI code itself over these cases, on the brand-aggregated production path. `metrics` are the figures the page shows: their label key and their value, printed with an identity number formatter. `thumbnail` is the image the page shows (`data.thumbnail`). Four differences are approved and applied by the test: a record in two lists yields two cards here, card mode keeps the first (X1); prerender figures are not in the index (X5); card mode returns a thumbnail only as the normalized href of an https URL without a user part, a valid RFC 3986 URI of at most 2048 characters (LLMO-8468); a prerender card whose suggestions have no URL is kept by card mode (the known edge). Regenerate with generate-card-rules-vectors.mjs in this directory when the UI rules change."
   },
@@ -3206,6 +3207,244 @@
           "section": "technical",
           "key": "019ee4bb-0000-7000-8000-000000000107",
           "type": "headings",
+          "tags": [
+            "isElmo",
+            "tech-seo"
+          ],
+          "category": "tech-seo",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        }
+      ]
+    },
+    {
+      "name": "social types: Reddit, YouTube and LinkedIn, tagged or not",
+      "flags": {
+        "metaTags": false,
+        "contentFreshness": false,
+        "contentCoverage": false
+      },
+      "feed": [
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000108",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "offsite-linkedin-analysis",
+          "status": "NEW",
+          "title": "offsite-linkedin-analysis 108",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000109",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "reddit-analysis",
+          "status": "NEW",
+          "title": "reddit-analysis 109",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000110",
+          "siteId": "019ee4bb-0000-7000-8000-000000009002",
+          "siteBaseURL": "https://b.example.com",
+          "type": "offsite-linkedin-analysis",
+          "status": "NEW",
+          "title": "offsite-linkedin-analysis 110",
+          "tags": [
+            "isElmo",
+            "social"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000111",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "youtube-analysis",
+          "status": "NEW",
+          "title": "youtube-analysis 111",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        }
+      ],
+      "activeCounts": {},
+      "prerenderSuggestions": {},
+      "expected": [
+        {
+          "section": "offsite",
+          "key": "019ee4bb-0000-7000-8000-000000000108",
+          "type": "offsite-linkedin-analysis",
+          "tags": [
+            "isElmo",
+            "social"
+          ],
+          "category": "social",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "offsite",
+          "key": "019ee4bb-0000-7000-8000-000000000109",
+          "type": "reddit-analysis",
+          "tags": [
+            "isElmo",
+            "social"
+          ],
+          "category": "social",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "offsite",
+          "key": "019ee4bb-0000-7000-8000-000000000110",
+          "type": "offsite-linkedin-analysis",
+          "tags": [
+            "isElmo",
+            "social"
+          ],
+          "category": "social",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "offsite",
+          "key": "019ee4bb-0000-7000-8000-000000000111",
+          "type": "youtube-analysis",
+          "tags": [
+            "isElmo",
+            "social"
+          ],
+          "category": "social",
+          "synthetic": null,
+          "issues": null,
+          "metrics": [],
+          "thumbnail": null
+        }
+      ]
+    },
+    {
+      "name": "issue counts: one recommendation, none, and no guidance",
+      "flags": {
+        "metaTags": false,
+        "contentFreshness": false,
+        "contentCoverage": false
+      },
+      "feed": [
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000112",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "faq",
+          "status": "NEW",
+          "title": "faq 112",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": {
+            "recommendations": [
+              {}
+            ]
+          }
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000113",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "headings",
+          "status": "NEW",
+          "title": "headings 113",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": {
+            "recommendations": []
+          }
+        },
+        {
+          "id": "019ee4bb-0000-7000-8000-000000000114",
+          "siteId": "019ee4bb-0000-7000-8000-000000009001",
+          "siteBaseURL": "https://a.example.com",
+          "type": "toc",
+          "status": "NEW",
+          "title": "toc 114",
+          "tags": [
+            "isElmo"
+          ],
+          "createdAt": "2026-10-01T00:00:00.000Z",
+          "updatedAt": "2026-10-02T00:00:00.000Z",
+          "data": {},
+          "guidance": null
+        }
+      ],
+      "activeCounts": {},
+      "prerenderSuggestions": {},
+      "expected": [
+        {
+          "section": "onsite",
+          "key": "019ee4bb-0000-7000-8000-000000000112",
+          "type": "faq",
+          "tags": [
+            "isElmo",
+            "content"
+          ],
+          "category": "content",
+          "synthetic": null,
+          "issues": 1,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000113",
+          "type": "headings",
+          "tags": [
+            "isElmo",
+            "tech-seo"
+          ],
+          "category": "tech-seo",
+          "synthetic": null,
+          "issues": 0,
+          "metrics": [],
+          "thumbnail": null
+        },
+        {
+          "section": "technical",
+          "key": "019ee4bb-0000-7000-8000-000000000114",
+          "type": "toc",
           "tags": [
             "isElmo",
             "tech-seo"

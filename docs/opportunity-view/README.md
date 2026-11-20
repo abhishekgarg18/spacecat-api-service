@@ -73,9 +73,10 @@ metrics) is not applied in this default mode. Records mode keeps the rule set it
 
 **Card mode** (`?mode=cards`) is the Opportunities page: one row per card, in page order, with
 `card` (`key`, `section`, `list`, `category`, `tags`, `displayType`, `synthetic`, `thumbnail`, `figures`) and a
-body-level `trial`. It reproduces `project-elmo-ui` @`b68134b55` (`CARD_UI_PIN`). When the UI
-changes a card rule, bump the pin in `generate-card-rules-vectors.mjs`, `index-builder.js` and
-`CONTRACT.md`, regenerate the vectors, and make the builder follow the diff. The design and its
+body-level `trial`. It reproduces `project-elmo-ui` @`395073964` (`CARD_UI_PIN`). When the UI
+changes a card rule, bump the pin in `generate-card-rules-vectors.mjs`, `index-builder.js`,
+`CONTRACT.md`, the OpenAPI description of `mode=cards`, this file and the card-rules spec,
+regenerate the vectors, and make the builder follow the diff. The design and its
 approved deviations are in
 [`docs/specs/2026-10-16-llmo-8467-opportunity-index-card-rules.md`](../specs/2026-10-16-llmo-8467-opportunity-index-card-rules.md).
 On one site, `pageUrl` keeps only the cards with live suggestions about that page (the page

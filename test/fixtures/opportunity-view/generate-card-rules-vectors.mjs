@@ -20,9 +20,10 @@
  *     error page, the meta-tags V2 preference, the offsite normalizers), `types/opportunities.ts`
  *     (the type lists), `utils/techGeoOpportunityUtils.ts` (the Robots and prerender cards),
  *     `hooks/usePrerenderGains.ts` (`transformPrerenderSuggestions`);
- *   - the list code of `hooks/useNewOpportunities.ts` and the composition of
- *     `components/dashboards/opportunities/OpportunitiesDashboard.tsx` (the Tech GEO list, the
- *     card list, the sections of the "All" view), verbatim, in a scope that defines what they
+ *   - the list code of `hooks/useNewOpportunities.ts` and the composition of the legacy read
+ *     path in `components/dashboards/opportunities/OpportunitiesDashboard.tsx` and
+ *     `opportunityListCards.ts` (the Tech GEO list, the card list, the sections of the "All"
+ *     view), verbatim, in a scope that defines what they
  *     read. Only React (`useMemo`, `useCallback`), the I/O hooks and the locale are stubbed.
  *
  * The scope is the page's brand-aggregated path in production: not demo mode, the aggregate
@@ -34,7 +35,7 @@
  * dedupe keeps at least one row per key, so it never empties a list, and the vectors only use the
  * row list to decide whether a prerender card exists.
  *
- * Pinned UI revision: Adobe-AEM-Sites/project-elmo-ui @ b68134b55c18f8d44b98a8353a87b11aca9c9eb9.
+ * Pinned UI revision: Adobe-AEM-Sites/project-elmo-ui @ 395073964e823bfe262cc4a77593f7ffc0665df7.
  *
  * Run it from the repository root, with a checkout of the UI at the pinned revision:
  *
@@ -56,7 +57,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const PINNED_SHA = 'b68134b55c18f8d44b98a8353a87b11aca9c9eb9';
+const PINNED_SHA = '395073964e823bfe262cc4a77593f7ffc0665df7';
 const UI = process.env.PROJECT_ELMO_UI;
 if (!UI) {
   throw new Error('Set PROJECT_ELMO_UI to a checkout of Adobe-AEM-Sites/project-elmo-ui at the pinned revision');
@@ -64,6 +65,9 @@ if (!UI) {
 const SHA = execFileSync('git', ['-C', UI, 'rev-parse', 'HEAD']).toString().trim();
 if (SHA !== PINNED_SHA) {
   throw new Error(`PROJECT_ELMO_UI is at ${SHA}, not the pinned ${PINNED_SHA}`);
+}
+if (execFileSync('git', ['-C', UI, 'status', '--porcelain', '--', 'src']).toString().trim()) {
+  throw new Error('PROJECT_ELMO_UI has uncommitted changes under src/; the vectors would not match the pinned SHA');
 }
 const OUTPUT = process.argv[2] ?? fileURLToPath(new URL('./card-rules-vectors.json', import.meta.url));
 
@@ -76,6 +80,7 @@ const guidanceUtils = read('src/utils/opportunityGuidanceUtils.ts');
 const metrics = read('src/utils/opportunityMetrics.ts');
 const hook = read('src/hooks/useNewOpportunities.ts');
 const dashboard = read('src/components/dashboards/opportunities/OpportunitiesDashboard.tsx');
+const listCards = read('src/components/dashboards/opportunities/opportunityListCards.ts');
 
 function slice(src, startMarker, endMarker) {
   const start = src.indexOf(startMarker);
@@ -98,6 +103,7 @@ const helpers = [
   slice(prerenderGains, 'function isPathSuggestion', '/**'),
   slice(prerenderGains, 'export function transformPrerenderSuggestions', '/**'),
   slice(techGeo, 'const ensureTags', '/** Owning-site stamp'),
+  slice(techGeo, 'export const computePrerenderCardFigures', '// Helper function to create prerender gains'),
   slice(techGeo, 'export const createPrerenderGainsOpportunity', '/** A per-site prerender'),
   slice(techGeo, 'export const buildPerSitePrerenderCards', '// Main function'),
   `${slice(techGeo, 'export const processTechGeoOpportunities', '\n}\n')}\n}\n`,
@@ -111,12 +117,14 @@ const hookRobots = slice(hook, '    const llmBlockedOpportunity: Opportunity | u
 const hookPerSite = slice(hook, '    const prerenderOpportunitiesPerSite = useMemo', '    const brandPrerender =');
 const hookPrerenderCards = slice(hook, '    const prerenderGainsCards = useMemo', '    useEffect(() => {');
 const hookOffsite = slice(hook, '    const socialCommunityData = useMemo', '    const contentOptimizationOpportunities = useMemo');
-// OpportunitiesDashboard.tsx: the Tech GEO card list and the card list (R8), the sections (R9).
-const dashboardLists = slice(dashboard, '    const techGeoOpportunities = useMemo(() => {', "    // When opportunities are aggregated across a brand's sites");
-const dashboardCategorize = slice(dashboard, '    const categorizeOpp = useCallback(', '    // Filter data based on search term');
-const dashboardAll = slice(dashboard, "        if (selectedFilter === 'all') {", "        } else if (selectedFilter === 'onsite')");
+// OpportunitiesDashboard.tsx (the legacy read path) and opportunityListCards.ts: the Tech GEO card
+// list, the cards and their lists (R8), the sections (R9).
+const dashboardLists = slice(dashboard, '    const techGeoOpportunities = useMemo(() => {', '    const cards = useMemo(() => buildLegacyListCards');
+const dashboardCards = slice(dashboard, '    const cards = useMemo(() => buildLegacyListCards', '\n\n');
+const legacyListCards = slice(listCards, 'const SECTION_OF_LIST', 'function cardData');
+const dashboardAll = slice(dashboard, "        if (selectedFilter === 'all' || selectedFilter === 'onsite' || selectedFilter === 'offsite') {", '        } else {');
 // The card's list membership and its metrics (R13, R14), from `renderOpportunityCard`.
-const dashboardCardLists = slice(dashboard, '        const isTechGeo = techGeoOpportunities.some', '\n\n');
+const dashboardCardLists = slice(dashboard, "        const isTechGeo = listCard.list === 'tech-geo'", '\n\n');
 const dashboardCardMetrics = slice(dashboard, '        let metricData: any[] = []', '        // `updatedAt` is pinned');
 
 const harness = `
@@ -132,6 +140,7 @@ const SuggestionStatus = {
   IN_PROGRESS: 'IN_PROGRESS', FIXED: 'FIXED', SKIPPED: 'SKIPPED',
 }
 ${helpers}
+${legacyListCards}
 
 function hookPart(input: any) {
   const { feed, flags, activeCounts, prerenderSuggestions } = input
@@ -205,14 +214,15 @@ export function compose(input: any) {
   const formatMessage: any = undefined
   const formatNumber: any = undefined
 ${dashboardLists}
-${dashboardCategorize}
+${dashboardCards}
+  const searchFiltered = cards
   const selectedFilter = 'all'
-  const searchFiltered = allOpportunities
   const grouped = (() => {
 ${dashboardAll}
     }
   })()
-  const metricsOf = (opportunity: any) => {
+  const metricsOf = (listCard: any) => {
+    const opportunity: any = listCard.opportunity
     const formatMessage = (descriptor: any) => descriptor.id
     const formatNumber = (value: number) => String(value)
 ${dashboardCardLists}
@@ -221,17 +231,17 @@ ${dashboardCardMetrics}
     return metricData.map((metric: any) => ({ label: metric.description, value: metric.value }))
   }
   const sections = ['onsite', 'technical', 'offsite'] as const
-  return sections.flatMap((section) => (grouped as any)[section].map((card: any) => ({
+  return sections.flatMap((section) => (grouped as any)[section].map((listCard: any) => ({
     section,
-    key: card.id,
-    type: card.type,
-    tags: card.tags ?? [],
-    category: determineCategoryTag(card),
-    synthetic: card.id === 'techgeo-llm-blocked' ? 'llm-blocked' : null,
-    issues: isMultiRecommendationGuidance(card.guidance) ? card.guidance.recommendations.length : null,
-    metrics: metricsOf(card),
+    key: listCard.key,
+    type: listCard.opportunity.type,
+    tags: listCard.opportunity.tags ?? [],
+    category: determineCategoryTag(listCard.opportunity),
+    synthetic: listCard.key === 'techgeo-llm-blocked' ? 'llm-blocked' : null,
+    issues: listCard.issues,
+    metrics: metricsOf(listCard),
     // \`renderOpportunityCard\` passes \`thumbnailUrl={opportunity.data?.thumbnail}\` on every card.
-    thumbnail: card.data?.thumbnail ?? null,
+    thumbnail: listCard.opportunity.data?.thumbnail ?? null,
   })))
 }
 `;
@@ -453,6 +463,23 @@ const cases = [
     const headings = record(SITE_A, 'headings');
     return { feed: [robots, headings] };
   }, ALL_OFF, { siteId: SITE_A.id }),
+  caseOf('social types: Reddit, YouTube and LinkedIn, tagged or not', () => {
+    const feed = [
+      record(SITE_A, 'offsite-linkedin-analysis'),
+      record(SITE_A, 'reddit-analysis'),
+      record(SITE_B, 'offsite-linkedin-analysis', { tags: ['isElmo', 'social'] }),
+      record(SITE_A, 'youtube-analysis'),
+    ];
+    return { feed };
+  }, ALL_OFF),
+  caseOf('issue counts: one recommendation, none, and no guidance', () => {
+    const feed = [
+      record(SITE_A, 'faq', { guidance: { recommendations: [{}] } }),
+      record(SITE_A, 'headings', { guidance: { recommendations: [] } }),
+      record(SITE_A, 'toc'),
+    ];
+    return { feed };
+  }, ALL_OFF),
 ];
 
 const vectors = cases.map((c) => ({
@@ -470,9 +497,10 @@ writeFileSync(OUTPUT, `${JSON.stringify({
       'src/utils/opportunityGuidanceUtils.ts (isMultiRecommendationGuidance)',
       'src/utils/opportunityMetrics.ts (formatNumberWithSuffix to formatOpportunityMetrics)',
       'src/hooks/usePrerenderGains.ts (isPathSuggestion, transformPrerenderSuggestions)',
-      'src/utils/techGeoOpportunityUtils.ts (ensureTags, createPrerenderGainsOpportunity, buildPerSitePrerenderCards, processTechGeoOpportunities)',
+      'src/utils/techGeoOpportunityUtils.ts (ensureTags, computePrerenderCardFigures, createPrerenderGainsOpportunity, buildPerSitePrerenderCards, processTechGeoOpportunities)',
       'src/hooks/useNewOpportunities.ts (the lists, the Robots record, the per-site prerender cards, the offsite lists)',
-      'src/components/dashboards/opportunities/OpportunitiesDashboard.tsx (techGeoOpportunities, allOpportunities, categorizeOpp, the "all" sections, the list membership and metrics of renderOpportunityCard)',
+      'src/components/dashboards/opportunities/opportunityListCards.ts (buildLegacyListCards)',
+      'src/components/dashboards/opportunities/OpportunitiesDashboard.tsx (the legacy read path: techGeoOpportunities, the sections, the list membership and metrics of renderOpportunityCard)',
     ],
     note: 'Expected cards were produced by running the UI code itself over these cases, on the brand-aggregated production path. `metrics` are the figures the page shows: their label key and their value, printed with an identity number formatter. `thumbnail` is the image the page shows (`data.thumbnail`). Four differences are approved and applied by the test: a record in two lists yields two cards here, card mode keeps the first (X1); prerender figures are not in the index (X5); card mode returns a thumbnail only as the normalized href of an https URL without a user part, a valid RFC 3986 URI of at most 2048 characters (LLMO-8468); a prerender card whose suggestions have no URL is kept by card mode (the known edge). Regenerate with generate-card-rules-vectors.mjs in this directory when the UI rules change.',
   },

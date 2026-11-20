@@ -22,7 +22,8 @@ import { toCardFields } from '../../../src/support/opportunity-view/index-source
 /*
  * The expected cards in the fixture were produced by running the UI's own code (project-elmo-ui,
  * the SHA recorded in the fixture) over these cases: the helpers, the list code of
- * `useNewOpportunities` and the composition of `OpportunitiesDashboard`. A divergence of card mode
+ * `useNewOpportunities` and the page's legacy read path (`OpportunitiesDashboard` and
+ * `opportunityListCards`). A divergence of card mode
  * from the page is a failing test. `generate-card-rules-vectors.mjs` regenerates them.
  */
 const vectors = JSON.parse(readFileSync(new URL('../../fixtures/opportunity-view/card-rules-vectors.json', import.meta.url), 'utf8'));
