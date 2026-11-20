@@ -32,7 +32,7 @@ All three endpoints share the standard agentic traffic filters. See [Agentic Tra
 | `platform` | — | string | — | AI platform UI code (mapped to DB value — see [platform mapping](./agentic-traffic-api.md#platform-code-mapping)) |
 | `categoryName` | `category_name` | string | — | Filter by content category name |
 | `agentType` | `agent_type` | string | — | Filter by agent type |
-| `userAgent` | `user_agent` | string | — | Filter by user agent string |
+| `userAgent` | `user_agent` | string | — | Case-insensitive exact match on the canonical agent name, not a raw User-Agent string; values are not trimmed; maximum 512 characters (longer values return `400`, never an unfiltered response/export) |
 | `contentType` | `content_type` | string | — | Filter by content type |
 | `successRate` | `success_rate` | string | — | Filter by success-rate bucket |
 | `urlPathSearch` | `url_path_search` | string | — | Substring filter on `url_path` |
@@ -176,7 +176,11 @@ Checks status for the deterministic export ID returned by the POST endpoint. The
 
 Returns traffic grouped by `(pageType, agentType)`. Useful for understanding which agent types target which page types.
 
-> **Note:** `userAgent` / `user_agent` is not forwarded to this RPC — it groups by agent and filtering by a single user agent is not supported here.
+`userAgent` / `user_agent` filters input rows by a case-insensitive exact match on the canonical agent name before grouping. The dashboard table and its CSV export use this filtered breakdown, matching the KPI filters. In the tagged v5.221.2 source, this RPC delegates to `agentic_traffic_additive_filtered_rows`; its daily/weekly helpers compare `lower(user_agent) = lower(p_user_agent)`. The by-URL and movers RPCs also use lowercased equality, not substring matching.
+
+For this endpoint only, the API omits `p_user_agent` when `userAgent` / `user_agent` is absent or empty, preserving unfiltered requests against older RPC signatures. It does not trim filter values: whitespace-only values are forwarded literally and return an empty breakdown when no canonical name matches. Values longer than 512 characters return `400`. Neither case becomes an unfiltered request.
+
+**Deployment prerequisite:** Selected-agent breakdowns require a compatible `rpc_agentic_traffic_by_user_agent` signature accepting optional `p_user_agent text DEFAULT NULL` and applying the selected name before aggregation, as in [mysticat-data-service v5.221.2](https://github.com/Adobe-AEM-Sites/mysticat-data-service/blob/v5.221.2/db/schema.sql#L11275). Before enabling selected-agent breakdowns, the deployment owner records each target environment's RPC signature and filtered/unfiltered response evidence in the release/PR checklist. Evidence must cover omission of `p_user_agent` for unfiltered requests, both API aliases for a selected canonical name, and an unknown or whitespace-only name yielding an empty breakdown rather than unrelated agents. Controller stubs do not prove deployed RPC support; this remains an owner-run environment gate, not a claim that any environment is verified. Do not retry a filtered request without the selected filter if the RPC rejects it.
 
 **Additional parameters:**
 

@@ -20,6 +20,13 @@ version bumps do not trigger a rebuild, so it can show the previous release.
 to commit a rebuilt copy, so it can lag behind the spec; run `npm run docs:build` to
 regenerate it locally (see [Build documentation locally](#build-documentation-locally)).
 
+### Agentic Traffic platform filters
+
+See the [Agentic Traffic API reference](docs/llmo-brandalf-apis/agentic-traffic-api.md)
+for supported platform codes, comma-separated normalization and canonical agent
+filters. These filters select stored classifications; they do not authenticate
+bot requests or verify signatures.
+
 ### CloudFront Log Delivery
 
 CloudFront log delivery requires the S3 suffix `/{yyyy}/{MM}/{dd}/{HH}`.

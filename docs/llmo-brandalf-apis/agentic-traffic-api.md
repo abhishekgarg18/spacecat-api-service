@@ -31,12 +31,18 @@ All endpoints in this file share these query parameters.
 | `platform` | — | string | — | AI platform filter. Accepts UI codes — see platform mapping below. |
 | `categoryName` | `category_name` | string | — | Filter by content category name |
 | `agentType` | `agent_type` | string | — | Filter by agent type |
-| `userAgent` | `user_agent` | string | — | Filter by user agent string |
+| `userAgent` | `user_agent` | string | — | Case-insensitive exact match on the canonical agent name, not a raw User-Agent string; values are not trimmed; maximum 512 characters (longer values return `400`, never an unfiltered response) |
 | `contentType` | `content_type` | string | — | Filter by content type |
+
+Canonical-name matching is verified against [mysticat-data-service v5.221.2](https://github.com/Adobe-AEM-Sites/mysticat-data-service/blob/v5.221.2/db/schema.sql#L8718): the daily and weekly filtered-row helpers compare `lower(user_agent) = lower(p_user_agent)` before aggregation. Unknown names yield no matching input rows; whitespace-only names are literal filters, not requests for all agents.
+
+The site-scoped agentic-traffic wrapper validates both aliases on reads and POST bodies: null/absent values are allowed; any other non-string value or string longer than 512 characters returns `400` before data access or export work, even when the other alias contains a valid string. This shared guard also applies to handlers that do not consume the filter, such as weeks, has-data and export-status. Rejections log the handler and parameter name, not the supplied value. An empty string with no other selection remains an unfiltered request.
+
+When both aliases are valid, a nonempty `userAgent` takes precedence over `user_agent`. A null, absent or empty `userAgent` falls back to `user_agent`. Both aliases are validated before making that choice; whitespace is not trimmed.
 
 ### Platform Code Mapping
 
-The `platform` parameter accepts UI-friendly codes that are mapped to the values stored in the `agentic_traffic.platform` column before being sent to the database. Unknown codes and `all` resolve to `null` (no filter applied).
+The `platform` parameter accepts UI-friendly codes, individually or as a comma-separated list, that are mapped to the values stored in the `agentic_traffic.platform` column before being sent to the database. Unknown list members are discarded and recognized values are de-duplicated: `duckduckgo,unknown-code` still filters to DuckDuckGo. An unknown scalar, a list with no recognized members, or `all` anywhere in the selection disables platform filtering.
 
 | UI Code | DB Value |
 |---------|----------|
@@ -47,7 +53,16 @@ The `platform` parameter accepts UI-friendly codes that are mapped to the values
 | `perplexity` | `Perplexity` |
 | `gemini` | `Gemini` |
 | `google` | `Google` |
+| `google-ai-mode` | `Google AI Mode` |
+| `copilot` | `Copilot` |
+| `githubcopilot` | `GitHub Copilot` |
 | `amazon` | `Amazon` |
+| `duckduckgo` | `DuckDuckGo` |
+| `xai` | `xAI` |
+| `parallel` | `Parallel.ai` |
+| `manus` | `Manus` |
+| `keenable` | `Keenable.ai` |
+| `meta-ai` | `Meta` |
 
 > **Note:** Before this mapping was added, raw UI codes (e.g. `openai`) were forwarded to the DB verbatim and never matched any rows. Always pass a recognised UI code or omit the parameter entirely.
 

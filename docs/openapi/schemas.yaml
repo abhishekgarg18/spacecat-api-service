@@ -11903,6 +11903,7 @@ AgenticTrafficUrlsExportRequest:
       example: 'Chatbots'
     userAgent:
       type: string
+      maxLength: 512
       example: 'ChatGPT-User'
     contentType:
       type: string

@@ -259,6 +259,90 @@ describe('llmo-agentic-traffic', () => {
     });
   });
 
+  describe('canonical agent filter validation', () => {
+    const urls = [{ host: 'www.example.com', urlPath: '/a' }];
+    [
+      createAgenticTrafficKpisHandler,
+      createAgenticTrafficByUserAgentHandler,
+      createAgenticTrafficUrlsExportHandler,
+      createAgenticTrafficHitsByUrlsHandler,
+    ].forEach((createHandler) => {
+      ['userAgent', 'user_agent'].forEach((parameter) => {
+        it(`${createHandler.name} rejects oversized ${parameter} without querying or exporting`, async () => {
+          const ctx = makeExportContext({ data: { urls, [parameter]: 'a'.repeat(513) } });
+          const res = await createHandler(stubbedValidateAccess)(ctx);
+          expect(res.status).to.equal(400);
+          expect(ctx.dataAccess.Site.postgrestService.rpc).to.not.have.been.called;
+          expect(ctx.s3.s3Client.send).to.not.have.been.called;
+          expect(ctx.sqs.sendMessage).to.not.have.been.called;
+        });
+
+        [
+          ['an array', ['DuckAssistBot']],
+          ['an object', { agent: 'DuckAssistBot' }],
+          ['a boolean', false],
+          ['a number', 0],
+        ].forEach(([type, value]) => {
+          it(`${createHandler.name} rejects ${parameter} as ${type} without querying or exporting`, async () => {
+            const ctx = makeExportContext({ data: { urls, [parameter]: value } });
+            const res = await createHandler(stubbedValidateAccess)(ctx);
+            expect(res.status).to.equal(400);
+            expect(ctx.dataAccess.Site.postgrestService.rpc).to.not.have.been.called;
+            expect(ctx.s3.s3Client.send).to.not.have.been.called;
+            expect(ctx.sqs.sendMessage).to.not.have.been.called;
+          });
+        });
+      });
+
+      [
+        ['oversized', 'a'.repeat(513)],
+        ['non-string', false],
+      ].forEach(([type, value]) => {
+        ['userAgent', 'user_agent'].forEach((parameter) => {
+          it(`${createHandler.name} rejects ${type} ${parameter} despite a valid other alias`, async () => {
+            const ctx = makeExportContext({
+              data: {
+                urls,
+                userAgent: 'DuckAssistBot',
+                user_agent: 'DuckAssistBot',
+                [parameter]: value,
+              },
+            });
+            const res = await createHandler(stubbedValidateAccess)(ctx);
+            expect(res.status).to.equal(400);
+            expect((await res.json()).message).to.include(parameter);
+            expect(stubbedValidateAccess).to.not.have.been.called;
+            expect(ctx.dataAccess.Site.postgrestService.rpc).to.not.have.been.called;
+            expect(ctx.s3.s3Client.send).to.not.have.been.called;
+            expect(ctx.sqs.sendMessage).to.not.have.been.called;
+          });
+        });
+      });
+    });
+
+    it('does not log the submitted canonical-agent value when rejecting it', async () => {
+      const marker = 'private-agent-value-marker';
+      const ctx = makeContext({ data: { userAgent: marker.repeat(24) } });
+      const res = await createAgenticTrafficByUserAgentHandler(stubbedValidateAccess)(ctx);
+      expect(res.status).to.equal(400);
+      const logged = JSON.stringify(ctx.log.info.getCalls().map((call) => call.args));
+      expect(logged).to.include('userAgent');
+      expect(logged).to.not.include(marker);
+    });
+
+    ['userAgent', 'user_agent'].forEach((parameter) => {
+      it(`preserves a 512-character ${parameter} as a literal filter`, async () => {
+        const userAgent = 'a'.repeat(512);
+        const client = createMockClient();
+        const ctx = makeContext({ client, data: { [parameter]: userAgent } });
+        const res = await createAgenticTrafficByUserAgentHandler(stubbedValidateAccess)(ctx);
+        expect(res.status).to.equal(200);
+        expect(client.rpc.firstCall.args[1].p_user_agent).to.equal(userAgent);
+        expect(await res.json()).to.deep.equal([]);
+      });
+    });
+  });
+
   // ── Shared: Access control ─────────────────────────────────────────────────
 
   describe('access control', () => {
@@ -317,6 +401,8 @@ describe('llmo-agentic-traffic', () => {
       ['copilot', 'Copilot'],
       ['githubcopilot', 'GitHub Copilot'],
       ['amazon', 'Amazon'],
+      ['duckduckgo', 'DuckDuckGo'],
+      ['xai', 'xAI'],
       ['parallel', 'Parallel.ai'],
       ['manus', 'Manus'],
       ['keenable', 'Keenable.ai'],
@@ -356,6 +442,17 @@ describe('llmo-agentic-traffic', () => {
       expect(client.rpc).to.have.been.calledWithMatch('rpc_agentic_traffic_kpis', {
         p_platform: null,
         p_platforms: ['Copilot', 'GitHub Copilot'],
+      });
+    });
+
+    it('filters a mixed DuckDuckGo, Amazon and xAI selection without falling open', async () => {
+      const client = createMockClient({ rpc_agentic_traffic_kpis: { data: [], error: null } });
+      const ctx = makeContext({ client, data: { platform: 'duckduckgo,amazon,xai,duckduckgo,unknown-code' } });
+      const response = await createAgenticTrafficKpisHandler(stubbedValidateAccess)(ctx);
+      expect(response.status).to.equal(200);
+      expect(client.rpc).to.have.been.calledWithMatch('rpc_agentic_traffic_kpis', {
+        p_platform: null,
+        p_platforms: ['DuckDuckGo', 'Amazon', 'xAI'],
       });
     });
 
@@ -977,27 +1074,80 @@ describe('llmo-agentic-traffic', () => {
   // ── By User Agent ──────────────────────────────────────────────────────────
 
   describe('createAgenticTrafficByUserAgentHandler', () => {
-    it('returns user agent data with camelCase fields', async () => {
-      const client = createMockClient({
-        rpc_agentic_traffic_by_user_agent: {
-          data: [{
-            page_type: 'article',
-            agent_type: 'Chatbots',
-            unique_agents: 5,
-            unique_agent_names: ['ChatGPT-User', 'GPTBot'],
-            total_hits: 200,
-          }],
-          error: null,
-        },
+    [
+      ['omitted', {}, undefined],
+      ['null userAgent', { userAgent: null }, undefined],
+      ['null user_agent', { user_agent: null }, undefined],
+      ['empty userAgent', { userAgent: '' }, undefined],
+      ['empty user_agent', { user_agent: '' }, undefined],
+      ['whitespace userAgent', { userAgent: '   ' }, '   '],
+      ['whitespace user_agent', { user_agent: '   ' }, '   '],
+    ].forEach(([name, data, expectedUserAgent]) => {
+      it(`omits or forwards the optional RPC filter without broadening the response when ${name}`, async () => {
+        const client = { rpc: sandbox.stub().resolves({ data: [], error: null }) };
+        client.rpc.withArgs('rpc_agentic_traffic_by_user_agent', sinon.match.has('p_user_agent'))
+          .resolves({ data: null, error: { message: 'PGRST202: unsupported p_user_agent parameter' } });
+        client.rpc.withArgs('rpc_agentic_traffic_by_user_agent', sinon.match((params) => !Object.hasOwn(params, 'p_user_agent')))
+          .resolves({
+            data: [{
+              page_type: 'article',
+              agent_type: 'Chatbots',
+              unique_agents: 5,
+              unique_agent_names: ['ChatGPT-User', 'GPTBot'],
+              total_hits: 200,
+            }],
+            error: null,
+          });
+        if (expectedUserAgent !== undefined) {
+          // Override the unsupported-parameter matcher above for this exact literal filter.
+          client.rpc.withArgs('rpc_agentic_traffic_by_user_agent', sinon.match.has('p_user_agent', expectedUserAgent))
+            .resolves({ data: [], error: null });
+        }
+        const ctx = makeContext({ client, data });
+        const handler = createAgenticTrafficByUserAgentHandler(stubbedValidateAccess);
+        const res = await handler(ctx);
+        expect(res.status).to.equal(200);
+        expect(client.rpc).to.have.been.calledOnce;
+        const params = client.rpc.firstCall.args[1];
+        expect(Object.hasOwn(params, 'p_user_agent')).to.equal(expectedUserAgent !== undefined);
+        if (expectedUserAgent !== undefined) {
+          expect(params.p_user_agent).to.equal(expectedUserAgent);
+        }
+        expect(await res.json()).to.deep.equal(expectedUserAgent !== undefined ? [] : [{
+          pageType: 'article',
+          agentType: 'Chatbots',
+          uniqueAgents: 5,
+          uniqueAgentNames: ['ChatGPT-User', 'GPTBot'],
+          totalHits: 200,
+        }]);
       });
-      const ctx = makeContext({ client });
-      const handler = createAgenticTrafficByUserAgentHandler(stubbedValidateAccess);
-      const res = await handler(ctx);
-      const body = await res.json();
-      expect(body[0].pageType).to.equal('article');
-      expect(body[0].agentType).to.equal('Chatbots');
-      expect(body[0].uniqueAgents).to.equal(5);
-      expect(body[0].uniqueAgentNames).to.deep.equal(['ChatGPT-User', 'GPTBot']);
+    });
+
+    ['userAgent', 'user_agent'].forEach((parameter) => {
+      it(`does not retry unfiltered when selected ${parameter} is unsupported by the RPC`, async () => {
+        const client = {
+          rpc: sandbox.stub().resolves({
+            data: [{
+              page_type: 'article',
+              agent_type: 'Chatbots',
+              unique_agents: 2,
+              unique_agent_names: ['ChatGPT-User', 'GPTBot'],
+              total_hits: 200,
+            }],
+            error: null,
+          }),
+        };
+        client.rpc.withArgs('rpc_agentic_traffic_by_user_agent', sinon.match.has('p_user_agent'))
+          .resolves({
+            data: null,
+            error: { code: 'PGRST202', message: 'unsupported p_user_agent parameter' },
+          });
+        const ctx = makeContext({ client, data: { [parameter]: 'GPTBot' } });
+        const res = await createAgenticTrafficByUserAgentHandler(stubbedValidateAccess)(ctx);
+        expect(res.status).to.equal(500);
+        expect(client.rpc).to.have.been.calledOnce;
+        expect(client.rpc.firstCall.args[1].p_user_agent).to.equal('GPTBot');
+      });
     });
 
     it('handles null row fields with safe defaults', async () => {
@@ -1024,15 +1174,46 @@ describe('llmo-agentic-traffic', () => {
       expect(body[0].uniqueAgentNames).to.deep.equal([]);
     });
 
-    it('does not include p_user_agent in the RPC call', async () => {
-      const client = createMockClient({
-        rpc_agentic_traffic_by_user_agent: { data: [], error: null },
+    ['userAgent', 'user_agent'].forEach((parameter) => {
+      it(`filters the breakdown by ${parameter} together with platform and sorting`, async () => {
+        const userAgent = 'Amazon AgentCore Browser';
+        const client = { rpc: sandbox.stub().resolves({ data: [], error: null }) };
+        client.rpc.withArgs('rpc_agentic_traffic_by_user_agent', sinon.match({
+          p_user_agent: userAgent,
+          p_platform: 'Amazon',
+          p_sort_by: 'unique_agents',
+          p_sort_order: 'asc',
+        })).resolves({
+          data: [{
+            page_type: 'Other',
+            agent_type: 'Action agents',
+            unique_agents: 1,
+            unique_agent_names: [userAgent],
+            total_hits: 41,
+          }],
+          error: null,
+        });
+        const ctx = makeContext({
+          client,
+          data: {
+            [parameter]: userAgent,
+            platform: 'amazon',
+            sortBy: 'unique_agents',
+            sortOrder: 'asc',
+          },
+        });
+        const handler = createAgenticTrafficByUserAgentHandler(stubbedValidateAccess);
+        const res = await handler(ctx);
+        expect(res.status).to.equal(200);
+        expect(client.rpc).to.have.been.calledOnce;
+        expect(await res.json()).to.deep.equal([{
+          pageType: 'Other',
+          agentType: 'Action agents',
+          uniqueAgents: 1,
+          uniqueAgentNames: [userAgent],
+          totalHits: 41,
+        }]);
       });
-      const ctx = makeContext({ client, data: { startDate: '2026-01-01', endDate: '2026-01-28', userAgent: 'GPTBot' } });
-      const handler = createAgenticTrafficByUserAgentHandler(stubbedValidateAccess);
-      await handler(ctx);
-      const rpcCallArgs = client.rpc.firstCall.args[1];
-      expect(rpcCallArgs).to.not.have.property('p_user_agent');
     });
 
     it('falls back to desc for an invalid sort order', async () => {
@@ -1537,15 +1718,15 @@ describe('llmo-agentic-traffic', () => {
       expect(ctx.sqs.sendMessage).to.have.been.calledOnce;
     });
 
-    it('drops non-string filter values instead of forwarding them', async () => {
+    it('drops non-string URL-path searches instead of forwarding them', async () => {
       const ctx = makeExportContext({
-        data: { urlPathSearch: { $ne: null }, userAgent: ['a', 'b'] },
+        data: { urlPathSearch: { $ne: null } },
       });
       const handler = createAgenticTrafficUrlsExportHandler(stubbedValidateAccess);
-      await handler(ctx);
+      const res = await handler(ctx);
+      expect(res.status).to.equal(202);
       const { filters } = ctx.sqs.sendMessage.firstCall.args[1].data;
       expect(filters.urlPathSearch).to.equal(null);
-      expect(filters.userAgent).to.equal(null);
     });
 
     it('queues an export job with mapped filters when no cached CSV exists', async () => {

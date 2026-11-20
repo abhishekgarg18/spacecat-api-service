@@ -5524,7 +5524,7 @@ llmo-agentic-traffic-kpis:
       - { name: platform, in: query, schema: { type: string } }
       - { name: categoryName, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
-      - { name: userAgent, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
     responses:
       '200':
@@ -5560,7 +5560,7 @@ llmo-agentic-traffic-kpis-trend:
       - { name: platform, in: query, schema: { type: string } }
       - { name: categoryName, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
-      - { name: userAgent, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
       - $ref: './parameters.yaml#/agentTypes'
       - name: interval
@@ -5602,7 +5602,7 @@ llmo-agentic-traffic-by-region:
       - { name: platform, in: query, schema: { type: string } }
       - { name: categoryName, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
-      - { name: userAgent, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
     responses:
       '200':
@@ -5635,7 +5635,7 @@ llmo-agentic-traffic-by-category:
       - { name: endDate, in: query, schema: { type: string, format: date } }
       - { name: platform, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
-      - { name: userAgent, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
     responses:
       '200':
@@ -5669,7 +5669,7 @@ llmo-agentic-traffic-by-page-type:
       - { name: platform, in: query, schema: { type: string } }
       - { name: categoryName, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
-      - { name: userAgent, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
     responses:
       '200':
@@ -5703,7 +5703,7 @@ llmo-agentic-traffic-by-status:
       - { name: platform, in: query, schema: { type: string } }
       - { name: categoryName, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
-      - { name: userAgent, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
     responses:
       '200':
@@ -5731,7 +5731,7 @@ llmo-agentic-traffic-by-user-agent:
     summary: Agentic traffic grouped by page type and agent type
     description: |
       Queries `rpc_agentic_traffic_by_user_agent`. Powers the User Agent Analysis table.
-      Note: `userAgent` filter is not supported by this RPC.
+      The `userAgent` filter (alias `user_agent`) restricts the breakdown to the selected canonical agent.
     operationId: getAgenticTrafficByUserAgent
     parameters:
       - { name: startDate, in: query, schema: { type: string, format: date } }
@@ -5739,6 +5739,7 @@ llmo-agentic-traffic-by-user-agent:
       - { name: platform, in: query, schema: { type: string } }
       - { name: categoryName, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, description: 'Canonical agent name (case-insensitive exact match); alias user_agent. Values are not trimmed. Absent or empty values omit the filter; unknown or whitespace-only names return an empty breakdown when no canonical name matches. Values longer than 512 characters return 400.', schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
       - name: sortBy
         in: query
@@ -5800,7 +5801,7 @@ llmo-agentic-traffic-by-url:
       - { name: platform, in: query, schema: { type: string } }
       - { name: categoryName, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
-      - { name: userAgent, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
       - $ref: './parameters.yaml#/agentTypes'
       - name: pageSize
@@ -5901,7 +5902,7 @@ llmo-agentic-traffic-hits-by-urls:
               agentTypes:
                 type: array
                 items: { type: string }
-              userAgent: { type: string }
+              userAgent: { type: string, maxLength: 512 }
           example:
             urls:
               - { host: 'www.example.com', urlPath: '/products/widget' }
@@ -6055,7 +6056,7 @@ llmo-agentic-traffic-filter-dimensions:
       - { name: platform, in: query, schema: { type: string } }
       - { name: categoryName, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
-      - { name: userAgent, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
     responses:
       '200':
@@ -6869,7 +6870,7 @@ llmo-agentic-traffic-movers:
       - { name: platform, in: query, schema: { type: string } }
       - { name: categoryName, in: query, schema: { type: string } }
       - { name: agentType, in: query, schema: { type: string } }
-      - { name: userAgent, in: query, schema: { type: string } }
+      - { name: userAgent, in: query, schema: { type: string, maxLength: 512 } }
       - { name: contentType, in: query, schema: { type: string } }
       - name: limit
         in: query

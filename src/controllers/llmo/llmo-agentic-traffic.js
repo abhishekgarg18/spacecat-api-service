@@ -78,6 +78,8 @@ const PLATFORM_CODE_TO_DB = {
   copilot: 'Copilot',
   githubcopilot: 'GitHub Copilot',
   amazon: 'Amazon',
+  duckduckgo: 'DuckDuckGo',
+  xai: 'xAI',
   parallel: 'Parallel.ai',
   manus: 'Manus',
   keenable: 'Keenable.ai',
@@ -143,13 +145,13 @@ function defaultDateRange() {
 // Filter values feed the exportId hash + SQS message — coerce non-strings to null
 // and cap length to keep messages under SQS's 256 KiB limit.
 const FILTER_STRING_MAX = 512;
+const USER_AGENT_FILTER_KEYS = ['userAgent', 'user_agent'];
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function sanitizeFilterString(value) {
   if (typeof value !== 'string') {
     return null;
   }
-  /* c8 ignore next 3 -- empty/oversized length hygiene; not security-critical */
   if (value.length === 0 || value.length > FILTER_STRING_MAX) {
     return null;
   }
@@ -491,6 +493,21 @@ async function withAgenticTrafficAuth(context, getSiteAndValidateAccess, handler
     return badRequest(rangeError);
   }
 
+  // Validate both aliases before parsing can discard invalid selected-agent values.
+  for (const key of USER_AGENT_FILTER_KEYS) {
+    const userAgent = context.data?.[key];
+    if (userAgent != null && typeof userAgent !== 'string') {
+      const error = `${key} must be a string`;
+      log.info(`Agentic traffic ${handlerName} rejected (canonical-agent filter): ${error}`);
+      return badRequest(error);
+    }
+    if (typeof userAgent === 'string' && userAgent.length > FILTER_STRING_MAX) {
+      const error = `${key} must not exceed ${FILTER_STRING_MAX} characters`;
+      log.info(`Agentic traffic ${handlerName} rejected (canonical-agent filter): ${error}`);
+      return badRequest(error);
+    }
+  }
+
   const { siteId } = context.params;
 
   let siteContext;
@@ -713,7 +730,7 @@ export function createAgenticTrafficByStatusHandler(getSiteAndValidateAccess) {
 
 /**
  * POST /rpc/rpc_agentic_traffic_by_user_agent
- * Returns: [{ page_type, agent_type, unique_agents, total_hits }]
+ * Returns: [{ page_type, agent_type, unique_agents, unique_agent_names, total_hits }]
  */
 export function createAgenticTrafficByUserAgentHandler(getSiteAndValidateAccess) {
   return async function getAgenticTrafficByUserAgent(context) {
@@ -733,8 +750,10 @@ export function createAgenticTrafficByUserAgentHandler(getSiteAndValidateAccess)
           p_sort_by: sortBy,
           p_sort_order: sortOrder,
         };
-        // by_user_agent does not accept p_user_agent — remove it
-        delete rpcParams.p_user_agent;
+        // Remove this omission once all targets run v5.221.2+ and their RPC caches are verified.
+        if (!parsed.userAgent) {
+          delete rpcParams.p_user_agent;
+        }
 
         const { data, error } = await client.rpc('rpc_agentic_traffic_by_user_agent', rpcParams);
         if (error) {

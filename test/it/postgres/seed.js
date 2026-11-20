@@ -52,6 +52,7 @@ import {
   facsListReadsViewSuggestions,
 } from './seed-data/facs-list-reads.js';
 import { sites } from './seed-data/sites.js';
+import { agenticTrafficDaily, agenticTrafficWeekly } from './seed-data/agentic-traffic-by-user-agent.js';
 import { audits } from './seed-data/audits.js';
 import { opportunities } from './seed-data/opportunities.js';
 import { opportunityUrls } from './seed-data/opportunity-urls.js';
@@ -173,6 +174,28 @@ async function insertRows(table, rows, { asWriter = false } = {}) {
   }
 }
 
+export function seedAgenticTrafficByUserAgentFixture() {
+  // Serving tables are not writable by the HTTP writer. Seed only the disposable IT DB
+  // through its existing owner connection; do not broaden application-role grants.
+  const statements = [
+    'SELECT * FROM wrpc_create_agentic_traffic_daily_partition(2026, 11);',
+    "SELECT * FROM wrpc_create_agentic_traffic_weekly_partition('2026-11-02'::date);",
+    ...[
+      ['agentic_traffic_daily', 'traffic_date', agenticTrafficDaily],
+      ['agentic_traffic_weekly', 'week_start', agenticTrafficWeekly],
+    ].map(([table, dateColumn, rows]) => {
+      const columns = `site_id, ${dateColumn}, host, platform, agent_type, user_agent, http_status, url_path, page_type, hits`;
+      const json = JSON.stringify(rows).replaceAll("'", "''");
+      return `INSERT INTO public.${table} (${columns}) SELECT ${columns}`
+        + ` FROM jsonb_populate_recordset(NULL::public.${table}, '${json}'::jsonb);`;
+    }),
+  ];
+  execFileSync('docker', [
+    'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres', '-d', POSTGRES_DB,
+    '-v', 'ON_ERROR_STOP=1', '-c', statements.join(' '),
+  ], { stdio: 'pipe', timeout: 10_000 });
+}
+
 export async function seedScrapeJobAgeFixture() {
   const { jobs, urls } = scrapeJobAgeFixture();
   await insertRows('scrape_jobs', jobs);
@@ -233,6 +256,7 @@ const CLEAR_SQL = 'DELETE FROM access_grant_logs;'
     + 'DELETE FROM semantic_query_embedding;'
     + 'DELETE FROM suggestion_grants;'
     + 'DELETE FROM agentic_traffic_weekly;'
+    + 'DELETE FROM agentic_traffic_daily;'
     + 'DELETE FROM agentic_traffic;'
     + 'DELETE FROM brand_context;'
     + "DO 'BEGIN IF to_regclass(''public.brand_context_profiles'') IS NOT NULL THEN "

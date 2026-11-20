@@ -6,8 +6,9 @@ Tests run against **PostgreSQL** via PostgREST (Docker Compose), using `@adobe-a
 
 ## Primary-site admission (LLMO-8301)
 
-The ordinary Compose stack pins `mysticat-data-service:v5.219.0`, which supplies
-`wrpc_admit_brand_primary_binding` and `wrpc_write_brand_primary_binding`.
+The ordinary Compose stack pins `mysticat-data-service:v5.221.2`, which supplies
+`wrpc_admit_brand_primary_binding`, `wrpc_write_brand_primary_binding` and the optional
+`p_user_agent` argument on `rpc_agentic_traffic_by_user_agent`.
 The sites/brands suites cover rollout-disabled `409 shared_sites_not_enabled`,
 unqualified `503 shared_site_qualification_unavailable`, accepted qualified
 sharing, and final-write refusal after a pinned qualification is revoked or
@@ -98,7 +99,7 @@ npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres
 ### Running against a local data-service image
 
 `docker-compose.yml`'s `data-service` image defaults to the pinned ECR tag
-(`682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.219.0`) via
+(`682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.221.2`) via
 `${IT_DATA_SERVICE_IMAGE:-<that tag>}` — unset, nothing changes. Set `IT_DATA_SERVICE_IMAGE`
 to run the suite against a different data-service image instead, e.g. one built locally from a
 reviewed-but-not-yet-released migration in a `mysticat-data-service` checkout:
@@ -127,6 +128,26 @@ Tag the local build something that cannot be mistaken for a released version (e.
 `v5.195.0` reference itself; Compose's default pull-if-missing-locally behavior would then use
 the local image silently, shadowing the real released version for anyone else reusing that tag
 on the same Docker host.
+
+### Selected-agent breakdown
+
+`agentic-traffic-by-user-agent.test.js` runs the real authenticated API and PostgREST
+RPC against two canonical agents in the same aggregation group, plus another site's
+traffic. It checks daily-edge and completed-week serving rows, both filter aliases,
+case-insensitive exact matching before aggregation, empty/unmatched/whitespace
+values, platform intersection, oversized-filter rejection and tenant isolation.
+The daily and weekly fixtures are cleared by the ordinary reset boundary.
+Serving-table setup uses the disposable database's existing owner SQL connection,
+not HTTP writer INSERT permissions; application-role grants remain unchanged.
+
+```sh
+npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres/agentic-traffic-by-user-agent.test.js
+```
+
+Use the isolated stack settings above. Missing RPC signatures or serving tables
+must fail the test, not skip it or substitute stubbed responses. This local/CI
+contract gate does not establish deployed environments' current schema caches;
+the deployment-owner compatibility receipt remains required.
 
 ## Directory Structure
 
@@ -531,7 +552,7 @@ ECR login tokens expire after 12 hours. Re-run the command if you see `pull acce
 [Data-service PR #181](https://github.com/Adobe-AEM-Sites/mysticat-data-service/pull/181)
 merged as `76ef80585d51ccc03f9b4c19a16d18ea3e3fcf9c` and is included in
 [v5.207.0](https://github.com/Adobe-AEM-Sites/mysticat-data-service/releases/tag/v5.207.0),
-published on 2026-11-16. The default Compose pin (v5.219.0) includes it.
+published on 2026-11-16. The default Compose pin includes it.
 Read-only inspection of the dev ECR registry verified `v5.207.0` at digest
 `sha256:530d25165b6fcc7b0f740de0696624dad4c7fdb962db277ed9b1bc472b1c42bc`.
 Run the unchanged persistence suite against this published schema; do not copy
