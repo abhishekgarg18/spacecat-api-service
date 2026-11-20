@@ -1,0 +1,29 @@
+# Part of LLMO-9629. Detached path-items; LLMO-9647 owns aggregate wiring.
+# References preserve the published schemas/conditions without copying them.
+# Flag-history HTTP is deliberately absent pending its generation-selector decision.
+catalog:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags
+definition:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1flag~1{name}
+prefixes:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1prefixes
+prefix-policy:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1prefixes~1{prefix}
+prefix-impact:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1prefixes~1{prefix}~1impact
+groups:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1groups
+group:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1groups~1{groupId}
+members:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1groups~1{groupId}~1members
+group-history:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1groups~1{groupId}~1history
+organization-member:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1groups~1{groupId}~1members~1organizations~1{organizationId}
+brand-member:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1groups~1{groupId}~1members~1organizations~1{organizationId}~1brands~1{brandId}
+assignments:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1assignments
+flag-assignments:
+  $ref: ./feature-flag-service.yaml#/paths/~1feature-flags~1flag~1{name}~1assignments

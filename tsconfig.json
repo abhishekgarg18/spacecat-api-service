@@ -21,6 +21,13 @@
     "types": ["node"]
   },
   "include": [
+    "src/controllers/feature-flag-service/http.js",
+    "src/controllers/feature-flag-service/definitions.js",
+    "src/controllers/feature-flag-service/prefixes.js",
+    "src/controllers/feature-flag-service/groups.js",
+    "src/controllers/feature-flag-service/inventory.js",
+    "src/controllers/feature-flag-service/history.js",
+    "src/feature-flag-service/routes/management.js",
     "src/controllers/feature-flag-service/evaluation.js",
     "src/feature-flag-service/routes/evaluation.js",
     "src/feature-flag-service/usage/recorder.js",
