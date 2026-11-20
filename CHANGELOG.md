@@ -1,3 +1,10 @@
+# [1.986.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.985.0...v1.986.0) (2026-11-20)
+
+
+### Features
+
+* **serenity:** report starter-generation status on markets (LLMO-10093) ([#573](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/573)) ([3e58851](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3e588516f3bb6d4044879b0df43c7ea137bad41d)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.985.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.984.0...v1.985.0) (2026-11-20)
 
 
