@@ -1,3 +1,10 @@
+## [1.988.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.988.1...v1.988.2) (2026-11-20)
+
+
+### Bug Fixes
+
+* **ai-visibility:** use host as self-competitor for subfolder targets (LLMO-9773) ([#469](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/469)) ([e8112cb](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e8112cb0f6f3e8ec66b5a5b517e9fe6bb918801c)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.988.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.988.0...v1.988.1) (2026-11-20)
 
 
