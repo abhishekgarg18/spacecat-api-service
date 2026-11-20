@@ -107,9 +107,6 @@ export const INTERNAL_ROUTES = [
   'POST /slack/events',
   'POST /slack/channels/invite-by-user-id',
 
-  // Agentic traffic export trigger; UI only, not yet required by S2S
-  'POST /sites/:siteId/agentic-traffic/urls/export',
-
   // LLMO operations not exposed to S2S - onboard, offboard, edge config, brand claims, etc.
   'POST /llmo/onboard',
   'POST /v2/orgs/:spaceCatId/llmo/onboard-site',
@@ -711,6 +708,9 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/agentic-traffic/filter-dimensions': 'site:read',
   'GET /sites/:siteId/agentic-traffic/weeks': 'site:read',
   'GET /sites/:siteId/agentic-traffic/movers': 'site:read',
+  // Export trigger: enqueues a CSV export of the same rows the by-url read returns, so S2S
+  // consumers poll it with the GET below under the same capability.
+  'POST /sites/:siteId/agentic-traffic/urls/export': 'site:read',
   'GET /sites/:siteId/agentic-traffic/urls/export/:exportId': 'site:read',
 
   // Referral traffic PG dashboard reads (site-scoped)

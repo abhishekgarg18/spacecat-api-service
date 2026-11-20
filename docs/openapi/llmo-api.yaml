@@ -5972,6 +5972,10 @@ llmo-agentic-traffic-urls-export:
           status=processing and a fresh job is enqueued. POST always
           retries on failure; querying the prior failure detail is the
           GET status endpoint's job.
+
+      Requires `site:read`, including for S2S consumers; poll the GET status
+      endpoint with the returned `exportId`. Site/organization access and LLMO
+      entitlement checks still apply.
     operationId: exportAgenticTrafficUrls
     requestBody:
       required: false

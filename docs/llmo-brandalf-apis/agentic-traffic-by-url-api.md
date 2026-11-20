@@ -288,6 +288,7 @@ The response contains up to `2 × limit` items — `limit` entries with `directi
 
 - Requires LLMO product access for the site's organization (`hasLlmoOrganizationAccess`)
 - Routes are listed in `REQUIRED_CAPABILITIES`
+- S2S consumers need `site:read` for all endpoints on this page, including the export trigger (`POST .../urls/export`) and its status poll (`GET .../urls/export/:exportId`)
 
 ---
 
