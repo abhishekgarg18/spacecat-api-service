@@ -73,8 +73,8 @@ const HAS_DATA_TABLES = [
   'referral_traffic_adobe_analytics',
   'referral_traffic_cja',
   'referral_traffic_ga4',
-  'referral_traffic_optel',
   'referral_traffic_cdn',
+  'referral_traffic_optel',
 ];
 
 /**
@@ -1314,7 +1314,7 @@ describe('llmo-referral-traffic', () => {
       expect(body.activeSource).to.equal('cdn');
     });
 
-    it('returns availableSources:["optel","cdn"] (optel before cdn) when both Traffic Insights sources have records', async () => {
+    it('returns availableSources:["cdn","optel"] (cdn before optel) when both Traffic Insights sources have records', async () => {
       const client = makeHasDataChainClient(sandbox, {
         referral_traffic_optel: { data: [ROW], error: null },
         referral_traffic_cdn: { data: [ROW], error: null },
@@ -1325,8 +1325,8 @@ describe('llmo-referral-traffic', () => {
       expect(res.status).to.equal(200);
       const body = await res.json();
       expect(body.hasData).to.equal(true);
-      expect(body.availableSources).to.deep.equal(['optel', 'cdn']);
-      expect(body.activeSource).to.equal('optel');
+      expect(body.availableSources).to.deep.equal(['cdn', 'optel']);
+      expect(body.activeSource).to.equal('cdn');
     });
 
     it('returns hasData:true and availableSources:["adobe_analytics"] when only adobe_analytics has records', async () => {
@@ -1356,7 +1356,7 @@ describe('llmo-referral-traffic', () => {
       expect(body.activeSource).to.equal('adobe_analytics');
     });
 
-    it('preserves full priority order (adobe_analytics > cja > ga4 > optel > cdn) when all sources have records', async () => {
+    it('preserves full priority order (adobe_analytics > cja > ga4 > cdn > optel) when all sources have records', async () => {
       const client = makeHasDataChainClient(
         sandbox,
         Object.fromEntries(HAS_DATA_TABLES.map((t) => [t, { data: [ROW], error: null }])),
@@ -1365,7 +1365,7 @@ describe('llmo-referral-traffic', () => {
         makeContext({ client }),
       );
       const body = await res.json();
-      expect(body.availableSources).to.deep.equal(['adobe_analytics', 'cja', 'ga4', 'optel', 'cdn']);
+      expect(body.availableSources).to.deep.equal(['adobe_analytics', 'cja', 'ga4', 'cdn', 'optel']);
       expect(body.activeSource).to.equal('adobe_analytics');
     });
 
@@ -1598,26 +1598,6 @@ describe('llmo-referral-traffic', () => {
         });
       });
 
-      it('falls back to fresh CDN when OpTel is only historical', async () => {
-        const { body } = await probe({
-          referral_traffic_optel: [row('2026-08-03')],
-          referral_traffic_cdn: [row('2026-10-30')],
-        });
-        expect(body).to.deep.equal({
-          hasData: true, availableSources: ['cdn', 'optel'], activeSource: 'cdn',
-        });
-      });
-
-      it('prefers fresh OpTel over fresh CDN', async () => {
-        const { body } = await probe({
-          referral_traffic_optel: [row('2026-10-29')],
-          referral_traffic_cdn: [row('2026-10-30')],
-        });
-        expect(body).to.deep.equal({
-          hasData: true, availableSources: ['optel', 'cdn'], activeSource: 'optel',
-        });
-      });
-
       it('keeps stale sources in priority order when no sources are recent', async () => {
         const { body } = await probe({
           referral_traffic_adobe_analytics: [row('2026-08-03')],
@@ -1648,7 +1628,7 @@ describe('llmo-referral-traffic', () => {
         });
         expect(body).to.deep.equal({
           hasData: true,
-          availableSources: ['cja', 'optel', 'cdn', 'adobe_analytics', 'ga4'],
+          availableSources: ['cja', 'cdn', 'optel', 'adobe_analytics', 'ga4'],
           activeSource: 'cja',
         });
       });

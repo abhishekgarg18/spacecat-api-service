@@ -908,17 +908,14 @@ export function createReferralTrafficBusinessImpactHandler(getSiteAndValidateAcc
  * All referral sources probed by has-data, in resolution-priority order.
  *
  * Business Impact sources (adobe_analytics, cja, ga4) rank ABOVE the Traffic
- * Insights sources (optel, cdn) within each recency tier. Between the two
- * Traffic Insights sources, optel ranks above cdn, so cdn is the default only
- * when optel has no row in the same tier (e.g. cdn is recent and optel is
- * historical-only or absent). availableSources lists recent sources first,
- * then historical-only sources, in this order.
+ * Insights sources (cdn, optel) within each recency tier. availableSources
+ * lists recent sources first, then historical-only sources, in this order.
  *
  * NOTE: this list is intentionally broader than the Traffic Insights tab
  * (optel/cdn). Consumers that only care about Traffic Insights must filter
  * availableSources down to those two sources themselves.
  */
-export const REFERRAL_HAS_DATA_SOURCES = ['adobe_analytics', 'cja', 'ga4', 'optel', 'cdn'];
+export const REFERRAL_HAS_DATA_SOURCES = ['adobe_analytics', 'cja', 'ga4', 'cdn', 'optel'];
 export const REFERRAL_HAS_DATA_TABLES = REFERRAL_HAS_DATA_SOURCES.map((s) => SOURCE_TO_TABLE[s]);
 
 // UTC date arithmetic covers four complete local ISO weeks across timezones.
@@ -929,18 +926,18 @@ const HAS_DATA_LOOKBACK_DAYS = 420;
  * GET /sites/:siteId/referral-traffic/has-data
  *
  * Fast existence check across ALL referral sources (adobe_analytics, cja, ga4,
- * optel, cdn).
+ * cdn, optel).
  *
  * Response:
  *   { hasData: boolean,
- *     availableSources: Array<'adobe_analytics'|'cja'|'ga4'|'optel'|'cdn'>,
- *     activeSource: 'adobe_analytics'|'cja'|'ga4'|'optel'|'cdn'|null }
+ *     availableSources: Array<'adobe_analytics'|'cja'|'ga4'|'cdn'|'optel'>,
+ *     activeSource: 'adobe_analytics'|'cja'|'ga4'|'cdn'|'optel'|null }
  *
  * For normal sites, hasData is true when at least one source has a row from
  * today UTC minus 420 days through today, inclusive. availableSources lists
  * sources with a row from today UTC minus 35 days through today first, followed
  * by historical-only sources. Each group uses adobe_analytics > cja > ga4 >
- * optel > cdn priority.
+ * cdn > optel priority.
  * activeSource mirrors the first entry, or null when no source has data.
  * Rotated demo sites continue to check their frozen rows without date bounds.
  *

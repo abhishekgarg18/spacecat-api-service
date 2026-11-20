@@ -29,7 +29,7 @@ function utcDateOffset(days) {
  * The handler probes all five referral source tables for the latest row within
  * the last 420 UTC days. Available sources with rows in the last 35 UTC days
  * precede historical-only sources; each tier uses resolution priority
- * (adobe_analytics > cja > ga4 > optel > cdn).
+ * (adobe_analytics > cja > ga4 > cdn > optel).
  *
  * NOTE on referral seeding:
  *   The baseline IT seed does not populate the partitioned referral_traffic_*
@@ -109,27 +109,14 @@ export default function llmoReferralTrafficTests(getHttpClient, resetData, seedR
         expect(res.body.activeSource).to.equal('ga4');
       });
 
-      it('preserves full priority order (adobe_analytics > cja > ga4 > optel > cdn) when all sources have rows', async () => {
+      it('preserves full priority order (adobe_analytics > cja > ga4 > cdn > optel) when all sources have rows', async () => {
         seedReferralPresence(SITE_1_ID, ['optel', 'cdn', 'adobe_analytics', 'ga4', 'cja']);
         const http = getHttpClient();
         const res = await http.admin.get(hasDataPath(SITE_1_ID));
         expect(res.status).to.equal(200);
         expect(res.body.hasData).to.equal(true);
-        expect(res.body.availableSources).to.deep.equal(['adobe_analytics', 'cja', 'ga4', 'optel', 'cdn']);
+        expect(res.body.availableSources).to.deep.equal(['adobe_analytics', 'cja', 'ga4', 'cdn', 'optel']);
         expect(res.body.activeSource).to.equal('adobe_analytics');
-      });
-
-      it('prefers OpTel over CDN when both are fresh, and falls back to CDN without OpTel', async () => {
-        seedReferralPresence(SITE_1_ID, ['cdn', 'optel']);
-        const http = getHttpClient();
-        let res = await http.admin.get(hasDataPath(SITE_1_ID));
-        expect(res.status).to.equal(200);
-        expect(res.body.availableSources).to.deep.equal(['optel', 'cdn']);
-        expect(res.body.activeSource).to.equal('optel');
-        seedReferralPresence(SITE_1_ID, ['cdn']);
-        res = await http.admin.get(hasDataPath(SITE_1_ID));
-        expect(res.body.availableSources).to.deep.equal(['cdn']);
-        expect(res.body.activeSource).to.equal('cdn');
       });
 
       it('prefers fresh CDN over historical Adobe Analytics', async () => {
