@@ -1,3 +1,10 @@
+# [1.984.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.983.0...v1.984.0) (2026-11-20)
+
+
+### Features
+
+* **s2s:** allow S2S consumers to trigger agentic-traffic URL export ([#593](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/593)) ([f4ad66c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f4ad66ca557866d2c3dc8592c8ddb3d26655749c)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.983.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.982.1...v1.983.0) (2026-11-20)
 
 
