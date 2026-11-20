@@ -1,3 +1,10 @@
+## [1.987.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.987.1...v1.987.2) (2026-11-20)
+
+
+### Bug Fixes
+
+* **slack:** mint signed single-use Google connect links (LLMO-9473) ([#601](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/601)) ([521f4ae](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/521f4aea045497ebf7e22dbf7469c9e3bea97f53)), closes [spacecat-auth-service#24](https://github.com/spacecat-auth-service/issues/24) [spacecat-auth-service#24](https://github.com/spacecat-auth-service/issues/24) [spacecat-auth-service#24](https://github.com/spacecat-auth-service/issues/24) [auth-service#24](https://github.com/auth-service/issues/24) [auth-service#24](https://github.com/auth-service/issues/24)
+
 ## [1.987.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.987.0...v1.987.1) (2026-11-20)
 
 
