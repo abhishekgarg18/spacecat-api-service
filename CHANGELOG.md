@@ -1,3 +1,10 @@
+# [1.985.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.984.0...v1.985.0) (2026-11-20)
+
+
+### Features
+
+* **feature-flags:** complete retained flag history (LLMO-9629) ([#594](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/594)) ([25f5e6c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/25f5e6c7554144a1de1c8c336153671a8aac473a)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.984.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.983.0...v1.984.0) (2026-11-20)
 
 
