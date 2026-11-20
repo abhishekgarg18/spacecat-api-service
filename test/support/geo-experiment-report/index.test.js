@@ -1286,7 +1286,9 @@ describe('geo experiment report', () => {
         createBrandPresenceReaders: sandbox.stub().resolves({
           readQueryIndexPage: sandbox.stub(), readSheetFile: sandbox.stub(),
         }),
-        loadBrandPresenceFiles: sandbox.stub().resolves({ pre: [], post: [] }),
+        loadBrandPresenceFiles: sandbox.stub().resolves({
+          pre: [], post: [], matchedCount: 3, downloadedCount: 2, roundCount: 4,
+        }),
         loadExperimentPrompts: sandbox.stub().resolves([]),
       };
     });
@@ -1307,7 +1309,7 @@ describe('geo experiment report', () => {
         preScheduleId: 'pre-schedule', postScheduleId: undefined,
       });
       sinon.assert.calledOnce(bpDeps.loadExperimentPrompts);
-      expect(context.log.info.calledWithMatch(/Brand Presence for .*: files=0 durationMs=\d+/))
+      expect(context.log.info.calledWithMatch(/Brand Presence for .*: files=3 downloaded=2 rounds=4 durationMs=\d+/))
         .to.equal(true);
     });
 

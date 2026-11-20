@@ -606,6 +606,7 @@ describe('geo-experiment-report brand presence', () => {
       expect(pages).to.deep.equal([[0, 1000], [2, 1000]]);
       expect(reads).to.deep.equal([a, b]);
       expect(files.pre.map((f) => f.path)).to.deep.equal([a, a]);
+      expect([files.matchedCount, files.downloadedCount]).to.deep.equal([3, 2]);
       expect(files.post[0].rows[0].Prompt).to.equal('b');
       expect(compute(files, { platforms: ['chatgpt_free', 'chatgpt_paid'] }).effectivePlatforms)
         .to.deep.equal(['chatgpt_free', 'chatgpt_paid']);
@@ -618,7 +619,9 @@ describe('geo-experiment-report brand presence', () => {
         readSheetFile: async () => {
           throw new Error('must not read');
         },
-      })).to.deep.equal({ pre: [], post: [] });
+      })).to.deep.equal({
+        pre: [], post: [], matchedCount: 0, downloadedCount: 0, roundCount: 0,
+      });
       let count = 0;
       const files = await bp.loadBrandPresenceFiles({
         platforms: ['chatgpt_free'],
@@ -640,7 +643,9 @@ describe('geo-experiment-report brand presence', () => {
           return { data: [{ path: 'untracked' }], total: 20 };
         },
         readSheetFile: async () => ({ data: [] }),
-      })).to.deep.equal({ pre: [], post: [] });
+      })).to.deep.equal({
+        pre: [], post: [], matchedCount: 0, downloadedCount: 0, roundCount: 0,
+      });
       expect(pages).to.equal(20);
     });
 
@@ -694,6 +699,313 @@ describe('geo-experiment-report brand presence', () => {
         },
       });
       expect(failed.post[0].error.message).to.equal('offline');
+    });
+  });
+
+  describe('run-ordered download parity with the read-all loader', () => {
+    // The loader before the run-ordered download: it matched like the current loader and then
+    // read every matched path before selection. Matching and parsing are copied unchanged.
+    async function readAllLoader({
+      readQueryIndexPage, readSheetFile, preScheduleId, postScheduleId, platforms,
+    }) {
+      const { data } = await readQueryIndexPage(0, 1000);
+      const preShort = (preScheduleId || '').substring(0, 8);
+      const postShort = (postScheduleId || '').substring(0, 8);
+      const resolvedPlatforms = [...new Set(platforms.map((p) => p.trim()).filter(Boolean))];
+      const prePaths = [];
+      const postPaths = [];
+      for (const { path } of data) {
+        if (path.includes('-experiment-')
+          && bp.pathBelongsToTrackedPlatform(path, resolvedPlatforms)
+          && bp.runNumberOfPath(path) !== null) {
+          if (preShort && path.includes(`experiment-${preShort}`)) {
+            prePaths.push(path);
+          }
+          if (postShort && path.includes(`experiment-${postShort}`)) {
+            postPaths.push(path);
+          }
+        }
+      }
+      const allPaths = [...new Set([...prePaths, ...postPaths])];
+      const results = await bp.runWithConcurrency(allPaths, async (path) => {
+        const response = await readSheetFile(path);
+        if (!response || typeof response !== 'object' || response.error) {
+          throw new Error('Invalid experiment performance response');
+        }
+        const rows = 'all' in response ? response.all?.data : response.data;
+        if (!Array.isArray(rows)) {
+          throw new Error('Invalid experiment performance response');
+        }
+        return rows;
+      }, 6);
+      const byPath = new Map(allPaths.map((path, index) => [path, results[index].status === 'fulfilled'
+        ? { path, rows: results[index].value } : { path, error: results[index].reason }]));
+      return {
+        pre: prePaths.map((path) => byPath.get(path)),
+        post: postPaths.map((path) => byPath.get(path)),
+      };
+    }
+
+    const day = (n) => `2026-10-${String(n).padStart(2, '0')}`;
+    const usable = (runNumber, date) => ({
+      data: [
+        row('a', runNumber % 2 ? URL_A : 'https://other.com', 'US', date),
+        row('b', runNumber % 3 ? URL_B : '', 'DE', date),
+        row('c', `${URL_A} ${URL_B}`, 'US', date),
+      ],
+    });
+    const unusable = (date) => ({ data: [row('a', '', 'US', date)] });
+
+    // One file per run, runs 1..count, dates cycling through the month.
+    function schedule(phase, token, count, responseOf = usable) {
+      return Array.from({ length: count }, (_, index) => {
+        const date = day(1 + (index % 28));
+        return [pathFor(phase, token, index + 1, date), responseOf(index + 1, date)];
+      });
+    }
+
+    function scenario(entries, options = {}) {
+      const responses = new Map(entries);
+      return {
+        index: [...responses.keys()],
+        responses,
+        platforms: ['chatgpt_free'],
+        postScheduleId: POST,
+        ...options,
+      };
+    }
+
+    // postScheduleId has no default here: an explicit undefined must reach both loaders.
+    async function run(loader, {
+      index, responses, platforms, postScheduleId,
+    }) {
+      const reads = [];
+      const files = await loader({
+        preScheduleId: PRE,
+        postScheduleId,
+        platforms,
+        concurrency: 3,
+        readQueryIndexPage: async () => ({
+          data: index.map((path) => ({ path })), total: index.length,
+        }),
+        readSheetFile: async (path) => {
+          reads.push(path);
+          const response = responses.get(path);
+          if (response instanceof Error) {
+            throw response;
+          }
+          return structuredClone(response);
+        },
+      });
+      try {
+        return {
+          files, reads, result: compute(files, { platforms, postScheduleId }), error: undefined,
+        };
+      } catch (caught) {
+        return {
+          files,
+          reads,
+          result: undefined,
+          error: {
+            name: caught.name,
+            code: caught.code,
+            message: caught.message,
+            causePath: caught.cause?.path,
+            causeError: caught.cause?.error?.message,
+          },
+        };
+      }
+    }
+
+    async function expectSameReport(input, label = 'scenario') {
+      const before = await run(readAllLoader, input);
+      const after = await run(bp.loadBrandPresenceFiles, input);
+      expect(after.error, label).to.deep.equal(before.error);
+      expect(after.result, label).to.deep.equal(before.result);
+      expect(new Set(after.reads).size, label).to.equal(after.reads.length);
+      expect(after.reads.every((path) => before.reads.includes(path)), label).to.equal(true);
+      expect(after.files.matchedCount, label)
+        .to.equal(before.files.pre.length + before.files.post.length);
+      expect(after.files.downloadedCount, label).to.equal(after.reads.length);
+      return { before, after };
+    }
+
+    const runsRead = (reads, phase, token) => reads
+      .filter((path) => path
+        === pathFor(phase, token, bp.runNumberOfPath(path), bp.dateOfPath(path)))
+      .map(bp.runNumberOfPath)
+      .sort((a, b) => a - b);
+    const oneTo = (n) => Array.from({ length: n }, (_, index) => index + 1);
+
+    it('reads only the first 14 runs of a longer schedule', async () => {
+      const { before, after } = await expectSameReport(scenario([
+        ...schedule('pre', 'chatgpt', 20), ...schedule('post', 'chatgpt', 16),
+      ]));
+      expect(before.reads).to.have.length(36);
+      expect(runsRead(after.reads, 'pre', 'chatgpt')).to.deep.equal(oneTo(14));
+      expect(runsRead(after.reads, 'post', 'chatgpt')).to.deep.equal(oneTo(14));
+      expect(after.result.hasData).to.equal(true);
+    });
+
+    it('reads further runs, round by round, while runs inside the first 14 are unusable', async () => {
+      const { after } = await expectSameReport(scenario([
+        ...schedule('pre', 'chatgpt', 20, (n, date) => ([3, 7, 15].includes(n)
+          ? unusable(date) : usable(n, date))),
+        ...schedule('post', 'chatgpt', 14),
+      ]));
+      // Round 1 reads runs 1-14 (12 usable). Round 2 needs 2 runs but reads the pool share of 3
+      // (concurrency 3, one walk left): runs 15-17.
+      expect(runsRead(after.reads, 'pre', 'chatgpt')).to.deep.equal(oneTo(17));
+      expect(after.files.roundCount).to.equal(2);
+    });
+
+    it('reads a pool share per round on a long unusable tail', async () => {
+      const { after } = await expectSameReport(scenario([
+        ...schedule('pre', 'chatgpt', 96, (n, date) => (n <= 13 || n === 96
+          ? usable(n, date) : unusable(date))),
+        ...schedule('post', 'chatgpt', 14),
+      ]));
+      // Round 1 reads runs 1-14 of each phase (13 usable before). Runs 15-96 then take 28 rounds
+      // of 3 runs, not 82 rounds of one run.
+      expect(runsRead(after.reads, 'pre', 'chatgpt')).to.deep.equal(oneTo(96));
+      expect(after.files.roundCount).to.equal(29);
+      expect(after.result.hasData).to.equal(true);
+    });
+
+    it('reads every date of a reached run and keeps the date-order choice', async () => {
+      const extraEarly = pathFor('pre', 'chatgpt', 2, day(1));
+      const extraLate = pathFor('pre', 'chatgpt', 4, day(9));
+      const { after } = await expectSameReport(scenario([
+        ...schedule('pre', 'chatgpt', 16),
+        [extraEarly, unusable(day(1))],
+        [extraLate, { data: [row('z', URL_B, 'FR', day(9))] }],
+        ...schedule('post', 'chatgpt', 14),
+      ]));
+      expect(after.reads).to.include.members([extraEarly, extraLate]);
+      expect(runsRead(after.reads, 'pre', 'chatgpt')).to.deep.equal([...oneTo(14), 2, 4]
+        .sort((a, b) => a - b));
+    });
+
+    it('throws the same BP_FILE_FAILED when a failed read is inside the selection boundary', async () => {
+      const offline = new Error('offline');
+      const { after } = await expectSameReport(scenario([
+        ...schedule('pre', 'chatgpt', 20, (n, date) => (n === 5 ? offline : usable(n, date))),
+        ...schedule('post', 'chatgpt', 14),
+      ]));
+      expect(after.error).to.include({
+        code: 'BP_FILE_FAILED',
+        causePath: pathFor('pre', 'chatgpt', 5, day(5)),
+        causeError: 'offline',
+      });
+      expect(runsRead(after.reads, 'pre', 'chatgpt')).to.deep.equal(oneTo(14));
+    });
+
+    it('never reads a failed file after the selection boundary', async () => {
+      const failed = pathFor('pre', 'chatgpt', 18, day(18));
+      const { before, after } = await expectSameReport(scenario([
+        ...schedule('pre', 'chatgpt', 20, (n, date) => (n === 18
+          ? new Error('offline') : usable(n, date))),
+        ...schedule('post', 'chatgpt', 14),
+      ]));
+      expect(before.reads).to.include(failed);
+      expect(after.reads).to.not.include(failed);
+      expect(after.error).to.equal(undefined);
+    });
+
+    it('drops the same platform after reading all of its runs', async () => {
+      const { after } = await expectSameReport(scenario([
+        ...schedule('pre', 'chatgpt', 16),
+        ...schedule('pre', 'perplexity', 3, (n, date) => (n < 3 ? unusable(date) : usable(n, date))),
+        ...schedule('post', 'chatgpt', 14),
+        ...schedule('post', 'perplexity', 14),
+      ], { platforms: ['chatgpt_free', 'perplexity'] }));
+      expect(after.result.effectivePlatforms).to.deep.equal(['chatgpt_free']);
+      expect(runsRead(after.reads, 'pre', 'perplexity')).to.deep.equal([1, 2, 3]);
+    });
+
+    it('reads 80 of 163 files for a long Perplexity baseline (experiment 8ededf00 shape)', async () => {
+      const { before, after } = await expectSameReport(scenario([
+        ...schedule('pre', 'chatgpt', 15),
+        ...schedule('pre', 'perplexity', 96),
+        ...schedule('pre', 'all', 14),
+        ...schedule('post', 'chatgpt', 14),
+        ...schedule('post', 'perplexity', 14),
+        ...schedule('post', 'all', 10),
+      ], { platforms: ['chatgpt_free', 'perplexity', 'chatgpt_paid'] }));
+      expect(before.reads).to.have.length(163);
+      expect(after.reads).to.have.length(80);
+      expect(after.files).to.include({ matchedCount: 163, downloadedCount: 80, roundCount: 1 });
+      expect(after.result.hasData).to.equal(true);
+    });
+
+    it('matches the read-all loader across seeded random schedules', async () => {
+      // Park-Miller generator: deterministic and exact in double precision.
+      let state = 20261120;
+      const random = () => {
+        state = (state * 48271) % 2147483647;
+        return state / 2147483647;
+      };
+      const pick = (items) => items[Math.floor(random() * items.length)];
+      const seen = {
+        fewerReads: 0, failed: 0, dropped: 0, sameSchedule: 0, noPost: 0,
+      };
+      for (let i = 0; i < 200; i += 1) {
+        const failureRate = pick([0, 0, 0.01, 0.05]);
+        const responses = new Map();
+        for (const phase of ['pre', 'post']) {
+          for (const token of ['chatgpt', 'perplexity', 'all', 'gemini']) {
+            let runNumber = 0;
+            for (let n = Math.floor(random() * 24); n > 0; n -= 1) {
+              runNumber += random() < 0.1 ? 2 : 1;
+              for (let dates = random() < 0.15 ? 2 : 1; dates > 0; dates -= 1) {
+                const date = day(1 + Math.floor(random() * 9));
+                const kind = random();
+                let response = usable(runNumber, date);
+                if (kind < failureRate) {
+                  response = pick([new Error(`offline ${i}`), null, { data: [null] }]);
+                } else if (kind < 0.12) {
+                  response = { data: [] };
+                } else if (kind < 0.22) {
+                  response = unusable(date);
+                } else if (kind < 0.27) {
+                  response = { all: { data: usable(runNumber, date).data } };
+                }
+                responses.set(pathFor(phase, token, runNumber, date), response);
+              }
+            }
+          }
+        }
+        const index = [...responses.keys()];
+        for (let j = index.length - 1; j > 0; j -= 1) {
+          const k = Math.floor(random() * (j + 1));
+          [index[j], index[k]] = [index[k], index[j]];
+        }
+        if (index.length > 0 && random() < 0.2) {
+          index.push(pick(index));
+        }
+        const platforms = pick([
+          ['chatgpt_free'], ['chatgpt_free', 'perplexity'],
+          ['perplexity', 'chatgpt_paid', 'chatgpt_free'], [' chatgpt_paid ', 'chatgpt_paid'],
+        ]);
+        const postScheduleId = pick([POST, POST, PRE, undefined]);
+        // Each scenario consumes the shared seeded generator, so scenarios run in order.
+        // eslint-disable-next-line no-await-in-loop
+        const { before, after } = await expectSameReport({
+          index, responses, platforms, postScheduleId,
+        }, `scenario ${i}`);
+        seen.fewerReads += after.reads.length < before.reads.length ? 1 : 0;
+        seen.failed += after.error ? 1 : 0;
+        seen.dropped += after.result?.effectivePlatforms.length < new Set(platforms
+          .map((p) => p.trim())).size ? 1 : 0;
+        seen.sameSchedule += postScheduleId === PRE ? 1 : 0;
+        // Counts only cases where post-schedule files exist for a tracked platform and the loader
+        // still read none, so a post schedule that falls back to POST cannot count.
+        const trackedPost = index.some((path) => path.includes(`experiment-${POST.slice(0, 8)}`)
+          && bp.pathBelongsToTrackedPlatform(path, platforms.map((p) => p.trim())));
+        seen.noPost += postScheduleId === undefined && trackedPost
+          && after.files.post.length === 0 ? 1 : 0;
+      }
+      expect(Object.values(seen).every((count) => count > 0), JSON.stringify(seen)).to.equal(true);
     });
   });
 

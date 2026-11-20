@@ -17,6 +17,10 @@
  * midnight; localeCompare uses fixed 'en' collation rather than browser locale.
  * React loading/auth/demo transport, profiling and debug logging are omitted.
  * URL normalization caches are request-local, never module-global.
+ * Download strategy: the UI reads every matched run file and then selects. This loader reads
+ * run groups in run order per phase and platform, and stops once selection cannot use more
+ * (TARGET_EXECUTIONS_PER_PLATFORM usable runs, no runs left, or a reached failed read).
+ * Selection and all metrics are unchanged, so the computed result is identical.
  */
 
 /* eslint-disable no-continue -- Preserve the reference UI's loop control for parity review. */
@@ -198,8 +202,11 @@ export function qualityFieldText(row, field) {
   return String(normalized.get(field.toLowerCase()) || '');
 }
 
-/** UI hooks/useExperimentPerformance.ts:317; failure only matters if selection reaches it. */
-export function validExecutionsByPlatform(paths, pathResults, platforms, failedPaths) {
+/**
+ * UI hooks/useExperimentPerformance.ts:317 (grouping half). Each path joins the first platform
+ * it matches; each platform maps to its [runNumber, candidatePaths] pairs in run order.
+ */
+function runsByPlatform(paths, platforms) {
   const grouped = new Map();
   for (const path of paths) {
     const run = runNumberOfPath(path);
@@ -211,47 +218,61 @@ export function validExecutionsByPlatform(paths, pathResults, platforms, failedP
     byRun.set(run, [...(byRun.get(run) ?? []), path]);
     grouped.set(platform, byRun);
   }
-  return new Map(platforms.map((platform) => {
-    const valid = [];
-    const runs = [...(grouped.get(platform) ?? new Map())].sort(([a], [b]) => a - b);
-    for (const [, candidates] of runs) {
-      if (valid.length >= TARGET_EXECUTIONS_PER_PLATFORM) {
-        break;
-      }
-      const ordered = [...candidates].sort((a, b) => {
-        const dateA = dateOfPath(a);
-        const dateB = dateOfPath(b);
-        if (dateA !== dateB) {
-          return dateA < dateB ? -1 : 1;
-        }
-        if (a === b) {
-          return 0;
-        }
-        return a > b ? -1 : 1;
-      });
-      const chosen = ordered.find((path) => {
-        if (failedPaths.has(path)) {
-          const error = new Error('Failed to load experiment performance data', {
-            cause: { path, error: failedPaths.get(path) },
-          });
-          error.code = 'BP_FILE_FAILED';
-          throw error;
-        }
-        const rows = pathResults.get(path) ?? [];
-        if (rows.length === 0) {
-          return false;
-        }
-        const answers = rows.filter((row) => qualityFieldText(row, 'Answer').trim()).length;
-        const sources = rows.filter((row) => qualityFieldText(row, 'Sources').trim()).length;
-        return answers / rows.length >= ANSWER_PRESENCE_MIN_RATIO
-          && sources / rows.length >= SOURCES_PRESENCE_MIN_RATIO;
-      });
-      if (chosen) {
-        valid.push(chosen);
-      }
+  return new Map([...grouped]
+    .map(([platform, byRun]) => [platform, [...byRun].sort(([a], [b]) => a - b)]));
+}
+
+/**
+ * UI hooks/useExperimentPerformance.ts:317 (selection half) for one platform's ordered runs.
+ * The loader replays it on a run prefix, so selection and download cannot drift apart.
+ */
+function validExecutionsOfRuns(runs, pathResults, failedPaths) {
+  const valid = [];
+  for (const [, candidates] of runs) {
+    if (valid.length >= TARGET_EXECUTIONS_PER_PLATFORM) {
+      break;
     }
-    return [platform, valid];
-  }));
+    const ordered = [...candidates].sort((a, b) => {
+      const dateA = dateOfPath(a);
+      const dateB = dateOfPath(b);
+      if (dateA !== dateB) {
+        return dateA < dateB ? -1 : 1;
+      }
+      if (a === b) {
+        return 0;
+      }
+      return a > b ? -1 : 1;
+    });
+    const chosen = ordered.find((path) => {
+      if (failedPaths.has(path)) {
+        const error = new Error('Failed to load experiment performance data', {
+          cause: { path, error: failedPaths.get(path) },
+        });
+        error.code = 'BP_FILE_FAILED';
+        throw error;
+      }
+      const rows = pathResults.get(path) ?? [];
+      if (rows.length === 0) {
+        return false;
+      }
+      const answers = rows.filter((row) => qualityFieldText(row, 'Answer').trim()).length;
+      const sources = rows.filter((row) => qualityFieldText(row, 'Sources').trim()).length;
+      return answers / rows.length >= ANSWER_PRESENCE_MIN_RATIO
+        && sources / rows.length >= SOURCES_PRESENCE_MIN_RATIO;
+    });
+    if (chosen) {
+      valid.push(chosen);
+    }
+  }
+  return valid;
+}
+
+/** UI hooks/useExperimentPerformance.ts:317; failure only matters if selection reaches it. */
+export function validExecutionsByPlatform(paths, pathResults, platforms, failedPaths) {
+  const grouped = runsByPlatform(paths, platforms);
+  return new Map(platforms.map((platform) => [
+    platform, validExecutionsOfRuns(grouped.get(platform) ?? [], pathResults, failedPaths),
+  ]));
 }
 
 /** UI hooks/useExperimentPerformance.ts:386. */
@@ -1029,6 +1050,10 @@ export function computeExperimentPerformance({
 /**
  * UI hooks/useExperimentPerformance.ts:1083-1180. Injected readers preserve the
  * query-index path; HTTP/auth routing belongs to the caller.
+ * Unlike the UI, it reads only the run groups that selection can reach (see the parity note).
+ * pre/post keep the matched order, restricted to the read paths. matchedCount counts the
+ * matched pre and post paths; downloadedCount counts the distinct paths read; roundCount counts
+ * the sequential download rounds.
  */
 export async function loadBrandPresenceFiles({
   readQueryIndexPage, readSheetFile, preScheduleId, postScheduleId, platforms, concurrency = 6,
@@ -1068,8 +1093,7 @@ export async function loadBrandPresenceFiles({
       }
     }
   }
-  const allPaths = [...new Set([...prePaths, ...postPaths])];
-  const results = await runWithConcurrency(allPaths, async (path) => {
+  const readRows = async (path) => {
     const response = await readSheetFile(path);
     if (!response || typeof response !== 'object' || response.error) {
       throw new Error('Invalid experiment performance response');
@@ -1081,14 +1105,72 @@ export async function loadBrandPresenceFiles({
       throw new Error('Invalid experiment performance response');
     }
     return rows;
-  }, concurrency);
-  const byPath = new Map(allPaths.map((path, index) => {
-    const result = results[index];
-    return [path, result.status === 'fulfilled'
-      ? { path, rows: result.value } : { path, error: result.reason }];
-  }));
+  };
+  // One walk per phase and platform. Each round reads, in run order, as many further run groups
+  // (every candidate date) as could still complete TARGET_EXECUTIONS_PER_PLATFORM, and at least
+  // an equal share of the concurrency pool, so that a long unusable tail is not read one run per
+  // round. Selection stops at the target, so it never consults the runs read ahead.
+  let walks = [prePaths, postPaths].flatMap((phasePaths) => {
+    const grouped = runsByPlatform(phasePaths, resolvedPlatforms);
+    return resolvedPlatforms.filter((platform) => grouped.has(platform))
+      .map((platform) => ({ runs: grouped.get(platform), requested: 0, valid: 0 }));
+  });
+  const byPath = new Map();
+  const pathResults = new Map();
+  const failedPaths = new Map();
+  let roundCount = 0;
+  while (walks.length > 0) {
+    roundCount += 1;
+    const share = Math.ceil(concurrency / walks.length);
+    const batch = new Set();
+    for (const walk of walks) {
+      const needed = TARGET_EXECUTIONS_PER_PLATFORM - walk.valid;
+      const next = walk.runs.slice(
+        walk.requested,
+        walk.requested + (share > needed ? share : needed),
+      );
+      walk.requested += next.length;
+      next.flatMap(([, candidates]) => candidates)
+        .filter((path) => !byPath.has(path))
+        .forEach((path) => batch.add(path));
+    }
+    const paths = [...batch];
+    // A round's reads decide whether the next round needs more runs.
+    // eslint-disable-next-line no-await-in-loop
+    const results = await runWithConcurrency(paths, readRows, concurrency);
+    paths.forEach((path, index) => {
+      const result = results[index];
+      if (result.status === 'fulfilled') {
+        byPath.set(path, { path, rows: result.value });
+        pathResults.set(path, result.value);
+      } else {
+        byPath.set(path, { path, error: result.reason });
+        failedPaths.set(path, result.reason);
+      }
+    });
+    walks = walks.flatMap((walk) => {
+      let valid;
+      try {
+        valid = validExecutionsOfRuns(
+          walk.runs.slice(0, walk.requested),
+          pathResults,
+          failedPaths,
+        ).length;
+      } catch {
+        // Selection throws at this same run from these same results; it never reaches later runs.
+        return [];
+      }
+      return valid < TARGET_EXECUTIONS_PER_PLATFORM && walk.requested < walk.runs.length
+        ? [{ ...walk, valid }] : [];
+    });
+  }
+  const loaded = (paths) => paths.filter((path) => byPath.has(path))
+    .map((path) => byPath.get(path));
   return {
-    pre: prePaths.map((path) => byPath.get(path)),
-    post: postPaths.map((path) => byPath.get(path)),
+    pre: loaded(prePaths),
+    post: loaded(postPaths),
+    matchedCount: prePaths.length + postPaths.length,
+    downloadedCount: byPath.size,
+    roundCount,
   };
 }

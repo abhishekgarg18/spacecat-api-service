@@ -307,7 +307,7 @@ export async function loadBrandPresencePerformance(context, {
       postScheduleId,
       files,
     });
-    context.log.info(`[geo-experiment-report] Brand Presence for ${geoExperiment.getId()}: files=${files.pre.length + files.post.length} durationMs=${Date.now() - startedAt}`);
+    context.log.info(`[geo-experiment-report] Brand Presence for ${geoExperiment.getId()}: files=${files.matchedCount} downloaded=${files.downloadedCount} rounds=${files.roundCount} durationMs=${Date.now() - startedAt}`);
     return { status: 'ok', performance };
   } catch (error) {
     context.log.warn(`[geo-experiment-report] Brand Presence unavailable for ${geoExperiment.getId()}: ${error.message}`);
