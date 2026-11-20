@@ -1,3 +1,10 @@
+# [1.982.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.981.0...v1.982.0) (2026-11-20)
+
+
+### Features
+
+* **feature-flags:** add management slice (Part of LLMO-9629) ([#589](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/589)) ([15a9384](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/15a9384ed6e89caea6cb1a7fa73c9a41807d1fe5)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.981.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.980.0...v1.981.0) (2026-11-20)
 
 
