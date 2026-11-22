@@ -713,16 +713,23 @@ export async function createSharePointClient(env) {
 }
 
 /**
- * Validates that the site has not been onboarded yet by checking:
- * 1. Site does not exist in SpaceCat API
- * 2. SharePoint folder does not exist
+ * Classifies whether the site may be onboarded for `imsOrgId` by checking:
+ * 1. SharePoint folder does not exist
+ * 2. Site does not exist in SpaceCat, or is unclaimed / owned by the same organization
+ *
+ * Reads only: no Slack alert, no write. `validateSiteNotOnboarded` adds the alerts;
+ * the ABV pre-check calls this directly.
  * @param {string} baseURL - The base URL of the site
+ * @param {string} [imsOrgId] - The requested IMS org id; absent when no org is known yet
  * @param {string} dataFolder - The data folder name
  * @param {object} context - The request context
- * @returns {Promise<{isValid: boolean, reason?: string, retryable?: boolean, error?: string}>}
- *   Validation result; `reason` is one of ONBOARDING_GUARD_REASONS when invalid.
+ * @returns {Promise<{isValid: boolean, reason?: string, retryable?: boolean, error?: string,
+ *   currentOrganizationId?: string, requestedOrganizationId?: string}>}
+ *   Classification; `reason` is one of ONBOARDING_GUARD_REASONS when invalid.
+ *   `currentOrganizationId` is the owning org of a DIFFERENT_ORG site and
+ *   `requestedOrganizationId` the requested org's id when that org exists.
  */
-export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, context) {
+export async function classifySiteOnboarding(baseURL, imsOrgId, dataFolder, context) {
   const { log, dataAccess, env } = context;
   const { Site, Organization } = dataAccess;
 
@@ -733,18 +740,6 @@ export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, co
     const folderExists = await folder.exists();
 
     if (folderExists) {
-      // Try to get current IMS Org if site exists (best effort - don't fail validation)
-      const currentImsOrgId = await getCurrentImsOrgIdForSite(baseURL, context);
-
-      await postLlmoAlert(
-        ':warning: *Site is already onboarded* - Data folder already exists\n\n'
-        + `• Site: \`${baseURL}\`\n`
-        + `• Requested IMS Org: \`${imsOrgId}\`\n`
-        + `• Current IMS Org: \`${currentImsOrgId}\`\n`
-        + `• Data Folder: \`${dataFolder}`,
-        context,
-      );
-
       return {
         isValid: false,
         reason: ONBOARDING_GUARD_REASONS.FOLDER_EXISTS,
@@ -756,7 +751,7 @@ export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, co
     const existingSite = await Site.findByBaseURL(baseURL);
 
     // Get the organization id from the imsOrgId
-    const organization = await Organization.findByImsOrgId(imsOrgId);
+    const organization = imsOrgId ? await Organization.findByImsOrgId(imsOrgId) : null;
 
     // if the site doesn't exist, it means it's not onboarded yet and we are safe to onboard
     // to either an existing or a new organization
@@ -779,51 +774,23 @@ export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, co
       if (existingSite.getOrganizationId() !== organization.getId()
         && existingSite.getOrganizationId() !== env.DEFAULT_ORGANIZATION_ID
         && existingSite.getOrganizationId() !== ASO_DEMO_ORG) {
-        // Get current organization's IMS Org ID (best effort - don't fail validation)
-        const currentImsOrgId = await getCurrentImsOrgIdForNotification(
-          existingSite.getOrganizationId(),
-          context,
-        );
-
-        await postLlmoAlert(
-          ':warning: *Site is already onboarded* - Assigned to a different organization\n\n'
-          + `• Site: \`${baseURL}\`\n`
-          + `• Requested IMS Org: \`${imsOrgId}\`\n`
-          + `• Current IMS Org: \`${currentImsOrgId}\`\n`
-          + `• Requested Org ID: \`${organization.getId()}\n`
-          + `• Current Org ID: \`${existingSite.getOrganizationId()}`,
-          context,
-        );
-
         return {
           isValid: false,
           reason: ONBOARDING_GUARD_REASONS.DIFFERENT_ORG,
           error: `Site ${baseURL} has already been assigned to a different organization.`,
+          currentOrganizationId: existingSite.getOrganizationId(),
+          requestedOrganizationId: organization.getId(),
         };
       }
     } else if (existingSite.getOrganizationId() !== env.DEFAULT_ORGANIZATION_ID
         && existingSite.getOrganizationId() !== ASO_DEMO_ORG) {
       // if the organization doesn't exist, but the site does, check that the site isn't claimed yet
       // by another organization
-      // Get current organization's IMS Org ID (best effort - don't fail validation)
-      const currentImsOrgId = await getCurrentImsOrgIdForNotification(
-        existingSite.getOrganizationId(),
-        context,
-      );
-
-      await postLlmoAlert(
-        ':warning: *Site is already onboarded* - Assigned to a different organization\n\n'
-        + `• Site: \`${baseURL}\`\n`
-        + `• Requested IMS Org: \`${imsOrgId}\`\n`
-        + `• Current IMS Org: \`${currentImsOrgId}\`\n`
-        + `• Current Org ID: \`${existingSite.getOrganizationId()}`,
-        context,
-      );
-
       return {
         isValid: false,
         reason: ONBOARDING_GUARD_REASONS.DIFFERENT_ORG,
         error: `Site ${baseURL} has already been assigned to a different organization.`,
+        currentOrganizationId: existingSite.getOrganizationId(),
       };
     }
 
@@ -838,6 +805,53 @@ export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, co
       error: `Unable to validate onboarding status: ${error.message}`,
     };
   }
+}
+
+/**
+ * Validates that the site has not been onboarded yet (see `classifySiteOnboarding`) and
+ * posts the ops Slack alert for an already-onboarded site.
+ * @param {string} baseURL - The base URL of the site
+ * @param {string} imsOrgId - The requested IMS org id
+ * @param {string} dataFolder - The data folder name
+ * @param {object} context - The request context
+ * @returns {Promise<{isValid: boolean, reason?: string, retryable?: boolean, error?: string}>}
+ *   Validation result; `reason` is one of ONBOARDING_GUARD_REASONS when invalid.
+ */
+export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, context) {
+  const verdict = await classifySiteOnboarding(baseURL, imsOrgId, dataFolder, context);
+  const { currentOrganizationId, requestedOrganizationId, ...result } = verdict;
+
+  if (result.reason === ONBOARDING_GUARD_REASONS.FOLDER_EXISTS) {
+    // Try to get current IMS Org if site exists (best effort - don't fail validation)
+    const currentImsOrgId = await getCurrentImsOrgIdForSite(baseURL, context);
+
+    await postLlmoAlert(
+      ':warning: *Site is already onboarded* - Data folder already exists\n\n'
+      + `• Site: \`${baseURL}\`\n`
+      + `• Requested IMS Org: \`${imsOrgId}\`\n`
+      + `• Current IMS Org: \`${currentImsOrgId}\`\n`
+      + `• Data Folder: \`${dataFolder}`,
+      context,
+    );
+  } else if (result.reason === ONBOARDING_GUARD_REASONS.DIFFERENT_ORG) {
+    // Get current organization's IMS Org ID (best effort - don't fail validation)
+    const currentImsOrgId = await getCurrentImsOrgIdForNotification(
+      currentOrganizationId,
+      context,
+    );
+
+    await postLlmoAlert(
+      ':warning: *Site is already onboarded* - Assigned to a different organization\n\n'
+      + `• Site: \`${baseURL}\`\n`
+      + `• Requested IMS Org: \`${imsOrgId}\`\n`
+      + `• Current IMS Org: \`${currentImsOrgId}\`\n`
+      + `${requestedOrganizationId ? `• Requested Org ID: \`${requestedOrganizationId}\n` : ''}`
+      + `• Current Org ID: \`${currentOrganizationId}`,
+      context,
+    );
+  }
+
+  return result;
 }
 
 /**

@@ -355,6 +355,8 @@ const routeRequiredCapabilities = {
   // (spec G-AUTH). 'organization:create' is reserved for this route; POST /organizations
   // uses organization:write.
   'POST /event/abv-onboarding': CAP_ORGANIZATION_CREATE,
+  // ADR-0013 pre-check: the same capability and the same no-admin-bypass gate.
+  'POST /event/abv-onboarding/precheck': CAP_ORGANIZATION_CREATE,
 
   // Regions lookup - global table, no org scope; readable by any consumer
   // (session-token or S2S) holding organization:read

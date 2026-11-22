@@ -220,6 +220,7 @@ const routeFacsCapabilities = {
     'POST /event/fulfillment', // external system shared-secret
     'POST /event/fulfillment/:eventType', // external system shared-secret
     'POST /event/abv-onboarding', // S2S-only (organization:create capability); not a customer FACS surface
+    'POST /event/abv-onboarding/precheck', // S2S-only (organization:create capability); not a customer FACS surface
     'POST /hooks/site-detection/cdn/:hookSecret', // hookSecret in path
     'POST /hooks/site-detection/rum/:hookSecret', // hookSecret in path
     'POST /webhooks/github', // HMAC-signed webhook

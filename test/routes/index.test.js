@@ -726,6 +726,7 @@ describe('getRouteHandlers', () => {
 
   const mockAbvOnboardingController = {
     intake: sinon.stub(),
+    precheck: sinon.stub(),
   };
 
   const mockSeoController = {
@@ -885,6 +886,7 @@ describe('getRouteHandlers', () => {
       'GET /trigger',
       'POST /event/fulfillment',
       'POST /event/abv-onboarding',
+      'POST /event/abv-onboarding/precheck',
       'POST /webhooks/github',
       'POST /slack/channels/invite-by-user-id',
       'POST /tools/api-keys',
@@ -996,6 +998,7 @@ describe('getRouteHandlers', () => {
     expect(staticRoutes['GET /sites.xlsx']).to.equal(mockSitesController.getAllAsExcel);
     expect(staticRoutes['GET /trigger']).to.equal(mockTrigger);
     expect(staticRoutes['POST /event/abv-onboarding']).to.equal(mockAbvOnboardingController.intake);
+    expect(staticRoutes['POST /event/abv-onboarding/precheck']).to.equal(mockAbvOnboardingController.precheck);
     expect(staticRoutes['POST /tools/api-keys']).to.equal(mockApiKeyController.createApiKey);
     expect(staticRoutes['GET /tools/api-keys']).to.equal(mockApiKeyController.getApiKeys);
     expect(staticRoutes['GET /tools/proxy']).to.equal(mockProxyController.getPreview);

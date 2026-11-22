@@ -836,7 +836,7 @@ describe('LLMO Onboarding Functions', () => {
       expect(mockDataAccess.Site.findByBaseURL).to.have.been.calledWith(baseURL);
       expect(mockDataAccess.Organization.findByImsOrgId).to.have.been.calledWith(imsOrgId);
       // Called 5 times now (3 for logic + 2 for Slack message enrichment)
-      expect(existingSite.getOrganizationId).to.have.callCount(5);
+      expect(existingSite.getOrganizationId).to.have.callCount(4);
       // Called 2 times now (1 for logic + 1 for Slack message)
       expect(organization.getId).to.have.callCount(2);
     });
@@ -940,8 +940,8 @@ describe('LLMO Onboarding Functions', () => {
       // Verify all checks were performed
       expect(mockDataAccess.Site.findByBaseURL).to.have.been.calledWith(baseURL);
       expect(mockDataAccess.Organization.findByImsOrgId).to.have.been.calledWith(imsOrgId);
-      // Called 4 times now (2 for logic + 2 for Slack message enrichment)
-      expect(existingSite.getOrganizationId).to.have.callCount(4);
+      // Called 3 times (2 for the classification + 1 for the owner handed to the alert)
+      expect(existingSite.getOrganizationId).to.have.callCount(3);
     });
 
     it('should return isValid false when error occurs during validation', async () => {

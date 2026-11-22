@@ -179,6 +179,8 @@ paths:
     $ref: './event-api.yaml#/process-typed-fulfillment-events'
   /event/abv-onboarding:
     $ref: './event-api.yaml#/intake-abv-onboarding'
+  /event/abv-onboarding/precheck:
+    $ref: './event-api.yaml#/precheck-abv-onboarding'
   /hooks/site-detection/cdn/{hookSecret}:
     $ref: './hooks-api.yaml#/site-detection-cdn'
   /hooks/site-detection/rum/{hookSecret}:

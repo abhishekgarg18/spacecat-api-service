@@ -72,12 +72,12 @@ export default function abvOnboardingTests(getHttpClient, resetData, deps = {}) 
 
     // Raw fetch (not a persona): the intake is S2S-only and needs a consumer token
     // holding `organization:create`, which the shared http-client does not carry.
-    async function postIntake(body, { token } = {}) {
+    async function postIntake(body, { token, path = '/event/abv-onboarding' } = {}) {
       const headers = { 'Content-Type': 'application/json', 'x-product': 'ASO' };
       if (token) {
         headers.Authorization = `Bearer ${token}`;
       }
-      const res = await fetch(`${getBaseUrl()}/event/abv-onboarding`, {
+      const res = await fetch(`${getBaseUrl()}${path}`, {
         method: 'POST',
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -196,6 +196,57 @@ export default function abvOnboardingTests(getHttpClient, resetData, deps = {}) 
         expect(res.status).to.equal(400);
         expect(adminOrgsStub.called).to.equal(false);
         expect(sendStub.called).to.equal(false);
+      });
+    });
+
+    // The success path needs a reachable SharePoint (the guard reads the data folder), which
+    // the IT server does not have, so only the gate and the validation run end to end here;
+    // the verdicts are unit-tested in test/support/abv-onboarding/precheck.test.js.
+    describe('(a2) pre-check: POST /event/abv-onboarding/precheck', () => {
+      const PRECHECK = '/event/abv-onboarding/precheck';
+      const validPrecheck = () => ({
+        productData: { domain: ABV_FACT_DOMAIN },
+        subjectEmailDomain: ABV_FACT_DOMAIN,
+      });
+      const post = (body, token = abvToken) => postIntake(body, { token, path: PRECHECK });
+
+      it('403 for an S2S consumer without organization:create', async () => {
+        const res = await getHttpClient().s2sConsumerReadOnly.post(PRECHECK, validPrecheck());
+
+        expect(res.status).to.equal(403);
+        expect(sendStub.called).to.equal(false);
+      });
+
+      it('403 for an admin session (no admin bypass)', async () => {
+        const res = await getHttpClient().admin.post(PRECHECK, validPrecheck());
+
+        expect(res.status).to.equal(403);
+        expect(sendStub.called).to.equal(false);
+      });
+
+      it('401/403 without a bearer token', async () => {
+        const res = await post(validPrecheck(), null);
+        expect([401, 403]).to.include(res.status);
+      });
+
+      it('401/403 for a malformed bearer token', async () => {
+        const res = await post(validPrecheck(), 'not-a-real-jwt');
+        expect([401, 403]).to.include(res.status);
+      });
+
+      [
+        ['a missing subjectEmailDomain', () => ({ productData: { domain: ABV_FACT_DOMAIN } })],
+        ['a missing productData.domain', () => ({ productData: {}, subjectEmailDomain: 'example.com' })],
+        ['an invalid domain', () => ({ productData: { domain: 'localhost' }, subjectEmailDomain: 'example.com' })],
+        ['a malformed reuseImsOrgId', () => ({ ...validPrecheck(), reuseImsOrgId: 'nope' })],
+      ].forEach(([name, body]) => {
+        it(`400 for ${name}, never verifies A5 or dispatches`, async () => {
+          const res = await post(body());
+
+          expect(res.status).to.equal(400);
+          expect(adminOrgsStub.called).to.equal(false);
+          expect(sendStub.called).to.equal(false);
+        });
       });
     });
 

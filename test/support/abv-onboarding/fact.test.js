@@ -12,7 +12,7 @@
 
 import { expect } from 'chai';
 
-import { validateFact } from '../../../src/support/abv-onboarding/fact.js';
+import { validateFact, parseDomainToBaseURL, canonicalImsOrgId } from '../../../src/support/abv-onboarding/fact.js';
 
 const GOOD = {
   specVersion: '1.0',
@@ -344,5 +344,33 @@ describe('ABV onboarding - validateFact', () => {
     const r = validateFact(without('companyName'));
     expect(r.code).to.equal(400);
     expect(r.message).to.match(/companyName/);
+  });
+});
+
+describe('parseDomainToBaseURL', () => {
+  it('composes the same baseURL validateFact derives', () => {
+    const { baseURL } = parseDomainToBaseURL('Example.com.');
+    expect(baseURL).to.equal('https://example.com');
+    expect(validateFact({ ...GOOD, domain: 'https://Example.com./' }).fact.baseURL)
+      .to.equal(baseURL);
+  });
+
+  it('rejects a port, a path, an IP literal and a single-label host', () => {
+    ['example.com:8080', 'example.com/x', '10.0.0.1', 'localhost', 'a..b.com'].forEach((d) => {
+      expect(parseDomainToBaseURL(d).ok, d).to.equal(false);
+    });
+  });
+});
+
+describe('canonicalImsOrgId', () => {
+  it('upper-cases the id and normalises the suffix', () => {
+    expect(canonicalImsOrgId('a1b2c3d4e5f6a7b8c9d0e1f2@adobeorg'))
+      .to.equal('A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg');
+  });
+
+  it('returns null for anything that is not an IMS org id', () => {
+    expect(canonicalImsOrgId('nope')).to.equal(null);
+    expect(canonicalImsOrgId(undefined)).to.equal(null);
+    expect(canonicalImsOrgId(5)).to.equal(null);
   });
 });

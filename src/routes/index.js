@@ -251,6 +251,8 @@ export default function getRouteHandlers(
     'POST /event/fulfillment/:eventType': fulfillmentController.processFulfillmentEvents,
     // ABV FREE_TRIAL fact intake - S2S-only (CAP_ORGANIZATION_CREATE capability), no admin bypass.
     'POST /event/abv-onboarding': abvOnboardingController.intake,
+    // ADR-0013 pre-check: same S2S capability, no admin bypass, no side effects.
+    'POST /event/abv-onboarding/precheck': abvOnboardingController.precheck,
     'POST /hooks/site-detection/cdn/:hookSecret': hooksController.processCDNHook,
     'POST /hooks/site-detection/rum/:hookSecret': hooksController.processRUMHook,
     'POST /webhooks/github': webhooksController.processGitHubWebhook,

@@ -52,6 +52,53 @@ const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})
 const BARE_HOST = /^(https?:\/\/)?[^\s:/?#@]+\/?$/i;
 
 /**
+ * Validates a raw (trimmed) fact domain and composes the one baseURL BEP, the claim and
+ * the pre-check all key on. Shared by `validateFact` and the pre-check so the two can
+ * never disagree on what a domain maps to.
+ *
+ * @param {string} domain - The trimmed raw domain (a host, optional http(s) scheme).
+ * @returns {{ ok: true, baseURL: string } | { ok: false }}
+ */
+export function parseDomainToBaseURL(domain) {
+  // Only a bare host: a port, path, query, fragment or credentials would change the
+  // site key or reach the ops Slack alerts (e.g. `example.com/<!channel>`).
+  if (!BARE_HOST.test(domain) || !isValidUrl(composeBaseURL(domain))) {
+    return { ok: false };
+  }
+  // One baseURL per host: `http://`/`https://` and a fully-qualified trailing dot must
+  // map to the same claim and Site key (Site.findByBaseURL / the claim match exactly).
+  const rawHost = domain.replace(/^https?:\/\//i, '').replace(/\/$/, '').replace(/\.$/, '');
+  if (rawHost.split('.').some((label) => label === '')) {
+    return { ok: false };
+  }
+  const host = new URL(composeBaseURL(domain)).hostname.replace(/\.$/, '');
+  const baseURL = `https://${host}`;
+  // SSRF guard (same as site-only onboarding in llmo.js): onboarding probes this
+  // host, so reject IP literals, localhost, single-label hosts and reserved/internal
+  // names (`.internal`, `.local`, `.test`, ...). performLlmoOnboarding applies the same
+  // rule (LLMO-8854); rejecting here keeps such a fact a 400 at intake instead of a
+  // retried executor failure.
+  const { isIp, domain: registrableDomain } = parseDomain(host);
+  if (isIp || !registrableDomain || !isPublicHostname(host)) {
+    return { ok: false };
+  }
+
+  return { ok: true, baseURL };
+}
+
+/**
+ * Canonical form of an IMS org id (uppercase id, literal `@AdobeOrg`), or null when the
+ * value is not one.
+ *
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+export function canonicalImsOrgId(raw) {
+  const m = typeof raw === 'string' ? IMS_ORG.exec(raw) : null;
+  return m ? `${m[1].toUpperCase()}@AdobeOrg` : null;
+}
+
+/**
  * Validates a BEP provisioning fact and, on success, composes the derived
  * `baseURL` / `brandName` the executor needs. Never throws - returns a discriminated
  * result so the controller can map a bad fact to a permanent 400.
@@ -127,28 +174,11 @@ export function validateFact(b = {}) {
       return { ok: false, code: 400, message: 'bad brandName' };
     }
   }
-  // Only a bare host: a port, path, query, fragment or credentials would change the
-  // site key or reach the ops Slack alerts (e.g. `example.com/<!channel>`).
-  if (!BARE_HOST.test(domain) || !isValidUrl(composeBaseURL(domain))) {
+  const parsed = parseDomainToBaseURL(domain);
+  if (!parsed.ok) {
     return { ok: false, code: 400, message: 'invalid domain' };
   }
-  // One baseURL per host: `http://`/`https://` and a fully-qualified trailing dot must
-  // map to the same claim and Site key (Site.findByBaseURL / the claim match exactly).
-  const rawHost = domain.replace(/^https?:\/\//i, '').replace(/\/$/, '').replace(/\.$/, '');
-  if (rawHost.split('.').some((label) => label === '')) {
-    return { ok: false, code: 400, message: 'invalid domain' };
-  }
-  const host = new URL(composeBaseURL(domain)).hostname.replace(/\.$/, '');
-  const baseURL = `https://${host}`;
-  // SSRF guard (same as site-only onboarding in llmo.js): onboarding probes this
-  // host, so reject IP literals, localhost, single-label hosts and reserved/internal
-  // names (`.internal`, `.local`, `.test`, ...). performLlmoOnboarding applies the same
-  // rule (LLMO-8854); rejecting here keeps such a fact a 400 at intake instead of a
-  // retried executor failure.
-  const { isIp, domain: registrableDomain } = parseDomain(host);
-  if (isIp || !registrableDomain || !isPublicHostname(host)) {
-    return { ok: false, code: 400, message: 'invalid domain' };
-  }
+  const { baseURL } = parsed;
 
   return {
     ok: true,
@@ -157,7 +187,7 @@ export function validateFact(b = {}) {
       type: b.type,
       factId: b.factId,
       occurredAt: b.occurredAt,
-      imsOrgId: `${IMS_ORG.exec(b.imsOrgId)[1].toUpperCase()}@AdobeOrg`,
+      imsOrgId: canonicalImsOrgId(b.imsOrgId),
       subject: b.subject,
       ...(hasOrgAdminId && { orgAdminId: b.orgAdminId }),
       domain,

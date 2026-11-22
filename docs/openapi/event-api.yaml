@@ -242,3 +242,79 @@ intake-abv-onboarding:
         $ref: './responses.yaml#/503'
     security:
       - session_token: [ ]
+
+precheck-abv-onboarding:
+  post:
+    tags:
+      - hooks
+    summary: Pre-check an ABV FREE_TRIAL domain for an existing onboarding
+    description: |
+      Server-to-server, side-effect-free (ADR-0013). The Brand Experience
+      Provisioner (BEP) asks, before it creates an IMS org, whether onboarding
+      the domain would end in `CONFLICT` (the site is already onboarded for
+      another org). Reads only: no claim, no dispatch, no Slack alert.
+      Authenticated by the S2S consumer JWT and gated **only** by the
+      `organization:create` capability (no admin bypass), like the fact intake.
+      `verdict` is `CONFLICT` exactly where the onboarding would answer
+      `CONFLICT`; every other guard result is `CLEAR`. `domainMatchesEmail` says
+      whether the domain and `subjectEmailDomain` share a registrable domain.
+      A transient dependency failure returns `503`; BEP then proceeds as if no
+      answer came.
+    operationId: precheckAbvOnboarding
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - productData
+              - subjectEmailDomain
+            properties:
+              productData:
+                type: object
+                required:
+                  - domain
+                properties:
+                  domain:
+                    type: string
+                    maxLength: 253
+                    example: example.com
+                    description: Same rules as the fact's `domain`.
+              subjectEmailDomain:
+                type: string
+                maxLength: 253
+                example: example.com
+              reuseImsOrgId:
+                type: string
+                pattern: '^[a-zA-Z0-9]{24}@[Aa][Dd][Oo][Bb][Ee][Oo][Rr][Gg]$'
+                example: A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg
+                description: |
+                  The one reuse candidate BEP found, when there is one. A site this
+                  org already owns answers `CLEAR`.
+    responses:
+      '200':
+        description: The pre-check answer
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - verdict
+                - domainMatchesEmail
+              properties:
+                verdict:
+                  type: string
+                  enum: [CLEAR, CONFLICT]
+                domainMatchesEmail:
+                  type: boolean
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '503':
+        $ref: './responses.yaml#/503'
+    security:
+      - session_token: [ ]

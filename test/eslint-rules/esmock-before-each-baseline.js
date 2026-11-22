@@ -34,7 +34,6 @@ export const ESMOCK_BEFORE_EACH_LEGACY_BASELINE = [
   { file: 'test/controllers/ai-visibility.test.js', target: '../../src/controllers/ai-visibility.js', count: 1 },
   { file: 'test/controllers/consentBanner.test.js', target: '../../src/controllers/consentBanner.js', count: 1 },
   { file: 'test/controllers/ephemeral-run.test.js', target: '../../src/controllers/ephemeral-run.js', count: 1 },
-  { file: 'test/controllers/event/abv-onboarding.test.js', target: '../../../src/controllers/event/abv-onboarding.js', count: 1 },
   { file: 'test/controllers/llmo/brand-claims.test.js', target: '../../../src/controllers/llmo/brand-claims.js', count: 2 },
   { file: 'test/controllers/llmo/llmo-mysticat-controller.test.js', target: '../../../src/controllers/llmo/llmo-mysticat-controller.js', count: 1 },
   { file: 'test/controllers/llmo/llmo-source.test.js', target: '../../../src/controllers/llmo/llmo-source.js', count: 1 },

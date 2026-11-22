@@ -14,18 +14,56 @@ import {
   accepted,
   badRequest,
   forbidden,
+  ok,
   createResponse,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil from '../../support/access-control-util.js';
 import { CAP_ORGANIZATION_CREATE } from '../../routes/capability-constants.js';
-import { validateFact } from '../../support/abv-onboarding/fact.js';
+import { validateFact, parseDomainToBaseURL, canonicalImsOrgId } from '../../support/abv-onboarding/fact.js';
 import { verifyA5 } from '../../support/abv-onboarding/a5.js';
 import { dispatchOnboarding } from '../../support/abv-onboarding/dispatch.js';
+import { precheckVerdict } from '../../support/abv-onboarding/precheck.js';
 
 // `@adobe-aem-sites/spacecat-shared-http-utils` has no `serviceUnavailable` helper, so build a
 // 503 via the generic response helper. 503 (never 429/500) is the transient signal:
 // BEP re-sends the fact on a 5xx, but dead-letters every 4xx except 401/403.
 const serviceUnavailable = (message) => createResponse({ message }, 503, { 'x-error': message });
+
+// RFC 1035 caps a hostname at 253 chars.
+const MAX_HOST_LENGTH = 253;
+
+/**
+ * Validates the pre-check body (wire contract of ADR-0013). Never throws.
+ * @returns {{ ok: true, input: object } | { ok: false, message: string }}
+ */
+function validatePrecheckBody(b) {
+  const body = b && typeof b === 'object' ? b : {};
+  const rawDomain = body.productData?.domain;
+  if (typeof rawDomain !== 'string' || rawDomain.trim() === '' || rawDomain.trim().length > MAX_HOST_LENGTH) {
+    return { ok: false, message: 'missing or invalid productData.domain' };
+  }
+  const domain = rawDomain.trim();
+  if (!parseDomainToBaseURL(domain).ok) {
+    return { ok: false, message: 'invalid productData.domain' };
+  }
+  const rawEmailDomain = body.subjectEmailDomain;
+  if (typeof rawEmailDomain !== 'string' || rawEmailDomain.trim() === ''
+    || rawEmailDomain.trim().length > MAX_HOST_LENGTH) {
+    return { ok: false, message: 'missing or invalid subjectEmailDomain' };
+  }
+  let reuseImsOrgId;
+  // `null` counts as absent (tolerant reader), as for the fact's optional fields.
+  if (body.reuseImsOrgId !== undefined && body.reuseImsOrgId !== null) {
+    reuseImsOrgId = canonicalImsOrgId(body.reuseImsOrgId);
+    if (reuseImsOrgId === null) {
+      return { ok: false, message: 'bad reuseImsOrgId' };
+    }
+  }
+  return {
+    ok: true,
+    input: { domain, emailDomain: rawEmailDomain.trim(), reuseImsOrgId },
+  };
+}
 
 /**
  * ABV FREE_TRIAL fact-intake controller.
@@ -37,7 +75,11 @@ const serviceUnavailable = (message) => createResponse({ message }, 503, { 'x-er
  * validates the fact, re-verifies the A5 admin claim synchronously, acks `202`,
  * and async self-invokes this api-service function to run it off the request path.
  *
- * @returns {{ intake: (context: object) => Promise<Response> }}
+ * Also serves the side-effect-free pre-check (`precheck`, ADR-0013), gated by the same
+ * capability the same way.
+ *
+ * @returns {{ intake: (context: object) => Promise<Response>,
+ *   precheck: (context: object) => Promise<Response> }}
  * @constructor
  */
 export default function AbvOnboardingController() {
@@ -86,5 +128,44 @@ export default function AbvOnboardingController() {
     return accepted({ status: 'accepted', imsOrgId: v.fact.imsOrgId, factId: v.fact.factId });
   };
 
-  return { intake };
+  /**
+   * ADR-0013 pre-check: would the onboarding for this domain end in CONFLICT? Answers
+   * `200 { verdict, domainMatchesEmail }` and nothing else. Reads only: no claim, no
+   * dispatch, no Slack alert. S2S capability-only, no admin bypass, like `intake`.
+   *
+   * @param {object} context - The request context.
+   * @returns {Promise<Response>}
+   */
+  const precheck = async (context) => {
+    const { log } = context;
+    const requestId = context?.invocation?.id || 'unknown';
+
+    const acl = AccessControlUtil.fromContext(context);
+    const s2s = await acl.hasS2SCapability(CAP_ORGANIZATION_CREATE);
+    if (!s2s.allowed) {
+      log.info(`[acl] Denied POST /event/abv-onboarding/precheck - reason=${s2s.reason || 'no-capability'} clientId=${s2s.clientId || 'n/a'} consumerId=${s2s.consumerId || 'n/a'} requestId=${requestId}`);
+      return forbidden('Forbidden');
+    }
+
+    const v = validatePrecheckBody(context.data);
+    if (!v.ok) {
+      return badRequest(v.message);
+    }
+
+    let answer;
+    try {
+      answer = await precheckVerdict(v.input, context);
+    } catch (e) {
+      log.error(`ABV pre-check failed requestId=${requestId}: ${e.message}`);
+      return serviceUnavailable('pre-check unavailable');
+    }
+    if (answer.retryable) {
+      return serviceUnavailable('pre-check unavailable');
+    }
+
+    // Exactly the two wire keys; the guard's internals never reach the caller.
+    return ok({ verdict: answer.verdict, domainMatchesEmail: answer.domainMatchesEmail });
+  };
+
+  return { intake, precheck };
 }
