@@ -16,14 +16,18 @@ import { getInsightsAdmissionError } from '../insights-admission.js';
 import {
   AUTO_VERTICAL,
   INSIGHTS_GENERATION,
+  INSIGHTS_PREPARATION,
   INSIGHTS_VERTICAL_LABELS,
   INSIGHTS_VERTICALS,
 } from '../insights-verticals.js';
 
+const resolveAuditType = (auditType) => (
+  auditType === INSIGHTS_PREPARATION ? INSIGHTS_PREPARATION : INSIGHTS_GENERATION);
+
 const option = (value, text) => ({ text: { type: 'plain_text', text }, value });
 
 /**
- * Opens the industry vertical picker for an Insights generation run.
+ * Opens the industry vertical picker for an Insights preparation or generation run.
  */
 export function openInsightsVerticalModal(lambdaContext) {
   const { dataAccess, log } = lambdaContext;
@@ -32,7 +36,9 @@ export function openInsightsVerticalModal(lambdaContext) {
     await ack();
     let reply = async () => {};
     try {
-      const { siteId, channelId, threadTs } = JSON.parse(body.actions[0].value);
+      const {
+        siteId, channelId, threadTs, auditType,
+      } = JSON.parse(body.actions[0].value);
       reply = (text) => client.chat.postMessage({ channel: channelId, thread_ts: threadTs, text });
       const site = await dataAccess.Site.findById(siteId);
       if (!site) {
@@ -59,10 +65,17 @@ export function openInsightsVerticalModal(lambdaContext) {
           type: 'modal',
           callback_id: 'insights_vertical_modal',
           title: { type: 'plain_text', text: 'Industry vertical' },
-          submit: { type: 'plain_text', text: 'Generate report' },
+          submit: {
+            type: 'plain_text',
+            text: resolveAuditType(auditType) === INSIGHTS_PREPARATION ? 'Start' : 'Generate report',
+          },
           close: { type: 'plain_text', text: 'Cancel' },
           private_metadata: JSON.stringify({
-            siteId, channelId, threadTs, pickerTs: body.message?.ts,
+            siteId,
+            channelId,
+            threadTs,
+            auditType: resolveAuditType(auditType),
+            pickerTs: body.message?.ts,
           }),
           blocks: [
             {
@@ -103,8 +116,10 @@ export function insightsVerticalModal(lambdaContext) {
   return async ({ ack, body, client }) => {
     await ack();
     const {
-      siteId, channelId, threadTs, pickerTs,
+      siteId, channelId, threadTs, pickerTs, auditType: requestedAuditType,
     } = JSON.parse(body.view.private_metadata);
+    const auditType = resolveAuditType(requestedAuditType);
+    const label = auditType === INSIGHTS_PREPARATION ? 'Insights preparation' : 'Insights generation';
     const post = (text) => client.chat.postMessage({
       channel: channelId, thread_ts: threadTs, text,
     });
@@ -120,11 +135,11 @@ export function insightsVerticalModal(lambdaContext) {
         return;
       }
       if (!env?.AUDIT_JOBS_QUEUE_URL) {
-        throw new Error('AUDIT_JOBS_QUEUE_URL is required to run Insights generation.');
+        throw new Error(`AUDIT_JOBS_QUEUE_URL is required to run ${label}.`);
       }
       const admissionError = await getInsightsAdmissionError(
         site,
-        INSIGHTS_GENERATION,
+        auditType,
         lambdaContext,
       );
       if (admissionError) {
@@ -139,7 +154,7 @@ export function insightsVerticalModal(lambdaContext) {
       }
       await triggerAuditForSite(
         site,
-        INSIGHTS_GENERATION,
+        auditType,
         undefined,
         { channelId, threadTs },
         lambdaContext,
@@ -151,13 +166,13 @@ export function insightsVerticalModal(lambdaContext) {
       }
       const saved = site.getConfig().getIndustryVertical();
       await post(selected === AUTO_VERTICAL
-        ? `:white_check_mark: Insights generation queued for '${site.getBaseURL()}'. ${saved
+        ? `:white_check_mark: ${label} queued for '${site.getBaseURL()}'. ${saved
           ? `The saved vertical \`${saved}\` is used.`
           : 'The industry will be detected automatically and saved on the site.'}`
-        : `:white_check_mark: Insights generation queued for '${site.getBaseURL()}' with vertical \`${selected}\`, saved in the site config.`);
+        : `:white_check_mark: ${label} queued for '${site.getBaseURL()}' with vertical \`${selected}\`, saved in the site config.`);
     } catch (error) {
       log.error('Error handling insights vertical modal:', error);
-      await post(':x: Failed to queue Insights generation. Please try again or contact support.')
+      await post(`:x: Failed to queue ${label}. Please try again or contact support.`)
         .catch((postError) => log.error('Failed to post Insights error:', postError));
     }
   };

@@ -135,11 +135,11 @@ describe('RunAuditCommand', () => {
       expect(configuration.save).not.to.have.been.called;
     };
 
-    it('queues preparation without changing or checking enablement', async () => {
-      await run('insights-report-preparation');
+    it('saves the vertical and queues preparation without changing or checking enablement', async () => {
+      await run('audit:insights-report-preparation', 'vertical:retail_ecommerce');
 
       expectNoEnablementChange();
-      expect(site.save).not.to.have.been.called;
+      expect(site.save).to.have.been.calledOnce;
       expect(mockTierClient.createForSite).to.have.been.calledOnceWith(context, site, 'ASO');
       expect(sqsStub.sendMessage).to.have.been.calledOnceWith('testQueueUrl', sinon.match({
         type: 'insights-report-preparation', siteId: 'site-1',
@@ -208,7 +208,9 @@ describe('RunAuditCommand', () => {
         expect(message).to.include({ channel: 'C1', thread_ts: 'T1' });
         const button = message.blocks[1].elements[0];
         expect(button.action_id).to.equal('open_insights_vertical_modal');
-        expect(JSON.parse(button.value)).to.deep.equal({ siteId: 'site-1', channelId: 'C1', threadTs: 'T1' });
+        expect(JSON.parse(button.value)).to.deep.equal({
+          siteId: 'site-1', channelId: 'C1', threadTs: 'T1', auditType: 'insights-report-generation',
+        });
       });
     });
 

@@ -10,6 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
+export const INSIGHTS_PREPARATION = 'insights-report-preparation';
 export const INSIGHTS_GENERATION = 'insights-report-generation';
 
 // Labels let people pick a vertical without knowing the stored keys.

@@ -87,7 +87,9 @@ describe('insights vertical modal actions', () => {
       const { view, trigger_id: triggerId } = client.views.open.firstCall.args[0];
       expect(triggerId).to.equal('trigger');
       expect(view.callback_id).to.equal('insights_vertical_modal');
-      expect(JSON.parse(view.private_metadata)).to.deep.equal(METADATA);
+      expect(JSON.parse(view.private_metadata)).to.deep.equal({
+        ...METADATA, auditType: 'insights-report-generation',
+      });
       const { options, initial_option: initial } = view.blocks[1].element;
       expect(options).to.have.length(8);
       expect(options[0]).to.deep.equal({
@@ -118,7 +120,17 @@ describe('insights vertical modal actions', () => {
       await open({ message: { ts: '111.222' } });
 
       const { view } = client.views.open.firstCall.args[0];
-      expect(JSON.parse(view.private_metadata)).to.deep.equal({ ...METADATA, pickerTs: '111.222' });
+      expect(JSON.parse(view.private_metadata)).to.deep.equal({
+        ...METADATA, auditType: 'insights-report-generation', pickerTs: '111.222',
+      });
+    });
+
+    it('opens the picker for preparation with a Start button', async () => {
+      await open({ actions: [{ value: JSON.stringify({ ...METADATA, auditType: 'insights-report-preparation' }) }] });
+
+      const { view } = client.views.open.firstCall.args[0];
+      expect(view.submit.text).to.equal('Start');
+      expect(JSON.parse(view.private_metadata).auditType).to.equal('insights-report-preparation');
     });
 
     it('shows an unknown saved key as-is', async () => {
@@ -178,6 +190,21 @@ describe('insights vertical modal actions', () => {
       );
       expect(client.chat.postMessage).to.have.been.calledWithMatch({
         channel: 'C1', thread_ts: 'T1', text: sinon.match('with vertical `retail_ecommerce`'),
+      });
+    });
+
+    it('queues preparation when the picker was opened for it', async () => {
+      await submit('retail_ecommerce', { ...METADATA, auditType: 'insights-report-preparation' });
+
+      expect(triggerAuditForSite).to.have.been.calledOnceWith(
+        site,
+        'insights-report-preparation',
+        undefined,
+        { channelId: 'C1', threadTs: 'T1' },
+        lambdaContext,
+      );
+      expect(client.chat.postMessage).to.have.been.calledWithMatch({
+        text: sinon.match('Insights preparation queued'),
       });
     });
 

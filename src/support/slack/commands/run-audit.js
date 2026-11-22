@@ -33,6 +33,7 @@ import { isOffsiteAuditType, triggerAuditForSite } from '../../utils.js';
 import { isRetiredAudit } from '../../retired-audits.js';
 import {
   INSIGHTS_GENERATION,
+  INSIGHTS_PREPARATION,
   INSIGHTS_VERTICALS,
 } from '../insights-verticals.js';
 import {
@@ -56,7 +57,6 @@ import {
 const PHRASES = ['run audit'];
 const LHS_MOBILE = 'lhs-mobile';
 const PRERENDER = 'prerender';
-const INSIGHTS_PREPARATION = 'insights-report-preparation';
 const INSIGHTS_AUDITS = [INSIGHTS_PREPARATION, INSIGHTS_GENERATION];
 const INSIGHTS_FALLBACK_HANDLER = {
   enabledByDefault: false,
@@ -244,7 +244,7 @@ function RunAuditCommand(context) {
     name: 'Run Audit',
     description: 'Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary. For cited/reddit/youtube/linkedin and offsite-brand-presence: output:v2 (default, briefs) or output:v1 (strategic recommendations); see help for v2 ceilings and playbooks.',
     phrases: PHRASES,
-    usageText: `${PHRASES[0]} {site} [auditType] [auditData] OR {site} audit:{auditType} [brandId:UUID (required for brand-claims; optional for offsite-brand-presence)] [mode:all|ai-only|ai-only-current|ai-only-missing] [key:value ...]\nFor insights-report-preparation, queues a run without changing audit enablement.\nFor insights-report-generation, vertical:{${INSIGHTS_VERTICALS.join('|')}} is optional. Without it, a picker (including AI auto-detect) is shown. The chosen vertical is saved in the site config and a run is queued without changing audit enablement.\nKeyword keys start with an ASCII letter and contain only letters, digits, underscores or hyphens; dotted or digit-prefixed keys are positional.\nCited, Reddit, YouTube, LinkedIn and offsite-brand-presence: output:v2 (default, actionable briefs) or output:v1 (strategic recommendations). V2 only: maxRecommendations:1-10 (default 5), maxBriefsPerRecommendation:1-8 (default 8), playbooks:comma-separated-labels. V1 ignores these controls. Omit playbooks to consider all supported evidence-eligible work; ceilings are not quotas. Examples: {site} audit:cited-analysis (v2 by default); {site} audit:cited-analysis output:v1; {site} audit:reddit-analysis playbooks:produce-text; {site} audit:youtube-analysis maxRecommendations:3 playbooks:produce-text,produce-video. Supported playbooks: ${OFFSITE_PLAYBOOKS.join(', ')}`,
+    usageText: `${PHRASES[0]} {site} [auditType] [auditData] OR {site} audit:{auditType} [brandId:UUID (required for brand-claims; optional for offsite-brand-presence)] [mode:all|ai-only|ai-only-current|ai-only-missing] [key:value ...]\nFor insights-report-preparation and insights-report-generation, vertical:{${INSIGHTS_VERTICALS.join('|')}} is optional. Without it, a picker (including AI auto-detect) is shown. The chosen vertical is saved in the site config and a run is queued without changing audit enablement.\nKeyword keys start with an ASCII letter and contain only letters, digits, underscores or hyphens; dotted or digit-prefixed keys are positional.\nCited, Reddit, YouTube, LinkedIn and offsite-brand-presence: output:v2 (default, actionable briefs) or output:v1 (strategic recommendations). V2 only: maxRecommendations:1-10 (default 5), maxBriefsPerRecommendation:1-8 (default 8), playbooks:comma-separated-labels. V1 ignores these controls. Omit playbooks to consider all supported evidence-eligible work; ceilings are not quotas. Examples: {site} audit:cited-analysis (v2 by default); {site} audit:cited-analysis output:v1; {site} audit:reddit-analysis playbooks:produce-text; {site} audit:youtube-analysis maxRecommendations:3 playbooks:produce-text,produce-video. Supported playbooks: ${OFFSITE_PLAYBOOKS.join(', ')}`,
   });
 
   const { dataAccess, log } = context;
@@ -434,8 +434,8 @@ function RunAuditCommand(context) {
         if (INSIGHTS_AUDITS.includes(auditType)) {
           const isGeneration = auditType === INSIGHTS_GENERATION;
           const label = isGeneration ? 'Insights generation' : 'Insights preparation';
-          const vertical = isGeneration ? parseInsightsVertical(auditData) : undefined;
-          if (isGeneration && vertical && !INSIGHTS_VERTICALS.includes(vertical)) {
+          const vertical = parseInsightsVertical(auditData);
+          if (vertical && !INSIGHTS_VERTICALS.includes(vertical)) {
             await say(`:x: Unknown industry vertical \`${vertical}\`. Use one of: ${INSIGHTS_VERTICALS.join(', ')}, or omit it to choose from a list.`);
             return;
           }
@@ -446,7 +446,7 @@ function RunAuditCommand(context) {
           if (!isNonEmptyObject(context.env) || !context.env.AUDIT_JOBS_QUEUE_URL) {
             throw new Error(`AUDIT_JOBS_QUEUE_URL is required to run ${label}.`);
           }
-          if (isGeneration && !vertical) {
+          if (!vertical) {
             // Customers don't know the vertical keys, so offer a picker (with LLM auto-detect).
             const { client, channelId, threadTs } = slackContext;
             await client.chat.postMessage({
@@ -456,7 +456,7 @@ function RunAuditCommand(context) {
               blocks: [
                 {
                   type: 'section',
-                  text: { type: 'mrkdwn', text: `*Insights generation*\n\nSite: \`${baseURL}\`` },
+                  text: { type: 'mrkdwn', text: `*${label}*\n\nSite: \`${baseURL}\`` },
                 },
                 {
                   type: 'actions',
@@ -465,25 +465,22 @@ function RunAuditCommand(context) {
                     text: { type: 'plain_text', text: 'Choose industry vertical' },
                     style: 'primary',
                     action_id: 'open_insights_vertical_modal',
-                    value: JSON.stringify({ siteId: site.getId(), channelId, threadTs }),
+                    value: JSON.stringify({
+                      siteId: site.getId(), channelId, threadTs, auditType,
+                    }),
                   }],
                 },
               ],
             });
             return;
           }
-          if (isGeneration) {
-            const siteConfig = site.getConfig();
-            siteConfig.updateIndustryVertical(vertical);
-            site.setConfig(Config.toDynamoItem(siteConfig));
-            await site.save();
-          }
+          const siteConfig = site.getConfig();
+          siteConfig.updateIndustryVertical(vertical);
+          site.setConfig(Config.toDynamoItem(siteConfig));
+          await site.save();
           // Enablement is intentionally not changed; only the explicit deny-list is honoured.
-          const data = isGeneration ? undefined : auditData;
-          await triggerAuditForSite(site, auditType, data, slackContext, context);
-          await say(isGeneration
-            ? `:white_check_mark: Insights generation queued for '${baseURL}' with vertical \`${vertical}\`, saved in the site config.`
-            : `:white_check_mark: Insights preparation queued for '${baseURL}'.`);
+          await triggerAuditForSite(site, auditType, undefined, slackContext, context);
+          await say(`:white_check_mark: ${label} queued for '${baseURL}' with vertical \`${vertical}\`, saved in the site config.${isGeneration ? '' : ' The report is generated automatically once the audits have had time to finish.'}`);
           return;
         }
 
