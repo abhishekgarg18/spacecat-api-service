@@ -1,3 +1,10 @@
+# [1.989.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.988.2...v1.989.0) (2026-11-22)
+
+
+### Features
+
+* **abv-onboarding:** side-effect-free domain pre-check route for BEP (ADR-0013) ([#606](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/606)) ([df9f226](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/df9f2261fd60801f3116eedf21b018ad662ed198)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.988.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.988.1...v1.988.2) (2026-11-20)
 
 
