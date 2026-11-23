@@ -1,3 +1,15 @@
+# [1.996.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.995.0...v1.996.0) (2026-11-23)
+
+
+### Bug Fixes
+
+* **position-tracking:** filter a target's keywords in the API (LLMO-10158) ([#613](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/613)) ([71a9036](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/71a9036a84bd09a862f2c4bc79044e6cd7bc1333))
+
+
+### Features
+
+* **geo-experiment-report:** port UI report-logic drift (display rules, DiD cards, OAS prompt rows) ([#614](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/614)) ([266b413](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/266b413f380696fff980ece59cdb58cc2c524992)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.995.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.994.0...v1.995.0) (2026-11-23)
 
 
