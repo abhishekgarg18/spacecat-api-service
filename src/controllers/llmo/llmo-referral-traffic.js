@@ -71,11 +71,10 @@ const VALID_SORT_ORDERS = new Set(['asc', 'desc']);
 
 /**
  * Maps UI platform filter codes to the value stored in referral_traffic.trf_platform.
- * Allowed values per the DB schema comment: openai, google, microsoft, claude,
- * perplexity, meta, deepseek, mistral, unknown.
- *
- * UI sends 'openai' for both ChatGPT paid and free (unified LLM filter), so we
- * map 'chatgpt' to the same DB value.
+ * Includes the canonical earned/llm vendor slugs from spacecat-shared traffic.js
+ * (openai, claude, perplexity, microsoft, google, deepseek, mistral, meta,
+ * xai, bytedance, yahoo, duckduckgo, liner), legacy AA slugs (doubao, duck.ai),
+ * and UI aliases (chatgpt, anthropic, gemini, copilot).
  */
 const PLATFORM_CODE_TO_DB = {
   openai: 'openai',
@@ -85,12 +84,18 @@ const PLATFORM_CODE_TO_DB = {
   perplexity: 'perplexity',
   gemini: 'google',
   google: 'google',
+  copilot: 'microsoft',
   microsoft: 'microsoft',
   meta: 'meta',
   deepseek: 'deepseek',
   mistral: 'mistral',
   doubao: 'doubao',
+  bytedance: 'bytedance',
   'duck.ai': 'duck.ai',
+  duckduckgo: 'duckduckgo',
+  xai: 'xai',
+  yahoo: 'yahoo',
+  liner: 'liner',
 };
 
 // A comma in the `platform` param signals a multi-select (Serenity). Returns the

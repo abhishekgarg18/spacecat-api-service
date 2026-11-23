@@ -1778,6 +1778,31 @@ describe('llmo-referral-traffic', () => {
       expect(rpcArgs.p_platforms).to.deep.equal(['doubao', 'duck.ai']);
     });
 
+    it('maps "copilot" to DB "microsoft"', async () => {
+      const client = makeRpcClient({ data: [] });
+      const handler = createReferralTrafficKpisHandler(stubbedValidateAccess);
+      await handler(makeContext({ client, data: { platform: 'copilot' } }));
+      expect(client.rpc.getCall(0).args[1].p_platform).to.equal('microsoft');
+    });
+
+    ['xai', 'bytedance', 'yahoo', 'duckduckgo', 'liner'].forEach((slug) => {
+      it(`maps "${slug}" to DB "${slug}"`, async () => {
+        const client = makeRpcClient({ data: [] });
+        const handler = createReferralTrafficKpisHandler(stubbedValidateAccess);
+        await handler(makeContext({ client, data: { platform: slug } }));
+        expect(client.rpc.getCall(0).args[1].p_platform).to.equal(slug);
+      });
+    });
+
+    it('maps "xai,bytedance,yahoo,duckduckgo,liner" to DB platform list', async () => {
+      const client = makeRpcClient({ data: [] });
+      const handler = createReferralTrafficKpisHandler(stubbedValidateAccess);
+      await handler(makeContext({ client, data: { platform: 'xai,bytedance,yahoo,duckduckgo,liner' } }));
+      const rpcArgs = client.rpc.getCall(0).args[1];
+      expect(rpcArgs.p_platform).to.equal(null);
+      expect(rpcArgs.p_platforms).to.deep.equal(['xai', 'bytedance', 'yahoo', 'duckduckgo', 'liner']);
+    });
+
     it('passes null for unknown platforms', async () => {
       const client = makeRpcClient({ data: [] });
       const handler = createReferralTrafficKpisHandler(stubbedValidateAccess);
