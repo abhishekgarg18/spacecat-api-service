@@ -1,3 +1,15 @@
+# [1.992.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.991.0...v1.992.0) (2026-11-23)
+
+
+### Bug Fixes
+
+* **serenity:** never add starter prompts to a market that already has prompts ([#610](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/610)) ([820ceba](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/820ceba679a3aad2cb4e700c6d95c92e016653fa)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* **task-management:** copy description into org-configured Jira custom field (SITES-53237) ([#609](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/609)) ([15de5ba](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/15de5ba2b24bd62416c970bcc1628d4d68f9e632)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 # [1.991.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.990.0...v1.991.0) (2026-11-23)
 
 
