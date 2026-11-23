@@ -113,6 +113,7 @@ import {
   SOURCE_ANALYSIS_DATA_ELEMENT_KEYS,
   SOURCE_ANALYSIS_FILTER_ELEMENTS,
   SOURCE_ANALYSIS_FILTER_NAMES,
+  SOURCE_ANALYSIS_TREND_TOP_N_DEFAULT,
   performanceElementKey,
   buildSourceAnalysisPayload,
   buildSourceAnalysisFilterPayload,
@@ -570,6 +571,60 @@ export function createElementsService(transport, log) {
         closestEndDate: preview(closestDates.end),
       });
     }
+  }
+
+  /**
+   * Collects the Source Analysis table pages of one request whose row count is missing,
+   * invalid or inconsistent with their rows. Such a page has no `total` and pages by the
+   * full-page rule; `flush` writes one warning per request listing every affected table,
+   * so a dashboard call logs once, not once per table (LLMO-10159). It also counts the
+   * Topic rows whose prompts stay one joined text and logs those counts once at info level,
+   * per reason: a split that does not match `prompt_count` (a jump in that share means
+   * Semrush changed how it joins prompts) or no usable count (a jump means Semrush stopped
+   * sending `prompt_count`).
+   *
+   * @param {string} workspaceId
+   */
+  function sourceAnalysisLogCollector(workspaceId) {
+    const tables = [];
+    // `rows` is only the denominator of the joined share in the log. `flush` decides on the
+    // joined counts, so a report with no joined row can never write the log.
+    const joinedTopicPrompts = { countMismatchRows: 0, noCountRows: 0, rows: 0 };
+    return {
+      /** @param {string} elementKey - Source Analysis data element key. */
+      optionsFor: (elementKey) => ({
+        onRowCountIssue: (issue) => {
+          const { rowCount, ...details } = issue;
+          let value = {};
+          if (Object.hasOwn(issue, 'rowCount')) {
+            const preview = typeof rowCount === 'string' ? rowCount.slice(0, 40) : rowCount;
+            value = typeof preview === 'number' || typeof preview === 'string'
+              ? { rowCount: preview }
+              : { rowCountType: rowCount === null ? 'null' : typeof rowCount };
+          }
+          tables.push({ element: elementKey, ...details, ...value });
+        },
+        onTopicPromptsJoined: ({ countMismatchRows, noCountRows, rows }) => {
+          joinedTopicPrompts.countMismatchRows += countMismatchRows;
+          joinedTopicPrompts.noCountRows += noCountRows;
+          joinedTopicPrompts.rows += rows;
+        },
+      }),
+      flush: () => {
+        if (tables.length > 0) {
+          log?.warn?.('Source Analysis table row count unusable; total omitted', {
+            workspaceId,
+            tables,
+          });
+        }
+        if (joinedTopicPrompts.countMismatchRows + joinedTopicPrompts.noCountRows > 0) {
+          log?.info?.('Source Analysis topic prompts kept as joined text', {
+            workspaceId,
+            ...joinedTopicPrompts,
+          });
+        }
+      },
+    };
   }
 
   /**
@@ -2723,7 +2778,13 @@ export function createElementsService(transport, log) {
      *   partial: boolean, errors?: Array<{block: string, status: number|null, message: string}>,
      * }>}
      */
-    async getSourceAnalysisDashboard(workspaceId, filters, pages, topDomains = 10, bucketing = 'date') {
+    async getSourceAnalysisDashboard(
+      workspaceId,
+      filters,
+      pages,
+      topDomains = SOURCE_ANALYSIS_TREND_TOP_N_DEFAULT,
+      bucketing = 'date',
+    ) {
       const fetched = await mapWithConcurrency(
         SOURCE_ANALYSIS_DATA_ELEMENT_KEYS,
         SOURCE_ANALYSIS_DASHBOARD_CONCURRENCY,
@@ -2770,22 +2831,35 @@ export function createElementsService(transport, log) {
       const urlRaw = valueFor('urlPerformance');
       const promptRaw = valueFor('promptPerformance');
       const topicRaw = valueFor('topicPerformance');
+      const sourceAnalysisLogs = sourceAnalysisLogCollector(workspaceId);
+      const performancePage = (dimension, raw) => (raw
+        ? normalizePerformance(
+          dimension,
+          raw,
+          pages[dimension],
+          sourceAnalysisLogs.optionsFor(performanceElementKey(dimension)),
+        )
+        : null);
 
-      return {
+      const dashboard = {
         historicalTrend: historicalTrendRaw
           ? normalizeHistoricalTrend(historicalTrendRaw, topDomains) : null,
         sourceChanges: sourceChangesRaw ? normalizeSourceChanges(sourceChangesRaw, 25) : null,
-        citations: citationsRaw ? normalizeCitations(citationsRaw, pages.citations) : null,
+        citations: citationsRaw
+          ? normalizeCitations(citationsRaw, pages.citations, sourceAnalysisLogs.optionsFor('citations'))
+          : null,
         sourceTypes: sourceTypesRaw ? normalizeSourceTypes(sourceTypesRaw) : null,
         performance: {
-          domains: domainRaw ? normalizePerformance('domain', domainRaw, pages.domain) : null,
-          urls: urlRaw ? normalizePerformance('url', urlRaw, pages.url) : null,
-          prompts: promptRaw ? normalizePerformance('prompt', promptRaw, pages.prompt) : null,
-          topics: topicRaw ? normalizePerformance('topic', topicRaw, pages.topic) : null,
+          domains: performancePage('domain', domainRaw),
+          urls: performancePage('url', urlRaw),
+          prompts: performancePage('prompt', promptRaw),
+          topics: performancePage('topic', topicRaw),
         },
         partial: errors.length > 0,
         ...(errors.length > 0 ? { errors } : {}),
       };
+      sourceAnalysisLogs.flush();
+      return dashboard;
     },
 
     /**
@@ -2803,7 +2877,10 @@ export function createElementsService(transport, log) {
         buildSourceAnalysisPayload('citations', filters, { page }),
         SOURCE_ANALYSIS_CALL_OPTIONS,
       );
-      return normalizeCitations(raw, page);
+      const sourceAnalysisLogs = sourceAnalysisLogCollector(workspaceId);
+      const result = normalizeCitations(raw, page, sourceAnalysisLogs.optionsFor('citations'));
+      sourceAnalysisLogs.flush();
+      return result;
     },
 
     /**
@@ -2824,7 +2901,15 @@ export function createElementsService(transport, log) {
         buildSourceAnalysisPayload(elementKey, filters, { page }),
         SOURCE_ANALYSIS_CALL_OPTIONS,
       );
-      return normalizePerformance(dimension, raw, page);
+      const sourceAnalysisLogs = sourceAnalysisLogCollector(workspaceId);
+      const result = normalizePerformance(
+        dimension,
+        raw,
+        page,
+        sourceAnalysisLogs.optionsFor(elementKey),
+      );
+      sourceAnalysisLogs.flush();
+      return result;
     },
 
     /**

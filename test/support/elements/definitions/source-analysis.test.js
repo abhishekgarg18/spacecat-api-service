@@ -81,9 +81,9 @@ describe('source-analysis definitions', () => {
 
     it('returns the allowlisted sort for each dimension', () => {
       expect(performanceSortColumns('domain')).to.deep.equal([
-        'responses_with_citations_end desc', 'domain asc',
+        'prompts_with_citations desc', 'domain asc',
       ]);
-      expect(performanceSortColumns('url')).to.deep.equal(['total_citations desc', 'source asc']);
+      expect(performanceSortColumns('url')).to.deep.equal(['prompts_with_citation desc', 'source asc']);
       expect(performanceSortColumns('prompt')).to.deep.equal(['domain_count desc', 'prompt asc']);
       expect(performanceSortColumns('topic')).to.deep.equal(['domain_count desc', 'topic_name asc']);
     });
@@ -227,6 +227,18 @@ describe('source-analysis definitions', () => {
       }
     });
 
+    it('requests the exact row count for the five tables only', () => {
+      const tables = ['citations', 'domainPerformance', 'urlPerformance', 'promptPerformance', 'topicPerformance'];
+      for (const key of SOURCE_ANALYSIS_DATA_ELEMENT_KEYS) {
+        const payload = buildSourceAnalysisPayload(key, BASE_FILTERS, { page: page(['x asc']) });
+        if (tables.includes(key)) {
+          expect(payload.statistics, key).to.deep.equal({ rowCount: { col: '*', func: 'count' } });
+        } else {
+          expect(payload, key).to.not.have.property('statistics');
+        }
+      }
+    });
+
     it('duplicates all four date fields into filters.simple for domain and url performance only', () => {
       for (const key of ['domainPerformance', 'urlPerformance']) {
         const payload = buildSourceAnalysisPayload(key, BASE_FILTERS, { page: page(['x asc']) });
@@ -331,11 +343,116 @@ describe('source-analysis definitions', () => {
       },
     };
 
-    it('selects the top-N domains by total mentions', () => {
-      const result = normalizeHistoricalTrend(raw, 1);
+    // Mentions run opposite to citing prompts, so ranking by the wrong column reverses the order.
+    const point = (legend, x, promptsWithMentions) => ({
+      legend,
+      x: `${x}T00:00:00Z`,
+      y: 1000 - promptsWithMentions,
+      y__mentions: 1000 - promptsWithMentions,
+      y__prompts_with_mentions: promptsWithMentions,
+    });
+
+    it('ranks domains by prompts citing them on the latest date, like the Semrush legend', () => {
+      // big.com has the largest window total but fewer citing prompts on the latest date,
+      // as ashleyfurniture.com vs cozey.com in the LLMO-10159 capture.
+      const result = normalizeHistoricalTrend({
+        blocks: {
+          lines: [
+            point('big.com', '2026-07-01', 90),
+            point('big.com', '2026-07-02', 5),
+            point('recent.com', '2026-07-01', 1),
+            point('recent.com', '2026-07-02', 8),
+            point('old.com', '2026-07-01', 50),
+          ],
+        },
+      }, 2);
+      expect([...new Set(result.series.map((row) => row.domain))]).to.deep.equal(['recent.com', 'big.com']);
+      expect(result.domainCount).to.equal(3);
+      expect(result.truncatedDomains).to.equal(true);
+    });
+
+    it('breaks a latest-date tie by the window total, then by domain name', () => {
+      const result = normalizeHistoricalTrend({
+        blocks: {
+          lines: [
+            point('ikea.com', '2026-07-01', 1),
+            point('ikea.com', '2026-07-02', 81),
+            point('wayfair.com', '2026-07-01', 9),
+            point('wayfair.com', '2026-07-02', 81),
+            point('b.com', '2026-07-02', 3),
+            point('a.com', '2026-07-02', 3),
+          ],
+        },
+      }, 25);
+      expect([...new Set(result.series.map((row) => row.domain))])
+        .to.deep.equal(['wayfair.com', 'ikea.com', 'a.com', 'b.com']);
+    });
+
+    it('emits each domain\'s points together, in rank order, dates ascending', () => {
+      const result = normalizeHistoricalTrend({
+        blocks: {
+          lines: [
+            point('low.com', '2026-07-02', 1),
+            point('top.com', '2026-07-02', 9),
+            point('low.com', '2026-07-01', 1),
+            point('top.com', '2026-07-01', 9),
+          ],
+        },
+      }, 25);
+      expect(result.series.map((row) => `${row.domain}@${row.date}`)).to.deep.equal([
+        'top.com@2026-07-01', 'top.com@2026-07-02', 'low.com@2026-07-01', 'low.com@2026-07-02',
+      ]);
+    });
+
+    it('defaults to the Semrush page\'s 7 domains', () => {
+      const lines = Array.from({ length: 9 }, (_, i) => point(`d${i}.com`, '2026-07-01', i));
+      const result = normalizeHistoricalTrend({ blocks: { lines } });
+      expect(new Set(result.series.map((row) => row.domain)).size).to.equal(7);
+    });
+
+    it('ranks by mentions on the latest date when prompt counts are absent', () => {
+      // Same latest date, same window coverage: only the mentions can put z.com first.
+      const result = normalizeHistoricalTrend({
+        blocks: {
+          lines: [
+            { legend: 'a.com', x: '2026-07-02T00:00:00Z', y__mentions: 1 },
+            { legend: 'z.com', x: '2026-07-02T00:00:00Z', y__mentions: 9 },
+          ],
+        },
+      }, 1);
       expect(result.domainCount).to.equal(2);
       expect(result.truncatedDomains).to.equal(true);
-      expect(result.series.every((row) => row.domain === 'b.com')).to.equal(true);
+      expect(result.series.map((row) => row.domain)).to.deep.equal(['z.com']);
+    });
+
+    it('ranks every domain in one unit, even when some points lack prompt counts', () => {
+      // mentions-only.com has many mentions but no prompt count; it must not outrank a
+      // domain that Semrush counts in prompts.
+      const result = normalizeHistoricalTrend({
+        blocks: {
+          lines: [
+            point('prompts.com', '2026-07-01', 5),
+            {
+              legend: 'mentions-only.com', x: '2026-07-01T00:00:00Z', y: 900, y__mentions: 900,
+            },
+          ],
+        },
+      }, 25);
+      expect([...new Set(result.series.map((row) => row.domain))])
+        .to.deep.equal(['prompts.com', 'mentions-only.com']);
+    });
+
+    it('treats a date and a timestamp on the same day as the same latest date', () => {
+      const result = normalizeHistoricalTrend({
+        blocks: {
+          lines: [
+            { legend: 'a.com', x: '2026-07-02', y__prompts_with_mentions: 9 },
+            { legend: 'b.com', x: '2026-07-02T00:00:00Z', y__prompts_with_mentions: 3 },
+            { legend: 'b.com', x: '2026-07-01T00:00:00Z', y__prompts_with_mentions: 50 },
+          ],
+        },
+      }, 25);
+      expect([...new Set(result.series.map((row) => row.domain))]).to.deep.equal(['a.com', 'b.com']);
     });
 
     it('clamps topDomains to a max of 25', () => {
@@ -347,6 +464,19 @@ describe('source-analysis definitions', () => {
     it('truncates the date to YYYY-MM-DD', () => {
       const result = normalizeHistoricalTrend(raw, 10);
       expect(result.series[0].date).to.equal('2026-07-01');
+    });
+
+    it('returns null, not 0, for a metric Semrush left empty', () => {
+      const result = normalizeHistoricalTrend({
+        blocks: {
+          lines: [{
+            legend: 'a.com', x: '2026-07-01T00:00:00Z', y__mentions: 3, y__visibility: null,
+          }],
+        },
+      }, 10);
+      expect(result.series[0]).to.include({
+        mentions: 3, promptsWithMentions: null, totalPrompts: null, visibility: null,
+      });
     });
 
     it('maps prompt totals and falls back to y when y__mentions is absent', () => {
@@ -390,9 +520,68 @@ describe('source-analysis definitions', () => {
       },
     };
 
-    it('sorts by absolute change descending', () => {
-      const { sources } = normalizeSourceChanges(raw, 25);
-      expect(sources.map((s) => s.source)).to.deep.equal(['b.com', 'c.com', 'a.com']);
+    it('orders by current citations, then URL count, then source, like the Semrush legend', () => {
+      const { sources } = normalizeSourceChanges({
+        blocks: {
+          data__mentions: [
+            ...raw.blocks.data__mentions,
+            {
+              legend: 'ikea.com', x: 41, y: 81, z: 103,
+            },
+            {
+              legend: 'wayfair.com', x: 27, y: 81, z: 113,
+            },
+            {
+              legend: 'empty.com', x: 1, y: null, z: 1,
+            },
+          ],
+        },
+      }, 25);
+      expect(sources.map((s) => s.source)).to.deep.equal([
+        'a.com', 'wayfair.com', 'ikea.com', 'b.com', 'c.com', 'empty.com',
+      ]);
+      expect(sources.at(-1).currentCitations).to.equal(null);
+    });
+
+    it('puts a source with no current citations last wherever upstream lists it', () => {
+      const empty = {
+        legend: 'empty.com', x: 1, y: null, z: 1,
+      };
+      const full = {
+        legend: 'full.com', x: 1, y: 3, z: 1,
+      };
+      for (const rows of [[empty, full], [full, empty]]) {
+        const { sources } = normalizeSourceChanges({ blocks: { data__mentions: rows } }, 25);
+        expect(sources.map((s) => s.source)).to.deep.equal(['full.com', 'empty.com']);
+      }
+    });
+
+    it('ranks a zero above an empty value, even when the empty one has more URLs', () => {
+      // Treating null as 0 would tie the two and let the URL count put empty.com first.
+      const { sources } = normalizeSourceChanges({
+        blocks: {
+          data__mentions: [
+            {
+              legend: 'empty.com', x: 1, y: null, z: 5,
+            },
+            {
+              legend: 'zero.com', x: 1, y: 0, z: 1,
+            },
+          ],
+        },
+      }, 25);
+      expect(sources.map((s) => s.source)).to.deep.equal(['zero.com', 'empty.com']);
+    });
+
+    it('breaks a tie on citations and URL count by source name', () => {
+      const { sources } = normalizeSourceChanges({
+        blocks: {
+          data__mentions: ['c.com', 'a.com', 'b.com'].map((legend) => ({
+            legend, x: 1, y: 81, z: 7,
+          })),
+        },
+      }, 25);
+      expect(sources.map((s) => s.source)).to.deep.equal(['a.com', 'b.com', 'c.com']);
     });
 
     it('clamps the limit to [1, 100]', () => {
@@ -405,6 +594,14 @@ describe('source-analysis definitions', () => {
     it('maps label/value rows', () => {
       const raw = { blocks: { data: [{ label: 'Owned', value: 12 }] } };
       expect(normalizeSourceTypes(raw)).to.deep.equal({ rows: [{ sourceType: 'Owned', value: 12 }] });
+    });
+
+    it('orders types like the Semrush page; unknown types after the listed ones, before Other', () => {
+      const labels = ['Benchmark Competitors', 'Earned', 'Zeta', 'Knowledge bases', 'Other', 'Alpha', 'Owned', 'Social'];
+      const raw = { blocks: { data: labels.map((label) => ({ label, value: 1 })) } };
+      expect(normalizeSourceTypes(raw).rows.map((row) => row.sourceType)).to.deep.equal([
+        'Owned', 'Earned', 'Knowledge bases', 'Social', 'Benchmark Competitors', 'Alpha', 'Zeta', 'Other',
+      ]);
     });
   });
 
@@ -438,6 +635,147 @@ describe('source-analysis definitions', () => {
     });
   });
 
+  describe('table page envelope (citations and performance)', () => {
+    const rows = (n) => Array.from({ length: n }, (_, i) => ({ prompt: `p${i}`, position: i }));
+    const withCount = (n, rowCount) => ({
+      blocks: { data: rows(n), data_statistics: [{ rowCount }] },
+    });
+
+    it('reports the exact total and pages on it', () => {
+      const first = normalizeCitations(withCount(10, 249583), page(CITATIONS_SORT_COLUMNS));
+      expect(first).to.include({
+        offset: 0, limit: 10, total: 249583, hasMore: true, nextOffset: 10,
+      });
+      const performance = normalizePerformance('topic', withCount(10, 573), page(performanceSortColumns('topic')));
+      expect(performance).to.include({ total: 573, hasMore: true, nextOffset: 10 });
+    });
+
+    it('ends on the last page even when that page is full', () => {
+      const lastPage = page(CITATIONS_SORT_COLUMNS, { offset: 20 });
+      const result = normalizeCitations(withCount(10, 30), lastPage);
+      expect(result).to.include({ total: 30, hasMore: false });
+      expect(result).to.not.have.property('nextOffset');
+    });
+
+    it('accepts a count beyond the 50,000-row download cap and an empty page at the end', () => {
+      const last = normalizeCitations(
+        withCount(5, 61072),
+        page(CITATIONS_SORT_COLUMNS, { offset: 61067 }),
+      );
+      expect(last).to.include({ total: 61072, hasMore: false });
+      const past = normalizeCitations(
+        withCount(0, 61072),
+        page(CITATIONS_SORT_COLUMNS, { offset: 61072 }),
+      );
+      expect(past).to.include({ total: 61072, hasMore: false });
+    });
+
+    it('pages on the raw rows when a counted page holds a malformed row', () => {
+      const raw = { blocks: { data: [...rows(9), null], data_statistics: [{ rowCount: 30 }] } };
+      const result = normalizeCitations(raw, page(CITATIONS_SORT_COLUMNS));
+      expect(result.rows).to.have.lengthOf(9);
+      expect(result).to.include({ total: 30, hasMore: true, nextOffset: 10 });
+    });
+
+    it('rejects a short page that the count says is not the last one', () => {
+      const issues = [];
+      const result = normalizeCitations(
+        withCount(5, 100),
+        page(CITATIONS_SORT_COLUMNS),
+        { onRowCountIssue: (issue) => issues.push(issue) },
+      );
+      expect(result).to.not.have.property('total');
+      expect(result).to.include({ hasMore: false });
+      expect(issues).to.deep.equal([{
+        issue: 'inconsistent', rowCount: 100, offset: 0, limit: 10, returned: 5,
+      }]);
+    });
+
+    it('keeps the total on an empty page at or past the end', () => {
+      const issues = [];
+      const result = normalizeCitations(
+        withCount(0, 50),
+        page(CITATIONS_SORT_COLUMNS, { offset: 60 }),
+        { onRowCountIssue: (issue) => issues.push(issue) },
+      );
+      expect(result).to.include({ total: 50, hasMore: false });
+      expect(issues).to.deep.equal([]);
+    });
+
+    it('accepts a numeric string row count', () => {
+      const result = normalizeCitations(
+        { blocks: { data: rows(10), data_statistics: [{ rowCount: '15153' }] } },
+        page(CITATIONS_SORT_COLUMNS),
+      );
+      expect(result).to.include({ total: 15153, hasMore: true, nextOffset: 10 });
+    });
+
+    it('rejects a count that contradicts the page and reports it', () => {
+      const issues = [];
+      const onRowCountIssue = (issue) => issues.push(issue);
+      // Fewer rows counted than already returned.
+      const short = normalizeCitations(
+        withCount(10, 25),
+        page(CITATIONS_SORT_COLUMNS, { offset: 20 }),
+        { onRowCountIssue },
+      );
+      expect(short).to.not.have.property('total');
+      expect(short).to.include({ hasMore: true, nextOffset: 30 });
+      // An empty page where the count says rows exist.
+      const empty = normalizeCitations(
+        withCount(0, 50),
+        page(CITATIONS_SORT_COLUMNS, { offset: 40 }),
+        { onRowCountIssue },
+      );
+      expect(empty).to.not.have.property('total');
+      expect(empty).to.include({ hasMore: false });
+      expect(issues).to.deep.equal([
+        {
+          issue: 'inconsistent', rowCount: 25, offset: 20, limit: 10, returned: 10,
+        },
+        {
+          issue: 'inconsistent', rowCount: 50, offset: 40, limit: 10, returned: 0,
+        },
+      ]);
+    });
+
+    it('reports an empty table as total 0', () => {
+      const result = normalizePerformance('domain', withCount(0, 0), page(performanceSortColumns('domain')));
+      expect(result).to.include({ total: 0, hasMore: false });
+      expect(result.rows).to.deep.equal([]);
+    });
+
+    it('omits total, reports why, and falls back to the full-page rule without a usable count', () => {
+      for (const [blocks, expected] of [
+        [{ data: rows(10) }, { issue: 'missing' }],
+        [{ data: rows(10), data_statistics: null }, { issue: 'missing' }],
+        [{ data: rows(10), data_statistics: [] }, { issue: 'invalid', rowCount: undefined }],
+        [{ data: rows(10), data_statistics: { rowCount: 5 } }, { issue: 'invalid', rowCount: undefined }],
+        [{ data: rows(10), data_statistics: [{ rowCount: 'many' }] }, { issue: 'invalid', rowCount: 'many' }],
+        [{ data: rows(10), data_statistics: [{ rowCount: true }] }, { issue: 'invalid', rowCount: true }],
+        [{ data: rows(10), data_statistics: [{ rowCount: -1 }] }, { issue: 'invalid', rowCount: -1 }],
+        [{ data: rows(10), data_statistics: [{ rowCount: 2.5 }] }, { issue: 'invalid', rowCount: 2.5 }],
+      ]) {
+        const issues = [];
+        const result = normalizeCitations(
+          { blocks },
+          page(CITATIONS_SORT_COLUMNS),
+          { onRowCountIssue: (issue) => issues.push(issue) },
+        );
+        expect(result).to.not.have.property('total');
+        expect(result).to.include({ hasMore: true, nextOffset: 10 });
+        expect(issues).to.deep.equal([{
+          ...expected, offset: 0, limit: 10, returned: 10,
+        }]);
+      }
+    });
+
+    it('works without an issue handler', () => {
+      const result = normalizePerformance('prompt', { blocks: { data: rows(1) } }, page(['x asc']));
+      expect(result).to.not.have.property('total');
+    });
+  });
+
   describe('normalizePerformance', () => {
     it('normalizes a domain row and attaches effectiveWindow from userVariables', () => {
       const raw = {
@@ -445,6 +783,7 @@ describe('source-analysis definitions', () => {
           data: [{
             domain: 'a.com',
             domain_type: 'Owned',
+            domain_subtype: 'E-commerce / Retail',
             responses_with_citations_end: 10,
             responses_with_citations_diff: 2,
             perc_responses_with_citations_end: 0.5,
@@ -462,6 +801,7 @@ describe('source-analysis definitions', () => {
       expect(result.rows[0]).to.deep.equal({
         domain: 'a.com',
         sourceType: 'Owned',
+        subtype: 'E-commerce / Retail',
         citations: 10,
         citationChange: 2,
         citationShare: 0.5,
@@ -475,13 +815,44 @@ describe('source-analysis definitions', () => {
       expect(result.effectiveWindow).to.deep.equal({ startDate: '2026-07-01', endDate: '2026-07-30' });
     });
 
-    it('normalizes a url row', () => {
+    it('returns null, not 0, for domain cells Semrush left empty, and keeps a real 0', () => {
+      const raw = {
+        blocks: {
+          data: [{
+            domain: 'quiet.com',
+            domain_type: 'Other',
+            domain_subtype: 'Blogs',
+            responses_with_citations_end: null,
+            responses_with_citations_diff: '',
+            position_end: 'n/a',
+            visibility: 0,
+            prompts_with_citations: '12',
+            total_prompts: 37605,
+            urls_count: true,
+          }],
+        },
+      };
+      const [row] = normalizePerformance('domain', raw, page(performanceSortColumns('domain'))).rows;
+      expect(row).to.include({
+        citations: null,
+        citationChange: null,
+        citationShare: null,
+        averagePosition: null,
+        visibility: 0,
+        promptsWithCitations: 12,
+        urlCount: null,
+      });
+    });
+
+    it('normalizes a url row, reading end-date citations instead of the table-wide total', () => {
       const raw = {
         blocks: {
           data: [{
             source: 'https://a.com/x',
             domain_type: 'Owned',
-            total_citations: 5,
+            domain_subtype: 'E-commerce / Retail',
+            total_citations: 272285,
+            responses_with_citations_end: 147,
             responses_with_citations_diff: 1,
             citation_share: 0.2,
             responses_with_citations_share: 0.3,
@@ -496,7 +867,8 @@ describe('source-analysis definitions', () => {
       expect(result.rows[0]).to.deep.equal({
         url: 'https://a.com/x',
         sourceType: 'Owned',
-        citations: 5,
+        subtype: 'E-commerce / Retail',
+        citations: 147,
         citationChange: 1,
         citationShare: 0.2,
         responseShare: 0.3,
@@ -574,8 +946,8 @@ describe('source-analysis definitions', () => {
       const promptResult = normalizePerformance('prompt', {
         blocks: { data: [{ prompt: 'p1', domains }] },
       }, page(performanceSortColumns('prompt')));
-      expect(promptResult.rows[0].domains).to.have.lengthOf(100);
-      expect(promptResult.rows[0].domains.slice(0, 3)).to.deep.equal([
+      expect(promptResult.rows[0].domains).to.have.lengthOf(3);
+      expect(promptResult.rows[0].domains).to.deep.equal([
         'a.com',
         'domain-0.com',
         'domain-1.com',
@@ -585,6 +957,157 @@ describe('source-analysis definitions', () => {
         blocks: { data: [{ topic_name: 't1', prompts: ['p1', { raw: true }, 'p2'] }] },
       }, page(performanceSortColumns('topic')));
       expect(topicResult.rows[0].prompts).to.deep.equal(['p1', 'p2']);
+    });
+
+    it('splits the comma-joined domain list Semrush returns', () => {
+      const domains = `lovesac.com,7thavenue.co, ,${Array.from({ length: 20 }, (_, i) => `d${i}.com`).join(',')}`;
+      const result = normalizePerformance('prompt', {
+        blocks: { data: [{ prompt: 'p1', domain_count: 23, domains }] },
+      }, page(performanceSortColumns('prompt')));
+      expect(result.rows[0].domainCount).to.equal(23);
+      expect(result.rows[0].domains).to.deep.equal(['lovesac.com', '7thavenue.co', 'd0.com']);
+    });
+
+    it('cuts a long run of emoji to whole emoji within 150 UTF-8 bytes', () => {
+      const result = normalizePerformance('topic', {
+        blocks: { data: [{ topic_name: 't1', prompts: ['😀'.repeat(400)] }] },
+      }, page(performanceSortColumns('topic')));
+      // 4 bytes each: 37 emoji are 148 bytes.
+      expect(result.rows[0].prompts).to.deep.equal(['😀'.repeat(37)]);
+    });
+
+    it('cuts CJK text by UTF-8 bytes, not by characters', () => {
+      const result = normalizePerformance('topic', {
+        blocks: { data: [{ topic_name: 't1', prompts: ['漢'.repeat(400), `${'a'.repeat(148)}漢`] }] },
+      }, page(performanceSortColumns('topic')));
+      // 3 bytes each: 50 characters are 150 bytes; a character that would end at byte 151 is
+      // dropped whole.
+      expect(result.rows[0].prompts).to.deep.equal(['漢'.repeat(50), 'a'.repeat(148)]);
+    });
+
+    describe('topic prompt split', () => {
+      const topicPrompts = (prompts, promptCount) => normalizePerformance('topic', {
+        blocks: { data: [{ topic_name: 't1', prompt_count: promptCount, prompts }] },
+      }, page(performanceSortColumns('topic'))).rows[0].prompts;
+
+      for (const [label, joined, count, expected] of [
+        ['before a prompt that starts with a digit', 'Is it worth it?,3 seater sofa set', 2, ['Is it worth it?', '3 seater sofa set']],
+        ['between two digits when the count proves it', 'top 5,3 seater sofas,Which sofa?', 3, ['top 5', '3 seater sofas', 'Which sofa?']],
+        ['but not before a space', 'durable, kid-proof sofas,Next', 2, ['durable, kid-proof sofas', 'Next']],
+      ]) {
+        it(`splits at a bare comma ${label}`, () => {
+          expect(topicPrompts(joined, count)).to.deep.equal(expected);
+        });
+      }
+
+      for (const [label, joined, count] of [
+        ['a thousands separator', 'sofas under $1,000,Next', 2],
+        ['a decimal comma', 'Sofas unter 999,99 €,Beste Sofas?,Welche Stoffe?', 3],
+        ['a bare comma inside a prompt', 'IKEA,Wayfair comparison,Next', 2],
+        // "top 5" + "3 seater sofas" merged and "IKEA,Wayfair" split would cancel out in a
+        // count of pieces that kept digit commas; splitting every bare comma cannot.
+        ['two errors that would cancel out', 'top 5,3 seater sofas,IKEA,Wayfair comparison', 3],
+        ['an empty piece', 'a?,,b?', 3],
+      ]) {
+        it(`keeps the joined text as one item around ${label}`, () => {
+          expect(topicPrompts(joined, count)).to.deep.equal([joined]);
+        });
+      }
+
+      it('keeps the joined text when Semrush gives no prompt count', () => {
+        expect(topicPrompts('a?,b?', null)).to.deep.equal(['a?,b?']);
+      });
+
+      for (const [label, joined, count, expected] of [
+        ['reads a numeric-string count', 'a?,b?', '2', ['a?', 'b?']],
+        ['trims the whole text before splitting', '  a?,b?  ', 2, ['a?', 'b?']],
+        ['keeps the joined text when a trailing comma adds a piece', 'a?,b?,', 2, ['a?,b?,']],
+        ['keeps the joined text for a count that is not a whole number', 'a?,b?', 2.5, ['a?,b?']],
+        ['keeps the joined text for a zero count', 'a?,b?', 0, ['a?,b?']],
+        ['keeps the joined text for a negative count', 'a?,b?', -1, ['a?,b?']],
+        ['keeps an array as sent, without the count check', ['a?', 'b?', 'c?'], 1, ['a?', 'b?', 'c?']],
+        ['returns no prompts for a whitespace-only text with a count', '   ', 2, []],
+      ]) {
+        it(label, () => {
+          expect(topicPrompts(joined, count)).to.deep.equal(expected);
+        });
+      }
+
+      it('returns no prompts for a value that is neither text nor a list', () => {
+        expect(topicPrompts(5, 1)).to.deep.equal([]);
+      });
+
+      it('reports once per page how many rows kept the joined text, per reason', () => {
+        const reports = [];
+        normalizePerformance('topic', {
+          blocks: {
+            data: [
+              { topic_name: 't1', prompt_count: 2, prompts: 'a?,b?' },
+              { topic_name: 't2', prompt_count: 2, prompts: '$1,000 sofas,b?' },
+              { topic_name: 't3', prompt_count: null, prompts: 'a?' },
+              { topic_name: 't4', prompt_count: 0, prompts: 'a?,b?' },
+              { topic_name: 't5', prompt_count: 2.5, prompts: 'a?,b?' },
+            ],
+          },
+        }, page(performanceSortColumns('topic')), {
+          onTopicPromptsJoined: (counts) => reports.push(counts),
+        });
+        expect(reports).to.deep.equal([{ countMismatchRows: 1, noCountRows: 3, rows: 5 }]);
+      });
+
+      it('does not report a page whose prompts all split', () => {
+        const reports = [];
+        normalizePerformance('topic', {
+          blocks: { data: [{ topic_name: 't1', prompt_count: 2, prompts: 'a?,b?' }] },
+        }, page(performanceSortColumns('topic')), {
+          onTopicPromptsJoined: (counts) => reports.push(counts),
+        });
+        expect(reports).to.deep.equal([]);
+      });
+
+      it('cuts the joined text like any item', () => {
+        expect(topicPrompts(`${'x'.repeat(200)},b`, 3)).to.deep.equal(['x'.repeat(150)]);
+      });
+
+      it('returns no prompts for an empty text', () => {
+        expect(topicPrompts('', 0)).to.deep.equal([]);
+      });
+    });
+
+    it('never cuts a Devanagari vowel sign or a joined emoji off its base character', () => {
+      // The first code point of each cluster still fits in 150 bytes ("स" is 3 bytes, "👨" 4);
+      // the whole cluster ("स्ते" 12 bytes, the family emoji 18) does not.
+      const hindi = `${'a'.repeat(147)}स्ते`;
+      const family = `${'a'.repeat(146)}👨‍👩‍👧`;
+      const result = normalizePerformance('prompt', {
+        blocks: { data: [{ prompt: 'p1', domains: [hindi, family] }] },
+      }, page(performanceSortColumns('prompt')));
+      expect(result.rows[0].domains).to.deep.equal(['a'.repeat(147), 'a'.repeat(146)]);
+    });
+
+    it('cuts each nested value at 150 UTF-8 bytes without splitting an emoji', () => {
+      const fits = `${'a'.repeat(146)}😀tail`;
+      const crosses = `${'a'.repeat(147)}😀`;
+      const result = normalizePerformance('topic', {
+        blocks: { data: [{ topic_name: 't1', prompts: [fits, crosses] }] },
+      }, page(performanceSortColumns('topic')));
+      expect(result.rows[0].prompts).to.deep.equal([`${'a'.repeat(146)}😀`, 'a'.repeat(147)]);
+    });
+
+    it('splits the comma-joined prompt list and keeps a comma before a space inside a prompt', () => {
+      const prompts = [
+        'What are the most durable, kid-proof sofas?',
+        'best sofas under budget',
+        'Which sofa fabrics are easiest to clean?',
+      ].join(',');
+      const result = normalizePerformance('topic', {
+        blocks: { data: [{ topic_name: 't1', prompt_count: 3, prompts }] },
+      }, page(performanceSortColumns('topic')));
+      expect(result.rows[0].prompts).to.deep.equal([
+        'What are the most durable, kid-proof sofas?',
+        'best sofas under budget',
+        'Which sofa fabrics are easiest to clean?',
+      ]);
     });
   });
 

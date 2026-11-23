@@ -8647,8 +8647,11 @@ v2-serenity-source-analysis-dashboard:
       Fetches all eight Source Analysis data elements (Historical Trend, AI
       Source Changes, All Citations, AI Sources by Type, and the four
       Performance tabs) with bounded concurrency, each capped to a small
-      default page/top-N (table limit 10; trend top-N default 10, max 25;
-      source changes top 25 by absolute change). Independent per-block
+      default page/top-N (table limit 10; trend top-N default 7, max 25;
+      source changes top 25 by current citations; source types in the Semrush
+      page order). Each table reports the exact `total` when upstream supplies
+      a usable row count; otherwise `total` is omitted and `hasMore` follows
+      the full-page rule (see `SourceAnalysisPageEnvelope`). Independent per-block
       failures are reported via `errors`/`partial` — a failed block is `null`,
       never a success-shaped empty dataset.
     operationId: getSerenitySourceAnalysisDashboard
@@ -8670,8 +8673,11 @@ v2-serenity-source-analysis-dashboard:
       - name: topDomains
         in: query
         required: false
-        description: Historical Trend top-N domains by total mentions. Clamped to [1, 25]; defaults to 10.
-        schema: { type: integer, default: 10 }
+        description: |
+          Historical Trend top-N domains, ranked like the Semrush page's legend:
+          most prompts citing the domain on the latest date, then the window
+          total, then domain name. Clamped to [1, 25]; defaults to 7.
+        schema: { type: integer, default: 7 }
       - *sourceAnalysisAutoBucketingParameter
     responses:
       '200':
@@ -8708,7 +8714,9 @@ v2-serenity-source-analysis-citations:
     description: |
       Returns a bounded page of normalized All Citations rows. Deterministic
       default sort (`prompt asc, date desc, position asc` — not caller-selectable).
-      Reports `hasMore`/`nextOffset`, never a fabricated `total`.
+      Reports the exact `total` when upstream supplies a usable row count;
+      otherwise `total` is omitted and `hasMore` follows the full-page rule
+      (see `SourceAnalysisPageEnvelope`).
     operationId: listSerenitySourceAnalysisCitations
     security:
       - session_token: []
@@ -8769,8 +8777,12 @@ v2-serenity-source-analysis-performance:
       Returns a bounded page of normalized Source Performance rows for one
       `dimension` (`domain`, `url`, `prompt`, or `topic`). The element and sort
       allowlist are server-owned per dimension — never caller-supplied.
-      Domain/url pages additionally carry `effectiveWindow` when upstream
-      reports one.
+      Domain and URL rows sort on "Citations / Date Range" (the Semrush page
+      default); prompt and topic rows on "Domains Cited". A page reports the
+      exact `total` when upstream supplies a usable row count; otherwise
+      `total` is omitted and `hasMore` follows the full-page rule (see
+      `SourceAnalysisPageEnvelope`). Domain/url pages additionally carry
+      `effectiveWindow` when upstream reports one.
     operationId: listSerenitySourceAnalysisPerformance
     security:
       - session_token: []

@@ -21467,17 +21467,23 @@ SourceAnalysisNeedsProjectSelection:
 
 SourceAnalysisHistoricalTrendPoint:
   type: object
+  description: One domain/date point. A metric Semrush left empty is `null`, never 0.
   required: [domain, date, mentions, promptsWithMentions, totalPrompts, visibility]
   properties:
     domain: { type: string }
     date: { type: string, format: date }
-    mentions: { type: number }
-    promptsWithMentions: { type: number }
-    totalPrompts: { type: number }
-    visibility: { type: number }
+    mentions: { type: [number, 'null'] }
+    promptsWithMentions: { type: [number, 'null'] }
+    totalPrompts: { type: [number, 'null'] }
+    visibility: { type: [number, 'null'] }
 
 SourceAnalysisHistoricalTrend:
   type: object
+  description: |
+    The top-N domains, ranked like the Semrush page's legend (most prompts
+    citing the domain on the latest date, then the window total, then domain
+    name). `series` lists each selected domain's points together, in rank
+    order, dates ascending.
   required: [series, domainCount, truncatedDomains]
   properties:
     series:
@@ -21495,12 +21501,15 @@ SourceAnalysisSourceChangePoint:
   required: [source, change, currentCitations, urlCount]
   properties:
     source: { type: string }
-    change: { type: number }
-    currentCitations: { type: number }
-    urlCount: { type: number }
+    change: { type: [number, 'null'] }
+    currentCitations: { type: [number, 'null'] }
+    urlCount: { type: [number, 'null'] }
 
 SourceAnalysisSourceChanges:
   type: object
+  description: |
+    Up to 25 sources ordered like the Semrush page's legend: most current
+    citations first, then the larger URL count, then source name.
   required: [sources]
   properties:
     sources:
@@ -21512,10 +21521,14 @@ SourceAnalysisSourceTypeTotal:
   required: [sourceType, value]
   properties:
     sourceType: { type: string }
-    value: { type: number }
+    value: { type: [number, 'null'] }
 
 SourceAnalysisSourceTypes:
   type: object
+  description: |
+    Source-type totals in the Semrush page order: Owned, Earned, Knowledge
+    bases, Social, Benchmark Competitors, then any other type
+    (alphabetically), then Other last. No type is dropped.
   required: [rows]
   properties:
     rows:
@@ -21524,11 +21537,16 @@ SourceAnalysisSourceTypes:
 
 SourceAnalysisPageEnvelope:
   type: object
-  description: Shared pagination envelope — never a fabricated `total`, only `hasMore`/`nextOffset`.
+  description: |
+    Shared pagination envelope. `total` is the exact upstream row count. When
+    the row count is missing, invalid or contradicts the page, `total` is
+    omitted and `hasMore` means the page was full. A `total` is never
+    estimated.
   required: [offset, limit, hasMore]
   properties:
     offset: { type: integer, minimum: 0 }
     limit: { type: integer, minimum: 1, maximum: 100 }
+    total: { type: integer, minimum: 0, description: Exact number of rows in the table for the request's filters. }
     hasMore: { type: boolean }
     nextOffset: { type: integer, minimum: 0, description: Present only when hasMore is true. }
 
@@ -21540,7 +21558,7 @@ SourceAnalysisCitationRow:
     model: { type: string }
     prompt: { type: string }
     source: { type: string }
-    position: { type: number }
+    position: { type: [number, 'null'] }
     sourceType: { type: string }
     projectId: { type: string }
     tags:
@@ -21560,9 +21578,13 @@ SourceAnalysisCitationsPage:
 
 SourceAnalysisDomainPerformanceRow:
   type: object
+  description: |
+    One domain. A number Semrush left empty is `null`, never 0: most domains
+    have no citation on the end date, so their end-date values are `null`.
   required:
     - domain
     - sourceType
+    - subtype
     - citations
     - citationChange
     - citationShare
@@ -21574,22 +21596,25 @@ SourceAnalysisDomainPerformanceRow:
     - urlCount
   properties:
     domain: { type: string }
-    sourceType: { type: string }
-    citations: { type: number }
-    citationChange: { type: number }
-    citationShare: { type: number }
-    citationShareChange: { type: number }
-    averagePosition: { type: number }
-    visibility: { type: number }
-    promptsWithCitations: { type: number }
-    totalPrompts: { type: number }
-    urlCount: { type: number }
+    sourceType: { type: string, description: Semrush "Type" column; an empty string when Semrush gives none. }
+    subtype: { type: string, description: Semrush "Subtype" column (for example "E-commerce / Retail"); an empty string when Semrush gives none. }
+    citations: { type: [number, 'null'], description: Citations on the end date ("Citations <end date>"). }
+    citationChange: { type: [number, 'null'], description: End-date citations minus comparison-date citations. }
+    citationShare: { type: [number, 'null'] }
+    citationShareChange: { type: [number, 'null'] }
+    averagePosition: { type: [number, 'null'], description: Average position on the end date. }
+    visibility: { type: [number, 'null'], description: Source Visibility over the date range (0-1). }
+    promptsWithCitations: { type: [number, 'null'], description: Citations over the date range ("Citations Date Range"). }
+    totalPrompts: { type: [number, 'null'] }
+    urlCount: { type: [number, 'null'] }
 
 SourceAnalysisUrlPerformanceRow:
   type: object
+  description: One URL. A number Semrush left empty is `null`, never 0.
   required:
     - url
     - sourceType
+    - subtype
     - citations
     - citationChange
     - citationShare
@@ -21600,26 +21625,33 @@ SourceAnalysisUrlPerformanceRow:
     - rank
   properties:
     url: { type: string }
-    sourceType: { type: string }
-    citations: { type: number }
-    citationChange: { type: number }
-    citationShare: { type: number }
-    responseShare: { type: number }
-    averagePosition: { type: number }
-    promptsWithCitations: { type: number }
-    totalResponses: { type: number }
-    rank: { type: number }
+    sourceType: { type: string, description: Semrush "Type" column; an empty string when Semrush gives none. }
+    subtype: { type: string, description: Semrush "Subtype" column; an empty string when Semrush gives none. }
+    citations: { type: [number, 'null'], description: Citations on the end date ("Citations <end date>"). }
+    citationChange: { type: [number, 'null'], description: End-date citations minus comparison-date citations. }
+    citationShare: { type: [number, 'null'] }
+    responseShare: { type: [number, 'null'] }
+    averagePosition: { type: [number, 'null'], description: Average position on the end date. }
+    promptsWithCitations: { type: [number, 'null'], description: Citations over the date range ("Citations Date Range"). }
+    totalResponses: { type: [number, 'null'] }
+    rank: { type: [number, 'null'] }
 
 SourceAnalysisPromptPerformanceRow:
   type: object
   required: [prompt, citations, domainCount, urlCount, domains]
   properties:
     prompt: { type: string }
-    citations: { type: number }
-    domainCount: { type: number }
-    urlCount: { type: number }
+    citations: { type: [number, 'null'] }
+    domainCount: { type: [number, 'null'] }
+    urlCount: { type: [number, 'null'] }
     domains:
       type: array
+      description: |
+        The first cited domains, in the order Semrush sends them. The server
+        currently keeps at most 3, each cut to at most 150 bytes of UTF-8 text
+        without splitting a character (150 ASCII characters, fewer in other
+        scripts); this limit may change. `domainCount` is the real count, so a
+        shorter list means more domains exist.
       items: { type: string }
 
 SourceAnalysisTopicPerformanceRow:
@@ -21627,13 +21659,23 @@ SourceAnalysisTopicPerformanceRow:
   required: [topic, volume, citations, promptCount, domainCount, urlCount, prompts]
   properties:
     topic: { type: string }
-    volume: { type: number }
-    citations: { type: number }
-    promptCount: { type: number }
-    domainCount: { type: number }
-    urlCount: { type: number }
+    volume: { type: [number, 'null'] }
+    citations: { type: [number, 'null'] }
+    promptCount: { type: [number, 'null'] }
+    domainCount: { type: [number, 'null'] }
+    urlCount: { type: [number, 'null'] }
     prompts:
       type: array
+      description: |
+        The topic's first prompts, in the order Semrush sends them (Semrush does
+        not keep a stable order). The server currently keeps at most 3, each cut
+        to at most 150 bytes of UTF-8 text without splitting a character (150
+        ASCII characters, fewer in other scripts); this limit may change.
+        `promptCount` is the real count, so a shorter list means more
+        prompts exist. Semrush sends the prompts as one comma-joined text; when
+        splitting it at every comma not followed by whitespace does not give
+        exactly `promptCount` prompts (a prompt contains a comma), or there is
+        no count, the list holds one item: that joined text, cut the same way.
       items: { type: string }
 
 SourceAnalysisEffectiveWindow:

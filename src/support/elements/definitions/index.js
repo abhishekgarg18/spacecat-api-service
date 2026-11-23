@@ -128,6 +128,7 @@ export {
   SOURCE_ANALYSIS_FILTER_ELEMENTS,
   SOURCE_ANALYSIS_FILTER_NAMES,
   CITATIONS_SORT_COLUMNS,
+  SOURCE_ANALYSIS_TREND_TOP_N_DEFAULT,
   performanceElementKey,
   performanceSortColumns,
   buildSourceAnalysisPayload,

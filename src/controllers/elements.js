@@ -43,6 +43,7 @@ import { mapWithConcurrency } from '../support/elements/concurrency.js';
 import { addDaysToDate } from '../support/elements/week-utils.js';
 import {
   normalizeSentimentMetric, SENTIMENT_METRICS, CITATIONS_SORT_COLUMNS, performanceSortColumns,
+  SOURCE_ANALYSIS_TREND_TOP_N_DEFAULT,
   selectPromptRankingsPage, validatePromptRankingsPaging, parsePromptRankingsPlatform,
   derivePreviousPeriod, normalizeProjectId,
   parsePromptExecutionsQuery, PROMPT_EXECUTIONS_QUERY_KEYS,
@@ -1314,7 +1315,6 @@ function resolveBrandFilterName(brand, log, route) {
 const SOURCE_ANALYSIS_MAX_PAGE_SIZE = 100;
 const SOURCE_ANALYSIS_DEFAULT_PAGE_SIZE = 25;
 const SOURCE_ANALYSIS_DASHBOARD_TABLE_LIMIT = 10;
-const SOURCE_ANALYSIS_TREND_TOP_N_DEFAULT = 10;
 const SOURCE_ANALYSIS_TREND_TOP_N_MAX = 25;
 const SOURCE_ANALYSIS_WINDOW_DAYS = 30;
 const SOURCE_ANALYSIS_MAX_RANGE_DAYS = 366;
@@ -5272,7 +5272,8 @@ export default function ElementsController(context, log, env) {
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations
    * Paginated, normalized All Citations rows. Deterministic default sort (prompt asc,
-   * date desc, position asc); `hasMore`/`nextOffset`, never a fabricated `total`.
+   * date desc, position asc); exact `total` from the upstream row count, plus
+   * `hasMore`/`nextOffset`.
    */
   /* c8 ignore start -- LLMO-7736 Source Analysis POC handler; coverage intentionally
      excluded per product decision - behavior is covered by

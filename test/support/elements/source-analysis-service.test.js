@@ -42,8 +42,8 @@ const page = (sortColumns, overrides = {}) => ({
 
 const dashboardPages = () => ({
   citations: page(['prompt asc', 'date desc', 'position asc']),
-  domain: page(['responses_with_citations_end desc', 'domain asc']),
-  url: page(['total_citations desc', 'source asc']),
+  domain: page(['prompts_with_citations desc', 'domain asc']),
+  url: page(['prompts_with_citation desc', 'source asc']),
   prompt: page(['domain_count desc', 'prompt asc']),
   topic: page(['domain_count desc', 'topic_name asc']),
 });
@@ -193,6 +193,71 @@ describe('createElementsService — Source Analysis (LLMO-7736)', () => {
       expect(result.performance.prompts).to.include({ hasMore: false });
       expect(result.performance.topics).to.include({ hasMore: false });
       expect(transport.fetchElement.callCount).to.equal(8);
+    });
+
+    it('logs every dashboard table without a usable row count in one warning', async () => {
+      stubAllElements({
+        citations: { blocks: { data: [], data_statistics: [{ rowCount: 0 }] } },
+        urlPerformance: { blocks: { data: [], data_statistics: [{ rowCount: 5 }] } },
+      });
+      const result = await service.getSourceAnalysisDashboard(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        dashboardPages(),
+      );
+      expect(result.citations).to.include({ total: 0, hasMore: false });
+      const warnings = log.warn.getCalls()
+        .filter((call) => call.args[0] === 'Source Analysis table row count unusable; total omitted');
+      expect(warnings).to.have.lengthOf(1);
+      const page0 = { offset: 0, limit: 10, returned: 0 };
+      expect(warnings[0].args[1]).to.deep.equal({
+        workspaceId: WORKSPACE_ID,
+        tables: [
+          { element: 'domainPerformance', issue: 'missing', ...page0 },
+          {
+            element: 'urlPerformance', issue: 'inconsistent', rowCount: 5, ...page0,
+          },
+          { element: 'promptPerformance', issue: 'missing', ...page0 },
+          { element: 'topicPerformance', issue: 'missing', ...page0 },
+        ],
+      });
+    });
+
+    it('logs nothing when every dashboard table has a usable row count', async () => {
+      const counted = { blocks: { data: [], data_statistics: [{ rowCount: 0 }] } };
+      stubAllElements({
+        citations: counted,
+        domainPerformance: counted,
+        urlPerformance: counted,
+        promptPerformance: counted,
+        topicPerformance: counted,
+      });
+      await service.getSourceAnalysisDashboard(WORKSPACE_ID, BASE_FILTERS, dashboardPages());
+      expect(log.warn).to.not.have.been.called;
+    });
+
+    it('logs topic rows without a usable prompt count once at info level', async () => {
+      const counted = (data) => ({
+        blocks: { data, data_statistics: [{ rowCount: data.length }] },
+      });
+      stubAllElements({
+        citations: counted([]),
+        domainPerformance: counted([]),
+        urlPerformance: counted([]),
+        promptPerformance: counted([]),
+        topicPerformance: counted([
+          { topic_name: 't1', prompt_count: null, prompts: 'a?,b?' },
+          { topic_name: 't2', prompts: 'c?' },
+        ]),
+      });
+      await service.getSourceAnalysisDashboard(WORKSPACE_ID, BASE_FILTERS, dashboardPages());
+      expect(log.info).to.have.been.calledOnceWithExactly(
+        'Source Analysis topic prompts kept as joined text',
+        {
+          workspaceId: WORKSPACE_ID, countMismatchRows: 0, noCountRows: 2, rows: 2,
+        },
+      );
+      expect(log.warn).to.not.have.been.called;
     });
 
     it('uses a bounded timeout with no retries for every dashboard element call', async () => {
@@ -371,7 +436,7 @@ describe('createElementsService — Source Analysis (LLMO-7736)', () => {
   describe('getSourceAnalysisPerformance', () => {
     it('maps the dimension to the correct element and normalizer', async () => {
       transport.fetchElement.resolves({ blocks: { data: [{ domain: 'a.com' }] } });
-      const p = page(['responses_with_citations_end desc', 'domain asc']);
+      const p = page(['prompts_with_citations desc', 'domain asc']);
       const result = await service.getSourceAnalysisPerformance(WORKSPACE_ID, 'domain', BASE_FILTERS, p);
       expect(transport.fetchElement).to.have.been.calledWith(
         WORKSPACE_ID,
@@ -388,7 +453,7 @@ describe('createElementsService — Source Analysis (LLMO-7736)', () => {
         WORKSPACE_ID,
         'url',
         BASE_FILTERS,
-        page(['total_citations desc', 'source asc']),
+        page(['prompts_with_citation desc', 'source asc']),
       );
       expect(transport.fetchElement).to.have.been.calledWith(
         WORKSPACE_ID,
@@ -396,6 +461,107 @@ describe('createElementsService — Source Analysis (LLMO-7736)', () => {
         sinon.match.any,
         { timeoutMs: 12000, maxRetries: 0 },
       );
+    });
+
+    it('returns the exact total without a warning when the row count is usable', async () => {
+      const topics = Array.from({ length: 10 }, (_, i) => ({
+        topic_name: `t${i}`, prompt_count: 2, prompts: 'a?,b?',
+      }));
+      transport.fetchElement.resolves({
+        blocks: { data: topics, data_statistics: [{ rowCount: 573 }] },
+      });
+      const result = await service.getSourceAnalysisPerformance(
+        WORKSPACE_ID,
+        'topic',
+        BASE_FILTERS,
+        page(['domain_count desc', 'topic_name asc']),
+      );
+      expect(result).to.include({ total: 573, hasMore: true, nextOffset: 10 });
+      expect(log.warn).to.not.have.been.called;
+      // Every topic's prompts split, so no row stays joined and nothing is logged at info.
+      expect(log.info).to.not.have.been.called;
+    });
+
+    it('logs a missing, invalid or inconsistent row count and omits total', async () => {
+      const cases = [
+        [{ data: [{ topic_name: 't1' }] }, { issue: 'missing' }],
+        [
+          { data: [{ topic_name: 't1' }], data_statistics: [{ rowCount: { n: 1 } }] },
+          { issue: 'invalid', rowCountType: 'object' },
+        ],
+        [
+          { data: [{ topic_name: 't1' }], data_statistics: [{ rowCount: '0' }] },
+          { issue: 'inconsistent', rowCount: 0 },
+        ],
+      ];
+      for (const [blocks, expected] of cases) {
+        log.warn.resetHistory();
+        transport.fetchElement.resolves({ blocks });
+        // eslint-disable-next-line no-await-in-loop
+        const result = await service.getSourceAnalysisPerformance(
+          WORKSPACE_ID,
+          'topic',
+          BASE_FILTERS,
+          page(['domain_count desc', 'topic_name asc']),
+        );
+        expect(result).to.not.have.property('total');
+        expect(log.warn).to.have.been.calledOnceWithExactly(
+          'Source Analysis table row count unusable; total omitted',
+          {
+            workspaceId: WORKSPACE_ID,
+            tables: [{
+              element: 'topicPerformance', offset: 0, limit: 10, returned: 1, ...expected,
+            }],
+          },
+        );
+      }
+    });
+
+    it('logs once at info level how many topic rows kept their prompts joined', async () => {
+      transport.fetchElement.resolves({
+        blocks: {
+          data: [
+            { topic_name: 't1', prompt_count: 2, prompts: 'a?,b?' },
+            { topic_name: 't2', prompt_count: 2, prompts: '$1,000 sofas,b?' },
+          ],
+          data_statistics: [{ rowCount: 2 }],
+        },
+      });
+      await service.getSourceAnalysisPerformance(
+        WORKSPACE_ID,
+        'topic',
+        BASE_FILTERS,
+        page(['domain_count desc', 'topic_name asc']),
+      );
+      expect(log.info).to.have.been.calledOnceWithExactly(
+        'Source Analysis topic prompts kept as joined text',
+        {
+          workspaceId: WORKSPACE_ID, countMismatchRows: 1, noCountRows: 0, rows: 2,
+        },
+      );
+      expect(log.warn).to.not.have.been.called;
+    });
+
+    it('logs a bounded preview of a string row count', async () => {
+      transport.fetchElement.resolves({
+        blocks: { data: [], data_statistics: [{ rowCount: `x${'9'.repeat(60)}` }] },
+      });
+      await service.getSourceAnalysisCitations(WORKSPACE_ID, BASE_FILTERS, page(['prompt asc']));
+      expect(log.warn).to.have.been.calledOnceWithExactly(
+        'Source Analysis table row count unusable; total omitted',
+        {
+          workspaceId: WORKSPACE_ID,
+          tables: [{
+            element: 'citations',
+            issue: 'invalid',
+            rowCount: `x${'9'.repeat(39)}`,
+            offset: 0,
+            limit: 10,
+            returned: 0,
+          }],
+        },
+      );
+      expect(log.info).to.not.have.been.called;
     });
   });
 });

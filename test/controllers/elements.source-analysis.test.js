@@ -383,6 +383,14 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
       expect(topDomains).to.equal(25);
     });
 
+    it('defaults topDomains to the Semrush page\'s 7 Historical Trend domains', async () => {
+      const ctx = dashboardCtx();
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      await ctrl.getSourceAnalysisDashboard(ctx);
+      const [, , , topDomains] = serviceStub.getSourceAnalysisDashboard.firstCall.args;
+      expect(topDomains).to.equal(7);
+    });
+
     it('rejects a topDomains value with trailing characters', async () => {
       const ctx = dashboardCtx({ query: '?topDomains=10junk' });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
@@ -397,8 +405,8 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
       await ctrl.getSourceAnalysisDashboard(ctx);
       const [, , pages] = serviceStub.getSourceAnalysisDashboard.firstCall.args;
       expect(pages.citations.sortColumns).to.deep.equal(['prompt asc', 'date desc', 'position asc']);
-      expect(pages.domain.sortColumns).to.deep.equal(['responses_with_citations_end desc', 'domain asc']);
-      expect(pages.url.sortColumns).to.deep.equal(['total_citations desc', 'source asc']);
+      expect(pages.domain.sortColumns).to.deep.equal(['prompts_with_citations desc', 'domain asc']);
+      expect(pages.url.sortColumns).to.deep.equal(['prompts_with_citation desc', 'source asc']);
       expect(pages.prompt.sortColumns).to.deep.equal(['domain_count desc', 'prompt asc']);
       expect(pages.topic.sortColumns).to.deep.equal(['domain_count desc', 'topic_name asc']);
     });
@@ -685,14 +693,14 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
       expect(res.status).to.equal(200);
       const [, dimension, , page] = serviceStub.getSourceAnalysisPerformance.firstCall.args;
       expect(dimension).to.equal('domain');
-      expect(page.sortColumns).to.deep.equal(['responses_with_citations_end desc', 'domain asc']);
+      expect(page.sortColumns).to.deep.equal(['prompts_with_citations desc', 'domain asc']);
       const body = await readBody(res);
       expect(body.dimension).to.equal('domain');
     });
 
     it('resolves the url/prompt/topic dimensions with their own allowlists', async () => {
       const cases = [
-        ['url', ['total_citations desc', 'source asc']],
+        ['url', ['prompts_with_citation desc', 'source asc']],
         ['prompt', ['domain_count desc', 'prompt asc']],
         ['topic', ['domain_count desc', 'topic_name asc']],
       ];

@@ -982,6 +982,8 @@ const FIXTURES = {
       sourceChanges: {
         sources: [{
           source: 'a.com', change: -12, currentCitations: 40, urlCount: 3,
+        }, {
+          source: 'b.com', change: null, currentCitations: null, urlCount: 1,
         }],
       },
       citations: {
@@ -990,16 +992,21 @@ const FIXTURES = {
         }],
         offset: 0,
         limit: 10,
-        hasMore: false,
+        total: 249583,
+        hasMore: true,
+        nextOffset: 10,
       },
       sourceTypes: { rows: [{ sourceType: 'Owned', value: 12 }] },
       performance: {
         domains: {
           rows: [{
-            domain: 'a.com', sourceType: 'Owned', citations: 10, citationChange: 2, citationShare: 0.5, citationShareChange: 0.1, averagePosition: 1.5, visibility: 0.7, promptsWithCitations: 4, totalPrompts: 8, urlCount: 3,
+            domain: 'a.com', sourceType: 'Owned', subtype: 'E-commerce / Retail', citations: 10, citationChange: 2, citationShare: 0.5, citationShareChange: 0.1, averagePosition: 1.5, visibility: 0.7, promptsWithCitations: 4, totalPrompts: 8, urlCount: 3,
+          }, {
+            domain: 'b.com', sourceType: 'Other', subtype: 'Blogs', citations: null, citationChange: null, citationShare: null, citationShareChange: null, averagePosition: null, visibility: 0.01, promptsWithCitations: 1, totalPrompts: 8, urlCount: 1,
           }],
           offset: 0,
           limit: 10,
+          total: 2,
           hasMore: false,
         },
         urls: null,
@@ -1021,6 +1028,7 @@ const FIXTURES = {
       }],
       offset: 0,
       limit: 25,
+      total: 249583,
       hasMore: true,
       nextOffset: 25,
     },
@@ -1034,10 +1042,11 @@ const FIXTURES = {
     query: { dimension: 'domain' },
     handlerResult: {
       rows: [{
-        domain: 'a.com', sourceType: 'Owned', citations: 10, citationChange: 2, citationShare: 0.5, citationShareChange: 0.1, averagePosition: 1.5, visibility: 0.7, promptsWithCitations: 4, totalPrompts: 8, urlCount: 3,
+        domain: 'a.com', sourceType: 'Owned', subtype: 'E-commerce / Retail', citations: 10, citationChange: 2, citationShare: 0.5, citationShareChange: 0.1, averagePosition: 1.5, visibility: 0.7, promptsWithCitations: 4, totalPrompts: 8, urlCount: 3,
       }],
       offset: 0,
       limit: 25,
+      total: 1,
       hasMore: false,
       effectiveWindow: { startDate: '2026-07-01', endDate: '2026-07-30' },
     },
