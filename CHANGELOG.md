@@ -1,3 +1,10 @@
+# [1.994.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.993.0...v1.994.0) (2026-11-23)
+
+
+### Features
+
+* **llmo:** brand knowledge base domains API (LLMO-10196) ([#578](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/578)) ([0a51e7a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0a51e7a2000729421ba68be488986efdb8cae621)), closes [Hi#level](https://github.com/Hi/issues/level) [Adobe-AEM-Sites/mysticat-architecture#291](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/291) [Adobe-AEM-Sites/mysticat-data-service#347](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/347) [Adobe-AEM-Sites/mysticat-data-service#347](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/347) [Adobe-AEM-Sites/mysticat-data-service#347](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/347) [Adobe-AEM-Sites/mysticat-data-service#347](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/347) [Adobe-AEM-Sites/mysticat-data-service#347](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/347) [Adobe-AEM-Sites/mysticat-data-service#347](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/347)
+
 # [1.993.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.992.0...v1.993.0) (2026-11-23)
 
 
