@@ -76,6 +76,10 @@ const enc = (segment) => encodeURIComponent(String(segment ?? ''));
 const redact = (url) => url.replace(/\/workspaces\/[^/?]+/g, '/workspaces/[redacted]');
 
 /** Items of a `{ items[] }` list envelope; anything else is contract drift. */
+/** Reading a whole keyword list to filter it: the page size asked of Semrush, and the pages. */
+export const KEYWORD_SCAN_PAGE_SIZE = 1000;
+export const KEYWORD_SCAN_MAX_PAGES = 20;
+
 function itemsOf(body, method, endpoint) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.items)) {
     throw new ElementsTransportError(
@@ -385,16 +389,55 @@ export function createPositionTrackingUsersClient({
      * takes. `search` filters by keyword text.
      */
     async listKeywords(projectId, targetId, { page, limit, search }) {
-      const query = new URLSearchParams({ live: 'false', page: String(page), limit: String(limit) });
-      if (search) {
-        query.set('name', search);
+      const read = async (upstreamPage, upstreamLimit) => {
+        const query = new URLSearchParams({
+          live: 'false', page: String(upstreamPage), limit: String(upstreamLimit),
+        });
+        const body = await call('GET', `${target(projectId, targetId)}/keywords?${query}`);
+        const items = itemsOf(body, 'GET', 'keywords');
+        return {
+          keywords: items.map((item) => ({ id: item?.id ?? null, keyword: item?.name ?? null })),
+          upstreamTotal: Number.isFinite(body.total) ? body.total : null,
+        };
+      };
+
+      if (!search) {
+        const { keywords, upstreamTotal } = await read(page, limit);
+        return {
+          keywords,
+          // Without an upstream total, at least the keywords up to the end of this page exist.
+          total: upstreamTotal ?? (page - 1) * limit + keywords.length,
+          truncated: false,
+        };
       }
-      const body = await call('GET', `${target(projectId, targetId)}/keywords?${query}`);
-      const items = itemsOf(body, 'GET', 'keywords');
+
+      // Semrush ignores its own `name` filter on the draft list (seen in production), so the
+      // whole list is read and filtered here. When the scan limit is reached before the end of
+      // the list is confirmed, the answer says so.
+      // Upper case, not lower: lower-casing is context-sensitive (a final Greek sigma), so two
+      // spellings of one keyword could differ.
+      const fold = (text) => String(text).normalize('NFC').toUpperCase();
+      const needle = fold(search);
+      const matches = [];
+      let seen = 0;
+      let truncated = false;
+      for (let upstreamPage = 1; ; upstreamPage += 1) {
+        // eslint-disable-next-line no-await-in-loop -- pages are read in order, one at a time
+        const { keywords, upstreamTotal } = await read(upstreamPage, KEYWORD_SCAN_PAGE_SIZE);
+        seen += keywords.length;
+        matches.push(...keywords.filter((k) => k.keyword && fold(k.keyword).includes(needle)));
+        if (keywords.length === 0 || (upstreamTotal !== null && seen >= upstreamTotal)) {
+          break;
+        }
+        if (upstreamPage === KEYWORD_SCAN_MAX_PAGES) {
+          truncated = true;
+          break;
+        }
+      }
       return {
-        keywords: items.map((item) => ({ id: item?.id ?? null, keyword: item?.name ?? null })),
-        // Without an upstream total, at least the keywords up to the end of this page exist.
-        total: Number.isFinite(body.total) ? body.total : (page - 1) * limit + items.length,
+        keywords: matches.slice((page - 1) * limit, page * limit),
+        total: matches.length,
+        truncated,
       };
     },
 

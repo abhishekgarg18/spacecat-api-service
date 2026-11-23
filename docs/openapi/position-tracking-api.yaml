@@ -468,7 +468,10 @@ v2-pt-keywords:
       - name: q
         in: query
         required: false
-        description: Keeps the keywords whose text matches, at most 255 characters.
+        description: |
+          Keeps the keywords whose text contains this, ignoring case; at most 255 characters.
+          The filter is applied by this API over the target's whole keyword list (up to 20,000
+          keywords), because Semrush does not filter the draft list.
         schema: { type: string, maxLength: 255 }
     responses:
       '200':
@@ -477,7 +480,7 @@ v2-pt-keywords:
           application/json:
             schema:
               type: object
-              required: [keywords, total, page, limit]
+              required: [keywords, total, page, limit, truncated]
               properties:
                 keywords:
                   type: array
@@ -485,10 +488,16 @@ v2-pt-keywords:
                 total:
                   type: integer
                   description: |
-                    Keywords matching the request, over all pages. A lower bound (the keywords
-                    up to the end of this page) when Semrush gives no count.
+                    Keywords matching the request, over all pages. Without `q`, a lower bound
+                    (the keywords up to the end of this page) when Semrush gives no count.
                 page: { type: integer }
                 limit: { type: integer }
+                truncated:
+                  type: boolean
+                  description: |
+                    True when `q` was given and the filter stopped at its limit (20,000
+                    keywords) before it had confirmed the end of the target's list, so matches
+                    beyond that point may be missing. Always false without `q`.
       <<: *pt-errors
   post:
     tags: [position-tracking]

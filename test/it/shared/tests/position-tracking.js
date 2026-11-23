@@ -303,7 +303,7 @@ export default function positionTrackingIntegrationTests(getHttpClient, resetDat
         const keywords = await http.user.get(own(`${targetBase}/keywords`));
         expect(keywords.status).to.equal(200);
         expect(keywords.body).to.deep.equal({
-          keywords: [{ id: 'k1', keyword: 'business loans' }], total: 1, page: 1, limit: 100,
+          keywords: [{ id: 'k1', keyword: 'business loans' }], total: 1, page: 1, limit: 100, truncated: false,
         });
         const competitors = await http.user.get(own(`${targetBase}/competitors`));
         expect(competitors.status).to.equal(200);

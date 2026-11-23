@@ -599,18 +599,21 @@ describe('PositionTrackingController', () => {
       const api = useApi({
         [`GET ${projectPath}`]: ownProject,
         [`GET ${targetPath}/keywords?live=false&page=1&limit=100`]: [200, { total: 3, items: [{ id: 'k1', name: 'business loans', volume: 10 }, { id: 'k2' }, null] }],
-        [`GET ${targetPath}/keywords?live=false&page=2&limit=5&name=loan`]: [200, { items: [{ id: 'k9', name: 'loan rates' }] }],
+        [`GET ${targetPath}/keywords?live=false&page=1&limit=1000`]: [200, {
+          total: 4,
+          items: [{ id: 'k1', name: 'business loans' }, { id: 'k2', name: 'mortgage' }, { id: 'k3', name: 'Loan rates' }, { id: 'k4' }],
+        }],
       });
       const params = { projectId: PROJECT_ID, targetId: TARGET_ID };
       const first = await controller().listKeywords(fakeContext({ params }));
       expect(first.status).to.equal(200);
       expect(await json(first)).to.deep.equal({
-        keywords: [{ id: 'k1', keyword: 'business loans' }, { id: 'k2', keyword: null }, { id: null, keyword: null }], total: 3, page: 1, limit: 100,
+        keywords: [{ id: 'k1', keyword: 'business loans' }, { id: 'k2', keyword: null }, { id: null, keyword: null }], total: 3, page: 1, limit: 100, truncated: false,
       });
-      const filtered = await json(await controller().listKeywords(fakeContext({ params, query: 'page=2&limit=5&q=%20loan%20' })));
+      // The filter is applied here, over the whole list: Semrush is not sent the text.
+      const filtered = await json(await controller().listKeywords(fakeContext({ params, query: 'page=2&limit=1&q=%20LOAN%20' })));
       expect(filtered).to.deep.equal({
-        // No upstream total: the keyword is the sixth, so at least six exist.
-        keywords: [{ id: 'k9', keyword: 'loan rates' }], total: 6, page: 2, limit: 5,
+        keywords: [{ id: 'k3', keyword: 'Loan rates' }], total: 2, page: 2, limit: 1, truncated: false,
       });
       expect(api.calls.every((c) => c.key.startsWith('GET '))).to.equal(true);
     });

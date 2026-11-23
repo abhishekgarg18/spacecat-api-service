@@ -16,6 +16,7 @@ import sinon from 'sinon';
 import {
   createPositionTrackingUsersClient, ProjectDomainNotSetError, toCompetitor, toLocation,
   toTargetDto,
+  KEYWORD_SCAN_MAX_PAGES,
 } from '../../../src/support/position-tracking/users-api-client.js';
 import { ElementsTransportError } from '../../../src/support/elements/errors.js';
 import { SeoNetworkError } from '../../../src/support/seo/errors.js';
@@ -193,6 +194,59 @@ describe('position-tracking users-api-client', () => {
     }
     globalThis.fetch = sinon.stub().resolves(fakeResponse(200, { unexpected: true }));
     expect(await client().searchLocations('united')).to.deep.equal([]);
+  });
+
+  describe('listKeywords', () => {
+    const page = (names, total) => fakeResponse(200, {
+      ...(total === undefined ? {} : { total }),
+      items: names.map((name, i) => ({ id: `${name}-${i}`, name })),
+    });
+
+    it('passes the page through without a filter and estimates a missing total', async () => {
+      const fetch = sinon.stub().resolves(page(['a', 'b']));
+      globalThis.fetch = fetch;
+      const result = await client().listKeywords(PROJECT, 't', { page: 3, limit: 2, search: '' });
+      expect(fetch.firstCall.args[0]).to.match(/keywords\?live=false&page=3&limit=2$/);
+      expect(result).to.deep.include({ total: 6, truncated: false });
+    });
+
+    it('filters over every upstream page, by the upstream total', async () => {
+      const fetch = sinon.stub();
+      fetch.onCall(0).resolves(page(['Café loans', 'mortgage'], 3));
+      fetch.onCall(1).resolves(page(['cafe\u0301 rates'], 3));
+      globalThis.fetch = fetch;
+      const result = await client().listKeywords(PROJECT, 't', { page: 1, limit: 10, search: 'CAFÉ' });
+      expect(fetch.callCount).to.equal(2);
+      expect(fetch.firstCall.args[0]).to.match(/keywords\?live=false&page=1&limit=1000$/);
+      expect(fetch.secondCall.args[0]).to.match(/page=2&limit=1000$/);
+      expect(result.keywords.map((k) => k.keyword)).to.deep.equal(['Café loans', 'cafe\u0301 rates']);
+      expect(result).to.deep.include({ total: 2, truncated: false });
+    });
+
+    it('ignores case where lower-casing is context-sensitive (a final Greek sigma)', async () => {
+      globalThis.fetch = sinon.stub().resolves(page(['ΟΣ', 'οσ', 'other'], 3));
+      const result = await client().listKeywords(PROJECT, 't', { page: 1, limit: 10, search: 'οσ' });
+      expect(result.keywords.map((k) => k.keyword)).to.deep.equal(['ΟΣ', 'οσ']);
+    });
+
+    it('reads until an empty page when Semrush gives no total', async () => {
+      const fetch = sinon.stub();
+      fetch.onCall(0).resolves(page(['loan a']));
+      fetch.onCall(1).resolves(page([]));
+      globalThis.fetch = fetch;
+      const result = await client().listKeywords(PROJECT, 't', { page: 1, limit: 10, search: 'loan' });
+      expect(fetch.callCount).to.equal(2);
+      expect(result).to.deep.include({ total: 1, truncated: false });
+    });
+
+    it('stops at the scan limit and says the answer is cut short', async () => {
+      const fetch = sinon.stub().callsFake(async () => page(['loan']));
+      globalThis.fetch = fetch;
+      const result = await client().listKeywords(PROJECT, 't', { page: 1, limit: 5, search: 'loan' });
+      expect(fetch.callCount).to.equal(KEYWORD_SCAN_MAX_PAGES);
+      expect(result.keywords).to.have.length(5);
+      expect(result).to.deep.include({ total: KEYWORD_SCAN_MAX_PAGES, truncated: true });
+    });
   });
 
   it('rethrows a transport error raised while reading the response as it is', async () => {

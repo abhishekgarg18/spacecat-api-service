@@ -363,13 +363,13 @@ export default function PositionTrackingController(context, log, env) {
     if (search.length > MAX_KEYWORD_LENGTH) {
       throw invalidRequest('q', `q must be at most ${MAX_KEYWORD_LENGTH} characters`);
     }
-    const { keywords, total } = await client.listKeywords(
+    const { keywords, total, truncated } = await client.listKeywords(
       project.id,
       targetId,
       { page, limit, search },
     );
     return {
-      keywords, total, page, limit,
+      keywords, total, page, limit, truncated,
     };
   });
 
