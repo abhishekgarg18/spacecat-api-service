@@ -1,3 +1,10 @@
+# [1.993.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.992.0...v1.993.0) (2026-11-23)
+
+
+### Features
+
+* **position-tracking:** workspace-scoped campaign setup and SEO routes for the Semrush SEO suite app (LLMO-10158) ([#562](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/562)) ([05e1275](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/05e127569ccd5d9a930b6ecfaf56b98f8108e3b3)), closes [Adobe-AEM-Sites/project-elmo-ui#838](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/838)
+
 # [1.992.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.991.0...v1.992.0) (2026-11-23)
 
 
