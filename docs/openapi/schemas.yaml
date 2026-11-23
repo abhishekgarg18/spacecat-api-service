@@ -30821,9 +30821,11 @@ GeoExperimentReport:
         type: string
       description: |
         Present only when LaunchDarkly returned no value for some UI flags: LaunchDarkly was
-        unreachable, or the flag is not defined in LaunchDarkly (for example a UI placeholder
-        key). Both cases read as off, as in the UI. While LaunchDarkly is unreachable, the
-        data-source rule and the gated sections may differ from what the tenant's UI shows.
+        unreachable, or the flag is not defined in LaunchDarkly. Both cases read as off, as in
+        the UI. The report does not ask LaunchDarkly for UI flags that it treats as always off
+        (placeholder keys that the UI uses but LaunchDarkly does not define), so they are never
+        listed here. While LaunchDarkly is unreachable, the data-source rule and the gated
+        sections may differ from what the tenant's UI shows.
     sections:
       type: object
       description: One envelope per requested section, in the requested order.

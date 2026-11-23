@@ -1240,6 +1240,8 @@ describe('geo experiment report', () => {
     beforeEach(() => {
       variation = sandbox.stub().resolves(false);
       variation.withArgs(REPORT_FLAGS.TOC_GA).resolves(true);
+      // As in production: LaunchDarkly does not define the UI placeholder and returns the default.
+      variation.withArgs('FT_LLMO-COMPETITOR-ANALYSIS').resolves(null);
       sandbox.stub(LaunchDarklyClient, 'createFrom').returns({ variation });
       context.dataAccess.Organization = {
         findById: sandbox.stub().resolves({ getImsOrgId: () => 'ABC@AdobeOrg' }),
@@ -1252,6 +1254,11 @@ describe('geo experiment report', () => {
       expect(values[REPORT_FLAGS.TOC_GA]).to.equal(true);
       expect(values[REPORT_FLAGS.READ_INSIGHTS]).to.equal(false);
       expect(values).to.have.property('FT_LLMO-2717', false);
+      expect(values).to.not.have.property('FT_LLMO-COMPETITOR-ANALYSIS');
+      expect(variation.calledWith('FT_LLMO-COMPETITOR-ANALYSIS')).to.equal(false);
+      expect(variation.getCalls().map((call) => call.args[0])).to.have.members([
+        ...Object.values(REPORT_FLAGS), 'FT_LLMO-2717', 'FT_LLMO-4911',
+      ]);
       const ldContext = variation.firstCall.args[1];
       expect(ldContext).to.deep.include({
         kind: 'multi',
@@ -1261,6 +1268,13 @@ describe('geo experiment report', () => {
       expect(ldContext.organization).to.deep.equal({
         key: 'org-1', name: 'org-1', identityProviderId: 'ABC@AdobeOrg',
       });
+    });
+
+    it('still lists a real flag that LaunchDarkly returns no value for', async () => {
+      variation.withArgs('FT_LLMO-2717').resolves(null);
+      const { values, unavailable } = await evaluateReportFlags(context, site);
+      expect(unavailable).to.deep.equal(['FT_LLMO-2717']);
+      expect(values).to.have.property('FT_LLMO-2717', false);
     });
 
     it('evaluates without the IMS org when the organization cannot be read', async () => {

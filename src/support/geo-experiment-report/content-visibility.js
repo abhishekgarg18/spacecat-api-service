@@ -36,9 +36,17 @@ export {
   calculateChangePercent, calculateHybridMetricChange, calculateRelativeGrowthPercent, scorePath,
 };
 
-export const CONTENT_VISIBILITY_FLAG_KEYS = Object.freeze([
-  'FT_LLMO-2717', 'FT_LLMO-4911', 'FT_LLMO-COMPETITOR-ANALYSIS',
-]);
+/**
+ * The UI gates `offsite-competitor-analysis` behind `FT_LLMO-COMPETITOR-ANALYSIS`, a placeholder
+ * that does not exist in LaunchDarkly and always reads as off (project-elmo-ui
+ * `constants/featureFlags.tsx`). As in card mode (`opportunity-view/index-builder.js`), it is a
+ * constant off and not evaluated: LaunchDarkly would list it in `flagsUnavailable` on every report.
+ * When the UI ships the real flag id, add it here and in `hasEnabledEdgeSource`, and also in card
+ * mode: `CARD_FLAGS` and the `content` list filter in `opportunity-view/index-builder.js`. Then
+ * check records mode (`INDEX_EXCLUDED_TYPES` in the same file): it hides the type without asking
+ * LaunchDarkly. A test keeps these keys a subset of `CARD_FLAGS`.
+ */
+export const CONTENT_VISIBILITY_FLAG_KEYS = Object.freeze(['FT_LLMO-2717', 'FT_LLMO-4911']);
 
 const VALID_STATUSES = ['NEW', 'IN_PROGRESS'];
 const ACTIVE_SUGGESTION_STATUSES = [
@@ -115,7 +123,8 @@ function hasEnabledEdgeSource(entry, flags) {
       return !!flags['FT_LLMO-4911'];
     }
     if (type === 'offsite-competitor-analysis') {
-      return !!flags['FT_LLMO-COMPETITOR-ANALYSIS'];
+      // `FT_LLMO-COMPETITOR-ANALYSIS` does not exist: always off (CONTENT_VISIBILITY_FLAG_KEYS).
+      return false;
     }
     return true;
   });
@@ -130,8 +139,9 @@ function hasEnabledEdgeSource(entry, flags) {
  * @param {Map<string, {sources: string[]}>} input.edgeDeployedUrls OV map, same raw URL keys.
  * @param {string[]} input.measuredUrls Experiment metadata.urls (also the baseline subset).
  * @param {Object<string, boolean>} [input.flags] Tenant LD flags keyed by
- * CONTENT_VISIBILITY_FLAG_KEYS. Supplied flags treat missing keys as off, like the UI.
- * Omitted flags preserve all-on behavior.
+ * CONTENT_VISIBILITY_FLAG_KEYS. Supplied flags treat missing keys as off, like the UI, and always
+ * hide `offsite-competitor-analysis`. Omitted flags count every edge source, like the Opportunity
+ * View prerender data (`opportunity-view/prerender.js`) and not like the UI. This is intended.
  * @returns {{baseline: number|null, after: number|null, change: number|null,
  * baselineByUrlPath: Map<string, number>}} Path-only, lowercase baseline keys for header URL rows.
  */

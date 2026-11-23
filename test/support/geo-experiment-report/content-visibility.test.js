@@ -14,6 +14,8 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 
+import { CARD_FLAGS } from '../../../src/support/opportunity-view/index-builder.js';
+
 const MODULE = '../../../src/support/geo-experiment-report/content-visibility.js';
 const SOURCES = '../../../src/support/opportunity-view/sources.js';
 const URL_A = 'https://example.com/A/';
@@ -274,7 +276,7 @@ describe('geo experiment report content visibility', () => {
     });
   });
 
-  ['meta-tags', 'content-freshness', 'offsite-competitor-analysis'].forEach((type, index) => {
+  ['meta-tags', 'content-freshness'].forEach((type, index) => {
     it(`applies the tenant flag to ${type} edge deployments`, () => {
       const edgeDeployedUrls = new Map([[URL_A, { sources: [type] }]]);
       const args = {
@@ -294,6 +296,30 @@ describe('geo experiment report content visibility', () => {
       expect(computeContentVisibility({ ...args, flags: {} }).after).to.equal(33);
       expect(edgeDeployedUrls.get(URL_A).sources).to.deep.equal([type]);
     });
+  });
+
+  it('evaluates only flags that card mode also evaluates', () => {
+    // Card mode reads the UI placeholder as a constant off; the report must not ask for it either.
+    expect(Object.values(CARD_FLAGS)).to.include.members(CONTENT_VISIBILITY_FLAG_KEYS);
+  });
+
+  it('always hides offsite-competitor-analysis edge deployments when flags are supplied', () => {
+    const args = {
+      suggestions: [suggestion()],
+      edgeDeployedUrls: new Map([[URL_A, { sources: ['offsite-competitor-analysis'] }]]),
+      measuredUrls: [URL_A],
+    };
+    const allOn = Object.fromEntries(CONTENT_VISIBILITY_FLAG_KEYS.map((key) => [key, true]));
+    // The UI placeholder key, even if a caller supplied it.
+    [{}, allOn, { ...allOn, 'FT_LLMO-COMPETITOR-ANALYSIS': true }].forEach((flags) => {
+      const result = computeContentVisibility({ ...args, flags });
+      expect(result.after, JSON.stringify(flags)).to.equal(33);
+      expect(result.change, JSON.stringify(flags)).to.equal(0);
+    });
+    // Another source on the same URL still counts.
+    const mixed = new Map([[URL_A, { sources: ['offsite-competitor-analysis', 'headings'] }]]);
+    expect(computeContentVisibility({ ...args, edgeDeployedUrls: mixed, flags: {} }).after)
+      .to.equal(100);
   });
 
   it('keeps mixed-source URLs when any source survives, including unknown types', () => {
