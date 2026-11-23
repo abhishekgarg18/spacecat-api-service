@@ -192,6 +192,23 @@ describe('market workspace binding capability', () => {
     expect(writes.lastCall.args[0].semrush_workspace_id).to.equal(workspaceB);
   });
 
+  it('attributes the siteless-row alert to handleCreateMarketSubworkspace', async () => {
+    const errorLog = { ...log, error: sinon.stub() };
+    const options = { dataAccess: mappingDataAccess(), siteId: null };
+    await handleCreateMarketSubworkspace(
+      makeTransport(),
+      makeBrand({ workspaceId: null }),
+      PARENT,
+      createBody,
+      errorLog,
+      UUID_WS,
+      null,
+      options,
+    );
+    const alert = errorLog.error.getCalls().find((c) => /^SERENITY_MAPPING_ROW_SITELESS/.test(c.args[0]));
+    expect(alert?.args[1].caller).to.equal('handleCreateMarketSubworkspace');
+  });
+
   it('provisions an unpersisted brand through the real handler without a binding write', async () => {
     const transport = makeTransport({
       listWorkspaceFamily: sinon.stub().resolves({ items: [] }),

@@ -1394,7 +1394,7 @@ export async function handleCreateMarketSubworkspace(
       workspaceId,
       siteId: projectSiteId,
       organizationId: organizationId ?? orgId,
-    }, log, { requireComplete: false });
+    }, log, { requireComplete: false, caller: 'handleCreateMarketSubworkspace' });
   }
 
   return {

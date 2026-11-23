@@ -270,6 +270,58 @@ describe('serenity mapping-rows', () => {
       }
     });
 
+    it('alerts (error token + metric) for missing site, workspace, both; not when complete', async () => {
+      const cases = [
+        [{ workspaceId, siteId: null }, ['site_id'], 'site_id'],
+        [{ workspaceId: 'nope', siteId }, ['semrush_workspace_id'], 'semrush_workspace_id'],
+        [{}, ['semrush_workspace_id', 'site_id'], 'both'],
+      ];
+      for (const [slice, missing, dim] of cases) {
+        log.error.resetHistory();
+        const sink = sinon.stub(console, 'log');
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await upsertMappingRow(dataAccess, { ...SLICE, ...slice, organizationId: 'org-1' }, log, { ...LENIENT, caller: 'test-caller' });
+        } finally {
+          sink.restore();
+        }
+        expect(log.error).to.have.been.calledOnceWithExactly(
+          sinon.match(/^SERENITY_MAPPING_ROW_SITELESS /),
+          {
+            organizationId: 'org-1', brandId: BRAND, semrushProjectId: 'proj-1', missing, caller: 'test-caller',
+          },
+        );
+        const line = JSON.parse(sink.firstCall.args[0]);
+        // eslint-disable-next-line no-underscore-dangle
+        expect(line._aws.CloudWatchMetrics[0].Namespace).to.equal('Mysticat/SerenityMappingRow');
+        expect(line.MappingRowSiteless).to.equal(1);
+        expect(line.Missing).to.equal(dim);
+        expect(line.Caller).to.equal('test-caller');
+      }
+      // no caller -> 'unspecified'
+      log.error.resetHistory();
+      let sink = sinon.stub(console, 'log');
+      await upsertMappingRow(dataAccess, { ...SLICE }, log, LENIENT);
+      sink.restore();
+      expect(JSON.parse(sink.firstCall.args[0]).Caller).to.equal('unspecified');
+      expect(log.error.firstCall.args[1].caller).to.equal('unspecified');
+      // complete row -> no alert
+      log.error.resetHistory();
+      sink = sinon.stub(console, 'log');
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      sink.restore();
+      expect(log.error).not.to.have.been.called;
+      expect(sink).not.to.have.been.called;
+    });
+
+    it('does not alert when the write is rejected', async () => {
+      query.upsert.resolves({ error: { message: 'boom' } });
+      log.error.resetHistory();
+      await upsertMappingRow(dataAccess, { ...SLICE }, log, LENIENT);
+      const tokens = log.error.getCalls().map((c) => c.args[0]);
+      expect(tokens.some((x) => x.startsWith('SERENITY_MAPPING_ROW_SITELESS'))).to.equal(false);
+    });
+
     it('keeps an existing Site link and workspace', async () => {
       const otherWs = 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee';
       query.maybeSingle.resolves({

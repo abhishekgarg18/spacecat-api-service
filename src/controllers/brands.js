@@ -4190,7 +4190,7 @@ function BrandsController(ctx, log, env) {
           workspaceId: provisionedWorkspaceId,
           siteId: provisionedMarketSiteId,
           organizationId: spaceCatId,
-        }, log, { requireComplete: projectRowsRequireComplete });
+        }, log, { requireComplete: projectRowsRequireComplete, caller: 'brands.create' });
       }
 
       // Async prompt generation for the initial market, now that the brand row and its

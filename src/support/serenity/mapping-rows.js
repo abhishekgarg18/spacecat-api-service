@@ -15,6 +15,7 @@
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ErrorWithStatusCode } from '../utils.js';
 import { isSerenityV2ActiveForOrg } from './serenity-active.js';
+import { recordMappingRowSiteless } from './mapping-row-metrics.js';
 
 /**
  * Mapping maintenance for project workspaces. Inserts and restores require the
@@ -43,6 +44,14 @@ const DUPLICATE_SLICE_SKIPPED_TOKEN = 'SERENITY_MAPPING_DUPLICATE_SLICE_SKIPPED'
 // since the v1 listing omits `created_at`), which is not always the one that
 // was just created.
 const LIVE_SLICE_INDEX = 'uq_brand_to_semrush_slice_live';
+
+/**
+ * Alarmed (LLMO-8612): a project row of an org without `serenity_v2` was written without its
+ * Site and/or workspace. The row is still written (by design); this token, logged at error
+ * level together with the `Mysticat/SerenityMappingRow` `MappingRowSiteless` metric, only makes
+ * the gap alertable.
+ */
+export const SITELESS_ROW_TOKEN = 'SERENITY_MAPPING_ROW_SITELESS';
 
 /**
  * Stable message key of the warning logged when a project row of an org without
@@ -119,10 +128,11 @@ function classifyUpsertError(error) {
  * @param {any} dataAccess
  * @param {any} slice
  * @param {any} [log]
+ * @param {string} [caller]
  */
 async function upsertMappingRowLenient(dataAccess, {
   brandId, semrushProjectId, geoTargetId, languageCode, workspaceId, siteId, organizationId,
-}, log) {
+}, log, caller) {
   const client = dataAccess?.services?.postgrestClient;
   if (!dataAccess?.BrandSemrushProject && !client?.from) {
     return;
@@ -202,6 +212,18 @@ async function upsertMappingRowLenient(dataAccess, {
     if (error) {
       throw new Error('Project mapping was not persisted', { cause: error });
     }
+    // Alert only after the write succeeded, so rejected writes do not count. (An
+    // insert-only write over an unreadable existing row may still have been ignored.)
+    if (missing.length > 0) {
+      log?.error?.(`${SITELESS_ROW_TOKEN} project row written without ${missing.join(' and ')}`, {
+        organizationId,
+        brandId,
+        semrushProjectId,
+        missing,
+        caller: caller ?? 'unspecified',
+      });
+      recordMappingRowSiteless(missing, caller);
+    }
   } catch (e) {
     if (classifyUpsertError(e) === 'duplicate-slice') {
       log?.warn?.(`serenity mapping row: ${DUPLICATE_SLICE_SKIPPED_TOKEN} — another live row already owns this slice; not written`, {
@@ -240,12 +262,18 @@ async function upsertMappingRowLenient(dataAccess, {
  *   organizationId?: string|null,
  * }} slice
  * @param {any} [log]
- * @param {{ requireComplete?: boolean }} [options] - false for orgs without `serenity_v2`:
+ * @param {{ requireComplete?: boolean, caller?: string }} [options] - `caller` names the call
+ *   path in the siteless alert. `requireComplete` false for orgs without `serenity_v2`:
  *   the pre-P1b best-effort write that never throws (see `upsertMappingRowLenient`).
  */
-export async function upsertMappingRow(dataAccess, slice, log, { requireComplete = true } = {}) {
+export async function upsertMappingRow(
+  dataAccess,
+  slice,
+  log,
+  { requireComplete = true, caller } = {},
+) {
   if (!requireComplete) {
-    await upsertMappingRowLenient(dataAccess, slice, log);
+    await upsertMappingRowLenient(dataAccess, slice, log, caller);
     return;
   }
   const {

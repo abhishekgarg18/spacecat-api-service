@@ -13175,7 +13175,7 @@ describe('Brands Controller', () => {
           siteId: '5175e000-0000-4000-8000-00000000000a',
           organizationId: ORGANIZATION_ID,
         });
-        expect(upsertMappingRowStub.firstCall.args[3]).to.deep.equal({ requireComplete: true });
+        expect(upsertMappingRowStub.firstCall.args[3]).to.deep.equal({ requireComplete: true, caller: 'brands.create' });
       });
 
       it('does NOT write a mapping row when provisioning returns no initial project id', async () => {
@@ -13746,7 +13746,7 @@ describe('Brands Controller', () => {
           expect(ensureSiteStub.firstCall.args[1]).to.include({ resolveOnly: true });
           expect(ensureSiteStub.firstCall.calledAfter(upsertStub.firstCall)).to.equal(true);
           expect(upsertMappingRowStub.firstCall.args[1]).to.include({ workspaceId: 'ws-1', siteId: null });
-          expect(upsertMappingRowStub.firstCall.args[3]).to.deep.equal({ requireComplete: false });
+          expect(upsertMappingRowStub.firstCall.args[3]).to.deep.equal({ requireComplete: false, caller: 'brands.create' });
         });
 
         it('writes the resolved Site on the row', async () => {
