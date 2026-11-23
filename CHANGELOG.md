@@ -1,3 +1,11 @@
+# [1.995.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.994.0...v1.995.0) (2026-11-23)
+
+
+### Features
+
+* **onboarding:** skip v1 broken-internal-links for aem_cs and aem_edge sites ([#568](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/568)) ([47ef36e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/47ef36ecd7147a436b86a4d6110784c8e0b74f7d)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+* **serenity:** sub-national project create and location search (LLMO-10151) ([#603](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/603)) ([46f8142](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/46f814229cfe61093f3f6a67d3ac0b77a2dd21c0)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.994.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.993.0...v1.994.0) (2026-11-23)
 
 
