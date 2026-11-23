@@ -1,3 +1,10 @@
+## [1.997.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.997.0...v1.997.1) (2026-11-23)
+
+
+### Bug Fixes
+
+* **llmo:** map OpTel and CDN referral traffic platform slugs ([#621](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/621)) ([8e7b10e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8e7b10ef4b18f19b2c049702f32d398d9a23af40)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.997.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.996.0...v1.997.0) (2026-11-23)
 
 
