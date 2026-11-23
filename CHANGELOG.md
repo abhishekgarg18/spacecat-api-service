@@ -1,3 +1,16 @@
+# [1.990.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.989.0...v1.990.0) (2026-11-23)
+
+
+### Bug Fixes
+
+* **LLMO-9751:** stop listing the competitor placeholder flag in flagsUnavailable ([#602](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/602)) ([35b5452](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/35b545276762c4736a638fd630697d903f8cdf9f)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* alert when a project row is written without a Site (LLMO-8612) ([#595](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/595)) ([9f38941](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9f3894101f043414c40f281f177ecd2273c92f57)), closes [#523](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/523) [mysticat-data-service#345](https://github.com/mysticat-data-service/issues/345)
+* **insights:** vertical picker for preparation audit (SITES-54756) ([#607](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/607)) ([0bb393a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0bb393ad05e3e34a4228f2dab2c7530037714780))
+
 # [1.989.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.988.2...v1.989.0) (2026-11-22)
 
 
