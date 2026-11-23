@@ -11,6 +11,7 @@
  */
 
 import { POSTGREST_WRITER_JWT } from './shared/postgrest-jwt.js';
+import { PROMPT_GENERATION_CANARY_BRAND_ID } from './shared/seed-ids.js';
 
 // Market Discovery — vendor mock (test/it/shared/helpers/market-discovery-mock.js). The project id
 // is configuration, so the IT suite maps BRAND_1 to one; every other seeded brand is deliberately
@@ -143,6 +144,10 @@ export function buildEnv(publicKeyB64) {
 
     // Consumers (S2S) — allow ORG_1 IMS org for seeding and IT tests
     S2S_ALLOWED_IMS_ORG_IDS: 'AAAAAAAABBBBBBBBCCCCCCCC@AdobeOrg',
+
+    // Prompt generation writes: the environment-wide switch stays off (unset) and only the
+    // fixture-owned canary brand is allowlisted (shared/tests/prompt-generation-canary.js).
+    PROMPT_GENERATION_RECONCILIATION_BRAND_ALLOWLIST: PROMPT_GENERATION_CANARY_BRAND_ID,
 
     // ── ABV FREE_TRIAL onboarding (POST /event/abv-onboarding) ──
     // The intake controller async self-invokes the running api-service function via

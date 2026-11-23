@@ -35,6 +35,7 @@ import {
   LLMO_DATA_EMPTY_SLUG_BRAND_ID,
   MARKET_SITE_1_ID,
   ORG_1_ID,
+  PROMPT_GENERATION_CANARY_BRAND_ID,
   SITE_1_ID,
   SITE_2_ID,
 } from '../shared/seed-ids.js';
@@ -665,6 +666,40 @@ export async function seedFlatModeBrandFixture() {
 export async function seedDefaultMarketFlatFixture() {
   await seedFlatModeBrandFixture();
   await insertRows('brand_to_semrush_projects', defaultMarketFlatProjects, { asWriter: true });
+}
+
+/**
+ * Optional per-test fixture for the prompt generation brand canary IT: the allowlisted
+ * ORG_1 canary brand (pending, no primary site, so it cannot collide with
+ * `brands_base_site_unique`), plus one `base_url` and one `base_url_mystique` prompt on
+ * both that brand and the unlisted BRAND_1, so the onboarding_plg source each listing
+ * hides is observable. NOT part of the baseline seed — brand-count ITs assume ORG_1 holds
+ * only BRAND_1; cleared by the next resetPostgres (organizations CASCADE).
+ */
+export async function seedPromptGenerationCanaryFixture() {
+  await insertRows('brands', [{
+    id: PROMPT_GENERATION_CANARY_BRAND_ID,
+    organization_id: ORG_1_ID,
+    name: 'Prompt Generation Canary IT Brand',
+    site_id: null,
+    status: 'pending',
+    origin: 'human',
+    regions: ['us'],
+    updated_by: 'seed',
+  }]);
+  const plgPrompt = (brandId, source) => ({
+    organization_id: ORG_1_ID,
+    brand_id: brandId,
+    prompt_id: `canary-it-${brandId.slice(0, 8)}-${source}`,
+    name: `Canary IT ${source}`,
+    text: `canary it prompt from ${source}`,
+    regions: ['us'],
+    status: 'active',
+    origin: 'ai',
+    source,
+  });
+  await insertRows('prompts', [PROMPT_GENERATION_CANARY_BRAND_ID, BRAND_1_ID]
+    .flatMap((brandId) => [plgPrompt(brandId, 'base_url'), plgPrompt(brandId, 'base_url_mystique')]));
 }
 
 export async function seedActivationDuplicateNameFixture() {

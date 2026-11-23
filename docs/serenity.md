@@ -1369,7 +1369,8 @@ spikes; compare `rate_limited` against `local_cooldown` outcomes.
 | `SEMRUSH_PROJECTS_BASE_URL` | yes (no source default) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Upstream host for the Semrush AIO REST API. Must be `https://…`. Trailing slashes are stripped. Per-environment value so the production target can differ from the hackathon host without a code change. |
 | `PROMPT_INTENT_CLASSIFICATION_DEPLOYMENT_NAME` | no (falls back to `AZURE_OPEN_AI_API_DEPLOYMENT_NAME`) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Classifier-scoped Azure OpenAI deployment (model) name for server-side prompt-intent classification (serenity-docs#32). Takes precedence over the shared `AZURE_OPEN_AI_API_DEPLOYMENT_NAME` other Azure consumers use (e.g. `org-detector`), so intent classification can target a different model without affecting them. Unset ⇒ shared deployment; behavior unchanged until explicitly configured. |
 | `SERENITY_TARGETED_CREATE_LOOKUP` | no (**default ON**) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Kill-switch for the create/upsert-path existing-prompt dedup strategy. See the subsection below. |
-| `PROMPT_GENERATION_RECONCILIATION_ENABLED` | no (**default OFF**) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Enables atomic generated-prompt writes and reconciliation. When disabled, generation envelopes are rejected without writes. `expired` prompts remain hidden independently of this kill switch. |
+| `PROMPT_GENERATION_RECONCILIATION_ENABLED` | no (**default OFF**) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Enables atomic generated-prompt writes and reconciliation environment-wide. When disabled, only brands in the explicit canary allowlist may send generation envelopes; every other brand is rejected without writes. `expired` prompts remain hidden independently of these rollout controls. |
+| `PROMPT_GENERATION_RECONCILIATION_BRAND_ALLOWLIST` | no (**default empty**) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Per-brand canary used only while `PROMPT_GENERATION_RECONCILIATION_ENABLED` is off: an exact comma-separated list of brand UUIDs (surrounding whitespace and letter case ignored) whose route `brandId` may send generation envelopes. The brand comes from the request path, never the body, and must be the brand UUID, not its name. Any blank, wildcard, partial or otherwise malformed entry disables the whole list. Unlisted brands keep the `503` before organization or prompt-storage access. It grants no capability, organization access or brand ownership, and does not bypass idempotency or `PROMPT_GENERATION_MAX_EXPIRE_FRACTION`. When the global switch is on, every brand is enabled for writes; the list still controls the onboarding_plg read adapter below. See [Brand canary](#brand-canary-for-generation-writes-and-the-onboarding_plg-listing). |
 | `PROMPT_GENERATION_MAX_EXPIRE_FRACTION` | no (**default `0.9`**) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Refuses a reconciliation that would expire more than this fraction of the brand's current `active`/`pending` prompt library. Must be greater than 0 and at most 1. |
 | `DRS_EXPLICIT_BRAND_SCHEDULES` | no (**default OFF**) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | When `true` (case-insensitive, surrounding whitespace ignored), no-selector PAID prompt-suggestion calls select the active primary brand and validate it through the existing execution-target guard before sending `brand_id`. Unset or any other value retains legacy no-selector requests. Explicit operator/activation selectors are always preserved, independent of this flag; legacy trial one-shots are unchanged. Shared/linked and explicit-trial restrictions remain. Enable dev first only after deployed DRS compatibility and human/live qualification; client `1.18.0` does not send the separate strict `target_contract` opt-in. Roll back automatic selection by unsetting the flag in Vault, running the secrets update step (see [Vault writes](#vault-writes-dev--stage--prod)), and waiting for Lambda cold starts; a Vault edit alone does not reload warm environments or cancel accepted jobs. |
 
@@ -1380,11 +1381,43 @@ Deploy in dependency order: data-service schema and fenced generation function, 
 api-service flags in dev, stage, and prod in that order, after provisioning the DRS consumer with
 `promptGeneration:write`. Both flags are environment-wide rather than per-brand canaries: the
 release owner must serialize a documented set of controlled complete-source jobs during each
-environment's observation window. Before rollout, record the release owner, operational approver,
+environment's observation window. To exercise one brand without enabling the whole environment,
+use the [brand canary](#brand-canary-for-generation-writes-and-the-onboarding_plg-listing). Before rollout, record the release owner, operational approver,
 on-call responder, selected brands/sources, and observation duration in the change record. Do not
 enable the next environment until the current gate has zero unexpected
 `StalePromptGenerationRejected` or `PromptGenerationReconciliationRefused` events and the sampled
 prompt libraries match the source outputs.
+
+#### Brand canary for generation writes and the onboarding_plg listing
+
+Leave `PROMPT_GENERATION_RECONCILIATION_ENABLED` off and set
+`PROMPT_GENERATION_RECONCILIATION_BRAND_ALLOWLIST` to the selected brand's UUID. This has two
+effects, both limited to the listed brands:
+
+- **Writes:** `POST /v2/orgs/{spaceCatId}/brands/{brandId}/prompts` accepts generation envelopes
+  for that brand. Every other brand still gets the `503`. This narrows the API side only, so the
+  caller must also be restricted to the same brand.
+- **Prompt listing (UI):** an unfiltered `GET /v2/orgs/{spaceCatId}/brands/{brandId}/prompts`
+  decides whether to show DRS `base_url` or Mystique `base_url_mystique` prompts from that brand's
+  own `mystique_onboarding_plg_data_source_enabled` row, keyed by the brand UUID. Set it with the
+  existing `PUT /organizations/{organizationId}/feature-flags/LLMO/mystique_onboarding_plg_data_source_enabled?brandId={brandUuid}`.
+  A brand-UUID `false` keeps DRS even when the organization row is `true`. Without a brand-UUID
+  row, a brand with a primary site falls back to the primary-site-keyed row and then the organization
+  row. Without either its own flag row or a primary site, the brand stays on DRS even when the
+  organization row is `true`. An explicit `source` filter is never overridden, and a flag read
+  failure still shows DRS.
+
+Unlisted brands keep the primary-site-keyed resolution exactly, even if they have a brand-UUID
+row, and the global switch does not turn this read adapter on. The admin-visible
+`GET /sites/{siteId}/llmo/base-url/data-source-status` endpoint is unchanged: it stays keyed by the site, not the brand.
+Leave the organization row untouched during a canary.
+
+To roll back the listing, call
+`DELETE /organizations/{organizationId}/feature-flags/LLMO/mystique_onboarding_plg_data_source_enabled?brandId={brandUuid}`,
+which sets the brand-UUID row to `false`; a `PUT` always enables it, regardless of its body.
+Removing the brand from the allowlist also returns its listing to the site-keyed resolution, but
+stops its generation writes at the same time. Keep the brand listed until the writer has stopped
+and its row is `false`, then clear the allowlist.
 
 An HTTP `409` generation response means either the fraction guard refused the expiry or the durable
 job token was older than the latest successful generation. In both cases the atomic transaction
@@ -1398,7 +1431,8 @@ bypasses the API can still move the fence up to 1 day ahead. Route every generat
 the API.
 
 To stop further generation writes, disable the DRS flag first, wait for in-flight jobs to finish,
-then set `PROMPT_GENERATION_RECONCILIATION_ENABLED=false` in api-service. The API rejects any
+then set `PROMPT_GENERATION_RECONCILIATION_ENABLED=false` in api-service and clear
+`PROMPT_GENERATION_RECONCILIATION_BRAND_ALLOWLIST`. The API rejects any
 remaining generation envelopes without mutation. Default reads and region-removal checks continue
 to exclude `expired` prompts, so the kill switch never re-exposes superseded content.
 

@@ -245,6 +245,7 @@ const HEADER_ERROR = 'x-error';
 const PROVISIONING_JOB_NOT_READY_RETRY_AFTER_SECONDS = 2;
 const BRAND_GUIDANCE_FIELDS = ['brandContext', 'mentionSentimentGuidance', 'businessGoals'];
 const PROMPT_RECONCILIATION_FLAG = 'PROMPT_GENERATION_RECONCILIATION_ENABLED';
+const PROMPT_RECONCILIATION_BRAND_ALLOWLIST = 'PROMPT_GENERATION_RECONCILIATION_BRAND_ALLOWLIST';
 const PROMPT_RECONCILIATION_MAX_FRACTION = 'PROMPT_GENERATION_MAX_EXPIRE_FRACTION';
 const DIAGNOSTIC_FIELD_MAX_LENGTH = 512;
 const STACK_FRAME_MAX_LENGTH = 2048;
@@ -294,6 +295,28 @@ function errorDiagnosticFields(error) {
 
 function isPromptGenerationReconciliationEnabled(env) {
   return String(env?.[PROMPT_RECONCILIATION_FLAG] ?? '').trim().toLowerCase() === 'true';
+}
+
+/**
+ * Brand-scoped canary for generation writes while the environment-wide switch is
+ * off. The value is an exact comma-separated list of brand UUIDs. Any blank,
+ * non-UUID, wildcard or otherwise malformed entry disables the whole list, so a
+ * typo can never widen or partially apply the canary. Read per request; no cache.
+ */
+function isPromptGenerationReconciliationAllowedForBrand(env, routeBrandId, log) {
+  const raw = env?.[PROMPT_RECONCILIATION_BRAND_ALLOWLIST];
+  if (typeof raw !== 'string' || raw.trim() === '' || !isValidUUID(routeBrandId)) {
+    return false;
+  }
+  const entries = raw.split(',').map((entry) => entry.trim());
+  if (!entries.every((entry) => isValidUUID(entry))) {
+    log.warn('Ignoring malformed prompt generation brand allowlist', {
+      flagName: PROMPT_RECONCILIATION_BRAND_ALLOWLIST,
+    });
+    return false;
+  }
+  const brand = routeBrandId.toLowerCase();
+  return entries.some((entry) => entry.toLowerCase() === brand);
 }
 
 function promptGenerationMaxExpireFraction(env, log) {
@@ -988,15 +1011,22 @@ function BrandsController(ctx, log, env) {
   // nothing has ever written that source yet) on any resolution error -- a
   // flag-lookup failure must never be the reason a customer's real Base URL
   // prompts go missing.
+  //
+  // `preferBrandRow` is set only for a brand in the reconciliation canary
+  // allowlist. Such a brand's own brand-UUID flag row (written by the supported
+  // feature-flags endpoint with `?brandId=`) wins over the site-keyed row and the
+  // organization row; without one it falls through to the logic below. Every
+  // other brand keeps the site-keyed resolution exactly.
   const resolveOnboardingPlgExcludedSource = async ({
-    requestedSource, organizationId, brandUuid, postgrestClient: client,
+    requestedSource, organizationId, brandUuid, postgrestClient: client, preferBrandRow,
   }) => {
     if (hasText(requestedSource)) {
       return null;
     }
+    const sourceToExclude = (row) => (row?.flag_value === true ? 'base_url' : 'base_url_mystique');
     try {
       const siteId = await getBrandBaseSiteId(organizationId, brandUuid, client);
-      if (siteId == null) {
+      if (siteId == null && !preferBrandRow) {
         return 'base_url_mystique';
       }
       const scopes = await readFeatureFlagScopes({
@@ -1005,11 +1035,17 @@ function BrandsController(ctx, log, env) {
         flagName: 'mystique_onboarding_plg_data_source_enabled',
         postgrestClient: client,
       });
+      const brandRow = preferBrandRow ? scopes.brandRows.get(brandUuid.toLowerCase()) : undefined;
+      if (brandRow) {
+        return sourceToExclude(brandRow);
+      }
+      if (siteId == null) {
+        return 'base_url_mystique';
+      }
       // siteId stands in for brandId here -- see getBaseUrlMystiqueDataSourceStatus's
       // own comment (llmo.js) for the brand_id=site_id impedance match this
       // pipeline uses throughout, since it is site-scoped, not brand-scoped.
-      const flagRow = resolveFlagRowForBrand(scopes, siteId);
-      return flagRow?.flag_value === true ? 'base_url' : 'base_url_mystique';
+      return sourceToExclude(resolveFlagRowForBrand(scopes, siteId));
     } catch (error) {
       log.error(`Error resolving onboarding_plg effective prompt source for brand ${brandUuid}: ${error.message}`);
       return 'base_url_mystique';
@@ -1064,6 +1100,11 @@ function BrandsController(ctx, log, env) {
         organizationId: spaceCatId,
         brandUuid,
         postgrestClient,
+        preferBrandRow: isPromptGenerationReconciliationAllowedForBrand(
+          context.env || env,
+          brandUuid,
+          log,
+        ),
       });
 
       const result = await listPrompts({
@@ -1221,8 +1262,10 @@ function BrandsController(ctx, log, env) {
       if (isGenerationEnvelope && !reconcile) {
         return badRequest('Generation-aware writes must request reconciliation');
       }
+      const requestEnv = context.env || env;
       if (isGenerationEnvelope
-        && !isPromptGenerationReconciliationEnabled(context.env || env)) {
+        && !isPromptGenerationReconciliationEnabled(requestEnv)
+        && !isPromptGenerationReconciliationAllowedForBrand(requestEnv, brandId, log)) {
         return createResponse(
           { message: 'Prompt generation writes are temporarily disabled' },
           503,

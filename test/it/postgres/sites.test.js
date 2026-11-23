@@ -64,6 +64,7 @@ describe('Shared primary-site URL safety (LLMO-8295)', () => {
   beforeEach(async () => {
     fixtureCreated = false;
     await resetPostgres();
+    clearSerenityFlagCache();
     query(`BEGIN;
       INSERT INTO brands
         (id, organization_id, name, site_id, status, semrush_sub_workspace_id,
@@ -76,9 +77,13 @@ describe('Shared primary-site URL safety (LLMO-8295)', () => {
   });
 
   afterEach(() => {
-    if (fixtureCreated) {
-      query(`DELETE FROM brands WHERE id = '${siblingId}'`);
-      fixtureCreated = false;
+    try {
+      if (fixtureCreated) {
+        query(`DELETE FROM brands WHERE id = '${siblingId}'`);
+        fixtureCreated = false;
+      }
+    } finally {
+      clearSerenityFlagCache();
     }
   });
 
@@ -98,12 +103,18 @@ describe('Shared primary-site URL safety (LLMO-8295)', () => {
   });
 
   it('rejects status-route promotion on an occupied site while sharing is disabled', async () => {
+    const statusPath = `/v2/orgs/${ORG_1_ID}/brands/${siblingId}/status`;
+    query(`UPDATE feature_flags SET flag_value = true
+      WHERE organization_id = '${ORG_1_ID}' AND flag_name = 'serenity'`);
+    clearSerenityFlagCache();
+    const serenityResponse = await ctx.httpClient.admin.patch(statusPath, { status: 'active' });
+    expect(serenityResponse.status).to.equal(409);
+    expect(serenityResponse.body.error).to.equal('serenityActivationRequired');
+
     query(`UPDATE feature_flags SET flag_value = false
       WHERE organization_id = '${ORG_1_ID}' AND flag_name = 'serenity'`);
-    const response = await ctx.httpClient.admin.patch(
-      `/v2/orgs/${ORG_1_ID}/brands/${siblingId}/status`,
-      { status: 'active' },
-    );
+    clearSerenityFlagCache();
+    const response = await ctx.httpClient.admin.patch(statusPath, { status: 'active' });
     expect(response.status).to.equal(409);
     expect(response.body.code).to.equal('shared_sites_not_enabled');
     expect(query(`SELECT status FROM brands WHERE id = '${siblingId}'`)).to.equal('pending');

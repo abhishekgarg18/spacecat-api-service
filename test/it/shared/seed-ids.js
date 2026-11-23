@@ -392,6 +392,11 @@ export const NON_EXISTENT_ORG_ID = '99999999-9999-4999-b999-999999999999';
 export const NON_EXISTENT_SITE_ID = '88888888-8888-4888-a888-888888888888';
 export const NON_EXISTENT_BRAND_ID = 'ab999999-9999-4999-b999-999999999999';
 
+// ── Prompt generation brand canary IT (ORG_1) ──
+// A pending, site-less ORG_1 brand seeded only by seedPromptGenerationCanaryFixture. It is
+// the single brand in test/it/env.js PROMPT_GENERATION_RECONCILIATION_BRAND_ALLOWLIST.
+export const PROMPT_GENERATION_CANARY_BRAND_ID = 'ae000000-c000-4000-8000-000000000001';
+
 // ── LLMO onboarding mode resolution — dedicated test org/sites ──
 // TEMPORARY: remove with the legacy-customer check in resolveLlmoOnboardingMode
 

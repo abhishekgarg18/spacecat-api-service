@@ -378,8 +378,9 @@ v2-prompts-by-brand:
       '503':
         description: >-
           PostgREST unavailable, or generation writes are disabled by the
-          `PROMPT_GENERATION_RECONCILIATION_ENABLED` kill switch. Nothing was written; callers may
-          retry the same generation later.
+          `PROMPT_GENERATION_RECONCILIATION_ENABLED` kill switch and the path `brandId` is not
+          listed in `PROMPT_GENERATION_RECONCILIATION_BRAND_ALLOWLIST`. Nothing was written;
+          callers may retry the same generation later.
           Also returned when the capability store could not be read to authorize the write (body
           message: "Authorization service unavailable").
       '500':

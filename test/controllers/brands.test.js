@@ -1406,6 +1406,130 @@ describe('Brands Controller', () => {
         expect(promptsChain.neq).to.have.been.calledWith('source_canonical', 'base-url-mystique');
         expect(loggerStub.error).to.have.been.called;
       });
+
+      describe('reconciliation brand canary allowlist', () => {
+        const ALLOWLIST_KEY = 'PROMPT_GENERATION_RECONCILIATION_BRAND_ALLOWLIST';
+        const OTHER_BRAND_UUID = 'd2222222-2222-4222-b222-222222222222';
+        const PLG_FLAG = 'mystique_onboarding_plg_data_source_enabled';
+        const flagRow = (brandId, value) => ({
+          id: `ff-${brandId ?? 'org'}`,
+          organization_id: ORGANIZATION_ID,
+          product: 'LLMO',
+          flag_name: PLG_FLAG,
+          flag_value: value,
+          brand_id: brandId,
+        });
+        const listWithEnv = (env, rawQueryString) => brandsController.listPromptsByBrand({
+          ...context,
+          env: { ...mockEnv, ...env },
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          invocation: { event: { rawQueryString } },
+          dataAccess: mockDataAccess,
+        });
+        const showsMystique = () => {
+          expect(promptsChain.neq).to.have.been.calledWith('source_canonical', 'base-url');
+          expect(promptsChain.neq).to.not.have.been.calledWith('source_canonical', 'base-url-mystique');
+        };
+        const showsDrs = () => {
+          expect(promptsChain.neq).to.have.been.calledWith('source_canonical', 'base-url-mystique');
+          expect(promptsChain.neq).to.not.have.been.calledWith('source_canonical', 'base-url');
+        };
+
+        it('shows Mystique for an allowlisted brand whose own brand-UUID row is on', async () => {
+          brandSiteId = 'site-without-cutover';
+          featureFlagRows = [flagRow(BRAND_UUID, true)];
+          wireFrom();
+
+          const response = await listWithEnv({ [ALLOWLIST_KEY]: BRAND_UUID });
+
+          expect(response.status).to.equal(200);
+          showsMystique();
+        });
+
+        it('honours the brand-UUID row for an allowlisted brand without a primary site', async () => {
+          featureFlagRows = [flagRow(BRAND_UUID, true)];
+          wireFrom();
+
+          const response = await listWithEnv({ [ALLOWLIST_KEY]: BRAND_UUID.toUpperCase() });
+
+          expect(response.status).to.equal(200);
+          showsMystique();
+        });
+
+        it('lets an explicit brand-UUID false win over an organization true', async () => {
+          brandSiteId = 'site-with-cutover';
+          featureFlagRows = [flagRow(null, true), flagRow(BRAND_UUID, false)];
+          wireFrom();
+
+          const response = await listWithEnv({ [ALLOWLIST_KEY]: BRAND_UUID });
+
+          expect(response.status).to.equal(200);
+          showsDrs();
+        });
+
+        it('falls back to the site-keyed row for an allowlisted brand without its own row', async () => {
+          brandSiteId = 'site-with-cutover';
+          featureFlagRows = [flagRow(brandSiteId, true)];
+          wireFrom();
+
+          const response = await listWithEnv({ [ALLOWLIST_KEY]: BRAND_UUID });
+
+          expect(response.status).to.equal(200);
+          showsMystique();
+        });
+
+        it('keeps DRS for an allowlisted brand without its own row or a primary site', async () => {
+          featureFlagRows = [flagRow(null, true)];
+          wireFrom();
+
+          const response = await listWithEnv({ [ALLOWLIST_KEY]: BRAND_UUID });
+
+          expect(response.status).to.equal(200);
+          showsDrs();
+        });
+
+        [
+          ['another brand is allowlisted', { [ALLOWLIST_KEY]: OTHER_BRAND_UUID }],
+          ['the allowlist is malformed', { [ALLOWLIST_KEY]: `${BRAND_UUID},*` }],
+          ['only the global switch is on', { PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true' }],
+        ].forEach(([label, env]) => {
+          it(`ignores the brand-UUID row when ${label}`, async () => {
+            brandSiteId = 'site-without-cutover';
+            featureFlagRows = [flagRow(BRAND_UUID, true)];
+            wireFrom();
+
+            const response = await listWithEnv(env);
+
+            expect(response.status).to.equal(200);
+            showsDrs();
+          });
+        });
+
+        it('fails closed to DRS for an allowlisted brand when the flag read throws', async () => {
+          brandSiteId = 'site-with-cutover';
+          featureFlagsShouldThrow = true;
+          wireFrom();
+
+          const response = await listWithEnv({ [ALLOWLIST_KEY]: BRAND_UUID });
+
+          expect(response.status).to.equal(200);
+          expect(promptsChain.neq).to.have.been.calledWith('source_canonical', 'base-url-mystique');
+          expect(loggerStub.error).to.have.been.called;
+        });
+
+        it('keeps an explicit source filter untouched for an allowlisted brand', async () => {
+          featureFlagRows = [flagRow(BRAND_UUID, true)];
+          wireFrom();
+
+          const response = await listWithEnv({ [ALLOWLIST_KEY]: BRAND_UUID }, 'source=base_url');
+
+          expect(response.status).to.equal(200);
+          expect(promptsChain.eq).to.have.been.calledWith('source_canonical', 'base-url');
+          expect(promptsChain.neq).to.not.have.been.calledWith('source_canonical', 'base-url');
+          expect(promptsChain.neq).to.not.have.been.calledWith('source_canonical', 'base-url-mystique');
+          expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.calledWith('feature_flags');
+        });
+      });
     });
 
     it('getPromptByBrandAndId returns 403 when user lacks access', async () => {
@@ -2042,6 +2166,188 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(503);
       expect(client.from).to.not.have.been.called;
       expect(client.rpc).to.not.have.been.called;
+    });
+
+    describe('per-brand reconciliation canary allowlist', () => {
+      const ALLOWLIST_KEY = 'PROMPT_GENERATION_RECONCILIATION_BRAND_ALLOWLIST';
+      const OTHER_BRAND_UUID = 'd2222222-2222-4222-b222-222222222222';
+      const generationBody = (extra = {}) => ({
+        prompts: [{ prompt: 'P', regions: ['us'], origin: 'ai' }],
+        generationId: GENERATION_ID,
+        generationStartedAt: GENERATION_STARTED_AT,
+        source: 'gsc',
+        reconcile: true,
+        ...extra,
+      });
+      const callAsServiceAdmin = (env, brandId, data = generationBody()) => brandsController
+        .createPromptsByBrand({
+          ...context,
+          env: { ...mockEnv, ...env },
+          attributes: { authInfo: serviceAuthInfo(true) },
+          params: { spaceCatId: ORGANIZATION_ID, brandId },
+          data,
+          dataAccess: mockDataAccess,
+        });
+
+      it('accepts a generation write for an allowlisted brand while the global switch is off', async () => {
+        const client = makeGenerationClient(generationOutcome());
+        mockDataAccess.services.postgrestClient = client;
+
+        const response = await callAsServiceAdmin({
+          PROMPT_GENERATION_RECONCILIATION_ENABLED: 'false',
+          [ALLOWLIST_KEY]: BRAND_UUID,
+        }, BRAND_UUID);
+
+        expect(response.status).to.equal(201);
+        expect(client.rpc).to.have.been.calledOnceWith(
+          'wrpc_apply_prompt_generation',
+          sinon.match({ p_organization_id: ORGANIZATION_ID, p_brand_id: BRAND_UUID }),
+        );
+      });
+
+      it('matches trimmed, case-insensitive canonical UUIDs in a multi-entry list', async () => {
+        const client = makeGenerationClient(generationOutcome());
+        mockDataAccess.services.postgrestClient = client;
+
+        const response = await callAsServiceAdmin({
+          [ALLOWLIST_KEY]: ` ${OTHER_BRAND_UUID} , ${BRAND_UUID.toUpperCase()} `,
+        }, BRAND_UUID);
+
+        expect(response.status).to.equal(201);
+        expect(client.rpc).to.have.been.calledOnce;
+      });
+
+      it('rejects an unlisted brand under the same allowlist without storage I/O', async () => {
+        const client = makeGenerationClient(generationOutcome());
+        mockDataAccess.services.postgrestClient = client;
+
+        const response = await callAsServiceAdmin({
+          PROMPT_GENERATION_RECONCILIATION_ENABLED: 'false',
+          [ALLOWLIST_KEY]: OTHER_BRAND_UUID,
+        }, BRAND_UUID);
+
+        expect(response.status).to.equal(503);
+        expect(mockDataAccess.Organization.findById).to.not.have.been.called;
+        expect(client.from).to.not.have.been.called;
+        expect(client.rpc).to.not.have.been.called;
+      });
+
+      it('derives the brand from the route, never from the request body', async () => {
+        const client = makeGenerationClient(generationOutcome());
+        mockDataAccess.services.postgrestClient = client;
+
+        const response = await callAsServiceAdmin(
+          { [ALLOWLIST_KEY]: OTHER_BRAND_UUID },
+          BRAND_UUID,
+          generationBody({ brandId: OTHER_BRAND_UUID, brand_id: OTHER_BRAND_UUID }),
+        );
+
+        expect(response.status).to.equal(503);
+        expect(client.from).to.not.have.been.called;
+        expect(client.rpc).to.not.have.been.called;
+      });
+
+      it('rejects a route brand name even when its UUID is allowlisted', async () => {
+        const client = makeGenerationClient(generationOutcome());
+        mockDataAccess.services.postgrestClient = client;
+
+        const response = await callAsServiceAdmin({ [ALLOWLIST_KEY]: BRAND_UUID }, 'Test Brand');
+
+        expect(response.status).to.equal(503);
+        expect(client.from).to.not.have.been.called;
+        expect(client.rpc).to.not.have.been.called;
+      });
+
+      [
+        ['unset', undefined],
+        ['null', null],
+        ['empty', ''],
+        ['blank', '   '],
+        ['only separators', ' , ,'],
+        ['wildcard', '*'],
+        ['wildcard beside a valid entry', `${BRAND_UUID},*`],
+        ['blank entry beside a valid entry', `${BRAND_UUID},`],
+        ['UUID prefix', BRAND_UUID.slice(0, 8)],
+        ['truncated UUID', BRAND_UUID.slice(0, -1)],
+        ['UUID with a suffix', `${BRAND_UUID}0`],
+        ['other separator', `${BRAND_UUID};${OTHER_BRAND_UUID}`],
+        ['braced UUID', `{${BRAND_UUID}}`],
+        ['non-string value', 42],
+      ].forEach(([label, allowlist]) => {
+        it(`fails closed without storage I/O for a ${label} allowlist`, async () => {
+          const client = makeGenerationClient(generationOutcome());
+          mockDataAccess.services.postgrestClient = client;
+
+          const response = await callAsServiceAdmin({ [ALLOWLIST_KEY]: allowlist }, BRAND_UUID);
+
+          expect(response.status).to.equal(503);
+          expect(mockDataAccess.Organization.findById).to.not.have.been.called;
+          expect(client.from).to.not.have.been.called;
+          expect(client.rpc).to.not.have.been.called;
+        });
+      });
+
+      it('does not grant promptGeneration:write to an allowlisted brand', async () => {
+        const client = makeGenerationClient(generationOutcome());
+        const generationContext = {
+          ...context,
+          attributes: { authInfo: serviceAuthInfo(false) },
+          s2sConsumer: {
+            getClientId: () => 'drs-client',
+            getImsOrgId: () => IMS_ORG_ID,
+          },
+          dataAccess: {
+            ...mockDataAccess,
+            Consumer: {
+              findByClientIdAndImsOrgId: sandbox.stub().resolves({
+                getId: () => 'consumer-1',
+                getCapabilities: () => [],
+                getStatus: () => 'ACTIVE',
+                isRevoked: () => false,
+              }),
+            },
+            services: { postgrestClient: client },
+          },
+        };
+        const controller = BrandsController(generationContext, loggerStub, mockEnv);
+
+        const response = await controller.createPromptsByBrand({
+          ...generationContext,
+          env: { ...mockEnv, [ALLOWLIST_KEY]: BRAND_UUID },
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: generationBody(),
+        });
+
+        expect(response.status).to.equal(403);
+        expect(client.from).to.not.have.been.called;
+        expect(client.rpc).to.not.have.been.called;
+      });
+
+      it('does not grant organization access to an allowlisted brand', async () => {
+        sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(false);
+        const client = makeGenerationClient(generationOutcome());
+        mockDataAccess.services.postgrestClient = client;
+
+        const response = await callAsServiceAdmin({ [ALLOWLIST_KEY]: BRAND_UUID }, BRAND_UUID);
+
+        expect(response.status).to.equal(403);
+        expect((await response.json()).message)
+          .to.equal('User does not have access to this organization');
+        expect(client.rpc).to.not.have.been.called;
+      });
+
+      it('keeps the global switch authoritative for every brand when it is on', async () => {
+        const client = makeGenerationClient(generationOutcome());
+        mockDataAccess.services.postgrestClient = client;
+
+        const response = await callAsServiceAdmin({
+          PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true',
+          [ALLOWLIST_KEY]: OTHER_BRAND_UUID,
+        }, BRAND_UUID);
+
+        expect(response.status).to.equal(201);
+        expect(client.rpc).to.have.been.calledOnce;
+      });
     });
 
     [
