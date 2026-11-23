@@ -1969,6 +1969,18 @@ export async function queueDeliveryConfigWriter(
   }
 }
 
+// Mystique v2 serves broken internal links for these delivery types, so onboarding must never
+// schedule or trigger the v1 BIL audits for them, and switches off any that are still enabled.
+export const V1_BIL_EXCLUDED_DELIVERY_TYPES = [
+  SiteModel.DELIVERY_TYPES.AEM_CS,
+  SiteModel.DELIVERY_TYPES.AEM_EDGE,
+];
+export const V1_BIL_AUDIT_TYPES = [
+  'broken-internal-links',
+  'broken-internal-links-auto-suggest',
+  'broken-internal-links-auto-fix',
+];
+
 /**
  * Shared onboarding function used by both modal and command implementations.
  *
@@ -2456,6 +2468,10 @@ export const onboardSingleSite = async (
     }
 
     const excludedAudits = new Set(additionalParams.excludeAudits || []);
+    const excludeV1Bil = V1_BIL_EXCLUDED_DELIVERY_TYPES.includes(site.getDeliveryType());
+    if (excludeV1Bil) {
+      V1_BIL_AUDIT_TYPES.forEach((auditType) => excludedAudits.add(auditType));
+    }
     const auditTypes = siteConfig.getSkipAuditEnablement?.() === true
       ? [] : Object.keys(profile.audits).filter((auditType) => !excludedAudits.has(auditType));
     if (excludedAudits.size > 0) {
@@ -2497,18 +2513,27 @@ export const onboardSingleSite = async (
           auditsChanged.push(auditType);
         }
       }
+      const v1BilDisabled = excludeV1Bil
+        ? V1_BIL_AUDIT_TYPES
+          .filter((type) => latestConfiguration.isHandlerEnabledForSite(type, site))
+        : [];
+      v1BilDisabled.forEach((type) => latestConfiguration.disableHandlerForSite(type, site));
 
-      if (auditsChanged.length > 0) {
+      if (auditsChanged.length > 0 || v1BilDisabled.length > 0) {
         try {
           await latestConfiguration.save();
-          if (wantEnabled) {
+          if (v1BilDisabled.length > 0) {
+            log.info(`Disabled v1 broken-internal-links audits for ${site.getDeliveryType()} site ${siteID}: ${v1BilDisabled.join(', ')}`);
+            await say(`:no_entry_sign: Disabled v1 broken internal links audits (served by Mystique v2 for ${site.getDeliveryType()} sites): ${v1BilDisabled.join(', ')}`);
+          }
+          if (auditsChanged.length > 0 && wantEnabled) {
             log.debug(`Enabled the following audits for site ${siteID}: ${auditsChanged.join(', ')}`);
             if (scheduledRun) {
               await say(
                 `:calendar: *Scheduled onboarding:* These audits were enabled in site configuration for recurring runs: ${auditsChanged.join(', ')}`,
               );
             }
-          } else {
+          } else if (auditsChanged.length > 0) {
             log.debug(`Disabled the following previously-enabled audits for site ${siteID}: ${auditsChanged.join(', ')}`);
           }
         } catch (error) {

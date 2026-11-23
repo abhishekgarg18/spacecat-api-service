@@ -30,7 +30,7 @@ describe('onboardSingleSite — excludeAudits', () => {
 
   // Minimal happy-path site that survives far enough into onboardSingleSite
   // to reach the audit enable/disable block.
-  const makeHappyPathSite = () => {
+  const makeHappyPathSite = (deliveryType) => {
     const siteConfig = {
       getImports: () => [],
       getOnboardConfig: () => undefined,
@@ -49,7 +49,7 @@ describe('onboardSingleSite — excludeAudits', () => {
       getRegion: () => undefined,
       getCode: () => undefined,
       getAuthoringType: () => undefined,
-      getDeliveryType: () => undefined,
+      getDeliveryType: () => deliveryType,
       getDeliveryConfig: () => ({}),
       getConfig: () => siteConfig,
       setConfig: sinon.stub(),
@@ -112,7 +112,7 @@ describe('onboardSingleSite — excludeAudits', () => {
     sandbox.restore();
   });
 
-  const makeContext = (site) => ({
+  const makeContext = (site, enabledHandlers = []) => ({
     log: {
       info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
     },
@@ -126,7 +126,8 @@ describe('onboardSingleSite — excludeAudits', () => {
       Site: { findByBaseURL: sandbox.stub().resolves(site) },
       Configuration: {
         findLatest: sandbox.stub().resolves({
-          isHandlerEnabledForSite: sandbox.stub().returns(false),
+          isHandlerEnabledForSite: sandbox.stub()
+            .callsFake((type) => enabledHandlers.includes(type)),
           enableHandlerForSite: enableHandlerStub,
           disableHandlerForSite: disableHandlerStub,
           save: configSaveStub,
@@ -145,11 +146,11 @@ describe('onboardSingleSite — excludeAudits', () => {
 
   const profile = { audits: { cwv: {}, 'alt-text': {}, canonical: {} }, imports: {}, config: {} };
 
-  const run = async (ctx, additionalParams) => onboardSingleSite(
+  const run = async (ctx, additionalParams, runProfile = profile) => onboardSingleSite(
     SITE_URL,
     IMS_ORG_ID,
     {},
-    profile,
+    runProfile,
     300,
     { say: sayStub, channelId: 'C1', threadTs: '1.0' },
     ctx,
@@ -184,5 +185,55 @@ describe('onboardSingleSite — excludeAudits', () => {
     expect(triggeredAuditTypes(ctx)).to.deep.equal(['cwv', 'alt-text', 'canonical']);
     expect(reportLine.audits).to.equal('cwv, alt-text, canonical');
     expect(reportLine.excludedAudits).to.be.undefined;
+  });
+
+  describe('v1 broken-internal-links for aem_cs / aem_edge sites', () => {
+    const bilProfile = {
+      audits: { cwv: {}, 'broken-internal-links': {} }, imports: {}, config: {},
+    };
+
+    ['aem_cs', 'aem_edge'].forEach((deliveryType) => {
+      it(`neither schedules nor triggers v1 BIL for a ${deliveryType} site`, async () => {
+        const ctx = makeContext(makeHappyPathSite(deliveryType));
+
+        const reportLine = await run(ctx, { scheduledRun: true }, bilProfile);
+
+        expect(enableHandlerStub).to.have.been.calledOnceWith('cwv');
+        expect(disableHandlerStub).not.to.have.been.called;
+        expect(triggeredAuditTypes(ctx)).to.deep.equal(['cwv']);
+        expect(reportLine.audits).to.equal('cwv');
+        expect(reportLine.excludedAudits).to.equal(
+          'broken-internal-links, broken-internal-links-auto-suggest, broken-internal-links-auto-fix',
+        );
+      });
+    });
+
+    it('disables v1 BIL handlers already enabled for the site', async () => {
+      const site = makeHappyPathSite('aem_cs');
+      const ctx = makeContext(site, ['cwv', 'broken-internal-links', 'broken-internal-links-auto-fix']);
+
+      await run(ctx, { scheduledRun: true }, bilProfile);
+
+      expect(enableHandlerStub).not.to.have.been.called;
+      expect(disableHandlerStub.getCalls().map((call) => call.args)).to.deep.equal([
+        ['broken-internal-links', site],
+        ['broken-internal-links-auto-fix', site],
+      ]);
+      expect(configSaveStub).to.have.been.calledOnce;
+      expect(sayStub).to.have.been.calledWith(
+        ':no_entry_sign: Disabled v1 broken internal links audits (served by Mystique v2 for aem_cs sites): broken-internal-links, broken-internal-links-auto-fix',
+      );
+    });
+
+    it('keeps v1 BIL for other delivery types', async () => {
+      const ctx = makeContext(makeHappyPathSite('aem_ams'));
+
+      const reportLine = await run(ctx, { scheduledRun: true }, bilProfile);
+
+      expect(enableHandlerStub.getCalls().map((call) => call.args[0]))
+        .to.deep.equal(['cwv', 'broken-internal-links']);
+      expect(triggeredAuditTypes(ctx)).to.deep.equal(['cwv', 'broken-internal-links']);
+      expect(reportLine.excludedAudits).to.be.undefined;
+    });
   });
 });
