@@ -53,6 +53,14 @@ import {
   aggregateTopUrlPerformers,
   buildClaimCoverage,
 } from './insights.js';
+import {
+  CITATION_COUNT_TYPES,
+  buildSummaryDisplay,
+  buildTrendDisplay,
+  isCitationRateImproved,
+  isGaFlagOn,
+} from './display.js';
+import { getEventStudyDisplayCards } from './market-lift.js';
 import { buildOasResults } from './oas.js';
 import {
   createBrandPresenceReaders,
@@ -84,11 +92,15 @@ export const REPORT_SECTIONS = Object.freeze([
   'topUrlPerformers', 'newUrlsCited', 'marketLift', 'claimCoverage', 'oasResults',
 ]);
 
-// project-elmo-ui src/constants/featureFlags.tsx.
+// project-elmo-ui src/constants/featureFlags.tsx. TOC_CITATION_TREND (FT_LLMO-7068) and
+// SUMMARIZATION_CITATION_TREND (FT_LLMO-7166) only matter while the type's GA flag is off: remove
+// them here when the UI retires them at TOC / Summarization GA.
 export const REPORT_FLAGS = Object.freeze({
   READ_INSIGHTS: 'FT_LLMO-6686',
   TOC_GA: 'FT_LLMO-7133',
+  TOC_CITATION_TREND: 'FT_LLMO-7068',
   SUMMARIZATION_GA: 'FT_LLMO-7079',
+  SUMMARIZATION_CITATION_TREND: 'FT_LLMO-7166',
   MARKET_LIFT: 'FT_LLMO-7459',
   PROMPT_SOURCE: 'FT_LLMO-7921',
   OAS: 'FT_LLMO-9795',
@@ -100,7 +112,6 @@ export const INLINE_ROW_LIMIT = 25;
 export const HEADER_URL_LIMIT = 500;
 
 const OAS_TYPES = new Set([OAS_EXPERIMENT_TYPE, PAGE_IMPACT_TYPE]);
-const CITATION_COUNT_TYPES = ['toc', 'summarization'];
 // The sections a Brand Presence fallback can feed.
 const BRAND_PRESENCE_SECTIONS = [
   'header', 'summary', 'tocKeyOutcomes', 'trend', 'promptPerformance', 'topUrlPerformers',
@@ -597,9 +608,8 @@ export async function buildGeoExperimentReport(context, {
   setAll(['oasResults'], notApplicable('experiment_type'));
 
   const isCitationCount = CITATION_COUNT_TYPES.includes(opportunityType);
-  // The GA flag of a citation-count type (TOC or Summarization).
-  const gaFlagOn = isCitationCount && Boolean(flags[
-    opportunityType === 'toc' ? REPORT_FLAGS.TOC_GA : REPORT_FLAGS.SUMMARIZATION_GA]);
+  // The GA flag of a citation-count type (TOC or Summarization), as the summary display reads it.
+  const gaFlagOn = isGaFlagOn(opportunityType, flags, REPORT_FLAGS);
   // The UI hides the "Improved citations" tile once the type is GA (AtomicPerformanceReportDialog
   // hideImprovedCitationsTile).
   const showsKeyOutcomes = isCitationCount && !gaFlagOn;
@@ -790,6 +800,54 @@ export async function buildGeoExperimentReport(context, {
     urls: (status, rowSource) => tableLink('results/urls', status, rowSource),
   };
 
+  // The citation-rate summary: the summary section, and the input of both display rules.
+  // Labelled apart in the logs when only a display rule needs it (for example `sections=trend`).
+  const summaryLabel = wanted.has('summary') ? 'summary' : 'summary (display input)';
+  const summaryEnvelope = memo(() => guarded(summaryLabel, async () => {
+    if (scoped) {
+      const scopedCr = current.pp.summary?.citationRate;
+      if (!current.pp.analysis) {
+        return unavailable(current.pp.reason, current.pp.detail);
+      }
+      const baseline = finiteRate(scopedCr?.baseline);
+      const after = finiteRate(scopedCr?.after);
+      return available('insights', {
+        baseline,
+        after,
+        change: finiteRate(scopedCr?.change) ?? rateChange(baseline, after),
+        earlyState: false,
+      });
+    }
+    if (!cr && (bpFailed || !perf.hasData)) {
+      // `no_data` when a read source holds no rate, unless the fallback failed: then its reason.
+      const analysisWithoutRate = Boolean(overall.pp.analysis);
+      const unexplainedEmptyFallback = bpState.status === 'ok' && !readInsights;
+      return !bpFailed && (analysisWithoutRate || unexplainedEmptyFallback)
+        ? unavailable('no_data') : missingReason(overall.pp);
+    }
+    const ready = perf.hasData && !perf.isEarlyState;
+    const baseline = finiteRate(cr?.baseline ?? (perf.hasData ? perf.baseline : null));
+    const after = finiteRate(cr?.after ?? (ready ? perf.after : null));
+    return available(cr ? 'insights' : 'brand_presence', {
+      baseline,
+      after,
+      change: finiteRate(cr?.change) ?? rateChange(baseline, after),
+      earlyState: !cr && perf.isEarlyState,
+    });
+  }));
+  // The UI reads the improvement from the summary it shows; an unavailable summary is unknown.
+  const displayInput = async () => {
+    const summary = await summaryEnvelope();
+    return {
+      opportunityType,
+      flags,
+      flagKeys: REPORT_FLAGS,
+      flagsUnavailable,
+      citationRateImproved: summary.status === 'available'
+        ? isCitationRateImproved(summary.data.baseline, summary.data.after) : null,
+    };
+  };
+
   const builders = {
     header: async () => available('experiment', {
       startTime: geoExperiment.getStartTime() ?? null,
@@ -811,36 +869,14 @@ export async function buildGeoExperimentReport(context, {
     }),
 
     summary: async () => {
-      if (scoped) {
-        const scopedCr = current.pp.summary?.citationRate;
-        if (!current.pp.analysis) {
-          return unavailable(current.pp.reason, current.pp.detail);
-        }
-        const baseline = finiteRate(scopedCr?.baseline);
-        const after = finiteRate(scopedCr?.after);
-        return available('insights', {
-          baseline,
-          after,
-          change: finiteRate(scopedCr?.change) ?? rateChange(baseline, after),
-          earlyState: false,
-        });
+      const envelope = await summaryEnvelope();
+      if (envelope.status !== 'available') {
+        return envelope;
       }
-      if (!cr && (bpFailed || !perf.hasData)) {
-        // `no_data` when a read source holds no rate, unless the fallback failed: then its reason.
-        const analysisWithoutRate = Boolean(overall.pp.analysis);
-        const unexplainedEmptyFallback = bpState.status === 'ok' && !readInsights;
-        return !bpFailed && (analysisWithoutRate || unexplainedEmptyFallback)
-          ? unavailable('no_data') : missingReason(overall.pp);
-      }
-      const ready = perf.hasData && !perf.isEarlyState;
-      const baseline = finiteRate(cr?.baseline ?? (perf.hasData ? perf.baseline : null));
-      const after = finiteRate(cr?.after ?? (ready ? perf.after : null));
-      return available(cr ? 'insights' : 'brand_presence', {
-        baseline,
-        after,
-        change: finiteRate(cr?.change) ?? rateChange(baseline, after),
-        earlyState: !cr && perf.isEarlyState,
-      });
+      return {
+        ...envelope,
+        data: { ...envelope.data, display: buildSummaryDisplay(await displayInput()) },
+      };
     },
 
     tocKeyOutcomes: async () => {
@@ -904,12 +940,20 @@ export async function buildGeoExperimentReport(context, {
       const table = await promptTable();
       const points = table.table ? aggregateCitationRateTrend(table.table) : [];
       if (points.length) {
-        return available('insights', { comparisonPoints: points, deployedTimestamp, completedTimestamp });
+        return available('insights', {
+          comparisonPoints: points,
+          deployedTimestamp,
+          completedTimestamp,
+          display: buildTrendDisplay(await displayInput()),
+        });
       }
       const fallback = scoped ? undefined : bp.comparisonChartData;
       if (fallback?.length) {
         return available('brand_presence', {
-          comparisonPoints: fallback, deployedTimestamp, completedTimestamp,
+          comparisonPoints: fallback,
+          deployedTimestamp,
+          completedTimestamp,
+          display: buildTrendDisplay(await displayInput()),
         });
       }
       return table.table ? unavailable('no_data') : missingReason(table);
@@ -1023,9 +1067,12 @@ export async function buildGeoExperimentReport(context, {
         return unavailable(current.ml.reason ?? 'analysis_absent', current.ml.detail);
       }
       // Only the fields of the UI's MarketLiftInsightSummary, so nothing else stored leaks out.
-      return available('insights', Object.fromEntries(MARKET_LIFT_FIELDS
-        .filter((field) => current.ml.summary[field] !== undefined)
-        .map((field) => [field, current.ml.summary[field]])));
+      return available('insights', {
+        ...Object.fromEntries(MARKET_LIFT_FIELDS
+          .filter((field) => current.ml.summary[field] !== undefined)
+          .map((field) => [field, current.ml.summary[field]])),
+        eventStudyCards: getEventStudyDisplayCards(current.ml.summary),
+      });
     },
 
     claimCoverage: async () => {

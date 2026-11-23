@@ -158,6 +158,10 @@ const BP_PERFORMANCE = {
   effectivePlatforms: ['chatgpt_free', 'perplexity'],
 };
 
+// Which summary cards the UI shows: the citation-rate cards, or the "improved citations" tile.
+const RATE_CARDS = { showCitationRateCards: true, showImprovedCitationsTile: false };
+const IMPROVED_TILE = { showCitationRateCards: false, showImprovedCitationsTile: true };
+
 describe('geo experiment report', () => {
   let sandbox;
   let context;
@@ -364,6 +368,25 @@ describe('geo experiment report', () => {
   });
 
   describe('Brand Presence path (insights flags off)', () => {
+    it('applies the TOC display rule to the Brand Presence trend', async () => {
+      opportunity.getType = () => 'toc';
+      flags = { [REPORT_FLAGS.TOC_CITATION_TREND]: true };
+      const trend = async () => (await build({ sections: 'trend' })).sections.trend;
+      const improved = await trend();
+      expect(improved.source).to.equal('brand_presence');
+      expect(improved.data.display).to.deep.equal({
+        shown: true, citationRateImproved: true, reason: 'rate_improved',
+      });
+
+      // Early state: the after rate is not ready, so the improvement is unknown.
+      deps.loadBrandPresencePerformance.resolves({
+        status: 'ok', performance: { ...BP_PERFORMANCE, isEarlyState: true },
+      });
+      expect((await trend()).data.display).to.deep.equal({
+        shown: false, citationRateImproved: null, reason: 'rate_unknown',
+      });
+    });
+
     it('builds every section from Brand Presence, content visibility and the header', async () => {
       const report = await build();
       expect(report).to.include({
@@ -381,7 +404,7 @@ describe('geo experiment report', () => {
         status: 'available',
         source: 'brand_presence',
         data: {
-          baseline: 10, after: 20, change: 100, earlyState: false,
+          baseline: 10, after: 20, change: 100, earlyState: false, display: RATE_CARDS,
         },
       });
       expect(sections.tocKeyOutcomes).to.deep.equal({ status: 'not_applicable', reason: 'opportunity_type' });
@@ -391,6 +414,7 @@ describe('geo experiment report', () => {
       expect(sections.trend.data).to.deep.include({
         deployedTimestamp: Date.parse('2026-01-10T00:00:00.000Z'),
         completedTimestamp: Date.parse('2026-02-10T00:00:00.000Z'),
+        display: { shown: true, citationRateImproved: true, reason: 'always_shown' },
       });
       expect(sections.trend.data.comparisonPoints).to.have.length(2);
       expect(sections.topUrlPerformers).to.deep.equal({
@@ -522,7 +546,7 @@ describe('geo experiment report', () => {
       });
       const { sections } = await build({ sections: 'summary' });
       expect(sections.summary.data).to.deep.equal({
-        baseline: 10, after: null, change: null, earlyState: true,
+        baseline: 10, after: null, change: null, earlyState: true, display: RATE_CARDS,
       });
     });
 
@@ -612,7 +636,7 @@ describe('geo experiment report', () => {
         status: 'available',
         source: 'insights',
         data: {
-          baseline: 4, after: 8, change: 100, earlyState: false,
+          baseline: 4, after: 8, change: 100, earlyState: false, display: RATE_CARDS,
         },
       });
       // The UI hides the "Improved citations" tile once the type is GA.
@@ -666,6 +690,8 @@ describe('geo experiment report', () => {
         data: {
           mentionLift: { pre: 0.1, post: 0.2 },
           causalEventStudy: { citation: { absLift: 0.05, nRuns: 2 } },
+          // Not significant, so the UI shows no DiD card and hides the section.
+          eventStudyCards: [],
         },
       });
       expect(sections.claimCoverage.status).to.equal('available');
@@ -754,7 +780,7 @@ describe('geo experiment report', () => {
       insightsDoc = { analyses: [pp, ...rest] };
       const { sections } = await build({ sections: 'summary' });
       expect(sections.summary.data).to.deep.equal({
-        baseline: 0, after: 6, change: 6, earlyState: false,
+        baseline: 0, after: 6, change: 6, earlyState: false, display: RATE_CARDS,
       });
     });
 
@@ -767,13 +793,13 @@ describe('geo experiment report', () => {
         status: 'ok', performance: { ...BP_PERFORMANCE, isEarlyState: true },
       });
       expect((await build({ sections: 'summary' })).sections.summary.data).to.deep.equal({
-        baseline: 0, after: 6, change: 6, earlyState: false,
+        baseline: 0, after: 6, change: 6, earlyState: false, display: IMPROVED_TILE,
       });
       pp.summary.citationRate = { after: 6, change: null };
       delete up.summary.improvedUrlCount;
       deps.loadBrandPresencePerformance.resolves({ status: 'disabled' });
       expect((await build({ sections: 'summary' })).sections.summary.data).to.deep.equal({
-        baseline: null, after: 6, change: null, earlyState: false,
+        baseline: null, after: 6, change: null, earlyState: false, display: IMPROVED_TILE,
       });
     });
 
@@ -806,7 +832,7 @@ describe('geo experiment report', () => {
         status: 'available',
         source: 'insights',
         data: {
-          baseline: 10, after: 6, change: -40, earlyState: false,
+          baseline: 10, after: 6, change: -40, earlyState: false, display: IMPROVED_TILE,
         },
       });
     });
@@ -945,6 +971,33 @@ describe('geo experiment report', () => {
       });
     });
 
+    it('returns the DiD event-study cards the UI shows', async () => {
+      const [pp, up, ml, ...rest] = analyses();
+      ml.summary.causalEventStudy = {
+        citation: {
+          significant: true,
+          absLift: 0.05,
+          pre: 0.1,
+          post: 0.15,
+          se: 0.01,
+          ciLow: 0.03,
+          ciHigh: 0.07,
+          nRuns: 2,
+        },
+        placebo: { significant: false, absLift: 0.05 },
+      };
+      insightsDoc = { analyses: [pp, up, ml, ...rest] };
+      const { sections } = await build({ sections: 'marketLift' });
+      expect(sections.marketLift.data.eventStudyCards).to.deep.equal([{
+        key: 'citation',
+        comparison: 'citation',
+        cohort: null,
+        metric: ml.summary.causalEventStudy.citation,
+        rates: null,
+      }]);
+      expect(sections.marketLift.data.causalEventStudy).to.deep.equal(ml.summary.causalEventStudy);
+    });
+
     it('hides claim coverage and market lift when their flags are off', async () => {
       flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
       const { sections } = await build({ sections: 'claimCoverage,marketLift' });
@@ -1046,6 +1099,95 @@ describe('geo experiment report', () => {
       await build({ sections: 'tocKeyOutcomes' });
       sinon.assert.calledOnce(deps.loadBrandPresencePerformance);
     });
+
+    describe('display rules', () => {
+      const trendDisplay = async () => (await build({ sections: 'trend' })).sections.trend.data.display;
+      const setCitationRate = (citationRate) => {
+        const [pp, ...rest] = analyses();
+        pp.summary.citationRate = citationRate;
+        insightsDoc = { analyses: [pp, ...rest] };
+      };
+
+      it('shows the trend for the GA type when the rate improved, with the trend read alone', async () => {
+        expect(await trendDisplay()).to.deep.equal({
+          shown: true, citationRateImproved: true, reason: 'rate_improved',
+        });
+      });
+
+      it('hides the trend while the citation-trend flag is off', async () => {
+        flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
+        expect(await trendDisplay()).to.deep.equal({
+          shown: false, citationRateImproved: true, reason: 'flag_off',
+        });
+      });
+
+      it('applies the citation-trend flag before GA to both the trend and the summary cards', async () => {
+        flags = { [REPORT_FLAGS.READ_INSIGHTS]: true, [REPORT_FLAGS.TOC_CITATION_TREND]: true };
+        const improved = (await build({ sections: 'trend,summary' })).sections;
+        expect(improved.trend.data.display).to.deep.equal({
+          shown: true, citationRateImproved: true, reason: 'rate_improved',
+        });
+        expect(improved.summary.data.display).to.deep.equal({
+          showCitationRateCards: true, showImprovedCitationsTile: true,
+        });
+
+        setCitationRate({ baseline: 8, after: 8, change: 0 });
+        const flat = (await build({ sections: 'trend,summary' })).sections;
+        expect(flat.trend.data.display).to.deep.equal({
+          shown: false, citationRateImproved: false, reason: 'rate_not_improved',
+        });
+        expect(flat.summary.data.display).to.deep.equal(IMPROVED_TILE);
+      });
+
+      it('reads the Summarization citation-trend flag for a Summarization experiment', async () => {
+        opportunity.getType = () => 'summarization';
+        flags = { [REPORT_FLAGS.READ_INSIGHTS]: true, [REPORT_FLAGS.TOC_CITATION_TREND]: true };
+        expect((await trendDisplay()).reason).to.equal('flag_off');
+        flags = {
+          [REPORT_FLAGS.READ_INSIGHTS]: true, [REPORT_FLAGS.SUMMARIZATION_CITATION_TREND]: true,
+        };
+        expect((await trendDisplay()).reason).to.equal('rate_improved');
+      });
+
+      it('treats the improvement as unknown when the summary is unavailable', async () => {
+        flags = { [REPORT_FLAGS.READ_INSIGHTS]: true, [REPORT_FLAGS.TOC_CITATION_TREND]: true };
+        setCitationRate(undefined);
+        const { sections } = await build({ sections: 'trend,summary' });
+        expect(sections.summary).to.deep.equal({ status: 'unavailable', reason: 'no_data' });
+        expect(sections.trend.data.display).to.deep.equal({
+          shown: false, citationRateImproved: null, reason: 'rate_unknown',
+        });
+      });
+
+      it('treats the improvement as unknown when the summary fails', async () => {
+        flags = { [REPORT_FLAGS.READ_INSIGHTS]: true, [REPORT_FLAGS.TOC_CITATION_TREND]: true };
+        const citationRate = { baseline: 4, after: 8 };
+        // Only the guarded summary builder reads `change`; the trend reads the table, so the
+        // throw fails the summary alone and the trend still renders.
+        Object.defineProperty(citationRate, 'change', {
+          get() { throw new Error('boom'); },
+        });
+        setCitationRate(citationRate);
+        const { sections } = await build({ sections: 'trend,summary' });
+        expect(sections.summary).to.deep.equal({ status: 'unavailable', reason: 'upstream_error' });
+        expect(sections.trend.data.display).to.deep.equal({
+          shown: false, citationRateImproved: null, reason: 'rate_unknown',
+        });
+        sinon.assert.calledWithMatch(context.log.error, /Section summary of /);
+
+        context.log.error.resetHistory();
+        await build({ sections: 'trend' });
+        sinon.assert.calledWithMatch(context.log.error, /Section summary \(display input\) of /);
+      });
+
+      it('says when the deciding flags could not be evaluated', async () => {
+        flags = { [REPORT_FLAGS.READ_INSIGHTS]: true };
+        flagsUnavailable = [REPORT_FLAGS.TOC_GA, REPORT_FLAGS.TOC_CITATION_TREND];
+        expect(await trendDisplay()).to.deep.equal({
+          shown: false, citationRateImproved: true, reason: 'flag_unavailable',
+        });
+      });
+    });
   });
 
   describe('"Your prompts" source', () => {
@@ -1077,7 +1219,7 @@ describe('geo experiment report', () => {
       const { sections } = report;
       expect(report.source).to.equal('brand_presence_combined');
       expect(sections.summary.data).to.deep.equal({
-        baseline: 1, after: 2, change: 100, earlyState: false,
+        baseline: 1, after: 2, change: 100, earlyState: false, display: RATE_CARDS,
       });
       expect(sections.tocKeyOutcomes).to.deep.equal({ status: 'not_applicable', reason: 'feature_disabled' });
       expect(sections.promptPerformance.data).to.include({
@@ -1093,6 +1235,37 @@ describe('geo experiment report', () => {
       expect(sections.claimCoverage).to.deep.equal({ status: 'unavailable', reason: 'analysis_absent' });
       expect(sections.header.status).to.equal('available');
       sinon.assert.notCalled(deps.loadBrandPresencePerformance);
+    });
+
+    it('decides the trend and the summary cards from the source rates, not the overall ones', async () => {
+      flags = {
+        [REPORT_FLAGS.READ_INSIGHTS]: true,
+        [REPORT_FLAGS.PROMPT_SOURCE]: true,
+        [REPORT_FLAGS.SUMMARIZATION_CITATION_TREND]: true,
+      };
+      insightsDoc = scopedAnalyses();
+      const [scopedPp] = insightsDoc.sourceAnalyses.brand_presence_combined.analyses;
+      scopedPp.rawDataUrl = TABLE_URL('scoped_pp');
+      tables[TABLE_URL('scoped_pp')] = { table: PROMPT_TABLE };
+      const displays = async () => {
+        const { sections } = await build({ source: 'brand_presence_combined', sections: 'trend,summary' });
+        return { trend: sections.trend.data.display, summary: sections.summary.data.display };
+      };
+
+      // The source rate fell while the overall rate (4 -> 8) rose.
+      scopedPp.summary.citationRate = { baseline: 2, after: 1, change: -50 };
+      expect(await displays()).to.deep.equal({
+        trend: { shown: false, citationRateImproved: false, reason: 'rate_not_improved' },
+        summary: IMPROVED_TILE,
+      });
+
+      // The source rate rose while the overall rate fell.
+      scopedPp.summary.citationRate = { baseline: 1, after: 2, change: 100 };
+      insightsDoc.analyses[0].summary.citationRate = { baseline: 8, after: 4, change: -50 };
+      expect(await displays()).to.deep.equal({
+        trend: { shown: true, citationRateImproved: true, reason: 'rate_improved' },
+        summary: { showCitationRateCards: true, showImprovedCitationsTile: true },
+      });
     });
 
     it('reads the source key outcomes while the type is not GA', async () => {
@@ -1143,15 +1316,15 @@ describe('geo experiment report', () => {
         await build({ source: 'brand_presence_combined', sections: 'summary' })
       ).sections.summary.data;
       expect(await summaryData()).to.deep.equal({
-        baseline: 0, after: 2, change: 2, earlyState: false,
+        baseline: 0, after: 2, change: 2, earlyState: false, display: RATE_CARDS,
       });
       delete scopedPp.summary.citationRate;
       expect(await summaryData()).to.deep.equal({
-        baseline: null, after: null, change: null, earlyState: false,
+        baseline: null, after: null, change: null, earlyState: false, display: RATE_CARDS,
       });
       scopedPp.summary.citationRate = { baseline: '0', after: 2, change: Number.NaN };
       expect(await summaryData()).to.deep.equal({
-        baseline: null, after: 2, change: null, earlyState: false,
+        baseline: null, after: 2, change: null, earlyState: false, display: RATE_CARDS,
       });
     });
 

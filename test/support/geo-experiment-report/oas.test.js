@@ -18,6 +18,7 @@ import {
   combineAcrossPages,
   getAvailableOasMetricKeys,
   getOasDocs,
+  getPageImpactPromptRows,
   pageImpactToOasDocs,
 } from '../../../src/support/geo-experiment-report/oas.js';
 
@@ -58,6 +59,7 @@ describe('geo-experiment-report OAS projection', () => {
         ],
       },
       docCount: 3,
+      promptRows: [],
     });
   });
 
@@ -98,7 +100,13 @@ describe('geo-experiment-report OAS projection', () => {
 
   it('uses unavailable before post presence and otherwise empty/results without I/O states', () => {
     expect(buildOasResults(null)).to.deep.equal({
-      state: 'empty', latest: null, metricKeys: [], metrics: {}, trends: {}, docCount: 0,
+      state: 'empty',
+      latest: null,
+      metricKeys: [],
+      metrics: {},
+      trends: {},
+      docCount: 0,
+      promptRows: [],
     });
     expect(buildOasResults([{ day: 0, type: 'baseline' }]).state).to.equal('empty');
     expect(buildOasResults([{ day: 0, type: 'post' }]).state).to.equal('results');
@@ -358,5 +366,135 @@ describe('geo-experiment-report OAS projection', () => {
       stage: 'post', pages: { a: { series: [point(1, {})] } },
     }]);
     expect(docs[0]).to.include({ takenAt: '', source: 'unavailable' });
+  });
+
+  describe('page impact prompt rows', () => {
+    const prompt = (text, scope, cited) => ({ prompt: text, scope, cited });
+
+    it('pairs baseline and latest post rows per page, own prompts first', () => {
+      const insights = [
+        baseline({
+          a: {
+            prompts: [
+              prompt('rel kept', 'related', true),
+              prompt('own lost', 'own', true),
+              prompt('own same', 'own', false),
+              prompt('own dropped', 'own', 'yes'),
+              prompt(' ', 'own', true),
+              prompt('bad scope', 'competitor', true),
+              null,
+            ],
+          },
+          b: { metrics: {} },
+        }),
+        post({
+          a: {
+            prompts: [
+              prompt('own new', 'own', true),
+              prompt('own lost', 'own', false),
+              prompt('own same', 'own', false),
+              prompt('own lost', 'own', true),
+              prompt('rel gained', 'related', true),
+            ],
+          },
+          c: { prompts: [prompt('own only now', 'own', false)] },
+        }),
+      ];
+      expect(getPageImpactPromptRows(insights, 'page_impact')).to.deep.equal([
+        {
+          key: 'a|own|own lost',
+          url: 'a',
+          prompt: 'own lost',
+          scope: 'own',
+          citedBefore: true,
+          citedNow: true,
+          change: 'unchanged',
+        },
+        {
+          key: 'a|own|own same',
+          url: 'a',
+          prompt: 'own same',
+          scope: 'own',
+          citedBefore: false,
+          citedNow: false,
+          change: 'unchanged',
+        },
+        {
+          key: 'a|own|own dropped',
+          url: 'a',
+          prompt: 'own dropped',
+          scope: 'own',
+          citedBefore: false,
+          citedNow: null,
+          change: 'unknown',
+        },
+        {
+          key: 'a|own|own new',
+          url: 'a',
+          prompt: 'own new',
+          scope: 'own',
+          citedBefore: null,
+          citedNow: true,
+          change: 'unknown',
+        },
+        {
+          key: 'a|related|rel kept',
+          url: 'a',
+          prompt: 'rel kept',
+          scope: 'related',
+          citedBefore: true,
+          citedNow: null,
+          change: 'unknown',
+        },
+        {
+          key: 'a|related|rel gained',
+          url: 'a',
+          prompt: 'rel gained',
+          scope: 'related',
+          citedBefore: null,
+          citedNow: true,
+          change: 'unknown',
+        },
+        {
+          key: 'c|own|own only now',
+          url: 'c',
+          prompt: 'own only now',
+          scope: 'own',
+          citedBefore: null,
+          citedNow: false,
+          change: 'unknown',
+        },
+      ]);
+    });
+
+    it('marks prompts the page gained or lost a citation on', () => {
+      const insights = [
+        baseline({ a: { prompts: [prompt('g', 'own', false), prompt('l', 'own', true)] } }),
+        post({ a: { prompts: [prompt('g', 'own', true), prompt('l', 'own', false)] } }),
+      ];
+      expect(getPageImpactPromptRows(insights).map(({ prompt: text, change }) => [text, change]))
+        .to.deep.equal([['g', 'gained'], ['l', 'lost']]);
+    });
+
+    it('returns no row for other experiments or malformed insights', () => {
+      const insights = [baseline({ a: { prompts: [prompt('p', 'own', true)] } })];
+      expect(getPageImpactPromptRows(insights, 'optimize_at_source')).to.deep.equal([]);
+      expect(getPageImpactPromptRows({ pages: {} }, 'page_impact')).to.deep.equal([]);
+      expect(getPageImpactPromptRows(null)).to.deep.equal([]);
+      expect(getPageImpactPromptRows([{ day: 0, metrics: {} }])).to.deep.equal([]);
+      expect(getPageImpactPromptRows([{ stage: 'baseline' }], 'page_impact')).to.deep.equal([]);
+      const inherited = Object.create({ a: { prompts: [prompt('p', 'own', true)] } });
+      expect(getPageImpactPromptRows([baseline(inherited), post({ a: {} })], 'page_impact'))
+        .to.deep.equal([]);
+    });
+
+    it('returns every prompt row, with no inline cap', () => {
+      const prompts = Array.from({ length: 30 }, (_, i) => prompt(`p${i}`, 'own', true));
+      const result = buildOasResults([baseline({ a: { prompts } })], 'page_impact');
+      expect(result.promptRows).to.have.length(30);
+      expect(result.promptRows[0].prompt).to.equal('p0');
+      expect(result.promptRows[29].prompt).to.equal('p29');
+      expect(result).to.not.have.property('promptRowsTotal');
+    });
   });
 });

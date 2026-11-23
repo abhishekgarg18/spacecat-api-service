@@ -261,15 +261,84 @@ export const pageImpactToOasDocs = (insights) => {
   return docs.sort((a, b) => a.day - b.day);
 };
 
+// The authoritative experiment type when known, else the shape of the stored documents.
+const isPageImpact = (insights, experimentType) => (experimentType != null
+  ? experimentType === 'page_impact'
+  : Array.isArray(insights) && insights.some((doc) => doc && typeof doc === 'object'
+    && 'pages' in doc && !('metrics' in doc)));
+
 // Mirrors project-elmo-ui src/utils/oasInsights.ts:364-377 and src/types/experiments.ts:660-684.
 export const getOasDocs = (insights, experimentType) => {
-  const treatAsPageImpact = experimentType != null ? experimentType === 'page_impact'
-    : Array.isArray(insights) && insights.some((doc) => doc && typeof doc === 'object'
-      && 'pages' in doc && !('metrics' in doc));
-  if (treatAsPageImpact) {
+  if (isPageImpact(insights, experimentType)) {
     return Array.isArray(insights) ? pageImpactToOasDocs(insights) : [];
   }
   return Array.isArray(insights) ? [...insights].sort((a, b) => a.day - b.day) : [];
+};
+
+const PROMPT_SCOPES = ['own', 'related'];
+
+const promptRowsOf = (section) => (Array.isArray(section?.prompts) ? section.prompts : [])
+  .filter((row) => row && typeof row.prompt === 'string' && row.prompt.trim()
+    && PROMPT_SCOPES.includes(row.scope));
+
+const promptChange = (citedBefore, citedNow) => {
+  if (citedBefore === null || citedNow === null) {
+    return 'unknown';
+  }
+  if (citedBefore === citedNow) {
+    return 'unchanged';
+  }
+  return citedNow ? 'gained' : 'lost';
+};
+
+/**
+ * The measured content-coverage prompts of a page_impact experiment, one row per page and prompt,
+ * pairing the baseline row with the latest post row as stored. Own prompts come first, then
+ * related prompts, each in the engine's order. Empty for other experiments and for pages without
+ * prompt rows. Mirrors project-elmo-ui src/utils/oasInsights.ts:380-439 (b5c50ee6d).
+ */
+export const getPageImpactPromptRows = (insights, experimentType) => {
+  if (!isPageImpact(insights, experimentType) || !Array.isArray(insights)) {
+    return [];
+  }
+  const baselinePages = insights.find((doc) => doc?.stage === 'baseline')?.pages ?? {};
+  const postPages = insights.find((doc) => doc?.stage === 'post')?.pages ?? {};
+  const urls = [...new Set([...Object.keys(baselinePages), ...Object.keys(postPages)])];
+  const keyOf = (row) => `${row.scope}|${row.prompt}`;
+  // A listed prompt whose `cited` is not `true` counts as not cited, as in the UI
+  // (oasInsights.ts:423-424, 9c543179b). Null means only that the run did not list the prompt.
+  const citedByKey = (rows) => new Map(rows.map((row) => [keyOf(row), row.cited === true]));
+
+  return urls.flatMap((url) => {
+    const before = promptRowsOf(Object.hasOwn(baselinePages, url) ? baselinePages[url] : undefined);
+    const after = promptRowsOf(Object.hasOwn(postPages, url) ? postPages[url] : undefined);
+    const beforeByKey = citedByKey(before);
+    const afterByKey = citedByKey(after);
+    const seen = new Set();
+    const ordered = [...before, ...after].filter((row) => {
+      if (seen.has(keyOf(row))) {
+        return false;
+      }
+      seen.add(keyOf(row));
+      return true;
+    });
+    // Stable sort, as the UI's: own prompts first, each scope in the engine's order.
+    ordered.sort((a, b) => Number(a.scope !== 'own') - Number(b.scope !== 'own'));
+    return ordered.map((row) => {
+      const key = keyOf(row);
+      const citedBefore = beforeByKey.has(key) ? beforeByKey.get(key) : null;
+      const citedNow = afterByKey.has(key) ? afterByKey.get(key) : null;
+      return {
+        key: `${url}|${key}`,
+        url,
+        prompt: row.prompt,
+        scope: row.scope,
+        citedBefore,
+        citedNow,
+        change: promptChange(citedBefore, citedNow),
+      };
+    });
+  });
 };
 
 // Mirrors project-elmo-ui src/utils/oasInsights.ts:398-405; caller supplies day-ordered docs.
@@ -310,5 +379,7 @@ export const buildOasResults = (insightsDocs, experimentType) => {
     ...(state === 'results' && latest.suggestions?.length
       ? { pages: latest.suggestions } : {}),
     docCount: docs.length,
+    // Every row, as the UI table and the other OAS lists (no paged route serves this table).
+    promptRows: getPageImpactPromptRows(insightsDocs, experimentType),
   };
 };

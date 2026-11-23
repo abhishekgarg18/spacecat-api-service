@@ -31105,7 +31105,13 @@ GeoExperimentReportSection:
       When no stored change exists, `change` is computed from the returned `baseline` and `after`,
       as the UI card does; it is null when either value is null. UI-parity exception: a Brand
       Presence `baseline` with an insights `after` has `source` `insights`, not `mixed`, because
-      the UI dialog adapter merges the two fields.
+      the UI dialog adapter merges the two fields. `display` says which summary cards the UI
+      shows: `showCitationRateCards` (the citation-rate cards) and `showImprovedCitationsTile`
+      (the "URLs with improved citations" tile). Types other than TOC and Summarization show
+      only the rate cards. A TOC or Summarization type with its GA flag on (FT_LLMO-7133,
+      FT_LLMO-7079) shows only the rate cards. Otherwise it shows the tile, plus the rate cards
+      when its citation-trend flag is on (the GA flag, or FT_LLMO-7068 for TOC, FT_LLMO-7166
+      for Summarization) and the citation rate improved (`after` > `baseline`).
     - `tocKeyOutcomes` (TOC and Summarization): `improvedUrlCount`, `deployedUrlCount`. Without
       an insights total, `deployedUrlCount` is the header URL count, so it is null when the
       header URLs are unavailable. UI-parity exception: before any post-deployment run,
@@ -31118,8 +31124,18 @@ GeoExperimentReportSection:
       type is on, `claimCoverage` while it is off.
     - `contentVisibility` (prerender): `baseline`, `after`, `change`.
     - `trend`: `comparisonPoints` (`{label, timestamp, pre?, preDate?, post?, postDate?}`),
-      `deployedTimestamp`, `completedTimestamp` (ms). The UI shows the TOC and Summarization
-      trend only when the citation rate improved; that display rule stays in each client.
+      `deployedTimestamp`, `completedTimestamp` (ms), and `display`
+      (`{shown, citationRateImproved, reason}`): whether the UI shows the trend chart. Clients
+      should read `display.shown` instead of copying the rule. `citationRateImproved` compares
+      the summary `after` with its `baseline`; it is null when the summary is unavailable or a
+      rate is null. `reason` is `always_shown` (types other than TOC and Summarization),
+      `flag_off` (the type's citation-trend flag is off: the GA flag, or FT_LLMO-7068 for TOC,
+      FT_LLMO-7166 for Summarization), `flag_unavailable` (those flags read as off because
+      LaunchDarkly could not evaluate them), `rate_improved`, `rate_not_improved`, or
+      `rate_unknown` (`citationRateImproved` is null). The chart is shown only for
+      `always_shown` and `rate_improved`.
+    - `display` (in `summary` and `trend`) describes what the UI shows. It is not an access or
+      entitlement signal: the section data is returned whatever `display` says.
     - `promptPerformance`: `tested`, `improvedCount`, `noChange`, `platformCount`, `runCount`
       and `improved` (`{items, total, table}`; first 25 rows). As in the UI report, `improved`
       keeps the first row per prompt text; with `dataSource=brand_presence` the table lists one
@@ -31132,10 +31148,28 @@ GeoExperimentReportSection:
     - Each `table` is a `GeoExperimentReportTableLink`: the route and query that return every
       row of the capped list.
     - `marketLift`: the stored `market_lift` summary, limited to the fields of the UI
-      `MarketLiftInsightSummary` (including `causalEventStudy`, which the UI section shows).
+      `MarketLiftInsightSummary` (including the raw `causalEventStudy`), plus
+      `eventStudyCards`: the difference-in-differences (DiD) cards the UI shows, in its order.
+      Each card is `{key, comparison (citation|withinBrand|placebo), cohort (branded|unbranded,
+      or null for the overall fit), metric, rates}`. Only a significant fit with a positive
+      effect and complete inference (`pre`, `post`, `se`, a confidence interval above zero,
+      `nRuns`) becomes a card. Per comparison, the overall card comes first, then the first
+      eligible row of each cohort, in the order of the stored rows. `metric.absLift` falls back
+      to `beta`. `metric` keeps only the scalar fields of the UI `MarketLiftEventStudyMetric`
+      that the fit has: `pre`, `post`, `absLift`, `beta`, `intercept`, `relLiftPct`, `nRuns`,
+      `significant`, `pValue`, `se`, `ciLow`, `ciHigh`, `nClusters`, `nBoot`. `rates` is
+      `{treatment, control}`, each `{pre, post}` averaged over the runs that have a finite gap
+      (malformed runs are dropped first). It is null when those runs do not match `nRuns`, hold
+      an invalid phase or rate, or lack a pre or post run. An empty list means the UI hides the
+      whole market lift section.
     - `claimCoverage`: `metrics`, `presenceMetric`, `examples`, `topFacts`.
     - `oasResults`: `state`, `latest` (with `reason` when an unavailable snapshot explains
-      itself), `metricKeys`, `metrics`, `trends`, `pages`, `docCount`.
+      itself), `metricKeys`, `metrics`, `trends`, `pages`, `docCount`, plus `promptRows`
+      (every row, as the UI table): the measured prompts of a `page_impact` experiment, one
+      `{key, url, prompt, scope (own|related), citedBefore, citedNow, change}` row per page and
+      prompt, own prompts first. `citedBefore` and `citedNow` are null when the baseline or the
+      post run did not measure the prompt; `change` is `gained`, `lost`, `unchanged`, or
+      `unknown` when either is null. Empty for other experiment types.
   oneOf:
     - type: object
       required: [status, source, data]
