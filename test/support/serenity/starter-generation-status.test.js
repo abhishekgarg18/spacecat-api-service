@@ -136,6 +136,40 @@ describe('starter-generation-status', () => {
       expect(deriveStarterGeneration(r, w, NOW)).to.deep.equal({ status: 'has_prompts' });
     });
 
+    it('an unfinished receipt with no write attempt on a market with prompts -> has_prompts', () => {
+      const r = receipt();
+      expect(deriveStarterGeneration(r, null, NOW, 40)).to.deep.equal({ status: 'has_prompts' });
+      expect(deriveStarterGeneration(r, worker(r, { status: 'FAILED' }), NOW, 40))
+        .to.deep.equal({ status: 'has_prompts' });
+      expect(deriveStarterGeneration(r, worker(r, { expiresAt: PAST }), NOW, 40))
+        .to.deep.equal({ status: 'has_prompts' });
+    });
+
+    it('an unfinished receipt stopped by any code with no write attempt and prompts -> has_prompts', () => {
+      const r = receipt();
+      const w = worker(r, { status: 'FAILED', error: { code: 'QUOTA_EXCEEDED' } });
+      expect(deriveStarterGeneration(r, w, NOW, 40)).to.deep.equal({ status: 'has_prompts' });
+    });
+
+    it('an unfinished receipt with a saved batch but no write attempt and prompts -> has_prompts', () => {
+      const r = receipt({ extra: { generatedBatch: { prompts: [{ prompt: 'saved' }] } } });
+      expect(deriveStarterGeneration(r, null, NOW, 40)).to.deep.equal({ status: 'has_prompts' });
+    });
+
+    it('an unfinished receipt with a write attempt stays failed despite prompts', () => {
+      const r = receipt({ extra: { writeAttempted: true } });
+      expect(deriveStarterGeneration(r, null, NOW, 40)).to.deep.equal({ status: 'failed' });
+    });
+
+    it('an unfinished receipt with no prompts stays failed', () => {
+      expect(deriveStarterGeneration(receipt(), null, NOW, 0)).to.deep.equal({ status: 'failed' });
+    });
+
+    it('a live worker still reports in_progress on a market with prompts', () => {
+      const r = receipt();
+      expect(deriveStarterGeneration(r, worker(r), NOW, 40)).to.deep.equal({ status: 'in_progress' });
+    });
+
     it('a stop code on a worker that does not own the receipt -> failed', () => {
       const r = receipt();
       const w = worker(r, {

@@ -328,6 +328,10 @@ export async function enqueueSemrushMarketGeneration(context, params) {
     return { enqueued: false, reason: 'recovery-held' };
   }
   const jobId = receipt.getMetadata().workerJobId;
+  const { generatedBatch, writeAttempted } = receipt.getMetadata();
+  // A recovered attempt with no batch or write of our own checks for existing prompts first.
+  const checkInventory = receipt.getMetadata().requiresInitialInventory === true
+    || (params.recover === true && !generatedBatch && !writeAttempted);
 
   const job = await createAndEnqueueJob(context, {
     jobType: SEMRUSH_MARKET_GENERATION_JOB_TYPE,
@@ -340,7 +344,7 @@ export async function enqueueSemrushMarketGeneration(context, params) {
     metadata: {
       operationId,
       projectId,
-      requiresInitialInventory: receipt.getMetadata().requiresInitialInventory === true,
+      requiresInitialInventory: checkInventory,
       // The SpaceCat organization, which the project job routes compare with the path.
       ...(params.organizationId ? { organizationId: params.organizationId } : {}),
       brandId,
@@ -434,7 +438,9 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
     metadata = {
       ...metadata,
       ...starterCheckpoint(recorded),
-      requiresInitialInventory: recorded.requiresInitialInventory === true,
+      // The receipt flag or the recovery flag set on this worker at dispatch.
+      requiresInitialInventory: recorded.requiresInitialInventory === true
+        || metadata.requiresInitialInventory === true,
       geoTargetId: recorded.geoTargetId,
       languageCode: recorded.languageCode,
     };

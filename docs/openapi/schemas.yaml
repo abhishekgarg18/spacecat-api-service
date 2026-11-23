@@ -16114,8 +16114,10 @@ SerenityStarterGeneration:
     Set on the markets list and single-market GET only; absent when it could not be read.
     `none`: never generated. `in_progress`: a run is live. `completed`: starter prompts
     were published. `has_prompts`: the market already has prompts, so no starter run is
-    offered. `failed`: the run failed, was abandoned or expired; starting generation again
-    retries it, except runs stopped on purpose (other `STARTER_*` codes), which stop again
+    offered; this includes an unfinished run that never wrote anything and whose worker is
+    gone, whatever its stop code. `failed`: the run failed, was abandoned or expired, or
+    stopped after a write attempt; starting generation again retries it, except runs
+    stopped on purpose (other `STARTER_*` codes), which stop again
     until reviewed. A read just after a run starts can briefly report `failed`; the next
     read corrects it. More values may be added: treat an unknown value as no action.
   required: [status]

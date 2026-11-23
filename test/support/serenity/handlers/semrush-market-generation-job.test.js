@@ -301,6 +301,44 @@ describe('semrush-market-generation-job — producer', () => {
     expect(result.enqueued).to.equal(true);
   });
 
+  describe('existing-prompts check flag on the dispatched worker', () => {
+    const receiptWith = (extra = {}) => ({
+      getId: () => 'receipt-1',
+      getStatus: () => 'IN_PROGRESS',
+      getMetadata: () => ({ workerJobId: workerId, requiresInitialInventory: false, ...extra }),
+    });
+    const dispatched = async (extra) => {
+      activeReceipt = receiptWith(extra);
+      recoverStarterOperationStub.resolves({ receipt: activeReceipt, owner: true });
+      const ctx = context();
+      ctx.dataAccess.AsyncJob.findById
+        .withArgs(reservationJobId('serenity-starter-operation:brand-1:project-9', 2840, 'en'))
+        .resolves(activeReceipt);
+      await enqueueSemrushMarketGeneration(ctx, baseParams({ recover: true }));
+      return createAndEnqueueJobStub.firstCall.args[1].metadata.requiresInitialInventory;
+    };
+
+    it('is set for a recovery with no saved batch or write attempt', async () => {
+      expect(await dispatched({})).to.equal(true);
+    });
+
+    [
+      ['a saved batch', { generatedBatch: { prompts: [{ prompt: 'saved' }] } }],
+      ['a write attempt', { writeAttempted: true }],
+    ].forEach(([name, extra]) => {
+      it(`is not added for a recovery with ${name}`, async () => {
+        expect(await dispatched(extra)).to.equal(false);
+      });
+    });
+
+    it('stays off for a first run', async () => {
+      activeReceipt = null;
+      await enqueueSemrushMarketGeneration(context(), baseParams());
+      expect(createAndEnqueueJobStub.firstCall.args[1].metadata.requiresInitialInventory)
+        .to.equal(false);
+    });
+  });
+
   it('enqueues bound to the Semrush pair, with seeds and NO token in metadata', async () => {
     await enqueueSemrushMarketGeneration(context(), baseParams());
 
@@ -536,6 +574,61 @@ describe('semrush-market-generation-job — worker handler', () => {
     expect(listPublishedStub).to.have.been.calledOnceWithExactly(fakeTransport, 'ws-1', 'project-9', { strictInventory: true }, sinon.match.object);
     expect(invokeDrsStub).to.not.have.been.called;
     expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
+  });
+
+  // A flagged recovery whose receipt carries no flag, so the worker flag must survive the reload.
+  function flaggedRecovery() {
+    const operationId = '33333333-3333-4333-8333-333333333333';
+    const job = makeJob(baseMeta({
+      operationId, projectId: 'project-9', requiresInitialInventory: true,
+    }));
+    const receipt = {
+      getId: () => operationId,
+      getMetadata: () => ({
+        ...job.getMetadata(),
+        jobType: 'serenity-starter-operation',
+        workerJobId: job.getId(),
+        requiresInitialInventory: false,
+      }),
+      getStatus: () => 'IN_PROGRESS',
+    };
+    const base = runCtx();
+    const ctx = {
+      ...base,
+      dataAccess: {
+        ...base.dataAccess,
+        AsyncJob: { findById: sandbox.stub().resolves(receipt) },
+        services: {
+          postgrestClient: {
+            ...base.dataAccess.services.postgrestClient,
+            rpc: sandbox.stub().resolves({ data: [{ id: operationId }], error: null }),
+          },
+        },
+      },
+    };
+    return { job, ctx };
+  }
+
+  it('keeps the recovery flag after the receipt overwrite and holds when prompts exist', async () => {
+    const { job, ctx } = flaggedRecovery();
+    listPublishedStub.resolves([{ name: 'old' }]);
+
+    await expect(semrushMarketGenerationHandler(ctx, job, null, deps()))
+      .to.be.rejected.and.eventually.have.property('code', 'STARTER_HISTORY_UNCERTAIN');
+
+    expect(job.getMetadata().requiresInitialInventory).to.equal(true);
+    expect(invokeDrsStub).to.not.have.been.called;
+    expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
+  });
+
+  it('proceeds to generate when a flagged recovery finds an empty inventory', async () => {
+    const { job, ctx } = flaggedRecovery();
+    listPublishedStub.onFirstCall().resolves([]);
+
+    await semrushMarketGenerationHandler(ctx, job, null, deps());
+
+    expect(invokeDrsStub).to.have.been.calledOnce;
+    expect(fakeTransport.createPromptsWithMetadata).to.have.been.calledOnce;
   });
 
   it('generates the first recorded batch only after historical publication and empty readback', async () => {

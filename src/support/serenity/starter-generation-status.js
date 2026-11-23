@@ -111,6 +111,11 @@ export function deriveStarterGeneration(receipt, worker, now = Date.now(), promp
     && worker.getStatus() === 'IN_PROGRESS' && !isExpired(worker, now)) {
     return { status: STARTER_GENERATION_STATUS.IN_PROGRESS };
   }
+  // An unfinished run that never wrote, on a market that has prompts, needs no retry.
+  if (receipt.getStatus() === 'IN_PROGRESS' && promptsCount > 0
+    && !receipt.getMetadata?.()?.writeAttempted) {
+    return { status: STARTER_GENERATION_STATUS.HAS_PROMPTS };
+  }
   return { status: stoppedRunStatus(owned ? worker : null) };
 }
 

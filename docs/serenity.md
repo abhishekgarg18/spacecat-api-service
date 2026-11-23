@@ -976,8 +976,8 @@ Publication is project-wide: pending and concurrent edits on the verified target
 project can become live along with starters. There is no starter-only publication
 or revision fence.
 
-First recorded recovery stores `requiresInitialInventory` in the permanent receipt.
-Before DRS, the worker verifies the bound project, confirms publication and reads
+Any recovery with no generated batch and no write attempt sets `requiresInitialInventory`
+on its worker job; the permanent receipt is not changed. Before DRS, the worker verifies the bound project, confirms publication and reads
 the complete published inventory. Only an empty inventory authorizes a first
 recorded batch. Any existing prompts hold the operation with
 `STARTER_HISTORY_UNCERTAIN`, even if they are manual prompts. A held recovery can
@@ -1023,13 +1023,19 @@ Create and update responses do not carry it.
 | `COMPLETED` | any, including expired | `completed` |
 | `IN_PROGRESS` | `IN_PROGRESS`, not expired | `in_progress` |
 | `IN_PROGRESS` | `FAILED` with `STARTER_HISTORY_UNCERTAIN` | `has_prompts` |
+| `IN_PROGRESS`, no `writeAttempted`, market `promptsCount` > 0 | not live: `FAILED`, missing or expired | `has_prompts` |
 | `IN_PROGRESS` | `FAILED` (any other code), missing or expired | `failed` |
 
 `promptCount` is the receipt's saved count (`result.promptCount`, else
 `metadata.writtenPromptCount`), only for `completed`. `has_prompts` uses the market's
 listed `promptsCount`; no extra read. A receipt of another brand is ignored.
+A run that never wrote anything on a market that already has prompts reports
+`has_prompts` whatever its stop code; stops after a write attempt still report `failed`.
 Starting generation again retries most `failed` runs; runs stopped on purpose (other
-`STARTER_*` codes) stop again until reviewed. The receipt is written just before its
+`STARTER_*` codes) stop again until reviewed.
+The existing-prompts check covers attempts with no generated batch and no write. A saved
+batch that never wrote shows `has_prompts` when the market has prompts (no action is
+offered), but a direct recover call would still resume it. The receipt is written just before its
 worker job, so a read in between can briefly report `failed`; the next read corrects it.
 Clients should treat status values they do not know as no action.
 
