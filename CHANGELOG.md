@@ -1,3 +1,10 @@
+# [1.991.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.990.0...v1.991.0) (2026-11-23)
+
+
+### Features
+
+* **serenity:** source analysis parity with Semrush page (totals, fields, sort, defaults) ([#582](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/582)) ([65f0cc9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/65f0cc9c883ba6e8fbbc3dd03ee00ba7b73d9369)), closes [Hi#level](https://github.com/Hi/issues/level) [Adobe-AEM-Sites/aem-content-connectivity-services#1103](https://github.com/Adobe-AEM-Sites/aem-content-connectivity-services/issues/1103)
+
 # [1.990.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.989.0...v1.990.0) (2026-11-23)
 
 
