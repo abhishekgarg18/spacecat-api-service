@@ -524,6 +524,25 @@ const routeRequiredCapabilities = {
   // SEO (organic search) read surface: one route, eight operations. Same brand:read pattern as
   // the sibling Source Analysis routes above.
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation': 'brand:read',
+  // Position Tracking (not tied to a brand) - same organization:read/write pattern as
+  // serenity/projects.
+  /* eslint-disable max-len */
+  'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/seo/:operation': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/serenity/position-tracking/locations': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects': 'organization:read',
+  'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects': 'organization:write',
+  'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/publish': 'organization:write',
+  'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets': 'organization:read',
+  'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets': 'organization:write',
+  'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId': 'organization:write',
+  'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords': 'organization:read',
+  'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords': 'organization:write',
+  'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords': 'organization:write',
+  'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors': 'organization:read',
+  'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors': 'organization:write',
+  'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors': 'organization:write',
+  /* eslint-enable max-len */
   // Sentiment Analysis (LLMO-7837) - same brand:read pattern as the sibling
   // Source Analysis routes above.
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters': 'brand:read',

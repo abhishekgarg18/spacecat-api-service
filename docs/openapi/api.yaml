@@ -323,6 +323,24 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-org-prompt-usage'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/seo/{operation}:
     $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation'
+  /v2/orgs/{spaceCatId}/serenity/position-tracking/workspaces/{workspaceId}/seo/{operation}:
+    $ref: './position-tracking-api.yaml#/v2-pt-seo-operation'
+  /v2/orgs/{spaceCatId}/serenity/position-tracking/workspaces:
+    $ref: './position-tracking-api.yaml#/v2-pt-workspaces'
+  /v2/orgs/{spaceCatId}/serenity/position-tracking/locations:
+    $ref: './position-tracking-api.yaml#/v2-pt-locations'
+  /v2/orgs/{spaceCatId}/serenity/position-tracking/workspaces/{workspaceId}/projects:
+    $ref: './position-tracking-api.yaml#/v2-pt-projects'
+  /v2/orgs/{spaceCatId}/serenity/position-tracking/workspaces/{workspaceId}/projects/{projectId}/publish:
+    $ref: './position-tracking-api.yaml#/v2-pt-project-publish'
+  /v2/orgs/{spaceCatId}/serenity/position-tracking/workspaces/{workspaceId}/projects/{projectId}/targets:
+    $ref: './position-tracking-api.yaml#/v2-pt-targets'
+  /v2/orgs/{spaceCatId}/serenity/position-tracking/workspaces/{workspaceId}/projects/{projectId}/targets/{targetId}:
+    $ref: './position-tracking-api.yaml#/v2-pt-target'
+  /v2/orgs/{spaceCatId}/serenity/position-tracking/workspaces/{workspaceId}/projects/{projectId}/targets/{targetId}/keywords:
+    $ref: './position-tracking-api.yaml#/v2-pt-keywords'
+  /v2/orgs/{spaceCatId}/serenity/position-tracking/workspaces/{workspaceId}/projects/{projectId}/targets/{targetId}/competitors:
+    $ref: './position-tracking-api.yaml#/v2-pt-competitors'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/activate:
     $ref: './serenity-api.yaml#/v2-serenity-activate'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/deactivate:

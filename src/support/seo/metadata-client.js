@@ -46,7 +46,7 @@ const USERS_API_PATH = '/enterprise/users/api';
  * @param {object} env
  * @returns {string}
  */
-function semrushOrigin(env) {
+export function semrushOrigin(env) {
   const raw = typeof env?.SEMRUSH_PROJECTS_BASE_URL === 'string'
     ? env.SEMRUSH_PROJECTS_BASE_URL.trim()
     : env?.SEMRUSH_PROJECTS_BASE_URL;

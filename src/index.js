@@ -136,6 +136,7 @@ import SerenityController from './controllers/serenity.js';
 import SerenityWorkspacesController, { workspaceManagementResponseWrapper } from './controllers/serenity-workspaces.js';
 import ElementsController from './controllers/elements.js';
 import SeoController from './controllers/seo.js';
+import PositionTrackingController from './controllers/position-tracking.js';
 import ProxyController from './controllers/proxy.js';
 import MarketDiscoveryController from './controllers/market-discovery.js';
 import BrandSemanticIndexController from './controllers/brand-semantic-index.js';
@@ -333,6 +334,7 @@ async function run(request, context) {
     const promptAllowanceController = PromptAllowanceController(context);
     const elementsController = ElementsController(context, log, context.env);
     const seoController = SeoController(context, log, context.env);
+    const positionTrackingController = PositionTrackingController(context, log, context.env);
     const proxyController = ProxyController();
     const marketDiscoveryController = MarketDiscoveryController(context, log, context.env);
     const brandSemanticIndexController = BrandSemanticIndexController(context, log);
@@ -428,6 +430,7 @@ async function run(request, context) {
       serenityWorkspacesController,
       promptDeletionsController,
       promptAllowanceController,
+      positionTrackingController,
     );
 
     const routeMatch = matchPath(method, suffix, routeHandlers);

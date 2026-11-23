@@ -118,6 +118,8 @@ function isStaticRoute(routePattern) {
  * @param {Object} serenityWorkspacesController - Organization workspace management.
  * @param {Object} promptDeletionsController - Prompt deletion events and deleted prompts.
  * @param {Object} promptAllowanceController - Contracted prompt allowance (CLAM + AOS, LLMO-6477).
+ * @param {Object} positionTrackingController - Position Tracking campaign setup (Semrush
+ *   Users API): projects, targets, keywords, competitors, locations.
  * @return {{staticRoutes: {}, dynamicRoutes: {}}} - An object with static and dynamic routes.
  */
 export default function getRouteHandlers(
@@ -202,6 +204,7 @@ export default function getRouteHandlers(
   serenityWorkspacesController,
   promptDeletionsController,
   promptAllowanceController,
+  positionTrackingController,
 ) {
   const staticRoutes = {};
   const dynamicRoutes = {};
@@ -499,6 +502,29 @@ export default function getRouteHandlers(
     // typed `unknownOperation` 404 itself for anything else.
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation': seoController.getSeoOperation,
+    // Position Tracking is not tied to a brand: the caller picks one of the Semrush workspaces
+    // their own identity can reach, and Semrush authorises every call per user. The same SEO
+    // operations, over all the SEO projects of that workspace.
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/seo/:operation': seoController.getWorkspaceSeoOperation,
+    // Position Tracking campaign setup (Semrush Users API). Rankings and competitor comparison
+    // are read through the Position Tracking SEO route above.
+    /* eslint-disable max-len */
+    'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces': positionTrackingController.listWorkspaces,
+    'GET /v2/orgs/:spaceCatId/serenity/position-tracking/locations': positionTrackingController.searchLocations,
+    'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects': positionTrackingController.listProjects,
+    'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects': positionTrackingController.createProject,
+    'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/publish': positionTrackingController.publishProject,
+    'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets': positionTrackingController.listTargets,
+    'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets': positionTrackingController.createTargets,
+    'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId': positionTrackingController.deleteTarget,
+    'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords': positionTrackingController.listKeywords,
+    'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords': positionTrackingController.addKeywords,
+    'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords': positionTrackingController.deleteKeywords,
+    'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors': positionTrackingController.listCompetitors,
+    'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors': positionTrackingController.addCompetitor,
+    'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors': positionTrackingController.deleteCompetitors,
+    /* eslint-enable max-len */
     // Brand-independent Semrush language catalog (add-brand wizard language picker).
     'GET /v2/orgs/:spaceCatId/serenity/languages': serenityController.listOrgLanguages,
     // Org-wide configured prompt total across all active brands (Prompt Library usage).

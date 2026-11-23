@@ -1,0 +1,629 @@
+# ── Position Tracking API ──
+# Campaign setup over the Semrush Users API (product `seo`): list the caller's workspaces,
+# create a project, add or remove targets (search engine + device + location), keywords and
+# competitor domains, look up locations and publish the project's draft. Rankings, share of
+# voice and competitor comparison are read through `.../workspaces/{workspaceId}/seo/{operation}`,
+# the operations of the SEO route (serenity-seo-api.yaml).
+#
+# Position Tracking is not tied to a brand. `workspaces` lists the Semrush workspaces the
+# caller's own identity can reach, and every workspace route names one in its path.
+#
+# Authorization (every route): access to the organization, and the caller's own IMS token
+# forwarded so Semrush authorises per user which workspaces and projects the caller may read
+# or change (403 `seoAccessDenied` otherwise). Writes additionally require `llmo/can_configure`
+# on the organization. Project-scoped routes require the project to exist in the workspace
+# (404 `projectNotAllowed` otherwise). Edits land in the project's draft and go live on
+# publish, as in the Semrush UI.
+#
+# Not tagged `serenity`: that tag is enumerated by test/openapi-contract/serenity-api.test.js.
+
+pt-org-id: &pt-org-id
+  name: spaceCatId
+  in: path
+  required: true
+  description: SpaceCat Organization ID (UUID)
+  schema: { type: string, format: uuid }
+
+pt-workspace-id: &pt-workspace-id
+  name: workspaceId
+  in: path
+  required: true
+  description: |
+    Semrush workspace ID (UUID), one of the caller's own (see `.../position-tracking/workspaces`).
+    Semrush authorises it per user: a workspace the caller cannot reach answers 403
+    `seoAccessDenied`.
+  schema: { type: string, format: uuid }
+
+pt-promise-token: &pt-promise-token
+  name: x-promise-token
+  in: header
+  required: false
+  description: |
+    The caller's IMS promise token (from `POST /auth/v2/promise`). It is exchanged server
+    side for the IMS access token that authorizes every Semrush call as the user. The
+    `session_token` only authenticates against SpaceCat: a session-JWT caller without this
+    header answers 401 `promiseTokenRequired`.
+  schema: { type: string }
+
+pt-promise-audience: &pt-promise-audience
+  name: x-promise-audience
+  in: header
+  required: false
+  description: Promise-pair selector; only `semrush` is accepted (any other value answers 400).
+  schema: { type: string, enum: [semrush] }
+
+pt-error-responses: &pt-errors
+  '400':
+    description: Invalid request (`invalidRequest`, with `field`).
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+  '401':
+    description: |
+      No usable IMS identity for the Semrush calls: `promiseTokenRequired` (send
+      `x-promise-token`) or `authenticationRequired`.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+  '403':
+    description: |
+      `orgAccessDenied`, `seoAccessDenied`, or (writes) `capabilityRequired`: the caller
+      lacks `llmo/can_configure` on the organization.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+  '404':
+    description: |
+      `organizationNotFound`, `seoNotAvailable`, `seoProductNotEnabled` or `projectNotAllowed`.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+  '422':
+    description: |
+      `upstreamRejected`: Semrush refused the change (validation, a plan limit, a duplicate).
+      The upstream text is never returned.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+  '502':
+    description: '`upstreamError`.'
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+  '503':
+    description: '`configurationError`, or (writes) `authorizationUnavailable`.'
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+  '504':
+    description: '`upstreamTimeout`.'
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+
+v2-pt-seo-operation:
+  parameters:
+    - *pt-org-id
+    - *pt-workspace-id
+    - name: operation
+      in: path
+      required: true
+      description: An SEO operation; the same allowlist as the SEO route.
+      schema:
+        type: string
+        enum:
+          - filters
+          - portfolio
+          - trends
+          - keyword-summary
+          - keyword-rankings
+          - landing-page-summary
+          - landing-pages
+          - traffic-potential
+  get:
+    tags: [position-tracking]
+    summary: Read SEO data for the Position Tracking app
+    description: |
+      The operations, query parameters (declared below), headers and response envelope of
+      `GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/seo/{operation}`, without a brand:
+      the workspace is the one in the path and its projects are not limited to a brand's
+      domains (project defaults, filters and portfolio reads cover the whole workspace). As on
+      the SEO route, only a published project with SEO data is selectable: a draft or a project
+      without keywords answers 404 here and is reached through the setup routes. `matchesBrand` is
+      `false` on every project.
+    operationId: getPositionTrackingSeoOperation
+    security:
+      - session_token: []
+    # Every header and query parameter of the SEO route's operation, by position (a Parameter
+    # Object cannot be referenced by name). test/openapi-contract/position-tracking-api.test.js
+    # fails when the two lists drift apart.
+    parameters:
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/0'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/1'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/2'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/3'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/4'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/5'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/6'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/7'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/8'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/9'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/10'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/11'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/12'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/13'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/14'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/15'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/16'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/17'
+      - $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/parameters/18'
+    responses:
+      '200':
+        description: The operation envelope, as on the SEO route.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoOperationResponse' }
+      <<: *pt-errors
+      '413':
+        $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation/get/responses/413'
+
+pt-org-params: &pt-org-params
+  - *pt-org-id
+  - *pt-promise-token
+  - *pt-promise-audience
+
+pt-setup-params: &pt-setup-params
+  - *pt-org-id
+  - *pt-workspace-id
+  - *pt-promise-token
+  - *pt-promise-audience
+
+v2-pt-workspaces:
+  parameters: *pt-org-params
+  get:
+    tags: [position-tracking]
+    summary: List the caller's Semrush workspaces that have SEO
+    description: |
+      The Semrush workspaces the caller has a role in that have the SEO product, by title.
+      The list is Semrush's answer for the caller's own identity; it does not depend on the
+      organization's brands or stored workspace mappings. Empty when the caller has none.
+    operationId: listPositionTrackingWorkspaces
+    security:
+      - session_token: []
+    responses:
+      '200':
+        description: The workspaces.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspaces]
+              properties:
+                workspaces:
+                  type: array
+                  items: { $ref: './schemas.yaml#/PositionTrackingWorkspace' }
+      <<: *pt-errors
+
+v2-pt-locations:
+  parameters: *pt-org-params
+  get:
+    tags: [position-tracking]
+    summary: Search tracking locations
+    operationId: searchPositionTrackingLocations
+    security:
+      - session_token: []
+    parameters:
+      - name: q
+        in: query
+        required: true
+        description: Location name fragment, 2 to 100 characters.
+        schema: { type: string, minLength: 2, maxLength: 100 }
+      - name: engine
+        in: query
+        required: false
+        schema: { $ref: './schemas.yaml#/PositionTrackingEngine' }
+    responses:
+      '200':
+        description: Matching locations.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [locations]
+              properties:
+                locations:
+                  type: array
+                  items: { $ref: './schemas.yaml#/PositionTrackingLocation' }
+      <<: *pt-errors
+
+v2-pt-projects:
+  parameters: *pt-setup-params
+  get:
+    tags: [position-tracking]
+    summary: List the workspace's projects
+    description: |
+      Every SEO project of the workspace, drafts and projects without SEO targets included
+      (the SEO `filters` operation only lists projects that already have SEO data).
+    operationId: listPositionTrackingProjects
+    security:
+      - session_token: []
+    responses:
+      '200':
+        description: The projects.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [projects, truncated]
+              properties:
+                projects:
+                  type: array
+                  items: { $ref: './schemas.yaml#/PositionTrackingProject' }
+                truncated:
+                  type: boolean
+                  description: |
+                    `true` when the workspace holds more projects than one request reads
+                    (1,000): the list is then incomplete.
+      <<: *pt-errors
+  post:
+    tags: [position-tracking]
+    summary: Create a Position Tracking project (draft)
+    description: |
+      Creates a draft and sets its domain, two calls that are not atomic upstream. When the
+      domain update fails the draft already exists: the answer is 502 or 504
+      `projectDomainNotSet` with the draft's `projectId`. Send the same body again with that
+      `projectId` to set the domain on that draft instead of creating a second project.
+    operationId: createPositionTrackingProject
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [title, domain]
+            properties:
+              title: { type: string, minLength: 2, maxLength: 128 }
+              domain:
+                type: string
+                description: Tracked domain (a hostname).
+              projectId:
+                type: string
+                format: uuid
+                description: |
+                  Resumes the draft a failed create left behind (`projectDomainNotSet`). The
+                  project must be in the workspace and either have no domain yet or already
+                  be on `domain`; anything else answers 404 `projectNotAllowed`.
+          example: { title: 'example.com US', domain: 'example.com' }
+    responses:
+      '201':
+        description: The draft project.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project]
+              properties:
+                project: { $ref: './schemas.yaml#/PositionTrackingProject' }
+      <<: *pt-errors
+      '502':
+        description: |
+          `upstreamError`, or `projectDomainNotSet` with the `projectId` of the draft that
+          was created without its domain.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/PositionTrackingCreateError' }
+      '504':
+        description: '`upstreamTimeout`, or `projectDomainNotSet` (see 502).'
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/PositionTrackingCreateError' }
+
+pt-project-id: &pt-project-id
+  name: projectId
+  in: path
+  required: true
+  description: Semrush project ID (UUID).
+  schema: { type: string, format: uuid }
+
+pt-target-id: &pt-target-id
+  name: targetId
+  in: path
+  required: true
+  description: Semrush target ID (UUID).
+  schema: { type: string, format: uuid }
+
+v2-pt-project-publish:
+  parameters:
+    - *pt-org-id
+    - *pt-workspace-id
+    - *pt-promise-token
+    - *pt-promise-audience
+    - *pt-project-id
+  post:
+    tags: [position-tracking]
+    summary: Publish the project's draft
+    operationId: publishPositionTrackingProject
+    security:
+      - session_token: []
+    responses:
+      '202':
+        description: Publishing started; rankings appear after the next collection run.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [projectId, status]
+              properties:
+                projectId: { type: string, format: uuid }
+                status: { type: string, enum: [publishing] }
+      <<: *pt-errors
+
+v2-pt-targets:
+  parameters:
+    - *pt-org-id
+    - *pt-workspace-id
+    - *pt-promise-token
+    - *pt-promise-audience
+    - *pt-project-id
+  get:
+    tags: [position-tracking]
+    summary: List the project's targets (drafts included)
+    operationId: listPositionTrackingTargets
+    security:
+      - session_token: []
+    responses:
+      '200':
+        description: The project and its targets.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, targets]
+              properties:
+                project: { $ref: './schemas.yaml#/PositionTrackingProject' }
+                targets:
+                  type: array
+                  items: { $ref: './schemas.yaml#/PositionTrackingTarget' }
+      <<: *pt-errors
+  post:
+    tags: [position-tracking]
+    summary: Add targets to the project
+    operationId: createPositionTrackingTargets
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [targets]
+            properties:
+              targets:
+                type: array
+                minItems: 1
+                maxItems: 10
+                items: { $ref: './schemas.yaml#/PositionTrackingTargetInput' }
+    responses:
+      '201':
+        description: The created targets.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targets]
+              properties:
+                targets:
+                  type: array
+                  items: { $ref: './schemas.yaml#/PositionTrackingTarget' }
+      <<: *pt-errors
+
+v2-pt-target:
+  parameters:
+    - *pt-org-id
+    - *pt-workspace-id
+    - *pt-promise-token
+    - *pt-promise-audience
+    - *pt-project-id
+    - *pt-target-id
+  delete:
+    tags: [position-tracking]
+    summary: Remove a target from the project
+    operationId: deletePositionTrackingTarget
+    security:
+      - session_token: []
+    responses:
+      '204':
+        description: Removed (in the draft).
+      <<: *pt-errors
+
+v2-pt-keywords:
+  parameters:
+    - *pt-org-id
+    - *pt-workspace-id
+    - *pt-promise-token
+    - *pt-promise-audience
+    - *pt-project-id
+    - *pt-target-id
+  get:
+    tags: [position-tracking]
+    summary: List a target's keywords (drafts included)
+    description: |
+      One page of the target's keywords with their ids, which are what the delete operation
+      takes. Keywords added to an unpublished draft are included.
+    operationId: listPositionTrackingKeywords
+    security:
+      - session_token: []
+    parameters:
+      - name: page
+        in: query
+        required: false
+        schema: { type: integer, minimum: 1, default: 1 }
+      - name: limit
+        in: query
+        required: false
+        schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+      - name: q
+        in: query
+        required: false
+        description: Keeps the keywords whose text matches, at most 255 characters.
+        schema: { type: string, maxLength: 255 }
+    responses:
+      '200':
+        description: The page of keywords.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [keywords, total, page, limit]
+              properties:
+                keywords:
+                  type: array
+                  items: { $ref: './schemas.yaml#/PositionTrackingKeyword' }
+                total:
+                  type: integer
+                  description: |
+                    Keywords matching the request, over all pages. A lower bound (the keywords
+                    up to the end of this page) when Semrush gives no count.
+                page: { type: integer }
+                limit: { type: integer }
+      <<: *pt-errors
+  post:
+    tags: [position-tracking]
+    summary: Add keywords to a target
+    operationId: addPositionTrackingKeywords
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [keywords]
+            properties:
+              keywords:
+                type: array
+                minItems: 1
+                maxItems: 1000
+                items: { type: string, minLength: 1, maxLength: 255 }
+              tagIds:
+                type: array
+                description: Optional; an empty array is the same as leaving it out.
+                maxItems: 100
+                items: { type: string }
+    responses:
+      '201':
+        description: Number of distinct keywords sent.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [added]
+              properties:
+                added: { type: integer }
+      <<: *pt-errors
+  delete:
+    tags: [position-tracking]
+    summary: Remove keywords from a target
+    operationId: deletePositionTrackingKeywords
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids:
+                type: array
+                minItems: 1
+                maxItems: 1000
+                items: { type: string }
+    responses:
+      '204':
+        description: Removed (in the draft).
+      <<: *pt-errors
+
+v2-pt-competitors:
+  parameters:
+    - *pt-org-id
+    - *pt-workspace-id
+    - *pt-promise-token
+    - *pt-promise-audience
+    - *pt-project-id
+    - *pt-target-id
+  get:
+    tags: [position-tracking]
+    summary: List a target's competitor domains (drafts included)
+    operationId: listPositionTrackingCompetitors
+    security:
+      - session_token: []
+    responses:
+      '200':
+        description: The competitors.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [competitors]
+              properties:
+                competitors:
+                  type: array
+                  items: { $ref: './schemas.yaml#/PositionTrackingCompetitor' }
+      <<: *pt-errors
+  post:
+    tags: [position-tracking]
+    summary: Add a competitor domain to a target
+    operationId: addPositionTrackingCompetitor
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [domain]
+            properties:
+              domain:
+                type: string
+                description: Competitor hostname; must differ from the project's domain.
+    responses:
+      '201':
+        description: The competitor.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [competitor]
+              properties:
+                competitor: { $ref: './schemas.yaml#/PositionTrackingCompetitor' }
+      <<: *pt-errors
+  delete:
+    tags: [position-tracking]
+    summary: Remove competitor domains from a target
+    operationId: deletePositionTrackingCompetitors
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids:
+                type: array
+                minItems: 1
+                maxItems: 100
+                items: { type: string }
+    responses:
+      '204':
+        description: Removed (in the draft).
+      <<: *pt-errors

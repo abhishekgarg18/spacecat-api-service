@@ -731,6 +731,7 @@ describe('getRouteHandlers', () => {
 
   const mockSeoController = {
     getSeoOperation: sinon.stub(),
+    getWorkspaceSeoOperation: sinon.stub(),
   };
   const mockCustomViewsController = Object.fromEntries([
     'listViews', 'createView', 'getView', 'replaceView', 'deleteView',
@@ -749,6 +750,12 @@ describe('getRouteHandlers', () => {
     getPromptDeletionEvents: sinon.stub(),
     getDeletedPrompts: sinon.stub(),
   };
+
+  const mockPositionTrackingController = Object.fromEntries([
+    'listWorkspaces', 'searchLocations', 'listProjects', 'createProject', 'publishProject', 'listTargets',
+    'createTargets', 'deleteTarget', 'listKeywords', 'addKeywords', 'deleteKeywords', 'listCompetitors', 'addCompetitor',
+    'deleteCompetitors',
+  ].map((method) => [method, sinon.stub()]));
 
   let mockSerenityWorkspacesController;
   let workspaceSandbox;
@@ -860,6 +867,7 @@ describe('getRouteHandlers', () => {
       mockSerenityWorkspacesController,
       mockPromptDeletionsController,
       mockPromptAllowanceController,
+      mockPositionTrackingController,
     );
 
     expect(staticRoutes).to.have.all.keys(
@@ -1268,6 +1276,21 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/seo/:operation',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/locations',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/publish',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets',
+      'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords',
+      'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors',
+      'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors',
       'GET /v2/orgs/:spaceCatId/serenity/languages',
       'GET /v2/orgs/:spaceCatId/serenity/prompt-usage',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate',
@@ -2298,5 +2321,43 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['DELETE /plg/records/:plgOnboardingId'].paramNames).to.deep.equal(['plgOnboardingId']);
     expect(dynamicRoutes['GET /admin/users/:userId'].handler).to.equal(mockUserDetailsController.resolveUser);
     expect(dynamicRoutes['GET /admin/users/:userId'].paramNames).to.deep.equal(['userId']);
+
+    // Position Tracking: every route with the controller method it must dispatch to.
+    const PT = '/v2/orgs/:spaceCatId/serenity/position-tracking';
+    const WS = `${PT}/workspaces/:workspaceId`;
+    const orgParams = ['spaceCatId'];
+    const workspaceParams = [...orgParams, 'workspaceId'];
+    const projectParams = [...workspaceParams, 'projectId'];
+    const targetParams = [...projectParams, 'targetId'];
+    [
+      [`GET ${PT}/workspaces`, 'listWorkspaces', orgParams],
+      [`GET ${PT}/locations`, 'searchLocations', orgParams],
+      [`GET ${WS}/projects`, 'listProjects', workspaceParams],
+      [`POST ${WS}/projects`, 'createProject', workspaceParams],
+      [`POST ${WS}/projects/:projectId/publish`, 'publishProject', projectParams],
+      [`GET ${WS}/projects/:projectId/targets`, 'listTargets', projectParams],
+      [`POST ${WS}/projects/:projectId/targets`, 'createTargets', projectParams],
+      [`DELETE ${WS}/projects/:projectId/targets/:targetId`, 'deleteTarget', targetParams],
+      [`GET ${WS}/projects/:projectId/targets/:targetId/keywords`, 'listKeywords', targetParams],
+      [`POST ${WS}/projects/:projectId/targets/:targetId/keywords`, 'addKeywords', targetParams],
+      [`DELETE ${WS}/projects/:projectId/targets/:targetId/keywords`, 'deleteKeywords', targetParams],
+      [`GET ${WS}/projects/:projectId/targets/:targetId/competitors`, 'listCompetitors', targetParams],
+      [`POST ${WS}/projects/:projectId/targets/:targetId/competitors`, 'addCompetitor', targetParams],
+      [`DELETE ${WS}/projects/:projectId/targets/:targetId/competitors`, 'deleteCompetitors', targetParams],
+    ].forEach(([route, method, paramNames]) => {
+      expect(mockPositionTrackingController[method], method).to.be.a('function');
+      expect(dynamicRoutes[route].handler, route).to.equal(mockPositionTrackingController[method]);
+      expect(dynamicRoutes[route].paramNames, route).to.deep.equal(paramNames);
+    });
+    // Its SEO route is the workspace-scoped variant, never the brand one, and no route of the
+    // app carries a brand.
+    expect(dynamicRoutes[`GET ${WS}/seo/:operation`].handler)
+      .to.equal(mockSeoController.getWorkspaceSeoOperation);
+    expect(dynamicRoutes[`GET ${WS}/seo/:operation`].handler)
+      .not.to.equal(mockSeoController.getSeoOperation);
+    expect(dynamicRoutes[`GET ${WS}/seo/:operation`].paramNames)
+      .to.deep.equal([...workspaceParams, 'operation']);
+    expect(Object.keys(dynamicRoutes).filter((r) => r.includes('/position-tracking') && r.includes(':brandId')))
+      .to.deep.equal([]);
   });
 });

@@ -114,11 +114,76 @@ export default function SeoController(context, log, env) {
   }
 
   /**
-   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation
+   * The brand route's scope: the brand, the organization's SEO workspace (by live project
+   * mapping in a project-mapped organization, `resolveSeoWorkspace` otherwise) and the
+   * caller's IMS token.
+   */
+  async function resolveBrandScope(ctx, {
+    access, budget, reqCtx, spec, requestUrl,
+  }) {
+    const { spaceCatId, brandId } = ctx.params;
+    if (!isValidUUID(brandId)) {
+      throw invalidRequest('brandId', 'brandId must be a UUID');
+    }
+    const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
+    if (!postgrestClient?.from) {
+      throw new SeoError(503, 'configurationError');
+    }
+    const brand = await budget.bound(
+      'brand load',
+      () => getBrandById(spaceCatId, brandId, postgrestClient),
+    );
+    if (!brand || brand.status === 'deleted') {
+      throw new SeoError(404, 'brandNotFound');
+    }
+
+    // No SEO workspace for the org: a typed, cheap state, before any upstream call.
+    const serenityV2 = await budget.bound(
+      'workspace model',
+      () => isSerenityV2ActiveForOrg(ctx, spaceCatId, log).catch((e) => {
+        throw reportWorkspaceModelError(e, log, { ...reqCtx, source: 'seo' });
+      }),
+    );
+    let workspace = serenityV2
+      ? null : resolveSeoWorkspace(spaceCatId, brand, access.organization, { log });
+    if (!serenityV2 && !workspace) {
+      throw new SeoError(404, 'seoNotAvailable');
+    }
+
+    const query = parseSeoQuery(requestUrl, spec);
+
+    const imsToken = await budget.bound(
+      'promise-token exchange',
+      () => resolveSemrushImsToken(ctx, log, 'seo'),
+    );
+    let authorizedProjectIds;
+    if (serenityV2) {
+      const scope = await budget.bound('project workspace scope', () => resolveBrandReportScope(ctx, {
+        organization: access.organization,
+        brandId,
+        workspaceId: parseReportWorkspaceId(requestUrl),
+        requestedProjectIds: query.projectId ? [query.projectId] : [],
+        transport: createSerenityTransport({ env, imsToken }),
+      }));
+      workspace = { workspaceId: scope.workspaceId, source: 'project' };
+      authorizedProjectIds = scope.mappedProjectIds;
+    }
+    return {
+      workspace, hosts: brandHosts(brand), query, imsToken, authorizedProjectIds,
+    };
+  }
+
+  /**
+   * Runs one SEO operation.
+   *
    * @param {object} ctx - Request context.
+   * @param {object} [options]
+   * @param {boolean} [options.workspaceScoped=false] - The workspace is the one named in the
+   *   path and every SEO project in it is selectable; no brand is involved (see
+   *   {@link getWorkspaceSeoOperation}).
    * @returns {Promise<Response>}
    */
-  const getSeoOperation = async (ctx) => {
+  const runOperation = async (ctx, { workspaceScoped = false } = {}) => {
     // First thing: the budget runs from the request's arrival, which is before this handler.
     const handlerStartedAt = Date.now();
     const startedAt = requestArrivalMs(ctx, handlerStartedAt);
@@ -127,7 +192,7 @@ export default function SeoController(context, log, env) {
     const preHandlerMs = handlerStartedAt - startedAt;
     const reqCtx = {
       spaceCatId,
-      brandId,
+      ...(workspaceScoped ? {} : { brandId }),
       operation,
       requestId: ctx?.invocation?.id || 'unknown',
       ...(preHandlerMs > 0 ? { preHandlerMs } : {}),
@@ -144,52 +209,31 @@ export default function SeoController(context, log, env) {
         throw new SeoError(404, 'unknownOperation');
       }
       const { spec, run } = SEO_OPERATIONS[operation];
-      if (!isValidUUID(brandId)) {
-        throw invalidRequest('brandId', 'brandId must be a UUID');
-      }
-      const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-      if (!postgrestClient?.from) {
-        throw new SeoError(503, 'configurationError');
-      }
-      const brand = await budget.bound(
-        'brand load',
-        () => getBrandById(spaceCatId, brandId, postgrestClient),
-      );
-      if (!brand || brand.status === 'deleted') {
-        throw new SeoError(404, 'brandNotFound');
-      }
-
-      // No SEO workspace for the org: a typed, cheap state, before any upstream call.
-      const serenityV2 = await budget.bound(
-        'workspace model',
-        () => isSerenityV2ActiveForOrg(ctx, spaceCatId, log).catch((e) => {
-          throw reportWorkspaceModelError(e, log, { ...reqCtx, source: 'seo' });
-        }),
-      );
-      let workspace = serenityV2
-        ? null : resolveSeoWorkspace(spaceCatId, brand, access.organization, { log });
-      if (!serenityV2 && !workspace) {
-        throw new SeoError(404, 'seoNotAvailable');
-      }
-
       const requestUrl = ctx?.request?.url ?? 'https://seo.invalid/';
-      const query = parseSeoQuery(requestUrl, spec);
-
-      const imsToken = await budget.bound(
-        'promise-token exchange',
-        () => resolveSemrushImsToken(ctx, log, 'seo'),
-      );
+      let workspace;
+      let hosts;
+      let query;
+      let imsToken;
       let authorizedProjectIds;
-      if (serenityV2) {
-        const scope = await budget.bound('project workspace scope', () => resolveBrandReportScope(ctx, {
-          organization: access.organization,
-          brandId,
-          workspaceId: parseReportWorkspaceId(requestUrl),
-          requestedProjectIds: query.projectId ? [query.projectId] : [],
-          transport: createSerenityTransport({ env, imsToken }),
+      if (workspaceScoped) {
+        // No brand and no stored mapping: the caller names a workspace, and Semrush decides
+        // per user (the calls carry the caller's own token) whether they may read it.
+        if (!isValidUUID(ctx.params.workspaceId)) {
+          throw invalidRequest('workspaceId', 'workspaceId must be a UUID');
+        }
+        workspace = { workspaceId: ctx.params.workspaceId, source: 'brand' };
+        hosts = new Set();
+        query = parseSeoQuery(requestUrl, spec);
+        imsToken = await budget.bound(
+          'promise-token exchange',
+          () => resolveSemrushImsToken(ctx, log, 'seo'),
+        );
+      } else {
+        ({
+          workspace, hosts, query, imsToken, authorizedProjectIds,
+        } = await resolveBrandScope(ctx, {
+          access, budget, reqCtx, spec, requestUrl,
         }));
-        workspace = { workspaceId: scope.workspaceId, source: 'project' };
-        authorizedProjectIds = scope.mappedProjectIds;
       }
       const session = createSeoSession({
         env,
@@ -203,7 +247,7 @@ export default function SeoController(context, log, env) {
       // restrict selection to projects of the brand's own domains.
       const resolved = await resolveScope({
         session,
-        hosts: brandHosts(brand),
+        hosts,
         query,
         spec,
         limitToBrand: workspace.source !== 'brand',
@@ -247,5 +291,26 @@ export default function SeoController(context, log, env) {
     }
   };
 
-  return { getSeoOperation };
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation
+   * @param {object} ctx - Request context.
+   * @returns {Promise<Response>}
+   */
+  const getSeoOperation = (ctx) => runOperation(ctx);
+
+  /**
+   * GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/seo/:operation
+   *
+   * The same operations for the Position Tracking app, which is not tied to a brand: the
+   * workspace is the one in the path (one of the caller's own, see
+   * `PositionTrackingController.listWorkspaces`) and every SEO project in it is selectable.
+   * Organization access is still required; Semrush authorises the workspace per user and a
+   * workspace the caller cannot reach answers 403 `seoAccessDenied`.
+   *
+   * @param {object} ctx - Request context.
+   * @returns {Promise<Response>}
+   */
+  const getWorkspaceSeoOperation = (ctx) => runOperation(ctx, { workspaceScoped: true });
+
+  return { getSeoOperation, getWorkspaceSeoOperation };
 }

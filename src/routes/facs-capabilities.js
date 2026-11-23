@@ -1082,6 +1082,25 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': 'llmo/can_view',
       // SEO (organic search) read surface - same llmo/can_view gate as Source Analysis above.
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation': 'llmo/can_view',
+      // Position Tracking (org level, not tied to a brand): reads llmo/can_view, writes
+      // llmo/can_configure (also enforced in the handler, see controllers/position-tracking.js).
+      /* eslint-disable max-len */
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/seo/:operation': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/locations': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects': 'llmo/can_view',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects': 'llmo/can_configure',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/publish': 'llmo/can_configure',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets': 'llmo/can_view',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets': 'llmo/can_configure',
+      'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId': 'llmo/can_configure',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords': 'llmo/can_view',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords': 'llmo/can_configure',
+      'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/keywords': 'llmo/can_configure',
+      'GET /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors': 'llmo/can_view',
+      'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors': 'llmo/can_configure',
+      'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors': 'llmo/can_configure',
+      /* eslint-enable max-len */
       // Sentiment Analysis (LLMO-7837) - same llmo/can_view gate as the sibling
       // Source Analysis routes above.
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters': 'llmo/can_view',
@@ -1605,6 +1624,9 @@ const routeFacsCapabilities = {
     // SEO read surface operation selector (filters, portfolio, trends, ...) - a route verb
     // from a fixed allowlist, not an entity. The enclosing :brandId is the FACS resource.
     'operation',
+    // Position Tracking setup: a Semrush project target (search engine + device + location),
+    // an upstream identifier under the project. Semrush authorises it per user.
+    'targetId',
     // gads guidance-CSV download selector (one of the four `*_ref` keys) — a
     // label naming which stored CSV to presign, not a FACS resource.
     'refKey',

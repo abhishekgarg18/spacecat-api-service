@@ -123,6 +123,61 @@ describe('SeoController', () => {
 
   const call = (options) => controller.getSeoOperation(fakeContext(options));
 
+  describe('workspace-scoped route (Position Tracking)', () => {
+    const callWorkspace = ({ params = {}, ...options } = {}) => controller.getWorkspaceSeoOperation(
+      fakeContext({ params: { brandId: undefined, workspaceId: WORKSPACE_ID, ...params }, ...options }),
+    );
+
+    it('reads the workspace of the path with no brand, mapping or stored workspace involved', async () => {
+      // Every brand-side lookup would fail: none may run.
+      getBrandById.rejects(new Error('must not load a brand'));
+      isSerenityV2ActiveForOrg.rejects(new Error('must not read the workspace model'));
+      resolveBrandReportScope.rejects(new Error('must not resolve a brand scope'));
+      const response = await callWorkspace();
+      expect(response.status).to.equal(200);
+      const json = await body(response);
+      expect(json.scope.projectsLimitedToBrand).to.equal(false);
+      // Every project of the workspace is selectable, whatever its domain.
+      expect(json.blocks.projects.map((p) => p.projectId))
+        .to.include.members([PROJECT_BRAND, PROJECT_FAVOURITE]);
+      expect(json.blocks.projects.every((p) => p.matchesBrand === false)).to.equal(true);
+      expect(getBrandById).not.to.have.been.called;
+      expect(resolveBrandReportScope).not.to.have.been.called;
+      for (const [url] of upstream.fetch.args) {
+        expect(url).to.include(`/workspaces/${WORKSPACE_ID}/`);
+      }
+    });
+
+    it('addresses a project on any domain', async () => {
+      const response = await callWorkspace({ query: `projectId=${PROJECT_FAVOURITE}` });
+      expect(response.status).to.equal(200);
+      expect((await body(response)).scope.projectId).to.equal(PROJECT_FAVOURITE);
+    });
+
+    it('still requires access to the organization', async () => {
+      authorizeOrgAccess.resolves({ error: { status: 403 } });
+      const response = await callWorkspace();
+      expect(response.status).to.equal(403);
+      expect((await body(response)).code).to.equal('orgAccessDenied');
+      expect(upstream.fetch).not.to.have.been.called;
+    });
+
+    it('rejects a workspaceId that is not a UUID before the token exchange', async () => {
+      const response = await callWorkspace({ params: { workspaceId: 'nope' } });
+      expect(response.status).to.equal(400);
+      expect((await body(response)).field).to.equal('workspaceId');
+      expect(resolveSemrushImsToken).not.to.have.been.called;
+      expect(upstream.fetch).not.to.have.been.called;
+    });
+
+    it('does not log a brand id', async () => {
+      resolveSemrushImsToken.rejects(new Error('boom'));
+      const response = await callWorkspace();
+      expect(response.status).to.equal(500);
+      expect(log.error.firstCall.args[0]).not.to.include('brandId');
+    });
+  });
+
   describe('v2 workspace boundary', () => {
     beforeEach(() => {
       isSerenityV2ActiveForOrg.resolves(true);
